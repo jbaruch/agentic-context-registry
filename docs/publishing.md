@@ -29,6 +29,16 @@ Use `acr publish path/to/package --dry-run --json` when automation needs the sam
 
 Authentication follows normal ACR GitHub credential discovery: `GH_TOKEN`, then `GITHUB_TOKEN`, `gh auth token`, and the Git HTTPS credential helper. Tokens are never included in release assets or diagnostics.
 
+## Private repositories
+
+A private or internal repository's tags, releases, and source archives share that repository's visibility. `acr publish` and `acr install` use the credential discovery above. Consumers need read access to the repository. `acr install github:owner/repository@tag` resolves the release and downloads the source archive with those credentials. Publication does not require the repository to be public.
+
+Stage 5 extracts the archive and runs `realize` and `check` in fresh local projects. It does not ask GitHub whether the repository is public. Stage 7 re-downloads every uploaded asset through the same authenticated client, checks each SHA-256 digest, and only then makes the draft visible. Release-asset redirects stay on the trusted asset origins and do not carry the bearer token.
+
+Migrating a Tessl package with `private: true` into one of these repositories is the producer step in [Mapping](migration-producer.md#mapping). Publish only after that conversion has verified the destination is private or internal.
+
+These local tests use a mock provider. An operator still has to run `acr publish` and a fresh `acr install` against a real private repository with credentials that can read it. That live check is not part of the default test run.
+
 ## Dual-publishing
 
 During a registry transition, keep `agent-plugin.yaml` beside `.tessl-plugin/plugin.json` (and `tile.json` when the package already uses it). Artifact source files stay shared; each manifest describes the same version for its own consumer. `acr publish` includes files reachable from `agent-plugin.yaml` plus matching root licenses, so Tessl manifests remain in the tagged repository but do not enter the ACR package archive.

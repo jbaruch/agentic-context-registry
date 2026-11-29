@@ -660,7 +660,7 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		put(t, root, "plugins/orbit/rules/"+name+".md", "# Rule\n", 0o644)
 		put(t, root, "plugins/orbit/hooks/"+name+".sh", "#!/bin/sh\nexit 0\n", 0o755)
 	}
-	want := []Blocker{{Path: "plugins/orbit/.tessl-plugin/plugin.json", Reason: "private: true cannot be published through public GitHub releases; set private to false or drop it"}}
+	want := []Blocker{{Path: "plugins/orbit/.tessl-plugin/plugin.json", Reason: `private: true cannot be honored because visibility of "https://github.com/destination/nebula" could not be read; confirm the repository is private or internal on GitHub, then retry`}}
 	const noticeReason = "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion"
 	want = append(want, Blocker{Path: "NOTICE", Reason: noticeReason}, Blocker{Path: "plugins/orbit/LICENSE", Reason: noticeReason})
 	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"})

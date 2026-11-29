@@ -19,9 +19,12 @@ const ReleaseMetadataAssetName = "acr-package.json"
 
 // GitHubAPIError preserves the HTTP status needed for safe immutable-release
 // race handling while retaining actionable diagnostics.
+// RateLimited records a 429, or a 403 carrying GitHub's rate-limit headers or
+// its documented secondary rate limit message.
 type GitHubAPIError struct {
-	StatusCode int
-	Message    string
+	StatusCode  int
+	Message     string
+	RateLimited bool
 }
 
 func (err *GitHubAPIError) Error() string { return err.Message }

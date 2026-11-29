@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -50,6 +51,107 @@ func TestDivergentPrivateIsAmbiguous(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatal("wrote YAML for divergent private")
+	}
+}
+
+func TestHonoredPrivateDestinationMatchesPrivateFalse(t *testing.T) {
+	t.Parallel()
+
+	repository := "https://github.com/example/alpha"
+	writePrivate := func(t *testing.T, private bool) string {
+		t.Helper()
+		root := t.TempDir()
+		plugin := alphaPlugin(false)
+		plugin["private"] = private
+		writePluginJSON(t, root, plugin)
+		writeAlphaSources(t, root)
+		return root
+	}
+	publicRoot := writePrivate(t, false)
+	if _, err := Convert(Options{PackageRoot: publicRoot}); err != nil {
+		t.Fatal(err)
+	}
+	for _, visibility := range []string{"private", "internal"} {
+		t.Run(visibility, func(t *testing.T) {
+			root := writePrivate(t, true)
+			before, err := os.ReadFile(filepath.Join(root, ".tessl-plugin", "plugin.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := Convert(Options{
+				PackageRoot:        root,
+				PrivateDestination: PrivateDestination{Repository: repository, Visibility: visibility},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Unmapped) != 0 {
+				t.Fatalf("unmapped = %#v", report.Unmapped)
+			}
+			after, err := os.ReadFile(filepath.Join(root, ".tessl-plugin", "plugin.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Fatal("honored private: true rewrote the Tessl manifest")
+			}
+			got, err := os.ReadFile(filepath.Join(root, manifest.Filename))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(filepath.Join(publicRoot, manifest.Filename))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("honored manifest = %s, want the private:false manifest %s", got, want)
+			}
+		})
+	}
+}
+
+func TestPrivateDestinationRefusesPublicAndUnverified(t *testing.T) {
+	t.Parallel()
+
+	repository := "https://github.com/example/alpha"
+	tests := []struct {
+		name        string
+		destination PrivateDestination
+		want        string
+	}{
+		{name: "public", destination: PrivateDestination{Repository: repository, Visibility: "public"}, want: `private: true cannot be honored for public repository "` + repository + `"`},
+		{name: "unread", destination: PrivateDestination{}, want: `private: true cannot be honored because visibility of "` + repository + `" could not be read; confirm the repository is private or internal on GitHub, then retry`},
+		{name: "guided", destination: PrivateDestination{Repository: repository, Guidance: "fixed guidance"}, want: `visibility of "` + repository + `" could not be read; fixed guidance`},
+		{name: "other repository guidance ignored", destination: PrivateDestination{Repository: "https://github.com/other/alpha", Guidance: "fixed guidance"}, want: "could not be read; confirm the repository"},
+		{name: "other repository", destination: PrivateDestination{Repository: "https://github.com/other/alpha", Visibility: "private"}, want: "could not be read"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			plugin := alphaPlugin(false)
+			plugin["private"] = true
+			writePluginJSON(t, root, plugin)
+			writeAlphaSources(t, root)
+			before, err := os.ReadFile(filepath.Join(root, ".tessl-plugin", "plugin.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := Convert(Options{PackageRoot: root, PrivateDestination: test.destination})
+			var conv *Error
+			if !errors.As(err, &conv) || conv.Code != CodeUnmappedField || conv.Field != "private" || !strings.Contains(conv.Message, test.want) {
+				t.Fatalf("err = %v, want %q", err, test.want)
+			}
+			if len(report.Unmapped) != 1 || !strings.Contains(report.Unmapped[0].Reason, test.want) {
+				t.Fatalf("unmapped = %#v", report.Unmapped)
+			}
+			after, err := os.ReadFile(filepath.Join(root, ".tessl-plugin", "plugin.json"))
+			if err != nil || string(after) != string(before) {
+				t.Fatal("refusal rewrote the Tessl manifest")
+			}
+			if _, statErr := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatal("refusal wrote agent-plugin.yaml")
+			}
+		})
 	}
 }
 

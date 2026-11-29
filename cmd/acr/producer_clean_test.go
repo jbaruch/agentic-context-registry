@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -434,10 +436,14 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 	}{
 		{"native-hook", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion", false},
 		{"two-native-hooks", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]},{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop2.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion", true},
-		{"private-package", `"private":true,`, ".tessl-plugin/plugin.json", "private: true cannot be published through public GitHub releases; set private to false or drop it", false},
+		{"private-package", `"private":true,`, ".tessl-plugin/plugin.json", `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, stateHome := t.TempDir(), t.TempDir()
+			var offlineEnv []string
+			if tc.name == "private-package" {
+				offlineEnv = offlineMigrationEnv(t, stateHome)
+			}
 			journeyGit(t, root, "init", "-q", "-b", "main")
 			reverify2Put(t, root, ".tessl-plugin/plugin.json", `{`+tc.field+`"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
 			reverify2Put(t, root, "hooks/stop.sh", "#!/bin/sh\nexit 0\n", 0o755)
@@ -477,7 +483,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 					if structured {
 						args = append(args, "--json")
 					}
-					stdout, stderr, exit := hostileRunBinary(t, binary, stateHome, strings.NewReader(""), args...)
+					stdout, stderr, exit := runProducerBinary(t, binary, stateHome, offlineEnv, args...)
 					if exit != 1 || stdout != "" {
 						t.Fatalf("dry=%t json=%t: exit=%d stdout=%q stderr=%q", dry, structured, exit, stdout, stderr)
 					}
@@ -567,7 +573,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				reverify2Put(t, selected, "skills/check/SKILL.md", "# Check\nRun **skills/check/missing.sh**.\n", 0o644)
 				reverify2Put(t, selected, "rules/scoped.md", "---\nalwaysApply: false\napplyTo: tessl.json — Tessl config\n---\n# Scoped\n", 0o644)
 				findings = []map[string]string{
-					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": "private: true cannot be published through public GitHub releases; set private to false or drop it"},
+					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`},
 					{"path": "plugins/orbit/skills/check/SKILL.md", "reason": `owned reference "skills/check/missing.sh**." is in an unsupported context; the file requires manual migration`},
 					{"path": "plugins/orbit/rules/scoped.md", "reason": "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"},
 				}
@@ -607,6 +613,9 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					command := exec.CommandContext(ctx, binary, args...)
 					command.Env = environmentWith("ACR_STATE_HOME", stateHome)
+					if name == "nested-combined" {
+						command.Env = offlineMigrationEnv(t, stateHome)
+					}
 					command.Stdin = strings.NewReader("")
 					stdout, stderr, exit := hostileRunCommand(t, command)
 					contextErr := ctx.Err()
@@ -739,4 +748,54 @@ func TestProducerOperationalErrorsPreserveBaseGuidance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// offlineMigrationEnv keeps a private-package refusal off GitHub and off the
+// operator's credential helpers. The fixture token is not a real credential.
+func offlineMigrationEnv(t *testing.T, stateHome string) []string {
+	t.Helper()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "offline", http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
+	return replaceEnv(environmentWith("ACR_STATE_HOME", stateHome), map[string]string{
+		"GH_TOKEN":     "fixture-token",
+		"GITHUB_TOKEN": "fixture-token",
+		"HTTP_PROXY":   proxy.URL,
+		"HTTPS_PROXY":  proxy.URL,
+		"http_proxy":   proxy.URL,
+		"https_proxy":  proxy.URL,
+		"NO_PROXY":     "",
+		"no_proxy":     "",
+	})
+}
+
+func replaceEnv(environment []string, values map[string]string) []string {
+	skip := make(map[string]bool, len(values))
+	for key := range values {
+		skip[key] = true
+	}
+	result := make([]string, 0, len(environment)+len(values))
+	for _, item := range environment {
+		key, _, _ := strings.Cut(item, "=")
+		if skip[key] {
+			continue
+		}
+		result = append(result, item)
+	}
+	for key, value := range values {
+		result = append(result, key+"="+value)
+	}
+	return result
+}
+
+func runProducerBinary(t *testing.T, binary, stateHome string, offlineEnv []string, args ...string) (string, string, int) {
+	t.Helper()
+	if offlineEnv == nil {
+		return hostileRunBinary(t, binary, stateHome, strings.NewReader(""), args...)
+	}
+	command := exec.Command(binary, args...)
+	command.Stdin = strings.NewReader("")
+	command.Env = offlineEnv
+	return hostileRunCommand(t, command)
 }
