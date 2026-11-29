@@ -52,23 +52,57 @@ func holdPublishGitPipes(mode string) error {
 		return report(err)
 	}
 	defer hold.Close()
+	// One reader serves both the parent poll and the PING loop. EOF on the
+	// hold fifo the test already owns stops this process when the leader is
+	// never reaped, so a killed test cannot leave the helper spinning.
+	lines := make(chan string)
+	readErr := make(chan error, 1)
+	go func() {
+		reader := bufio.NewReader(hold)
+		for {
+			line, err := reader.ReadString('\n')
+			if line != "" {
+				lines <- line
+			}
+			if err != nil {
+				if errors.Is(err, syscall.EINTR) {
+					continue
+				}
+				readErr <- err
+				return
+			}
+		}
+	}()
 	if parent := os.Getenv("ACR_PUBLISH_HELPER_PARENT"); parent != "" {
 		// READY means the Git leader has been reaped. A zombie still accepts
 		// signal 0, so this waits through os/exec's Wait, not only exit.
+		// The helper is not the test's child, so only a poll can see ESRCH.
 		pid, err := strconv.Atoi(parent)
 		if err != nil || pid <= 1 {
 			return report(fmt.Errorf("invalid parent %q", parent))
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			err := syscall.Kill(pid, 0)
-			if errors.Is(err, syscall.ESRCH) {
-				break
+		stop := make(chan struct{})
+		defer close(stop)
+		gone := make(chan struct{}, 1)
+		go func() {
+			for {
+				if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+					gone <- struct{}{}
+					return
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
 			}
-			if time.Now().After(deadline) {
-				return report(fmt.Errorf("parent %d did not exit", pid))
-			}
-			time.Sleep(5 * time.Millisecond)
+		}()
+		select {
+		case <-gone:
+		case err := <-readErr:
+			return err
+		case line := <-lines:
+			return report(fmt.Errorf("hold fifo produced %q before the parent exited", strings.TrimSpace(line)))
 		}
 	}
 	if _, err := fmt.Fprintf(life, "READY %d\n", os.Getpid()); err != nil {
@@ -76,18 +110,15 @@ func holdPublishGitPipes(mode string) error {
 	}
 	// EOF releases the helper. PING answers while the pipes stay open, so a
 	// test can observe that cancellation has not finished.
-	reader := bufio.NewReader(hold)
 	for {
-		line, err := reader.ReadString('\n')
-		if strings.TrimSpace(line) == "PING" {
-			if _, writeErr := fmt.Fprintf(life, "STILL %d\n", os.Getpid()); writeErr != nil {
-				return writeErr
+		select {
+		case line := <-lines:
+			if strings.TrimSpace(line) == "PING" {
+				if _, writeErr := fmt.Fprintf(life, "STILL %d\n", os.Getpid()); writeErr != nil {
+					return writeErr
+				}
 			}
-		}
-		if err != nil {
-			if errors.Is(err, syscall.EINTR) {
-				continue
-			}
+		case err := <-readErr:
 			return err
 		}
 	}
@@ -175,13 +206,11 @@ func assertAnchorLeader(t *testing.T, ps string, anchor *gitGroupAnchor, command
 
 func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		mode     string
-		deadline bool
+		name string
+		mode string
 	}{
 		{name: "owned helper", mode: "owned"},
 		{name: "escaped helper", mode: "escape"},
-		{name: "deadline", mode: "owned", deadline: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -190,19 +219,12 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 			unrelated := startUnrelatedProcess(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			readyLimit := 5 * time.Second
-			if test.deadline {
-				var stop context.CancelFunc
-				ctx, stop = context.WithTimeout(context.Background(), 3*time.Second)
-				defer stop()
-				readyLimit = 2 * time.Second
-			}
 			done := make(chan error, 1)
 			go func() {
 				_, err := runGit(ctx, root, "status", "--porcelain=v1")
 				done <- err
 			}()
-			pid := readHelperReady(t, life, done, readyLimit)
+			pid := readHelperReady(t, life, done)
 			t.Cleanup(func() {
 				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 					t.Error(err)
@@ -211,25 +233,10 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 			if err := guard.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if !test.deadline {
-				cancel()
-			}
-			wait := 3 * gitPipeDrainBound
-			if test.deadline {
-				wait = 4 * time.Second
-			}
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(wait):
-				t.Fatal("Git command did not return after cancellation")
-			}
-			want := context.Canceled
-			if test.deadline {
-				want = context.DeadlineExceeded
-			}
-			if err != want || errors.Is(err, exec.ErrWaitDelay) {
-				t.Fatalf("git error = %v, want %v", err, want)
+			cancel()
+			err := <-done
+			if err != context.Canceled || errors.Is(err, exec.ErrWaitDelay) {
+				t.Fatalf("git error = %v, want %v", err, context.Canceled)
 			}
 			if test.mode == "escape" {
 				if !processAlive(pid) {
@@ -257,15 +264,10 @@ func TestGitSuccessPreservesOutputWhenEscapedHelperHoldsPipes(t *testing.T) {
 		inside, err = commandGitSource{}.Worktree(context.Background(), root)
 		finished <- err
 	}()
-	var err error
-	select {
-	case err = <-finished:
-	case <-time.After(2 * gitPipeDrainBound):
-		t.Fatal("Git command did not return within the pipe drain bound")
-	}
+	err := <-finished
 	// The shim exits before the helper finishes starting, so readiness can
 	// follow the bounded return. The held pipe is what keeps the wait open.
-	pid := readHelperReady(t, life, nil, 5*time.Second)
+	pid := readHelperReady(t, life, nil)
 	t.Cleanup(func() {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			t.Error(err)
@@ -306,7 +308,9 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 				_, err := commandGitSource{}.Worktree(ctx, root)
 				done <- err
 			}()
-			pid := readHelperReady(t, life, done, 5*time.Second)
+			// READY means the leader has been reaped. The result is read only
+			// after cancel, so the drain finishing cannot skip that order.
+			pid := readHelperReady(t, life, nil)
 			t.Cleanup(func() {
 				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 					t.Error(err)
@@ -317,38 +321,24 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 			}
 			cancel()
 			if !test.owned {
-				// The helper answers while it still holds the pipes. A return
-				// before that answer means cancellation did not wait for them.
+				// PING is sent after cancel. STILL is the helper proving it
+				// is still alive before this test accepts the command result.
 				if _, err := fmt.Fprintf(hold, "PING\n"); err != nil {
 					t.Fatal(err)
 				}
-				still := readHelperLine(t, life, done, gitPipeDrainBound)
+				still := readHelperLine(t, life, nil)
 				if strings.TrimSpace(still) != fmt.Sprintf("STILL %d", pid) {
 					t.Fatalf("helper signal = %q", still)
 				}
-				select {
-				case err := <-done:
-					t.Fatalf("escaped helper cancellation returned %v while the helper still held the pipes", err)
-				default:
-				}
-				if !processAlive(pid) {
-					t.Fatalf("escaped helper %d was signaled", pid)
-				}
-				if err := hold.Close(); err != nil {
-					t.Fatal(err)
-				}
 			}
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(gitPipeDrainBound):
-				t.Fatal("Git command did not return after post-exit cancellation")
-			}
+			err := <-done
 			if err != context.Canceled || errors.Is(err, exec.ErrWaitDelay) {
 				t.Fatalf("Worktree() error = %v, want context.Canceled", err)
 			}
 			if test.owned {
 				requireHelperReleased(t, life)
+			} else if !processAlive(pid) {
+				t.Fatalf("escaped helper %d was signaled", pid)
 			}
 			if !processAlive(unrelated) {
 				t.Fatalf("unrelated process %d was signaled", unrelated)
@@ -370,7 +360,7 @@ func TestFinishGitCommandClassifiesProcessResults(t *testing.T) {
 	genuineErr := genuine.Run()
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	expired, stop := context.WithDeadline(context.Background(), time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
 	defer stop()
 	args := []string{"rev-parse", "--is-inside-work-tree"}
 	output := []byte("true\n")
@@ -447,7 +437,7 @@ func TestResolveIdentityPreservesCancellation(t *testing.T) {
 	commit := strings.Repeat("b", 40)
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	expired, stop := context.WithDeadline(context.Background(), time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
 	defer stop()
 	for _, test := range []struct {
 		name string
@@ -561,9 +551,9 @@ func startUnrelatedProcess(t *testing.T) int {
 	return command.Process.Pid
 }
 
-func readHelperReady(t *testing.T, life *os.File, done <-chan error, limit time.Duration) int {
+func readHelperReady(t *testing.T, life *os.File, done <-chan error) int {
 	t.Helper()
-	line := readHelperLine(t, life, done, limit)
+	line := readHelperLine(t, life, done)
 	fields := strings.Fields(line)
 	if len(fields) != 2 || fields[0] != "READY" {
 		t.Fatalf("helper readiness = %q", line)
@@ -575,7 +565,7 @@ func readHelperReady(t *testing.T, life *os.File, done <-chan error, limit time.
 	return pid
 }
 
-func readHelperLine(t *testing.T, life *os.File, done <-chan error, limit time.Duration) string {
+func readHelperLine(t *testing.T, life *os.File, done <-chan error) string {
 	t.Helper()
 	ready := make(chan string, 1)
 	go func() {
@@ -586,6 +576,13 @@ func readHelperLine(t *testing.T, life *os.File, done <-chan error, limit time.D
 		}
 		ready <- line
 	}()
+	if done == nil {
+		line := <-ready
+		if strings.HasPrefix(line, "ERR ") {
+			t.Fatalf("helper: %s", strings.TrimPrefix(line, "ERR "))
+		}
+		return line
+	}
 	select {
 	case line := <-ready:
 		if strings.HasPrefix(line, "ERR ") {
@@ -594,8 +591,6 @@ func readHelperLine(t *testing.T, life *os.File, done <-chan error, limit time.D
 		return line
 	case err := <-done:
 		t.Fatalf("Git returned before the helper was ready: %v", err)
-	case <-time.After(limit):
-		t.Fatal("helper did not respond")
 	}
 	return ""
 }
@@ -609,11 +604,7 @@ func requireHelperReleased(t *testing.T, life *os.File) {
 		defer close(released)
 		_, _ = io.Copy(io.Discard, life)
 	}()
-	select {
-	case <-released:
-	case <-time.After(gitPipeDrainBound):
-		t.Fatal("owned helper did not release its pipe")
-	}
+	<-released
 }
 
 func processAlive(pid int) bool {

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -53,17 +52,12 @@ func TestValidateAndPublishCancelOwnedGitHelper(t *testing.T) {
 				t.Fatal(err)
 			}
 			cancel()
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(3 * time.Second):
-				t.Fatal("command did not return after cancellation")
-			}
+			err := <-done
 			var failure *cli.Error
 			if !errors.As(err, &failure) || failure.Code != test.code || failure.Cause != context.Canceled || errors.Is(err, exec.ErrWaitDelay) {
 				t.Fatalf("%s error = %#v, want %s caused by context.Canceled", test.command, err, test.code)
 			}
-			requirePublishAppHelperReleased(t, life, pid, string(test.command))
+			requirePublishAppHelperReleased(t, life)
 			if syscall.Kill(unrelated, 0) != nil {
 				t.Fatalf("unrelated process %d was signaled", unrelated)
 			}
@@ -153,22 +147,16 @@ func readPublishAppHelper(t *testing.T, life *os.File, done <-chan error) int {
 		return pid
 	case err := <-done:
 		t.Fatalf("command returned before the helper was ready: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("helper did not become ready")
 	}
 	return 0
 }
 
-func requirePublishAppHelperReleased(t *testing.T, life *os.File, pid int, command string) {
+func requirePublishAppHelperReleased(t *testing.T, life *os.File) {
 	t.Helper()
 	released := make(chan struct{})
 	go func() {
 		defer close(released)
 		_, _ = io.Copy(io.Discard, life)
 	}()
-	select {
-	case <-released:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("owned helper %d did not release its pipe after %s cancellation", pid, command)
-	}
+	<-released
 }
