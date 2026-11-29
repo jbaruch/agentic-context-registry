@@ -139,6 +139,117 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 	}
 }
 
+func TestGitSuccessPreservesOutputWhenEscapedHelperHoldsPipes(t *testing.T) {
+	root := t.TempDir()
+	lifePath, holdPath, life, guard := heldPipeFixtures(t)
+	writePublishGitShim(t, "success", lifePath, holdPath)
+	unrelated := startUnrelatedProcess(t)
+	finished := make(chan error, 1)
+	started := time.Now()
+	var inside bool
+	go func() {
+		var err error
+		inside, err = commandGitSource{}.Worktree(context.Background(), root)
+		finished <- err
+	}()
+	var err error
+	select {
+	case err = <-finished:
+	case <-time.After(2 * gitPipeDrainBound):
+		t.Fatal("Git command did not return within the pipe drain bound")
+	}
+	elapsed := time.Since(started)
+	// The shim exits before the helper finishes starting, so readiness can
+	// follow the bounded return. The held pipe is what keeps the wait open.
+	pid := readHelperReady(t, life, nil, 5*time.Second)
+	t.Cleanup(func() {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Error(err)
+		}
+	})
+	if err := guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || !inside || errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("Worktree() = (%t, %v) after %s, want a successful worktree", inside, err, elapsed)
+	}
+	if elapsed < gitPipeDrainBound/2 || elapsed >= 2*gitPipeDrainBound {
+		t.Fatalf("successful Git command took %s, want it bounded by the pipe drain", elapsed)
+	}
+	if helperClosedLife(life) || !processAlive(pid) {
+		t.Fatalf("escaped helper %d is not still holding its pipe", pid)
+	}
+	if !processAlive(unrelated) {
+		t.Fatalf("unrelated process %d was signaled", unrelated)
+	}
+}
+
+func TestFinishGitCommandClassifiesProcessResults(t *testing.T) {
+	success := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := success.Run(); err != nil {
+		t.Fatal(err)
+	}
+	failed := exec.Command("/bin/sh", "-c", "exit 3")
+	if err := failed.Run(); err == nil {
+		t.Fatal("failing fixture exited 0")
+	}
+	genuine := exec.Command("/bin/sh", "-c", "exit 2")
+	genuineErr := genuine.Run()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	args := []string{"rev-parse", "--is-inside-work-tree"}
+	output := []byte("true\n")
+
+	got, err := finishGitCommand(context.Background(), success, output, "", nil, args)
+	if err != nil || string(got) != string(output) {
+		t.Fatalf("clean exit = %q, %v", got, err)
+	}
+	got, err = finishGitCommand(context.Background(), success, output, "", exec.ErrWaitDelay, args)
+	if err != nil || string(got) != string(output) || errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("successful drain = %q, %v, want the complete stdout", got, err)
+	}
+	for _, test := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{name: "canceled", ctx: canceled, want: context.Canceled},
+		{name: "deadline", ctx: expired, want: context.DeadlineExceeded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := finishGitCommand(test.ctx, success, output, "", exec.ErrWaitDelay, args)
+			var failure *gitError
+			if err != test.want || errors.As(err, &failure) || errors.Is(err, exec.ErrWaitDelay) {
+				t.Fatalf("finishGitCommand() = %v, want %v", err, test.want)
+			}
+		})
+	}
+	_, err = finishGitCommand(context.Background(), genuine, nil, "fatal: synthetic git failure", genuineErr, []string{"status"})
+	var failure *gitError
+	if err == context.Canceled || !errors.As(err, &failure) || failure.exitCode != 2 || failure.diagnostic != "fatal: synthetic git failure" || errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("genuine exit = %v, want exit 2", err)
+	}
+	_, err = finishGitCommand(context.Background(), failed, []byte("partial"), "", exec.ErrWaitDelay, []string{"cat-file", "blob", "abc"})
+	if !errors.As(err, &failure) || failure.exitCode != -1 || !errors.Is(err, exec.ErrWaitDelay) || !strings.Contains(failure.diagnostic, "incomplete") || strings.Contains(failure.diagnostic, "fsck") || strings.Contains(failure.diagnostic, "integrity") {
+		t.Fatalf("uncertain output = %v", err)
+	}
+	access := gitAccessError(context.Background(), "read Git blob", err)
+	var refusal *Error
+	if !errors.As(access, &refusal) || refusal.Code != CodeGitAccess || strings.Contains(access.Error(), "fsck") || strings.Contains(access.Error(), "integrity") || !strings.Contains(access.Error(), "incomplete") {
+		t.Fatalf("gitAccessError() = %v, want incomplete output without integrity advice", access)
+	}
+	identity := gitCommandFailure(context.Background(), "resolve Git HEAD", "publish from a committed package repository", err)
+	if !errors.As(identity, &refusal) || refusal.Code != CodeGitAccess || strings.Contains(identity.Error(), "committed package repository") || !strings.Contains(identity.Error(), "incomplete") {
+		t.Fatalf("identity failure = %v, want the incomplete-output diagnostic", identity)
+	}
+	_, err = finishGitCommand(context.Background(), nil, []byte("x"), "", exec.ErrWaitDelay, args)
+	if !errors.As(err, &failure) || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("missing process = %v, want incomplete output", err)
+	}
+}
+
 func TestGitFailureStaysStructuredWithoutCancellation(t *testing.T) {
 	root := t.TempDir()
 	writePublishGitShim(t, "fail", "", "")
@@ -231,9 +342,14 @@ func writePublishGitShim(t *testing.T, mode, lifePath, holdPath string) {
 	}
 	shimDir := t.TempDir()
 	var script string
-	if mode == "fail" {
+	switch mode {
+	case "fail":
 		script = "#!/bin/bash\nset -euo pipefail\nprintf 'fatal: synthetic git failure\\n' >&2\nexit 2\n"
-	} else {
+	case "success":
+		// The helper inherits stdout, leaves the process group, and writes nothing there.
+		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\ntrap '' HUP\nprintf 'true\\n'\nexport ACR_PUBLISH_HELPER_MODE=escape\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nexit 0\n",
+			strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin))
+	default:
 		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\nexport ACR_PUBLISH_HELPER_MODE=%s\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nwait\n",
 			strconv.Quote(mode), strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin))
 	}

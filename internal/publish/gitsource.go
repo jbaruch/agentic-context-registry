@@ -237,10 +237,21 @@ func packageListing(ctx context.Context, root string, source gitSource) (manifes
 }
 
 func gitAccessError(ctx context.Context, action string, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+	return gitCommandFailure(ctx, action, "verify repository access and integrity (git fsck), then retry", err)
+}
+
+// gitCommandFailure records one Git failure. Cancellation stays the context
+// error. Integrity advice applies to a command Git itself failed. A drain that
+// ends without a successful exit did not produce a trustworthy result, so the
+// diagnostic names that incomplete output instead.
+func gitCommandFailure(ctx context.Context, action, advice string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
-	return publishError(CodeGitAccess, "%s: %v; verify repository access and integrity (git fsck), then retry", action, err)
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return publishError(CodeGitAccess, "%s: %v", action, err)
+	}
+	return publishError(CodeGitAccess, "%s: %v; %s", action, err, advice)
 }
 
 func readTreeFiles(ctx context.Context, root string, identity Identity, value manifest.Manifest, source gitSource) ([]File, error) {
@@ -397,22 +408,42 @@ func runGitEnv(ctx context.Context, root string, environment []string, args ...s
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		diagnostic := strings.TrimSpace(stderr.String())
-		if diagnostic == "" {
-			diagnostic = err.Error()
-		}
-		failure := &gitError{args: args, exitCode: -1, diagnostic: diagnostic, cause: err}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			failure.exitCode = exit.ExitCode()
-		}
-		return nil, failure
+	return finishGitCommand(ctx, command, output, stderr.String(), err, args)
+}
+
+// finishGitCommand classifies one finished Git process. The copied stdout of a
+// successful exit is complete: the pipe copy is blocked only after it has
+// taken every byte already written, and WaitDelay then reports ErrWaitDelay
+// because a helper still holds the pipe. Cancellation stays the context error.
+// ErrWaitDelay without a successful exit leaves those bytes incomplete.
+func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, stderr string, err error, args []string) ([]byte, error) {
+	if err == nil {
+		return output, nil
 	}
-	return output, nil
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		if command != nil && command.ProcessState != nil && command.ProcessState.Success() {
+			return output, nil
+		}
+		return nil, &gitError{
+			args:       args,
+			exitCode:   -1,
+			diagnostic: "output closed before EOF without a successful Git exit, so the captured bytes are incomplete; check core.fsmonitor and retry",
+			cause:      err,
+		}
+	}
+	diagnostic := strings.TrimSpace(stderr)
+	if diagnostic == "" {
+		diagnostic = err.Error()
+	}
+	failure := &gitError{args: args, exitCode: -1, diagnostic: diagnostic, cause: err}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		failure.exitCode = exit.ExitCode()
+	}
+	return nil, failure
 }
 
 // signalOwnedGitGroup signals the process group created for one Git command.
