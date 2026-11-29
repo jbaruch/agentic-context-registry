@@ -94,7 +94,7 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | Symptom | Exit | Error code | Remedy | Owning page |
 | --- | --- | --- | --- | --- |
 | The release archive fails adapter apply or idempotence verification | 1 | `adapter_realization_failed` | Run `acr realize --dry-run` in a fresh fixture and correct the package | [Publishing](publishing.md#publish-a-package) |
-| One selected adapter does not support an artifact or event | 4 | `unsupported_adapter_capability` | Remove the unsupported selection or artifact, then run `acr realize --dry-run` | [Capability preflight](adapters.md#capability-preflight) |
+| One selected adapter does not support an artifact or event, or Grok would run a Claude Code or Cursor hook or show a skill twice | 4 | `unsupported_adapter_capability` | Remove the unsupported selection or artifact, then run `acr realize --dry-run` | [Capability preflight](adapters.md#capability-preflight) |
 | A generated hook or script lacks executable mode | 4 | `invalid_executable_mode` | Restore executable mode in the package, then run `acr realize --dry-run` | [Native adapters](adapters.md#native-adapters) |
 | A native event spelling is invalid for its adapter | 4 | `invalid_native_event` | Correct the package event, then run `acr realize --dry-run` | [Native adapters](adapters.md#native-adapters) |
 | A user hook makes Antigravity skip `.agent/hooks.json` | 4 | `realization_conflict` | The message contains `invalid_native_event`. Correct the named user hook, then run `acr realize --dry-run` | [Antigravity](adapters.md#antigravity) |
@@ -170,7 +170,7 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `lossy` | Producer or consumer normalization has information with no v1 ACR field. |
 | `no-version-control` | Finalization tracking checks do not apply outside a Git worktree. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. |
-| `adapter_hook_skipped` | Antigravity skipped a hook event with no native equivalent. Select Claude Code, Codex or Cursor to deliver that event. If both Claude Code and Cursor are configured, remove one before the full realization. Grok skips every hook because the measured grok 1.0.92 session did not run the project hook. Rules and skills from that package still realize. |
+| `adapter_hook_skipped` | Antigravity skipped a hook event with no native equivalent. Select Claude Code, Codex or Cursor to deliver that event. If both Claude Code and Cursor are configured, remove one before the full realization. ACR writes no Grok hook because no Grok session has been seen running a project hook. Rules and skills from that package still realize. Beside Claude Code or Cursor, Grok refuses package hooks instead; see [Grok](adapters.md#grok). |
 | `shared_file_requires_commit` | A generated target became authoritative shared source and should be committed. |
 | `stale_transaction_staging` | An incomplete staging directory exists; only a mutating command under the project claim removes it. |
 | `tessl_not_installed` | No Tessl installation remains; migration has nothing to change. |

@@ -99,7 +99,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {
 				continue
 			}
-			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(ownerAdapter))
+			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(adapters, ownerAdapter))
 			if err != nil {
 				return nil, err
 			}
@@ -237,16 +237,19 @@ func sortedPackages(packages []Package) []Package {
 // instruction host. A rule that names a bundled helper resolves against the
 // tree the host's owning adapter installs; when Claude and Codex share one
 // host, every client reading it reaches the owner's tree by the same
-// project-relative path, so one contribution stays reachable to both.
-func nativeSkillsRoot(adapterID string) string {
-	switch adapterID {
-	case "codex":
-		return ".codex/skills"
-	case "grok":
-		return ".grok/skills"
-	default:
-		return ".claude/skills"
+// project-relative path, so one contribution stays reachable to both. An
+// owner that keeps another agent's tree, as Grok does, names it through
+// SkillsRoot.
+func nativeSkillsRoot(adapters []Adapter, adapterID string) string {
+	for _, candidate := range adapters {
+		if rooted, ok := candidate.(interface{ SkillsRoot() string }); ok && candidate.Descriptor().ID == adapterID {
+			return rooted.SkillsRoot()
+		}
 	}
+	if adapterID == "codex" {
+		return ".codex/skills"
+	}
+	return ".claude/skills"
 }
 
 func renderRuleBundle(pkg Package, references SkillReferences) ([]byte, error) {

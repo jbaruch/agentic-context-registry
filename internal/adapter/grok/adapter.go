@@ -1,6 +1,6 @@
 // Package grok realizes rules and skills for the Grok CLI.
-// Hook commands are not written: grok 1.0.92's measured headless session
-// did not run the project hook, and grok help does not show --trust.
+// Hook commands are not written: the only measured grok 1.0.92 session ran
+// in an untrusted folder, so no project hook ran and none was verified.
 package grok
 
 import (
@@ -18,18 +18,24 @@ import (
 const (
 	adapterID      = "grok"
 	adapterVersion = "1.0.0"
-	skillsRoot     = ".grok/skills"
+	// SkillsRoot is Grok's own skill tree.
+	SkillsRoot = ".grok/skills"
 	// configPath is the project marker grok inspect reported as a config layer.
 	configPath = ".grok/config.toml"
 )
 
-// Adapter renders Grok CLI rules and skills. Skills is false when
-// claude-code realizes in the same run: Grok also loads .claude/skills, and
-// grok 1.0.92 inspect listed a skill twice when ACR wrote it to both trees.
-type Adapter struct{ Skills bool }
+// Adapter renders Grok CLI rules and skills. Skills is the one skill tree
+// Grok shows. Grok also loads .claude/skills, .cursor/skills and
+// .agents/skills, and grok 1.0.92 inspect listed an ACR skill once per tree,
+// so when another agent writes one of those trees Skills names it and this
+// adapter writes no copy of its own.
+type Adapter struct{ Skills string }
 
 // New returns the Grok adapter that writes its own skill tree.
-func New() Adapter { return Adapter{Skills: true} }
+func New() Adapter { return Adapter{Skills: SkillsRoot} }
+
+// SkillsRoot is the tree a Grok-owned instruction block links skills to.
+func (candidate Adapter) SkillsRoot() string { return candidate.Skills }
 
 func (Adapter) Descriptor() adapter.Descriptor {
 	return adapter.Descriptor{ID: adapterID, Version: adapterVersion, Boundary: adapter.CurrentBoundaryVersion}
@@ -77,7 +83,7 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 }
 
 func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
-	return adapter.ValidateFileProjection(request, skillsRoot)
+	return adapter.ValidateFileProjection(request, SkillsRoot)
 }
 
 type skillFile struct {
@@ -90,11 +96,11 @@ type skillFile struct {
 // skillFiles is the one skill projection Plan and Render both emit.
 func (candidate Adapter) skillFiles(packages []adapter.Package) ([]skillFile, error) {
 	var files []skillFile
-	if !candidate.Skills {
+	if candidate.Skills != SkillsRoot {
 		return nil, nil
 	}
 	for _, pkg := range sortedPackages(packages) {
-		references, err := adapter.PackageSkillReferences(pkg, skillsRoot)
+		references, err := adapter.PackageSkillReferences(pkg, SkillsRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +123,7 @@ func (candidate Adapter) skillFiles(packages []adapter.Package) ([]skillFile, er
 				}
 				files = append(files, skillFile{
 					owner:   adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					target:  path.Join(skillsRoot, name, relative),
+					target:  path.Join(SkillsRoot, name, relative),
 					mode:    mode,
 					content: adapter.RebasePackageReferences(file.Content, references),
 				})

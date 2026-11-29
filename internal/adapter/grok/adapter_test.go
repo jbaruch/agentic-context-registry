@@ -10,6 +10,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -17,20 +18,20 @@ import (
 
 // Probe of grok 1.0.92 (b06756fd6256). One `grok -p --max-turns 1 --no-memory`
 // ran from the nested directory of a disposable git repository whose root was
-// neither /tmp nor the home directory. `grok help` does not list --trust, so
-// the flag was not passed. SessionStart command
+// neither /tmp nor the home directory. SessionStart command
 // ${CLAUDE_PROJECT_DIR}/nested/.grok/hooks/dup.sh was written in both
 // nested .claude/settings.json and nested .grok/hooks/session.json, plus the
-// bare command relhook beside that JSON file. The fixture log was not created:
-// the duplicate command ran 0 times and no pwd, CLAUDE_PROJECT_DIR or argv was
-// recorded.
+// bare command relhook beside that JSON file. The fixture log was not created.
+// grok inspect recorded projectTrusted false, and the vendor guide says a
+// headless run skips project hooks in an untrusted folder, so the probe shows
+// the trust gate: no project hook ran and none was verified.
 func TestGrokHookProbePinsUnrunProjectHook(t *testing.T) {
 	project := t.TempDir()
 	intents, notices := runRealize(t, project, []adapter.Adapter{New()}, []adapter.Package{hookPackage(t)})
 	if len(notices) != 1 {
 		t.Fatalf("notices = %#v, want one hook skip", notices)
 	}
-	if notices[0].Code != adapter.CodeHookSkipped || !strings.Contains(notices[0].Message, "this CLI session did not run the project hook") {
+	if notices[0].Code != adapter.CodeHookSkipped || !strings.Contains(notices[0].Message, "ACR writes no Grok hook") || !strings.Contains(notices[0].Message, "Claude Code or Cursor copy") {
 		t.Fatalf("notice = %#v", notices[0])
 	}
 	for _, intent := range intents {
@@ -86,6 +87,9 @@ func TestGrokRealizeRulesAndSkills(t *testing.T) {
 	if !strings.Contains(string(agents.Content), "# Always") {
 		t.Fatalf("instruction host missing rule body:\n%s", agents.Content)
 	}
+	if !strings.Contains(string(agents.Content), "See .grok/skills/acr__example__pkg__guide/SKILL.md") {
+		t.Fatalf("instruction host skill link:\n%s", agents.Content)
+	}
 	skill := mustIntent(t, intents, ".grok/skills/acr__example__pkg__guide/SKILL.md")
 	if !strings.Contains(string(skill.Content), ".grok/skills/acr__example__pkg__guide/SKILL.md") {
 		t.Fatalf("skill reference = %q", skill.Content)
@@ -122,9 +126,10 @@ func TestGrokWithClaudeKeepsClaudeHostBytes(t *testing.T) {
 	alone := t.TempDir()
 	both := t.TempDir()
 	claudeIntents, _ := runRealize(t, alone, []adapter.Adapter{claudecode.New()}, []adapter.Package{pkg})
-	// realizeapp turns Skills off beside claude-code: grok 1.0.92 inspect
-	// listed an ACR skill twice when it existed in .grok and .claude.
-	combined, notices := runRealize(t, both, []adapter.Adapter{claudecode.New(), Adapter{}}, []adapter.Package{pkg})
+	// realizeapp points Skills at .claude/skills beside claude-code: grok
+	// 1.0.92 inspect listed an ACR skill twice when it existed in .grok and
+	// .claude.
+	combined, notices := runRealize(t, both, []adapter.Adapter{claudecode.New(), Adapter{Skills: ".claude/skills"}}, []adapter.Package{pkg})
 	if len(notices) != 0 {
 		t.Fatalf("notices = %#v", notices)
 	}
@@ -144,6 +149,40 @@ func TestGrokWithClaudeKeepsClaudeHostBytes(t *testing.T) {
 		if strings.HasPrefix(intent.Path, ".grok/") {
 			t.Fatalf("grok beside claude-code wrote %s", intent.Path)
 		}
+	}
+}
+
+// Grok also loads .cursor/skills and .agents/skills. When it keeps one of
+// those trees it writes no .grok copy, and the AGENTS.md block it owns links
+// to the kept tree.
+func TestGrokKeptSkillTreeOwnsInstructionLinks(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		natives []adapter.Adapter
+		tree    string
+		skill   string
+	}{
+		{name: "cursor", natives: []adapter.Adapter{cursor.New(), Adapter{Skills: ".cursor/skills"}}, tree: ".cursor/skills", skill: ".cursor/skills/acr__example__pkg__guide/SKILL.md"},
+		{name: "shared", natives: []adapter.Adapter{Adapter{Skills: ".agents/skills"}}, tree: ".agents/skills"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			intents, notices := runRealize(t, t.TempDir(), test.natives, []adapter.Package{ruleSkillPackage(t)})
+			if len(notices) != 0 {
+				t.Fatalf("notices = %#v", notices)
+			}
+			agents := mustIntent(t, intents, "AGENTS.md")
+			if !strings.Contains(string(agents.Content), "See "+test.tree+"/acr__example__pkg__guide/SKILL.md") {
+				t.Fatalf("AGENTS.md does not link to %s:\n%s", test.tree, agents.Content)
+			}
+			if test.skill != "" {
+				mustIntent(t, intents, test.skill)
+			}
+			for _, intent := range intents {
+				if strings.HasPrefix(intent.Path, ".grok/") {
+					t.Fatalf("grok keeping %s wrote %s", test.tree, intent.Path)
+				}
+			}
+		})
 	}
 }
 
@@ -227,7 +266,7 @@ func intentPaths(intents []realize.Intent) []string {
 func ruleSkillPackage(t *testing.T) adapter.Package {
 	t.Helper()
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "rules", "always.md"), "---\nglobs: \"*.go\"\nalwaysApply: false\n---\n# Always\n")
+	writeFile(t, filepath.Join(root, "rules", "always.md"), "---\nglobs: \"*.go\"\nalwaysApply: false\n---\n# Always\n\nSee skills/guide/SKILL.md\n")
 	writeFile(t, filepath.Join(root, "skills", "guide", "SKILL.md"), "# Guide\n\nSee skills/guide/SKILL.md\n")
 	return adapter.Package{
 		Source: "github:example/pkg",

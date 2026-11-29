@@ -34,7 +34,7 @@ Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. Th
 | `cursor` | `1.1.0` | Yes | Yes | Yes | Yes |
 | `grok` | `1.0.0` | Yes | Yes | No | No |
 
-The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok realizes rules and skills, refuses scripts, and skips hooks with a notice. **Version** tracks changes to the file formats each adapter writes. For example, the Claude Code adapter writes files under `.claude/` and a block in `CLAUDE.md`. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
+The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok realizes rules and skills, refuses scripts, and skips hooks with a notice. Beside Claude Code or Cursor it refuses package hooks, because Grok would also run their copy and ACR cannot make that copy enforce in Grok. **Version** tracks changes to the file formats each adapter writes. For example, the Claude Code adapter writes files under `.claude/` and a block in `CLAUDE.md`. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
 ### Deferred capabilities
 

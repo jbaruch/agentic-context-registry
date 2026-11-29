@@ -174,7 +174,9 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		agentIDs = append(agentIDs, state.Project.Agents...)
 	}
 	ownsShared := coversConfiguredAgents(agentIDs, state.Project.Agents)
-	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared)
+	projectAgents := append(slices.Clone(agentIDs), state.Project.Agents...)
+	grokTrees := grokSkillTrees(projectAgents, state.Project.SharedSkills)
+	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, grokTrees)
 	if err != nil {
 		return Result{}, err
 	}
@@ -284,6 +286,11 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		}
 		cleanups = append(cleanups, cleanup)
 		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
+	}
+	// The generated freshness hook is added after this check: it only reports
+	// stale packages and guards nothing.
+	if err := refuseGrokOverlap(projectAgents, grokTrees, packages); err != nil {
+		return Result{}, err
 	}
 	if hookPackage, present := freshness.HookPackage(policy); present {
 		packages = append(packages, hookPackage)
@@ -543,15 +550,15 @@ func coversConfiguredAgents(selected, configured []string) bool {
 }
 
 // refuseGrokWithoutHostAgents stops an --agent subset that selects grok but
-// omits configured claude-code or codex. Grok reads the instruction host and
-// skill tree those agents write, so a Grok-only run would write a second
-// managed block into their host and fail with marker_conflict.
+// omits configured claude-code, codex or cursor. Grok reads the instruction
+// host, skill tree and hook files those agents write, so a Grok-only run would
+// write a second managed block into their host or a second skill copy.
 func refuseGrokWithoutHostAgents(selected, configured []string) error {
 	if !slices.Contains(selected, "grok") {
 		return nil
 	}
 	var missing []string
-	for _, id := range []string{"claude-code", "codex"} {
+	for _, id := range []string{"claude-code", "codex", "cursor"} {
 		if slices.Contains(configured, id) && !slices.Contains(selected, id) {
 			missing = append(missing, id)
 		}
@@ -562,7 +569,52 @@ func refuseGrokWithoutHostAgents(selected, configured []string) error {
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent grok also needs %s because Grok reads the files that agent realizes; run without --agent or add --agent %s", strings.Join(missing, " and "), strings.Join(missing, " --agent "))}
 }
 
-func selectAdapters(agentIDs []string, sharedSkills bool) ([]adapter.Adapter, []string, error) {
+// grokSkillTrees lists the skill trees that other agents or the shared
+// surface write and that Grok also loads. grok 1.0.92 inspect listed an ACR
+// skill once per tree, so Grok keeps one of them instead of its own.
+func grokSkillTrees(agents []string, sharedSkills bool) []string {
+	var trees []string
+	if slices.Contains(agents, "claude-code") {
+		trees = append(trees, ".claude/skills")
+	}
+	if slices.Contains(agents, "cursor") {
+		trees = append(trees, ".cursor/skills")
+	}
+	if sharedSkills {
+		trees = append(trees, realize.SharedSurfaceRoot)
+	}
+	return trees
+}
+
+// refuseGrokOverlap stops realization before any write when a project that
+// uses Grok would get package output Grok cannot use as intended. Grok runs
+// the hooks in .claude/settings.json and .cursor/hooks.json from the git root
+// and lets the call proceed when a hook cannot start, so a nested project's
+// guard fails open there; no Grok session has been seen running an ACR hook.
+// Two skill trees Grok loads would show every skill twice.
+func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) error {
+	if !slices.Contains(agents, "grok") {
+		return nil
+	}
+	var hooks, skills []adapter.UnsupportedCombination
+	for _, pkg := range packages {
+		for _, hook := range pkg.Manifest.Artifacts.Hooks {
+			hooks = append(hooks, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: hook.ID, Kind: adapter.ArtifactHook, Event: hook.Event})
+		}
+		for _, skill := range pkg.Manifest.Artifacts.Skills {
+			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
+		}
+	}
+	if len(hooks) != 0 && (slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")) {
+		return fmt.Errorf("%w. Grok also runs the Claude Code and Cursor hooks ACR writes, from the git root, and lets the call proceed when one cannot start, so ACR cannot make these hooks enforce in Grok. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+	}
+	if len(skills) != 0 && len(skillTrees) > 1 {
+		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(skillTrees, " and "))
+	}
+	return nil
+}
+
+func selectAdapters(agentIDs []string, sharedSkills bool, grokTrees []string) ([]adapter.Adapter, []string, error) {
 	if len(agentIDs) == 0 {
 		return nil, nil, fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
 	}
@@ -584,7 +636,11 @@ func selectAdapters(agentIDs []string, sharedSkills bool) ([]adapter.Adapter, []
 		case "cursor":
 			adapters = append(adapters, cursor.New())
 		case "grok":
-			adapters = append(adapters, grok.Adapter{Skills: !slices.Contains(ids, "claude-code")})
+			skills := grok.SkillsRoot
+			if len(grokTrees) != 0 {
+				skills = grokTrees[0]
+			}
+			adapters = append(adapters, grok.Adapter{Skills: skills})
 		default:
 			return nil, nil, fmt.Errorf("unsupported agent adapter %q; use claude-code, codex, cursor, antigravity, or grok", id)
 		}
