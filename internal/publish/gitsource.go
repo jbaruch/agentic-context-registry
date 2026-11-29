@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -397,31 +398,101 @@ func runGit(ctx context.Context, root string, args ...string) ([]byte, error) {
 const gitPipeDrainBound = time.Second
 
 func runGitEnv(ctx context.Context, root string, environment []string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// os/exec reaps Git before this drain ends and then stops calling Cancel.
+	// The anchor stays unreaped, so a cancellation in that window still
+	// signals the group Git joined and cannot name a reused pid.
+	anchor, err := startGitGroupAnchor()
+	if err != nil {
+		return nil, err
+	}
+	defer anchor.release()
 	commandArgs := append([]string{"--no-replace-objects", "-C", root}, args...)
 	command := exec.CommandContext(ctx, "git", commandArgs...)
 	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"), environment...)
-	// The new group contains only this Git command and descendants that stay
-	// in it. Cancellation signals that group, not the caller's group.
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return signalOwnedGitGroup(command.Process) }
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: anchor.command.Process.Pid}
+	command.Cancel = func() error { return anchor.signal() }
 	command.WaitDelay = gitPipeDrainBound
+	stop := context.AfterFunc(ctx, func() { _ = anchor.signal() })
+	defer stop()
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
 	return finishGitCommand(ctx, command, output, stderr.String(), err, args)
 }
 
-// finishGitCommand classifies one finished Git process. The copied stdout of a
-// successful exit is complete: the pipe copy is blocked only after it has
-// taken every byte already written, and WaitDelay then reports ErrWaitDelay
-// because a helper still holds the pipe. Cancellation stays the context error.
-// ErrWaitDelay without a successful exit leaves those bytes incomplete.
-func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, stderr string, err error, args []string) ([]byte, error) {
-	if err == nil {
-		return output, nil
+// gitGroupAnchor is the leader of the process group for one Git command.
+// Helpers that do not leave the group remain members after Git exits. release
+// reaps the leader; signal refuses to run after that reap.
+type gitGroupAnchor struct {
+	command  *exec.Cmd
+	writer   *os.File
+	mu       sync.Mutex
+	released bool
+}
+
+func startGitGroupAnchor() (*gitGroupAnchor, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
 	}
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		reader.Close()
+		writer.Close()
+		return nil, err
+	}
+	command := exec.Command("/bin/cat")
+	command.Stdin = reader
+	command.Stdout = null
+	command.Stderr = null
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := command.Start(); err != nil {
+		reader.Close()
+		writer.Close()
+		null.Close()
+		return nil, err
+	}
+	reader.Close()
+	null.Close()
+	return &gitGroupAnchor{command: command, writer: writer}, nil
+}
+
+func (anchor *gitGroupAnchor) signal() error {
+	anchor.mu.Lock()
+	defer anchor.mu.Unlock()
+	if anchor.released {
+		return os.ErrProcessDone
+	}
+	return signalOwnedGitGroup(anchor.command.Process)
+}
+
+func (anchor *gitGroupAnchor) release() {
+	anchor.mu.Lock()
+	anchor.released = true
+	writer := anchor.writer
+	command := anchor.command
+	anchor.mu.Unlock()
+	writer.Close()
+	// The anchor's status is not the Git result. Cancellation kills it on purpose.
+	_ = command.Wait()
+}
+
+// finishGitCommand classifies one finished Git process. Cancellation that is
+// already done wins, including when a helper closes the pipes after Git exits
+// and Output returns the copied bytes with a nil error. Otherwise the copied
+// stdout of a successful exit is complete: the pipe copy is blocked only after
+// it has taken every byte already written, and WaitDelay then reports
+// ErrWaitDelay because a helper still holds the pipe. ErrWaitDelay without a
+// successful exit leaves those bytes incomplete.
+func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, stderr string, err error, args []string) ([]byte, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
+	}
+	if err == nil {
+		return output, nil
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		if command != nil && command.ProcessState != nil && command.ProcessState.Success() {
@@ -446,8 +517,8 @@ func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, std
 	return nil, failure
 }
 
-// signalOwnedGitGroup signals the process group created for one Git command.
-// Setpgid makes that command the group leader, so the group id is its pid.
+// signalOwnedGitGroup signals the process group whose leader is process.
+// Setpgid makes that process the leader, so the group id is its pid.
 // Kill(-1) would signal every process the caller may signal, so a missing or
 // implausible pid is refused instead of being negated.
 func signalOwnedGitGroup(process *os.Process) error {
