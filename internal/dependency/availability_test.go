@@ -167,6 +167,7 @@ func TestRepositoryVisibilityReadsTheRepositoryResource(t *testing.T) {
 		{name: "missing credential 401", status: 401, noToken: true, wantStatus: 401, wantErr: "gh auth login", wantFailure: VisibilityCredentialMissing},
 		{name: "primary rate limit", status: 403, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, wantStatus: 403, wantErr: "access denied", wantFailure: VisibilityRateLimited},
 		{name: "secondary rate limit", status: 403, header: http.Header{"Retry-After": {"60"}}, noToken: true, wantStatus: 403, wantErr: "access denied", wantFailure: VisibilityRateLimited},
+		{name: "secondary rate limit without headers", status: 403, body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, wantStatus: 403, wantErr: "access denied", wantFailure: VisibilityRateLimited},
 		{name: "too many requests", status: 429, wantStatus: 429, wantErr: "Too Many Requests", wantFailure: VisibilityRateLimited},
 		{name: "server error", status: 502, wantStatus: 502, wantErr: "retry the request", wantFailure: VisibilityUnreachable},
 		{name: "network", fail: true, wantErr: "check network access", wantFailure: VisibilityUnreachable},

@@ -603,8 +603,11 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 		}
 	}
+	// GitHub documents that a secondary rate limit may answer 403 without
+	// rate-limit headers, identifying itself only by its error message.
 	rateLimited := response.StatusCode == http.StatusTooManyRequests ||
-		(response.StatusCode == http.StatusForbidden && (response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != ""))
+		(response.StatusCode == http.StatusForbidden && (response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "" ||
+			strings.Contains(strings.ToLower(payload.Message), "secondary rate limit")))
 	return &RemoteError{
 		StatusCode: response.StatusCode,
 		Err:        &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: rateLimited},

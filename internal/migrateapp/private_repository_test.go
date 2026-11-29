@@ -130,6 +130,7 @@ func TestPrivateMigrationUsesVerifiedDestinationVisibility(t *testing.T) {
 		{name: "default no credential", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusNotFound, noToken: true, wantRequest: "/repos/example/alpha", wantText: missing},
 		{name: "default rejected credential", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusUnauthorized, body: `{"message":"Bad credentials"}`, wantRequest: "/repos/example/alpha", wantText: rejected},
 		{name: "default rate limited", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, body: `{"message":"API rate limit exceeded"}`, wantRequest: "/repos/example/alpha", wantText: rateLimited},
+		{name: "default secondary rate limited without headers", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusForbidden, body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, wantRequest: "/repos/example/alpha", wantText: rateLimited},
 		{name: "default too many requests", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusTooManyRequests, wantRequest: "/repos/example/alpha", wantText: rateLimited},
 		{name: "default network", repository: alpha, nameField: "example/alpha", private: true, fail: true, wantRequest: "/repos/example/alpha", wantText: unreachable},
 		{name: "default server error", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusBadGateway, wantRequest: "/repos/example/alpha", wantText: unreachable},
@@ -191,7 +192,7 @@ func TestPrivateMigrationUsesVerifiedDestinationVisibility(t *testing.T) {
 						t.Fatalf("stderr = %q also carries guidance %q", stderr, other)
 					}
 				}
-				for _, upstream := range []string{"Bad credentials", "rate limit exceeded", "Resource not accessible", "Not Found", "<html>", "fixture-token", "connection refused"} {
+				for _, upstream := range []string{"Bad credentials", "rate limit exceeded", "secondary rate limit", "Resource not accessible", "Not Found", "<html>", "fixture-token", "connection refused"} {
 					if strings.Contains(stderr, upstream) {
 						t.Fatalf("stderr = %q rendered upstream or sensitive text %q", stderr, upstream)
 					}
