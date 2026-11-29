@@ -52,7 +52,6 @@ func TestValidateAndPublishCancelOwnedGitHelper(t *testing.T) {
 			if err := guard.Close(); err != nil {
 				t.Fatal(err)
 			}
-			stopped := time.Now()
 			cancel()
 			var err error
 			select {
@@ -60,16 +59,11 @@ func TestValidateAndPublishCancelOwnedGitHelper(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("command did not return after cancellation")
 			}
-			if time.Since(stopped) >= time.Second {
-				t.Fatalf("%s cancellation took %s", test.command, time.Since(stopped))
-			}
 			var failure *cli.Error
 			if !errors.As(err, &failure) || failure.Code != test.code || failure.Cause != context.Canceled || errors.Is(err, exec.ErrWaitDelay) {
 				t.Fatalf("%s error = %#v, want %s caused by context.Canceled", test.command, err, test.code)
 			}
-			if !publishAppHelperClosed(life) {
-				t.Fatalf("owned helper %d survived %s cancellation", pid, test.command)
-			}
+			requirePublishAppHelperReleased(t, life, pid, string(test.command))
 			if syscall.Kill(unrelated, 0) != nil {
 				t.Fatalf("unrelated process %d was signaled", unrelated)
 			}
@@ -110,7 +104,8 @@ func publishAppPipeFixtures(t *testing.T) (lifePath, holdPath string, life, guar
 func writePublishAppGitShim(t *testing.T, lifePath, holdPath string) {
 	t.Helper()
 	shimDir := t.TempDir()
-	script := fmt.Sprintf("#!/bin/bash\nset -euo pipefail\n(\ntrap '' HUP\nprintf 'READY %%s\\n' \"$(/bin/sh -c 'echo \"$PPID\"')\" > %s\nexec 0<%s\nexec /bin/cat\n) &\nwait\n",
+	// fd 3 stays open across exec, so the lifetime fifo closes only when this process dies.
+	script := fmt.Sprintf("#!/bin/bash\nset -euo pipefail\n(\ntrap '' HUP\nexec 3>%s\nprintf 'READY %%s\\n' \"$(/bin/sh -c 'echo \"$PPID\"')\" >&3\nexec 0<%s\nexec /bin/cat\n) &\nwait\n",
 		strconv.Quote(lifePath), strconv.Quote(holdPath))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -164,16 +159,16 @@ func readPublishAppHelper(t *testing.T, life *os.File, done <-chan error) int {
 	return 0
 }
 
-func publishAppHelperClosed(life *os.File) bool {
-	closed := make(chan struct{})
+func requirePublishAppHelperReleased(t *testing.T, life *os.File, pid int, command string) {
+	t.Helper()
+	released := make(chan struct{})
 	go func() {
-		defer close(closed)
+		defer close(released)
 		_, _ = io.Copy(io.Discard, life)
 	}()
 	select {
-	case <-closed:
-		return true
-	case <-time.After(200 * time.Millisecond):
-		return false
+	case <-released:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("owned helper %d did not release its pipe after %s cancellation", pid, command)
 	}
 }

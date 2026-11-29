@@ -243,15 +243,11 @@ func gitAccessError(ctx context.Context, action string, err error) error {
 }
 
 // gitCommandFailure records one Git failure. Cancellation stays the context
-// error. Integrity advice applies to a command Git itself failed. A drain that
-// ends without a successful exit did not produce a trustworthy result, so the
-// diagnostic names that incomplete output instead.
+// error. Every other failure keeps the caller's recovery advice: a nonzero
+// exit does not carry a separate signal that the captured bytes were cut short.
 func gitCommandFailure(ctx context.Context, action, advice string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
-	}
-	if errors.Is(err, exec.ErrWaitDelay) {
-		return publishError(CodeGitAccess, "%s: %v", action, err)
 	}
 	return publishError(CodeGitAccess, "%s: %v; %s", action, err, advice)
 }
@@ -516,11 +512,11 @@ func (anchor *gitGroupAnchor) release() {
 
 // finishGitCommand classifies one finished Git process. Cancellation that is
 // already done wins, including when a helper closes the pipes after Git exits
-// and Output returns the copied bytes with a nil error. Otherwise the copied
-// stdout of a successful exit is complete: the pipe copy is blocked only after
-// it has taken every byte already written, and WaitDelay then reports
-// ErrWaitDelay because a helper still holds the pipe. ErrWaitDelay without a
-// successful exit leaves those bytes incomplete.
+// and Output returns the copied bytes with a nil error. Go returns
+// ErrWaitDelay only after a successful status, once the copy has every byte
+// already written and a helper still holds the pipe, so that output is
+// complete. A nonzero exit does not also report ErrWaitDelay, and nothing
+// else distinguishes a truncated capture from an ordinary Git failure.
 func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, stderr string, err error, args []string) ([]byte, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
@@ -528,16 +524,8 @@ func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, std
 	if err == nil {
 		return output, nil
 	}
-	if errors.Is(err, exec.ErrWaitDelay) {
-		if command != nil && command.ProcessState != nil && command.ProcessState.Success() {
-			return output, nil
-		}
-		return nil, &gitError{
-			args:       args,
-			exitCode:   -1,
-			diagnostic: "output closed before EOF without a successful Git exit, so the captured bytes are incomplete; check core.fsmonitor and retry",
-			cause:      err,
-		}
+	if errors.Is(err, exec.ErrWaitDelay) && command != nil && command.ProcessState != nil && command.ProcessState.Success() {
+		return output, nil
 	}
 	diagnostic := strings.TrimSpace(stderr)
 	if diagnostic == "" {
