@@ -30,7 +30,7 @@ func TestValidateAndPublishCancelOwnedGitHelper(t *testing.T) {
 			root := t.TempDir()
 			lifePath, holdPath, life, guard := publishAppPipeFixtures(t)
 			writePublishAppGitShim(t, lifePath, holdPath)
-			unrelated := startPublishAppBystander(t)
+			requireBystanderResponsive := startPublishAppBystander(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			app := newApplication(NewService(publish.NewBuilder("test"), nil), cli.UnavailableApplication{})
@@ -58,9 +58,7 @@ func TestValidateAndPublishCancelOwnedGitHelper(t *testing.T) {
 				t.Fatalf("%s error = %#v, want %s caused by context.Canceled", test.command, err, test.code)
 			}
 			requirePublishAppHelperReleased(t, life)
-			if syscall.Kill(unrelated, 0) != nil {
-				t.Fatalf("unrelated process %d was signaled", unrelated)
-			}
+			requireBystanderResponsive()
 		})
 	}
 }
@@ -107,20 +105,40 @@ func writePublishAppGitShim(t *testing.T, lifePath, holdPath string) {
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func startPublishAppBystander(t *testing.T) int {
+// startPublishAppBystander starts an echo process in its own process group and
+// returns a check that it still answers. The test holds both pipes, so the
+// process lives until cleanup closes its stdin. A killed child keeps its pid
+// and accepts signal 0 until Wait, but it cannot echo.
+func startPublishAppBystander(t *testing.T) func() {
 	t.Helper()
-	command := exec.Command("/bin/sleep", "30")
+	command := exec.Command("/bin/cat")
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Error(err)
-		}
+		stdin.Close()
 		command.Wait()
 	})
-	return command.Process.Pid
+	pid := command.Process.Pid
+	replies := bufio.NewReader(stdout)
+	return func() {
+		t.Helper()
+		if _, err := io.WriteString(stdin, "alive\n"); err != nil {
+			t.Fatalf("unrelated process %d was signaled: %v", pid, err)
+		}
+		if reply, err := replies.ReadString('\n'); err != nil || reply != "alive\n" {
+			t.Fatalf("unrelated process %d was signaled: reply %q, %v", pid, reply, err)
+		}
+	}
 }
 
 func readPublishAppHelper(t *testing.T, life *os.File, done <-chan error) int {

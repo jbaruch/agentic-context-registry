@@ -191,7 +191,7 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 			root := t.TempDir()
 			lifePath, holdPath, life, guard, _ := heldPipeFixtures(t)
 			writePublishGitShim(t, test.mode, lifePath, holdPath, "")
-			unrelated := startUnrelatedProcess(t)
+			requireUnrelatedResponsive := startUnrelatedProcess(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
@@ -220,9 +220,7 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 			} else {
 				requireHelperReleased(t, life)
 			}
-			if !processAlive(unrelated) {
-				t.Fatalf("unrelated process %d was signaled", unrelated)
-			}
+			requireUnrelatedResponsive()
 		})
 	}
 }
@@ -231,7 +229,7 @@ func TestGitSuccessPreservesOutputWhenEscapedHelperHoldsPipes(t *testing.T) {
 	root := t.TempDir()
 	lifePath, holdPath, life, guard, _ := heldPipeFixtures(t)
 	writePublishGitShim(t, "success", lifePath, holdPath, "")
-	unrelated := startUnrelatedProcess(t)
+	requireUnrelatedResponsive := startUnrelatedProcess(t)
 	finished := make(chan error, 1)
 	var inside bool
 	go func() {
@@ -257,9 +255,7 @@ func TestGitSuccessPreservesOutputWhenEscapedHelperHoldsPipes(t *testing.T) {
 	if !processAlive(pid) {
 		t.Fatalf("escaped helper %d is not still holding its pipe", pid)
 	}
-	if !processAlive(unrelated) {
-		t.Fatalf("unrelated process %d was signaled", unrelated)
-	}
+	requireUnrelatedResponsive()
 }
 
 func TestGitCancellationAfterLeaderExit(t *testing.T) {
@@ -279,7 +275,7 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			writePublishGitShim(t, test.mode, lifePath, holdPath, releasePath)
-			unrelated := startUnrelatedProcess(t)
+			requireUnrelatedResponsive := startUnrelatedProcess(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
@@ -355,9 +351,7 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 			} else if !processAlive(pid) {
 				t.Fatalf("escaped helper %d was signaled", pid)
 			}
-			if !processAlive(unrelated) {
-				t.Fatalf("unrelated process %d was signaled", unrelated)
-			}
+			requireUnrelatedResponsive()
 		})
 	}
 }
@@ -547,20 +541,40 @@ func writePublishGitShim(t *testing.T, mode, lifePath, holdPath, releasePath str
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func startUnrelatedProcess(t *testing.T) int {
+// startUnrelatedProcess starts an echo process in its own process group and
+// returns a check that it still answers. The test holds both pipes, so the
+// process lives until cleanup closes its stdin. A killed child keeps its pid
+// and accepts signal 0 until Wait, but it cannot echo.
+func startUnrelatedProcess(t *testing.T) func() {
 	t.Helper()
-	command := exec.Command("/bin/sleep", "30")
+	command := exec.Command("/bin/cat")
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Error(err)
-		}
+		stdin.Close()
 		command.Wait()
 	})
-	return command.Process.Pid
+	pid := command.Process.Pid
+	replies := bufio.NewReader(stdout)
+	return func() {
+		t.Helper()
+		if _, err := io.WriteString(stdin, "alive\n"); err != nil {
+			t.Fatalf("unrelated process %d was signaled: %v", pid, err)
+		}
+		if reply, err := replies.ReadString('\n'); err != nil || reply != "alive\n" {
+			t.Fatalf("unrelated process %d was signaled: reply %q, %v", pid, reply, err)
+		}
+	}
 }
 
 func readHelperReady(t *testing.T, life *os.File, done <-chan error) int {
