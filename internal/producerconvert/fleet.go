@@ -21,6 +21,7 @@ const (
 
 // fleetPublisherPin is the merged ACR commit carrying publish-from-branch.yml
 // and scripts/publish-from-branch.py; translated callers pin both to it.
+// Renew this pin after each stable ACR release, with the workflow contract tests.
 const fleetPublisherPin = "a20ca68f30357d98a532024306889df8830ff8cf"
 
 // changelogVersion matches a released CHANGELOG.md heading, such as the
