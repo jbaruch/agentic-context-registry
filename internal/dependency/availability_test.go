@@ -16,6 +16,7 @@ type availabilityTransport struct {
 	statuses  map[string]int
 	bodies    map[string]string
 	failPath  string
+	header    http.Header
 	requests  []string
 	authValue string
 }
@@ -34,10 +35,14 @@ func (transport *availabilityTransport) RoundTrip(request *http.Request) (*http.
 	if body == "" {
 		body = `{"message":"fixture"}`
 	}
+	header := http.Header{"Content-Type": []string{"application/json"}}
+	for name, values := range transport.header {
+		header[name] = values
+	}
 	return &http.Response{
 		StatusCode: status, Status: http.StatusText(status), Request: request,
 		Body:   io.NopCloser(strings.NewReader(body)),
-		Header: http.Header{"Content-Type": []string{"application/json"}},
+		Header: header,
 	}, nil
 }
 
@@ -138,22 +143,33 @@ func TestRepositoryVisibilityReadsTheRepositoryResource(t *testing.T) {
 
 	const repository = "/repos/owner/plugin"
 	tests := []struct {
-		name       string
-		status     int
-		body       string
-		fail       bool
-		want       RepositoryVisibility
-		wantErr    string
-		wantStatus int
+		name        string
+		status      int
+		body        string
+		header      http.Header
+		fail        bool
+		noToken     bool
+		want        RepositoryVisibility
+		wantErr     string
+		wantStatus  int
+		wantFailure VisibilityFailure
 	}{
 		{name: "private", status: 200, body: `{"id":7,"private":true,"visibility":"private"}`, want: RepositoryVisibility{Private: true, Visibility: "private"}},
 		{name: "internal", status: 200, body: `{"id":7,"private":true,"visibility":"internal"}`, want: RepositoryVisibility{Private: true, Visibility: "internal"}},
 		{name: "public", status: 200, body: `{"id":7,"private":false,"visibility":"public"}`, want: RepositoryVisibility{Private: false, Visibility: "public"}},
-		{name: "missing private field is not evidence", status: 200, body: `{"id":7,"visibility":"public"}`, wantErr: "invalid repository"},
-		{name: "missing visibility is not evidence", status: 200, body: `{"id":7,"private":true}`, wantErr: "invalid repository"},
-		{name: "missing or unreadable", status: 404, wantErr: "gh auth login", wantStatus: 404},
-		{name: "unauthorized", status: 401, wantErr: "gh auth login", wantStatus: 401},
-		{name: "network", fail: true, wantErr: "check network access"},
+		{name: "missing private field is not evidence", status: 200, body: `{"id":7,"visibility":"public"}`, wantErr: "invalid repository", wantFailure: VisibilityMalformed},
+		{name: "missing visibility is not evidence", status: 200, body: `{"id":7,"private":true}`, wantErr: "invalid repository", wantFailure: VisibilityMalformed},
+		{name: "undecodable body", status: 200, body: `<html>`, wantErr: "malformed response", wantFailure: VisibilityMalformed},
+		{name: "unreadable with credential", status: 404, wantErr: "gh auth login", wantStatus: 404, wantFailure: VisibilityInaccessible},
+		{name: "forbidden with credential", status: 403, wantErr: "access denied", wantStatus: 403, wantFailure: VisibilityInaccessible},
+		{name: "rejected credential", status: 401, wantErr: "gh auth login", wantStatus: 401, wantFailure: VisibilityCredentialRejected},
+		{name: "missing credential 404", status: 404, noToken: true, wantStatus: 404, wantErr: "gh auth login", wantFailure: VisibilityCredentialMissing},
+		{name: "missing credential 401", status: 401, noToken: true, wantStatus: 401, wantErr: "gh auth login", wantFailure: VisibilityCredentialMissing},
+		{name: "primary rate limit", status: 403, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, wantStatus: 403, wantErr: "access denied", wantFailure: VisibilityRateLimited},
+		{name: "secondary rate limit", status: 403, header: http.Header{"Retry-After": {"60"}}, noToken: true, wantStatus: 403, wantErr: "access denied", wantFailure: VisibilityRateLimited},
+		{name: "too many requests", status: 429, wantStatus: 429, wantErr: "Too Many Requests", wantFailure: VisibilityRateLimited},
+		{name: "server error", status: 502, wantStatus: 502, wantErr: "retry the request", wantFailure: VisibilityUnreachable},
+		{name: "network", fail: true, wantErr: "check network access", wantFailure: VisibilityUnreachable},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -161,14 +177,20 @@ func TestRepositoryVisibilityReadsTheRepositoryResource(t *testing.T) {
 			transport := &availabilityTransport{
 				statuses: map[string]int{repository: test.status},
 				bodies:   map[string]string{repository: test.body},
+				header:   test.header,
 			}
 			if test.fail {
 				transport.failPath = repository
 			}
 			client := NewGitHubClient(WithHTTPClient(&http.Client{Transport: transport}))
-			client.tokenOnce.Do(func() { client.token = "fixture-token" })
+			token := "fixture-token"
+			if test.noToken {
+				token = ""
+			}
+			client.tokenOnce.Do(func() { client.token = token })
 
 			got, err := client.RepositoryVisibility(context.Background(), Repository{Owner: "owner", Name: "plugin"})
+			var failure *VisibilityError
 			if test.wantErr == "" {
 				if err != nil || got != test.want {
 					t.Fatalf("RepositoryVisibility() = %+v, %v, want %+v", got, err, test.want)
@@ -177,12 +199,18 @@ func TestRepositoryVisibilityReadsTheRepositoryResource(t *testing.T) {
 				t.Fatalf("RepositoryVisibility() = %+v, %v, want error containing %q", got, err, test.wantErr)
 			} else if test.wantStatus != 0 && !IsGitHubStatus(err, test.wantStatus) {
 				t.Fatalf("RepositoryVisibility() error = %v, want status %d", err, test.wantStatus)
+			} else if !errors.As(err, &failure) || failure.Failure != test.wantFailure {
+				t.Fatalf("RepositoryVisibility() error = %#v, want failure %d", err, test.wantFailure)
 			}
 			if len(transport.requests) != 1 || transport.requests[0] != "GET https://api.github.com"+repository {
 				t.Fatalf("requests = %v, want one repository GET", transport.requests)
 			}
-			if transport.authValue != "Bearer fixture-token" {
-				t.Fatal("visibility request did not present the fixture credential")
+			wantAuth := "Bearer fixture-token"
+			if test.noToken {
+				wantAuth = ""
+			}
+			if transport.authValue != wantAuth {
+				t.Fatalf("Authorization = %q, want %q", transport.authValue, wantAuth)
 			}
 		})
 	}

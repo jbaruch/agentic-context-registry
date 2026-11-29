@@ -347,10 +347,33 @@ type RepositoryVisibility struct {
 	Visibility string
 }
 
+// VisibilityFailure is the trusted category of a failed visibility read, so a
+// caller can choose fixed guidance without displaying the upstream response.
+type VisibilityFailure int
+
+const (
+	VisibilityMalformed VisibilityFailure = iota
+	VisibilityUnreachable
+	VisibilityRateLimited
+	VisibilityCredentialMissing
+	VisibilityCredentialRejected
+	VisibilityInaccessible
+)
+
+// VisibilityError carries the category of a failed RepositoryVisibility read.
+type VisibilityError struct {
+	Failure VisibilityFailure
+	Err     error
+}
+
+func (err *VisibilityError) Error() string { return err.Err.Error() }
+
+func (err *VisibilityError) Unwrap() error { return err.Err }
+
 // RepositoryVisibility reads GET /repos/{owner}/{repo} through the same client
 // as RepositoryReadable, including its credential discovery. A 404, an
-// incomplete body, or any other failure is returned as an error so the caller
-// cannot treat it as public or private.
+// incomplete body, or any other failure is returned as a *VisibilityError so
+// the caller cannot treat it as public or private.
 func (client *GitHubClient) RepositoryVisibility(ctx context.Context, repository Repository) (RepositoryVisibility, error) {
 	var resource struct {
 		ID         int64  `json:"id"`
@@ -359,12 +382,40 @@ func (client *GitHubClient) RepositoryVisibility(ctx context.Context, repository
 	}
 	endpoint := fmt.Sprintf("/repos/%s/%s", url.PathEscape(repository.Owner), url.PathEscape(repository.Name))
 	if err := client.getJSON(ctx, endpoint, &resource); err != nil {
-		return RepositoryVisibility{}, fmt.Errorf("read visibility of %s: %w", cli.DiagnosticToken(repository.String()), err)
+		return RepositoryVisibility{}, &VisibilityError{
+			Failure: client.visibilityFailure(err),
+			Err:     fmt.Errorf("read visibility of %s: %w", cli.DiagnosticToken(repository.String()), err),
+		}
 	}
 	if resource.ID <= 0 || resource.Private == nil || resource.Visibility == "" {
-		return RepositoryVisibility{}, fmt.Errorf("GitHub returned an invalid repository for %s; retry or report the repository response", cli.DiagnosticToken(repository.String()))
+		return RepositoryVisibility{}, &VisibilityError{
+			Failure: VisibilityMalformed,
+			Err:     fmt.Errorf("GitHub returned an invalid repository for %s; retry or report the repository response", cli.DiagnosticToken(repository.String())),
+		}
 	}
 	return RepositoryVisibility{Private: *resource.Private, Visibility: resource.Visibility}, nil
+}
+
+// visibilityFailure classifies a getJSON error. Only a RemoteError proves the
+// request was built, so only then is the discovered token read.
+func (client *GitHubClient) visibilityFailure(err error) VisibilityFailure {
+	var remote *RemoteError
+	if !errors.As(err, &remote) {
+		return VisibilityMalformed
+	}
+	var api *GitHubAPIError
+	switch status := remote.StatusCode; {
+	case status == 0 || status >= http.StatusInternalServerError:
+		return VisibilityUnreachable
+	case errors.As(err, &api) && api.RateLimited:
+		return VisibilityRateLimited
+	case client.token == "" && (status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound):
+		return VisibilityCredentialMissing
+	case status == http.StatusUnauthorized:
+		return VisibilityCredentialRejected
+	default:
+		return VisibilityInaccessible
+	}
 }
 
 // ResolveCommit resolves a tag, abbreviated SHA, or full SHA to a full commit.
@@ -552,9 +603,11 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 		}
 	}
+	rateLimited := response.StatusCode == http.StatusTooManyRequests ||
+		(response.StatusCode == http.StatusForbidden && (response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != ""))
 	return &RemoteError{
 		StatusCode: response.StatusCode,
-		Err:        &GitHubAPIError{StatusCode: response.StatusCode, Message: message},
+		Err:        &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: rateLimited},
 	}
 }
 

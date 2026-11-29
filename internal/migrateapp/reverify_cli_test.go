@@ -223,7 +223,7 @@ func TestReverifyTextRefusalRendersUnmappedSection(t *testing.T) {
 	if strings.Contains(stderr, "{") || strings.Contains(stderr, `"ok"`) {
 		t.Fatalf("text mode leaked JSON onto stderr: %q", stderr)
 	}
-	if !strings.HasPrefix(stderr, "acr migrate: private: true cannot be honored because visibility of https://github.com/example/alpha could not be read") {
+	if !strings.HasPrefix(stderr, `acr migrate: private: true cannot be honored because visibility of "https://github.com/example/alpha" could not be read`) {
 		t.Fatalf("stderr does not open with the diagnostic: %q", stderr)
 	}
 	if !strings.Contains(stderr, "\nunmapped:\n") {

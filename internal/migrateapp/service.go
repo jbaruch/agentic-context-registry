@@ -125,19 +125,35 @@ func (service *Service) verifiedPrivateDestination(ctx context.Context, packageR
 	}
 	parsed, err := dependency.ParseSource("github:" + strings.TrimPrefix(repository, "https://github.com/"))
 	if err != nil {
+		decision.Guidance = "it is not a valid lowercase GitHub owner/repository, so GitHub was not asked; correct the package name and repository, then retry"
 		return decision
 	}
 	visibility, err := reader.RepositoryVisibility(ctx, parsed)
-	if err != nil {
-		return decision
-	}
+	var failure *dependency.VisibilityError
 	switch {
+	case errors.As(err, &failure):
+		decision.Guidance = visibilityGuidance[failure.Failure]
+	case err != nil:
+		// A reader without categories keeps the generic refusal.
 	case visibility.Private && (visibility.Visibility == "private" || visibility.Visibility == "internal"):
 		decision.Visibility = visibility.Visibility
 	case !visibility.Private && visibility.Visibility == "public":
 		decision.Visibility = "public"
+	default:
+		decision.Guidance = visibilityGuidance[dependency.VisibilityMalformed]
 	}
 	return decision
+}
+
+// visibilityGuidance is the fixed remedy for each failed visibility read. The
+// upstream response is never shown, so it cannot inject or leak text.
+var visibilityGuidance = map[dependency.VisibilityFailure]string{
+	dependency.VisibilityCredentialMissing:  "no GitHub credential was found; set GH_TOKEN or GITHUB_TOKEN, run 'gh auth login', or configure Git HTTPS credentials for github.com, then retry",
+	dependency.VisibilityCredentialRejected: "GitHub rejected the discovered credential; replace the expired or revoked token (GH_TOKEN and GITHUB_TOKEN take precedence over gh and Git credentials), then retry",
+	dependency.VisibilityRateLimited:        "GitHub rate-limited the request; wait for the limit to reset, then retry",
+	dependency.VisibilityInaccessible:       "GitHub did not show the repository to the discovered credential; confirm the repository exists and the credential has read access to it, then retry",
+	dependency.VisibilityMalformed:          "GitHub returned incomplete or contradictory repository metadata; retry, and report the response if it persists",
+	dependency.VisibilityUnreachable:        "GitHub could not be reached or failed to answer; check network access and retry",
 }
 
 // Migrate resolves mapped packages, plans their ACR-native realization, and

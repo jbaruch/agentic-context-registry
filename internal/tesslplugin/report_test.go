@@ -119,8 +119,10 @@ func TestPrivateDestinationRefusesPublicAndUnverified(t *testing.T) {
 		destination PrivateDestination
 		want        string
 	}{
-		{name: "public", destination: PrivateDestination{Repository: repository, Visibility: "public"}, want: "private: true cannot be honored for public repository " + repository},
-		{name: "unread", destination: PrivateDestination{}, want: "private: true cannot be honored because visibility of " + repository + " could not be read; set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login', then retry"},
+		{name: "public", destination: PrivateDestination{Repository: repository, Visibility: "public"}, want: `private: true cannot be honored for public repository "` + repository + `"`},
+		{name: "unread", destination: PrivateDestination{}, want: `private: true cannot be honored because visibility of "` + repository + `" could not be read; confirm the repository is private or internal on GitHub, then retry`},
+		{name: "guided", destination: PrivateDestination{Repository: repository, Guidance: "fixed guidance"}, want: `visibility of "` + repository + `" could not be read; fixed guidance`},
+		{name: "other repository guidance ignored", destination: PrivateDestination{Repository: "https://github.com/other/alpha", Guidance: "fixed guidance"}, want: "could not be read; confirm the repository"},
 		{name: "other repository", destination: PrivateDestination{Repository: "https://github.com/other/alpha", Visibility: "private"}, want: "could not be read"},
 	}
 	for _, test := range tests {

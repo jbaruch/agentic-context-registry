@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -18,6 +19,8 @@ import (
 type PrivateDestination struct {
 	Repository string
 	Visibility string
+	// Guidance is the caller's fixed remedy when Visibility could not be read.
+	Guidance string
 }
 
 // Options configures producer conversion of one Tessl plugin package.
@@ -233,15 +236,19 @@ func resolveDestination(name, version, repository, repositoryFlag, targetReposit
 }
 
 func privateRefusal(repository string, destination PrivateDestination) string {
+	guidance := "confirm the repository is private or internal on GitHub, then retry"
 	if destination.Repository == repository {
 		switch destination.Visibility {
 		case "private", "internal":
 			return ""
 		case "public":
-			return fmt.Sprintf("private: true cannot be honored for public repository %s; set private to false or publish from a private or internal repository", repository)
+			return fmt.Sprintf("private: true cannot be honored for public repository %s; set private to false or publish from a private or internal repository", diagnostic.Token(repository))
+		}
+		if destination.Guidance != "" {
+			guidance = destination.Guidance
 		}
 	}
-	return fmt.Sprintf("private: true cannot be honored because visibility of %s could not be read; set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login', then retry", repository)
+	return fmt.Sprintf("private: true cannot be honored because visibility of %s could not be read; %s", diagnostic.Token(repository), guidance)
 }
 
 func resolveRepository(declared, flag, name string) (string, error) {

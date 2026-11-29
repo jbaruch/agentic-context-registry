@@ -436,7 +436,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 	}{
 		{"native-hook", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion", false},
 		{"two-native-hooks", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]},{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop2.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion", true},
-		{"private-package", `"private":true,`, ".tessl-plugin/plugin.json", "private: true cannot be honored because visibility of https://github.com/example/manual could not be read; set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login', then retry", false},
+		{"private-package", `"private":true,`, ".tessl-plugin/plugin.json", `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, stateHome := t.TempDir(), t.TempDir()
@@ -573,7 +573,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				reverify2Put(t, selected, "skills/check/SKILL.md", "# Check\nRun **skills/check/missing.sh**.\n", 0o644)
 				reverify2Put(t, selected, "rules/scoped.md", "---\nalwaysApply: false\napplyTo: tessl.json — Tessl config\n---\n# Scoped\n", 0o644)
 				findings = []map[string]string{
-					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": "private: true cannot be honored because visibility of https://github.com/example/manual could not be read; set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login', then retry"},
+					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`},
 					{"path": "plugins/orbit/skills/check/SKILL.md", "reason": `owned reference "skills/check/missing.sh**." is in an unsupported context; the file requires manual migration`},
 					{"path": "plugins/orbit/rules/scoped.md", "reason": "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"},
 				}
