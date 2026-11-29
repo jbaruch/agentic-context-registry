@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -24,12 +25,25 @@ type instructionRoot struct {
 	path      string
 }
 
-func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, compiler SharedCompiler) (map[string]ruleBundleContributions, error) {
+// buildRuleBundles plans package rule blocks for the selected adapters.
+// visible names every agent whose instruction files the project keeps:
+// configured, selected and retained. Grok loads all of their files, so when
+// grok is visible the hosts are planned across every visible Markdown adapter
+// and refused there, while only selected adapters receive outputs. That keeps
+// an --agent subset from writing a copy the whole project would refuse.
+func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible []string, compiler SharedCompiler) (map[string]ruleBundleContributions, error) {
 	selected := make(map[string]bool)
 	for _, candidate := range adapters {
 		selected[candidate.Descriptor().ID] = true
 	}
-	if !selected["claude-code"] && !selected["codex"] && !selected["grok"] {
+	planned := selected
+	if slices.Contains(visible, "grok") {
+		planned = maps.Clone(selected)
+		for _, id := range visible {
+			planned[id] = true
+		}
+	}
+	if !planned["claude-code"] && !planned["codex"] && !planned["grok"] {
 		return nil, nil
 	}
 	hasRules := false
@@ -40,7 +54,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		return nil, nil
 	}
 	var roots []instructionRoot
-	if selected["claude-code"] {
+	if planned["claude-code"] {
 		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
 		if err != nil {
 			return nil, err
@@ -49,7 +63,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			roots = append(roots, instructionRoot{adapterID: "claude-code", path: root})
 		}
 	}
-	if selected["codex"] {
+	if planned["codex"] {
 		codexRoots, err := existingInstructionRoots(project, []string{"AGENTS.md", "AGENTS.override.md"}, "AGENTS.md")
 		if err != nil {
 			return nil, err
@@ -62,13 +76,13 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	// the same rules twice, so Grok adds a root only when it is the only
 	// Markdown adapter and then keeps a single host.
 	var grokFiles []string
-	if selected["grok"] {
+	if planned["grok"] {
 		var err error
 		if grokFiles, err = grokInstructionFiles(project); err != nil {
 			return nil, err
 		}
 	}
-	if selected["grok"] && !selected["claude-code"] && !selected["codex"] {
+	if planned["grok"] && !planned["claude-code"] && !planned["codex"] {
 		root := "AGENTS.md"
 		if len(grokFiles) != 0 {
 			root = grokFiles[0]
@@ -92,7 +106,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	}
 
 	groups := groupInstructionRoots(roots, graph)
-	if selected["grok"] && len(groups) > 1 {
+	if planned["grok"] && len(groups) > 1 {
 		return nil, fmt.Errorf("Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
 	}
 	result := make(map[string]ruleBundleContributions)
@@ -110,8 +124,12 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			// Grok reads its root and not the files that root imports, so the
 			// block stays in the root and the user's imports stay as written.
 			host = group[0].path
-		} else if selected["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
+		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
 			return nil, fmt.Errorf("Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+		}
+		if !selected[ownerAdapter] {
+			// The host belongs to an agent this run leaves alone.
+			continue
 		}
 		for _, pkg := range sortedPackages(packages) {
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {

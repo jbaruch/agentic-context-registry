@@ -312,6 +312,7 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	if err != nil {
 		return Result{}, err
 	}
+	coordinator.SeeAgents(projectAgents)
 	comparison, _, err := realize.ComparisonLedger(projectDirectory, scoped, applied)
 	if err != nil {
 		return Result{}, err
