@@ -14,14 +14,14 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-// revokeAccess removes every permission from path until the returned restore
-// runs; cleanup restores it too so the temporary directory can be removed.
-func revokeAccess(t *testing.T, path string, mode os.FileMode) func() {
+// revokeAccess sets path to the revoked mode until the returned restore runs;
+// cleanup restores it too so the temporary directory can be removed.
+func revokeAccess(t *testing.T, path string, revoked, mode os.FileMode) func() {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses the permission checks this regression needs")
 	}
-	if err := os.Chmod(path, 0); err != nil {
+	if err := os.Chmod(path, revoked); err != nil {
 		t.Fatal(err)
 	}
 	restore := func() {
@@ -49,7 +49,7 @@ func assertUnreadablePath(t *testing.T, stage string, err error, path string) {
 	if !errors.As(err, &refusal) || refusal.Code != CodeGitAccess || !errors.As(err, &unreadable) {
 		t.Fatalf("%s error = %v, want %s from a Git permission warning", stage, err, CodeGitAccess)
 	}
-	for _, want := range []string{"'" + path + "'", "Permission denied", "read access", "repository root"} {
+	for _, want := range []string{path, "Permission denied", "read access", "repository root"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s error %q does not contain %q", stage, err.Error(), want)
 		}
@@ -67,7 +67,7 @@ func TestGitPermissionWarningsRefuseValidationAndPublicationUntilAccessReturns(t
 		tagPackage(t, repo)
 		private := filepath.Join(root, "skills/advocate/private")
 		writeHostileFile(t, private, "notes.md", "# Notes\n")
-		restore := revokeAccess(t, private, 0o755)
+		restore := revokeAccess(t, private, 0, 0o755)
 
 		_, err := validationInventory(root)
 		assertUnreadablePath(t, "validation", err, "package/skills/advocate/private/")
@@ -92,7 +92,7 @@ func TestGitPermissionWarningsRefuseValidationAndPublicationUntilAccessReturns(t
 		writeHostileFile(t, root, "skills/advocate/debug.log", "local only\n")
 		tagPackage(t, repo)
 		ignoreFile := filepath.Join(root, ".gitignore")
-		restore := revokeAccess(t, ignoreFile, 0o644)
+		restore := revokeAccess(t, ignoreFile, 0, 0o644)
 
 		// Without the ignore rule Git lists debug.log and calls the worktree dirty.
 		_, err := validationInventory(root)
@@ -122,7 +122,7 @@ func TestGitPermissionWarningsRefuseValidationAndPublicationUntilAccessReturns(t
 		tagPackage(t, repo)
 		other := filepath.Join(repo, "other")
 		writeHostileFile(t, other, "draft.md", "# Draft\n")
-		restore := revokeAccess(t, other, 0o755)
+		restore := revokeAccess(t, other, 0, 0o755)
 
 		// The package listing never enters other/, so validation stays complete.
 		files, err := validationInventory(root)
@@ -138,6 +138,28 @@ func TestGitPermissionWarningsRefuseValidationAndPublicationUntilAccessReturns(t
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Code != CodeDirtyWorktree {
 			t.Fatalf("restored publication = %v, want %s for the readable untracked file", err, CodeDirtyWorktree)
+		}
+	})
+
+	t.Run("searchless directory hiding a tracked modification", func(t *testing.T) {
+		repo, root := packageRepository(t, true)
+		other := filepath.Join(repo, "other")
+		writeHostileFile(t, other, "draft.md", "# Draft\n")
+		tagPackage(t, repo)
+		writeHostileFile(t, other, "draft.md", "# Draft\nUncommitted.\n")
+		// Read without execute, as after chmod -R a-x: status can list other/
+		// but cannot lstat draft.md, prints only "other/draft.md: Permission
+		// denied" with exit 0 and would report the worktree clean.
+		restore := revokeAccess(t, other, 0o644, 0o755)
+
+		_, err := NewBuilder("test").Prepare(context.Background(), root)
+		assertUnreadablePath(t, "publication", err, "other/draft.md")
+
+		restore()
+		_, err = NewBuilder("test").Prepare(context.Background(), root)
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != CodeDirtyWorktree {
+			t.Fatalf("restored publication = %v, want %s for the tracked modification", err, CodeDirtyWorktree)
 		}
 	})
 }
@@ -164,6 +186,7 @@ func TestGitStderrIsFatalOnlyForUnreadablePathWarnings(t *testing.T) {
 	for _, warning := range []string{
 		"warning: could not open directory 'skills/private/': Permission denied",
 		"warning: unable to access 'skills/.gitignore': Permission denied",
+		"skills/draft.md: Permission denied",
 	} {
 		command, output, stderr, err = finishedCommand(t, "printf 'listing'; echo 'hint: chatter' >&2; echo \""+warning+"\" >&2")
 		_, err = finishGitCommand(context.Background(), command, output, stderr, err, args)

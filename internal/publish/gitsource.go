@@ -251,7 +251,7 @@ func gitCommandFailure(ctx context.Context, action, advice string, err error) er
 	}
 	var unreadable *unreadablePathError
 	if errors.As(err, &unreadable) {
-		advice = "Git could not read the paths it named, so its file listing, worktree status or ignore decision is incomplete; give the user running acr read access to them (a directory also needs execute permission; relative paths start at the repository root), then retry"
+		advice = "Git could not read the paths it named, so its file listing, worktree status or ignore decision is incomplete; give the user running acr read access to them (a directory, including each one above a named file, also needs execute permission; relative paths start at the repository root), then retry"
 	}
 	return publishError(CodeGitAccess, "%s: %v; %s", action, err, advice)
 }
@@ -389,19 +389,29 @@ func (failure *gitError) Error() string {
 func (failure *gitError) Unwrap() error { return failure.cause }
 
 // unreadablePathError is a Git command that warned it could not open a
-// directory or read an ignore or attributes file. Git still exits as if its
-// answer were complete, but the listing, status or ignore decision omits what
-// lies behind that path. It is not a *gitError, so no caller mistakes its exit
-// status for an expected answer.
+// directory, read an ignore or attributes file, or inspect a tracked file.
+// Git still exits as if its answer were complete, but the listing, status or
+// ignore decision omits what lies behind that path. It is not a *gitError, so
+// no caller mistakes its exit status for an expected answer.
 type unreadablePathError struct{ gitError }
 
 // unreadablePathWarnings are the prefixes of Git's warnings that a directory
-// could not be opened or an ignore or attributes file could not be read. Any
-// other stderr text leaves a successful command's answer intact.
+// could not be opened or an ignore or attributes file could not be read.
 var unreadablePathWarnings = []string{"warning: could not open directory '", "warning: unable to access '"}
 
+// deniedPathSuffix ends the line "<path>: Permission denied" that git status
+// prints, with exit 0 and no "warning:" prefix, when it cannot lstat a tracked
+// file, such as one inside a readable directory without execute permission.
+// Status then omits that file's modification.
+const deniedPathSuffix = ": Permission denied"
+
+// warnsUnreadablePath reports whether stderr has one of those warnings. Any
+// other stderr text leaves a successful command's answer intact.
 func warnsUnreadablePath(stderr string) bool {
 	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasSuffix(line, deniedPathSuffix) {
+			return true
+		}
 		for _, prefix := range unreadablePathWarnings {
 			if strings.HasPrefix(line, prefix) {
 				return true
