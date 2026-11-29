@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -423,6 +424,25 @@ func runGitEnv(ctx context.Context, root string, environment []string, args ...s
 	return finishGitCommand(ctx, command, output, stderr.String(), err, args)
 }
 
+// gitGroupAnchorEnv and gitGroupAnchorArg identify the re-executed leader used
+// only when cat is not on PATH. Both must match: an inherited environment
+// variable or a normal CLI argument is not this process.
+const (
+	gitGroupAnchorEnv = "ACR_PUBLISH_GIT_ANCHOR"
+	gitGroupAnchorArg = "--agentic-context-registry-git-group-anchor"
+)
+
+func init() {
+	if os.Getenv(gitGroupAnchorEnv) != "1" || len(os.Args) != 2 || os.Args[1] != gitGroupAnchorArg {
+		return
+	}
+	// Hold the group open until the parent closes stdin.
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 // gitGroupAnchor is the leader of the process group for one Git command.
 // Helpers that do not leave the group remain members after Git exits. release
 // reaps the leader; signal refuses to run after that reap.
@@ -434,6 +454,21 @@ type gitGroupAnchor struct {
 }
 
 func startGitGroupAnchor() (*gitGroupAnchor, error) {
+	// cat on PATH is the leader. A fixed path such as /bin/cat is absent on
+	// some hosts that can still run acr. Re-executing this process for every
+	// Git command is the leader only when cat cannot be resolved: that start
+	// costs more than the pipe-drain bound under the race detector.
+	var command *exec.Cmd
+	if cat, err := exec.LookPath("cat"); err == nil {
+		command = exec.Command(cat)
+	} else {
+		executable, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		command = exec.Command(executable, gitGroupAnchorArg)
+		command.Env = []string{gitGroupAnchorEnv + "=1"}
+	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -444,7 +479,6 @@ func startGitGroupAnchor() (*gitGroupAnchor, error) {
 		writer.Close()
 		return nil, err
 	}
-	command := exec.Command("/bin/cat")
 	command.Stdin = reader
 	command.Stdout = null
 	command.Stderr = null

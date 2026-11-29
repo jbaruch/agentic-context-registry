@@ -84,6 +84,86 @@ func holdPublishGitPipes(mode string) error {
 	}
 }
 
+func TestGitGroupAnchorLeader(t *testing.T) {
+	ps, err := exec.LookPath("ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("cat on PATH", func(t *testing.T) {
+		// A stand-in ahead of the system cat proves the leader is resolved
+		// from PATH rather than a fixed location.
+		bin := t.TempDir()
+		cat := filepath.Join(bin, "cat")
+		script := "#!/bin/sh\nwhile IFS= read -r _; do :; done\n"
+		if err := os.WriteFile(cat, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		anchor := startAnchorForTest(t)
+		if anchor.command.Path != cat || anchor.command.Env != nil {
+			t.Fatalf("anchor path = %q env = %#v, want %q and the parent environment", anchor.command.Path, anchor.command.Env, cat)
+		}
+		assertAnchorLeader(t, ps, anchor, cat)
+	})
+	t.Run("current executable", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		anchor := startAnchorForTest(t)
+		if anchor.command.Path != executable || len(anchor.command.Args) != 2 || anchor.command.Args[1] != gitGroupAnchorArg {
+			t.Fatalf("anchor = path %q args %#v", anchor.command.Path, anchor.command.Args)
+		}
+		if len(anchor.command.Env) != 1 || anchor.command.Env[0] != gitGroupAnchorEnv+"=1" {
+			t.Fatalf("anchor env = %#v", anchor.command.Env)
+		}
+		assertAnchorLeader(t, ps, anchor, gitGroupAnchorArg)
+	})
+}
+
+func startAnchorForTest(t *testing.T) *gitGroupAnchor {
+	t.Helper()
+	anchor, err := startGitGroupAnchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if anchor.command.ProcessState != nil || anchor.command.Process == nil {
+			return
+		}
+		_ = anchor.command.Process.Kill()
+		_, _ = anchor.command.Process.Wait()
+	})
+	return anchor
+}
+
+func assertAnchorLeader(t *testing.T, ps string, anchor *gitGroupAnchor, commandText string) {
+	t.Helper()
+	pid := anchor.command.Process.Pid
+	pgid, err := syscall.Getpgid(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pgid != pid || pid <= 1 {
+		t.Fatalf("anchor pid %d pgid %d, want a group leader other than pid 1", pid, pgid)
+	}
+	commandLine, err := exec.Command(ps, "-ww", "-p", strconv.Itoa(pid), "-o", "args=").Output()
+	if err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	if !strings.Contains(string(commandLine), commandText) {
+		t.Fatalf("anchor command = %q, want it to contain %q", commandLine, commandText)
+	}
+	anchor.release()
+	if anchor.command.ProcessState == nil || !anchor.command.ProcessState.Success() {
+		t.Fatalf("anchor status = %v", anchor.command.ProcessState)
+	}
+	if processAlive(pid) {
+		t.Fatalf("anchor %d was not reaped", pid)
+	}
+}
+
 func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 	for _, test := range []struct {
 		name     string
