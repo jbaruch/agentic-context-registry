@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -162,14 +161,28 @@ func (run *branchRun) merge(number, title string) {
 	branchGit(run.t, run.work, "push", "--quiet", "origin", "main")
 }
 
+// pinnedDay and pinnedClock run the release script with its UTC clock fixed
+// one second before midnight, so a day rollover mid-test cannot change the
+// stamped CHANGELOG date.
+const pinnedDay = "2026-11-20"
+
+const pinnedClock = `import datetime, runpy, sys
+class Pinned(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 11, 20, 23, 59, 59, tzinfo=datetime.timezone.utc).astimezone(tz)
+datetime.datetime = Pinned
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`
+
 func (run *branchRun) script(want int, extra ...string) (map[string]string, string) {
 	run.t.Helper()
-	command := exec.Command("python3", "-I", filepath.Join("..", "..", "scripts", "publish-from-branch.py"))
-	absolute, err := filepath.Abs(command.Args[2])
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "publish-from-branch.py"))
 	if err != nil {
 		run.t.Fatal(err)
 	}
-	command.Args[2] = absolute
+	command := exec.Command("python3", "-I", "-c", pinnedClock, script)
 	command.Dir = run.work
 	command.Env = append(append(append([]string{}, run.env...), "GITHUB_SHA="+branchGit(run.t, run.work, "rev-parse", "HEAD")), extra...)
 	var stdout, stderr strings.Builder
@@ -234,7 +247,6 @@ func TestPublishFromBranchBumpsStampsCommitsTagsAndPublishes(t *testing.T) {
 	branchGit(t, run.work, "commit", "--quiet", "-am", "Gate logs its context")
 	branchGit(t, run.work, "push", "--quiet", "origin", "main")
 	source := branchGit(t, run.work, "rev-parse", "HEAD")
-	today := time.Now().UTC().Format("2006-01-02")
 
 	result, _ := run.script(0, "STAMP_CHANGELOG=true")
 
@@ -254,7 +266,7 @@ func TestPublishFromBranchBumpsStampsCommitsTagsAndPublishes(t *testing.T) {
 	if manifest := branchGit(t, run.work, "show", commit+":agent-plugin.yaml"); !strings.HasSuffix(manifest, "\nversion: 1.2.4") {
 		t.Fatalf("manifest = %q", manifest)
 	}
-	wantLog := "# Changelog\n\n## 1.2.4 — " + today + "\n\n- Add tracker (#41)\n- Fix letter fit (#42)\n- Gate logs its context\n\n## 1.2.3 — 2026-11-01\n\n- Earlier\n- Polish"
+	wantLog := "# Changelog\n\n## 1.2.4 — " + pinnedDay + "\n\n- Add tracker (#41)\n- Fix letter fit (#42)\n- Gate logs its context\n\n## 1.2.3 — 2026-11-01\n\n- Earlier\n- Polish"
 	if changelog := branchGit(t, run.work, "show", commit+":CHANGELOG.md"); changelog != wantLog {
 		t.Fatalf("changelog:\n%s", changelog)
 	}
@@ -279,7 +291,7 @@ func TestPublishFromBranchBumpsStampsCommitsTagsAndPublishes(t *testing.T) {
 	if result["tag"] != "v1.2.5" {
 		t.Fatalf("second result = %v", result)
 	}
-	if changelog := branchGit(t, run.work, "show", result["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 1.2.5 — "+today+"\n\n- Next change (#43)\n\n## 1.2.4") {
+	if changelog := branchGit(t, run.work, "show", result["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 1.2.5 — "+pinnedDay+"\n\n- Next change (#43)\n\n## 1.2.4") {
 		t.Fatalf("second changelog:\n%s", changelog)
 	}
 }

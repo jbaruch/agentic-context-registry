@@ -7,11 +7,25 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // fleetTestPin stands in for the merged ACR commit a release build pins.
 var fleetTestPin = strings.Repeat("7", 40)
+
+// pinnedDay and pinnedClock run the release script with its UTC clock fixed
+// one second before midnight, so a day rollover mid-test cannot change the
+// stamped CHANGELOG dates.
+const pinnedDay = "2026-11-20"
+
+const pinnedClock = `import datetime, runpy, sys
+class Pinned(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 11, 20, 23, 59, 59, tzinfo=datetime.timezone.utc).astimezone(tz)
+datetime.datetime = Pinned
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`
 
 // TestFleetCallerConvertsAndPublishesEndToEnd converts the frozen
 // frequent-flyer-advocate 142babbb caller (testdata, provenance in
@@ -106,7 +120,7 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	publish := func() map[string]string {
 		t.Helper()
 		source := journeyGit(t, root, "rev-parse", "HEAD")
-		command := exec.Command("python3", "-I", script)
+		command := exec.Command("python3", "-I", "-c", pinnedClock, script)
 		command.Dir = root
 		command.Env = append(os.Environ(), "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			journeySubprocessEndpoint+"="+github.Endpoint(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
@@ -142,15 +156,13 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 		journeyGit(t, root, "merge", "--quiet", "--ff-only", commit)
 		return result
 	}
-	today := time.Now().UTC().Format("2006-01-02")
-
 	// First ACR release: no v* tag yet, so the migrated manifest version, the
 	// one the fleet's auto-bump would publish after Tessl's 0.9.40.
 	first := publish()
 	if first["tag"] != "v0.9.41" {
 		t.Fatalf("first=%v", first)
 	}
-	if changelog := journeyGit(t, root, "show", first["commit"]+":CHANGELOG.md"); changelog != "# Changelog\n\n## 0.9.41 — "+today+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10\n\n- Earlier fix (#55)" {
+	if changelog := journeyGit(t, root, "show", first["commit"]+":CHANGELOG.md"); changelog != "# Changelog\n\n## 0.9.41 — "+pinnedDay+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10\n\n- Earlier fix (#55)" {
 		t.Fatalf("first changelog:\n%s", changelog)
 	}
 
@@ -170,7 +182,7 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	if manifest := journeyGit(t, root, "show", second["commit"]+":agent-plugin.yaml"); !strings.Contains(manifest, "\nversion: 0.9.42\n") {
 		t.Fatalf("manifest:\n%s", manifest)
 	}
-	if changelog := journeyGit(t, root, "show", second["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 0.9.42 — "+today+"\n\n- Track segments (#58)\n\n## 0.9.41 — "+today+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10\n") {
+	if changelog := journeyGit(t, root, "show", second["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 0.9.42 — "+pinnedDay+"\n\n- Track segments (#58)\n\n## 0.9.41 — "+pinnedDay+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10\n") {
 		t.Fatalf("second changelog:\n%s", changelog)
 	}
 
