@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6]
+      "enum": [1, 2, 3, 4, 5, 6, 7]
     },
     "agents": {
       "type": "array",
@@ -29,6 +29,10 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"enum": [1, 2, 3, 4, 5, 6]}}},
+      "then": {"properties": {"agents": {"items": {"not": {"const": "grok"}}}}}
+    },
     {
       "if": {"properties": {"schemaVersion": {"enum": [1, 2, 3, 4, 5]}}},
       "then": {"properties": {"agents": {"items": {"not": {"const": "antigravity"}}}}}
