@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
@@ -377,16 +379,27 @@ func runGit(ctx context.Context, root string, args ...string) ([]byte, error) {
 	return runGitEnv(ctx, root, nil, args...)
 }
 
+// gitPipeDrainBound is how long a publish or validate Git command may keep
+// waiting on pipes after cancellation or after Git itself has exited. A
+// core.fsmonitor helper can inherit those pipes and outlive Git; WaitDelay
+// closes them instead of blocking in Command.Output until the helper exits.
+const gitPipeDrainBound = time.Second
+
 func runGitEnv(ctx context.Context, root string, environment []string, args ...string) ([]byte, error) {
 	commandArgs := append([]string{"--no-replace-objects", "-C", root}, args...)
 	command := exec.CommandContext(ctx, "git", commandArgs...)
 	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"), environment...)
+	// The new group contains only this Git command and descendants that stay
+	// in it. Cancellation signals that group, not the caller's group.
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error { return signalOwnedGitGroup(command.Process) }
+	command.WaitDelay = gitPipeDrainBound
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		diagnostic := strings.TrimSpace(stderr.String())
 		if diagnostic == "" {
@@ -400,4 +413,19 @@ func runGitEnv(ctx context.Context, root string, environment []string, args ...s
 		return nil, failure
 	}
 	return output, nil
+}
+
+// signalOwnedGitGroup signals the process group created for one Git command.
+// Setpgid makes that command the group leader, so the group id is its pid.
+// Kill(-1) would signal every process the caller may signal, so a missing or
+// implausible pid is refused instead of being negated.
+func signalOwnedGitGroup(process *os.Process) error {
+	if process == nil || process.Pid <= 1 {
+		return os.ErrInvalid
+	}
+	err := syscall.Kill(-process.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
 }

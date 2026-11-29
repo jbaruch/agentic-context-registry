@@ -43,6 +43,9 @@ type Identity struct {
 func resolveIdentity(ctx context.Context, root, version string, source gitSource) (Identity, error) {
 	clean, err := source.Clean(ctx, root)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Identity{}, ctxErr
+		}
 		return Identity{}, publishError(CodeGitAccess, "inspect Git worktree: %v; verify Git can read the package repository and retry", err)
 	}
 	if !clean {
@@ -50,10 +53,16 @@ func resolveIdentity(ctx context.Context, root, version string, source gitSource
 	}
 	commit, err := source.Head(ctx, root)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Identity{}, ctxErr
+		}
 		return Identity{}, publishError(CodeGitAccess, "resolve Git HEAD: %v; publish from a committed package repository", err)
 	}
 	tags, err := source.TagsAtHead(ctx, root)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Identity{}, ctxErr
+		}
 		return Identity{}, publishError(CodeGitAccess, "inspect tags at HEAD: %v; fetch tags and retry", err)
 	}
 	switch len(tags) {

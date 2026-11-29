@@ -1,0 +1,310 @@
+package publish
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestPublishGitPipeHelper is the held-pipe helper started by the Git shim.
+// A normal test run leaves it idle. The shim sets the environment and re-executes
+// this test binary so the helper can leave the Git process group on demand.
+func TestPublishGitPipeHelper(t *testing.T) {
+	mode := os.Getenv("ACR_PUBLISH_HELPER_MODE")
+	if mode == "" {
+		return
+	}
+	if err := holdPublishGitPipes(mode); err != nil {
+		os.Exit(2)
+	}
+}
+
+func holdPublishGitPipes(mode string) error {
+	life, err := os.OpenFile(os.Getenv("ACR_PUBLISH_HELPER_LIFE"), os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer life.Close()
+	report := func(err error) error {
+		fmt.Fprintf(life, "ERR %v\n", err)
+		return err
+	}
+	if mode == "escape" {
+		if _, err := syscall.Setsid(); err != nil {
+			return report(err)
+		}
+	}
+	// SIGHUP from an exiting shell must not count as owned-group cleanup.
+	signal.Ignore(syscall.SIGHUP)
+	hold, err := os.Open(os.Getenv("ACR_PUBLISH_HELPER_HOLD"))
+	if err != nil {
+		return report(err)
+	}
+	defer hold.Close()
+	if _, err := fmt.Fprintf(life, "READY %d\n", os.Getpid()); err != nil {
+		return err
+	}
+	buf := make([]byte, 1)
+	for {
+		_, err := hold.Read(buf)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		return err
+	}
+}
+
+func TestGitCancellationBoundsHeldPipes(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		mode     string
+		deadline bool
+	}{
+		{name: "owned helper", mode: "owned"},
+		{name: "escaped helper", mode: "escape"},
+		{name: "deadline", mode: "owned", deadline: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			lifePath, holdPath, life, guard := heldPipeFixtures(t)
+			writePublishGitShim(t, test.mode, lifePath, holdPath)
+			unrelated := startUnrelatedProcess(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			readyLimit := 5 * time.Second
+			if test.deadline {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(context.Background(), 3*time.Second)
+				defer stop()
+				readyLimit = 2 * time.Second
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := runGit(ctx, root, "status", "--porcelain=v1")
+				done <- err
+			}()
+			pid := readHelperReady(t, life, done, readyLimit)
+			t.Cleanup(func() {
+				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+					t.Error(err)
+				}
+			})
+			if err := guard.Close(); err != nil {
+				t.Fatal(err)
+			}
+			stopped := time.Now()
+			if !test.deadline {
+				cancel()
+			}
+			wait := 3 * gitPipeDrainBound
+			if test.deadline {
+				wait = 4 * time.Second
+			}
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(wait):
+				t.Fatal("Git command did not return after cancellation")
+			}
+			elapsed := time.Since(stopped)
+			want := context.Canceled
+			if test.deadline {
+				want = context.DeadlineExceeded
+			}
+			if err != want || errors.Is(err, exec.ErrWaitDelay) {
+				t.Fatalf("git error = %v after %s, want %v", err, elapsed, want)
+			}
+			if !test.deadline && test.mode == "owned" && elapsed >= gitPipeDrainBound {
+				t.Fatalf("owned helper cancellation took %s, want it to return before the pipe bound", elapsed)
+			}
+			closed := helperClosedLife(life)
+			if closed != (test.mode != "escape") {
+				t.Fatalf("helper %d life closed = %t, mode %s", pid, closed, test.mode)
+			}
+			if !processAlive(unrelated) {
+				t.Fatalf("unrelated process %d was signaled", unrelated)
+			}
+		})
+	}
+}
+
+func TestGitFailureStaysStructuredWithoutCancellation(t *testing.T) {
+	root := t.TempDir()
+	writePublishGitShim(t, "fail", "", "")
+	_, err := runGit(context.Background(), root, "status")
+	var failure *gitError
+	if err == context.Canceled || err == context.DeadlineExceeded || !errors.As(err, &failure) || failure.exitCode != 2 || !strings.Contains(failure.diagnostic, "synthetic git failure") {
+		t.Fatalf("git error = %v, want exit 2 synthetic failure", err)
+	}
+	_, listingErr := packageListing(context.Background(), root, commandGitSource{})
+	var refusal *Error
+	if !errors.As(listingErr, &refusal) || refusal.Code != CodeGitAccess || errors.Is(listingErr, context.Canceled) {
+		t.Fatalf("packageListing() = %v, want git_access_failed", listingErr)
+	}
+}
+
+func TestResolveIdentityPreservesCancellation(t *testing.T) {
+	t.Parallel()
+	commit := strings.Repeat("b", 40)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	for _, test := range []struct {
+		name string
+		ctx  context.Context
+		git  fakeGitSource
+	}{
+		{name: "clean", ctx: canceled, git: fakeGitSource{cleanErr: context.Canceled}},
+		{name: "head", ctx: canceled, git: fakeGitSource{clean: true, headErr: context.Canceled}},
+		{name: "tags", ctx: canceled, git: fakeGitSource{clean: true, head: commit, tagsErr: context.Canceled}},
+		{name: "deadline", ctx: expired, git: fakeGitSource{cleanErr: context.DeadlineExceeded}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := resolveIdentity(test.ctx, ".", "1.2.3", &test.git)
+			var refusal *Error
+			if err != test.ctx.Err() || errors.As(err, &refusal) {
+				t.Fatalf("resolveIdentity() = %v, want %v", err, test.ctx.Err())
+			}
+		})
+	}
+}
+
+func TestSignalOwnedGitGroupRefusesUnownedPids(t *testing.T) {
+	for _, process := range []*os.Process{nil, {Pid: -1}, {Pid: 0}, {Pid: 1}} {
+		if err := signalOwnedGitGroup(process); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("signalOwnedGitGroup(%v) = %v, want invalid pid", process, err)
+		}
+	}
+}
+
+func heldPipeFixtures(t *testing.T) (lifePath, holdPath string, life, guard *os.File) {
+	t.Helper()
+	dir := t.TempDir()
+	lifePath = filepath.Join(dir, "life")
+	holdPath = filepath.Join(dir, "hold")
+	for _, path := range []string{lifePath, holdPath} {
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A writer on the hold keeps the helper blocked without feeding it data.
+	hold, err := os.OpenFile(holdPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hold.Close() })
+	// The guard writer stays open until the caller has the helper pid, so the
+	// first read cannot observe EOF from an early close.
+	guard, err = os.OpenFile(lifePath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, err = os.Open(lifePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		life.Close()
+		guard.Close()
+	})
+	return lifePath, holdPath, life, guard
+}
+
+func writePublishGitShim(t *testing.T, mode, lifePath, holdPath string) {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shimDir := t.TempDir()
+	var script string
+	if mode == "fail" {
+		script = "#!/bin/bash\nset -euo pipefail\nprintf 'fatal: synthetic git failure\\n' >&2\nexit 2\n"
+	} else {
+		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\nexport ACR_PUBLISH_HELPER_MODE=%s\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nwait\n",
+			strconv.Quote(mode), strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin))
+	}
+	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func startUnrelatedProcess(t *testing.T) int {
+	t.Helper()
+	command := exec.Command("/bin/sleep", "30")
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Error(err)
+		}
+		command.Wait()
+	})
+	return command.Process.Pid
+}
+
+func readHelperReady(t *testing.T, life *os.File, done <-chan error, limit time.Duration) int {
+	t.Helper()
+	ready := make(chan string, 1)
+	go func() {
+		line, err := bufio.NewReader(life).ReadString('\n')
+		if err != nil {
+			ready <- err.Error()
+			return
+		}
+		ready <- line
+	}()
+	select {
+	case line := <-ready:
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "READY" {
+			t.Fatalf("helper readiness = %q", line)
+		}
+		pid, err := strconv.Atoi(fields[1])
+		if err != nil || pid <= 1 {
+			t.Fatalf("helper pid = %q", line)
+		}
+		return pid
+	case err := <-done:
+		t.Fatalf("Git returned before the helper was ready: %v", err)
+	case <-time.After(limit):
+		t.Fatal("helper did not become ready")
+	}
+	return 0
+}
+
+// helperClosedLife reports whether the helper released its lifetime descriptor.
+// The hold pipe stays open, so EOF is process death rather than a finished read.
+func helperClosedLife(life *os.File) bool {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_, _ = io.Copy(io.Discard, life)
+	}()
+	select {
+	case <-closed:
+		return true
+	case <-time.After(200 * time.Millisecond):
+		return false
+	}
+}
+
+func processAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
+}
