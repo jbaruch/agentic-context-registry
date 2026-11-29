@@ -70,6 +70,27 @@ Recorded as unknown rather than guessed:
 - Any release, tag, commit or asset JSON body. None was retained, which is why
   every response the fixture server returns is synthetic.
 
+## Observed fleet publisher caller
+
+`testdata/ffa-142babbb-publish.yml` holds the exact bytes of one file, read
+once through the contents API and committed so that
+`TestFleetCallerConvertsAndPublishesEndToEnd` converts the real caller. Every
+other file in that test, including the commit history, is synthetic.
+
+| Field | Value |
+| --- | --- |
+| Repository | `jbaruch/frequent-flyer-advocate` |
+| Commit | `142babbb1e2bebc798eb42128ac2466f21b5131d` |
+| Path | `.github/workflows/publish.yml` (blob `219908c1ab83d0d2bc0d0ce06ec012e63adeff69`, 1614 bytes) |
+| Endpoint | `https://api.github.com/repos/jbaruch/frequent-flyer-advocate/contents/.github/workflows/publish.yml?ref=142babbb1e2bebc798eb42128ac2466f21b5131d` |
+| Observed (UTC) | 2026-11-28 |
+| File digest | `sha256:1bc20578e69a592ee9a9b42e54fd21a9473a603a47c8bdda0d3c9c7d9da250a6` |
+
+The caller pins `jbaruch/coding-policy/.github/workflows/publish-plugin.yml` at
+`af116ebf18a7c46a672bf176064908736bc8ac28`. The translator's input allowlist
+was read from that revision (blob `2fc3ec817224a637e5b0c005f07acd4f72a4011e`).
+Refresh this caller only when the fleet pin that the translator accepts changes.
+
 ## Refresh
 
 Refresh on the earlier of: **monthly**, or **any change to a GitHub contract the

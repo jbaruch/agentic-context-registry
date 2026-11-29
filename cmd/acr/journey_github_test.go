@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +49,9 @@ type journeyRepository struct {
 	Tags     map[string]string
 	Archives map[string][]byte
 	Releases []*journeyRelease
+	// Remote, when set, is a bare Git repository whose pushed tags the tag
+	// lookup reads, so a journey's own git push is what makes a tag visible.
+	Remote string
 }
 
 // journeyGitHub is a stateful stand-in for the GitHub REST boundary: the
@@ -109,6 +113,14 @@ func (fixture *journeyGitHub) PublishSource(fullName, tag, commit string, archiv
 	repository := fixture.repositoryLocked(fullName)
 	repository.Tags[tag] = commit
 	repository.Archives[commit] = append([]byte(nil), archive...)
+}
+
+// AttachRemote makes tag lookups read the bare Git repository at remote, so a
+// journey's own tag push is what makes the tag visible.
+func (fixture *journeyGitHub) AttachRemote(fullName, remote string) {
+	fixture.mutex.Lock()
+	defer fixture.mutex.Unlock()
+	fixture.repositoryLocked(fullName).Remote = remote
 }
 
 // SeedRelease adds an already-visible release, for journeys whose subject is
@@ -301,7 +313,7 @@ func (fixture *journeyGitHub) serveAPI(writer http.ResponseWriter, request *http
 		}
 		return writeJourneyJSON(writer, http.StatusOK, map[string]string{"sha": commit})
 	case request.Method == http.MethodGet && len(rest) == 4 && rest[0] == "git" && rest[1] == "ref" && rest[2] == "tags":
-		commit, ok := repository.Tags[rest[3]]
+		commit, ok := repository.tag(rest[3])
 		if !ok {
 			return writeJourneyJSON(writer, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		}
@@ -488,10 +500,20 @@ func findReleaseByID(repository *journeyRepository, id int64) *journeyRelease {
 	return nil
 }
 
+// tag resolves a tag from the bare remote when one is attached.
+func (repository *journeyRepository) tag(name string) (string, bool) {
+	if repository.Remote == "" {
+		commit, ok := repository.Tags[name]
+		return commit, ok
+	}
+	output, err := exec.Command("git", "--git-dir", repository.Remote, "rev-parse", "--verify", "--quiet", "refs/tags/"+name+"^{commit}").Output()
+	return strings.TrimSpace(string(output)), err == nil
+}
+
 // resolveJourneyReference peels a tag, accepts a full commit, and resolves an
 // abbreviated commit the way GitHub does.
 func resolveJourneyReference(repository *journeyRepository, reference string) (string, bool) {
-	if commit, ok := repository.Tags[reference]; ok {
+	if commit, ok := repository.tag(reference); ok {
 		return commit, true
 	}
 	commits := make([]string, 0, len(repository.Archives))

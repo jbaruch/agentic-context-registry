@@ -160,6 +160,19 @@ func translateWorkflow(data []byte, selected string) ([]byte, error) {
 	if jobReferences(remaining.Content[0], member(remaining.Content[0], "jobs"), jobs.Content[found].Value) {
 		return nil, fmt.Errorf("referenced publisher job %q must remain unchanged; migrate this workflow manually", jobs.Content[found].Value)
 	}
+	// Line removal is proven only when the retained file decodes to the input
+	// without the publisher job; flow-style maps and shared lines fail here.
+	var before, after map[string]any
+	if err := yaml.Unmarshal(data, &before); err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(retained, &after); err != nil {
+		return nil, err
+	}
+	delete(before["jobs"].(map[string]any), jobs.Content[found].Value)
+	if !reflect.DeepEqual(before, after) {
+		return nil, fmt.Errorf("removing the publisher job would change independent jobs; migrate this workflow manually")
+	}
 	return retained, nil
 }
 

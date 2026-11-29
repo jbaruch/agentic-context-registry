@@ -1,0 +1,88 @@
+name: Publish ACR package from a branch
+
+# Target of `acr migrate tessl-plugin --acr-only` for callers of the fleet
+# publisher (jbaruch/coding-policy publish-plugin.yml). The caller keeps its
+# branch trigger; scripts/publish-from-branch.py bumps the version, stamps the
+# CHANGELOG, commits back, tags that exact commit and runs `acr publish`.
+# Callers pin this workflow and acr-version to the same ACR commit.
+
+on:
+  workflow_call:
+    inputs:
+      acr-version:
+        description: Full ACR commit SHA; the same commit as this workflow's pin
+        required: true
+        type: string
+      stamp-changelog:
+        description: Stamp the CHANGELOG version heading before publishing
+        type: boolean
+        default: false
+      pre-publish-script:
+        description: Repository script run with bash before publishing; empty for none
+        type: string
+        default: ''
+      python-version:
+        description: Python to set up before the pre-publish script; empty for the runner default
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: publish-plugin-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish from branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out package repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        if: inputs.python-version != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Fetch the pinned ACR commit
+        shell: bash
+        env:
+          ACR_VERSION: ${{ inputs['acr-version'] }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${ACR_VERSION}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "acr-version must be a full lowercase commit SHA; set it to this workflow's pin and retry." >&2
+            exit 1
+          fi
+          git init --quiet "${RUNNER_TEMP}/acr-src"
+          git -C "${RUNNER_TEMP}/acr-src" fetch --quiet --depth 1 https://github.com/jbaruch/agentic-context-registry "${ACR_VERSION}"
+          git -C "${RUNNER_TEMP}/acr-src" checkout --quiet FETCH_HEAD
+          if [[ "$(git -C "${RUNNER_TEMP}/acr-src" rev-parse HEAD)" != "${ACR_VERSION}" ]]; then
+            echo "Fetched ACR does not resolve to ${ACR_VERSION}." >&2
+            exit 1
+          fi
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Match the ACR go.mod directive; update this pin with each directive change.
+          go-version: "1.27.0"
+          cache: false
+      - name: Build acr
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/acr-src"
+          go build -trimpath -o "${RUNNER_TEMP}/bin/acr" ./cmd/acr
+      - name: Publish package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP_CHANGELOG: ${{ inputs['stamp-changelog'] }}
+          PRE_PUBLISH_SCRIPT: ${{ inputs['pre-publish-script'] }}
+        run: |
+          set -euo pipefail
+          PATH="${RUNNER_TEMP}/bin:${PATH}" python3 "${RUNNER_TEMP}/acr-src/scripts/publish-from-branch.py"
