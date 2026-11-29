@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,10 +61,17 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	// Grok loads every instruction file it finds. A second copy would show
 	// the same rules twice, so Grok adds a root only when it is the only
 	// Markdown adapter and then keeps a single host.
-	if selected["grok"] && !selected["claude-code"] && !selected["codex"] {
-		root, err := grokInstructionRoot(project)
-		if err != nil {
+	var grokFiles []string
+	if selected["grok"] {
+		var err error
+		if grokFiles, err = grokInstructionFiles(project); err != nil {
 			return nil, err
+		}
+	}
+	if selected["grok"] && !selected["claude-code"] && !selected["codex"] {
+		root := "AGENTS.md"
+		if len(grokFiles) != 0 {
+			root = grokFiles[0]
 		}
 		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
 	}
@@ -84,6 +92,9 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	}
 
 	groups := groupInstructionRoots(roots, graph)
+	if selected["grok"] && len(groups) > 1 {
+		return nil, fmt.Errorf("Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+	}
 	result := make(map[string]ruleBundleContributions)
 	for _, group := range groups {
 		groupRoots := make([]string, len(group))
@@ -95,6 +106,13 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
+		if ownerAdapter == "grok" {
+			// Grok reads its root and not the files that root imports, so the
+			// block stays in the root and the user's imports stay as written.
+			host = group[0].path
+		} else if selected["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
+			return nil, fmt.Errorf("Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+		}
 		for _, pkg := range sortedPackages(packages) {
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {
 				continue
@@ -205,26 +223,31 @@ func instructionHostOwner(group []instructionRoot, host string, graph Instructio
 	return "claude-code"
 }
 
-// grokInstructionRoot is the one instruction file Grok realizes into.
-// The first existing regular file wins so a project that already has
-// several instruction files does not gain a second copy of the rules.
-func grokInstructionRoot(project Snapshot) (string, error) {
-	for _, candidate := range []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"} {
+var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}
+
+// grokInstructionFiles lists the existing root instruction files Grok loads,
+// in the order Grok realizes into them, resolved through aliases. grok 1.0.92
+// inspect of a trusted project listed AGENTS.md, CLAUDE.md and
+// .claude/CLAUDE.md, and neither AGENTS.override.md nor a file they @import.
+// The first file is Grok's own root, so a project that already has several
+// instruction files does not gain a second copy of the rules.
+func grokInstructionFiles(project Snapshot) ([]string, error) {
+	var files []string
+	for _, candidate := range grokInstructionNames {
 		observed, alias, err := readInstructionCandidate(project, candidate)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return "", fmt.Errorf("inspect instruction root %q: %w", candidate, err)
+			return nil, fmt.Errorf("inspect instruction root %q: %w", candidate, err)
 		}
 		if alias != "" {
-			return alias, nil
-		}
-		if observed.Mode.IsRegular() {
-			return observed.Path, nil
+			files = append(files, alias)
+		} else if observed.Mode.IsRegular() {
+			files = append(files, observed.Path)
 		}
 	}
-	return "AGENTS.md", nil
+	return files, nil
 }
 
 func sortedPackages(packages []Package) []Package {

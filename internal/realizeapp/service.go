@@ -174,13 +174,37 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		agentIDs = append(agentIDs, state.Project.Agents...)
 	}
 	ownsShared := coversConfiguredAgents(agentIDs, state.Project.Agents)
-	projectAgents := append(slices.Clone(agentIDs), state.Project.Agents...)
-	grokTrees := grokSkillTrees(projectAgents, state.Project.SharedSkills)
+	committed, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		return Result{}, err
+	}
+	// An explicit --agent list is a non-persisting subset override, so the
+	// agents it omits keep their outputs and their ledger entries. An empty
+	// list means the persisted selection, which is the project's whole desired
+	// set: deselecting an agent there still removes what it left behind.
+	//
+	// The shared skill surface follows the same rule at target granularity:
+	// an invocation that covers the whole configured selection owns it, and a
+	// strict subset leaves it exactly as it is.
+	scoped, carried := committed, realize.Ledger{SchemaVersion: committed.SchemaVersion}
+	if len(selected) != 0 {
+		scoped, carried, err = splitLedger(committed, agentIDs, ownsShared)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	// Grok reads what configured agents write and what an omitted agent keeps.
+	retainedAgents, retainedShared := retainedOutputs(carried)
+	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
+	grokTrees := grokSkillTrees(projectAgents, state.Project.SharedSkills || retainedShared)
 	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, grokTrees)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := refuseGrokWithoutHostAgents(agentIDs, state.Project.Agents); err != nil {
+	if err := refuseGrokWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents)); err != nil {
+		return Result{}, err
+	}
+	if err := refuseCopiesOfRetainedGrok(agentIDs, state.Project.SharedSkills && ownsShared, carried); err != nil {
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
@@ -188,10 +212,6 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	committed, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return Result{}, err
-	}
 	var appliedBefore, ignoreBefore realize.StateFile
 	var appliedExists, ignoreExists bool
 	var receiptProblem string
@@ -244,21 +264,8 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 			}
 		}
 	}()
-	// An explicit --agent list is a non-persisting subset override, so the
-	// agents it omits keep their outputs and their ledger entries. An empty
-	// list means the persisted selection, which is the project's whole desired
-	// set: deselecting an agent there still removes what it left behind.
-	//
-	// The shared skill surface follows the same rule at target granularity:
-	// an invocation that covers the whole configured selection owns it, and a
-	// strict subset leaves it exactly as it is.
-	scoped, carried := committed, realize.Ledger{SchemaVersion: committed.SchemaVersion}
 	appliedCarried := realize.Ledger{SchemaVersion: applied.SchemaVersion}
 	if len(selected) != 0 {
-		scoped, carried, err = splitLedger(committed, agentIDs, ownsShared)
-		if err != nil {
-			return Result{}, err
-		}
 		_, appliedCarried, err = splitLedger(applied, agentIDs, ownsShared)
 		if err != nil {
 			return Result{}, err
@@ -550,16 +557,16 @@ func coversConfiguredAgents(selected, configured []string) bool {
 }
 
 // refuseGrokWithoutHostAgents stops an --agent subset that selects grok but
-// omits configured claude-code, codex or cursor. Grok reads the instruction
+// omits a claude-code, codex or cursor that is configured or keeps outputs. Grok reads the instruction
 // host, skill tree and hook files those agents write, so a Grok-only run would
 // write a second managed block into their host or a second skill copy.
-func refuseGrokWithoutHostAgents(selected, configured []string) error {
+func refuseGrokWithoutHostAgents(selected, present []string) error {
 	if !slices.Contains(selected, "grok") {
 		return nil
 	}
 	var missing []string
 	for _, id := range []string{"claude-code", "codex", "cursor"} {
-		if slices.Contains(configured, id) && !slices.Contains(selected, id) {
+		if slices.Contains(present, id) && !slices.Contains(selected, id) {
 			missing = append(missing, id)
 		}
 	}
@@ -567,6 +574,58 @@ func refuseGrokWithoutHostAgents(selected, configured []string) error {
 		return nil
 	}
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent grok also needs %s because Grok reads the files that agent realizes; run without --agent or add --agent %s", strings.Join(missing, " and "), strings.Join(missing, " --agent "))}
+}
+
+// retainedOutputs names the agents whose outputs a subset run keeps, and
+// whether it keeps the shared skill surface.
+func retainedOutputs(carried realize.Ledger) ([]string, bool) {
+	var agents []string
+	shared := false
+	for _, target := range carried.Targets {
+		if target.Owner == realize.OwnerCoordinator {
+			shared = true
+			continue
+		}
+		for _, entry := range target.Entries {
+			if !slices.Contains(agents, entry.Adapter) {
+				agents = append(agents, entry.Adapter)
+			}
+		}
+	}
+	return agents, shared
+}
+
+// refuseCopiesOfRetainedGrok stops an --agent subset that omits grok when the
+// Grok outputs it keeps would show beside what the subset writes: a Grok rule
+// block beside a Claude Code or Codex block, or the .grok/skills tree beside a
+// Claude Code, Cursor or shared skill tree. Grok would load both copies.
+func refuseCopiesOfRetainedGrok(selected []string, ownsSharedSkills bool, carried realize.Ledger) error {
+	var rules, skills bool
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.Adapter != "grok" {
+				continue
+			}
+			if strings.HasPrefix(target.Path, grok.SkillsRoot+"/") {
+				skills = true
+			} else {
+				rules = true
+			}
+		}
+	}
+	var copies []string
+	for _, id := range []string{"claude-code", "codex", "cursor"} {
+		if slices.Contains(selected, id) && (rules && id != "cursor" || skills && id != "codex") {
+			copies = append(copies, id)
+		}
+	}
+	if skills && ownsSharedSkills {
+		copies = append(copies, "sharedSkills")
+	}
+	if len(copies) == 0 {
+		return nil
+	}
+	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("this --agent selection keeps the Grok rules or skills already realized, and %s would add a second copy that Grok also loads; add --agent grok or run without --agent", strings.Join(copies, " and "))}
 }
 
 // grokSkillTrees lists the skill trees that other agents or the shared
