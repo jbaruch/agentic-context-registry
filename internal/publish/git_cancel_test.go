@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,7 +41,7 @@ func holdPublishGitPipes(mode string) error {
 		fmt.Fprintf(life, "ERR %v\n", err)
 		return err
 	}
-	if mode == "escape" {
+	if mode == "escape" || mode == "escape-exit" {
 		if _, err := syscall.Setsid(); err != nil {
 			return report(err)
 		}
@@ -52,9 +53,8 @@ func holdPublishGitPipes(mode string) error {
 		return report(err)
 	}
 	defer hold.Close()
-	// One reader serves both the parent poll and the PING loop. EOF on the
-	// hold fifo the test already owns stops this process when the leader is
-	// never reaped, so a killed test cannot leave the helper spinning.
+	// One reader serves the PING loop. EOF on the hold fifo the test already
+	// owns stops this process, so a killed test cannot leave the helper spinning.
 	lines := make(chan string)
 	readErr := make(chan error, 1)
 	go func() {
@@ -73,39 +73,14 @@ func holdPublishGitPipes(mode string) error {
 			}
 		}
 	}()
-	if parent := os.Getenv("ACR_PUBLISH_HELPER_PARENT"); parent != "" {
-		// READY means the Git leader has been reaped. A zombie still accepts
-		// signal 0, so this waits through os/exec's Wait, not only exit.
-		// The helper is not the test's child, so only a poll can see ESRCH.
-		pid, err := strconv.Atoi(parent)
-		if err != nil || pid <= 1 {
-			return report(fmt.Errorf("invalid parent %q", parent))
-		}
-		stop := make(chan struct{})
-		defer close(stop)
-		gone := make(chan struct{}, 1)
-		go func() {
-			for {
-				if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-					gone <- struct{}{}
-					return
-				}
-				select {
-				case <-stop:
-					return
-				default:
-				}
-			}
-		}()
-		select {
-		case <-gone:
-		case err := <-readErr:
+	// Exit modes write OWN only after setsid, while this process still holds
+	// the inherited Git pipes and the shim is still the parent. The shim may
+	// print stdout and exit only after the test reads that line.
+	if mode == "owned-exit" || mode == "escape-exit" {
+		if _, err := fmt.Fprintf(life, "OWN %d %d\n", os.Getpid(), os.Getppid()); err != nil {
 			return err
-		case line := <-lines:
-			return report(fmt.Errorf("hold fifo produced %q before the parent exited", strings.TrimSpace(line)))
 		}
-	}
-	if _, err := fmt.Fprintf(life, "READY %d\n", os.Getpid()); err != nil {
+	} else if _, err := fmt.Fprintf(life, "READY %d\n", os.Getpid()); err != nil {
 		return err
 	}
 	// EOF releases the helper. PING answers while the pipes stay open, so a
@@ -215,7 +190,7 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			lifePath, holdPath, life, guard, _ := heldPipeFixtures(t)
-			writePublishGitShim(t, test.mode, lifePath, holdPath)
+			writePublishGitShim(t, test.mode, lifePath, holdPath, "")
 			unrelated := startUnrelatedProcess(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -255,7 +230,7 @@ func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 func TestGitSuccessPreservesOutputWhenEscapedHelperHoldsPipes(t *testing.T) {
 	root := t.TempDir()
 	lifePath, holdPath, life, guard, _ := heldPipeFixtures(t)
-	writePublishGitShim(t, "success", lifePath, holdPath)
+	writePublishGitShim(t, "success", lifePath, holdPath, "")
 	unrelated := startUnrelatedProcess(t)
 	finished := make(chan error, 1)
 	var inside bool
@@ -299,7 +274,11 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			lifePath, holdPath, life, guard, hold := heldPipeFixtures(t)
-			writePublishGitShim(t, test.mode, lifePath, holdPath)
+			releasePath := filepath.Join(filepath.Dir(lifePath), "release")
+			if err := syscall.Mkfifo(releasePath, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writePublishGitShim(t, test.mode, lifePath, holdPath, releasePath)
 			unrelated := startUnrelatedProcess(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -308,9 +287,21 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 				_, err := commandGitSource{}.Worktree(ctx, root)
 				done <- err
 			}()
-			// READY means the leader has been reaped. The result is read only
-			// after cancel, so the drain finishing cannot skip that order.
-			pid := readHelperReady(t, life, nil)
+			// OWN is written before the shim may print stdout or exit. A result
+			// here means the leader left without that hold.
+			line := readHelperLine(t, life, done)
+			fields := strings.Fields(line)
+			if len(fields) != 3 || fields[0] != "OWN" {
+				t.Fatalf("helper ownership = %q", line)
+			}
+			pid, err := strconv.Atoi(fields[1])
+			if err != nil || pid <= 1 {
+				t.Fatalf("helper pid = %q", line)
+			}
+			leader, err := strconv.Atoi(fields[2])
+			if err != nil || leader <= 1 || leader == pid {
+				t.Fatalf("leader pid = %q", line)
+			}
 			t.Cleanup(func() {
 				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 					t.Error(err)
@@ -318,6 +309,30 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 			})
 			if err := guard.Close(); err != nil {
 				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("Git returned before the shim was released: %v", err)
+			default:
+			}
+			release, err := os.OpenFile(releasePath, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(release, "\n"); err != nil {
+				release.Close()
+				t.Fatal(err)
+			}
+			if err := release.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// ESRCH means Wait has reaped the leader, which is when the drain
+			// starts. A zombie still accepts signal 0. Gosched on a miss lets
+			// that Wait run when GOMAXPROCS is 1. Cancel is the next action,
+			// with no helper read in between. The helper stays blocked on the
+			// hold fifo, so a post-exit stall cannot move this cancel.
+			for !errors.Is(syscall.Kill(leader, 0), syscall.ESRCH) {
+				runtime.Gosched()
 			}
 			cancel()
 			if !test.owned {
@@ -331,7 +346,7 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 					t.Fatalf("helper signal = %q", still)
 				}
 			}
-			err := <-done
+			err = <-done
 			if err != context.Canceled || errors.Is(err, exec.ErrWaitDelay) {
 				t.Fatalf("Worktree() error = %v, want context.Canceled", err)
 			}
@@ -419,7 +434,7 @@ func TestFinishGitCommandClassifiesProcessResults(t *testing.T) {
 
 func TestGitFailureStaysStructuredWithoutCancellation(t *testing.T) {
 	root := t.TempDir()
-	writePublishGitShim(t, "fail", "", "")
+	writePublishGitShim(t, "fail", "", "", "")
 	_, err := runGit(context.Background(), root, "status")
 	var failure *gitError
 	if err == context.Canceled || err == context.DeadlineExceeded || !errors.As(err, &failure) || failure.exitCode != 2 || !strings.Contains(failure.diagnostic, "synthetic git failure") || strings.Contains(failure.diagnostic, "incomplete") || strings.Contains(failure.diagnostic, "fsmonitor") {
@@ -501,7 +516,7 @@ func heldPipeFixtures(t *testing.T) (lifePath, holdPath string, life, guard, hol
 	return lifePath, holdPath, life, guard, hold
 }
 
-func writePublishGitShim(t *testing.T, mode, lifePath, holdPath string) {
+func writePublishGitShim(t *testing.T, mode, lifePath, holdPath, releasePath string) {
 	t.Helper()
 	bin, err := os.Executable()
 	if err != nil {
@@ -517,14 +532,11 @@ func writePublishGitShim(t *testing.T, mode, lifePath, holdPath string) {
 		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\ntrap '' HUP\nprintf 'true\\n'\nexport ACR_PUBLISH_HELPER_MODE=escape\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nexit 0\n",
 			strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin))
 	case "owned-exit", "escape-exit":
-		helperMode := "owned"
-		if mode == "escape-exit" {
-			helperMode = "escape"
-		}
-		// The leader exits while the helper still holds the inherited pipes.
-		// The helper reports ready only after that leader has been reaped.
-		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\ntrap '' HUP\nprintf 'true\\n'\nexport ACR_PUBLISH_HELPER_MODE=%s\nexport ACR_PUBLISH_HELPER_PARENT=$$\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nexit 0\n",
-			strconv.Quote(helperMode), strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin))
+		// The helper re-execs, leaves the group when escaping, and holds the
+		// inherited pipes before this script may print stdout or exit. The
+		// test writes the release fifo only after it has read OWN.
+		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\ntrap '' HUP\nexport ACR_PUBLISH_HELPER_MODE=%s\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nread -r _ < %s\nprintf 'true\\n'\nexit 0\n",
+			strconv.Quote(mode), strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin), strconv.Quote(releasePath))
 	default:
 		script = fmt.Sprintf("#!/bin/bash\nset -euo pipefail\nexport ACR_PUBLISH_HELPER_MODE=%s\nexport ACR_PUBLISH_HELPER_LIFE=%s\nexport ACR_PUBLISH_HELPER_HOLD=%s\n%s -test.run=^TestPublishGitPipeHelper$ &\nwait\n",
 			strconv.Quote(mode), strconv.Quote(lifePath), strconv.Quote(holdPath), strconv.Quote(bin))
