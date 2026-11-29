@@ -660,6 +660,61 @@ func TestInitAntigravityProjectSchema(t *testing.T) {
 	})
 }
 
+func TestInitGrokProjectSchema(t *testing.T) {
+	t.Setenv("ACR_VERSION_CHECK", "off")
+	t.Run("fresh", func(t *testing.T) {
+		project := newGitJourneyProject(t)
+		project.run(0, "init", "--agent", "grok", "--freshness", "none", "--non-interactive")
+		state := loadJourneyState(t, project)
+		if state.Project.SchemaVersion != 7 || !reflect.DeepEqual(state.Project.Agents, []string{"grok"}) {
+			t.Fatalf("fresh agents.yaml = %+v; want grok under schemaVersion 7", state.Project)
+		}
+		if got := readProjectText(t, project.root, dependency.LockFilename); got != "schemaVersion: 2\n" {
+			t.Fatalf("fresh registry.lock = %q; want baseline lock", got)
+		}
+	})
+
+	t.Run("existing local project", func(t *testing.T) {
+		project := newGitJourneyProject(t)
+		project.run(0, installArgs(minimalPluginArg(t), "codex")...)
+		oldState := loadJourneyState(t, project)
+		if oldState.Project.SchemaVersion != 5 || oldState.Lock.SchemaVersion != 5 {
+			t.Fatalf("starting state = %+v; want project and lock version 5", oldState)
+		}
+		lock := readProjectText(t, project.root, dependency.LockFilename)
+
+		project.run(0, "init", "--agent", "codex", "--agent", "grok", "--non-interactive")
+		state := loadJourneyState(t, project)
+		if state.Project.SchemaVersion != 7 || !reflect.DeepEqual(state.Project.Agents, []string{"codex", "grok"}) {
+			t.Fatalf("updated agents.yaml = %+v; want both adapters under schemaVersion 7", state.Project)
+		}
+		if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
+			t.Fatal("adding Grok changed registry.lock")
+		}
+
+		project.run(0, "init", "--agent", "codex", "--non-interactive")
+		if state := loadJourneyState(t, project); state.Project.SchemaVersion != 5 {
+			t.Fatalf("agents.yaml without grok = %+v; want local schemaVersion 5", state.Project)
+		}
+		if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
+			t.Fatal("removing Grok changed registry.lock")
+		}
+	})
+
+	t.Run("older version refused", func(t *testing.T) {
+		project := newGitJourneyProject(t)
+		const projectYAML = "schemaVersion: 6\nagents:\n    - grok\n"
+		writeProjectText(t, project.root, dependency.ProjectFilename, projectYAML)
+		run := project.run(1, "check")
+		if !strings.Contains(run.stdout+run.stderr, "agents.yaml selects grok under schemaVersion 6; set schemaVersion 7") {
+			t.Fatalf("check output = %q %q; want the Grok schema refusal", run.stdout, run.stderr)
+		}
+		if got := readProjectText(t, project.root, dependency.ProjectFilename); got != projectYAML {
+			t.Fatalf("refused check rewrote agents.yaml: %q", got)
+		}
+	})
+}
+
 func TestAntigravityLeafAliasKeepsCodexSetup(t *testing.T) {
 	t.Setenv("ACR_VERSION_CHECK", "off")
 	pkg := minimalPluginArg(t)

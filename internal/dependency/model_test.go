@@ -365,57 +365,86 @@ func TestDependencySchemasMatchGoContracts(t *testing.T) {
 	}
 }
 
-func TestAntigravityProjectSchema(t *testing.T) {
+func TestAdapterProjectSchema(t *testing.T) {
 	t.Parallel()
 
 	schema := compileDependencySchema(t, "agents.schema.json")
 	const lock = "# unchanged lock\nschemaVersion: 2\n"
-	for _, version := range []int{1, 2, 3, 4, 5, 6} {
-		t.Run(strconv.Itoa(version), func(t *testing.T) {
-			root := t.TempDir()
-			project := "schemaVersion: " + strconv.Itoa(version) + "\nagents: [codex, antigravity]\n"
-			writeStateFixture(t, root, project, lock)
+	for _, adapter := range []struct {
+		agents   []string
+		yaml     string
+		named    string
+		required int
+	}{
+		{[]string{"codex", "antigravity"}, "[codex, antigravity]", "antigravity", 6},
+		{[]string{"codex", "grok"}, "[codex, grok]", "grok", 7},
+		{[]string{"antigravity", "grok"}, "[antigravity, grok]", "grok", 7},
+	} {
+		for version := MinimumSchemaVersion; version <= grokSchemaVersion; version++ {
+			t.Run(adapter.yaml+"/"+strconv.Itoa(version), func(t *testing.T) {
+				root := t.TempDir()
+				project := "schemaVersion: " + strconv.Itoa(version) + "\nagents: " + adapter.yaml + "\n"
+				writeStateFixture(t, root, project, lock)
 
-			state, err := LoadState(root)
-			schemaErr := validateDependencySchema(t, schema, Project{
-				SchemaVersion: version, Agents: []string{"codex", "antigravity"},
+				state, err := LoadState(root)
+				schemaErr := validateDependencySchema(t, schema, Project{SchemaVersion: version, Agents: adapter.agents})
+				if version >= adapter.required {
+					if err != nil || state.Project.SchemaVersion != adapter.required || state.Lock.SchemaVersion != 2 {
+						t.Errorf("LoadState() = %+v, %v; want project version %d and lock version 2", state, err, adapter.required)
+					}
+					if schemaErr != nil {
+						t.Errorf("agents schema rejected version %d: %v", version, schemaErr)
+					}
+				} else {
+					want := "agents.yaml selects " + adapter.named + " under schemaVersion " + strconv.Itoa(version) + "; set schemaVersion " + strconv.Itoa(adapter.required)
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("LoadState() error = %v; want %q", err, want)
+					}
+					if schemaErr == nil {
+						t.Errorf("agents schema accepted %s under version %d", adapter.named, version)
+					}
+				}
+				if got := readTestFile(t, filepath.Join(root, ProjectFilename)); got != project {
+					t.Errorf("LoadState() rewrote agents.yaml: %q", got)
+				}
+				if got := readTestFile(t, filepath.Join(root, filepath.FromSlash(LockFilename))); got != lock {
+					t.Errorf("LoadState() rewrote registry.lock: %q", got)
+				}
 			})
-			if version == 6 {
-				if err != nil || state.Project.SchemaVersion != 6 || state.Lock.SchemaVersion != 2 {
-					t.Errorf("LoadState() = %+v, %v; want project version 6 and lock version 2", state, err)
-				}
-				if schemaErr != nil {
-					t.Errorf("agents schema rejected version 6: %v", schemaErr)
-				}
-			} else {
-				want := "agents.yaml selects antigravity under schemaVersion " + strconv.Itoa(version) + "; set schemaVersion 6"
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("LoadState() error = %v; want %q", err, want)
-				}
-				if schemaErr == nil {
-					t.Errorf("agents schema accepted antigravity under version %d", version)
-				}
+		}
+	}
+	t.Run("owner stamps grok and leaves the lock", func(t *testing.T) {
+		projectData, lockData, err := MarshalState(State{
+			Project: Project{SchemaVersion: BaselineSchemaVersion, Agents: []string{"grok"}},
+			Lock:    Lockfile{SchemaVersion: BaselineSchemaVersion},
+		})
+		if err != nil || !strings.HasPrefix(string(projectData), "schemaVersion: 7\n") || string(lockData) != "schemaVersion: 2\n" {
+			t.Fatalf("MarshalState() = %q, %q, %v; want project version 7 and baseline lock", projectData, lockData, err)
+		}
+	})
+	t.Run("owner restamps a project that drops grok", func(t *testing.T) {
+		projectData, _, err := MarshalState(State{
+			Project: Project{SchemaVersion: grokSchemaVersion, Agents: []string{"codex"}},
+			Lock:    Lockfile{SchemaVersion: BaselineSchemaVersion},
+		})
+		if err != nil || !strings.HasPrefix(string(projectData), "schemaVersion: 2\n") {
+			t.Fatalf("MarshalState() = %q, %v; want baseline project version", projectData, err)
+		}
+	})
+	for _, version := range []int{6, 7} {
+		t.Run("lock rejects project-only version "+strconv.Itoa(version), func(t *testing.T) {
+			root := t.TempDir()
+			writeStateFixture(t, root, "schemaVersion: 7\nagents: [grok]\n", "schemaVersion: "+strconv.Itoa(version)+"\n")
+			_, err := LoadState(root)
+			if err == nil || !strings.Contains(err.Error(), "unsupported .agents/registry.lock schemaVersion "+strconv.Itoa(version)) {
+				t.Fatalf("LoadState() error = %v; want unsupported lock version", err)
 			}
-			if got := readTestFile(t, filepath.Join(root, ProjectFilename)); got != project {
-				t.Errorf("LoadState() rewrote agents.yaml: %q", got)
-			}
-			if got := readTestFile(t, filepath.Join(root, filepath.FromSlash(LockFilename))); got != lock {
-				t.Errorf("LoadState() rewrote registry.lock: %q", got)
+			lockSchema := compileDependencySchema(t, "registry-lock.schema.json")
+			if err := validateDependencySchema(t, lockSchema, Lockfile{SchemaVersion: version}); err == nil {
+				t.Fatalf("lock schema accepted project-only version %d", version)
 			}
 		})
 	}
-	t.Run("lock rejects project-only version", func(t *testing.T) {
-		root := t.TempDir()
-		writeStateFixture(t, root, "schemaVersion: 6\nagents: [antigravity]\n", "schemaVersion: 6\n")
-		_, err := LoadState(root)
-		if err == nil || !strings.Contains(err.Error(), "unsupported .agents/registry.lock schemaVersion 6") {
-			t.Fatalf("LoadState() error = %v; want unsupported lock version", err)
-		}
-		lockSchema := compileDependencySchema(t, "registry-lock.schema.json")
-		if err := validateDependencySchema(t, lockSchema, Lockfile{SchemaVersion: 6}); err == nil {
-			t.Fatal("lock schema accepted project-only version 6")
-		}
-	})
 }
 
 func TestRealizationLedgerSchemaMatchesRuntime(t *testing.T) {

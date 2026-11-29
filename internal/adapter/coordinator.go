@@ -18,6 +18,7 @@ import (
 type Coordinator struct {
 	adapters []Adapter
 	compiler SharedCompiler
+	visible  []string
 }
 
 // NewCoordinator validates adapters via Register and returns a Coordinator
@@ -29,6 +30,14 @@ func NewCoordinator(compiler SharedCompiler, adapters ...Adapter) (*Coordinator,
 		return nil, err
 	}
 	return &Coordinator{adapters: registered, compiler: compiler}, nil
+}
+
+// SeeAgents names the agents whose outputs the project keeps beyond the
+// coordinator's adapters: configured agents and agents an --agent subset
+// leaves in place. Grok loads their instruction files too, so rule hosts are
+// planned and refused across them; only the coordinator's adapters write.
+func (coordinator *Coordinator) SeeAgents(agents []string) {
+	coordinator.visible = agents
 }
 
 type adapterRun struct {
@@ -74,16 +83,21 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	var skipped []Notice
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
-		if c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit) {
+		switch {
+		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
+			// The only measured grok 1.0.92 session ran in an untrusted
+			// folder, so it ran no project hook and none was verified.
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook because no Grok session has been seen running a project hook. A trusted Grok session can still run a Claude Code or Cursor copy of the hook, which ACR does not verify in Grok.", c.Source, c.ArtifactID, c.Event)})
+		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
-		} else {
+		default:
 			combinations = append(combinations, c)
 		}
 	}
 	if len(combinations) != 0 {
 		return nil, nil, &UnsupportedError{Combinations: combinations}
 	}
-	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.compiler)
+	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.compiler)
 	if err != nil {
 		return nil, nil, fmt.Errorf("plan shared instruction hosts: %w", err)
 	}

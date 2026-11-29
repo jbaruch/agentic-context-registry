@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"sort"
 	"strings"
 
@@ -38,8 +37,10 @@ const (
 	// skill surface.
 	SharedSkillsSchemaVersion = 4
 	// LocalSchemaVersion records machine-authorized local directories.
-	LocalSchemaVersion       = 5
-	antigravitySchemaVersion = 6 // Project-only: the lock does not store adapter selections.
+	LocalSchemaVersion = 5
+	// Project-only adapter versions: the lock does not store adapter selections.
+	antigravitySchemaVersion = 6
+	grokSchemaVersion        = 7
 	RequestedLocal           = "local"
 )
 
@@ -175,8 +176,8 @@ func LoadStateFiles(root string) (State, []realize.StateFile, error) {
 	}
 	// On disk the selection must already carry the version that introduced it.
 	// In memory a caller such as init can add it before the owner stamps it.
-	if project.SchemaVersion >= MinimumSchemaVersion && project.SchemaVersion < antigravitySchemaVersion && slices.Contains(project.Agents, "antigravity") {
-		return State{}, nil, fmt.Errorf("%s selects antigravity under schemaVersion %d; set schemaVersion %d in %s", ProjectFilename, project.SchemaVersion, antigravitySchemaVersion, ProjectFilename)
+	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion >= MinimumSchemaVersion && project.SchemaVersion < required {
+		return State{}, nil, fmt.Errorf("%s selects %s under schemaVersion %d; set schemaVersion %d in %s", ProjectFilename, agentID, project.SchemaVersion, required, ProjectFilename)
 	}
 	if err := migrateState(&project, &lock); err != nil {
 		return State{}, nil, err
@@ -422,7 +423,7 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, antigravitySchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, grokSchemaVersion); err != nil {
 		return err
 	}
 	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, CurrentSchemaVersion); err != nil {
@@ -434,9 +435,9 @@ func validateState(project Project, lock Lockfile) error {
 	seenAgents := make(map[string]struct{}, len(project.Agents))
 	for index, agentID := range project.Agents {
 		switch agentID {
-		case "claude-code", "codex", "cursor", "antigravity":
+		case "claude-code", "codex", "cursor", "antigravity", "grok":
 		default:
-			return fmt.Errorf("agents[%d] has unsupported adapter %q; use claude-code, codex, cursor, or antigravity", index, agentID)
+			return fmt.Errorf("agents[%d] has unsupported adapter %q; use claude-code, codex, cursor, antigravity, or grok", index, agentID)
 		}
 		if _, exists := seenAgents[agentID]; exists {
 			return fmt.Errorf("agent adapter %q is selected more than once; keep one entry", agentID)

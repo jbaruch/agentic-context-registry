@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,12 +25,25 @@ type instructionRoot struct {
 	path      string
 }
 
-func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, compiler SharedCompiler) (map[string]ruleBundleContributions, error) {
+// buildRuleBundles plans package rule blocks for the selected adapters.
+// visible names every agent whose instruction files the project keeps:
+// configured, selected and retained. Grok loads all of their files, so when
+// grok is visible the hosts are planned across every visible Markdown adapter
+// and refused there, while only selected adapters receive outputs. That keeps
+// an --agent subset from writing a copy the whole project would refuse.
+func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible []string, compiler SharedCompiler) (map[string]ruleBundleContributions, error) {
 	selected := make(map[string]bool)
 	for _, candidate := range adapters {
 		selected[candidate.Descriptor().ID] = true
 	}
-	if !selected["claude-code"] && !selected["codex"] {
+	planned := selected
+	if slices.Contains(visible, "grok") {
+		planned = maps.Clone(selected)
+		for _, id := range visible {
+			planned[id] = true
+		}
+	}
+	if !planned["claude-code"] && !planned["codex"] && !planned["grok"] {
 		return nil, nil
 	}
 	hasRules := false
@@ -39,7 +54,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		return nil, nil
 	}
 	var roots []instructionRoot
-	if selected["claude-code"] {
+	if planned["claude-code"] {
 		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
 		if err != nil {
 			return nil, err
@@ -48,7 +63,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			roots = append(roots, instructionRoot{adapterID: "claude-code", path: root})
 		}
 	}
-	if selected["codex"] {
+	if planned["codex"] {
 		codexRoots, err := existingInstructionRoots(project, []string{"AGENTS.md", "AGENTS.override.md"}, "AGENTS.md")
 		if err != nil {
 			return nil, err
@@ -56,6 +71,23 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		for _, root := range codexRoots {
 			roots = append(roots, instructionRoot{adapterID: "codex", path: root})
 		}
+	}
+	// Grok loads every instruction file it finds. A second copy would show
+	// the same rules twice, so Grok adds a root only when it is the only
+	// Markdown adapter and then keeps a single host.
+	var grokFiles []string
+	if planned["grok"] {
+		var err error
+		if grokFiles, err = grokInstructionFiles(project); err != nil {
+			return nil, err
+		}
+	}
+	if planned["grok"] && !planned["claude-code"] && !planned["codex"] {
+		root := "AGENTS.md"
+		if len(grokFiles) != 0 {
+			root = grokFiles[0]
+		}
+		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
 	}
 	selectedRoots := make([]string, len(roots))
 	for index, root := range roots {
@@ -74,6 +106,9 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	}
 
 	groups := groupInstructionRoots(roots, graph)
+	if planned["grok"] && len(groups) > 1 {
+		return nil, fmt.Errorf("Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+	}
 	result := make(map[string]ruleBundleContributions)
 	for _, group := range groups {
 		groupRoots := make([]string, len(group))
@@ -85,11 +120,22 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
+		if ownerAdapter == "grok" {
+			// Grok reads its root and not the files that root imports, so the
+			// block stays in the root and the user's imports stay as written.
+			host = group[0].path
+		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
+			return nil, fmt.Errorf("Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+		}
+		if !selected[ownerAdapter] {
+			// The host belongs to an agent this run leaves alone.
+			continue
+		}
 		for _, pkg := range sortedPackages(packages) {
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {
 				continue
 			}
-			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(ownerAdapter))
+			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(adapters, ownerAdapter))
 			if err != nil {
 				return nil, err
 			}
@@ -177,16 +223,49 @@ func groupInstructionRoots(roots []instructionRoot, graph InstructionIncludeGrap
 }
 
 func instructionHostOwner(group []instructionRoot, host string, graph InstructionIncludeGraph) string {
-	owner := "claude-code"
 	for _, root := range group {
-		if root.adapterID == "codex" {
-			if graph.Reachable(root.path, host) {
-				owner = "codex"
-				break
-			}
+		if root.adapterID == "codex" && graph.Reachable(root.path, host) {
+			return "codex"
 		}
 	}
-	return owner
+	for _, root := range group {
+		if root.adapterID == "claude-code" {
+			return "claude-code"
+		}
+	}
+	for _, root := range group {
+		if root.adapterID == "grok" {
+			return "grok"
+		}
+	}
+	return "claude-code"
+}
+
+var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}
+
+// grokInstructionFiles lists the existing root instruction files Grok loads,
+// in the order Grok realizes into them, resolved through aliases. grok 1.0.92
+// inspect of a trusted project listed AGENTS.md, CLAUDE.md and
+// .claude/CLAUDE.md, and neither AGENTS.override.md nor a file they @import.
+// The first file is Grok's own root, so a project that already has several
+// instruction files does not gain a second copy of the rules.
+func grokInstructionFiles(project Snapshot) ([]string, error) {
+	var files []string
+	for _, candidate := range grokInstructionNames {
+		observed, alias, err := readInstructionCandidate(project, candidate)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("inspect instruction root %q: %w", candidate, err)
+		}
+		if alias != "" {
+			files = append(files, alias)
+		} else if observed.Mode.IsRegular() {
+			files = append(files, observed.Path)
+		}
+	}
+	return files, nil
 }
 
 func sortedPackages(packages []Package) []Package {
@@ -199,8 +278,15 @@ func sortedPackages(packages []Package) []Package {
 // instruction host. A rule that names a bundled helper resolves against the
 // tree the host's owning adapter installs; when Claude and Codex share one
 // host, every client reading it reaches the owner's tree by the same
-// project-relative path, so one contribution stays reachable to both.
-func nativeSkillsRoot(adapterID string) string {
+// project-relative path, so one contribution stays reachable to both. An
+// owner that keeps another agent's tree, as Grok does, names it through
+// SkillsRoot.
+func nativeSkillsRoot(adapters []Adapter, adapterID string) string {
+	for _, candidate := range adapters {
+		if rooted, ok := candidate.(interface{ SkillsRoot() string }); ok && candidate.Descriptor().ID == adapterID {
+			return rooted.SkillsRoot()
+		}
+	}
 	if adapterID == "codex" {
 		return ".codex/skills"
 	}

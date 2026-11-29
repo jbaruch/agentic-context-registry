@@ -17,6 +17,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
@@ -172,8 +174,37 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		agentIDs = append(agentIDs, state.Project.Agents...)
 	}
 	ownsShared := coversConfiguredAgents(agentIDs, state.Project.Agents)
-	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared)
+	committed, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
+		return Result{}, err
+	}
+	// An explicit --agent list is a non-persisting subset override, so the
+	// agents it omits keep their outputs and their ledger entries. An empty
+	// list means the persisted selection, which is the project's whole desired
+	// set: deselecting an agent there still removes what it left behind.
+	//
+	// The shared skill surface follows the same rule at target granularity:
+	// an invocation that covers the whole configured selection owns it, and a
+	// strict subset leaves it exactly as it is.
+	scoped, carried := committed, realize.Ledger{SchemaVersion: committed.SchemaVersion}
+	if len(selected) != 0 {
+		scoped, carried, err = splitLedger(committed, agentIDs, ownsShared)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	// Grok reads what configured agents write and what an omitted agent keeps.
+	retainedAgents, retainedShared := retainedOutputs(carried)
+	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
+	grokTrees := grokSkillTrees(projectAgents, state.Project.SharedSkills || retainedShared)
+	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, grokTrees)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := refuseGrokWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents)); err != nil {
+		return Result{}, err
+	}
+	if err := refuseCopiesOfRetainedGrok(agentIDs, state.Project.SharedSkills && ownsShared, carried); err != nil {
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
@@ -181,10 +212,6 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
-	committed, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return Result{}, err
-	}
 	var appliedBefore, ignoreBefore realize.StateFile
 	var appliedExists, ignoreExists bool
 	var receiptProblem string
@@ -237,21 +264,8 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 			}
 		}
 	}()
-	// An explicit --agent list is a non-persisting subset override, so the
-	// agents it omits keep their outputs and their ledger entries. An empty
-	// list means the persisted selection, which is the project's whole desired
-	// set: deselecting an agent there still removes what it left behind.
-	//
-	// The shared skill surface follows the same rule at target granularity:
-	// an invocation that covers the whole configured selection owns it, and a
-	// strict subset leaves it exactly as it is.
-	scoped, carried := committed, realize.Ledger{SchemaVersion: committed.SchemaVersion}
 	appliedCarried := realize.Ledger{SchemaVersion: applied.SchemaVersion}
 	if len(selected) != 0 {
-		scoped, carried, err = splitLedger(committed, agentIDs, ownsShared)
-		if err != nil {
-			return Result{}, err
-		}
 		_, appliedCarried, err = splitLedger(applied, agentIDs, ownsShared)
 		if err != nil {
 			return Result{}, err
@@ -280,6 +294,11 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		cleanups = append(cleanups, cleanup)
 		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
 	}
+	// The generated freshness hook is added after this check: it only reports
+	// stale packages and guards nothing.
+	if err := refuseGrokOverlap(projectAgents, grokTrees, packages); err != nil {
+		return Result{}, err
+	}
 	if hookPackage, present := freshness.HookPackage(policy); present {
 		packages = append(packages, hookPackage)
 	}
@@ -293,6 +312,7 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	if err != nil {
 		return Result{}, err
 	}
+	coordinator.SeeAgents(projectAgents)
 	comparison, _, err := realize.ComparisonLedger(projectDirectory, scoped, applied)
 	if err != nil {
 		return Result{}, err
@@ -320,20 +340,22 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")
 	if selectedAntigravity && len(notices) > 0 {
-		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return id == "antigravity" })
+		// Grok skips every hook too, so it never delivers the skipped event.
+		deliversHooks := func(id string) bool { return id != "antigravity" && id != "grok" }
+		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return !deliversHooks(id) })
 		var recovery string
 		switch {
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.Contains(state.Project.Agents, "claude-code") && slices.Contains(state.Project.Agents, "cursor"):
 			recovery = " Cursor also loads Claude Code hooks, so remove claude-code or cursor from agents.yaml and run acr realize without --agent to register this hook."
-		case slices.ContainsFunc(state.Project.Agents, func(id string) bool { return id != "antigravity" }):
+		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
 			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
 			recovery = " Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."
 		}
 		for i := range notices {
-			if notices[i].Code == adapter.CodeHookSkipped {
+			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
 				notices[i].Message += recovery
 			}
 		}
@@ -535,7 +557,124 @@ func coversConfiguredAgents(selected, configured []string) bool {
 	return true
 }
 
-func selectAdapters(agentIDs []string, sharedSkills bool) ([]adapter.Adapter, []string, error) {
+// refuseGrokWithoutHostAgents stops an --agent subset that selects grok but
+// omits a claude-code, codex or cursor that is configured or keeps outputs. Grok reads the instruction
+// host, skill tree and hook files those agents write, so a Grok-only run would
+// write a second managed block into their host or a second skill copy.
+func refuseGrokWithoutHostAgents(selected, present []string) error {
+	if !slices.Contains(selected, "grok") {
+		return nil
+	}
+	var missing []string
+	for _, id := range []string{"claude-code", "codex", "cursor"} {
+		if slices.Contains(present, id) && !slices.Contains(selected, id) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent grok also needs %s because Grok reads the files that agent realizes; run without --agent or add --agent %s", strings.Join(missing, " and "), strings.Join(missing, " --agent "))}
+}
+
+// retainedOutputs names the agents whose outputs a subset run keeps, and
+// whether it keeps the shared skill surface.
+func retainedOutputs(carried realize.Ledger) ([]string, bool) {
+	var agents []string
+	shared := false
+	for _, target := range carried.Targets {
+		if target.Owner == realize.OwnerCoordinator {
+			shared = true
+			continue
+		}
+		for _, entry := range target.Entries {
+			if !slices.Contains(agents, entry.Adapter) {
+				agents = append(agents, entry.Adapter)
+			}
+		}
+	}
+	return agents, shared
+}
+
+// refuseCopiesOfRetainedGrok stops an --agent subset that omits grok when the
+// Grok outputs it keeps would show beside what the subset writes: a Grok rule
+// block beside a Claude Code or Codex block, or the .grok/skills tree beside a
+// Claude Code, Cursor or shared skill tree. Grok would load both copies.
+func refuseCopiesOfRetainedGrok(selected []string, ownsSharedSkills bool, carried realize.Ledger) error {
+	var rules, skills bool
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.Adapter != "grok" {
+				continue
+			}
+			if strings.HasPrefix(target.Path, grok.SkillsRoot+"/") {
+				skills = true
+			} else {
+				rules = true
+			}
+		}
+	}
+	var copies []string
+	for _, id := range []string{"claude-code", "codex", "cursor"} {
+		if slices.Contains(selected, id) && (rules && id != "cursor" || skills && id != "codex") {
+			copies = append(copies, id)
+		}
+	}
+	if skills && ownsSharedSkills {
+		copies = append(copies, "sharedSkills")
+	}
+	if len(copies) == 0 {
+		return nil
+	}
+	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("this --agent selection keeps the Grok rules or skills already realized, and %s would add a second copy that Grok also loads; add --agent grok or run without --agent", strings.Join(copies, " and "))}
+}
+
+// grokSkillTrees lists the skill trees that other agents or the shared
+// surface write and that Grok also loads. grok 1.0.92 inspect listed an ACR
+// skill once per tree, so Grok keeps one of them instead of its own.
+func grokSkillTrees(agents []string, sharedSkills bool) []string {
+	var trees []string
+	if slices.Contains(agents, "claude-code") {
+		trees = append(trees, ".claude/skills")
+	}
+	if slices.Contains(agents, "cursor") {
+		trees = append(trees, ".cursor/skills")
+	}
+	if sharedSkills {
+		trees = append(trees, realize.SharedSurfaceRoot)
+	}
+	return trees
+}
+
+// refuseGrokOverlap stops realization before any write when a project that
+// uses Grok would get package output Grok cannot use as intended. Grok runs
+// the hooks in .claude/settings.json and .cursor/hooks.json from the git root
+// and lets the call proceed when a hook cannot start, so a nested project's
+// guard fails open there; no Grok session has been seen running an ACR hook.
+// Two skill trees Grok loads would show every skill twice.
+func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) error {
+	if !slices.Contains(agents, "grok") {
+		return nil
+	}
+	var hooks, skills []adapter.UnsupportedCombination
+	for _, pkg := range packages {
+		for _, hook := range pkg.Manifest.Artifacts.Hooks {
+			hooks = append(hooks, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: hook.ID, Kind: adapter.ArtifactHook, Event: hook.Event})
+		}
+		for _, skill := range pkg.Manifest.Artifacts.Skills {
+			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
+		}
+	}
+	if len(hooks) != 0 && (slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")) {
+		return fmt.Errorf("%w. Grok also runs the Claude Code and Cursor hooks ACR writes, from the git root, and lets the call proceed when one cannot start, so ACR cannot make these hooks enforce in Grok. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+	}
+	if len(skills) != 0 && len(skillTrees) > 1 {
+		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(skillTrees, " and "))
+	}
+	return nil
+}
+
+func selectAdapters(agentIDs []string, sharedSkills bool, grokTrees []string) ([]adapter.Adapter, []string, error) {
 	if len(agentIDs) == 0 {
 		return nil, nil, fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
 	}
@@ -556,8 +695,14 @@ func selectAdapters(agentIDs []string, sharedSkills bool) ([]adapter.Adapter, []
 			adapters = append(adapters, codex.New())
 		case "cursor":
 			adapters = append(adapters, cursor.New())
+		case "grok":
+			skills := grok.SkillsRoot
+			if len(grokTrees) != 0 {
+				skills = grokTrees[0]
+			}
+			adapters = append(adapters, grok.Adapter{Skills: skills})
 		default:
-			return nil, nil, fmt.Errorf("unsupported agent adapter %q; use claude-code, codex, cursor, or antigravity", id)
+			return nil, nil, fmt.Errorf("unsupported agent adapter %q; use claude-code, codex, cursor, antigravity, or grok", id)
 		}
 	}
 	return adapters, ids, nil
