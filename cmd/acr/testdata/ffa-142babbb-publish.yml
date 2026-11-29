@@ -1,0 +1,39 @@
+name: Review & Publish Plugin
+
+# Thin caller for the canonical fleet publish pipeline
+# (jbaruch/coding-policy#206). All steps live in the reusable workflow;
+# this file carries only the triggers and this repo's inputs. The display
+# name is unchanged so tooling that watches this run by name keeps working.
+
+on:
+  push:
+    branches:
+      - main
+
+# The reusable workflow's own permissions are capped by what the caller
+# grants — declare the publish pipeline's needs explicitly.
+permissions:
+  id-token: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  publish:
+    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@af116ebf18a7c46a672bf176064908736bc8ac28
+    # Forward only the token the reusable workflow declares (not `inherit`).
+    secrets:
+      TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}
+    with:
+      skill-review-credit-outage: skip
+      # Write the `## <version> — <date>` heading over the top un-headed
+      # `### ` blocks, using the version the publish step is about to
+      # assign. Without this, context-artifacts CHANGELOG Hygiene leaves the
+      # heading to the author and nothing fails when one is skipped — which
+      # is how 0.9.14 through 0.9.26 published with no entry at all (#32).
+      stamp-changelog: true
+      # Run this repo's test suites before the publish steps. The gate logic
+      # lives in the caller's script per script-delegation; a non-zero exit
+      # fails the publish so no untested tracker or letter-fit change reaches
+      # the registry.
+      python-version: '3.12'
+      pre-publish-script: .github/scripts/pre-publish-gate.sh

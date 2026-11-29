@@ -155,7 +155,22 @@ func Prepare(options Options) (plan Plan, err error) {
 		}
 		if strings.HasPrefix(name, ".github/") && workflowSemantic(state.Content) {
 			if strings.HasPrefix(name, ".github/workflows/") && (strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")) {
-				if !bytes.Contains(state.Content, []byte("tesslio/patch-version-publish@v1")) {
+				switch publisherRoute(state.Content) {
+				case patchPublisher:
+				case fleetPublisher:
+					next, notes, e := translateFleet(state.Content, selected, plan.before)
+					if e != nil {
+						plan.block(name, "unsupported fleet publication workflow: "+e.Error())
+						continue
+					}
+					if workflowSemantic(next) {
+						plan.block(name, "translated fleet workflow still contains Tessl operations; migrate this file manually with your own agent while preserving independent jobs")
+						continue
+					}
+					plan.change(name, next, state.Mode)
+					plan.Report.Notes = append(plan.Report.Notes, append([]string{"Fleet publication moves to ACR publish-from-branch.yml with the original triggers, permissions, CHANGELOG stamping and auto-bump commit-back. Versions continue from the highest vX.Y.Z tag; the first ACR release uses the manifest version, which --package-version sets. Tessl plugin lint and skill review are not carried over; acr validate runs before every release."}, notes...)...)
+					continue
+				default:
 					plan.block(name, "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration")
 					continue
 				}
