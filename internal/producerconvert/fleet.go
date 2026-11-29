@@ -19,13 +19,9 @@ const (
 	branchPublisher   = "jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml"
 )
 
-// fleetPublisherPin is the ACR commit carrying publish-from-branch.yml and
-// scripts/publish-from-branch.py; translated callers pin both to it. Empty
-// until that commit exists on the default branch: fleet callers are refused
-// rather than pointed at an unpublished workflow. Set it like publishWorkflow's pin.
-var fleetPublisherPin = ""
-
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// fleetPublisherPin is the merged ACR commit carrying publish-from-branch.yml
+// and scripts/publish-from-branch.py; translated callers pin both to it.
+const fleetPublisherPin = "a20ca68f30357d98a532024306889df8830ff8cf"
 
 // changelogVersion matches a released CHANGELOG.md heading, such as the
 // fleet stamp "## 0.9.40 — 2026-11-10".
@@ -80,9 +76,6 @@ func publisherRoute(data []byte) string {
 // Triggers, permissions and every other job keep their bytes; the result must
 // decode to the input with exactly the publisher edits, or it is refused.
 func translateFleet(data []byte, selected string, files tree) ([]byte, []string, error) {
-	if !fullCommit.MatchString(fleetPublisherPin) {
-		return nil, nil, fmt.Errorf("fleet publication translation awaits the pinned ACR publish-from-branch workflow; migrate this workflow manually")
-	}
 	if selected != "." {
 		return nil, nil, fmt.Errorf("fleet publication supports only a repository-root package")
 	}
