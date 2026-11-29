@@ -77,8 +77,7 @@ func (commandGitSource) Worktree(ctx context.Context, root string) (bool, error)
 		}
 		return false, err
 	}
-	// The not-a-repository diagnostic is matched as text, so pin its language.
-	output, err := runGitEnv(ctx, root, []string{"LC_ALL=C"}, "rev-parse", "--is-inside-work-tree")
+	output, err := runGit(ctx, root, "rev-parse", "--is-inside-work-tree")
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, ctxErr
@@ -243,11 +242,16 @@ func gitAccessError(ctx context.Context, action string, err error) error {
 }
 
 // gitCommandFailure records one Git failure. Cancellation stays the context
-// error. Every other failure keeps the caller's recovery advice: a nonzero
+// error. A path Git could not read needs permission repair, not the caller's
+// advice. Every other failure keeps the caller's recovery advice: a nonzero
 // exit does not carry a separate signal that the captured bytes were cut short.
 func gitCommandFailure(ctx context.Context, action, advice string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
+	}
+	var unreadable *unreadablePathError
+	if errors.As(err, &unreadable) {
+		advice = "Git could not read the paths it named, so its file listing, worktree status or ignore decision is incomplete; give the user running acr read access to them (a directory also needs execute permission; relative paths start at the repository root), then retry"
 	}
 	return publishError(CodeGitAccess, "%s: %v; %s", action, err, advice)
 }
@@ -384,8 +388,27 @@ func (failure *gitError) Error() string {
 
 func (failure *gitError) Unwrap() error { return failure.cause }
 
-func runGit(ctx context.Context, root string, args ...string) ([]byte, error) {
-	return runGitEnv(ctx, root, nil, args...)
+// unreadablePathError is a Git command that warned it could not open a
+// directory or read an ignore or attributes file. Git still exits as if its
+// answer were complete, but the listing, status or ignore decision omits what
+// lies behind that path. It is not a *gitError, so no caller mistakes its exit
+// status for an expected answer.
+type unreadablePathError struct{ gitError }
+
+// unreadablePathWarnings are the prefixes of Git's warnings that a directory
+// could not be opened or an ignore or attributes file could not be read. Any
+// other stderr text leaves a successful command's answer intact.
+var unreadablePathWarnings = []string{"warning: could not open directory '", "warning: unable to access '"}
+
+func warnsUnreadablePath(stderr string) bool {
+	for _, line := range strings.Split(stderr, "\n") {
+		for _, prefix := range unreadablePathWarnings {
+			if strings.HasPrefix(line, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gitPipeDrainBound is how long a publish or validate Git command may keep
@@ -394,7 +417,7 @@ func runGit(ctx context.Context, root string, args ...string) ([]byte, error) {
 // closes them instead of blocking in Command.Output until the helper exits.
 const gitPipeDrainBound = time.Second
 
-func runGitEnv(ctx context.Context, root string, environment []string, args ...string) ([]byte, error) {
+func runGit(ctx context.Context, root string, args ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -408,7 +431,8 @@ func runGitEnv(ctx context.Context, root string, environment []string, args ...s
 	defer anchor.release()
 	commandArgs := append([]string{"--no-replace-objects", "-C", root}, args...)
 	command := exec.CommandContext(ctx, "git", commandArgs...)
-	command.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"), environment...)
+	// Git's diagnostics and warnings are matched as text, so pin their language.
+	command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: anchor.command.Process.Pid}
 	command.Cancel = func() error { return anchor.signal() }
 	command.WaitDelay = gitPipeDrainBound
@@ -512,7 +536,8 @@ func (anchor *gitGroupAnchor) release() {
 
 // finishGitCommand classifies one finished Git process. Cancellation that is
 // already done wins, including when a helper closes the pipes after Git exits
-// and Output returns the copied bytes with a nil error. Go returns
+// and Output returns the copied bytes with a nil error. A warning that Git
+// could not read a path comes next, whatever the exit status. Go returns
 // ErrWaitDelay only after a successful status, once the copy has every byte
 // already written and a helper still holds the pipe, so that output is
 // complete. A nonzero exit does not also report ErrWaitDelay, and nothing
@@ -521,22 +546,32 @@ func finishGitCommand(ctx context.Context, command *exec.Cmd, output []byte, std
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if err == nil {
-		return output, nil
-	}
-	if errors.Is(err, exec.ErrWaitDelay) && command != nil && command.ProcessState != nil && command.ProcessState.Success() {
-		return output, nil
+	succeeded := err == nil || errors.Is(err, exec.ErrWaitDelay) && command != nil && command.ProcessState != nil && command.ProcessState.Success()
+	if succeeded {
+		err = nil
 	}
 	diagnostic := strings.TrimSpace(stderr)
-	if diagnostic == "" {
-		diagnostic = err.Error()
-	}
-	failure := &gitError{args: args, exitCode: -1, diagnostic: diagnostic, cause: err}
+	failure := gitError{args: args, diagnostic: diagnostic, cause: err}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	switch {
+	case succeeded:
+	case errors.As(err, &exit):
 		failure.exitCode = exit.ExitCode()
+	default:
+		failure.exitCode = -1
 	}
-	return nil, failure
+	// The warning makes the answer incomplete whatever the exit status, such
+	// as check-ignore reporting "not ignored" after skipping a .gitignore.
+	if warnsUnreadablePath(stderr) {
+		return nil, &unreadablePathError{failure}
+	}
+	if succeeded {
+		return output, nil
+	}
+	if failure.diagnostic == "" {
+		failure.diagnostic = err.Error()
+	}
+	return nil, &failure
 }
 
 // signalOwnedGitGroup signals the process group whose leader is process.

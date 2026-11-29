@@ -215,7 +215,7 @@ Publisher refusals use exit code `1`. Stable error codes include:
 | --- | --- |
 | `no_publishable_tag` | `HEAD` has no tag |
 | `dirty_worktree` | The Git worktree has uncommitted or untracked changes |
-| `git_access_failed` | Git is unavailable, a Git command fails, output is malformed, or a selected blob is missing or corrupt; inspect repository access/integrity |
+| `git_access_failed` | Git is unavailable, a Git command fails, Git warns it could not read a directory or ignore file, output is malformed, or a selected blob is missing or corrupt; grant read access to the named path, or inspect repository access/integrity |
 | `unpublishable_path` | A required declaration is absent from the committed tree, differs byte for byte from Git's selected spelling, or a selected entry has an unsupported mode; spelling mismatches show escaped names and require correcting `agent-plugin.yaml`, committing and retagging |
 | `ambiguous_tag` | More than one tag points at `HEAD` |
 | `tag_version_mismatch` | The tag does not equal the manifest version with one optional leading `v` |
