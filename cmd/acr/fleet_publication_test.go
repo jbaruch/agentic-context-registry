@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// fleetTestPin stands in for the merged ACR commit a release build pins.
-var fleetTestPin = strings.Repeat("7", 40)
+// fleetPin is the merged ACR commit the shipped CLI pins translated callers to.
+const fleetPin = "a20ca68f30357d98a532024306889df8830ff8cf"
 
 // pinnedDay and pinnedClock run the release script with its UTC clock fixed
 // one second before midnight, so a day rollover mid-test cannot change the
@@ -41,7 +41,7 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	}
 	// Built before the journey isolates HOME, so the module cache stays shared.
 	binary := filepath.Join(t.TempDir(), "acr")
-	build := exec.Command("go", "build", "-ldflags", "-X github.com/jbaruch/agentic-context-registry/internal/producerconvert.fleetPublisherPin="+fleetTestPin, "-o", binary, "./cmd/acr")
+	build := exec.Command("go", "build", "-o", binary, "./cmd/acr")
 	build.Dir = filepath.Join("..", "..")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, output)
@@ -74,9 +74,9 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	journeyGit(t, root, "commit", "--quiet", "-m", "Tessl-era plugin")
 	journeyGit(t, root, "remote", "add", "origin", remote)
 
-	// Convert through the shipped CLI, built with the publisher pin. The
-	// manifest and CHANGELOG show 0.9.40 as Tessl-released, so keeping it as the
-	// first ACR version is refused before any write.
+	// Convert through the shipped CLI. The manifest and CHANGELOG show 0.9.40
+	// as Tessl-released, so keeping it as the first ACR version is refused
+	// before any write.
 	journeyGit(t, root, "checkout", "--quiet", "-b", "acr")
 	migrate := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/" + target, "--json"}
 	stdout, stderr, exit := hostileRunBinary(t, binary, project.stateHome, strings.NewReader(""), migrate...)
@@ -89,10 +89,10 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	}
 	want := string(frozen)
 	for _, edit := range [][2]string{
-		{"jbaruch/coding-policy/.github/workflows/publish-plugin.yml@af116ebf18a7c46a672bf176064908736bc8ac28", "jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml@" + fleetTestPin},
+		{"jbaruch/coding-policy/.github/workflows/publish-plugin.yml@af116ebf18a7c46a672bf176064908736bc8ac28", "jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml@" + fleetPin},
 		{"    # Forward only the token the reusable workflow declares (not `inherit`).\n    secrets:\n      TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}\n", ""},
 		{"      skill-review-credit-outage: skip\n", ""},
-		{"pre-publish-gate.sh", "pre-publish-gate.sh\n      acr-version: '" + fleetTestPin + "'\n"},
+		{"pre-publish-gate.sh", "pre-publish-gate.sh\n      acr-version: '" + fleetPin + "'\n"},
 	} {
 		want = strings.Replace(want, edit[0], edit[1], 1)
 	}

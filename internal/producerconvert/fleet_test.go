@@ -19,16 +19,6 @@ func ffaCaller(t *testing.T) string {
 	return string(data)
 }
 
-var testPin = strings.Repeat("7", 40)
-
-// withPin stands in for the follow-up that pins the merged publisher commit.
-func withPin(t *testing.T) {
-	t.Helper()
-	previous := fleetPublisherPin
-	fleetPublisherPin = testPin
-	t.Cleanup(func() { fleetPublisherPin = previous })
-}
-
 func fleetFixture(t *testing.T, workflow string) (string, Options) {
 	t.Helper()
 	root := t.TempDir()
@@ -51,10 +41,10 @@ func ffaTranslated(t *testing.T) string {
 	t.Helper()
 	want := ffaCaller(t)
 	for _, edit := range [][2]string{
-		{"jbaruch/coding-policy/.github/workflows/publish-plugin.yml@af116ebf18a7c46a672bf176064908736bc8ac28", "jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml@" + testPin},
+		{"jbaruch/coding-policy/.github/workflows/publish-plugin.yml@af116ebf18a7c46a672bf176064908736bc8ac28", "jbaruch/agentic-context-registry/.github/workflows/publish-from-branch.yml@" + fleetPublisherPin},
 		{"    # Forward only the token the reusable workflow declares (not `inherit`).\n    secrets:\n      TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}\n", ""},
 		{"      skill-review-credit-outage: skip\n", ""},
-		{"      pre-publish-script: .github/scripts/pre-publish-gate.sh", "      pre-publish-script: .github/scripts/pre-publish-gate.sh\n      acr-version: '" + testPin + "'\n"},
+		{"      pre-publish-script: .github/scripts/pre-publish-gate.sh", "      pre-publish-script: .github/scripts/pre-publish-gate.sh\n      acr-version: '" + fleetPublisherPin + "'\n"},
 	} {
 		if strings.Count(want, edit[0]) != 1 {
 			t.Fatalf("frozen caller lacks %q", edit[0])
@@ -90,18 +80,7 @@ func refusedBeforeWrites(t *testing.T, root string, opts Options, name, reason s
 	}
 }
 
-func TestFleetCallerRefusedUntilPublisherPinned(t *testing.T) {
-	inherit := strings.Replace(ffaCaller(t), "    secrets:\n      TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}\n", "    secrets: inherit\n", 1)
-	for name, workflow := range map[string]string{"ffa": ffaCaller(t), "secrets-inherit": inherit} {
-		t.Run(name, func(t *testing.T) {
-			root, opts := fleetFixture(t, workflow)
-			refusedBeforeWrites(t, root, opts, ".github/workflows/publish.yml", "awaits the pinned ACR publish-from-branch workflow")
-		})
-	}
-}
-
 func TestFleetCallerTranslation(t *testing.T) {
-	withPin(t)
 	root, opts := fleetFixture(t, ffaCaller(t))
 	report, err := Convert(opts)
 	if err != nil || !report.Wrote || len(report.Blockers) != 0 {
@@ -139,7 +118,6 @@ func TestFleetCallerTranslation(t *testing.T) {
 // past the registry's latest, so a first ACR release at or below the manifest
 // version or a CHANGELOG release heading would reuse a Tessl version.
 func TestFleetFirstReleaseCannotReuseTesslVersion(t *testing.T) {
-	withPin(t)
 	for name, test := range map[string]struct{ version, changelog, released string }{
 		"manifest-version":          {version: "", released: "0.9.40"},
 		"explicit-manifest-version": {version: "0.9.40", released: "0.9.40"},
@@ -164,7 +142,6 @@ func TestFleetFirstReleaseCannotReuseTesslVersion(t *testing.T) {
 }
 
 func TestFleetSiblingJobSurvivesByteForByte(t *testing.T) {
-	withPin(t)
 	sibling := "  test:\n    # independent\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./tests/run.sh\n"
 	for name, workflow := range map[string]string{
 		"after":  ffaCaller(t) + "\n" + sibling,
@@ -176,7 +153,7 @@ func TestFleetSiblingJobSurvivesByteForByte(t *testing.T) {
 				t.Fatalf("convert=%+v %v", report, err)
 			}
 			got := read(t, root, ".github/workflows/publish.yml")
-			if !strings.Contains(got, sibling) || !strings.Contains(got, "publish-from-branch.yml@"+testPin) {
+			if !strings.Contains(got, sibling) || !strings.Contains(got, "publish-from-branch.yml@"+fleetPublisherPin) {
 				t.Fatalf("sibling lost:\n%s", got)
 			}
 		})
@@ -184,7 +161,6 @@ func TestFleetSiblingJobSurvivesByteForByte(t *testing.T) {
 }
 
 func TestFleetUnprovenShapesRefuseBeforeWrites(t *testing.T) {
-	withPin(t)
 	ffa := ffaCaller(t)
 	edit := func(from, to string) string {
 		if !strings.Contains(ffa, from) {
@@ -229,13 +205,12 @@ func TestFleetUnprovenShapesRefuseBeforeWrites(t *testing.T) {
 
 // Routing reads decoded uses values; comments and strings never select a translator.
 func TestPublisherRoutingIgnoresCommentsAndStrings(t *testing.T) {
-	withPin(t)
 	t.Run("fleet-with-patch-comment", func(t *testing.T) {
 		root, opts := fleetFixture(t, strings.Replace(ffaCaller(t), "jobs:\n", "# Formerly tesslio/patch-version-publish@v1\njobs:\n", 1))
 		if report, err := Convert(opts); err != nil || !report.Wrote {
 			t.Fatalf("convert=%+v %v", report, err)
 		}
-		if got := read(t, root, ".github/workflows/publish.yml"); !strings.Contains(got, "publish-from-branch.yml@"+testPin) {
+		if got := read(t, root, ".github/workflows/publish.yml"); !strings.Contains(got, "publish-from-branch.yml@"+fleetPublisherPin) {
 			t.Fatalf("fleet translator not selected:\n%s", got)
 		}
 		absent(t, root, publishWorkflowPath)
