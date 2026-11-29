@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -25,6 +26,24 @@ const (
 var fleetPublisherPin = ""
 
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// changelogVersion matches a released CHANGELOG.md heading, such as the
+// fleet stamp "## 0.9.40 — 2026-11-10".
+var changelogVersion = regexp.MustCompile(`(?m)^## \[?v?([0-9]+\.[0-9]+\.[0-9]+)\b`)
+
+// fleetReleased is the highest version a fleet caller shows as released by
+// Tessl: the manifest version, which the fleet commits back after each
+// publish, or a higher root CHANGELOG.md heading. The first ACR release must
+// exceed it, as the fleet's auto-bump would.
+func fleetReleased(manifestVersion string, files tree) string {
+	released := manifestVersion
+	for _, match := range changelogVersion.FindAllStringSubmatch(string(files["CHANGELOG.md"].Content), -1) {
+		if semver.Compare("v"+match[1], "v"+released) > 0 {
+			released = match[1]
+		}
+	}
+	return released
+}
 
 // publisherRoute names the translator selected by decoded `uses` values only,
 // so comments and strings never change routing. Anything else is empty.

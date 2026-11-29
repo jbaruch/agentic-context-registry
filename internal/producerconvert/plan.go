@@ -18,6 +18,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/mod/semver"
 )
 
 // Plan holds a complete delta and private fingerprint-bound source evidence.
@@ -146,6 +147,7 @@ func Prepare(options Options) (plan Plan, err error) {
 			plan.remove(full)
 		}
 	}
+	fleetWorkflow := ""
 	// Analyze all authored runtime and delivery files before mapping. This makes
 	// custom operations visible even when another limitation also blocks mapping.
 	for _, name := range sortedPaths(plan.before) {
@@ -168,7 +170,8 @@ func Prepare(options Options) (plan Plan, err error) {
 						continue
 					}
 					plan.change(name, next, state.Mode)
-					plan.Report.Notes = append(plan.Report.Notes, append([]string{"Fleet publication moves to ACR publish-from-branch.yml with the original triggers, permissions, CHANGELOG stamping and auto-bump commit-back. Versions continue from the highest vX.Y.Z tag; the first ACR release uses the manifest version, which --package-version sets. Tessl plugin lint and skill review are not carried over; acr validate runs before every release."}, notes...)...)
+					fleetWorkflow = name
+					plan.Report.Notes = append(plan.Report.Notes, append([]string{"Fleet publication moves to ACR publish-from-branch.yml with the original triggers, permissions, CHANGELOG stamping and auto-bump commit-back. Versions continue from the highest vX.Y.Z tag; the first ACR release uses the --package-version you chose above every Tessl release. Tessl plugin lint and skill review are not carried over; acr validate runs before every release."}, notes...)...)
 					continue
 				default:
 					plan.block(name, "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration")
@@ -239,6 +242,11 @@ func Prepare(options Options) (plan Plan, err error) {
 		}
 	}
 	plan.Report.Package, plan.Report.Version = value.Name, value.Version
+	if fleetWorkflow != "" && mappingErr == nil {
+		if released := fleetReleased(plan.Report.SourceVersion, plan.before); !semver.IsValid("v"+released) || semver.Compare("v"+value.Version, "v"+released) <= 0 {
+			plan.block(fleetWorkflow, fmt.Sprintf("the first ACR release %s would reuse Tessl-released version %s: the fleet commits each published version back to the manifest and auto-bumps past it; rerun with --package-version above the latest version Tessl published", value.Version, released))
+		}
+	}
 	original := value
 	var published []string
 	if mappingErr == nil {

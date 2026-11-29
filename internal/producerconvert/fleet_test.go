@@ -40,7 +40,8 @@ func fleetFixture(t *testing.T, workflow string) (string, Options) {
 	put(t, root, "CHANGELOG.md", "# Changelog\n\n## 0.9.40 — 2026-11-01\n\n- Earlier change\n", 0o644)
 	put(t, root, ".github/scripts/pre-publish-gate.sh", "#!/usr/bin/env bash\nset -euo pipefail\npython3 -m unittest discover -s tests\n", 0o755)
 	put(t, root, ".github/workflows/publish.yml", workflow, 0o644)
-	return root, Options{PackageRoot: root, Repository: "https://github.com/jbaruch/frequent-flyer-advocate"}
+	// 0.9.40 is Tessl-released (manifest and CHANGELOG), so the first ACR release takes the next version.
+	return root, Options{PackageRoot: root, Repository: "https://github.com/jbaruch/frequent-flyer-advocate", PackageVersion: "0.9.41"}
 }
 
 // The frozen FFA caller after translation: only the publisher reference, the
@@ -111,6 +112,9 @@ func TestFleetCallerTranslation(t *testing.T) {
 	}
 	absent(t, root, ".tessl-plugin/plugin.json")
 	absent(t, root, publishWorkflowPath)
+	if report.Version != "0.9.41" || !strings.Contains(read(t, root, "agent-plugin.yaml"), "\nversion: 0.9.41\n") {
+		t.Fatalf("first ACR version %s:\n%s", report.Version, read(t, root, "agent-plugin.yaml"))
+	}
 	notes := strings.Join(report.Notes, "\n")
 	for _, want := range []string{"original triggers, permissions, CHANGELOG stamping and auto-bump", "--package-version", "skill review are not carried over", "skill-review-credit-outage is removed"} {
 		if !strings.Contains(notes, want) {
@@ -128,6 +132,34 @@ func TestFleetCallerTranslation(t *testing.T) {
 	}
 	if got := read(t, root, ".github/workflows/publish.yml"); got != ffaTranslated(t) {
 		t.Fatalf("inherit caller:\n%s", got)
+	}
+}
+
+// The fleet commits each published version back to the manifest and auto-bumps
+// past the registry's latest, so a first ACR release at or below the manifest
+// version or a CHANGELOG release heading would reuse a Tessl version.
+func TestFleetFirstReleaseCannotReuseTesslVersion(t *testing.T) {
+	withPin(t)
+	for name, test := range map[string]struct{ version, changelog, released string }{
+		"manifest-version":          {version: "", released: "0.9.40"},
+		"explicit-manifest-version": {version: "0.9.40", released: "0.9.40"},
+		"below-manifest":            {version: "0.9.39", released: "0.9.40"},
+		"below-changelog-heading":   {version: "0.9.41", changelog: "# Changelog\n\n## [0.9.43] - 2026-11-20\n\n## 0.9.40 — 2026-11-01\n", released: "0.9.43"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, opts := fleetFixture(t, ffaCaller(t))
+			opts.PackageVersion = test.version
+			if test.changelog != "" {
+				put(t, root, "CHANGELOG.md", test.changelog, 0o644)
+			}
+			refusedBeforeWrites(t, root, opts, ".github/workflows/publish.yml", "would reuse Tessl-released version "+test.released+":")
+		})
+	}
+	root, opts := fleetFixture(t, ffaCaller(t))
+	opts.PackageVersion = "0.9.44"
+	put(t, root, "CHANGELOG.md", "# Changelog\n\n## [0.9.43] - 2026-11-20\n", 0o644)
+	if report, err := Convert(opts); err != nil || !report.Wrote || report.Version != "0.9.44" {
+		t.Fatalf("above every release=%+v %v", report, err)
 	}
 }
 

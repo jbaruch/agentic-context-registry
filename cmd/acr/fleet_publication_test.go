@@ -60,9 +60,16 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	journeyGit(t, root, "commit", "--quiet", "-m", "Tessl-era plugin")
 	journeyGit(t, root, "remote", "add", "origin", remote)
 
-	// Convert through the shipped CLI, built with the publisher pin.
+	// Convert through the shipped CLI, built with the publisher pin. The
+	// manifest and CHANGELOG show 0.9.40 as Tessl-released, so keeping it as the
+	// first ACR version is refused before any write.
 	journeyGit(t, root, "checkout", "--quiet", "-b", "acr")
-	stdout, stderr, exit := hostileRunBinary(t, binary, project.stateHome, strings.NewReader(""), "migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/"+target, "--json")
+	migrate := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/" + target, "--json"}
+	stdout, stderr, exit := hostileRunBinary(t, binary, project.stateHome, strings.NewReader(""), migrate...)
+	if exit == 0 || !strings.Contains(stderr, "would reuse Tessl-released version 0.9.40") || journeyGit(t, root, "status", "--porcelain") != "" {
+		t.Fatalf("migrate reusing 0.9.40 exit=%d status=%q\n%s", exit, journeyGit(t, root, "status", "--porcelain"), stderr)
+	}
+	stdout, stderr, exit = hostileRunBinary(t, binary, project.stateHome, strings.NewReader(""), append(migrate, "--package-version", "0.9.41")...)
 	if exit != 0 || journeyResult(t, stdout)["wrote"] != true {
 		t.Fatalf("migrate exit=%d\n%s\n%s", exit, stdout, stderr)
 	}
@@ -137,12 +144,13 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	}
 	today := time.Now().UTC().Format("2006-01-02")
 
-	// First ACR release: no v* tag yet, so the manifest version, as the fleet's first publish.
+	// First ACR release: no v* tag yet, so the migrated manifest version, the
+	// one the fleet's auto-bump would publish after Tessl's 0.9.40.
 	first := publish()
-	if first["tag"] != "v0.9.40" {
+	if first["tag"] != "v0.9.41" {
 		t.Fatalf("first=%v", first)
 	}
-	if changelog := journeyGit(t, root, "show", first["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 0.9.40 — "+today+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10") {
+	if changelog := journeyGit(t, root, "show", first["commit"]+":CHANGELOG.md"); changelog != "# Changelog\n\n## 0.9.41 — "+today+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10\n\n- Earlier fix (#55)" {
 		t.Fatalf("first changelog:\n%s", changelog)
 	}
 
@@ -156,13 +164,13 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 	journeyGit(t, root, "merge", "--quiet", "--no-ff", "next", "-m", "Merge pull request #58 from jbaruch/next\n\nTrack segments")
 	journeyGit(t, root, "push", "--quiet", "origin", "main")
 	second := publish()
-	if second["tag"] != "v0.9.41" {
+	if second["tag"] != "v0.9.42" {
 		t.Fatalf("second=%v", second)
 	}
-	if manifest := journeyGit(t, root, "show", second["commit"]+":agent-plugin.yaml"); !strings.Contains(manifest, "\nversion: 0.9.41\n") {
+	if manifest := journeyGit(t, root, "show", second["commit"]+":agent-plugin.yaml"); !strings.Contains(manifest, "\nversion: 0.9.42\n") {
 		t.Fatalf("manifest:\n%s", manifest)
 	}
-	if changelog := journeyGit(t, root, "show", second["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 0.9.41 — "+today+"\n\n- Track segments (#58)\n\n## 0.9.40 — "+today) {
+	if changelog := journeyGit(t, root, "show", second["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 0.9.42 — "+today+"\n\n- Track segments (#58)\n\n## 0.9.41 — "+today+"\n\n- Migrate publication to ACR (#57)\n\n## 0.9.40 — 2026-11-10\n") {
 		t.Fatalf("second changelog:\n%s", changelog)
 	}
 
