@@ -57,7 +57,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			packageRoot = projectRoot + string(filepath.Separator) + packageRoot
 		}
 		if invocation.ACROnly {
-			report, err := application.service.ConvertClean(producerconvert.Options{PackageRoot: packageRoot, Repository: invocation.Repository, PackageVersion: invocation.PackageVersion, DryRun: invocation.DryRun})
+			report, err := application.service.ConvertClean(ctx, producerconvert.Options{PackageRoot: packageRoot, Repository: invocation.Repository, PackageVersion: invocation.PackageVersion, DryRun: invocation.DryRun})
 			result := cli.Result{Value: report, Message: producerconvert.FormatText(report)}
 			if err != nil {
 				if len(report.Blockers) == 0 {
@@ -76,7 +76,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 			return result, nil
 		}
-		report, err := application.service.Convert(tesslplugin.Options{
+		report, err := application.service.Convert(ctx, tesslplugin.Options{
 			PackageRoot: packageRoot,
 			Repository:  invocation.Repository,
 			DryRun:      invocation.DryRun,

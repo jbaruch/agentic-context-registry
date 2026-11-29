@@ -133,6 +133,61 @@ func TestInspectReleaseAvailabilityClassifiesGitHubEvidence(t *testing.T) {
 	}
 }
 
+func TestRepositoryVisibilityReadsTheRepositoryResource(t *testing.T) {
+	t.Parallel()
+
+	const repository = "/repos/owner/plugin"
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		fail       bool
+		want       RepositoryVisibility
+		wantErr    string
+		wantStatus int
+	}{
+		{name: "private", status: 200, body: `{"id":7,"private":true,"visibility":"private"}`, want: RepositoryVisibility{Private: true, Visibility: "private"}},
+		{name: "internal", status: 200, body: `{"id":7,"private":true,"visibility":"internal"}`, want: RepositoryVisibility{Private: true, Visibility: "internal"}},
+		{name: "public", status: 200, body: `{"id":7,"private":false,"visibility":"public"}`, want: RepositoryVisibility{Private: false, Visibility: "public"}},
+		{name: "missing private field is not evidence", status: 200, body: `{"id":7,"visibility":"public"}`, wantErr: "invalid repository"},
+		{name: "missing visibility is not evidence", status: 200, body: `{"id":7,"private":true}`, wantErr: "invalid repository"},
+		{name: "missing or unreadable", status: 404, wantErr: "gh auth login", wantStatus: 404},
+		{name: "unauthorized", status: 401, wantErr: "gh auth login", wantStatus: 401},
+		{name: "network", fail: true, wantErr: "check network access"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			transport := &availabilityTransport{
+				statuses: map[string]int{repository: test.status},
+				bodies:   map[string]string{repository: test.body},
+			}
+			if test.fail {
+				transport.failPath = repository
+			}
+			client := NewGitHubClient(WithHTTPClient(&http.Client{Transport: transport}))
+			client.tokenOnce.Do(func() { client.token = "fixture-token" })
+
+			got, err := client.RepositoryVisibility(context.Background(), Repository{Owner: "owner", Name: "plugin"})
+			if test.wantErr == "" {
+				if err != nil || got != test.want {
+					t.Fatalf("RepositoryVisibility() = %+v, %v, want %+v", got, err, test.want)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.wantErr) || got != (RepositoryVisibility{}) {
+				t.Fatalf("RepositoryVisibility() = %+v, %v, want error containing %q", got, err, test.wantErr)
+			} else if test.wantStatus != 0 && !IsGitHubStatus(err, test.wantStatus) {
+				t.Fatalf("RepositoryVisibility() error = %v, want status %d", err, test.wantStatus)
+			}
+			if len(transport.requests) != 1 || transport.requests[0] != "GET https://api.github.com"+repository {
+				t.Fatalf("requests = %v, want one repository GET", transport.requests)
+			}
+			if transport.authValue != "Bearer fixture-token" {
+				t.Fatal("visibility request did not present the fixture credential")
+			}
+		})
+	}
+}
+
 func TestRepositoryReadableReportsOnlyAShownRepository(t *testing.T) {
 	t.Parallel()
 

@@ -11,11 +11,21 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+// PrivateDestination is the destination repository visibility already read
+// from the GitHub provider. private: true is honored only when Repository is
+// the resolved destination and Visibility is exactly "private" or "internal".
+// The migration service sets it after that read. It is not a command flag.
+type PrivateDestination struct {
+	Repository string
+	Visibility string
+}
+
 // Options configures producer conversion of one Tessl plugin package.
 type Options struct {
-	PackageRoot string
-	Repository  string
-	DryRun      bool
+	PackageRoot        string
+	Repository         string
+	DryRun             bool
+	PrivateDestination PrivateDestination
 }
 
 // Convert maps Tessl plugin manifests onto agent-plugin.yaml.
@@ -63,23 +73,17 @@ func buildManifest(root *os.Root, sources Sources, opts Options, targetRepositor
 		report.SourceManifest = tileManifestName
 	}
 
-	var findings []error
-	if privateTrue(sources.Plugin, sources.Tile) {
-		findings = append(findings, conversionError(CodeUnmappedField, "private",
-			"private: true cannot be published through public GitHub releases; set private to false or drop it"))
-	}
 	sourceName := name
-	if targetRepository != "" {
-		name = strings.TrimPrefix(targetRepository, "https://github.com/")
-		repository = targetRepository
-		if targetVersion != "" {
-			version = targetVersion
-		}
-		report.Package, report.Version = name, version
-	}
-	resolvedRepo, err := resolveRepository(repository, opts.Repository, name)
+	name, version, resolvedRepo, err := resolveDestination(name, version, repository, opts.Repository, targetRepository, targetVersion)
 	if err != nil {
 		return manifest.Manifest{}, report, err
+	}
+	report.Package, report.Version = name, version
+	var findings []error
+	if privateTrue(sources.Plugin, sources.Tile) {
+		if reason := privateRefusal(resolvedRepo, opts.PrivateDestination); reason != "" {
+			findings = append(findings, conversionError(CodeUnmappedField, "private", "%s", reason))
+		}
 	}
 	appendProvenance(&report, homepage, license, author)
 
@@ -183,6 +187,61 @@ func mergeAuthors(plugin, tile *Author) *Author {
 		Email: firstDeclared(plugin.Email, tile.Email),
 		URL:   firstDeclared(plugin.URL, tile.URL),
 	}
+}
+
+// InspectPrivateDestination reads one package and reports whether private: true
+// is set and which repository conversion would publish. It does not write.
+// An error means the caller must not treat the package as a verified destination.
+func InspectPrivateDestination(packageRoot, repositoryFlag, targetRepository, targetVersion string) (repository string, private bool, err error) {
+	root, err := os.OpenRoot(packageRoot)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close package root %s: %w", packageRoot, closeErr))
+		}
+	}()
+	sources, err := ReadRoot(root)
+	if err != nil {
+		return "", false, err
+	}
+	if err := checkAmbiguous(root, sources); err != nil {
+		return "", false, err
+	}
+	name, version, _, declared, _, _, _, _, _, _ := identityFrom(sources)
+	_, _, resolved, err := resolveDestination(name, version, declared, repositoryFlag, targetRepository, targetVersion)
+	if err != nil {
+		return "", false, err
+	}
+	return resolved, privateTrue(sources.Plugin, sources.Tile), nil
+}
+
+func resolveDestination(name, version, repository, repositoryFlag, targetRepository, targetVersion string) (string, string, string, error) {
+	if targetRepository != "" {
+		name = strings.TrimPrefix(targetRepository, "https://github.com/")
+		repository = targetRepository
+		if targetVersion != "" {
+			version = targetVersion
+		}
+	}
+	resolved, err := resolveRepository(repository, repositoryFlag, name)
+	if err != nil {
+		return "", "", "", err
+	}
+	return name, version, resolved, nil
+}
+
+func privateRefusal(repository string, destination PrivateDestination) string {
+	if destination.Repository == repository {
+		switch destination.Visibility {
+		case "private", "internal":
+			return ""
+		case "public":
+			return fmt.Sprintf("private: true cannot be honored for public repository %s; set private to false or publish from a private or internal repository", repository)
+		}
+	}
+	return fmt.Sprintf("private: true cannot be honored because visibility of %s could not be read; set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login', then retry", repository)
 }
 
 func resolveRepository(declared, flag, name string) (string, error) {

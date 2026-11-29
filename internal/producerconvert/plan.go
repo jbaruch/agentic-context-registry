@@ -46,8 +46,15 @@ type receipt struct {
 }
 
 // Convert plans first; unsupported sources and previews do not change the source.
+// private: true stays unmapped because this entry has not verified a destination.
 func Convert(options Options) (Report, error) {
-	plan, err := Prepare(options)
+	return ConvertHonoring(options, tesslplugin.PrivateDestination{})
+}
+
+// ConvertHonoring plans the same conversion after the caller has verified the
+// destination repository visibility. The receipt records options only.
+func ConvertHonoring(options Options, destination tesslplugin.PrivateDestination) (Report, error) {
+	plan, err := prepare(options, destination)
 	if err != nil {
 		return plan.Report, err
 	}
@@ -58,7 +65,11 @@ func Convert(options Options) (Report, error) {
 }
 
 // Prepare determines identity, the exact delta and distribution inventory.
-func Prepare(options Options) (plan Plan, err error) {
+func Prepare(options Options) (Plan, error) {
+	return prepare(options, tesslplugin.PrivateDestination{})
+}
+
+func prepare(options Options, destination tesslplugin.PrivateDestination) (plan Plan, err error) {
 	plan.Report = Report{ReportVersion: 1, DryRun: options.DryRun, Manifest: manifest.Filename, Receipt: ReceiptPath, Changes: []Change{}, Blockers: []Blocker{}, Notes: []string{}, PublishedFiles: []string{}}
 	if options.Repository == "" {
 		return plan, refuse("invalid_options", "--repository", "clean mode requires an explicit target repository")
@@ -206,7 +217,7 @@ func Prepare(options Options) (plan Plan, err error) {
 	if err := validateOutputModes(plan.changes); err != nil {
 		return plan, err
 	}
-	value, compat, mappingErr := tesslplugin.MapRoot(packageHandle, tesslplugin.Options{PackageRoot: packageRoot, DryRun: true}, options.Repository, options.PackageVersion)
+	value, compat, mappingErr := tesslplugin.MapRoot(packageHandle, tesslplugin.Options{PackageRoot: packageRoot, DryRun: true, PrivateDestination: destination}, options.Repository, options.PackageVersion)
 	if mappingErr != nil {
 		findings := tesslplugin.ManualMigrationErrors(mappingErr)
 		if len(findings) == 0 {

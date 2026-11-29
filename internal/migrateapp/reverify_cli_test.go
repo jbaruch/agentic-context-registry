@@ -26,8 +26,9 @@ func reverifyPut(t *testing.T, root, relative, content string) {
 
 const reverifyAlwaysRule = "---\nalwaysApply: true\n---\n# Always\n"
 
-// reverifyUnmappedRoot refuses with unmapped_field: private: true is a concept
-// #4 cannot express and the refusal carries conversion evidence.
+// reverifyUnmappedRoot refuses with unmapped_field. This application has no
+// GitHub provider, so private: true stays unverified and the refusal carries
+// conversion evidence.
 func reverifyUnmappedRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -222,7 +223,7 @@ func TestReverifyTextRefusalRendersUnmappedSection(t *testing.T) {
 	if strings.Contains(stderr, "{") || strings.Contains(stderr, `"ok"`) {
 		t.Fatalf("text mode leaked JSON onto stderr: %q", stderr)
 	}
-	if !strings.HasPrefix(stderr, "acr migrate: private: true cannot be published") {
+	if !strings.HasPrefix(stderr, "acr migrate: private: true cannot be honored because visibility of https://github.com/example/alpha could not be read") {
 		t.Fatalf("stderr does not open with the diagnostic: %q", stderr)
 	}
 	if !strings.Contains(stderr, "\nunmapped:\n") {

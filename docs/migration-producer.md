@@ -74,6 +74,8 @@ The converted document is a v1 `agent-plugin.yaml` as validated by `internal/man
 
 `source.repository` must equal `https://github.com/<name>`. An omitted Tessl `repository` is filled from `--repository`. The converter never synthesizes the URL from `name`.
 
+Both modes resolve that destination before mapping `private: true`, then read its visibility with `GET /repos/{owner}/{repo}` through the same GitHub client and credential discovery used for install and publish. In `--acr-only` mode the destination is the explicit `--repository`. Otherwise it is the declared repository, or `--repository` when the declaration is omitted. A response that explicitly reports `private: true` with visibility `private` or `internal` maps `private: true` as a no-op: the repository's visibility already enforces it, the Tessl field is left unchanged, and `agent-plugin.yaml` gains no private field. A public repository, a 404, a missing credential, or any other response that is not explicitly private or internal is `unmapped_field` and writes nothing. The public refusal names the public repository. The unverified refusal names `GH_TOKEN`, `GITHUB_TOKEN`, and `gh auth login`. ACR does not guess.
+
 ## Mapping
 
 | Tessl | agent-plugin.yaml | Notes |
@@ -84,7 +86,7 @@ The converted document is a v1 `agent-plugin.yaml` as validated by `internal/man
 | `name` | `source.tesslIdentity` | Recorded so the package's own `.tessl/plugins/<identity>/...` references keep resolving |
 | `homepage`, `license`, `author` | — | Lossy provenance; conversion still writes |
 | `private: false` | — | No-op, not reported |
-| `private: true` | — | Unmapped, blocking |
+| `private: true` | — | No-op when the destination repository is verified private or internal; unmapped and blocking when it is public or its visibility cannot be read |
 | `rules` / `skills` | `artifacts.rules` / `artifacts.skills` | Paths preserved; directory form expands; tile `SKILL.md` paths become skill directories |
 | — | `artifacts.scripts` | Always empty; Tessl siblings stay inside the skill |
 | `hooks` / `nativeHooks` | `artifacts.hooks` | Event de-spelled onto the v1 vocabulary; `${TESSL_PLUGIN_DIR}/` stripped |
@@ -134,7 +136,7 @@ Both modes use exit `0` for a complete/current result, `1` for refusal and `2` f
 
 For default conversion, `--json` success writes one envelope to stdout. Failures write one error envelope to stderr; when conversion identifies unmapped input, its partial report is included as `result` with the populated `unmapped` entries. Text failures print the same unmapped entries after the diagnostic. Exit `0` means written or already current, `1` is a named refusal, and `2` is usage. Conversion never uses exit `3` or `4`.
 
-Blocking refusals (`unmapped`, no write): `private: true`, `matcher`, an event outside v1, a command outside the closed hook grammar, diverging `nativeHooks` bodies, `unknown_field`, and `agent_widening`.
+Blocking refusals (`unmapped`, no write): `private: true` when the destination repository is public or its visibility cannot be read, `matcher`, an event outside v1, a command outside the closed hook grammar, diverging `nativeHooks` bodies, `unknown_field`, and `agent_widening`.
 
 Lossy (exit 0, written): `author`, `license`, `homepage`, rule `description:`, the `applyTo:` glob and prose halves, and a tile key that differs from its basename.
 

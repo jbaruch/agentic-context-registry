@@ -89,16 +89,55 @@ func (service *Service) Inventory(projectDirectory string) (report migrate.Repor
 }
 
 // ConvertClean plans and applies a confined ACR-only producer transaction.
-func (service *Service) ConvertClean(opts producerconvert.Options) (producerconvert.Report, error) {
-	return producerconvert.Convert(opts)
+func (service *Service) ConvertClean(ctx context.Context, opts producerconvert.Options) (producerconvert.Report, error) {
+	// Clean mode publishes to the explicit target, after the same .git trim Prepare applies.
+	target := strings.TrimSuffix(opts.Repository, ".git")
+	return producerconvert.ConvertHonoring(opts, service.verifiedPrivateDestination(ctx, opts.PackageRoot, "", target, opts.PackageVersion))
 }
 
 // Convert runs producer conversion for one package root.
-func (service *Service) Convert(opts tesslplugin.Options) (tesslplugin.Report, error) {
+func (service *Service) Convert(ctx context.Context, opts tesslplugin.Options) (tesslplugin.Report, error) {
 	if opts.PackageRoot == "" {
 		opts.PackageRoot = "."
 	}
+	opts.PrivateDestination = service.verifiedPrivateDestination(ctx, opts.PackageRoot, opts.Repository, "", "")
 	return tesslplugin.Convert(opts)
+}
+
+// repositoryVisibilityReader is the repository GET the production GitHub client
+// already serves. A double without it leaves private: true unverified.
+type repositoryVisibilityReader interface {
+	RepositoryVisibility(context.Context, dependency.Repository) (dependency.RepositoryVisibility, error)
+}
+
+// verifiedPrivateDestination asks the provider about the resolved destination
+// before mapping. It returns a zero destination when the package is not private
+// or the destination cannot be resolved, so those paths make no provider call.
+func (service *Service) verifiedPrivateDestination(ctx context.Context, packageRoot, repositoryFlag, targetRepository, targetVersion string) tesslplugin.PrivateDestination {
+	repository, private, err := tesslplugin.InspectPrivateDestination(packageRoot, repositoryFlag, targetRepository, targetVersion)
+	if err != nil || !private {
+		return tesslplugin.PrivateDestination{}
+	}
+	decision := tesslplugin.PrivateDestination{Repository: repository}
+	reader, ok := service.github.(repositoryVisibilityReader)
+	if !ok {
+		return decision
+	}
+	parsed, err := dependency.ParseSource("github:" + strings.TrimPrefix(repository, "https://github.com/"))
+	if err != nil {
+		return decision
+	}
+	visibility, err := reader.RepositoryVisibility(ctx, parsed)
+	if err != nil {
+		return decision
+	}
+	switch {
+	case visibility.Private && (visibility.Visibility == "private" || visibility.Visibility == "internal"):
+		decision.Visibility = visibility.Visibility
+	case !visibility.Private && visibility.Visibility == "public":
+		decision.Visibility = "public"
+	}
+	return decision
 }
 
 // Migrate resolves mapped packages, plans their ACR-native realization, and

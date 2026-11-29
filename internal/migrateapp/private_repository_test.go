@@ -1,0 +1,210 @@
+package migrateapp
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+)
+
+// visibilityTransport answers the production GitHub client's repository GET
+// from one fixed body and records the request. It refuses the call if a
+// migration has already written its output.
+type visibilityTransport struct {
+	t         *testing.T
+	root      string
+	status    int
+	body      string
+	fail      bool
+	requests  []string
+	authed    bool
+	untrusted bool
+}
+
+func (transport *visibilityTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.requests = append(transport.requests, request.Method+" "+request.URL.Scheme+"://"+request.URL.Host+request.URL.Path)
+	if request.Header.Get("Authorization") == "Bearer fixture-token" {
+		transport.authed = true
+	} else {
+		transport.untrusted = true
+	}
+	for _, name := range []string{manifest.Filename, ".acr-producer-transaction", ".acr-producer-migration.json"} {
+		if _, err := os.Lstat(filepath.Join(transport.root, name)); !errors.Is(err, os.ErrNotExist) {
+			transport.t.Errorf("provider called after %s existed", name)
+		}
+	}
+	if transport.fail {
+		return nil, errors.New("dial tcp: connection refused")
+	}
+	body := transport.body
+	if body == "" {
+		body = `{"message":"Not Found"}`
+	}
+	status := transport.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return &http.Response{
+		StatusCode: status, Status: http.StatusText(status), Request: request,
+		Body:   io.NopCloser(strings.NewReader(body)),
+		Header: http.Header{"Content-Type": []string{"application/json"}},
+	}, nil
+}
+
+func writePrivatePackage(t *testing.T, private any, repository, name string) string {
+	t.Helper()
+	root := t.TempDir()
+	plugin := map[string]any{
+		"name":        name,
+		"version":     "1.0.0",
+		"description": "alpha plugin",
+		"rules":       []string{"rules/always.md"},
+	}
+	if repository != "" {
+		plugin["repository"] = repository
+	}
+	if private != nil {
+		plugin["private"] = private
+	}
+	writeJSON(t, root, ".tessl-plugin/plugin.json", plugin)
+	writeFile(t, root, "rules/always.md", []byte("---\nalwaysApply: true\n---\n# Always\n"), 0o644)
+	return root
+}
+
+func TestPrivateMigrationUsesVerifiedDestinationVisibility(t *testing.T) {
+	const (
+		alpha       = "https://github.com/example/alpha"
+		upstream    = "https://github.com/upstream/orbit"
+		publicBody  = `{"id":7,"private":false,"visibility":"public"}`
+		privateBody = `{"id":7,"private":true,"visibility":"private"}`
+		internal    = `{"id":7,"private":true,"visibility":"internal"}`
+		credential  = "set GH_TOKEN or GITHUB_TOKEN, or run 'gh auth login', then retry"
+		publicText  = "cannot be honored for public repository"
+	)
+	tests := []struct {
+		name, repository, flag, target, nameField string
+		private                                   any
+		clean, dry                                bool
+		status                                    int
+		body                                      string
+		fail                                      bool
+		noReader                                  bool
+		wantRequest                               string
+		wantOK                                    bool
+		wantText                                  string
+	}{
+		{name: "default private", repository: alpha, nameField: "example/alpha", private: true, body: privateBody, wantRequest: "/repos/example/alpha", wantOK: true},
+		{name: "default internal", repository: alpha, nameField: "example/alpha", private: true, body: internal, wantRequest: "/repos/example/alpha", wantOK: true},
+		{name: "default dry-run private", repository: alpha, nameField: "example/alpha", private: true, dry: true, body: privateBody, wantRequest: "/repos/example/alpha", wantOK: true},
+		{name: "default public", repository: alpha, nameField: "example/alpha", private: true, body: publicBody, wantRequest: "/repos/example/alpha", wantText: publicText},
+		{name: "default missing", repository: alpha, nameField: "example/alpha", private: true, status: http.StatusNotFound, wantRequest: "/repos/example/alpha", wantText: credential},
+		{name: "default network", repository: alpha, nameField: "example/alpha", private: true, fail: true, wantRequest: "/repos/example/alpha", wantText: credential},
+		{name: "default incomplete", repository: alpha, nameField: "example/alpha", private: true, body: `{"id":7}`, wantRequest: "/repos/example/alpha", wantText: credential},
+		{name: "default contradictory", repository: alpha, nameField: "example/alpha", private: true, body: `{"id":7,"private":true,"visibility":"public"}`, wantRequest: "/repos/example/alpha", wantText: credential},
+		{name: "default not private", repository: alpha, nameField: "example/alpha", private: false, body: publicBody, wantOK: true},
+		{name: "flag fills omitted repository", nameField: "example/alpha", private: true, flag: alpha, body: privateBody, wantRequest: "/repos/example/alpha", wantOK: true},
+		{name: "clean destination", repository: upstream, nameField: "upstream/orbit", private: true, clean: true, target: alpha, body: privateBody, wantRequest: "/repos/example/alpha", wantOK: true},
+		{name: "clean internal", repository: upstream, nameField: "upstream/orbit", private: true, clean: true, target: alpha, body: internal, wantRequest: "/repos/example/alpha", wantOK: true},
+		{name: "clean public", repository: upstream, nameField: "upstream/orbit", private: true, clean: true, target: alpha, body: publicBody, wantRequest: "/repos/example/alpha", wantText: publicText},
+		{name: "clean missing", repository: upstream, nameField: "upstream/orbit", private: true, clean: true, target: alpha, status: http.StatusNotFound, wantRequest: "/repos/example/alpha", wantText: credential},
+		{name: "no visibility reader", repository: alpha, nameField: "example/alpha", private: true, noReader: true, wantText: credential},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := writePrivatePackage(t, test.private, test.repository, test.nameField)
+			before, err := os.ReadFile(filepath.Join(root, ".tessl-plugin", "plugin.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &visibilityTransport{t: t, root: root, status: test.status, body: test.body, fail: test.fail}
+			var app *Application
+			if test.noReader {
+				app = NewApplication(dependencytest.NewRemote(), "test")
+			} else {
+				app = NewApplication(dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: transport})), "test")
+				t.Setenv("GH_TOKEN", "fixture-token")
+				t.Setenv("GITHUB_TOKEN", "fixture-token")
+			}
+			args := []string{"migrate", "tessl-plugin", root, "--json"}
+			if test.clean {
+				args = append(args, "--acr-only", "--repository", test.target)
+			} else if test.flag != "" {
+				args = append(args, "--repository", test.flag)
+			}
+			if test.dry {
+				args = append(args, "--dry-run")
+			}
+			stdout, stderr, exitCode := runCLI(t, app, args...)
+			wantExit := cli.ExitOperational
+			if test.wantOK {
+				wantExit = cli.ExitSuccess
+			}
+			if exitCode != wantExit || (test.wantOK && stderr != "") || (!test.wantOK && stdout != "") {
+				t.Fatalf("exit = %d stdout = %q stderr = %q", exitCode, stdout, stderr)
+			}
+			if test.wantText != "" && !strings.Contains(stderr, test.wantText) {
+				t.Fatalf("stderr = %q, want %q", stderr, test.wantText)
+			}
+			if test.wantText == credential && strings.Contains(stderr, publicText) {
+				t.Fatalf("unverifiable destination was described as public: %s", stderr)
+			}
+			wantRequests := []string{}
+			if test.wantRequest != "" {
+				wantRequests = []string{"GET https://api.github.com" + test.wantRequest}
+			}
+			if strings.Join(transport.requests, "\n") != strings.Join(wantRequests, "\n") {
+				t.Fatalf("requests = %v, want %v", transport.requests, wantRequests)
+			}
+			if test.wantRequest != "" && (!transport.authed || transport.untrusted) {
+				t.Fatal("visibility request did not present only the fixture credential")
+			}
+			manifestPath := filepath.Join(root, manifest.Filename)
+			pluginPath := filepath.Join(root, ".tessl-plugin", "plugin.json")
+			if !test.wantOK || test.dry {
+				if _, err := os.Lstat(manifestPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("refusal or dry-run wrote %s: %v", manifest.Filename, err)
+				}
+				if _, err := os.Lstat(filepath.Join(root, ".acr-producer-transaction")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("refusal left a producer transaction")
+				}
+				after, err := os.ReadFile(pluginPath)
+				if err != nil || string(after) != string(before) {
+					t.Fatal("refusal or dry-run rewrote the Tessl manifest")
+				}
+				return
+			}
+			if test.clean {
+				if _, err := os.Lstat(pluginPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("clean conversion left the Tessl manifest")
+				}
+			} else {
+				after, err := os.ReadFile(pluginPath)
+				if err != nil || string(after) != string(before) {
+					t.Fatal("conversion rewrote the Tessl manifest")
+				}
+			}
+			written, err := os.ReadFile(manifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(written), "private") {
+				t.Fatalf("agent-plugin.yaml carried private intent into the manifest: %s", written)
+			}
+			converted, err := manifest.Load(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if converted.Name != "example/alpha" || converted.Source.Repository != alpha {
+				t.Fatalf("manifest name = %q repository = %q, want the verified destination %s", converted.Name, converted.Source.Repository, alpha)
+			}
+		})
+	}
+}

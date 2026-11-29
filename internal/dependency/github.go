@@ -339,6 +339,34 @@ func (client *GitHubClient) RepositoryReadable(ctx context.Context, repository R
 	}
 }
 
+// RepositoryVisibility is the visibility GitHub reported for one repository.
+// Private is the boolean field and Visibility is the visibility string.
+// Callers may treat only an explicit private or internal value as nonpublic.
+type RepositoryVisibility struct {
+	Private    bool
+	Visibility string
+}
+
+// RepositoryVisibility reads GET /repos/{owner}/{repo} through the same client
+// as RepositoryReadable, including its credential discovery. A 404, an
+// incomplete body, or any other failure is returned as an error so the caller
+// cannot treat it as public or private.
+func (client *GitHubClient) RepositoryVisibility(ctx context.Context, repository Repository) (RepositoryVisibility, error) {
+	var resource struct {
+		ID         int64  `json:"id"`
+		Private    *bool  `json:"private"`
+		Visibility string `json:"visibility"`
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s", url.PathEscape(repository.Owner), url.PathEscape(repository.Name))
+	if err := client.getJSON(ctx, endpoint, &resource); err != nil {
+		return RepositoryVisibility{}, fmt.Errorf("read visibility of %s: %w", cli.DiagnosticToken(repository.String()), err)
+	}
+	if resource.ID <= 0 || resource.Private == nil || resource.Visibility == "" {
+		return RepositoryVisibility{}, fmt.Errorf("GitHub returned an invalid repository for %s; retry or report the repository response", cli.DiagnosticToken(repository.String()))
+	}
+	return RepositoryVisibility{Private: *resource.Private, Visibility: resource.Visibility}, nil
+}
+
 // ResolveCommit resolves a tag, abbreviated SHA, or full SHA to a full commit.
 func (client *GitHubClient) ResolveCommit(ctx context.Context, repository Repository, reference string) (string, error) {
 	var response struct {
