@@ -135,6 +135,10 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 }
 
 func realizationError(err error, command cli.Command) error {
+	var usage *cli.Error
+	if errors.As(err, &usage) && usage.Code == "usage" {
+		return usage
+	}
 	if local := dependency.LocalCLIError(err); local != nil {
 		return local
 	}

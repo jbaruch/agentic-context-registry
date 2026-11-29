@@ -605,6 +605,7 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 		{"active", []string{"codex", "antigravity"}, nil, "ACR registers this hook for codex in this realization."},
 		{"filtered", []string{"codex", "antigravity"}, []string{"antigravity"}, "Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."},
 		{"standalone", []string{"antigravity"}, nil, "Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."},
+		{"grok companion", []string{"antigravity", "grok"}, nil, "Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, loader, app := uninstallFixtureWithHooks(t, tc.agents, firstSource)
@@ -638,7 +639,7 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 					if !slices.Contains(cli.NoticeCodes, notice.Code) {
 						t.Fatalf("%s emitted unregistered success notice %q", command, notice.Code)
 					}
-					if notice.Code == "adapter_hook_skipped" {
+					if notice.Code == "adapter_hook_skipped" && !strings.HasPrefix(notice.Message, "Grok skipped") {
 						skipped = append(skipped, notice.Message)
 					}
 				}

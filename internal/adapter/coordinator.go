@@ -74,9 +74,14 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	var skipped []Notice
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
-		if c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit) {
+		switch {
+		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
+			// grok 1.0.92 help does not show --trust. One headless grok -p
+			// from a nested directory left the project-hook log empty.
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s) because this CLI session did not run the project hook. Select claude-code, codex, or cursor to run it in that agent.", c.Source, c.ArtifactID, c.Event)})
+		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
-		} else {
+		default:
 			combinations = append(combinations, c)
 		}
 	}

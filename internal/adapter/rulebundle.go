@@ -28,7 +28,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	for _, candidate := range adapters {
 		selected[candidate.Descriptor().ID] = true
 	}
-	if !selected["claude-code"] && !selected["codex"] {
+	if !selected["claude-code"] && !selected["codex"] && !selected["grok"] {
 		return nil, nil
 	}
 	hasRules := false
@@ -56,6 +56,16 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		for _, root := range codexRoots {
 			roots = append(roots, instructionRoot{adapterID: "codex", path: root})
 		}
+	}
+	// Grok loads every instruction file it finds. A second copy would show
+	// the same rules twice, so Grok adds a root only when it is the only
+	// Markdown adapter and then keeps a single host.
+	if selected["grok"] && !selected["claude-code"] && !selected["codex"] {
+		root, err := grokInstructionRoot(project)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
 	}
 	selectedRoots := make([]string, len(roots))
 	for index, root := range roots {
@@ -177,16 +187,44 @@ func groupInstructionRoots(roots []instructionRoot, graph InstructionIncludeGrap
 }
 
 func instructionHostOwner(group []instructionRoot, host string, graph InstructionIncludeGraph) string {
-	owner := "claude-code"
 	for _, root := range group {
-		if root.adapterID == "codex" {
-			if graph.Reachable(root.path, host) {
-				owner = "codex"
-				break
-			}
+		if root.adapterID == "codex" && graph.Reachable(root.path, host) {
+			return "codex"
 		}
 	}
-	return owner
+	for _, root := range group {
+		if root.adapterID == "claude-code" {
+			return "claude-code"
+		}
+	}
+	for _, root := range group {
+		if root.adapterID == "grok" {
+			return "grok"
+		}
+	}
+	return "claude-code"
+}
+
+// grokInstructionRoot is the one instruction file Grok realizes into.
+// The first existing regular file wins so a project that already has
+// several instruction files does not gain a second copy of the rules.
+func grokInstructionRoot(project Snapshot) (string, error) {
+	for _, candidate := range []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"} {
+		observed, alias, err := readInstructionCandidate(project, candidate)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return "", fmt.Errorf("inspect instruction root %q: %w", candidate, err)
+		}
+		if alias != "" {
+			return alias, nil
+		}
+		if observed.Mode.IsRegular() {
+			return observed.Path, nil
+		}
+	}
+	return "AGENTS.md", nil
 }
 
 func sortedPackages(packages []Package) []Package {
@@ -201,10 +239,14 @@ func sortedPackages(packages []Package) []Package {
 // host, every client reading it reaches the owner's tree by the same
 // project-relative path, so one contribution stays reachable to both.
 func nativeSkillsRoot(adapterID string) string {
-	if adapterID == "codex" {
+	switch adapterID {
+	case "codex":
 		return ".codex/skills"
+	case "grok":
+		return ".grok/skills"
+	default:
+		return ".claude/skills"
 	}
-	return ".claude/skills"
 }
 
 func renderRuleBundle(pkg Package, references SkillReferences) ([]byte, error) {

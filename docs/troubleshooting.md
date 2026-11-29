@@ -170,7 +170,7 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `lossy` | Producer or consumer normalization has information with no v1 ACR field. |
 | `no-version-control` | Finalization tracking checks do not apply outside a Git worktree. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. |
-| `adapter_hook_skipped` | Antigravity skipped a hook event with no native equivalent. Select Claude Code, Codex or Cursor to deliver that event. If both Claude Code and Cursor are configured, remove one before the full realization. |
+| `adapter_hook_skipped` | Antigravity skipped a hook event with no native equivalent. Select Claude Code, Codex or Cursor to deliver that event. If both Claude Code and Cursor are configured, remove one before the full realization. Grok skips every hook because the measured grok 1.0.92 session did not run the project hook. Rules and skills from that package still realize. |
 | `shared_file_requires_commit` | A generated target became authoritative shared source and should be committed. |
 | `stale_transaction_staging` | An incomplete staging directory exists; only a mutating command under the project claim removes it. |
 | `tessl_not_installed` | No Tessl installation remains; migration has nothing to change. |

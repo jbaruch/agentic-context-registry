@@ -17,6 +17,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
@@ -176,6 +178,9 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	if err != nil {
 		return Result{}, err
 	}
+	if err := refuseGrokWithoutHostAgents(agentIDs, state.Project.Agents); err != nil {
+		return Result{}, err
+	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
 		return Result{}, fmt.Errorf("not every declared dependency is locked; run 'acr install' before realization")
 	}
@@ -320,20 +325,22 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")
 	if selectedAntigravity && len(notices) > 0 {
-		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return id == "antigravity" })
+		// Grok skips every hook too, so it never delivers the skipped event.
+		deliversHooks := func(id string) bool { return id != "antigravity" && id != "grok" }
+		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return !deliversHooks(id) })
 		var recovery string
 		switch {
 		case len(activeCompanions) > 0:
 			recovery = fmt.Sprintf(" ACR registers this hook for %s in this realization.", strings.Join(activeCompanions, ", "))
 		case slices.Contains(state.Project.Agents, "claude-code") && slices.Contains(state.Project.Agents, "cursor"):
 			recovery = " Cursor also loads Claude Code hooks, so remove claude-code or cursor from agents.yaml and run acr realize without --agent to register this hook."
-		case slices.ContainsFunc(state.Project.Agents, func(id string) bool { return id != "antigravity" }):
+		case slices.ContainsFunc(state.Project.Agents, deliversHooks):
 			recovery = " Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."
 		default:
 			recovery = " Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."
 		}
 		for i := range notices {
-			if notices[i].Code == adapter.CodeHookSkipped {
+			if notices[i].Code == adapter.CodeHookSkipped && strings.HasPrefix(notices[i].Message, "Antigravity skipped") {
 				notices[i].Message += recovery
 			}
 		}
@@ -535,6 +542,26 @@ func coversConfiguredAgents(selected, configured []string) bool {
 	return true
 }
 
+// refuseGrokWithoutHostAgents stops an --agent subset that selects grok but
+// omits configured claude-code or codex. Grok reads the instruction host and
+// skill tree those agents write, so a Grok-only run would write a second
+// managed block into their host and fail with marker_conflict.
+func refuseGrokWithoutHostAgents(selected, configured []string) error {
+	if !slices.Contains(selected, "grok") {
+		return nil
+	}
+	var missing []string
+	for _, id := range []string{"claude-code", "codex"} {
+		if slices.Contains(configured, id) && !slices.Contains(selected, id) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent grok also needs %s because Grok reads the files that agent realizes; run without --agent or add --agent %s", strings.Join(missing, " and "), strings.Join(missing, " --agent "))}
+}
+
 func selectAdapters(agentIDs []string, sharedSkills bool) ([]adapter.Adapter, []string, error) {
 	if len(agentIDs) == 0 {
 		return nil, nil, fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
@@ -556,8 +583,10 @@ func selectAdapters(agentIDs []string, sharedSkills bool) ([]adapter.Adapter, []
 			adapters = append(adapters, codex.New())
 		case "cursor":
 			adapters = append(adapters, cursor.New())
+		case "grok":
+			adapters = append(adapters, grok.Adapter{Skills: !slices.Contains(ids, "claude-code")})
 		default:
-			return nil, nil, fmt.Errorf("unsupported agent adapter %q; use claude-code, codex, cursor, or antigravity", id)
+			return nil, nil, fmt.Errorf("unsupported agent adapter %q; use claude-code, codex, cursor, antigravity, or grok", id)
 		}
 	}
 	return adapters, ids, nil

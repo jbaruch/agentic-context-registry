@@ -2,7 +2,7 @@
 
 `internal/adapter` is the versioned boundary between native agent renderers and the transactional realization engine described in [`docs/realization.md`](realization.md). An adapter inspects resolved packages and the project tree and renders data-only `Output` values; it never writes files and never constructs a `realize.Intent` directly. `compileOutputs` is the only trusted bridge from adapter output to `realize.Intent`.
 
-This package defines the generic contract, the compilation guard, and a `Coordinator` library that resolves a fixed set of adapters against resolved packages. The shipped native implementations are `antigravity` at `1.0.0`, `claude-code` at adapter version `1.0.4`, and `codex` and `cursor` at `1.1.0`, all at boundary version `1`. `internal/adaptertest` supplies shared golden fixtures plus reference and hostile adapters used to exercise the boundary end to end.
+This package defines the generic contract, the compilation guard, and a `Coordinator` library that resolves a fixed set of adapters against resolved packages. The shipped native implementations are `antigravity` at `1.0.0`, `claude-code` at adapter version `1.0.4`, `codex` and `cursor` at `1.1.0`, and `grok` at `1.0.0`, all at boundary version `1`. `internal/adaptertest` supplies shared golden fixtures plus reference and hostile adapters used to exercise the boundary end to end.
 
 ## Native adapters
 
@@ -28,28 +28,42 @@ A rule resolves against the installed tree of the adapter that owns its instruct
 
 An include naming an instruction host this run writes resolves even when that file is absent right now. Deselecting every Markdown adapter removes an ACR-created host while a user's `@AGENTS.md` in another file survives, and reselecting has to discover the host before it can regenerate it; without this, reselection refuses with `unresolved_include` and the only way out is for the user to delete their own import. An include naming anything else that does not resolve is still a refusal.
 
-| Artifact | Claude Code | Codex | Cursor | Antigravity |
-| --- | --- | --- | --- | --- |
-| Rules | Shared `CLAUDE.md`/`AGENTS.md` managed block | Shared `AGENTS.md` managed block | `.cursor/rules/<name>.mdc` | Shared root `AGENTS.md` block |
-| Skills | `.claude/skills/<name>/**` | `.codex/skills/<name>/**` | `.cursor/skills/<name>/**` | `.agents/skills/<name>/**` |
-| Scripts | `.claude/scripts/<name>/<basename>` | `.codex/scripts/<name>/<basename>` | `.cursor/scripts/<name>/<basename>` | Selected script producer |
-| Hook executable | `.claude/hooks/<name>/<basename>` | `.codex/hooks/<name>/<basename>` | `.cursor/hooks/<name>/<basename>` | `.agent/hooks/<name>/<basename>` |
-| Hook configuration | `.claude/settings.json` | `.codex/config.toml` | `.cursor/hooks.json` | `.agent/hooks.json` |
+| Artifact | Claude Code | Codex | Cursor | Antigravity | Grok |
+| --- | --- | --- | --- | --- | --- |
+| Rules | Shared `CLAUDE.md`/`AGENTS.md` managed block | Shared `AGENTS.md` managed block | `.cursor/rules/<name>.mdc` | Shared root `AGENTS.md` block | One managed block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md` |
+| Skills | `.claude/skills/<name>/**` | `.codex/skills/<name>/**` | `.cursor/skills/<name>/**` | `.agents/skills/<name>/**` | `.grok/skills/<name>/**`, or the Claude Code tree when Claude Code is selected |
+| Scripts | `.claude/scripts/<name>/<basename>` | `.codex/scripts/<name>/<basename>` | `.cursor/scripts/<name>/<basename>` | Selected script producer | Refused |
+| Hook executable | `.claude/hooks/<name>/<basename>` | `.codex/hooks/<name>/<basename>` | `.cursor/hooks/<name>/<basename>` | `.agent/hooks/<name>/<basename>` | Not written |
+| Hook configuration | `.claude/settings.json` | `.codex/config.toml` | `.cursor/hooks.json` | `.agent/hooks.json` | Not written |
 
 Claude and Codex rule bundles reuse the preservation compiler's include graph. If `CLAUDE.md` imports `AGENTS.md`, both selections contribute one package block to the shared `AGENTS.md` host; rule bodies are not duplicated. Path-activated rules include their declared globs in the block. Cursor emits one `.mdc` per rule with exactly one leading frontmatter document: `alwaysApply: true` for unconditional rules, or `globs` plus `alwaysApply: false` for path activation. Any source frontmatter is parsed and discarded so the manifest remains authoritative.
 
 The neutral hook vocabulary maps as follows:
 
-| Manifest event | Claude Code | Codex | Cursor | Antigravity |
-| --- | --- | --- | --- | --- |
-| `session-start` | `SessionStart` | `SessionStart` | `sessionStart` | `SessionStart` |
-| `session-end` | `SessionEnd` | `SessionEnd` | `sessionEnd` | Skipped with notice |
-| `user-prompt-submit` | `UserPromptSubmit` | `UserPromptSubmit` | `beforeSubmitPrompt` | Skipped with notice |
-| `pre-tool-use` | `PreToolUse` | `PreToolUse` | `preToolUse` | `PreToolUse` |
-| `post-tool-use` | `PostToolUse` | `PostToolUse` | `postToolUse` | `PostToolUse` |
-| `stop` | `Stop` | `Stop` | `stop` | `Stop` |
+| Manifest event | Claude Code | Codex | Cursor | Antigravity | Grok |
+| --- | --- | --- | --- | --- | --- |
+| `session-start` | `SessionStart` | `SessionStart` | `sessionStart` | `SessionStart` | Skipped with notice |
+| `session-end` | `SessionEnd` | `SessionEnd` | `sessionEnd` | Skipped with notice | Skipped with notice |
+| `user-prompt-submit` | `UserPromptSubmit` | `UserPromptSubmit` | `beforeSubmitPrompt` | Skipped with notice | Skipped with notice |
+| `pre-tool-use` | `PreToolUse` | `PreToolUse` | `preToolUse` | `PreToolUse` | Skipped with notice |
+| `post-tool-use` | `PostToolUse` | `PostToolUse` | `postToolUse` | `PostToolUse` | Skipped with notice |
+| `stop` | `Stop` | `Stop` | `stop` | `Stop` | Skipped with notice |
 
 Hook entries are merged structurally. Claude uses command matcher groups in [native exec form](https://code.claude.com/docs/en/hooks#exec-form-and-shell-form): `command` is the unquoted `${CLAUDE_PROJECT_DIR}/…` executable path and `args` is always an array, including `[]` for a hook with no arguments. Claude substitutes path placeholders and spawns the executable directly; spaces, empty arguments, quotes and shell-special characters need no shell escaping. Existing ACR 0.1.4 settings upgrade through ordinary `acr realize`; `acr check` reports the pending change before realization and a current state afterward. The owned entries are replaced through their ledger identities, preserving user and Tessl siblings. Codex emits native `[[hooks.<Event>]]` and `[[hooks.<Event>.hooks]]` tables. Codex runs a command hook with the session working directory as its cwd and exposes no project-root variable to it, so the command first walks from `$PWD` to the nearest `agents.yaml` — the marker every initialized ACR project carries — then runs `python3 -I` with the managed translator under that root. The translator inherits the session cwd, passes stdin bytes unchanged, and sets `CLAUDE_PROJECT_DIR` to the ACR project root. A launch with no `agents.yaml` above its cwd is refused rather than resolved to another project, so an enclosing Git repository can no longer capture a nested ACR consumer's hook. The command leaves `hooks.state` trust data untouched. Codex discovers a project `.codex/` layer only from a trusted project root; nested non-Git launches need the recognized markers and trust its [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced) documents, and root startup is the supported default. Cursor uses command objects under `hooks.<event>`; it adds an owned root `version: 1` when missing, re-plans that field while the previous ledger records ACR ownership, preserves an existing unowned `version: 1`, and rejects any other schema value.
+
+### Grok
+
+`acr init` detects Grok from a regular `.grok/config.toml`. That file is the project config layer `grok inspect` reported for grok 1.0.92 (b06756fd6256). [Project rules](https://docs.x.ai/build/features/project-rules.md) · [Skills](https://docs.x.ai/build/features/skills-plugins-marketplaces.md) · [Hooks](https://docs.x.ai/build/features/hooks.md)
+
+Rules land in one managed block. The host is the first existing regular file among `AGENTS.md`, `CLAUDE.md`, and `.claude/CLAUDE.md`, or `AGENTS.md` when none of those exists. When Claude Code or Codex is also selected, Grok does not add a host: those adapters already write an instruction file Grok loads, and a second copy would show the same rules twice. Source frontmatter is discarded with the other Markdown adapters. ACR does not claim that Grok applies YAML `globs`, `alwaysApply`, or `@import` inlining. The measured inspect listed instruction bodies and did not show those features taking effect. A nested `grok` launch loads instruction files from the git root through the working directory, so the block is written at the ACR project root. Grok loads project instructions and skills only from a trusted folder. With folder trust disabled for one `grok inspect` from a nested ACR project, grok 1.0.92 listed the realized `AGENTS.md` and `.grok/skills` skill. ACR records those generated paths in `.git/info/exclude`, and that exclusion did not hide them from Grok.
+
+Skills are copied under `.grok/skills/<name>/`, including `SKILL.md`. References inside a Grok skill tree are rebased to `.grok/skills`. Grok also loads `.agents/skills`, `.claude/skills`, and `.cursor/skills`, but grok 1.0.92 inspect dropped a same-named lower-priority copy only when the `SKILL.md` `name` matched its folder. ACR folders are `acr__<owner>__<repo>__<id>`, so a package skill written to both `.grok/skills` and `.claude/skills` was listed twice. When Claude Code is selected, Grok therefore writes no skill tree and reads the Claude Code copy.
+
+A run with `--agent grok` must also select any configured `claude-code` or `codex`. Grok reads the instruction host and skill tree those agents write. A Grok-only subset would write a second managed block into that host, so it is refused with exit `2` and the code `usage` before anything is read or written.
+
+Hooks are not written. One headless `grok -p --max-turns 1 --no-memory` from a nested directory of a disposable git repository, without `--trust` because `grok help` does not show that flag, did not create the fixture log. The duplicate SessionStart command therefore ran 0 times, and `pwd`, `CLAUDE_PROJECT_DIR`, and the bare command's argv were not recorded. `acr realize` and `acr check` skip every Grok hook with `adapter_hook_skipped` and the message that this CLI session did not run the project hook. Rules and skills from the same package still realize. A package script has no measured Grok path, so selecting Grok refuses it with `unsupported_adapter_capability` before any write.
+
+Projects that do not select `grok` keep their existing realized files and lock entries. Grok is absent from the hook contract table below because that session did not run a project hook.
 
 ### Antigravity
 
