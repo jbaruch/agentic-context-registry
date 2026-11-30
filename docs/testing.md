@@ -155,3 +155,69 @@ recorded here rather than implied to be covered.
 ## Producer conversion boundary
 
 `cmd/acr/producer_clean_test.go` checks exact shipped-binary output for removed agent options and for a refusal listing every unsupported file with its reason, in dry-run and apply mode. Text and JSON refusals leave the complete source tree unchanged. The deterministic publication/install/realization journey remains in the same suite. These tests execute no model CLI; manual migration runs outside ACR in the user's own sandbox.
+
+### Tessl manifest reader contracts
+
+Keep the consumer inventory and producer conversion readers separate. Inventory
+needs to recognize installed evidence without requiring a publishable package.
+Conversion must stop rather than silently drop an unknown field when
+generating an ACR manifest for publication. This is the documented decision for
+[#46](https://github.com/jbaruch/agentic-context-registry/issues/46).
+
+- **Consumer inventory (`acr migrate tessl`).**
+  [`migrate.LoadInstalls`](../internal/migrate/tessl.go) reads
+  `.tessl-plugin/plugin.json` and `tile.json` under
+  `.tessl/plugins/<workspace>/<package>/` through an `adapter.Snapshot` with
+  directory support. It skips packages with neither manifest and reads project
+  `tessl.json` for dependency identities and declared versions. The CLI uses a
+  [project-confined `RootSnapshot`](../internal/migrateapp/service.go).
+  JSON fields it does not model are ignored, but malformed JSON and
+  incompatible types in decoded fields can fail inventory. Plugin `rules`
+  and `skills` take a string or a list of paths. Tile declarations use named
+  maps. If both manifests exist, inventory retains one-sided declarations and
+  marks differing paths for the same artifact ID ambiguous, keeping the plugin
+  path. See the [consumer fixtures](../internal/migrate/tessl_test.go).
+- **Producer conversion (`acr migrate tessl-plugin`).**
+  [`tesslplugin.ReadRoot`](../internal/tesslplugin/read.go) reads the same two
+  filenames relative to one package `os.Root`. It keeps the decoded manifests
+  separate, requires at least one, and rejects unknown fields, including in
+  nested hook commands, with `unknown_field`. Both manifests accept strings,
+  lists of paths, or named maps for rules and skills at decode time.
+  [Conversion](../internal/tesslplugin/convert.go) rejects conflicting declared
+  scalars or different expanded rule or skill path sets with
+  `ambiguous_manifest` when both manifests exist. A stale tile missing a
+  plugin rule can therefore pass consumer inventory and block producer
+  conversion. See the [reader fixtures](../internal/tesslplugin/read_test.go)
+  and [conversion fixtures](../internal/tesslplugin/convert_test.go).
+
+### Check both readers when the Tessl schema changes
+
+1. Review the changed field or value shape against both models above. Decide
+   what inventory must use or may ignore, and what conversion must map or
+   refuse. If artifact declarations change, also check
+   [vendor manifest synthesis](../internal/tesslplugin/vendor.go), which reads
+   installed packages separately from producer conversion.
+2. Add or update cases in both suites in the same change. Use the same
+   representative Tessl input and assert each reader's intended outcome,
+   including the diagnostic when it refuses. For example, an unrecognized
+   top-level metadata field such as `"mystery": true` is ignored by inventory
+   and refused by conversion with `unknown_field`. Record any intentional
+   difference in the tests or change description.
+3. Run both suites from the repository root.
+
+   ```shell
+   go test ./internal/migrate ./internal/tesslplugin
+   ```
+
+### Historical migration test build gaps
+
+Keep [`f8a7366`](https://github.com/jbaruch/agentic-context-registry/commit/f8a7366320829b67b3e7f1e510b869421a22dbad)
+and [`e8884ae`](https://github.com/jbaruch/agentic-context-registry/commit/e8884aeeec984b08076f64f75f5479e00362d7fc)
+as historical snapshots without rewriting history. At those commits,
+`go test ./internal/migrateapp` fails to compile because
+`reverify_cli_test.go` calls `NewApplication(nil)` without the required
+version argument. Treat those revisions as untestable with that command
+during a bisect. [`da941b0`](https://github.com/jbaruch/agentic-context-registry/commit/da941b0d47576524ad75df5029779fd55389b213)
+supplied the missing argument, which the
+[current tests](../internal/migrateapp/reverify_cli_test.go) still pass to
+`NewApplication`.
