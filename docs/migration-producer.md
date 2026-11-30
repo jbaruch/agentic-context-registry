@@ -130,10 +130,12 @@ For example, one entry in `replace` could be:
 
 Keep the excerpt byte-for-byte inside the fence. Use LF or CRLF for the wrapper.
 If the final original line has no line ending, add one before the closing fence.
-The excerpt cannot close the fence. If the original or reviewed changelog has a
-standalone carriage return, use an ordinary reviewed replacement instead. A
-label already in the source grants no exemption. ACR checks the rest of the
-changelog and reports the archived source lines without including their text.
+The excerpt cannot close the fence. If the original changelog has a standalone
+carriage return, ACR reports its source line and requires an ordinary reviewed
+replacement instead of an archive. If a reviewed replacement introduces one,
+ACR reports its `after` field so you can use LF or CRLF and retry. A label
+already in the source grants no exemption. ACR checks the rest of the changelog
+and reports the archived source lines without including their text.
 
 ### Custom-code limitation
 

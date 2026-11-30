@@ -102,6 +102,15 @@ func changelogSections(data []byte, sourceVersion string) []changelogSection {
 
 const archiveLabel = "Historical Tessl record — not current instructions"
 
+func standaloneCR(data []byte) int {
+	for i, b := range data {
+		if b == '\r' && (i+1 == len(data) || data[i+1] != '\n') {
+			return i
+		}
+	}
+	return -1
+}
+
 // Only exact replacements resolved against the original digest can authorize
 // archival treatment. A fence found in source prose is not authorization.
 func (f reviewedFile) changelogArchives(name string, original []byte, eligible bool, version string) ([]sourceSpan, []string, error) {
@@ -133,10 +142,22 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 			// Our line and diagnostic offsets use LF or CRLF. Markdown also
 			// treats a standalone CR as a line break. Do not authorize a fence
 			// when those views could disagree about its extent or section.
-			for _, data := range [][]byte{original, f.content} {
-				if bytes.Count(data, []byte("\r")) != bytes.Count(data, []byte("\r\n")) {
-					return fail("use an ordinary reviewed replacement for changelogs with standalone carriage returns")
+			if offset := standaloneCR(original); offset >= 0 {
+				return nil, nil, invalidInput(name, name, fmt.Sprintf("line %d contains a standalone carriage return in the original changelog; use an ordinary reviewed replacement instead of an archive", sourceLine(original, offset)))
+			}
+			if offset := standaloneCR(f.content); offset >= 0 {
+				var field string
+				for _, origin := range f.origins {
+					// A CR copied from the original can only become standalone
+					// when the next edit replaces or removes its LF.
+					if origin.after.start == offset+1 ||
+						(origin.after.start <= offset && offset < origin.after.end &&
+							(offset+1 != origin.after.end || original[origin.before.end-1] != '\r')) {
+						field = origin.field
+						break
+					}
 				}
+				return nil, nil, invalidInput(name, field, "this replacement introduces a standalone carriage return; use LF or CRLF and retry")
 			}
 			originalSections = changelogSections(original, version)
 			reviewedSections = changelogSections(f.content, version)

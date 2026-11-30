@@ -36,6 +36,7 @@ func TestStampedChangelogConversion(t *testing.T) {
 	const record = "An old release used `tessl update` (archive excerpt marker).\n"
 	const records = record + "The next release used `tessl install`.\n"
 	const neutral = "The Tessl release added a check at `skills/check/check.py`.\n"
+	const corrected = "The Tessl release now includes a check at `skills/check/check.py`.\n"
 	const indentedUnreleased = "  ## Unreleased\n\n"
 	const setextUnreleased = "Unreleased\n----------\n\n"
 	const html = "## Unreleased\n\n<div>\n" + stamp + record
@@ -53,6 +54,8 @@ func TestStampedChangelogConversion(t *testing.T) {
 		stale, shipped      bool
 		blockLines          []int
 		inputError, field   string
+		inputLine           int
+		retry               string
 		want                string
 		archiveLocation     string
 	}
@@ -91,8 +94,9 @@ func TestStampedChangelogConversion(t *testing.T) {
 		{name: "spans releases", content: stamp + record + "## 1.2.2 — 2026-01-01\n\n" + neutral, replace: []replacement{{record + "## 1.2.2 — 2026-01-01\n", archivedChangelogExcerpt(record + "## 1.2.2 — 2026-01-01\n")}}, inputError: "stamped source release"},
 		{name: "includes release heading", content: stamp + record, replace: []replacement{{stamp + record, archivedChangelogExcerpt(stamp + record)}}, inputError: "stamped source release"},
 		{name: "payload closes fence", content: stamp + "~~~md\n" + record + "   ```` \n" + "~~~\n", replace: []replacement{{"~~~md\n" + record + "   ```` \n" + "~~~\n", archivedChangelogExcerpt("~~~md\n" + record + "   ```` \n" + "~~~\n")}}, inputError: "one visible text fence"},
-		{name: "payload closes fence with lone CR", content: stamp + loneCR, replace: []replacement{{loneCR, archivedChangelogExcerpt(loneCR)}}, inputError: "standalone carriage returns", field: "edits[0].replace[0].after"},
-		{name: "reviewed context introduces lone CR", content: stamp + neutral + record, replace: []replacement{{neutral, strings.Replace(neutral, "release added", "release\radded", 1)}, {record, archivedChangelogExcerpt(record)}}, inputError: "standalone carriage returns", field: "edits[0].replace[1].after"},
+		{name: "payload closes fence with lone CR", content: stamp + loneCR, replace: []replacement{{loneCR, archivedChangelogExcerpt(loneCR)}}, inputError: "standalone carriage return", inputLine: 4},
+		{name: "reviewed context introduces lone CR", content: stamp + neutral + record, replace: []replacement{{neutral, strings.Replace(corrected, "release now", "release\rnow", 1)}, {record, archivedChangelogExcerpt(record)}}, inputError: "standalone carriage return", field: "edits[0].replace[0].after", retry: corrected, want: stamp + corrected + archivedChangelogExcerpt(record), archiveLocation: "CHANGELOG.md:4"},
+		{name: "reviewed context removes LF from CRLF", content: stamp + record + "Final note.\r\nAfter boundary.", replace: []replacement{{"\nAfter boundary.", ""}, {record, archivedChangelogExcerpt(record)}}, inputError: "standalone carriage return", field: "edits[0].replace[0].after"},
 		{name: "wrapper inside an existing fence", content: stamp + "~~~md\n" + record + "~~~\n", replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "one visible text fence"},
 		{name: "wrapper inside a comment", content: stamp + "<!--\n" + record + "-->\n", replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "one visible text fence"},
 		{name: "reviewed context adds Unreleased", content: stamp + neutral + record, replace: []replacement{{neutral, indentedUnreleased}, {record, archivedChangelogExcerpt(record)}}, inputError: "one visible text fence"},
@@ -120,98 +124,111 @@ func TestStampedChangelogConversion(t *testing.T) {
 			}
 			reverify2Put(t, source, file, tc.content, mode)
 			before := snapshotProjectTree(t, source)
-			args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit", "--package-version", "1.2.4"}
-			if len(tc.replace) > 0 {
-				digestSource := tc.content
-				if tc.stale {
-					digestSource += "stale"
+			check := func(tc scenario) {
+				args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit", "--package-version", "1.2.4"}
+				if len(tc.replace) > 0 {
+					digestSource := tc.content
+					if tc.stale {
+						digestSource += "stale"
+					}
+					data, err := json.Marshal(map[string]any{"edits": []any{map[string]any{
+						"path": file, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(digestSource))), "replace": tc.replace,
+					}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					reverify2Put(t, project.root, "archives.json", string(data), 0o600)
+					args = append(args, "--conversion-input", "archives.json")
 				}
-				data, err := json.Marshal(map[string]any{"edits": []any{map[string]any{
-					"path": file, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(digestSource))), "replace": tc.replace,
-				}}})
-				if err != nil {
-					t.Fatal(err)
+				status := 0
+				if tc.inputError != "" || len(tc.blockLines) != 0 {
+					status = 1
 				}
-				reverify2Put(t, project.root, "archives.json", string(data), 0o600)
-				args = append(args, "--conversion-input", "archives.json")
+				var inputLocation string
+				if tc.field != "" {
+					inputLocation = fmt.Sprintf("%s (%s)", file, tc.field)
+				} else if tc.inputLine != 0 {
+					inputLocation = fmt.Sprintf("%s: line %d", file, tc.inputLine)
+				}
+				for _, dry := range []bool{true, false} {
+					flags := slices.Clone(args)
+					if dry {
+						flags = append(flags, "--dry-run")
+					}
+					if status == 1 {
+						// Exercise both renderers for refused preview and apply.
+						text := project.runBinary(binary, status, flags...)
+						if text.stdout != "" || strings.Contains(text.stderr, "archive excerpt marker") || strings.Contains(text.stderr, mount) || strings.Contains(text.stderr, "now includes a check") {
+							t.Fatal("text refusal exposed content or produced stdout")
+						}
+						if !strings.Contains(text.stderr, inputLocation) || !strings.Contains(text.stderr, tc.inputError) {
+							t.Fatalf("text refusal did not identify %s and %q", inputLocation, tc.inputError)
+						}
+					}
+					if dry && status == 0 && tc.archiveLocation != "" {
+						text := project.runBinary(binary, 0, flags...)
+						if !strings.Contains(text.stdout, "Archived historical Tessl record at "+tc.archiveLocation+".") ||
+							strings.Contains(text.stdout, "archive excerpt marker") {
+							t.Fatal("text preview did not locate the archive or exposed excerpt content")
+						}
+					}
+					run := project.runBinary(binary, status, append(flags, "--json")...)
+					raw := run.stdout
+					if status == 1 {
+						raw = run.stderr
+					}
+					if strings.Contains(raw, "archive excerpt marker") || strings.Contains(raw, mount) || strings.Contains(raw, "now includes a check") {
+						t.Fatal("report exposed source or edit text")
+					}
+					var envelope struct {
+						Result producerconvert.Report
+						Error  struct{ Code, Field, Message string }
+					}
+					if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+						t.Fatal(err)
+					}
+					report := envelope.Result
+					if tc.inputError != "" {
+						if envelope.Error.Code != "invalid_options" || envelope.Error.Field != file || !strings.Contains(envelope.Error.Message, tc.inputError) ||
+							!strings.Contains(envelope.Error.Message, inputLocation) {
+							t.Fatalf("unexpected input error: %+v", envelope.Error)
+						}
+					} else if len(tc.blockLines) > 0 {
+						if len(report.Blockers) != 1 || report.Blockers[0].Path != file ||
+							!slices.Equal(report.Blockers[0].Lines, tc.blockLines) || len(report.Blockers[0].InputFields) != 0 {
+							t.Fatalf("unexpected refusal: %+v", report.Blockers)
+						}
+					}
+					if dry || status == 1 {
+						if report.Wrote || status == 1 && len(report.Changes) != 0 {
+							t.Fatal("a refusal or preview reported a write")
+						}
+						assertTreeUnchanged(t, before, source, "changelog preview or refusal")
+					}
+					if status == 0 && tc.archiveLocation != "" {
+						if !slices.Contains(report.Notes, "Archived historical Tessl record at "+tc.archiveLocation+".") ||
+							!slices.ContainsFunc(report.Changes, func(c producerconvert.Change) bool {
+								return c.Path == file && c.Redacted && c.Before == "" && c.After == "" && c.Diff == ""
+							}) {
+							t.Fatal("archive did not report its original line and redact content")
+						}
+					}
+				}
+				if status == 0 {
+					got, err := os.ReadFile(filepath.Join(source, file))
+					if err != nil || string(got) != tc.want {
+						t.Fatalf("changelog changed unexpectedly: %v", err)
+					}
+					if tc.archiveLocation != "" && len(tc.replace) == 1 && strings.Replace(string(got), tc.replace[0].After, tc.replace[0].Before, 1) != tc.content {
+						t.Fatal("unwrapping the archive did not recover the original")
+					}
+				}
 			}
-			status := 0
-			if tc.inputError != "" || len(tc.blockLines) != 0 {
-				status = 1
-			}
-			inputLocation := fmt.Sprintf("%s (%s)", file, tc.field)
-			for _, dry := range []bool{true, false} {
-				flags := slices.Clone(args)
-				if dry {
-					flags = append(flags, "--dry-run")
-				}
-				if status == 1 {
-					// Exercise both renderers for refused preview and apply.
-					text := project.runBinary(binary, status, flags...)
-					if text.stdout != "" || strings.Contains(text.stderr, "archive excerpt marker") || strings.Contains(text.stderr, mount) {
-						t.Fatal("text refusal exposed content or produced stdout")
-					}
-					if tc.field != "" && !strings.Contains(text.stderr, inputLocation) {
-						t.Fatalf("text refusal did not identify %s", inputLocation)
-					}
-				}
-				if dry && status == 0 && tc.archiveLocation != "" {
-					text := project.runBinary(binary, 0, flags...)
-					if !strings.Contains(text.stdout, "Archived historical Tessl record at "+tc.archiveLocation+".") ||
-						strings.Contains(text.stdout, "archive excerpt marker") {
-						t.Fatal("text preview did not locate the archive or exposed excerpt content")
-					}
-				}
-				run := project.runBinary(binary, status, append(flags, "--json")...)
-				raw := run.stdout
-				if status == 1 {
-					raw = run.stderr
-				}
-				if strings.Contains(raw, "archive excerpt marker") || strings.Contains(raw, mount) {
-					t.Fatal("report exposed source or edit text")
-				}
-				var envelope struct {
-					Result producerconvert.Report
-					Error  struct{ Code, Field, Message string }
-				}
-				if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
-					t.Fatal(err)
-				}
-				report := envelope.Result
-				if tc.inputError != "" {
-					if envelope.Error.Code != "invalid_options" || envelope.Error.Field != file || !strings.Contains(envelope.Error.Message, tc.inputError) ||
-						tc.field != "" && !strings.Contains(envelope.Error.Message, inputLocation) {
-						t.Fatalf("unexpected input error: %+v", envelope.Error)
-					}
-				} else if len(tc.blockLines) > 0 {
-					if len(report.Blockers) != 1 || report.Blockers[0].Path != file ||
-						!slices.Equal(report.Blockers[0].Lines, tc.blockLines) || len(report.Blockers[0].InputFields) != 0 {
-						t.Fatalf("unexpected refusal: %+v", report.Blockers)
-					}
-				}
-				if dry || status == 1 {
-					if report.Wrote || status == 1 && len(report.Changes) != 0 {
-						t.Fatal("a refusal or preview reported a write")
-					}
-					assertTreeUnchanged(t, before, source, "changelog preview or refusal")
-				}
-				if status == 0 && tc.archiveLocation != "" {
-					if !slices.Contains(report.Notes, "Archived historical Tessl record at "+tc.archiveLocation+".") ||
-						!slices.ContainsFunc(report.Changes, func(c producerconvert.Change) bool {
-							return c.Path == file && c.Redacted && c.Before == "" && c.After == "" && c.Diff == ""
-						}) {
-						t.Fatal("archive did not report its original line and redact content")
-					}
-				}
-			}
-			if status == 0 {
-				got, err := os.ReadFile(filepath.Join(source, file))
-				if err != nil || string(got) != tc.want {
-					t.Fatalf("changelog changed unexpectedly: %v", err)
-				}
-				if tc.archiveLocation != "" && strings.Replace(string(got), tc.replace[0].After, tc.replace[0].Before, 1) != tc.content {
-					t.Fatal("unwrapping the archive did not recover the original")
-				}
+			check(tc)
+			if tc.retry != "" {
+				tc.replace[0].After = tc.retry
+				tc.inputError, tc.field = "", ""
+				check(tc)
 			}
 		})
 	}
