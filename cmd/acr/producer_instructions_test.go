@@ -36,6 +36,16 @@ printf '%s\n' 'first line
 env -u QA_DEMO tessl frobnicate'
 env -u FIRST -u tessl /usr/bin/printf '%s' fixture
 exec /usr/bin/env -u FIRST -u 'tessl' /usr/bin/printf '%s' fixture
+'2'>probe-output tessl plugin lint .
+2 >probe-output tessl install example/orbit
+2>tessl printf '%s' 'tessl install example/orbit'
+sudo -u 'tessl' /usr/bin/printf '%s' 'tessl plugin lint .'
+sh -eu -- fixture.sh 'tessl install example/orbit'
+sh -eu -c 'printf "%s" "tessl install example/orbit"'
+sh -eu -c "printf '%s' \"tessl install example/orbit\""
+env -S 'printf %s "tessl install example/orbit"'
+env -S 'MODE=/usr/bin/tessl printf %s fixture'
+env -S '"/a/tessl helper" install example/orbit'
 `
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
@@ -151,6 +161,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	const unsupported = "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
 	const unresolved = "Tessl plugin lint has an unresolved validation target"
+	const install = "Tessl install leaves source identity, version selection and materialization unresolved"
 	const custom = "unknown or custom Tessl command has no established ACR command contract"
 	for _, tc := range []struct {
 		name, path, body, reason string
@@ -168,6 +179,15 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"negated absolute executable", "skills/check/helper.sh", "#!/bin/sh\n! /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"quoted absolute executable", "skills/check/helper.sh", "#!/bin/sh\n\"/a directory/bin/tessl\" frobnicate\n", "line 2: " + custom, 0o755},
 		{"wrapped supported operation", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
+		{"leading output descriptor", "skills/check/helper.sh", "#!/bin/sh\n2>/dev/null tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
+		{"leading input descriptor", "skills/check/helper.sh", "#!/bin/sh\n0</dev/null tessl install example/orbit\n", "line 2: " + install, 0o755},
+		{"descriptor duplication and continuation", "skills/check/helper.sh", "#!/bin/sh\n2>&1 \\\n tessl install example/orbit\n", "line 3: " + install, 0o755},
+		{"sudo user operand", "skills/check/helper.sh", "#!/bin/sh\nsudo -u root tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
+		{"chained sudo user operand", "skills/check/helper.sh", "#!/bin/sh\n/usr/bin/sudo -u 'tessl' env MODE=demo tessl install example/orbit\n", "line 2: " + install, 0o755},
+		{"shell flags before literal code", "skills/check/helper.sh", "#!/bin/sh\nsh -eu -c 'tessl plugin lint .'\n", "line 2: " + unsupported, 0o755},
+		{"multiline literal shell code", "skills/check/helper.sh", "#!/bin/sh\nsh -e -u -c 'printf \"%s\" \"tessl install example/orbit\"\ntessl install example/orbit'\n", "line 3: " + install, 0o755},
+		{"continued double-quoted shell code", "skills/check/helper.sh", "#!/bin/sh\nsh -eu -c \"\\\n\\\"/usr/local/bin/tessl\\\" install example/orbit\"\n", "line 3: " + install, 0o755},
+		{"env literal split string", "skills/check/helper.sh", "#!/bin/sh\nenv -S 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"literal substitution", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' \"$(tessl frobnicate)\"\n", "line 2: " + custom, 0o755},

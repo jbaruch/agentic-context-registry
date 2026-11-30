@@ -20,7 +20,7 @@ func shellCommandRefusals(data []byte, findings map[int]string) {
 	var words []shellToken
 	redirect := false
 	finish := func() {
-		if i := shellExecutable(data, words); i < len(words) {
+		if i := shellExecutable(data, words, findings); i < len(words) {
 			command := words[i]
 			switch shellBasename(command.value) {
 			case "tessl":
@@ -52,11 +52,24 @@ func shellCommandRefusals(data []byte, findings map[int]string) {
 					textCommandRefusals(data[start:end], start, findings)
 				}
 			case "sh", "bash", "dash", "ksh", "zsh":
-				// Preserve conservative detection in literal shell code passed
-				// to an interpreter, without evaluating it.
-				if i+2 < len(words) && words[i+1].value == "-c" {
-					arg := words[i+2]
-					textCommandRefusals(data[arg.start:arg.end], arg.start, findings)
+				for j := i + 1; j+1 < len(words); j++ {
+					option, short := strings.CutPrefix(words[j].value, "-")
+					if option == "c" && short {
+						// Scan the code word with its own quote boundaries. Map any
+						// finding back through lexical unquoting to the source.
+						var offsets []int
+						body := readShellWord(data, words[j+1].start, &offsets)
+						nested := map[int]string{}
+						shellCommandRefusals([]byte(body.value), nested)
+						for at, reason := range nested {
+							findings[offsets[at]] = reason
+						}
+						break
+					}
+					// Only operand-free short flags may precede a separate -c.
+					if !short || option == "" || strings.Trim(option, "abCefhmnuvx") != "" {
+						break
+					}
 				}
 			}
 		}
@@ -88,21 +101,27 @@ func shellCommandRefusals(data []byte, findings map[int]string) {
 			textCommandRefusals(data[i:end], i, findings)
 			i = end
 		default:
-			word := readShellWord(data, i)
+			word := readShellWord(data, i, nil)
 			i = word.end
 			if word.substitution {
 				textCommandRefusals(data[word.start:word.end], word.start, findings)
 			}
-			if !redirect {
-				words = append(words, word)
+			if redirect {
+				redirect = false
+				continue
 			}
-			redirect = false
+			// An adjacent unquoted decimal word belongs to the redirect.
+			if i < len(data) && (data[i] == '<' || data[i] == '>') && word.value != "" &&
+				strings.Trim(word.value, "0123456789") == "" && continuations.Replace(string(data[word.start:i])) == word.value {
+				continue
+			}
+			words = append(words, word)
 		}
 	}
 	finish()
 }
 
-func shellExecutable(data []byte, words []shellToken) int {
+func shellExecutable(data []byte, words []shellToken, findings map[int]string) int {
 	i := 0
 	for i < len(words) {
 		word := words[i]
@@ -133,8 +152,29 @@ func shellExecutable(data []byte, words []shellToken) int {
 			if option == "--" {
 				break
 			}
-			if wrapper == "env" && (option == "-u" || option == "--unset" || option == "-C" || option == "--chdir") {
+			switch {
+			case wrapper == "env" && (option == "-u" || option == "--unset" || option == "-C" || option == "--chdir"),
+				wrapper == "sudo" && (option == "-u" || option == "--user"):
 				i = min(i+1, len(words)) // consume each separate operand, even one named tessl
+			case wrapper == "env" && (option == "-S" || option == "--split-string"):
+				if i < len(words) {
+					arg := words[i]
+					const splitSpace = " \t\r\n"
+					split := strings.TrimLeft(arg.value, splitSpace)
+					end := strings.IndexAny(split, splitSpace)
+					if end < 0 {
+						end = len(split)
+					}
+					program := split[:end]
+					// Recognize a direct literal executable without emulating env's
+					// splitting, quoting rules, or substitutions.
+					if shellBasename(program) == "tessl" && !shellAssignment.MatchString(program) && !strings.ContainsAny(program, "'\"\\$#") {
+						if at := bytes.Index(data[arg.start:arg.end], []byte(program)); at >= 0 {
+							findings[arg.start+at] = commandReason([]byte("tessl" + split[end:]))
+						}
+					}
+				}
+				return len(words)
 			}
 		}
 		if wrapper == "env" {
@@ -158,7 +198,7 @@ func shellContinuation(data []byte) int {
 	return 0
 }
 
-func readShellWord(data []byte, start int) shellToken {
+func readShellWord(data []byte, start int, offsets *[]int) shellToken {
 	var value strings.Builder
 	var quote byte
 	word := shellToken{sourceSpan: sourceSpan{start, start}}
@@ -172,22 +212,27 @@ func readShellWord(data []byte, start int) shellToken {
 		switch {
 		case quote != 0 && b == quote:
 			quote = 0
+			continue
 		case quote == 0 && (b == '\'' || b == '"'):
 			quote = b
+			continue
 		case b == '\\' && quote != '\'' && word.end < len(data):
 			if n := shellContinuation(data[i:]); n > 0 {
 				word.end = i + n
-			} else if next := data[word.end]; quote == 0 || strings.ContainsRune("$`\"\\", rune(next)) {
-				value.WriteByte(next)
+				continue
+			}
+			if next := data[word.end]; quote == 0 || strings.ContainsRune("$`\"\\", rune(next)) {
+				i, b = word.end, next
 				word.end++
-			} else {
-				value.WriteByte(b)
 			}
 		default:
 			if quote == '"' && (b == '`' || b == '$' && word.end < len(data) && data[word.end] == '(') {
 				word.substitution = true
 			}
-			value.WriteByte(b)
+		}
+		value.WriteByte(b)
+		if offsets != nil {
+			*offsets = append(*offsets, i)
 		}
 	}
 	word.value = value.String()
