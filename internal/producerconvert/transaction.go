@@ -217,7 +217,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if !matches(p.after, current) {
 		return report, rollback(refuse("source_changed", p.root, "source changed during application; retry from a stable checkout"))
 	}
-	if err = p.verifyNestedGitignore(root); err != nil {
+	if err = p.verifyGitignore(root); err != nil {
 		return report, rollback(err)
 	}
 	report.Wrote = true
@@ -232,18 +232,18 @@ func (p Plan) verifyBefore(root *os.Root) error {
 	if !matches(p.before, current) {
 		return refuse("source_changed", root.Name(), "source bytes, modes or paths changed since planning; rerun the dry-run")
 	}
-	return p.verifyNestedGitignore(root)
+	return p.verifyGitignore(root)
 }
 
-func (p Plan) verifyNestedGitignore(root *os.Root) error {
+func (p Plan) verifyGitignore(root *os.Root) error {
 	for _, change := range p.changes {
 		if change.Path == ".gitignore" {
-			conflict, err := nestedAgentsIgnore(root)
+			conflict, err := agentsIgnoreConflict(root)
 			if err != nil {
 				return err
 			}
-			if conflict {
-				return refuse("source_changed", agentsIgnoreFile, nestedAgentsIgnoreReason)
+			if conflict.Path != "" {
+				return refuse("source_changed", conflict.Path, conflict.Reason)
 			}
 		}
 	}

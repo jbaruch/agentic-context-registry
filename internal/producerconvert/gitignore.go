@@ -1,11 +1,14 @@
 package producerconvert
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -89,10 +92,10 @@ func (p *Plan) planGitignore(root *os.Root, state fileState) error {
 			return nil
 		}
 	}
-	if conflict, err := nestedAgentsIgnore(root); err != nil {
+	if conflict, err := agentsIgnoreConflict(root); err != nil {
 		return err
-	} else if conflict {
-		p.block(agentsIgnoreFile, nestedAgentsIgnoreReason)
+	} else if conflict.Path != "" {
+		p.block(conflict.Path, conflict.Reason)
 		return nil
 	}
 	// Reopen the root directory for the lock file, not a directory named
@@ -160,22 +163,114 @@ func ignoreComponentMayMatch(pattern, name string) bool {
 }
 
 const agentsIgnoreFile = ".agents/.gitignore"
-const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file; reconcile the .agents rules and remove the Tessl markers before retrying"
+const agentsLockFile = ".agents/registry.lock"
+const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index; reconcile the .agents rules and remove the Tessl markers before retrying"
+const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path; reconcile the case variants and remove the Tessl markers before retrying"
 
-func nestedAgentsIgnore(root *os.Root) (bool, error) {
-	// This single file can override the new direct-child rules. Deeper files
-	// remain unreachable. Keep consumer state out of the producer receipt.
+func agentsIgnoreConflict(root *os.Root) (Blocker, error) {
+	// Only the immediate .gitignore can override the direct-child rules.
+	// Check through the canonical path even on a case-folding filesystem.
 	if err := checkParents(root, agentsIgnoreFile); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
+		if !errors.Is(err, fs.ErrNotExist) {
+			return Blocker{}, err
 		}
-		return false, err
+	} else if _, err := root.Lstat(agentsIgnoreFile); err == nil {
+		return Blocker{Path: agentsIgnoreFile, Reason: nestedAgentsIgnoreReason}, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Blocker{}, fmt.Errorf("inspect %s before reopening .agents: %w", agentsIgnoreFile, err)
 	}
-	if _, err := root.Lstat(agentsIgnoreFile); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
+
+	// Standalone packages have no Git index. Conservatively check case aliases
+	// on disk because the replacement may later be used in a Git checkout.
+	foldCase := true
+	if info, err := root.Lstat(".git"); err == nil {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return Blocker{}, refuse("unsafe_path", ".git", ".git cannot be a symlink")
 		}
-		return false, fmt.Errorf("inspect %s before reopening .agents: %w", agentsIgnoreFile, err)
+		var conflict Blocker
+		foldCase, conflict, err = indexedAgentsIgnore(root)
+		if err != nil || conflict.Path != "" {
+			return conflict, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Blocker{}, fmt.Errorf("inspect .git before reopening .agents: %w", err)
 	}
-	return true, nil
+	if !foldCase {
+		return Blocker{}, nil
+	}
+	// Git folds the exception as well as the original exclusion. Refuse if
+	// the exception could cover another existing spelling of the lock path.
+	for _, target := range []string{".agents", agentsLockFile} {
+		entries, err := fs.ReadDir(root.FS(), path.Dir(target))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Blocker{}, fmt.Errorf("inspect case variants of %s: %w", target, err)
+		}
+		for _, entry := range entries {
+			if entry.Name() != path.Base(target) && strings.EqualFold(entry.Name(), path.Base(target)) {
+				if entry.IsDir() != (target == ".agents") {
+					continue // Both the original rule and the replacement ignore directories named registry.lock.
+				}
+				return Blocker{Path: path.Join(path.Dir(target), entry.Name()), Reason: agentsCaseReason}, nil
+			}
+		}
+	}
+	return Blocker{}, nil
+}
+
+func indexedAgentsIgnore(root *os.Root) (bool, Blocker, error) {
+	run := func(args ...string) ([]byte, error) {
+		// Bind Git to this checkout (including linked worktrees). These are
+		// read-only queries. Do not run fsmonitor or fetch missing index objects.
+		cmd := exec.Command("git", append([]string{"--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor="}, args...)...)
+		cmd.Dir = root.Name()
+		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+			// GIT_CONFIG redirects only "git config", not Git's ignore evaluation.
+			return strings.HasPrefix(entry, "GIT_CONFIG=")
+		}), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",
+			"GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		var exit *exec.ExitError
+		if args[0] == "config" && errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 && len(output) == 0 {
+			return nil, nil // Unset core.ignoreCase defaults to false.
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect Git %s before rewriting .gitignore (check Git and the checkout's configuration and index): %w", args[0], err)
+		}
+		if stderr.Len() != 0 {
+			return nil, fmt.Errorf("Git %s reported a diagnostic before rewriting .gitignore; check the checkout's configuration and index", args[0])
+		}
+		return output, nil
+	}
+	config, err := run("config", "--type=bool", "--get", "core.ignoreCase")
+	if err != nil {
+		return false, Blocker{}, err
+	}
+	if len(config) != 0 && string(config) != "false\n" && string(config) != "true\n" {
+		return false, Blocker{}, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
+	}
+	foldCase := string(config) == "true\n"
+	pathspecs := []string{":(top,literal)" + agentsIgnoreFile}
+	if foldCase {
+		pathspecs = []string{":(top,literal,icase)" + agentsIgnoreFile, ":(top,literal,icase)" + agentsLockFile}
+	}
+	// Git can read a skip-worktree .gitignore from the index when it is
+	// missing on disk. Refuse any tracked match, without parsing Git's index.
+	index, err := run(append([]string{"ls-files", "--cached", "-z", "--"}, pathspecs...)...)
+	if err != nil {
+		return false, Blocker{}, err
+	}
+	for name := range strings.SplitSeq(string(index), "\x00") {
+		switch {
+		case name == agentsIgnoreFile || (foldCase && strings.EqualFold(name, agentsIgnoreFile)):
+			return foldCase, Blocker{Path: name, Reason: nestedAgentsIgnoreReason}, nil
+		case foldCase && name != agentsLockFile && strings.EqualFold(name, agentsLockFile):
+			return foldCase, Blocker{Path: name, Reason: agentsCaseReason}, nil
+		}
+	}
+	return foldCase, Blocker{}, nil
 }

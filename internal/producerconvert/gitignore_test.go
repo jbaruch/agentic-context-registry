@@ -47,21 +47,31 @@ const fixtureManagedGitignore = `# === Tessl-generated artifacts (managed by jba
 
 func gitignoreProducer(t *testing.T, ignore string) (string, Options) {
 	t.Helper()
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_COUNT", "0")
 	root := t.TempDir()
-	cmd := exec.Command("git", "init", "-q", "--template=")
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	producerGit(t, root, "init", "-q", "--template=")
 	put(t, root, ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"1.2.3","rules":["rules/guide.md"]}`, 0o644)
 	put(t, root, "rules/guide.md", "---\nalwaysApply: true\n---\n# Guide\n", 0o644)
 	put(t, root, ".gitignore", ignore, 0o640)
 	return root, Options{PackageRoot: root, Repository: "https://github.com/destination/nebula"}
 }
 
+func producerGit(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = root
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+	return string(output)
+}
+
 func expectGitIgnore(t *testing.T, root, path string, ignored bool) {
 	t.Helper()
-	cmd := exec.Command("git", "-c", "core.excludesFile="+os.DevNull, "check-ignore", "--no-index", "-q", "--", path)
+	cmd := exec.Command("git", "-c", "core.excludesFile="+os.DevNull, "check-ignore", "-q", "--", path)
 	cmd.Dir = root
 	err := cmd.Run()
 	var exit *exec.ExitError
@@ -83,6 +93,9 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 			suffix := strings.ReplaceAll(afterBlock, "\n", nl)
 			original := prefix + strings.ReplaceAll(fixtureManagedGitignore, "\n", nl) + suffix
 			root, opts := gitignoreProducer(t, original)
+			put(t, root, ".agents/registry.lock", "synthetic lock\n", 0o644)
+			put(t, root, ".agents/.acr-applied.json", "{}\n", 0o644)
+			put(t, root, ".agents/vendor/kept.txt", "synthetic\n", 0o644)
 			put(t, root, ".agents/cache/.gitignore", "!generated.txt\n", 0o644)
 			ignored := map[string]bool{
 				".agents/.acr-applied.json": true, ".agents/vendor/kept.txt": true,
@@ -133,6 +146,10 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 			for name, want := range ignored {
 				expectGitIgnore(t, root, name, want)
 			}
+			producerGit(t, root, "add", "--all")
+			if tracked := producerGit(t, root, "ls-files", "--", ".agents"); tracked != ".agents/registry.lock\n" {
+				t.Fatalf("git add should track the lock and not generated state, got %q", tracked)
+			}
 			if rerun, err := Convert(opts); err != nil || !rerun.Current || rerun.Wrote || len(rerun.Changes) != 0 {
 				t.Fatalf("rerun: current=%t wrote=%t changes=%d err=%v", rerun.Current, rerun.Wrote, len(rerun.Changes), err)
 			}
@@ -173,25 +190,125 @@ func TestCleanConversionRefusesConflictingManagedGitignore(t *testing.T) {
 				blockPath, reason = ".agents/.gitignore", "activate this nested ignore file"
 			}
 			expectGitIgnore(t, root, tc.path, tc.ignored)
-			before := treeAt(t, root)
-			for _, dry := range []bool{true, false} {
-				opts.DryRun = dry
-				report, err := Convert(opts)
-				var refusal *Error
-				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || report.Wrote {
-					t.Fatalf("dry-run=%t: wanted refusal, got wrote=%t err=%v", dry, report.Wrote, err)
+			expectManagedIgnoreRefusal(t, root, opts, blockPath, reason)
+			if tc.nested != "" && read(t, root, ".agents/.gitignore") != tc.nested {
+				t.Fatal("refusal changed the nested ignore file")
+			}
+			expectGitIgnore(t, root, tc.path, tc.ignored)
+		})
+	}
+}
+
+func TestCleanConversionChecksEffectiveGitCase(t *testing.T) {
+	for _, ignoreCase := range []string{"false", "true"} {
+		t.Run(ignoreCase, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			producerGit(t, root, "config", "core.ignoreCase", "false")
+			// The effective runtime setting can override the local config.
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.ignoreCase")
+			t.Setenv("GIT_CONFIG_VALUE_0", ignoreCase)
+			const generated = ".AGENTS/cache/generated.txt"
+			put(t, root, generated, "synthetic\n", 0o644)
+			if ignoreCase == "true" {
+				put(t, root, ".AGENTS/.gitignore", "!cache/\n", 0o644)
+			}
+			expectGitIgnore(t, root, generated, ignoreCase == "true")
+			if ignoreCase == "true" {
+				pathname, reason := ".AGENTS", "case-insensitive ignore rules"
+				if _, err := os.Lstat(filepath.Join(root, agentsIgnoreFile)); err == nil {
+					// On a case-folding filesystem even a lowercase lookup finds the file.
+					pathname, reason = agentsIgnoreFile, "activate this nested ignore file"
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
 				}
-				if len(report.Blockers) != 1 || report.Blockers[0].Path != blockPath || !strings.Contains(report.Blockers[0].Reason, reason) {
-					t.Fatalf("wanted diagnostic for %s mentioning %q, got %v", blockPath, reason, report.Blockers)
+				expectManagedIgnoreRefusal(t, root, opts, pathname, reason)
+			} else if report, err := Convert(opts); err != nil || !report.Wrote {
+				t.Fatalf("case-sensitive conversion: wrote=%t err=%v", report.Wrote, err)
+			}
+			expectGitIgnore(t, root, generated, ignoreCase == "true")
+		})
+	}
+}
+
+func TestCleanConversionRefusesGitLockCaseAlias(t *testing.T) {
+	for _, indexed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("indexed=%t", indexed), func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+			const alias = ".agents/REGISTRY.LOCK"
+			put(t, root, alias, "synthetic\n", 0o644)
+			expectGitIgnore(t, root, alias, true)
+			if indexed {
+				producerGit(t, root, "add", "-f", "--", alias)
+				if err := os.Remove(filepath.Join(root, alias)); err != nil {
+					t.Fatal(err)
 				}
-				if !matches(before, treeAt(t, root)) || (tc.nested != "" && read(t, root, ".agents/.gitignore") != tc.nested) {
-					t.Fatal("refusal changed source")
+			}
+			expectManagedIgnoreRefusal(t, root, opts, alias, "case-insensitive ignore rules")
+		})
+	}
+}
+
+func TestCleanConversionRefusesIndexOnlyGitignore(t *testing.T) {
+	for _, tc := range []struct {
+		name, ignoreFile, rule, probe string
+		sparse, foldCase              bool
+	}{
+		{"skip-worktree generated output", ".agents/.gitignore", "!cache/\n", ".agents/cache/generated.txt", false, false},
+		{"sparse checkout lock", ".agents/.gitignore", "/registry.lock\n", ".agents/registry.lock", true, false},
+		{"case-folded index entry", ".AGENTS/.gitignore", "!cache/\n", ".AGENTS/cache/generated.txt", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			producerGit(t, root, "config", "core.ignoreCase", fmt.Sprint(tc.foldCase))
+			put(t, root, tc.ignoreFile, tc.rule, 0o644)
+			producerGit(t, root, "add", "-f", "--", tc.ignoreFile)
+			if tc.sparse {
+				producerGit(t, root, "add", "--all")
+				producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Fixture")
+				producerGit(t, root, "sparse-checkout", "set", "--no-cone", "/*", "!/.agents/")
+			} else {
+				producerGit(t, root, "update-index", "--skip-worktree", "--", tc.ignoreFile)
+				if err := os.Remove(filepath.Join(root, tc.ignoreFile)); err != nil {
+					t.Fatal(err)
 				}
-				absent(t, root, ReceiptPath)
-				absent(t, root, transactionPath)
-				expectGitIgnore(t, root, tc.path, tc.ignored)
+			}
+			absent(t, root, tc.ignoreFile)
+			tracked := "S " + tc.ignoreFile + "\n"
+			if got := producerGit(t, root, "ls-files", "-t", "--", tc.ignoreFile); got != tracked {
+				t.Fatalf("expected skip-worktree index entry, got %q", got)
+			}
+			put(t, root, tc.probe, "synthetic\n", 0o644)
+			expectGitIgnore(t, root, tc.probe, true)
+			expectManagedIgnoreRefusal(t, root, opts, tc.ignoreFile, "activate this nested ignore file")
+			expectGitIgnore(t, root, tc.probe, true)
+			absent(t, root, tc.ignoreFile)
+			if got := producerGit(t, root, "ls-files", "-t", "--", tc.ignoreFile); got != tracked {
+				t.Fatalf("refusal changed the index entry, got %q", got)
 			}
 		})
+	}
+}
+
+func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathname, reason string) {
+	t.Helper()
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || report.Wrote {
+			t.Fatalf("dry-run=%t: wanted refusal, got wrote=%t err=%v", dry, report.Wrote, err)
+		}
+		if len(report.Blockers) != 1 || report.Blockers[0].Path != pathname || !strings.Contains(report.Blockers[0].Reason, reason) {
+			t.Fatalf("wanted diagnostic for %s mentioning %q, got %v", pathname, reason, report.Blockers)
+		}
+		if !matches(before, treeAt(t, root)) {
+			t.Fatal("refusal changed source")
+		}
+		absent(t, root, ReceiptPath)
+		absent(t, root, transactionPath)
 	}
 }
 
@@ -219,6 +336,83 @@ func TestCleanConversionRejectsNewNestedGitignore(t *testing.T) {
 			}
 			absent(t, root, ReceiptPath)
 			absent(t, root, transactionPath)
+		})
+	}
+}
+
+func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
+	for _, phase := range []string{"validate", "commit"} {
+		for _, changeCase := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/case change=%t", phase, changeCase), func(t *testing.T) {
+				root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+				producerGit(t, root, "config", "core.ignoreCase", "false")
+				ignore := ".agents/.gitignore"
+				if changeCase {
+					ignore = ".AGENTS/.gitignore"
+				}
+				addIndexIgnore := func() {
+					put(t, root, ignore, "!cache/\n", 0o644)
+					producerGit(t, root, "add", "-f", "--", ignore)
+					producerGit(t, root, "update-index", "--skip-worktree", "--", ignore)
+					if err := os.Remove(filepath.Join(root, ignore)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if changeCase {
+					addIndexIgnore() // The uppercase index path is distinct when Git is case-sensitive.
+				}
+				plan, err := Prepare(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := treeAt(t, root)
+				report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+					if at == phase {
+						if changeCase {
+							producerGit(t, root, "config", "core.ignoreCase", "true")
+						} else {
+							addIndexIgnore()
+						}
+					}
+					return nil
+				}})
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ignore || report.Wrote {
+					t.Fatalf("wanted refusal for newly effective index ignore file, got wrote=%t err=%v", report.Wrote, err)
+				}
+				if !matches(before, treeAt(t, root)) {
+					t.Fatal("refusal did not preserve source")
+				}
+				absent(t, root, ignore)
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+			})
+		}
+	}
+}
+
+func TestCleanConversionRefusesUnreadableGitIgnoreState(t *testing.T) {
+	for _, badConfig := range []bool{true, false} {
+		t.Run(fmt.Sprintf("invalid config=%t", badConfig), func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			if badConfig {
+				producerGit(t, root, "config", "core.ignoreCase", "not-a-boolean")
+			} else {
+				put(t, root, ".git/index", "not an index\n", 0o644)
+			}
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				if err == nil || !strings.Contains(err.Error(), "before rewriting .gitignore") || report.Wrote {
+					t.Fatalf("dry-run=%t: wanted Git inspection error, got wrote=%t err=%v", dry, report.Wrote, err)
+				}
+				if !matches(before, treeAt(t, root)) {
+					t.Fatal("refusal changed source")
+				}
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+			}
 		})
 	}
 }
