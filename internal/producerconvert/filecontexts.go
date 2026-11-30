@@ -13,6 +13,9 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/extension"
+	"github.com/yuin/goldmark/v2/parser"
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/mod/semver"
 )
@@ -61,61 +64,40 @@ func referenceProblem(err error, base int) *sourceProblem {
 
 var stampedRelease = regexp.MustCompile(`^## ([0-9]+\.[0-9]+\.[0-9]+) — [0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
-// A heading inside a literal block is not a release boundary. Stamps above
-// the source version stay in the ordinary scan.
+// Parse real top-level Markdown blocks before granting any historical treatment.
+// All top-level H1/H2 headings end a section, but only an exact fleet stamp at
+// or below the source version starts a released section.
 func changelogSections(data []byte, sourceVersion string) []changelogSection {
 	var sections []changelogSection
-	start, offset, fenceStart, released := 0, 0, 0, false
-	var fence, htmlEnd []byte
+	start, released := 0, false
 	var fences []sourceSpan
-	for line := range bytes.SplitAfterSeq(data, []byte("\n")) {
-		headingText := bytes.TrimRight(line, "\r\n")
-		content := bytes.TrimLeft(headingText, " \t")
-		if indent := columns(headingText[:len(headingText)-len(content)]); indent <= 3 {
-			switch {
-			case htmlEnd != nil:
-				if bytes.Contains(bytes.ToLower(content), htmlEnd) {
-					htmlEnd = nil
-				}
-			case fence != nil:
-				if closesFence(content, fence) {
-					fences = append(fences, sourceSpan{fenceStart, offset + len(line)})
-					fence = nil
-				}
-			case openFence(content) != nil:
-				fence, fenceStart = openFence(content), offset
-			case verbatimHTML(content) != nil:
-				end := verbatimHTML(content)
-				if !bytes.Contains(bytes.ToLower(content[1:]), end) {
-					htmlEnd = end
-				}
-			case indent == 0 && heading(content) && !bytes.HasPrefix(content, []byte("###")):
-				if offset > start {
-					sections = append(sections, changelogSection{data[start:offset], start, released, fences})
-				}
-				start, released, fences = offset, false, nil
-				if version := stampedRelease.FindSubmatch(headingText); version != nil {
-					tag := "v" + string(version[1])
-					released = semver.IsValid(tag) && semver.Compare(tag, "v"+sourceVersion) <= 0
-				}
+	doc := parser.New(parser.WithExtensions(extension.NewGFMParser())).Parse(data)
+	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
+		switch block := node.(type) {
+		case *ast.Heading:
+			if block.Level > 2 {
+				continue
+			}
+			offset := bytes.LastIndexByte(data[:block.Pos()], '\n') + 1
+			if offset > start {
+				sections = append(sections, changelogSection{data[start:offset], start, released, fences})
+			}
+			start, released, fences = offset, false, nil
+			line, _, _ := bytes.Cut(data[start:], []byte("\n"))
+			if version := stampedRelease.FindSubmatch(bytes.TrimSuffix(line, []byte("\r"))); block.HeadingKind == ast.HeadingKindATX && version != nil {
+				tag := "v" + string(version[1])
+				released = semver.IsValid(tag) && semver.Compare(tag, "v"+sourceVersion) <= 0
+			}
+		case *ast.CodeBlock:
+			lines := block.Value.Segments()
+			if released && block.CodeBlockKind == ast.CodeBlockKindFenced && len(lines) != 0 {
+				// Use the parsed payload end, not the apparent closing line.
+				// A closer inside the excerpt ends this span early.
+				fences = append(fences, sourceSpan{block.Pos(), lines[len(lines)-1].Stop})
 			}
 		}
-		offset += len(line)
 	}
 	return append(sections, changelogSection{data[start:], start, released, fences})
-}
-
-// These Markdown HTML blocks can hide a fence even after a blank line.
-var verbatimTag = regexp.MustCompile(`(?i)^<(script|pre|style|textarea)(?:[\t />]|$)`)
-
-func verbatimHTML(content []byte) []byte {
-	if bytes.HasPrefix(content, []byte("<!")) || bytes.HasPrefix(content, []byte("<?")) {
-		return rawHTMLEnd(content)
-	}
-	if match := verbatimTag.FindSubmatch(content); match != nil {
-		return []byte("</" + strings.ToLower(string(match[1])) + ">")
-	}
-	return nil
 }
 
 const archiveLabel = "Historical Tessl record — not current instructions"
@@ -148,6 +130,14 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 			return section.released && headingEnd >= 0 && start > section.start+headingEnd && end <= section.start+len(section.body)
 		}
 		if originalSections == nil {
+			// Our line and diagnostic offsets use LF or CRLF. Markdown also
+			// treats a standalone CR as a line break. Do not authorize a fence
+			// when those views could disagree about its extent or section.
+			for _, data := range [][]byte{original, f.content} {
+				if bytes.Count(data, []byte("\r")) != bytes.Count(data, []byte("\r\n")) {
+					return fail("use an ordinary reviewed replacement for changelogs with standalone carriage returns")
+				}
+			}
 			originalSections = changelogSections(original, version)
 			reviewedSections = changelogSections(f.content, version)
 		}
@@ -175,10 +165,10 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 			return fail("keep the reviewed archive at the start of a line")
 		}
 		open := edit.after.start + len(label)
-		closed := edit.after.end - len(eol)
+		payloadEnd := edit.after.end - len(suffix)
 		if !slices.ContainsFunc(reviewedSections, func(section changelogSection) bool {
 			return released(section, edit.after.start, edit.after.end) &&
-				slices.Contains(section.fences, sourceSpan{open, closed})
+				slices.Contains(section.fences, sourceSpan{open, payloadEnd})
 		}) {
 			return fail("the reviewed archive must form one visible text fence inside a stamped release, with no closing fence in the excerpt")
 		}

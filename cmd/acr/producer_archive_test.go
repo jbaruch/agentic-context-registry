@@ -29,7 +29,6 @@ func archivedChangelogExcerpt(excerpt string) string {
 
 func TestStampedChangelogConversion(t *testing.T) {
 	binary := journeyBuiltBinary(t)
-	project := newJourneyProject(t, nil)
 	const changelog = "CHANGELOG.md"
 	const stamp = "## 1.2.3 — 2026-01-09\n\n"
 	const mount = ".tessl/plugins/example/orbit/skills/check/check.py"
@@ -37,6 +36,11 @@ func TestStampedChangelogConversion(t *testing.T) {
 	const record = "An old release used `tessl update` (archive excerpt marker).\n"
 	const records = record + "The next release used `tessl install`.\n"
 	const neutral = "The Tessl release added a check at `skills/check/check.py`.\n"
+	const indentedUnreleased = "  ## Unreleased\n\n"
+	const setextUnreleased = "Unreleased\n----------\n\n"
+	const html = "## Unreleased\n\n<div>\n" + stamp + record
+	const loneCR = "~~~md\n```\r" + record + "~~~\n"
+	crlf := strings.NewReplacer("\n", "\r\n")
 
 	type replacement struct {
 		Before string `json:"before"`
@@ -48,7 +52,7 @@ func TestStampedChangelogConversion(t *testing.T) {
 		replace             []replacement
 		stale, shipped      bool
 		blockLines          []int
-		inputError          string
+		inputError, field   string
 		want                string
 		archiveLocation     string
 	}
@@ -64,7 +68,9 @@ func TestStampedChangelogConversion(t *testing.T) {
 		{name: "source-authored archive", content: stamp + archivedChangelogExcerpt(record), blockLines: []int{7}},
 		{name: "reviewed archive", content: stamp + record + neutral, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, want: stamp + archivedChangelogExcerpt(record) + neutral, archiveLocation: "CHANGELOG.md:3"},
 		{name: "archive complete lines", content: stamp + records + neutral, replace: []replacement{{records, archivedChangelogExcerpt(records)}}, want: stamp + archivedChangelogExcerpt(records) + neutral, archiveLocation: "CHANGELOG.md:3–4"},
-		{name: "CRLF archive", content: strings.ReplaceAll(stamp+record, "\n", "\r\n"), replace: []replacement{{strings.ReplaceAll(record, "\n", "\r\n"), archivedChangelogExcerpt(strings.ReplaceAll(record, "\n", "\r\n"))}}, want: strings.ReplaceAll(stamp, "\n", "\r\n") + archivedChangelogExcerpt(strings.ReplaceAll(record, "\n", "\r\n")), archiveLocation: "CHANGELOG.md:3"},
+		{name: "CRLF archive", content: crlf.Replace(stamp + records + neutral), replace: []replacement{{crlf.Replace(records), archivedChangelogExcerpt(crlf.Replace(records))}}, want: crlf.Replace(stamp) + archivedChangelogExcerpt(crlf.Replace(records)) + crlf.Replace(neutral), archiveLocation: "CHANGELOG.md:3–4"},
+		{name: "real release after HTML", content: "<div>notice</div>\n\n" + stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, want: "<div>notice</div>\n\n" + stamp + archivedChangelogExcerpt(record), archiveLocation: "CHANGELOG.md:5"},
+		{name: "Unreleased inside HTML is not a heading", content: stamp + "<div>\n## Unreleased\n</div>\n\n" + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, want: stamp + "<div>\n## Unreleased\n</div>\n\n" + archivedChangelogExcerpt(record), archiveLocation: "CHANGELOG.md:7"},
 		{name: "archive without final newline", content: stamp + strings.TrimSuffix(record, "\n"), replace: []replacement{{strings.TrimSuffix(record, "\n"), archivedChangelogExcerpt(strings.TrimSuffix(record, "\n"))}}, want: stamp + archivedChangelogExcerpt(strings.TrimSuffix(record, "\n")), archiveLocation: "CHANGELOG.md:3"},
 		{name: "adjacent unmarked command", content: stamp + record + command, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, blockLines: []int{4}},
 		{name: "ordinary edit in live history", content: stamp + command, replace: []replacement{{mount, "skills/check/check.py"}}, want: stamp + strings.ReplaceAll(command, mount, "skills/check/check.py")},
@@ -73,17 +79,29 @@ func TestStampedChangelogConversion(t *testing.T) {
 		{name: "overlap", content: stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}, {"archive excerpt marker", "another marker"}}, inputError: "ranges overlap"},
 		{name: "partial line", content: stamp + record, replace: []replacement{{"An old release", archivedChangelogExcerpt("An old release")}}, inputError: "complete original lines"},
 		{name: "Unreleased", content: "## Unreleased\n\n" + record + stamp + neutral, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
+		{name: "indented Unreleased", content: stamp + indentedUnreleased + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release", field: "edits[0].replace[0].after"},
+		{name: "setext Unreleased", content: stamp + setextUnreleased + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
+		{name: "spans indented Unreleased", content: stamp + neutral + indentedUnreleased + record, replace: []replacement{{neutral + indentedUnreleased + record, archivedChangelogExcerpt(neutral + indentedUnreleased + record)}}, inputError: "stamped source release"},
+		{name: "spans setext Unreleased in CRLF", content: crlf.Replace(stamp + "\n" + neutral + "\n" + setextUnreleased + record), replace: []replacement{{crlf.Replace(setextUnreleased + record), archivedChangelogExcerpt(crlf.Replace(setextUnreleased + record))}}, inputError: "stamped source release"},
+		{name: "indented stamp cannot authorize", content: "  " + stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
+		{name: "stamp inside HTML block", content: html, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
+		{name: "stamp inside complete custom tag block", content: strings.Replace(html, "<div>", "<custom-tag>", 1), replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
+		{name: "stamp inside list", content: "- Item\n\n  " + stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
 		{name: "future stamp", content: "## 1.9.0 — 2026-01-09\n\n" + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "stamped source release"},
 		{name: "spans releases", content: stamp + record + "## 1.2.2 — 2026-01-01\n\n" + neutral, replace: []replacement{{record + "## 1.2.2 — 2026-01-01\n", archivedChangelogExcerpt(record + "## 1.2.2 — 2026-01-01\n")}}, inputError: "stamped source release"},
 		{name: "includes release heading", content: stamp + record, replace: []replacement{{stamp + record, archivedChangelogExcerpt(stamp + record)}}, inputError: "stamped source release"},
 		{name: "payload closes fence", content: stamp + "~~~md\n" + record + "   ```` \n" + "~~~\n", replace: []replacement{{"~~~md\n" + record + "   ```` \n" + "~~~\n", archivedChangelogExcerpt("~~~md\n" + record + "   ```` \n" + "~~~\n")}}, inputError: "one visible text fence"},
+		{name: "payload closes fence with lone CR", content: stamp + loneCR, replace: []replacement{{loneCR, archivedChangelogExcerpt(loneCR)}}, inputError: "standalone carriage returns", field: "edits[0].replace[0].after"},
+		{name: "reviewed context introduces lone CR", content: stamp + neutral + record, replace: []replacement{{neutral, strings.Replace(neutral, "release added", "release\radded", 1)}, {record, archivedChangelogExcerpt(record)}}, inputError: "standalone carriage returns", field: "edits[0].replace[1].after"},
 		{name: "wrapper inside an existing fence", content: stamp + "~~~md\n" + record + "~~~\n", replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "one visible text fence"},
 		{name: "wrapper inside a comment", content: stamp + "<!--\n" + record + "-->\n", replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "one visible text fence"},
+		{name: "reviewed context adds Unreleased", content: stamp + neutral + record, replace: []replacement{{neutral, indentedUnreleased}, {record, archivedChangelogExcerpt(record)}}, inputError: "one visible text fence"},
 		{name: "executable changelog", mode: 0o755, content: stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "non-executable CHANGELOG.md"},
 		{name: "shipped changelog", path: "skills/check/CHANGELOG.md", content: stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "checkout-only"},
 		{name: "shipped root changelog", shipped: true, content: stamp + record, replace: []replacement{{record, archivedChangelogExcerpt(record)}}, inputError: "checkout-only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			project := newJourneyProject(t, nil)
 			source := t.TempDir()
 			journeyGit(t, source, "init", "-q", "-b", "main")
 			plugin := `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`
@@ -121,6 +139,7 @@ func TestStampedChangelogConversion(t *testing.T) {
 			if tc.inputError != "" || len(tc.blockLines) != 0 {
 				status = 1
 			}
+			inputLocation := fmt.Sprintf("%s (%s)", file, tc.field)
 			for _, dry := range []bool{true, false} {
 				flags := slices.Clone(args)
 				if dry {
@@ -131,6 +150,9 @@ func TestStampedChangelogConversion(t *testing.T) {
 					text := project.runBinary(binary, status, flags...)
 					if text.stdout != "" || strings.Contains(text.stderr, "archive excerpt marker") || strings.Contains(text.stderr, mount) {
 						t.Fatal("text refusal exposed content or produced stdout")
+					}
+					if tc.field != "" && !strings.Contains(text.stderr, inputLocation) {
+						t.Fatalf("text refusal did not identify %s", inputLocation)
 					}
 				}
 				if dry && status == 0 && tc.archiveLocation != "" {
@@ -150,14 +172,15 @@ func TestStampedChangelogConversion(t *testing.T) {
 				}
 				var envelope struct {
 					Result producerconvert.Report
-					Error  struct{ Code, Message string }
+					Error  struct{ Code, Field, Message string }
 				}
 				if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
 					t.Fatal(err)
 				}
 				report := envelope.Result
 				if tc.inputError != "" {
-					if envelope.Error.Code != "invalid_options" || !strings.Contains(envelope.Error.Message, tc.inputError) {
+					if envelope.Error.Code != "invalid_options" || envelope.Error.Field != file || !strings.Contains(envelope.Error.Message, tc.inputError) ||
+						tc.field != "" && !strings.Contains(envelope.Error.Message, inputLocation) {
 						t.Fatalf("unexpected input error: %+v", envelope.Error)
 					}
 				} else if len(tc.blockLines) > 0 {

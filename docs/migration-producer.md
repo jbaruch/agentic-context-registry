@@ -113,7 +113,9 @@ decision for the package owner.
 
 Update or remove any guidance that readers should still follow. To keep an
 obsolete record verbatim, use the same digest-bound replacement, selecting
-complete original lines within one stamped release. Do not include the heading.
+complete original lines within one stamped release. Do not include the release
+heading or cross a top-level level-one or level-two heading, including an
+indented or underlined Unreleased heading.
 Only a non-executable `CHANGELOG.md` at the selected package root that is not
 part of the published inventory supports this form.
 
@@ -128,9 +130,10 @@ For example, one entry in `replace` could be:
 
 Keep the excerpt byte-for-byte inside the fence. Use LF or CRLF for the wrapper.
 If the final original line has no line ending, add one before the closing fence.
-The excerpt cannot close the fence. A label already in the source grants no
-exemption. ACR checks the rest of the changelog and reports the archived source
-lines without including their text.
+The excerpt cannot close the fence. If the original or reviewed changelog has a
+standalone carriage return, use an ordinary reviewed replacement instead. A
+label already in the source grants no exemption. ACR checks the rest of the
+changelog and reports the archived source lines without including their text.
 
 ### Custom-code limitation
 
