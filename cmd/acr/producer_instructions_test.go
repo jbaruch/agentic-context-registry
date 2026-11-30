@@ -56,7 +56,11 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 ` + "# Historical source: " + publicManifest + "\n: builtin\nprintf '%s\\n' 'tessl.json' '" + publicManifest + "'\nPATH=./fixture\n/usr/bin/printf '%s' 'tessl.json'\n"
 	const python = "# Historical source: " + publicManifest + "\r\nlabel = 'fixture'\r\n"
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
-	const printExamples = "#!/bin/sh\nprintf 'Example: tessl plugin lint .\\n'\nprintf '%s\\n' 'Example: tessl plugin lint .'\n"
+	const printExamples = `#!/bin/sh
+printf 'Example: tessl plugin lint .\n'
+printf '%s\n' 'Example: tessl plugin lint .'
+env -S "printf 'Example: tessl plugin lint .'"
+`
 	const bashHelper = "#!/bin/bash\n# Formerly ran tessl plugin lint .\n:\n"
 	const envBashHelper = "#!/usr/bin/env bash\r\n# Formerly ran tessl plugin lint .\r\n:\r\n"
 	files := []struct {
@@ -248,6 +252,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"unsupported print conversion", "skills/check/helper.sh", "#!/bin/sh\nprintf 'Example: tessl plugin lint . %d\\n' 1\n", "line 2: " + unsupported, 0o755},
 		{"local printf has no format contract", "skills/check/helper.sh", "#!/bin/sh\nprintf() { :; }\nprintf 'Example: tessl plugin lint .\\n'\n", "line 3: " + unsupported, 0o755},
 		{"manifest name in a fixed format", "skills/check/helper.sh", "#!/bin/sh\nprintf 'tessl.json'\n", "line 2: " + stateDependency, 0o755},
+		{"command example and state reference in a fixed format", "skills/check/helper.sh", "#!/bin/sh\nprintf 'Example: tessl plugin lint .\nReference: tessl.json'\n", "line 3: " + stateDependency, 0o755},
 		{"unavailable interpreter script", "skills/check/helper.sh", "#!/bin/sh\nsh -- missing.sh 'tessl fixture label'\n", "line 2: literal Tessl command evidence has an unresolved execution context", 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},

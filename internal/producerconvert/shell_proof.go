@@ -238,7 +238,10 @@ consumer:
 		switch {
 		case name == "printf" && bound && shellPrint(words):
 			known = true
-			proveShellData(words[1], false, func(format sourceSpan) { preserve(format, true) })
+			// Keep state evidence even when command text is proven inert.
+			if offsets := words[1].offsets; len(offsets) != 0 {
+				preserve(sourceSpan{offsets[0], offsets[len(offsets)-1] + 1}, true)
+			}
 			data, words = words[2:], words[:2]
 		case name == "curl" && bound && !wrapped && len(input) == 2 && len(words) == 2 &&
 			words[1].literal && publicRepositoryURLs.FindString(words[1].value) == words[1].value && words[1].value != "":
