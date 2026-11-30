@@ -279,47 +279,91 @@ func TestLossyDriftedRuleBlocksFinalization(t *testing.T) {
 	writeFile(t, project, reviewedRuleNative, []byte("---\nalwaysApply: true\n---\n\n---\nalwaysApply: true\ndescription: "+reviewedDescription+"\n---\n# Local edit\n"), 0o644)
 	before := hashTreeWithModes(t, project)
 
-	preview := reviewedPreview(t, application, project)
-	if preview.Acceptance == nil {
-		t.Fatal("preview did not offer acceptance for the unrelated skill rewrite")
-	}
-	if got, want := strings.Join(changeKeys(preview.Acceptance.Changes), ","), "example/alpha/skill/review-change/body"; got != want {
-		t.Fatalf("reviewable changes = %q, want %q", got, want)
-	}
-	if after := hashTreeWithModes(t, project); !mapsEqual(before, after) {
-		t.Fatalf("the preview wrote to the project; delta: %v", treeDelta(before, after))
-	}
-
-	stdout, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
-	if exitCode != cli.ExitConflict || stdout != "" {
-		t.Fatalf("finalize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	envelope := decodeAcceptanceEnvelope(t, stderr)
-	if envelope.OK || envelope.Error.Code != "finalization_blocked" {
-		t.Fatalf("finalize error = %+v, want finalization_blocked", envelope.Error)
-	}
-	if got, want := strings.Join(changeKeys(envelope.Result.AcceptedChanges), ","), "example/alpha/skill/review-change/body"; got != want {
-		t.Fatalf("accepted changes = %q, want %q", got, want)
-	}
-	if after := hashTreeWithModes(t, project); !mapsEqual(before, after) {
-		t.Fatalf("the refused finalization wrote to the project; delta: %v", treeDelta(before, after))
-	}
-
-	for _, report := range []migrate.MigrationReport{preview, *envelope.Result} {
+	const (
+		skillChange = "example/alpha/skill/review-change/body"
+		tokenFlag   = "--accept-reviewed-changes"
+		ruleID      = "example/alpha/rule/always-rule"
+		skillID     = "example/alpha/skill/review-change"
+	)
+	var token string
+	for _, phase := range []string{"preview", "replay"} {
+		args := reviewedArgs(project, "--finalize", "--dry-run")
+		wantAccepted := ""
+		if phase == "replay" {
+			args = reviewedArgs(project, "--finalize", tokenFlag, token)
+			wantAccepted = skillChange
+		}
+		stdout, stderr, exitCode := runCLI(t, application, args...)
+		if exitCode != cli.ExitConflict || stdout != "" {
+			t.Fatalf("JSON %s exit = %d, stdout = %q, stderr = %q", phase, exitCode, stdout, stderr)
+		}
+		envelope := decodeAcceptanceEnvelope(t, stderr)
+		if envelope.OK || envelope.Error.Code != "finalization_blocked" {
+			t.Fatalf("JSON %s error = %+v, want finalization_blocked", phase, envelope.Error)
+		}
+		report := *envelope.Result
+		if report.Acceptance == nil || report.Acceptance.Token == "" || strings.Join(changeKeys(report.Acceptance.Changes), ",") != skillChange {
+			t.Fatalf("JSON %s acceptance = %+v, want a token for %s only", phase, report.Acceptance, skillChange)
+		}
+		token = report.Acceptance.Token
+		if got := strings.Join(changeKeys(report.AcceptedChanges), ","); got != wantAccepted {
+			t.Errorf("JSON %s accepted changes = %q, want %q", phase, got, wantAccepted)
+		}
 		if report.FinalizationReady || report.Wrote {
-			t.Errorf("blocked report readiness = %t, wrote = %t", report.FinalizationReady, report.Wrote)
+			t.Errorf("JSON %s readiness = %t, wrote = %t", phase, report.FinalizationReady, report.Wrote)
 		}
 		assertReviewedRuleRetention(t, report, "ambiguous")
-		for _, code := range []string{"lossy-artifact", "ambiguous-artifact"} {
-			found := false
-			for _, blocker := range report.Blockers {
-				if blocker.Code == code && blocker.ID == "example/alpha/rule/always-rule" && blocker.Kind == "rule" && blocker.Remedy != "" {
-					found = true
-				}
+		ruleRemedies := map[string]string{}
+		var skillRemedy string
+		for _, blocker := range report.Blockers {
+			if blocker.ID == ruleID {
+				ruleRemedies[blocker.Code] = blocker.Remedy
 			}
-			if !found {
-				t.Errorf("blockers = %+v, want %s with a remedy for the drifted rule", report.Blockers, code)
+			if blocker.ID == skillID && blocker.Code == "effective-diff" {
+				skillRemedy = blocker.Remedy
 			}
+		}
+		for _, code := range []string{"lossy-artifact", "ambiguous-artifact", "effective-diff"} {
+			if remedy := ruleRemedies[code]; remedy == "" || strings.Contains(remedy, tokenFlag) {
+				t.Errorf("JSON %s rule %s remedy = %q, want guidance without a token", phase, code, remedy)
+			}
+		}
+		if !strings.Contains(ruleRemedies["effective-diff"], "reconcile the difference") {
+			t.Errorf("JSON %s rule effective-diff does not advise reconciliation", phase)
+		}
+		if (phase == "preview" && !strings.Contains(skillRemedy, tokenFlag)) || (phase == "replay" && skillRemedy != "") {
+			t.Errorf("JSON %s skill remedy = %q, want token guidance only before replay", phase, skillRemedy)
+		}
+		if after := hashTreeWithModes(t, project); !mapsEqual(before, after) {
+			t.Fatalf("JSON %s wrote to the project; delta: %v", phase, treeDelta(before, after))
+		}
+
+		textArgs := append([]string{"migrate", "tessl"}, args[3:]...) // Omit --json.
+		stdout, stderr, exitCode = runCLI(t, application, textArgs...)
+		if exitCode != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, "Tessl finalization refused.") {
+			t.Fatalf("text %s exit = %d, stdout = %q, stderr = %q", phase, exitCode, stdout, stderr)
+		}
+		if row := `  "` + reviewedRuleNative + `"  ambiguous` + "\n"; strings.Count(stderr, row) != 1 {
+			t.Errorf("text %s must retain the drifted rule exactly once", phase)
+		}
+		for _, row := range []string{
+			`lossy-artifact  "` + ruleID + `"`,
+			`ambiguous-artifact  "` + ruleID + `"`,
+			`effective-diff  "` + ruleID + `"` + "\n" + `    detail: "lossy"` + "\n" +
+				"    remedy: ACR's realization differs from Tessl's for this artifact; reconcile the difference before finalizing\n",
+			"The token accepts only the listed changes. Blockers outside that acceptance still prevent finalization.",
+		} {
+			if !strings.Contains(stderr, row) {
+				t.Errorf("text %s missing %q", phase, row)
+			}
+		}
+		_, blockers, _ := strings.Cut(stderr, "\nFinalization blockers\n")
+		blockers, _, _ = strings.Cut(blockers, "\nTool-owned\n")
+		if hasToken := strings.Contains(blockers, tokenFlag); hasToken != (phase == "preview") {
+			t.Errorf("text %s token guidance in blockers = %t, want only before replay", phase, hasToken)
+		}
+		if after := hashTreeWithModes(t, project); !mapsEqual(before, after) {
+			t.Fatalf("text %s wrote to the project; delta: %v", phase, treeDelta(before, after))
 		}
 	}
 }

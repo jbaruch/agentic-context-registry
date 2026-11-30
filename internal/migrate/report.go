@@ -396,7 +396,10 @@ func writeAcceptanceSections(builder *strings.Builder, report MigrationReport) {
 	for _, change := range report.Acceptance.Changes {
 		fmt.Fprintf(builder, "  %s %s %s  %s\n", DiagnosticToken(change.Package), change.Kind, DiagnosticToken(change.ID), change.Reason)
 	}
-	builder.WriteString("  Review each change, then re-run with --accept-reviewed-changes <token> to finalize against exactly this evidence.\n")
+	if len(report.AcceptedChanges) == 0 {
+		builder.WriteString("  Review each change, then rerun with --accept-reviewed-changes <token> to accept them.\n")
+	}
+	builder.WriteString("  The token accepts only the listed changes. Blockers outside that acceptance still prevent finalization.\n")
 }
 
 func writeOwnershipSection(builder *strings.Builder, title string, records []OwnershipRecord) {

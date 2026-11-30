@@ -357,11 +357,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			acceptanceCopy := offered
 			report.Acceptance = &acceptanceCopy
 		}
+		reviewable := offered.Grants()
 		staleAcceptance := false
 		switch {
 		case options.AcceptReviewedChanges == "":
 		case offered.Token != "" && options.AcceptReviewedChanges == offered.Token:
-			accepted = offered.Grants()
+			accepted = reviewable
 			report.AcceptedChanges = append([]migrate.AcceptedChange{}, offered.Changes...)
 		default:
 			staleAcceptance = true
@@ -386,7 +387,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}, err)
 		}
 		finalizePlan = plan
-		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(inventory, report.EffectiveDiffs, accepted)...), planBlockers...)
+		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)
 		if staleAcceptance {
 			report.Blockers = append(report.Blockers, staleAcceptanceBlocker(offered))
 		}
