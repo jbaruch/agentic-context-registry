@@ -212,30 +212,34 @@ func claimTransactions(projectDirectory string) (*transactionClaim, error) {
 	return claimTransactionsWithOps(projectDirectory, nil)
 }
 
-// ClaimTrackingOptIn checks that enabling tracking and rewriting dependency
-// state will not strand recovery. The caller holds the returned claim through
-// the state write. This never recovers or cleans a pending transaction.
-func ClaimTrackingOptIn(projectDirectory string) (func() error, error) {
+// ClaimSetupMutation admits a setup write only when it cannot strand journal
+// recovery. The caller holds the returned claim through the state write. This
+// never recovers or cleans a pending transaction.
+func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (func() error, error) {
+	return claimSetupMutation(projectDirectory, requestsTracking, nil)
+}
+
+func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (func() error, error) {
 	projectDirectory, err := filepath.Abs(projectDirectory)
 	if err != nil {
-		return nil, fmt.Errorf("locate the project before enabling tracked realization: %w", err)
+		return nil, fmt.Errorf("locate the project before writing setup state: %w", err)
 	}
 	// Refuse an existing incompatible journal without even retiring its stale
 	// lock. Recheck under the claim in case a transaction started in between.
-	if err := checkTrackingOptIn(projectDirectory); err != nil {
+	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
 		return nil, err
 	}
-	claim, err := claimTransactions(projectDirectory)
+	claim, err := claimTransactionsWithOps(projectDirectory, ops)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkTrackingOptIn(projectDirectory); err != nil {
+	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
 		return nil, errors.Join(err, claim.Close())
 	}
 	return claim.Close, nil
 }
 
-func checkTrackingOptIn(projectDirectory string) error {
+func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
 	_, err := inspectTransactions(projectDirectory)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) {
@@ -246,15 +250,31 @@ func checkTrackingOptIn(projectDirectory string) error {
 		return err
 	}
 	exclusion, receiptIgnore := manifest.exclusionRecoveryTargets()
-	if exclusion || receiptIgnore {
-		return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; run 'acr realize' without --track in the owning project %q with tracking disabled before retrying 'acr init --track'", projectDirectory)}
-	}
+	var target string
+	// Setup serializes and writes both dependency state files, regardless of
+	// which selection changed or whether tracking was requested.
 	for _, entry := range manifest.Entries {
 		if entry.Path == "agents.yaml" || entry.Path == ".agents/registry.lock" {
-			return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction owns %s, which init would rewrite. Run 'acr realize' without --track in the owning project %q before retrying 'acr init --track'", entry.Path, projectDirectory)}
+			target = entry.Path
+			break
 		}
 	}
-	return nil
+	if target == "" && requestsTracking {
+		switch {
+		case exclusion:
+			target = gitExcludePath
+		case receiptIgnore:
+			target = ".agents/.gitignore"
+		}
+	}
+	if target == "" {
+		return nil
+	}
+	var policy string
+	if exclusion || receiptIgnore {
+		policy = " with tracking disabled"
+	}
+	return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, projectDirectory, policy)}
 }
 
 const transactionClaimAttempts = 8

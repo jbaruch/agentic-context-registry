@@ -3,8 +3,10 @@ package setupapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // recordingPrompter answers from a script and keeps every question it was
@@ -467,6 +470,76 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	}
 	if len(inner.calls) != 1 {
 		t.Fatalf("inner application called %d time(s), want 1", len(inner.calls))
+	}
+}
+
+func TestFirstInstallRefusesJournalOwnedSetupState(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const lock = "schemaVersion: 2\n# Interrupted lock write\n"
+	manifest := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":%q,"afterExists":true,"afterHash":"sha256:%x","afterMode":416}]}`,
+		dependency.LockFilename, sha256.Sum256([]byte(lock)))
+	journal := filepath.Join(root, ".agents", ".acr-transactions", "interrupted")
+	if err := os.MkdirAll(journal, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{filepath.Join(journal, "manifest.json"): manifest, filepath.Join(root, dependency.LockFilename): lock}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inner := &scriptedApplication{outcomes: []scriptedOutcome{{result: cli.Result{Message: "installed"}}}}
+	application := setupApplicationFor(inner, &recordingPrompter{}, &detectorCounter{detected: []string{"codex"}})
+	args := []string{"install", "github:owner/plugin", "--project", root, "--json"}
+	_, stderr, code := runSetupCLI(t, application, args...)
+	if code != cli.ExitOperational || !strings.Contains(stderr, cli.CodeRecoveryConflict) ||
+		!strings.Contains(stderr, dependency.LockFilename) || len(inner.calls) != 0 {
+		t.Fatalf("first install did not refuse before delegation: exit %d, calls %d, stderr %s", code, len(inner.calls), stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(root, dependency.ProjectFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first install wrote %s: %v", dependency.ProjectFilename, err)
+	}
+	for path, want := range files {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("first install changed %s: %q, %v", path, got, err)
+		}
+	}
+	if err := realize.RecoverTransactions(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code = runSetupCLI(t, application, args...)
+	if code != cli.ExitSuccess || len(inner.calls) != 1 {
+		t.Fatalf("first install after recovery: exit %d, calls %d, stderr %s", code, len(inner.calls), stderr)
+	}
+}
+
+func TestSetupWriteRefusesLiveProjectClaim(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	release, err := realize.ClaimSetupMutation(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
+	application := setupApplicationFor(nil, &recordingPrompter{}, &detectorCounter{})
+	args := []string{"init", "--project", root, "--json"}
+	_, stderr, code := runSetupCLI(t, application, append(args, "--freshness", "none")...)
+	if code != cli.ExitOperational || !strings.Contains(stderr, cli.CodeTransactionBusy) {
+		t.Fatalf("init with live claim: exit %d, stderr %s", code, stderr)
+	}
+	for _, flags := range [][]string{nil, {"--freshness", "none", "--dry-run"}} {
+		_, stderr, code := runSetupCLI(t, application, append(args, flags...)...)
+		if code != cli.ExitSuccess {
+			t.Fatalf("read-only init with live claim: exit %d, stderr %s", code, stderr)
+		}
+	}
+	if state := loadedProject(t, root); state.Freshness != "outdated" {
+		t.Fatalf("init changed freshness while the project was claimed: %#v", state)
 	}
 }
 

@@ -425,13 +425,15 @@ func writeJournalFixture(t *testing.T, project string, manifest journalManifest,
 	}
 }
 
-func TestClaimTrackingOptInInspectsLocalIgnoreRecoveryWithoutApplyingIt(t *testing.T) {
+func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.T) {
 	for _, test := range []struct {
 		name, target string
+		track        bool
 		refuse       bool
 	}{
-		{name: "receipt ignore", target: ".agents/.gitignore", refuse: true},
-		{name: "native output", target: ".cursor/rules/generated.mdc"},
+		{name: "track with receipt ignore", target: ".agents/.gitignore", track: true, refuse: true},
+		{name: "plain with receipt ignore", target: ".agents/.gitignore"},
+		{name: "track with native output", target: ".cursor/rules/generated.mdc", track: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -441,11 +443,11 @@ func TestClaimTrackingOptInInspectsLocalIgnoreRecoveryWithoutApplyingIt(t *testi
 				Path: test.target, AfterExists: true, AfterHash: contentHash([]byte(current)), AfterMode: 0o644,
 			}}}, nil)
 			before := treeSnapshot(t, root)
-			release, err := ClaimTrackingOptIn(root)
+			release, err := ClaimSetupMutation(root, test.track)
 			if test.refuse {
 				var conflict *RecoveryConflictError
-				if !errors.As(err, &conflict) || conflict.ID != "interrupted" {
-					t.Fatalf("opt-in error = %v, want recovery conflict for interrupted journal", err)
+				if !errors.As(err, &conflict) || conflict.ID != "interrupted" || !strings.Contains(err.Error(), test.target) {
+					t.Fatalf("setup error = %v, want recovery conflict for %s", err, test.target)
 				}
 			} else {
 				if err != nil {
@@ -456,9 +458,40 @@ func TestClaimTrackingOptInInspectsLocalIgnoreRecoveryWithoutApplyingIt(t *testi
 				}
 			}
 			if after := treeSnapshot(t, root); !reflect.DeepEqual(before, after) {
-				t.Fatal("checking the opt-in changed the pending journal or its target")
+				t.Fatal("checking setup admission changed the pending journal or its target")
 			}
 		})
+	}
+}
+
+func TestClaimSetupMutationRechecksAfterClaim(t *testing.T) {
+	root := t.TempDir()
+	ops := defaultTransactionClaimOps()
+	ops.flock = func(fd, how int) error {
+		if how == syscall.LOCK_EX|syscall.LOCK_NB {
+			// Simulate another owner leaving a durable journal after preflight.
+			writeJournalFixture(t, root, journalManifest{SchemaVersion: journalSchemaVersion, ID: "interrupted", Entries: []journalEntry{{
+				Path: "agents.yaml", AfterExists: true, AfterHash: contentHash([]byte("agents: [cursor]\n")), AfterMode: 0o644,
+			}}}, nil)
+		}
+		return syscall.Flock(fd, how)
+	}
+	release, err := claimSetupMutation(root, false, &ops)
+	if release != nil {
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("setup admitted a write over the new journal")
+	}
+	var conflict *RecoveryConflictError
+	if !errors.As(err, &conflict) || conflict.ID != "interrupted" || !strings.Contains(err.Error(), "agents.yaml") {
+		t.Fatalf("setup error = %v, want recovery conflict for the new journal", err)
+	}
+	if _, err := loadJournal(root, "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, transactionLockPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused setup did not release its claim: %v", err)
 	}
 }
 
@@ -479,6 +512,9 @@ func TestUnsupportedJournalVersionFailsClosed(t *testing.T) {
 			var unsupported *UnsupportedJournalVersionError
 			if !errors.As(err, &unsupported) {
 				t.Fatalf("error = %v, want UnsupportedJournalVersionError", err)
+			}
+			if _, err := ClaimSetupMutation(project, false); !errors.As(err, &unsupported) {
+				t.Fatalf("setup error = %v, want UnsupportedJournalVersionError", err)
 			}
 			stored, readErr := os.ReadFile(filepath.Join(journal, journalManifestFilename))
 			if readErr != nil || string(stored) != string(manifest) {

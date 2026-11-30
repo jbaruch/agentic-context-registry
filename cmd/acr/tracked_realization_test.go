@@ -281,13 +281,16 @@ func TestVerifyBypassesTerminalVersionCache(t *testing.T) {
 func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	project, owner := journeyCrashedExclusion(t)
 	exclusion := readProjectText(t, project.root, gitExcludePath)
+	fence := readProjectText(t, project.root, exclusionJourneyFence)
 	owning := *project
 	owning.root = owner
 	binary := journeyBuiltBinary(t)
 	owning.runBinary(binary, 0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	config := readProjectText(t, owner, dependency.ProjectFilename)
 	before := owning.snapshot()
-	fence := readProjectText(t, project.root, exclusionJourneyFence)
+	if readProjectText(t, project.root, gitExcludePath) != exclusion || readProjectText(t, project.root, exclusionJourneyFence) != fence {
+		t.Fatal("plain init changed the shared exclusion or fence")
+	}
 	for _, flags := range [][]string{nil, {"--json"}} {
 		args := append([]string{"init", "--track", "--non-interactive"}, flags...)
 		result := owning.runBinary(binary, cli.ExitOperational, args...)
@@ -299,7 +302,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 			}
 			message, _ = failure["message"].(string)
 		}
-		for _, fragment := range []string{owner, "'acr realize' without --track", "before retrying 'acr init --track'"} {
+		for _, fragment := range []string{owner, gitExcludePath, "'acr realize' without --track", "with tracking disabled"} {
 			if !strings.Contains(message, fragment) {
 				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
 			}
@@ -345,9 +348,10 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	owning.runBinary(binary, 0, "verify")
 }
 
-func TestTrackedRealizationRefusesPendingStateRecovery(t *testing.T) {
+func TestInitRefusesPendingStateRecovery(t *testing.T) {
 	const childRoot = "ACR_TEST_TRACKED_STATE_ROOT"
 	const childTarget = "ACR_TEST_TRACKED_STATE_TARGET"
+	const childTrack = "ACR_TEST_TRACKED_STATE_OPT_IN"
 	const originalComment = "# Before realization\n"
 	if root := os.Getenv(childRoot); root != "" {
 		target := os.Getenv(childTarget)
@@ -356,50 +360,110 @@ func TestTrackedRealizationRefusesPendingStateRecovery(t *testing.T) {
 		if !ok {
 			t.Fatal("missing noncanonical YAML in interruption fixture")
 		}
+		if os.Getenv(childTrack) != "" {
+			state, err := dependency.LoadState(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Project.EnableTrackedRealization()
+			project, _, err := dependency.MarshalState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after = string(project)
+		}
 		err := realize.ApplyFileTransactionWithHooks(root, []realize.FileTransactionEdit{{
-			Path: target, Operation: "splice", Before: []byte(before), After: []byte(after), BeforeMode: 0o644, AfterMode: 0o644,
+			Path: target, Operation: "splice", Before: []byte(before), After: []byte(after), BeforeMode: 0o640, AfterMode: 0o644,
 		}}, nil, realize.FileTransactionHooks{AfterEdit: func(int, realize.FileTransactionEdit) error {
 			os.Exit(85)
 			return nil
 		}})
 		t.Fatalf("state writer returned instead of crashing: %v", err)
 	}
-	for _, target := range []string{dependency.ProjectFilename, dependency.LockFilename} {
-		t.Run(target, func(t *testing.T) {
+	for _, test := range []struct {
+		name, target string
+		tracked      bool
+	}{
+		{"config untracked", dependency.ProjectFilename, false},
+		{"config transiently tracked", dependency.ProjectFilename, true},
+		{"lock untracked", dependency.LockFilename, false},
+		{"lock already tracked", dependency.LockFilename, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			binary := journeyBuiltBinary(t)
 			project := newGitJourneyProject(t)
 			project.runBinary(binary, 0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-			project.runBinary(binary, 0, "realize")
-			canonical := readProjectText(t, project.root, target)
-			writeProjectText(t, project.root, target, canonical+originalComment)
-			crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTrackedRealizationRefusesPendingStateRecovery$")
-			crash.Env = append(crash.Environ(), childRoot+"="+project.root, childTarget+"="+target)
+			beforeTracked := test.tracked && test.target == dependency.LockFilename
+			if beforeTracked {
+				project.runBinary(binary, 0, "realize", "--track")
+			} else {
+				project.runBinary(binary, 0, "realize")
+			}
+			canonical := readProjectText(t, project.root, test.target)
+			writeProjectText(t, project.root, test.target, canonical+originalComment)
+			if err := os.Chmod(project.path(test.target), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInitRefusesPendingStateRecovery$")
+			crash.Env = append(crash.Environ(), childRoot+"="+project.root, childTarget+"="+test.target)
+			if test.tracked && !beforeTracked {
+				crash.Env = append(crash.Env, childTrack+"=1")
+			}
 			var exited *exec.ExitError
 			if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
-				t.Fatalf("state writer did not crash after rewriting %s: %v\n%s", target, err, out)
+				t.Fatalf("state writer did not crash after rewriting %s: %v\n%s", test.target, err, out)
 			}
-			if got := readProjectText(t, project.root, target); got != canonical {
-				t.Fatalf("interruption did not leave %s at the journal's after-state", target)
+			if got := readProjectText(t, project.root, test.target); strings.HasSuffix(got, originalComment) || (test.tracked == beforeTracked && got != canonical) {
+				t.Fatalf("interruption did not leave %s at the journal's after-state", test.target)
+			}
+			if state := loadJourneyState(t, project); state.Project.TrackRealized != test.tracked {
+				t.Fatalf("interrupted project's tracking = %t, want %t", state.Project.TrackRealized, test.tracked)
 			}
 			pending := project.runBinary(binary, cli.ExitOperational, "realize", "--dry-run", "--json")
 			if journeyError(t, pending.stderr)["code"] != cli.CodePendingTransaction {
 				t.Fatalf("interruption did not leave a pending journal: %s", pending.stderr)
 			}
 			before := project.snapshot()
-			result := project.runBinary(binary, cli.ExitOperational, "init", "--track", "--non-interactive", "--json")
-			if journeyError(t, result.stderr)["code"] != cli.CodeRecoveryConflict ||
-				!strings.Contains(result.stderr, target) || !strings.Contains(result.stderr, "'acr realize' without --track") {
-				t.Fatalf("init did not identify the pending state and recovery command: %s", result.stderr)
+			for _, flags := range [][]string{nil, {"--track"}} {
+				args := append([]string{"init", "--freshness", "install", "--non-interactive"}, flags...)
+				for _, output := range [][]string{nil, {"--json"}} {
+					result := project.runBinary(binary, cli.ExitOperational, append(args, output...)...)
+					message := result.stderr
+					if len(output) != 0 {
+						failure := journeyError(t, result.stderr)
+						if failure["code"] != cli.CodeRecoveryConflict {
+							t.Fatalf("init returned the wrong recovery code: %s", result.stderr)
+						}
+						message, _ = failure["message"].(string)
+					}
+					for _, fragment := range []string{test.target, project.root, "'acr realize' without --track"} {
+						if !strings.Contains(message, fragment) {
+							t.Fatalf("init recovery guidance omitted %q: %s", fragment, message)
+						}
+					}
+					if strings.Contains(message, "tracking disabled") {
+						t.Fatalf("state-only recovery must not require disabling tracking: %s", message)
+					}
+					project.assertUnchanged(before, "refused init with pending state")
+				}
+				dryRun := project.runBinary(binary, 0, append(args, "--dry-run")...)
+				if !strings.Contains(dryRun.stdout, "Would select") {
+					t.Fatalf("dry run did not report the proposed change: %s", dryRun.stdout)
+				}
+				project.assertUnchanged(before, "dry-run init with pending state")
 			}
-			project.assertUnchanged(before, "refused init --track with pending state")
+			project.runBinary(binary, 0, "init", "--non-interactive")
+			if test.tracked {
+				project.runBinary(binary, 0, "init", "--track", "--non-interactive")
+			}
+			project.assertUnchanged(before, "unchanged selection with pending state")
 			project.runBinary(binary, 0, "realize")
-			if loadJourneyState(t, project).Project.TrackRealized {
-				t.Fatal("ordinary recovery enabled tracking")
+			if state := loadJourneyState(t, project); state.Project.TrackRealized != beforeTracked || state.Project.Freshness != "none" {
+				t.Fatalf("ordinary recovery did not recover the original selection: %#v", state.Project)
 			}
-			project.runBinary(binary, 0, "init", "--track", "--non-interactive")
-			if !loadJourneyState(t, project).Project.TrackRealized {
-				t.Fatal("init did not enable tracking after ordinary recovery")
-			}
+			project.runBinary(binary, 0, "init", "--freshness", "install", "--non-interactive")
+			project.runBinary(binary, 0, "realize", "--track")
+			project.runBinary(binary, 0, "verify")
 		})
 	}
 }

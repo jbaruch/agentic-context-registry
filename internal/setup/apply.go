@@ -60,27 +60,32 @@ func Apply(root string, selection Selection, dryRun bool) (result Result, err er
 	if err != nil {
 		return Result{}, err
 	}
-	if selection.Track && !state.Project.TrackRealized && !dryRun {
-		release, claimErr := realize.ClaimTrackingOptIn(root)
-		if claimErr != nil {
-			return Result{}, claimErr
-		}
-		defer func() { err = errors.Join(err, release()) }()
-		// Realization may have changed the stored state before we claimed it.
-		state, err = dependency.LoadState(root)
-		if err != nil {
-			return Result{}, err
-		}
-	}
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
-	result = Result{
-		Changed:       !reflect.DeepEqual(state.Project.Agents, agents) || state.Project.Freshness != selection.Freshness || selection.Track && !state.Project.TrackRealized,
-		Agents:        agents,
-		Freshness:     selection.Freshness,
-		TrackRealized: selection.Track || state.Project.TrackRealized,
+	selectionResult := func(project dependency.Project) Result {
+		return Result{
+			Changed:       !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Agents:        agents,
+			Freshness:     selection.Freshness,
+			TrackRealized: selection.Track || project.TrackRealized,
+		}
 	}
+	result = selectionResult(state.Project)
 	if !result.Changed || dryRun {
+		return result, nil
+	}
+	release, err := realize.ClaimSetupMutation(root, selection.Track)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	// Realization may have changed the stored state before we claimed it.
+	state, err = dependency.LoadState(root)
+	if err != nil {
+		return Result{}, err
+	}
+	result = selectionResult(state.Project)
+	if !result.Changed {
 		return result, nil
 	}
 	state.Project.Agents = agents
