@@ -212,9 +212,9 @@ func claimTransactions(projectDirectory string) (*transactionClaim, error) {
 	return claimTransactionsWithOps(projectDirectory, nil)
 }
 
-// ClaimTrackingOptIn checks that enabling tracking will not strand exclusion
-// recovery. The caller holds the returned claim through the configuration write.
-// This never recovers or cleans a pending transaction.
+// ClaimTrackingOptIn checks that enabling tracking and rewriting dependency
+// state will not strand recovery. The caller holds the returned claim through
+// the state write. This never recovers or cleans a pending transaction.
 func ClaimTrackingOptIn(projectDirectory string) (func() error, error) {
 	projectDirectory, err := filepath.Abs(projectDirectory)
 	if err != nil {
@@ -248,6 +248,11 @@ func checkTrackingOptIn(projectDirectory string) error {
 	exclusion, receiptIgnore := manifest.exclusionRecoveryTargets()
 	if exclusion || receiptIgnore {
 		return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; run 'acr realize' without --track in the owning project %q with tracking disabled before retrying 'acr init --track'", projectDirectory)}
+	}
+	for _, entry := range manifest.Entries {
+		if entry.Path == "agents.yaml" || entry.Path == ".agents/registry.lock" {
+			return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction owns %s, which init would rewrite. Run 'acr realize' without --track in the owning project %q before retrying 'acr init --track'", entry.Path, projectDirectory)}
+		}
 	}
 	return nil
 }
