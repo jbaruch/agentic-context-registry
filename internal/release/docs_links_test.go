@@ -114,10 +114,11 @@ func markdownFence(line string) (marker byte, width int, bare bool) {
 	for width < len(trimmed) && trimmed[width] == marker {
 		width++
 	}
-	if width < 3 {
+	info := trimmed[width:]
+	if width < 3 || marker == '`' && strings.ContainsRune(info, '`') {
 		return 0, 0, false
 	}
-	return marker, width, strings.Trim(trimmed[width:], " \t") == ""
+	return marker, width, strings.Trim(info, " \t") == ""
 }
 
 func githubHeadingAnchor(title string) string {
@@ -161,12 +162,24 @@ func TestMarkdownHeadingAnchorsSkipFencedRegions(t *testing.T) {
 		"# After a tilde info string",
 		"~~~",
 		"# After",
+		"````text`example",
+		"# After an invalid backtick opener",
+		"~~~text`example",
+		"# Inside tildes with a backtick info string",
+		"~~~",
+		"# End",
 	}, "\r\n")
 	if err := os.WriteFile(filename, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	anchors := markdownHeadingAnchors(t, filename)
-	if len(anchors) != 3 || !anchors["before"] || !anchors["between-fences"] || !anchors["after"] {
-		t.Fatalf("heading anchors = %v, want only before, between-fences, and after", anchors)
+	want := []string{"before", "between-fences", "after", "after-an-invalid-backtick-opener", "end"}
+	if len(anchors) != len(want) {
+		t.Errorf("heading anchors = %v, want only %q", anchors, want)
+	}
+	for _, anchor := range want {
+		if !anchors[anchor] {
+			t.Errorf("missing heading anchor %q", anchor)
+		}
 	}
 }
