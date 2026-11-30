@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,15 +46,46 @@ func TestReadmeCommandFenceMatchesCommandSurface(t *testing.T) {
 func TestReadmeCommandFenceRejectsUnterminatedFence(t *testing.T) {
 	t.Parallel()
 
-	readme := "# ACR\n\n## CLI\n\n```text non-executable\nacr realize\n"
-	commands, err := readmeCommandFence(readme)
-	if err == nil {
-		t.Fatalf("unterminated README command fence accepted: %q", commands)
+	for _, tc := range []struct {
+		name, fence string
+	}{
+		{"EOF without closer", "```text non-executable\nacr realize\n"},
+		{"short closer", "````text non-executable\nacr realize\n```\n"},
+		{"closer with trailing text", "````text non-executable\nacr realize\n`````go\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands, err := readmeCommandFence("# ACR\n\n## CLI\n\n" + tc.fence)
+			if err == nil {
+				t.Fatalf("unterminated README command fence accepted: %q", commands)
+			}
+			for _, evidence := range []string{"README.md", "## CLI", "unterminated"} {
+				if !strings.Contains(err.Error(), evidence) {
+					t.Errorf("error %q does not identify %q", err, evidence)
+				}
+			}
+		})
 	}
-	for _, evidence := range []string{"README.md", "## CLI", "unterminated"} {
-		if !strings.Contains(err.Error(), evidence) {
-			t.Errorf("error %q does not identify %q", err, evidence)
-		}
+}
+
+func TestReadmeCommandFenceAcceptsSufficientCloserWidth(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, closer string
+	}{
+		{"equal width", "```` \t"},
+		{"greater width", "````` \t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readme := "## CLI\n\n````text non-executable\nacr realize\n" + tc.closer + "\n\n## Next\n"
+			commands, err := readmeCommandFence(readme)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"acr realize"}; !slices.Equal(commands, want) {
+				t.Errorf("commands = %q, want %q", commands, want)
+			}
+		})
 	}
 }
 
@@ -98,10 +130,17 @@ func readmeCommandFence(readme string) ([]string, error) {
 	if index == len(lines) {
 		return nil, errors.New("README.md ## CLI section has no command fence")
 	}
+	opening := lines[index]
+	width := len(opening) - len(strings.TrimLeft(opening, "`"))
 	var commands []string
-	for index++; index < len(lines) && lines[index] != "```"; index++ {
-		if line := strings.TrimSpace(lines[index]); line != "" {
-			commands = append(commands, line)
+	for index++; index < len(lines); index++ {
+		line := lines[index]
+		rest := strings.TrimLeft(line, "`")
+		if len(line)-len(rest) >= width && strings.Trim(rest, " \t") == "" {
+			break
+		}
+		if command := strings.TrimSpace(line); command != "" {
+			commands = append(commands, command)
 		}
 	}
 	if index == len(lines) {
