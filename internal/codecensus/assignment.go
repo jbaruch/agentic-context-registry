@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 type capture struct {
@@ -19,8 +20,66 @@ func (cell *capture) write(v *node) {
 	}
 }
 
-func (cell *capture) snapshot() *node {
-	return join(append([]*node(nil), cell.value.edges...)...)
+func (cell *capture) snapshot(replacements map[*node]*node) *node {
+	fork := join(slices.Clone(cell.value.edges)...)
+	replacements[cell.value] = fork
+	// A preceding select can leave retained case cells in an environment join.
+	for _, earlier := range cell.earlier {
+		replacements[earlier] = join(slices.Clone(earlier.edges)...)
+	}
+	return fork
+}
+
+// Copy only paths to the captured cells. A control-flow join can reach a
+// live cell indirectly or through a cycle. Unrelated nodes, including the
+// parameter and result summaries populated after traversal, stay shared.
+func rebindCapturePaths(roots []*node, replacements map[*node]*node) {
+	if len(replacements) == 0 {
+		return
+	}
+	parents := map[*node][]*node{}
+	var index func(*node)
+	index = func(n *node) {
+		if _, seen := parents[n]; n == nil || seen {
+			return
+		}
+		parents[n] = nil
+		for _, edge := range n.edges {
+			if edge != nil {
+				index(edge)
+				parents[edge] = append(parents[edge], n)
+			}
+		}
+	}
+	affected := make([]*node, 0, len(replacements))
+	for cell := range replacements {
+		affected = append(affected, cell)
+		index(cell)
+	}
+	for _, root := range roots {
+		index(root)
+	}
+	for i := 0; i < len(affected); i++ {
+		for _, parent := range parents[affected[i]] {
+			if replacements[parent] == nil {
+				clone := *parent
+				clone.edges = slices.Clone(parent.edges)
+				replacements[parent] = &clone
+				affected = append(affected, parent)
+			}
+		}
+	}
+	for _, original := range affected {
+		rebindEdges(replacements[original], replacements)
+	}
+}
+
+func rebindEdges(n *node, replacements map[*node]*node) {
+	for i, edge := range n.edges {
+		if replacement := replacements[edge]; replacement != nil {
+			n.edges[i] = replacement
+		}
+	}
 }
 
 // Operand reads retain their value dependency and any capture cell introduced
@@ -65,16 +124,20 @@ func (c *census) selectOperand(e ast.Expr, env environment) {
 	reads := c.operandReads
 	c.expr(e, env)
 	finish()
+	replacements := map[*node]*node{}
+	var roots []*node
 	for obj, nodes := range reads {
 		if cell := c.captures[obj]; cell != nil {
-			snapshot := cell.snapshot()
-			for _, read := range nodes {
-				for i, edge := range read.edges {
-					if edge == cell.value {
-						read.edges[i] = snapshot
-					}
-				}
-			}
+			cell.snapshot(replacements)
+		}
+		for _, read := range nodes {
+			roots = append(roots, read.edges...)
+		}
+	}
+	rebindCapturePaths(roots, replacements)
+	for _, nodes := range reads {
+		for _, read := range nodes {
+			rebindEdges(read, replacements)
 		}
 	}
 }

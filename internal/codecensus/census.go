@@ -452,7 +452,20 @@ func (c *census) call(e *ast.CallExpr, env environment, immediate bool) *node {
 	// Evaluate calls inside the function operand before argument calls.
 	// Ordinary reads retain possible capture effects through this phase.
 	var fun *node
-	if lit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); immediate && ok {
+	callee := ast.Unparen(e.Fun)
+	if immediate {
+		// A function-to-function conversion does not execute or defer its
+		// operand. A literal under it is still invoked by this call.
+		for {
+			conv, ok := callee.(*ast.CallExpr)
+			if !ok || len(conv.Args) != 1 || !c.info.Types[conv.Fun].IsType() ||
+				!isFunction(c.info.TypeOf(conv)) || !isFunction(c.info.TypeOf(conv.Args[0])) {
+				break
+			}
+			callee = ast.Unparen(conv.Args[0])
+		}
+	}
+	if lit, ok := callee.(*ast.FuncLit); immediate && ok {
 		fun = c.funcLiteral(lit, env)
 	} else {
 		fun = c.expr(e.Fun, env)
@@ -795,13 +808,18 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 			// Fork the visible cells so a destination can update its own case
 			// without changing what a sibling reads, even if visited first.
 			c.captures = map[types.Object]*capture{}
-			for obj, value := range branch {
+			replacements := map[*node]*node{}
+			var roots []*node
+			for obj, value := range env {
 				if cell := entryCaptures[obj]; cell != nil {
-					fork := cell.snapshot()
-					c.captures[obj] = &capture{value: fork}
-					if value == cell.value {
-						branch[obj] = fork
-					}
+					c.captures[obj] = &capture{value: cell.snapshot(replacements)}
+				}
+				roots = append(roots, value)
+			}
+			rebindCapturePaths(roots, replacements)
+			for obj, value := range branch {
+				if replacement := replacements[value]; replacement != nil {
+					branch[obj] = replacement
 				}
 			}
 			if recv, ok := cl.Comm.(*ast.AssignStmt); ok {
