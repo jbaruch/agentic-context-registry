@@ -141,6 +141,32 @@ func TestFormatCoexistenceTextRendersNoteEvidence(t *testing.T) {
 	}
 }
 
+func TestFormatCoexistenceTextOwnershipRows(t *testing.T) {
+	t.Parallel()
+	report := MigrationReport{
+		ToolOwned: []OwnershipRecord{
+			{Path: "agents.yaml", Kind: "state"},
+			{Path: "AGENTS.md", Kind: "managed-block", ID: "review rule"},
+		},
+		TesslOwned: []OwnershipRecord{{Path: "tessl.json", Kind: "manifest"}},
+		Unmanaged:  []OwnershipRecord{{Path: "AGENTS.md", Kind: "fragment"}},
+	}
+	const want = `
+Tool-owned
+  "agents.yaml"  state
+  "AGENTS.md"  managed-block "review rule"
+
+Tessl-owned (frozen)
+  "tessl.json"  manifest
+
+Unmanaged (preserved)
+  "AGENTS.md"  fragment
+`
+	if got := FormatCoexistenceText(report); !strings.Contains(got, want) {
+		t.Errorf("report %q does not contain exact ownership rows %q", got, want)
+	}
+}
+
 func TestCoexistenceReportBoundsTextAndPreservesJSON(t *testing.T) {
 	t.Parallel()
 	const start = "review\nline two\x1b[2J"
