@@ -27,7 +27,6 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	}
 	check := bytes.Clone(data)
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
-	shell := runtime && !notice && (path.Ext(name) == ".sh" || bytes.HasPrefix(data, []byte("#!/bin/sh\n")) || bytes.HasPrefix(data, []byte("#!/bin/sh\r\n")))
 	mask(check[include.start:include.end])
 	var metadata, edits []sourceSpan
 	var shells []shellSpan
@@ -35,6 +34,10 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	case notice:
 	case runtime:
 		metadata = []sourceSpan{{0, len(data)}}
+		firstLine, _, terminated := bytes.Cut(data, []byte("\n"))
+		header := string(bytes.TrimSuffix(firstLine, []byte("\r")))
+		shell := path.Ext(name) == ".sh" || terminated &&
+			(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
 		if shell {
 			shells = []shellSpan{{sourceSpan{0, len(data)}, true}}
 		} else if path.Ext(name) == ".py" {

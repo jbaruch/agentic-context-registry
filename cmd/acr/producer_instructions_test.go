@@ -56,6 +56,9 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 ` + "# Historical source: " + publicManifest + "\n: builtin\nprintf '%s\\n' 'tessl.json' '" + publicManifest + "'\nPATH=./fixture\n/usr/bin/printf '%s' 'tessl.json'\n"
 	const python = "# Historical source: " + publicManifest + "\r\nlabel = 'fixture'\r\n"
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
+	const printExamples = "#!/bin/sh\nprintf 'Example: tessl plugin lint .\\n'\nprintf '%s\\n' 'Example: tessl plugin lint .'\n"
+	const bashHelper = "#!/bin/bash\n# Formerly ran tessl plugin lint .\n:\n"
+	const envBashHelper = "#!/usr/bin/env bash\r\n# Formerly ran tessl plugin lint .\r\n:\r\n"
 	files := []struct {
 		name, before, after string
 		mode                os.FileMode
@@ -67,6 +70,9 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 		{"pyrightconfig.json", config, config, 0o644},
 		{"tools/tessl.json-fixtures/sample.py", "print('ok')\n", "print('ok')\n", 0o644},
 		{"skills/check/run.sh", script, script, 0o755},
+		{"skills/check/print-examples", printExamples, printExamples, 0o755},
+		{"skills/check/bash-helper", bashHelper, bashHelper, 0o755},
+		{"skills/check/env-bash-helper", envBashHelper, envBashHelper, 0o755},
 		{"skills/check/provenance.py", python, python, 0o640},
 	}
 	for _, file := range files {
@@ -95,28 +101,36 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 	if _, err := os.Stat(filepath.Join(state, "fixture-was-run")); !os.IsNotExist(err) {
 		t.Fatalf("fixture execution marker: %v", err)
 	}
+	assertTreeUnchanged(t, stateBefore, state, "local validation apply left no local state")
+	wantPublished := []string{"agent-plugin.yaml", "skills/check/SKILL.md", "skills/check/bash-helper", "skills/check/env-bash-helper", "skills/check/guide.md", "skills/check/print-examples", "skills/check/provenance.py", "skills/check/run.sh"}
 	if preview.Wrote || !applied.Wrote || len(preview.Blockers)+len(applied.Blockers) != 0 ||
 		!reflect.DeepEqual(preview.Changes, applied.Changes) || !slices.Equal(preview.PublishedFiles, applied.PublishedFiles) ||
-		!slices.Contains(applied.PublishedFiles, "skills/check/run.sh") || !slices.Contains(applied.PublishedFiles, "skills/check/provenance.py") {
+		!slices.Equal(applied.PublishedFiles, wantPublished) {
 		t.Fatalf("preview and apply disagree: preview=%+v applied=%+v", preview, applied)
 	}
 	for _, file := range files {
 		assertFileBody(t, root, file.name, file.after)
 		assertCleanMode(t, root, file.name, file.mode)
-		found := slices.ContainsFunc(applied.Changes, func(change producerconvert.Change) bool {
-			return change.Path == file.name && change.Operation == "modify" && change.Before == file.before && change.After == file.after
-		})
-		if found != (file.before != file.after) {
-			t.Fatalf("delta for %s does not match its exact before/after bytes", file.name)
+		var count int
+		for _, change := range applied.Changes {
+			if change.Path != file.name {
+				continue
+			}
+			count++
+			if file.before == file.after || change.Operation != "modify" || change.Before != file.before || change.After != file.after {
+				t.Fatalf("unexpected delta for %s", file.name)
+			}
+		}
+		if file.before != file.after && count != 1 {
+			t.Fatalf("expected one exact delta for %s, got %d", file.name, count)
 		}
 	}
 	settled := snapshotProjectTree(t, root)
-	stateSettled := snapshotProjectTree(t, state)
 	validate := exec.Command(binary, "validate", ".")
 	validate.Dir = root
 	validate.Env = environmentWith("ACR_STATE_HOME", state)
 	stdout, stderr, exit := hostileRunCommand(t, validate)
-	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Package example/orbit@1.2.3 is valid with 5 distribution files.") {
+	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Package example/orbit@1.2.3 is valid with 8 distribution files.") {
 		t.Fatalf("translated command: exit=%d stdout=%s stderr=%s", exit, stdout, stderr)
 	}
 	for _, dry := range []bool{true, false} {
@@ -125,7 +139,7 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 			t.Fatalf("rerun is not inert: %+v", replay)
 		}
 		assertTreeUnchanged(t, settled, root, "validation and rerun")
-		assertTreeUnchanged(t, stateSettled, state, "validation and rerun left no local state")
+		assertTreeUnchanged(t, stateBefore, state, "validation and rerun left no local state")
 	}
 	if err := os.Remove(filepath.Join(root, "skills/check/SKILL.md")); err != nil {
 		t.Fatal(err)
@@ -139,7 +153,7 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 		t.Fatalf("translated validation with missing skill: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 	}
 	assertTreeUnchanged(t, missing, root, "refused validation")
-	assertTreeUnchanged(t, stateSettled, state, "refused validation left no local state")
+	assertTreeUnchanged(t, stateBefore, state, "refused validation left no local state")
 }
 
 func TestProducerRefusesUnprovenInstructionsWithoutWrites(t *testing.T) {
@@ -227,6 +241,13 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"long env split string with combined argv", "skills/check/helper.sh", "#!/bin/sh\nenv --split-string='MODE=demo\n \"/a directory/te\"ssl' install example/orbit\n", "line 3: " + install, 0o755},
 		{"unknown wrapper after inert text", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl install example/orbit'; launch --opaque '/opt/tools/te'ssl install example/orbit\nlaunch --operand=tessl\n", "line 2: " + install + "; line 3: literal Tessl command evidence has an unresolved execution context", 0o755},
 		{"local launcher has no printf contract", "skills/check/helper.sh", "#!/bin/sh\n./tools/printf '%s' 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"active line in bash helper", "skills/check/helper", "#!/bin/bash\nprintf 'Example: tessl plugin lint .\\n'\ntessl plugin lint .\n", "line 3: " + unsupported, 0o755},
+		{"active line in env bash helper", "skills/check/helper", "#!/usr/bin/env bash\r\nprintf 'Example: tessl plugin lint .\\n'\r\ntessl plugin lint .\r\n", "line 3: " + unsupported, 0o755},
+		{"interpreter argument is not an exact header", "skills/check/helper", "#!/usr/bin/env bash -e\n# Formerly ran tessl plugin lint .\n:\n", "line 2: " + unsupported, 0o755},
+		{"variable print format", "skills/check/helper.sh", "#!/bin/sh\nprintf \"$FORMAT\" 'Example: tessl plugin lint .'\n", "line 2: " + unsupported, 0o755},
+		{"unsupported print conversion", "skills/check/helper.sh", "#!/bin/sh\nprintf 'Example: tessl plugin lint . %d\\n' 1\n", "line 2: " + unsupported, 0o755},
+		{"local printf has no format contract", "skills/check/helper.sh", "#!/bin/sh\nprintf() { :; }\nprintf 'Example: tessl plugin lint .\\n'\n", "line 3: " + unsupported, 0o755},
+		{"manifest name in a fixed format", "skills/check/helper.sh", "#!/bin/sh\nprintf 'tessl.json'\n", "line 2: " + stateDependency, 0o755},
 		{"unavailable interpreter script", "skills/check/helper.sh", "#!/bin/sh\nsh -- missing.sh 'tessl fixture label'\n", "line 2: literal Tessl command evidence has an unresolved execution context", 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},

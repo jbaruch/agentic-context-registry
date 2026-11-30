@@ -71,20 +71,33 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 	if !span.complete {
 		region.opaque = append(region.opaque, l.rawEvidence(0)...)
 	}
-	var preserved []sourceSpan
-	preserve := func(proven sourceSpan) { preserved = append(preserved, proven) }
+	type proof struct {
+		sourceSpan
+		commandsOnly bool
+	}
+	var preserved []proof
+	preserve := func(span sourceSpan, commandsOnly bool) { preserved = append(preserved, proof{span, commandsOnly}) }
 	region.refusals(0, shellBindings{}, !span.complete, preserve, func(at int, reason string) {
 		at += span.start
 		if reason != unresolvedShellContext || findings[at] == "" {
 			findings[at] = reason
 		}
 	})
-	// The exact proof applies to both decoded findings and the later raw scan.
+	stateReasons := map[string]bool{retiredMetadataDependency: true}
+	for _, rule := range statePatterns {
+		stateReasons[rule.reason] = true
+	}
+	// A format proof clears command findings only. Keep decoded state and
+	// metadata findings, and leave the format visible to the later raw scan.
 	for _, proof := range preserved {
 		start, end := span.start+proof.start, span.start+proof.end
-		mask(data[start:end])
+		if !proof.commandsOnly {
+			mask(data[start:end])
+		}
 		for at := start; at < end; at++ {
-			delete(findings, at)
+			if !proof.commandsOnly || !stateReasons[findings[at]] {
+				delete(findings, at)
+			}
 		}
 	}
 }

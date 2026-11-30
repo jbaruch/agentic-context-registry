@@ -32,6 +32,8 @@ func TestStaticShellSourceProof(t *testing.T) {
 		{"unrecognized split executable", "env -S '\"fixture/tessl example\" fixture'\n", "line 1: " + unresolvedShellContext},
 		{"unterminated argument", "printf '%s' 'tessl plugin lint .\n", "line 1: " + unsupported},
 		{"literal filename as print data", "printf '%s' 'tessl.json'\n", ""},
+		{"literal command text in a fixed format", "printf 'Example: tessl plugin lint .\\n'\n", ""},
+		{"raw metadata beside literal command text", "printf 'Example: tessl plugin lint . .tessl-plugin'-notes\n", "line 1: " + retiredMetadataDependency},
 		{"dispatcher name as ordinary data", ": builtin\nprintf '%s' 'tessl.json'\n", ""},
 		{"opaque command with no evidence", "fixture-step\n", ""},
 		{"opaque command before lexical comment", "fixture-step\n# Formerly tessl.json\n", ""},
