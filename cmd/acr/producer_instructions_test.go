@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,8 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 	reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
 	const readme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the root of the checkout containing this file:\r\n\r\n```sh\r\n  tessl plugin lint .  \r\n```\r\n\r\nRead `.tessl/plugins/example/orbit/skills/check/guide.md`.\r\n"
 	const wantReadme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the root of the checkout containing this file:\r\n\r\n```sh\r\n  acr validate .  \r\n```\r\n\r\nRead `skills/check/guide.md`.\r\n"
-	const provenance = "Originally distributed with [`tessl`](https://github.com/example/orbit).\n"
+	const publicManifest = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
+	const provenance = "Originally distributed with [`tessl`](https://github.com/example/orbit).\nHistorical source: <" + publicManifest + ">.\n"
 	const guide = provenance + "\nRun `tessl plugin lint` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n"
 	const wantGuide = provenance + "\nRun `acr validate .` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `acr validate .` from the root of the checkout containing this file.\n"
 	const script = `#!/bin/sh
@@ -51,7 +53,8 @@ sh -enc "tessl plugin lint ."
 sh -euc 'printf "%s" "tessl install example/orbit"'
 env -S'printf %s' 'tessl install example/orbit'
 env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
-`
+` + "# Historical source: " + publicManifest + "\nprintf '%s\\n' 'tessl.json' '" + publicManifest + "'\n"
+	const python = "# Historical source: " + publicManifest + "\r\nlabel = 'fixture'\r\n"
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
 		name, before, after string
@@ -64,6 +67,7 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 		{"pyrightconfig.json", config, config, 0o644},
 		{"tools/tessl.json-fixtures/sample.py", "print('ok')\n", "print('ok')\n", 0o644},
 		{"skills/check/run.sh", script, script, 0o755},
+		{"skills/check/provenance.py", python, python, 0o640},
 	}
 	for _, file := range files {
 		reverify2Put(t, root, file.name, file.before, file.mode)
@@ -93,7 +97,7 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 	}
 	if preview.Wrote || !applied.Wrote || len(preview.Blockers)+len(applied.Blockers) != 0 ||
 		!reflect.DeepEqual(preview.Changes, applied.Changes) || !slices.Equal(preview.PublishedFiles, applied.PublishedFiles) ||
-		!slices.Contains(applied.PublishedFiles, "skills/check/run.sh") {
+		!slices.Contains(applied.PublishedFiles, "skills/check/run.sh") || !slices.Contains(applied.PublishedFiles, "skills/check/provenance.py") {
 		t.Fatalf("preview and apply disagree: preview=%+v applied=%+v", preview, applied)
 	}
 	for _, file := range files {
@@ -107,11 +111,12 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 		}
 	}
 	settled := snapshotProjectTree(t, root)
+	stateSettled := snapshotProjectTree(t, state)
 	validate := exec.Command(binary, "validate", ".")
 	validate.Dir = root
 	validate.Env = environmentWith("ACR_STATE_HOME", state)
 	stdout, stderr, exit := hostileRunCommand(t, validate)
-	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Package example/orbit@1.2.3 is valid with 4 distribution files.") {
+	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Package example/orbit@1.2.3 is valid with 5 distribution files.") {
 		t.Fatalf("translated command: exit=%d stdout=%s stderr=%s", exit, stdout, stderr)
 	}
 	for _, dry := range []bool{true, false} {
@@ -120,12 +125,12 @@ env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 			t.Fatalf("rerun is not inert: %+v", replay)
 		}
 		assertTreeUnchanged(t, settled, root, "validation and rerun")
+		assertTreeUnchanged(t, stateSettled, state, "validation and rerun left no local state")
 	}
 	if err := os.Remove(filepath.Join(root, "skills/check/SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 	missing := snapshotProjectTree(t, root)
-	stateSettled := snapshotProjectTree(t, state)
 	validate = exec.Command(binary, "validate", ".", "--json")
 	validate.Dir = root
 	validate.Env = environmentWith("ACR_STATE_HOME", state)
@@ -182,6 +187,9 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 	const unresolved = "Tessl plugin lint has an unresolved validation target"
 	const install = "Tessl install leaves source identity, version selection and materialization unresolved"
 	const custom = "unknown or custom Tessl command has no established ACR command contract"
+	const dynamic = "Tessl operation is selected at runtime and has no established ACR command contract"
+	const stateDependency = "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
+	const publicManifest = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
 	for _, tc := range []struct {
 		name, path, body, reason string
 		mode                     os.FileMode
@@ -222,6 +230,12 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"unavailable interpreter script", "skills/check/helper.sh", "#!/bin/sh\nsh -- missing.sh 'tessl fixture label'\n", "line 2: literal Tessl command evidence has an unresolved execution context", 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
+		{"runtime-selected operation", "skills/check/helper.sh", "#!/bin/sh\ntessl \"$OPERATION\"\n", "line 2: " + dynamic, 0o755},
+		{"fixed unsupported target", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint 'fixture/$TARGET'\n", "line 2: " + unsupported, 0o755},
+		{"unresolved target", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint \"fixture/$TARGET\"\n", "line 2: " + unresolved, 0o755},
+		{"quoted inline skill validation", "README.md", "# Check\n\nRun `tessl \"skill\" 'lint' skills/check/example-skill`.\n", "line 3: Tessl skill lint checks a skill, not the whole package validated by acr validate", 0o644},
+		{"local redirection beside proven print data", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl.json' > tessl.json\n", "line 2: " + stateDependency, 0o755},
+		{"Python local state beside proven provenance", "skills/check/provenance.py", "# Historical source: " + publicManifest + "\r\nlabel = 'tessl.json'\r\n", "line 2: " + stateDependency, 0o640},
 		{"literal substitution", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' \"$(tessl frobnicate)\"\n", "line 2: " + custom, 0o755},
 		{"literal shell passed to an interpreter", "skills/check/helper.sh", "#!/bin/sh\nsh -c 'tessl frobnicate'\n", "line 2: " + custom, 0o755},
 		{"foreign root", "README.md", "# Demo\n\nHere, the repository refers to a separate Tessl demo clone.\n\nFrom the repository root:\n\n```sh\ntessl plugin lint .\n```\n", "line 8: " + unsupported, 0o644},
@@ -241,7 +255,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 			reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
 			reverify2Put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
 			reverify2Put(t, root, tc.path, tc.body, tc.mode)
-			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "frobnicate", "install2", "lint2", "fixture label")
+			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "$OPERATION", "frobnicate", "install2", "lint2", "fixture label", "skills/check/example-skill", "tessl.json", publicManifest)
 		})
 	}
 }
@@ -250,6 +264,12 @@ func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state 
 	t.Helper()
 	before := snapshotProjectTree(t, root)
 	stateBefore := snapshotProjectTree(t, state)
+	var wantText strings.Builder
+	fmt.Fprintf(&wantText, "acr migrate: %d file(s) need manual migration; see the list below\nClean conversion refused before writes:\n", len(want))
+	for _, blocker := range want {
+		fmt.Fprintf(&wantText, "  %s: %s\n", blocker.Path, blocker.Reason)
+	}
+	wantText.WriteString("Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n")
 	for _, dry := range []bool{true, false} {
 		args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit"}
 		if dry {
@@ -278,12 +298,8 @@ func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state 
 					response.Result.Wrote || len(response.Result.Changes) != 0 || !reflect.DeepEqual(response.Result.Blockers, want) {
 					t.Fatalf("unexpected JSON refusal: %s (decode err %v)\nwant blockers: %+v", stderr, err, want)
 				}
-			} else {
-				for _, blocker := range want {
-					if !strings.Contains(stderr, "  "+blocker.Path+": "+blocker.Reason+"\n") {
-						t.Fatalf("missing text refusal for %+v in %s", blocker, stderr)
-					}
-				}
+			} else if stderr != wantText.String() {
+				t.Fatalf("unexpected text refusal: %s\nwant: %s", stderr, wantText.String())
 			}
 			assertTreeUnchanged(t, before, root, "unsupported instructions left no edits, receipt or transaction")
 			assertTreeUnchanged(t, stateBefore, state, "unsupported instructions left no local state")

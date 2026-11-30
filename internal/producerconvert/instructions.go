@@ -37,6 +37,23 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		metadata = []sourceSpan{{0, len(data)}}
 		if shell {
 			shells = []shellSpan{{sourceSpan{0, len(data)}, true}}
+		} else if path.Ext(name) == ".py" {
+			// Before the first Python statement, a standalone # line
+			// cannot be part of a string or a continued expression.
+			offset := 0
+			for raw := range bytes.SplitSeq(check, []byte("\n")) {
+				line := bytes.TrimSuffix(raw, []byte("\r"))
+				content := bytes.TrimLeft(line, " \t")
+				if bytes.ContainsRune(line, '\r') || len(content) != 0 && content[0] != '#' {
+					break
+				}
+				for _, match := range publicRepositoryURLs.FindAllIndex(line, -1) {
+					if bytes.HasSuffix(line[match[0]:match[1]], []byte(retiredManifestSuffix)) {
+						mask(check[offset+match[0] : offset+match[1]])
+					}
+				}
+				offset += len(raw) + 1
+			}
 		}
 	default:
 		translate := rootPackage && !strings.EqualFold(path.Base(name), "CHANGELOG.md") && utf8.Valid(data)

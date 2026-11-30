@@ -81,6 +81,7 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 	if span.complete {
 		preserved = append(preserved, region.comments...)
 	}
+	// The exact proof applies to both decoded findings and the later raw scan.
 	for _, proof := range preserved {
 		start, end := span.start+proof.start, span.start+proof.end
 		mask(data[start:end])
@@ -174,6 +175,7 @@ func (l *shellLexer) region(stop byte, depth int) (*shellRegion, bool) {
 			redirect = true
 		default:
 			w, ok := l.word(depth, stop)
+			w.evidence = shellWordEvidence(w.value, w.offsets)
 			w.redirect = redirect
 			cmd.words = append(cmd.words, w)
 			redirect = false
@@ -275,7 +277,6 @@ func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
 	}
 	w.raw, w.value = string(l.data[start:l.i]), value.String()
 	w.literal = w.literal && quote == 0 && valid
-	w.evidence = shellWordEvidence(w.value, w.offsets)
 	return w, quote == 0 && valid
 }
 
@@ -295,7 +296,7 @@ func (l *shellLexer) rawEvidenceSpan(start, end int) []shellOccurrence {
 	for fallback.i < len(fallback.data) {
 		at := fallback.i
 		word, _ := fallback.word(maxShellDepth, 0)
-		out = append(out, word.evidence...)
+		out = append(out, shellWordEvidence(word.value, word.offsets)...)
 		word.stateEvidence(func(at int, reason string) { out = append(out, shellOccurrence{at, reason}) })
 		if fallback.i == at {
 			fallback.i++
@@ -324,7 +325,7 @@ func shellWordEvidence(value string, offsets []int) []shellOccurrence {
 }
 
 func literalShellReason(reason string) string {
-	if reason == unknownInvocation || reason == customInvocation {
+	if reason == unknownInvocation || reason == customInvocation || reason == unresolvedOperation {
 		return unresolvedShellContext
 	}
 	return reason

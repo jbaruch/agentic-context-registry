@@ -138,27 +138,11 @@ func refuseWords(words []shellWordValue, executable bool, report func(int, strin
 				for len(args) != 0 && args[0].literal && strings.HasPrefix(args[0].value, "-") && len(args[0].value) > 1 {
 					args = args[1:]
 				}
-				if len(args) != 0 {
-					var sub, target string
-					if len(args) > 1 {
-						sub = args[1].value
-					}
-					after := args[min(2, len(args)):]
-					if len(after) > 0 && after[0].value == "--" {
-						after = after[1:]
-					}
-					if len(after) > 0 {
-						target = after[0].value
-						if !after[0].literal {
-							target = "$" // the value is not fixed by the source
-						}
-					}
-					reason = operationReason(args[0].value, sub, []byte(target))
+				if len(args) != 0 || executable && i == 0 {
+					reason = operationReason(args)
 					if !executable || i != 0 {
 						reason = literalShellReason(reason)
 					}
-				} else if executable && i == 0 {
-					reason = unknownInvocation
 				}
 			}
 			report(e.at, reason)
@@ -254,6 +238,14 @@ consumer:
 	if len(words) != 0 {
 		name := b.utility(words[0])
 		if name == "printf" && shellPrint(words) {
+			// Only the exact literal data operand is proved, not the
+			// format, expansions, redirections or other occurrences.
+			for _, w := range words[2:] {
+				if w.literal && (w.value == "tessl.json" ||
+					strings.HasSuffix(w.value, retiredManifestSuffix) && publicRepositoryURLs.FindString(w.value) == w.value) {
+					preserve(sourceSpan{w.offsets[0], w.offsets[len(w.offsets)-1] + 1})
+				}
+			}
 			for _, w := range assignments {
 				// A standard printf does not interpret the value of a
 				// literal application variable as a command.
@@ -391,6 +383,7 @@ func splitEnvWords(words []shellWordValue) ([]shellWordValue, int, bool) {
 		if l.i == at || !ok || !word.literal {
 			return nil, 0, false
 		}
+		word.evidence = shellWordEvidence(word.value, word.offsets)
 		split = append(split, word)
 	}
 	return split, skip, true

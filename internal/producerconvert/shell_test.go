@@ -4,6 +4,8 @@ import "testing"
 
 // The fixtures are source strings provided directly to the converter.
 func TestStaticShellSourceProof(t *testing.T) {
+	const url = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
+	const unsupported = "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
 	for _, tc := range []struct {
 		name, source, reason string
 	}{
@@ -24,9 +26,17 @@ func TestStaticShellSourceProof(t *testing.T) {
 		{"unproven shell name slot", "sh -c 'printf \"%s\" \"$1\"' 'tessl label' 'sample'\n", "line 1: " + unresolvedShellContext},
 		{"invalid numeric utility", "2 >fixture-output 'tessl label'\n", "line 1: " + unresolvedShellContext},
 		{"unrecognized split executable", "env -S '\"fixture/tessl example\" fixture'\n", "line 1: " + unresolvedShellContext},
-		{"unterminated argument", "printf '%s' 'tessl plugin lint .\n", "line 1: " + operationReason("plugin", "lint", nil)},
-		{"state evidence in a print argument", "printf '%s' 'tessl.json'\n", "line 1: " + statePatterns[0].reason},
-		{"state evidence in a redirection", "printf '%s' 'sample' > tessl.json\n", "line 1: " + statePatterns[0].reason},
+		{"unterminated argument", "printf '%s' 'tessl plugin lint .\n", "line 1: " + unsupported},
+		{"literal filename as print data", "printf '%s' 'tessl.json'\n", ""},
+		{"literal provenance as print data", "printf '%s\\n' '" + url + "'\n", ""},
+		{"local redirection beside proven print data", "printf '%s' 'tessl.json' > tessl.json\n", "line 1: " + statePatterns[0].reason},
+		{"expanded sibling beside proven print data", "printf '%s' '" + url + "' \"$FIXTURE/tessl.json\"\n", "line 1: " + statePatterns[0].reason},
+		{"local utility receives the filename", "printf() { :; }\nprintf '%s' 'tessl.json'\n", "line 2: " + statePatterns[0].reason},
+		{"filename as an unproven format", "printf 'tessl.json'\n", "line 1: " + statePatterns[0].reason},
+		{"runtime-selected operation", "tessl \"$OPERATION\"\n", "line 1: " + unresolvedOperation},
+		{"runtime-selected subcommand", "tessl plugin \"$OPERATION\"\n", "line 1: " + unresolvedOperation},
+		{"fixed unsupported target", "tessl plugin lint 'fixture/$TARGET'\n", "line 1: " + unsupported},
+		{"unresolved target", "tessl plugin lint \"fixture/$TARGET\"\n", "line 1: Tessl plugin lint has an unresolved validation target"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, reason := producerInstructions("fixture.sh", fileState{Content: []byte(tc.source), Mode: 0o755}, false, true, false, sourceSpan{})

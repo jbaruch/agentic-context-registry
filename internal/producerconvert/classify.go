@@ -33,8 +33,7 @@ var (
 		`(tessl)(?:[\s;&|()<>]|$|\\\r?\n)|"(?:[^"\r\n]*/)?(tessl)"|'(?:[^'\r\n]*/)?(tessl)'`)
 	knownCommand  = regexp.MustCompile(`(?i)\b(tessl)\s+(?:--?[^\s]+\s+)*(?:install|uninstall|update|publish|review|login|plugin|lint|init|tile|build)(?:` + wordEnd + `)`)
 	otherCommand  = regexp.MustCompile(`(?i)\b(tessl)[ \t]+(?:skill[ \t]+(?:lint|publish)|config[ \t]+(?:get|set|list|add|remove)|eval[ \t]+(?:run|lint))(?:` + wordEnd + `)|["'](tessl)[ \t]+`)
-	commandWords  = regexp.MustCompile(`(?i)^tessl["']?[ \t]+(?:--?[^\s]+[ \t]+)*([^\s;&|()<>\x60]+)(?:[ \t]+([^\s;&|()<>\x60]+))?`)
-	targetWord    = regexp.MustCompile(`^` + shellWord)
+	commandPrefix = regexp.MustCompile(`(?i)^tessl["']?[ \t]+(?:--?[^\s]+[ \t]+)*`)
 	continuations = strings.NewReplacer("\\\r\n", "", "\\\n", "")
 )
 
@@ -97,33 +96,57 @@ func commandReason(tail []byte) string {
 	if continued {
 		tail = []byte(continuations.Replace(string(tail)))
 	}
-	words := commandWords.FindSubmatchIndex(tail)
-	if words == nil {
+	prefix := commandPrefix.FindIndex(tail)
+	if prefix == nil {
 		return unknownInvocation
 	}
-	command := string(tail[words[2]:words[3]])
-	subcommand := ""
-	if words[4] >= 0 {
-		subcommand = string(tail[words[4]:words[5]])
+	// Decode only the operation and target of an already discovered refusal.
+	// A closing Markdown delimiter is not part of an unquoted shell word.
+	l := shellLexer{shellSource: shellSource{data: tail}, i: prefix[1]}
+	var args []shellWordValue
+	for len(args) < 4 && l.i < len(tail) {
+		start := l.i
+		word, _ := l.word(maxShellDepth, '`')
+		if l.i == start {
+			break
+		}
+		args = append(args, word)
+		for l.i < len(tail) && (tail[l.i] == ' ' || tail[l.i] == '\t') {
+			l.i++
+		}
 	}
-	target := bytes.TrimLeft(tail[words[1]:], " \t")
-	if bytes.HasPrefix(target, []byte("-- ")) || bytes.HasPrefix(target, []byte("--\t")) {
-		target = bytes.TrimLeft(target[2:], " \t")
-	}
-	return operationReason(command, subcommand, targetWord.Find(target))
+	return operationReason(args)
 }
 
 const (
 	unknownInvocation         = "Tessl invocation has no established ACR command contract"
 	customInvocation          = "unknown or custom Tessl command has no established ACR command contract"
+	unresolvedOperation       = "Tessl operation is selected at runtime and has no established ACR command contract"
 	retiredMetadataDependency = "retired .tessl-plugin directory access has an unresolved metadata dependency"
+	retiredManifestSuffix     = "/.tessl-plugin/plugin.json"
 )
 
-func operationReason(command, subcommand string, target []byte) string {
-	command, subcommand = strings.ToLower(command), strings.ToLower(subcommand)
+func operationReason(args []shellWordValue) string {
+	if len(args) == 0 {
+		return unknownInvocation
+	}
+	if !args[0].literal {
+		return unresolvedOperation
+	}
+	command, subcommand := strings.ToLower(args[0].value), ""
+	if len(args) > 1 {
+		if !args[1].literal && (command == "plugin" || command == "skill") {
+			return unresolvedOperation
+		}
+		subcommand = strings.ToLower(args[1].value)
+	}
 	switch {
 	case command == "plugin" && subcommand == "lint":
-		if bytes.ContainsAny(target, "$*?{") || bytes.HasPrefix(target, []byte("~")) {
+		target := args[2:]
+		if len(target) > 0 && target[0].literal && target[0].value == "--" {
+			target = target[1:]
+		}
+		if len(target) > 0 && !target[0].literal {
 			return "Tessl plugin lint has an unresolved validation target"
 		}
 		return "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
