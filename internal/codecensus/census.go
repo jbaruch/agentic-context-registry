@@ -741,19 +741,47 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 		mergeEnv(env, exits...)
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 	case *ast.SelectStmt:
+		// Every communication operand runs once, in source order, before any
+		// case is selected. Receive destinations are not part of that phase.
+		finish := c.beginOperands()
+		for _, item := range s.Body.List {
+			switch comm := item.(*ast.CommClause).Comm.(type) {
+			case *ast.SendStmt:
+				c.expr(comm.Chan, env)
+				c.expr(comm.Value, env)
+			case *ast.ExprStmt:
+				c.expr(ast.Unparen(comm.X).(*ast.UnaryExpr).X, env)
+			case *ast.AssignStmt:
+				c.expr(ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X, env)
+			}
+		}
+		finish()
+
 		var exits []environment
 		c.breakExits = append(c.breakExits, &exits)
 		for _, item := range s.Body.List {
 			cl := item.(*ast.CommClause)
 			branch := copyEnv(env)
-			c.stmt(cl.Comm, branch)
-			for _, stmt := range cl.Body {
-				c.stmt(stmt, branch)
+			if recv, ok := cl.Comm.(*ast.AssignStmt); ok {
+				// Evaluate destinations after the receive, then write the
+				// unmodeled received value without revisiting the channel.
+				finish := c.beginOperands()
+				targets := c.assignmentTargets(recv.Lhs, branch)
+				finish()
+				c.writeAssignments(targets, []*node{unknown(recv.Rhs[0].Pos())}, branch, false)
 			}
-			mergeEnv(env, branch)
+			c.block(&ast.BlockStmt{List: cl.Body}, branch)
+			exits = append(exits, branch)
 		}
-		mergeEnv(env, exits...)
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
+		if len(exits) > 0 {
+			// Join only after all cases have started from the same entry.
+			merged := exits[0]
+			mergeEnv(merged, exits[1:]...)
+			for key := range env {
+				env[key] = merged[key]
+			}
+		}
 	case *ast.GoStmt:
 		c.expr(s.Call, env)
 	case *ast.DeferStmt:
