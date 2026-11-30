@@ -249,7 +249,7 @@ func closureAfterSelect(selected bool) Error {
   if dst[0] != 1 { panic("receive assignment lost") }
   refusal, notice = Error{Code: "received"}, Notice{Code: code}
 `
-	const send = ` case send <- observe(Operand{Code: code}):
+	const send = ` case send <- %s:
   refusal, notice = Error{Code: code}, Notice{Code: "idle"}
 `
 	const jump = ` default:
@@ -262,10 +262,14 @@ func closureAfterSelect(selected bool) Error {
 `
 	root := t.TempDir()
 	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module selectisolation\n\ngo 1.25\n")
+	direct := fmt.Sprintf(send, `observe(Operand{Code: code})`)
+	immediate := fmt.Sprintf(send, `func() int { return observe(Operand{Code: code}) }()`)
 	for _, capture := range []struct{ name, setup string }{{"new_capture", ""}, {"existing_capture", `_ = func() string { return code }`}} {
 		for _, order := range []struct{ name, first, second, jumpFirst, jumpSecond string }{
-			{"receive_first", receive, send, jump, disabled},
-			{"send_first", send, receive, disabled, jump},
+			{"direct/receive_first", receive, direct, jump, disabled},
+			{"direct/send_first", direct, receive, disabled, jump},
+			{"immediate/receive_first", receive, immediate, jump, disabled},
+			{"immediate/send_first", immediate, receive, disabled, jump},
 		} {
 			t.Run(capture.name+"/"+order.name, func(t *testing.T) {
 				source := fmt.Sprintf(header, capture.setup, order.first, order.second, order.jumpFirst, order.jumpSecond, capture.setup)
@@ -368,6 +372,53 @@ func TestRuntime(t *testing.T) {
 	want := map[string][]string{
 		"early": {"initial"}, "late": {"initial", "send_value"}, "refusal": {"initial", "receive_channel", "send_value"},
 	}
+	if !reflect.DeepEqual(result.Codes, want) || len(result.Diagnostics) != 0 {
+		t.Errorf("codes = %v, want %v, diagnostics = %v", result.Codes, want, result.Diagnostics)
+	}
+}
+
+func TestSelectPlainCallKeepsEarlierObservation(t *testing.T) {
+	const source = `package sample
+type Early struct{ Code string }
+type Live struct{ Code string }
+var early Early
+var escaped func() Live
+func observe(value Early) int { early = value; return 1 }
+func emit() {
+ code := "entry"
+ ready := make(chan int, 1)
+ select {
+ case ready <- observe(Early{Code: code}):
+ case <-func() chan int {
+  escaped = func() Live { return Live{Code: code} }
+  code = "later_operand"
+  return nil
+ }():
+ }
+ code = "after_select"
+}
+`
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module selectplaincall\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(root, "source.go"), source)
+	writeAssignmentFixture(t, filepath.Join(root, "source_test.go"), `package sample
+import "testing"
+func TestRuntime(t *testing.T) {
+ emit()
+ if early.Code != "entry" || escaped().Code != "after_select" {
+  t.Fatalf("early = %q, escaped = %q", early.Code, escaped().Code)
+ }
+}
+`)
+	pendingWriteRuntime(t, root)
+	result, err := Analyze([]Source{{Package: "sample", Filename: "moved/order.go", Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Early", Field: "Code", Namespace: "early", Registered: []string{"entry"}},
+		{Package: "sample", Type: "Live", Field: "Code", Namespace: "live", Registered: []string{"after_select", "entry", "later_operand"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"early": {"entry"}, "live": {"after_select", "entry", "later_operand"}}
 	if !reflect.DeepEqual(result.Codes, want) || len(result.Diagnostics) != 0 {
 		t.Errorf("codes = %v, want %v, diagnostics = %v", result.Codes, want, result.Diagnostics)
 	}

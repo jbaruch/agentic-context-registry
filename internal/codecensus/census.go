@@ -67,7 +67,7 @@ type invocation struct {
 }
 
 type census struct {
-	operandReads  map[types.Object][]operandRead
+	operandReads  map[types.Object][]*node
 	calls         []invocation
 	loopContinues []*[]environment
 	breakExits    []*[]environment
@@ -365,49 +365,7 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 		}
 		return unknown(e.Pos())
 	case *ast.CallExpr:
-		finish := c.beginOperands()
-		defer finish()
-		// Evaluate calls inside the function operand before argument calls.
-		// Ordinary reads retain possible capture effects through this phase.
-		fun := c.expr(e.Fun, env)
-		args := make([]*node, len(e.Args))
-		for i, arg := range e.Args {
-			args[i] = c.expr(arg, env)
-		}
-		if c.info.Types[e.Fun].IsType() && len(args) == 1 {
-			if isString(c.info.TypeOf(e)) && isString(c.info.TypeOf(e.Args[0])) {
-				return args[0]
-			}
-			if isFunction(c.info.TypeOf(e)) && isFunction(c.info.TypeOf(e.Args[0])) {
-				return args[0]
-			}
-			// Legal aggregate conversions connect type fields, even when the
-			// converted value is subsequently forwarded through another helper.
-			c.convertFields(c.info.TypeOf(e), c.info.TypeOf(e.Args[0]), false, map[[2]types.Type]bool{})
-			return unknown(e.Pos())
-		}
-		if len(e.Args) == 1 && e.Ellipsis == token.NoPos && args[0] != nil && len(args[0].slots) > 1 {
-			args = args[0].slots
-		}
-		pos := e.Pos()
-		for _, arg := range e.Args {
-			if isString(c.info.TypeOf(arg)) {
-				pos = arg.Pos()
-				break
-			}
-		}
-		argPositions := make([]token.Pos, len(args))
-		for i := range argPositions {
-			argPositions[i] = pos
-			if len(args) == len(e.Args) {
-				argPositions[i] = e.Args[i].Pos()
-			}
-		}
-		call := invocation{function: fun, args: args, argPositions: argPositions, funType: c.info.TypeOf(e.Fun), pos: pos}
-		result, slots := callResults(e.Pos(), c.info.TypeOf(e))
-		call.results = slots
-		c.calls = append(c.calls, call)
-		return result
+		return c.call(e, env, true)
 	case *ast.CompositeLit:
 		st, ok := c.info.TypeOf(e).Underlying().(*types.Struct)
 		written := map[*types.Var]bool{}
@@ -474,38 +432,99 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 	case *ast.TypeAssertExpr:
 		c.expr(e.X, env)
 	case *ast.FuncLit:
-		// Closures capture variable cells, not the value at their declaration.
-		ast.Inspect(e.Body, func(n ast.Node) bool {
-			id, ok := n.(*ast.Ident)
-			if !ok {
-				return true
-			}
-			obj := c.info.Uses[id]
-			if current := env[obj]; current != nil && !isGlobalVariable(obj) {
-				cell := c.captures[obj]
-				if cell == nil {
-					cell = &capture{value: join(current)}
-					c.captures[obj] = cell
-				}
-				cell.retained = true
-				env[obj] = cell.value
-			}
-			return true
-		})
-		sig := c.info.TypeOf(e).(*types.Signature)
-		for i := 0; i < sig.Params().Len(); i++ {
-			p := sig.Params().At(i)
-			if c.params[p] == nil {
-				c.params[p] = &node{}
-			}
-		}
-		c.functionBody(e.Body, sig, env)
-		return &node{functions: []callable{{signature: sig}}}
+		// A literal that is not called here keeps its live captures. Its
+		// body reads do not occur in the enclosing operand evaluation.
+		outer := c.operandReads
+		c.operandReads = nil
+		fun := c.funcLiteral(e, env)
+		c.operandReads = outer
+		return fun
 	case *ast.KeyValueExpr:
 		c.expr(e.Key, env)
 		c.expr(e.Value, env)
 	}
 	return unknown(e.Pos())
+}
+
+func (c *census) call(e *ast.CallExpr, env environment, immediate bool) *node {
+	finish := c.beginOperands()
+	defer finish()
+	// Evaluate calls inside the function operand before argument calls.
+	// Ordinary reads retain possible capture effects through this phase.
+	var fun *node
+	if lit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); immediate && ok {
+		fun = c.funcLiteral(lit, env)
+	} else {
+		fun = c.expr(e.Fun, env)
+	}
+	args := make([]*node, len(e.Args))
+	for i, arg := range e.Args {
+		args[i] = c.expr(arg, env)
+	}
+	if c.info.Types[e.Fun].IsType() && len(args) == 1 {
+		if isString(c.info.TypeOf(e)) && isString(c.info.TypeOf(e.Args[0])) {
+			return args[0]
+		}
+		if isFunction(c.info.TypeOf(e)) && isFunction(c.info.TypeOf(e.Args[0])) {
+			return args[0]
+		}
+		// Legal aggregate conversions connect type fields, even when the
+		// converted value is subsequently forwarded through another helper.
+		c.convertFields(c.info.TypeOf(e), c.info.TypeOf(e.Args[0]), false, map[[2]types.Type]bool{})
+		return unknown(e.Pos())
+	}
+	if len(e.Args) == 1 && e.Ellipsis == token.NoPos && args[0] != nil && len(args[0].slots) > 1 {
+		args = args[0].slots
+	}
+	pos := e.Pos()
+	for _, arg := range e.Args {
+		if isString(c.info.TypeOf(arg)) {
+			pos = arg.Pos()
+			break
+		}
+	}
+	argPositions := make([]token.Pos, len(args))
+	for i := range argPositions {
+		argPositions[i] = pos
+		if len(args) == len(e.Args) {
+			argPositions[i] = e.Args[i].Pos()
+		}
+	}
+	call := invocation{function: fun, args: args, argPositions: argPositions, funType: c.info.TypeOf(e.Fun), pos: pos}
+	result, slots := callResults(e.Pos(), c.info.TypeOf(e))
+	call.results = slots
+	c.calls = append(c.calls, call)
+	return result
+}
+
+func (c *census) funcLiteral(e *ast.FuncLit, env environment) *node {
+	// Closures capture variable cells, not the value at their declaration.
+	ast.Inspect(e.Body, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		obj := c.info.Uses[id]
+		if current := env[obj]; current != nil && !isGlobalVariable(obj) {
+			cell := c.captures[obj]
+			if cell == nil {
+				cell = &capture{value: join(current)}
+				c.captures[obj] = cell
+			}
+			cell.retained = true
+			env[obj] = cell.value
+		}
+		return true
+	})
+	sig := c.info.TypeOf(e).(*types.Signature)
+	for i := 0; i < sig.Params().Len(); i++ {
+		p := sig.Params().At(i)
+		if c.params[p] == nil {
+			c.params[p] = &node{}
+		}
+	}
+	c.functionBody(e.Body, sig, env)
+	return &node{functions: []callable{{signature: sig}}}
 }
 
 // convertFields follows corresponding fields of a type-checked conversion.
@@ -752,34 +771,15 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 		// case is selected. Receive destinations are not part of that phase.
 		outerReads := c.operandReads
 		c.operandReads = nil
-		finish := c.beginOperands()
-		reads := c.operandReads
 		for _, item := range s.Body.List {
 			switch comm := item.(*ast.CommClause).Comm.(type) {
 			case *ast.SendStmt:
-				c.expr(comm.Chan, env)
-				c.expr(comm.Value, env)
+				c.selectOperand(comm.Chan, env)
+				c.selectOperand(comm.Value, env)
 			case *ast.ExprStmt:
-				c.expr(ast.Unparen(comm.X).(*ast.UnaryExpr).X, env)
+				c.selectOperand(ast.Unparen(comm.X).(*ast.UnaryExpr).X, env)
 			case *ast.AssignStmt:
-				c.expr(ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X, env)
-			}
-		}
-		finish()
-		for obj, positions := range reads {
-			if cell := c.captures[obj]; cell != nil {
-				// A direct operand read must not gain writes from a selected
-				// clause. Closure bodies still need their live capture cells.
-				snapshot := join(append([]*node(nil), cell.value.edges...)...)
-				for _, read := range positions {
-					if read.function == c.current {
-						for i, edge := range read.value.edges {
-							if edge == cell.value {
-								read.value.edges[i] = snapshot
-							}
-						}
-					}
-				}
+				c.selectOperand(ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X, env)
 			}
 		}
 
@@ -797,7 +797,7 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 			c.captures = map[types.Object]*capture{}
 			for obj, value := range branch {
 				if cell := entryCaptures[obj]; cell != nil {
-					fork := join(append([]*node(nil), cell.value.edges...)...)
+					fork := cell.snapshot()
 					c.captures[obj] = &capture{value: fork}
 					if value == cell.value {
 						branch[obj] = fork
@@ -871,9 +871,9 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 			entryCaptures[obj].earlier = append(entryCaptures[obj].earlier, readers...)
 		}
 	case *ast.GoStmt:
-		c.expr(s.Call, env)
+		c.call(s.Call, env, false)
 	case *ast.DeferStmt:
-		c.expr(s.Call, env)
+		c.call(s.Call, env, false)
 	case *ast.SendStmt:
 		c.statementOperands(env, s.Chan, s.Value)
 	case *ast.IncDecStmt:

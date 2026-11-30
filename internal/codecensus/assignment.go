@@ -19,9 +19,8 @@ func (cell *capture) write(v *node) {
 	}
 }
 
-type operandRead struct {
-	value    *node
-	function *types.Signature
+func (cell *capture) snapshot() *node {
+	return join(append([]*node(nil), cell.value.edges...)...)
 }
 
 // Operand reads retain their value dependency and any capture cell introduced
@@ -30,13 +29,13 @@ type operandRead struct {
 // before an argument creates its capture, would lose that possible dependency.
 func (c *census) beginOperands() func() {
 	outer := c.operandReads
-	reads := map[types.Object][]operandRead{}
+	reads := map[types.Object][]*node{}
 	c.operandReads = reads
 	return func() {
 		for obj, nodes := range reads {
 			if cell := c.captures[obj]; cell != nil {
 				for _, read := range nodes {
-					read.value.edges = append(read.value.edges, cell.value)
+					read.edges = append(read.edges, cell.value)
 				}
 			}
 			// A capture may be introduced by a later operand in the enclosing
@@ -54,8 +53,30 @@ func (c *census) readOperand(obj types.Object, current *node) *node {
 		return current
 	}
 	read := join(current)
-	c.operandReads[obj] = append(c.operandReads[obj], operandRead{value: read, function: c.current})
+	c.operandReads[obj] = append(c.operandReads[obj], read)
 	return read
+}
+
+// Select orders whole communication operands. Keep the possible reads within
+// this expression, but stop later operands and selected cases from adding to
+// them. Escaping closure bodies have their own read scopes and stay live.
+func (c *census) selectOperand(e ast.Expr, env environment) {
+	finish := c.beginOperands()
+	reads := c.operandReads
+	c.expr(e, env)
+	finish()
+	for obj, nodes := range reads {
+		if cell := c.captures[obj]; cell != nil {
+			snapshot := cell.snapshot()
+			for _, read := range nodes {
+				for i, edge := range read.edges {
+					if edge == cell.value {
+						read.edges[i] = snapshot
+					}
+				}
+			}
+		}
+	}
 }
 
 // assignmentTarget is an evaluated destination, not syntax to revisit. read is
