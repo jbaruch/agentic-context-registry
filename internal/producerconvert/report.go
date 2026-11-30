@@ -34,10 +34,11 @@ type Change struct {
 }
 
 type Blocker struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
-	Lines  []int  `json:"lines,omitempty"`
-	Remedy string `json:"remedy"`
+	Path        string   `json:"path"`
+	Reason      string   `json:"reason"`
+	Lines       []int    `json:"lines,omitempty"`
+	InputFields []string `json:"inputFields,omitempty"`
+	Remedy      string   `json:"remedy"`
 }
 
 type Report struct {
@@ -86,6 +87,9 @@ func FormatText(r Report) string {
 				} else {
 					fmt.Fprintf(&b, ",%d", line)
 				}
+			}
+			if len(v.InputFields) > 0 {
+				fmt.Fprintf(&b, " (%s)", strings.Join(v.InputFields, ", "))
 			}
 			fmt.Fprintf(&b, ": %s\n    %s\n", v.Reason, v.Remedy)
 		}

@@ -121,15 +121,15 @@ func editRestriction(name, selected string, state fileState, exists bool, retire
 // Resolve exact replacements against the original snapshot, never against text
 // produced by another replacement. The ordinary plan and transaction still
 // validate, fingerprint and write the resulting files.
-func (input conversionInput) resolve(before tree, selected string, retired map[string]bool) (map[string][]byte, error) {
-	output := make(map[string][]byte, len(input.Edits))
+func (input conversionInput) resolve(before tree, selected string, retired map[string]bool) (map[string]reviewedFile, error) {
+	output := make(map[string]reviewedFile, len(input.Edits))
 	for i, edit := range input.Edits {
 		name := edit.Path
 		position := fmt.Sprintf("edits[%d]", i)
 		if !fs.ValidPath(name) || name == "." || strings.Contains(name, `\`) || strings.ContainsFunc(name, unicode.IsControl) {
 			return nil, invalidInput("--conversion-input", position+".path", "use a normalized repository-relative POSIX path")
 		}
-		fail := func(field, message string) (map[string][]byte, error) {
+		fail := func(field, message string) (map[string]reviewedFile, error) {
 			return nil, invalidInput(name, position+field, message)
 		}
 		state, exists := before[name]
@@ -175,13 +175,36 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 		}
 		slices.SortFunc(ranges, func(a, b replacement) int { return a.start - b.start })
 		var next bytes.Buffer
+		var origins []replacementOrigin
 		prev := 0
 		for _, change := range ranges {
 			if change.start < prev {
 				return fail(fmt.Sprintf(".replace[%d].before", change.index), "replacement ranges overlap in the original file; make them disjoint")
 			}
 			next.Write(state.Content[prev:change.start])
+			start := next.Len()
 			next.WriteString(change.text)
+			// Excerpts often include unchanged context to make a match unique.
+			// Keep its coordinates on both sides of the changed bytes.
+			old, new := state.Content[change.start:change.end], []byte(change.text)
+			prefix, suffix := 0, 0
+			common := min(len(old), len(new))
+			// Prefer keeping a complete surviving suffix to keeping a
+			// partial prefix, e.g. two "Run" lines reduced to the second.
+			if bytes.HasSuffix(old, new) || bytes.HasSuffix(new, old) {
+				suffix = common
+			}
+			for prefix < common-suffix && old[prefix] == new[prefix] {
+				prefix++
+			}
+			for suffix < common-prefix && old[len(old)-1-suffix] == new[len(new)-1-suffix] {
+				suffix++
+			}
+			origins = append(origins, replacementOrigin{
+				sourceSpan{start + prefix, next.Len() - suffix},
+				change.end - suffix,
+				fmt.Sprintf("%s.replace[%d].after", position, change.index),
+			})
 			prev = change.end
 		}
 		next.Write(state.Content[prev:])
@@ -192,7 +215,45 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 				return fail(".replace", "Markdown frontmatter cannot be changed; restrict replacements to the body")
 			}
 		}
-		output[name] = next.Bytes()
+		output[name] = reviewedFile{next.Bytes(), origins}
 	}
 	return output, nil
+}
+
+type reviewedFile struct {
+	content []byte
+	origins []replacementOrigin
+}
+
+type replacementOrigin struct {
+	sourceSpan      // changed range in the reviewed file, empty for a deletion
+	originalEnd int // original offset at which unchanged source resumes
+	field       string
+}
+
+// A surviving operation is anchored in the original file. A changed operation
+// belongs to the input fields it crosses, including a deletion joining it.
+func (f reviewedFile) locations(original []byte, spans []sourceSpan) ([]int, []string) {
+	var lines []int
+	var fields []string
+	for _, span := range spans {
+		offset, changed := 0, false
+		for _, edit := range f.origins {
+			if edit.start >= span.end {
+				break
+			}
+			if edit.end <= span.start {
+				offset = edit.originalEnd - edit.end
+				continue
+			}
+			fields = append(fields, edit.field)
+			changed = true
+		}
+		if !changed {
+			lines = append(lines, sourceLine(original, span.end-1+offset))
+		}
+	}
+	slices.Sort(lines)
+	slices.Sort(fields)
+	return slices.Compact(lines), slices.Compact(fields)
 }

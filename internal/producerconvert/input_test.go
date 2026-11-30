@@ -163,10 +163,46 @@ func TestDeclarativeContextsStillRefuseOperationalReferences(t *testing.T) {
 func TestReleasedHistoryPreservesNonOperationalMentions(t *testing.T) {
 	root, opts := fixture(t)
 	const name = "plugins/orbit/CHANGELOG.md"
-	const history = "## 1.2.3 — 2026-01-09\n\n- The limit `tessl plugin lint` recommended changed.\n- Previously used `.tessl/plugins/upstream/orbit/skills/check/check.sh`.\n"
+	const history = "## 1.2.3 — 2026-01-09\n\n- The limit `tessl plugin lint` recommended changed.\n- Previously used `.tessl/plugins/upstream/orbit/skills/check/check.sh`.\n- `skills/check` contains the checkout helper.\n"
 	put(t, root, name, history, 0o644)
 	if report, err := Convert(opts); err != nil || !report.Wrote || read(t, root, name) != history {
 		t.Fatalf("released history was not preserved: %+v, %v", report.Blockers, err)
+	}
+}
+
+func TestReleasedHistoryRefusesAmbiguousOperations(t *testing.T) {
+	const mount = ".tessl/plugins/upstream/orbit/skills/check/check.sh"
+	for _, tc := range []struct {
+		instruction string
+		lines       []int
+	}{
+		{"Run in your terminal: `tessl update`.", []int{3}},
+		{"To verify the current installation, execute the following: `sh " + mount + "`.", []int{3}},
+		{"**Run** `sh " + mount + "` before use.", []int{3}},
+		{"Run the following: `sh " + mount + "`.", []int{3}},
+		{"Before deployment, run the following command locally with `sh " + mount + "`.", []int{3}},
+		{"Check the current setup with `sh\n" + mount + "`.", []int{4}},
+		{"- Check the current setup with ``sh\r\n  " + mount + "``.", []int{4}},
+		{"Use `tessl\nupdate`.", []int{3, 4}},
+		{"Setup details: `" + mount + "`.", []int{3}},
+		{"A note about `tessl update`.", []int{3}},
+		{"Setup details: `tessl`.", []int{3}},
+		{"Previously used `" + mount + "`. For current installs: `sh " + mount + "`.", []int{3}},
+	} {
+		t.Run(tc.instruction, func(t *testing.T) {
+			root, opts := fixture(t)
+			const file = "plugins/orbit/CHANGELOG.md"
+			put(t, root, file, "## 1.2.3 — 2026-01-09\n\n"+tc.instruction+"\n", 0o644)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				refusedInstruction(t, root, file, before, report, err)
+				if report.Wrote || !reflect.DeepEqual(report.Blockers[0].Lines, tc.lines) {
+					t.Fatalf("dry=%t: bad location or write: %+v", dry, report.Blockers)
+				}
+			}
+		})
 	}
 }
 

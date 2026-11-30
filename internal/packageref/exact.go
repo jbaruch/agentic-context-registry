@@ -10,6 +10,7 @@ import (
 // without reproducing the source token.
 type ReferenceError struct {
 	Offset int
+	End    int
 	Reason string
 	token  string
 }
@@ -31,7 +32,7 @@ func RewriteFiles(content []byte, files map[string]string, roots []string, check
 		// Inspect every unsupported position, including emphasis, redirections
 		// and quoted interiors. A longer foreign path or URL is not owned.
 		if !scanner.atReferenceStart() && scanner.index > 0 && !pathByte(content[scanner.index-1]) && ownedPrefix(content[scanner.index:], roots) && !inURL(content, scanner.index) {
-			return nil, &ReferenceError{scanner.index, "is in an unsupported context; the file requires manual migration", boundedToken(content[scanner.index:])}
+			return nil, unresolvedReference(content, scanner.index, "is in an unsupported context; the file requires manual migration")
 		}
 		if scanner.atReferenceStart() {
 			rest := content[scanner.index:]
@@ -52,7 +53,7 @@ func RewriteFiles(content []byte, files map[string]string, roots []string, check
 					next, exists = old, true
 				}
 				if !exists || end < len(token) && !pathTerminator(token[end]) {
-					return nil, &ReferenceError{scanner.index + carried, "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration", boundedToken(token)}
+					return nil, unresolvedReference(content, scanner.index+carried, "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration")
 				}
 				result = append(result, rest[:carried]...)
 				result = append(result, next...)
@@ -72,6 +73,15 @@ func pathByte(b byte) bool {
 func pathTerminator(b byte) bool {
 	return isReferenceSpace(b) || strings.ContainsRune("\"'`)]>,;:#", rune(b))
 }
+
+func unresolvedReference(content []byte, start int, reason string) *ReferenceError {
+	end := start
+	for end < len(content) && (pathByte(content[end]) || !pathTerminator(content[end])) {
+		end++
+	}
+	return &ReferenceError{Offset: start, End: end, Reason: reason, token: boundedToken(content[start:])}
+}
+
 func boundedToken(token []byte) string {
 	end := 0
 	for end < len(token) && end < 160 && !isReferenceSpace(token[end]) {

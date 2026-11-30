@@ -171,15 +171,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if err != nil {
 		return plan, err
 	}
-	contentFor := func(name string, state fileState) []byte {
-		if data, ok := replacements[name]; ok {
-			return data
-		}
-		return state.Content
-	}
 	fleetWorkflow := ""
-	// Analyze all authored runtime and delivery files before mapping. This makes
-	// custom operations visible even when another limitation also blocks mapping.
+	// Delivery files have their own translator and cannot be edited by input.
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
 		if state.Directory || retired[name] || consumerFile(name) {
@@ -232,26 +225,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			continue
 		}
-		checkoutData := name == path.Join(selected, ".gitignore") || name == path.Join(selected, "CHANGELOG.md")
-		if within(selected, name) && !(checkoutData && state.Mode&0o111 == 0) {
-			content := contentFor(name, state)
-			notice, err := plan.before.distributionNotice(name, selected)
-			if err != nil {
-				return plan, err
-			}
-			switch {
-			case notice:
-				if reason := semanticOperation(content); reason != "" {
-					plan.blockText(name, content, operationProblem(reason, content, nil, 1), "license and notice bytes must stay unchanged")
-				}
-			case state.Mode&0o111 != 0 || semanticScope(name) != "instructions":
-				if reason := runtimeSemanticOperation(content); reason != "" {
-					plan.blockText(name, content, operationProblem(reason, content, content, 1), editRestriction(name, selected, state, true, retired))
-				}
-			default:
-				if reason := instructionSemanticOperation(content); reason != "" {
-					plan.blockText(name, content, operationProblem(reason, content, markdownCode(content, false), 1), editRestriction(name, selected, state, true, retired))
-				}
+		if strings.HasPrefix(name, ".github/") && within(selected, name) {
+			if reason := runtimeSemanticOperation(state.Content); reason != "" {
+				plan.blockText(name, reviewedFile{content: state.Content}, operationProblem(reason, state.Content, state.Content, 0), editRestriction(name, selected, state, true, retired))
 			}
 		}
 	}
@@ -295,7 +271,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	files := map[string]string{}
 	roots := []string{".tessl/plugins/" + plan.Report.SourcePackage + "/"}
 	checkoutLinks := map[string]bool{}
-	declaredRules := map[string]bool{}
+	declaredRules := map[string][]string{}
 	scopeProse := map[string]string{}
 	for _, artifact := range artifactRecords(original) {
 		if artifact.Kind != "skill" {
@@ -303,7 +279,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 		if artifact.Kind == "rule" {
 			checkoutLinks[artifact.Path] = true
-			declaredRules[path.Join(selected, artifact.Path)] = true
 		}
 	}
 	for _, item := range compat.Lossy {
@@ -312,6 +287,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 	}
 	for _, rule := range original.Artifacts.Rules {
+		declaredRules[path.Join(selected, rule.Path)] = rule.Activation.Paths
 		if rule.Activation.Mode != manifest.ActivationPaths {
 			delete(scopeProse, path.Join(selected, rule.Path))
 		}
@@ -385,6 +361,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				roots = append(roots, name, path.Join(selected, name))
 				if kind != 1 {
 					published = append(published, path.Join(selected, name))
+					full := path.Join(selected, name)
+					if _, mapped := declaredRules[full]; !mapped {
+						declaredRules[full] = nil
+					}
 					continue
 				}
 				for full, state := range plan.before {
@@ -428,7 +408,29 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
-		content := contentFor(name, state)
+		reviewed, ok := replacements[name]
+		if !ok {
+			reviewed.content = state.Content
+		}
+		content := reviewed.content
+		notice, err := plan.before.distributionNotice(name, selected)
+		if err != nil {
+			return plan, err
+		}
+		restriction := editRestriction(name, selected, state, true, retired)
+		if notice {
+			restriction = "license and notice bytes must stay unchanged"
+		}
+		blockedFile := false
+		block := func(err error) {
+			blockedFile = true
+			var problem *sourceProblem
+			if errors.As(err, &problem) {
+				plan.blockText(name, reviewed, problem, restriction)
+			} else {
+				plan.block(name, err.Error())
+			}
+		}
 		relative := name
 		if selected != "." {
 			relative = strings.TrimPrefix(name, selected+"/")
@@ -437,37 +439,46 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		switch relative {
 		case ".gitignore", "CHANGELOG.md", "README.md", "pyrightconfig.json":
 			checkoutData = state.Mode&0o111 == 0 && !slices.Contains(published, relative) && !slices.Contains(published, name)
-			if !checkoutData && state.Mode&0o111 == 0 && (relative == ".gitignore" || relative == "CHANGELOG.md") {
-				if reason := runtimeSemanticOperation(content); reason != "" {
-					plan.blockText(name, content, operationProblem(reason, content, content, 1), editRestriction(name, selected, state, true, retired))
+		}
+		var header, prefix []byte
+		if globs, declared := declaredRules[name]; declared {
+			if metadata, body, ok := tesslplugin.SplitRuleFrontmatter(content); ok {
+				header, content = content[:len(content)-len(body)], body
+				prefix, err = rewriteRuleActivation(header, metadata, scopeProse[name], globs, files, roots)
+				if err != nil {
+					block(err)
 				}
 			}
 		}
-		next, e := plan.rewriteProducerFile(relative, checkoutData, content, files, roots, checkoutLinks, declaredRules[name], scopeProse[name])
-		if e != nil {
-			var problem *sourceProblem
-			if errors.As(e, &problem) {
-				restriction := editRestriction(name, selected, state, true, retired)
-				notice, err := plan.before.distributionNotice(name, selected)
-				if err != nil {
-					return plan, err
-				}
-				if notice {
-					restriction = "license and notice bytes must stay unchanged"
-				}
-				plan.blockText(name, content, problem, restriction)
-			} else {
-				plan.block(name, e.Error())
+		switch {
+		case notice:
+			if reason := semanticOperation(content); reason != "" {
+				block(operationProblem(reason, content, nil, len(header)))
 			}
+		case checkoutData && (relative == ".gitignore" || relative == "CHANGELOG.md"):
+			// Their own formats decide what is an operation.
+		case state.Mode&0o111 != 0 || semanticScope(name) != "instructions" || relative == "CHANGELOG.md":
+			if reason := runtimeSemanticOperation(content); reason != "" {
+				block(operationProblem(reason, content, content, len(header)))
+			}
+		default:
+			if reason := instructionSemanticOperation(content); reason != "" {
+				block(operationProblem(reason, content, markdownCode(content, false), len(header)))
+			}
+		}
+		next, err := plan.rewriteProducerFile(relative, checkoutData, content, files, roots, checkoutLinks, len(header))
+		if err != nil {
+			block(err)
 			continue
 		}
+		if header != nil {
+			next = slices.Concat(header, prefix, next)
+		}
 		if !bytes.Equal(state.Content, next) {
-			notice, err := plan.before.distributionNotice(name, selected)
-			if err != nil {
-				return plan, err
-			}
 			if notice {
-				plan.block(name, "owned reference in license/notice text cannot be rewritten while preserving its bytes")
+				if !blockedFile {
+					plan.block(name, "owned reference in license/notice text cannot be rewritten while preserving its bytes")
+				}
 				continue
 			}
 			if !utf8.Valid(state.Content) {
@@ -487,13 +498,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	prefixArtifacts(&value, selected)
 	value.Source.TesslIdentity = ""
-	for _, rule := range value.Artifacts.Rules {
-		for _, pattern := range rule.Activation.Paths {
-			if strings.Contains(strings.ToLower(pattern), "tessl") || strings.Contains(pattern, "tile.json") {
-				plan.block(rule.Path, "Tessl-specific rule activation requires a reviewed policy conversion")
-			}
-		}
-	}
 	if mappingErr == nil {
 		plan.Report.PublishedFiles, err = manifest.PlannedPackageFilesFS(root.FS(), value)
 		if err != nil {
@@ -677,37 +681,42 @@ func (p *Plan) block(name, reason string) {
 	if strings.HasPrefix(name, ".github/") {
 		remedy = "Reviewed input cannot edit workflow or delivery files; migrate the reported behavior separately."
 		data := p.before[name].Content
-		lines = operationLines(data, data)
+		lines = operationLines(data)
 	}
 	p.recordBlocker(Blocker{Path: name, Reason: reason, Lines: lines, Remedy: remedy})
 }
 
 const replacementRemedy = "Record a reviewed replacement in a JSON file outside the checkout, then rerun with --conversion-input PATH --dry-run."
 
-func (p *Plan) blockText(name string, data []byte, problem *sourceProblem, restriction string) {
+func (p *Plan) blockText(name string, file reviewedFile, problem *sourceProblem, restriction string) {
 	if problem.restriction != "" {
 		restriction = problem.restriction
 	}
 	if strings.EqualFold(path.Ext(name), ".md") {
-		if _, body, ok := tesslplugin.SplitRuleFrontmatter(data); ok && len(problem.lines) > 0 && problem.lines[0] < sourceLine(data, len(data)-len(body)) {
+		if _, body, ok := tesslplugin.SplitRuleFrontmatter(file.content); ok && len(problem.spans) > 0 && problem.spans[0].end <= len(file.content)-len(body) {
 			if restriction == "" {
 				restriction = "Markdown frontmatter is not editable"
 			}
 		}
 	}
 	remedy := replacementRemedy
+	lines, fields := file.locations(p.before[name].Content, problem.spans)
+	if len(fields) > 0 {
+		remedy = "Correct the listed --conversion-input fields"
+		if len(lines) > 0 {
+			remedy += " and use reviewed replacements for the listed source lines"
+		}
+		remedy += ", then rerun with --dry-run."
+	}
 	if restriction != "" {
 		remedy = "Reviewed input cannot resolve this because " + restriction + "; address the reported issue separately."
 	}
-	p.recordBlocker(Blocker{Path: name, Reason: problem.reason, Lines: problem.lines, Remedy: remedy})
+	p.recordBlocker(Blocker{Path: name, Reason: problem.reason, Lines: lines, InputFields: fields, Remedy: remedy})
 }
 
 func (p *Plan) recordBlocker(next Blocker) {
-	for i, blocker := range p.Report.Blockers {
-		if blocker.Path == next.Path {
-			if next.Remedy != replacementRemedy && blocker.Remedy == replacementRemedy {
-				p.Report.Blockers[i].Remedy = next.Remedy
-			}
+	for _, blocker := range p.Report.Blockers {
+		if blocker.Path == next.Path && blocker.Remedy == next.Remedy && slices.Equal(blocker.InputFields, next.InputFields) {
 			return
 		}
 	}
@@ -715,7 +724,13 @@ func (p *Plan) recordBlocker(next Blocker) {
 }
 func (p *Plan) blocked() error {
 	sort.SliceStable(p.Report.Blockers, func(i, j int) bool { return p.Report.Blockers[i].Path < p.Report.Blockers[j].Path })
-	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(p.Report.Blockers)))
+	files := 1
+	for i := 1; i < len(p.Report.Blockers); i++ {
+		if p.Report.Blockers[i-1].Path != p.Report.Blockers[i].Path {
+			files++
+		}
+	}
+	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion; see each file's next action", files))
 }
 func (p *Plan) change(name string, data []byte, mode uint32) {
 	p.recordChange(name, data, mode, false)

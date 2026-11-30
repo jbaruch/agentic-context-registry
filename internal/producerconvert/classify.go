@@ -44,11 +44,18 @@ func sourceLine(data []byte, offset int) int {
 }
 
 // Operation diagnostics carry locations, never the matched text.
-func operationLines(data []byte, retiredCode []byte) []int {
-	var lines []int
+type sourceSpan struct{ start, end int }
+
+func operationSpans(data []byte, retiredCode []byte, base int) []sourceSpan {
+	var spans []sourceSpan
 	add := func(body []byte, pattern *regexp.Regexp) {
 		for _, match := range pattern.FindAllIndex(body, -1) {
-			lines = append(lines, sourceLine(body, match[1]-1))
+			// Patterns may consume delimiters. Anchor the diagnostic on the
+			// operation itself, not unchanged whitespace around it.
+			const delim = " \t\r\n;&|()`\"'"
+			start := match[1] - len(bytes.TrimLeft(body[match[0]:match[1]], delim))
+			end := start + len(bytes.TrimRight(body[start:match[1]], delim))
+			spans = append(spans, sourceSpan{base + start, base + end})
 		}
 	}
 	masked := bytes.Clone(data)
@@ -59,6 +66,14 @@ func operationLines(data []byte, retiredCode []byte) []int {
 		add(masked, rule.pattern)
 	}
 	add(retiredCode, retiredMetadataDirectory)
+	return spans
+}
+
+func operationLines(data []byte) []int {
+	var lines []int
+	for _, span := range operationSpans(data, data, 0) {
+		lines = append(lines, sourceLine(data, span.end-1))
+	}
 	slices.Sort(lines)
 	return slices.Compact(lines)
 }

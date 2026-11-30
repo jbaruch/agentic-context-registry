@@ -7,8 +7,8 @@ import (
 
 // markdownCode returns the literal code a Markdown instruction asks a reader to
 // run: fenced code blocks, indented code blocks and inline code spans holding a
-// command with arguments. Prose, links and single-name spans such as
-// `.tessl-plugin` stay ordinary content. List items are followed far enough to
+// command with arguments. In stamped history, keep even single-name spans
+// unless their context establishes an inert mention. List items are followed far enough to
 // keep their continuation paragraphs out of the indented form; block quotes and
 // raw HTML are not interpreted.
 func markdownCode(data []byte, released bool) []byte {
@@ -20,9 +20,16 @@ func markdownCode(data []byte, released bool) []byte {
 	quoted := false
 	var items []int // content columns of the open list items
 	indented, blockStart := false, true
-	offset := 0
+	offset, inlineStart := 0, -1
+	flushInline := func(end int) {
+		if inlineStart >= 0 {
+			projectInlineCode(data[inlineStart:end], code[inlineStart:end], released)
+			inlineStart = -1
+		}
+	}
 	for _, raw := range bytes.Split(data, []byte("\n")) {
-		projected := code[offset : offset+len(raw)]
+		start := offset
+		projected := code[start : start+len(raw)]
 		offset += len(raw) + 1
 		line := bytes.TrimRight(raw, "\r")
 		content := bytes.TrimLeft(line, " \t")
@@ -49,6 +56,7 @@ func markdownCode(data []byte, released bool) []byte {
 			indented = false
 		}
 		if len(content) == 0 {
+			flushInline(start)
 			blockStart, quoted = true, false
 			continue
 		}
@@ -58,20 +66,24 @@ func markdownCode(data []byte, released bool) []byte {
 		base := listColumn(items)
 		if indent-base <= 3 {
 			if opened := openFence(content); opened != nil {
+				flushInline(start)
 				fence = opened
 				continue
 			}
 		}
 		if blockStart && indent >= base+4 {
+			flushInline(start)
 			indented, blockStart = true, false
 			copy(projected, line)
 			continue
 		}
 		if thematicBreak(content) {
+			flushInline(start)
 			blockStart = true
 			continue
 		}
 		if width := listMarker(content); width > 0 {
+			flushInline(start)
 			items = append(items, indent+width)
 			content = content[min(width, len(content)):]
 			if opened := openFence(content); opened != nil {
@@ -80,6 +92,7 @@ func markdownCode(data []byte, released bool) []byte {
 			}
 		}
 		if bytes.HasPrefix(content, []byte(">")) {
+			flushInline(start)
 			quoted, blockStart = true, true
 			continue
 		}
@@ -89,6 +102,7 @@ func markdownCode(data []byte, released bool) []byte {
 		}
 		quoted = false
 		if end := rawHTMLEnd(content); end != nil {
+			flushInline(start)
 			if !bytes.Contains(bytes.ToLower(content), end) {
 				htmlEnd = end
 			}
@@ -96,8 +110,17 @@ func markdownCode(data []byte, released bool) []byte {
 			continue
 		}
 		blockStart = heading(content)
-		inlineCommands(content, projected[len(line)-len(content):], released)
+		if blockStart {
+			flushInline(start)
+		}
+		if inlineStart < 0 {
+			inlineStart = start + len(line) - len(content)
+		}
+		if blockStart {
+			flushInline(start + len(line))
+		}
 	}
+	flushInline(len(data))
 	return code
 }
 
@@ -222,11 +245,26 @@ func listMarker(content []byte) int {
 	return n + max(spaces, 1)
 }
 
-// A code span is an operation when it holds more than one word. A lone path or
-// name is a mention that stays with the prose around it.
-var invocationLead = regexp.MustCompile(`(?i)\b(?:run|execute|invoke|enter|use|type|call|command|setup|example)[ \t]*:?[ \t]*$`)
+// A release stamp does not make runnable code historical. Recognize only
+// bounded prose roles for inert references, not verbs that introduce commands.
+// An unrecognized span goes through the ordinary operation and owned-path
+// checks instead of being silently preserved.
+var historicalList = regexp.MustCompile("(?is)^Used `[^`]+`(?:,\\s*(?:and\\s+)?(?:`[^`]+`|[^\\s,`]+))+ in earlier releases\\.$")
+var historicalRoles = []struct {
+	before, after *regexp.Regexp
+	namesOnly     bool
+}{
+	{regexp.MustCompile(`(?i)\b(?:limit|under the [\d,]+)\s+$`), regexp.MustCompile(`(?i)^\s+(?:recommended changed|recommends)\.`), false},
+	{regexp.MustCompile(`(?i)\bfiles\s+$`), regexp.MustCompile(`(?i)^\s+regenerates\s*\(`), false},
+	{regexp.MustCompile(`(?i)\b(?:previously used|with the plugin-mount path)\s+$`), regexp.MustCompile(`^\.`), true},
+	{regexp.MustCompile(`(?i)\bonly\s+$`), regexp.MustCompile(`(?i)^\s+stays committed[.;]`), true},
+	{regexp.MustCompile(`(?i)\bsecret is scoped to\s+$`), regexp.MustCompile(`(?i)^\s+rather than\s+`), true},
+	{regexp.MustCompile(`(?i)^migrate the manifest from the legacy\s+$`), regexp.MustCompile(`(?i)^\s+to the \w+ plugin form \(`), true},
+	{regexp.MustCompile(`(?i)^migrate the manifest from the legacy [^\n]+ plugin form \($`), regexp.MustCompile(`^\)\.`), true},
+}
 
-func inlineCommands(line, projected []byte, released bool) {
+func projectInlineCode(line, projected []byte, released bool) {
+	inertList := released && historicalList.Match(bytes.TrimSpace(line))
 	for i := 0; i < len(line); {
 		if line[i] != '`' {
 			i++
@@ -256,13 +294,29 @@ func inlineCommands(line, projected []byte, released bool) {
 			continue
 		}
 		span := bytes.TrimSpace(line[start:end])
-		before, after := line[:i], line[end+n:]
-		invoked := invocationLead.Match(before)
-		standalone := len(bytes.TrimSpace(before)) == 0 && len(bytes.Trim(after, " \t.!")) == 0
-		// A released section can name a past command in prose. Fences and
-		// explicit inline invocations are still operational, even in history.
-		if bytes.ContainsAny(span, " \t") && (!released || invoked || standalone) || released && invoked && bytes.ContainsRune(span, '/') {
+		arguments := bytes.ContainsAny(span, " \t\r\n")
+		inert := inertList
+		if released && !inert {
+			for _, role := range historicalRoles {
+				if (!role.namesOnly || !arguments) && role.before.Match(line[:i]) && role.after.Match(line[end+n:]) {
+					inert = true
+					break
+				}
+			}
+		}
+		if released && !inert || !released && arguments {
 			copy(projected[i:end+n], line[i:end+n])
+			if released {
+				// The closing delimiter is not part of a bare command.
+				blankText(projected[end : end+n])
+			}
+			// CommonMark renders a line ending inside a code span as a space.
+			// Leave byte offsets unchanged so diagnostics can use the source.
+			for j := start; j < end; j++ {
+				if projected[j] == '\r' || projected[j] == '\n' {
+					projected[j] = ' '
+				}
+			}
 		}
 		i = end + n
 	}
