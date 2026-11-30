@@ -55,7 +55,7 @@ func (r *shellRegion) bindings(inherited shellBindings) shellBindings {
 				}
 				head = word.value
 				switch head {
-				case "alias", "unalias", "hash", "enable", ".", "source", "eval":
+				case "alias", "unalias", "hash", "enable", ".", "source", "eval", "builtin":
 					b.path, b.startup = true, true
 				}
 				continue
