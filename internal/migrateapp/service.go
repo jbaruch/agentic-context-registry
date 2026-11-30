@@ -338,7 +338,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		refuse := func(blocker migrate.Blocker, err error) (migrate.MigrationReport, error) {
 			report.FinalizationReady = false
 			report.Blockers = append(report.Blockers, blocker)
-			report.Retained = append(finalizationRetentions(inventory, accepted), finalizePlan.Retained...)
+			report.Retained = finalizationRetentions(inventory, accepted, finalizePlan.Retained)
 			migrate.SortMigrationReport(&report)
 			return report, err
 		}
@@ -357,11 +357,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			acceptanceCopy := offered
 			report.Acceptance = &acceptanceCopy
 		}
+		reviewable := offered.Grants()
 		staleAcceptance := false
 		switch {
 		case options.AcceptReviewedChanges == "":
 		case offered.Token != "" && options.AcceptReviewedChanges == offered.Token:
-			accepted = offered.Grants()
+			accepted = reviewable
 			report.AcceptedChanges = append([]migrate.AcceptedChange{}, offered.Changes...)
 		default:
 			staleAcceptance = true
@@ -386,13 +387,13 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}, err)
 		}
 		finalizePlan = plan
-		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(inventory, report.EffectiveDiffs, accepted)...), planBlockers...)
+		report.Blockers = append(append([]migrate.Blocker{}, coverageBlockers(inventory, report.EffectiveDiffs, accepted, reviewable)...), planBlockers...)
 		if staleAcceptance {
 			report.Blockers = append(report.Blockers, staleAcceptanceBlocker(offered))
 		}
 		report.FinalizationReady = finalizationReady(inventory, report.EffectiveDiffs, accepted) && len(planBlockers) == 0 && !staleAcceptance
 		if !report.FinalizationReady {
-			report.Retained = append(finalizationRetentions(inventory, accepted), finalizePlan.Retained...)
+			report.Retained = finalizationRetentions(inventory, accepted, finalizePlan.Retained)
 			migrate.SortMigrationReport(&report)
 			return report, &Error{
 				Code:       "finalization_blocked",
@@ -580,13 +581,30 @@ func blockedFinalizationRemedy(blockers []migrate.Blocker) string {
 	return ""
 }
 
-func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedSet) []migrate.RetentionRecord {
+func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedSet, planned []migrate.RetentionRecord) []migrate.RetentionRecord {
 	var retained []migrate.RetentionRecord
+	seenRecords := make(map[migrate.RetentionRecord]bool, len(planned))
+	seenPaths := make(map[string]bool, len(planned))
+	// A host can contain distinct planned retentions. Suppress inventory fallbacks by path.
+	for _, record := range planned {
+		if seenRecords[record] {
+			continue
+		}
+		seenRecords[record] = true
+		seenPaths[record.Path] = true
+		retained = append(retained, record)
+	}
+	addFallback := func(record migrate.RetentionRecord) {
+		if !seenPaths[record.Path] {
+			seenPaths[record.Path] = true
+			retained = append(retained, record)
+		}
+	}
 	for _, record := range inventory.Ambiguous {
-		retained = append(retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
+		addFallback(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
 	for _, record := range inventory.Unsupported {
-		retained = append(retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
+		addFallback(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
 	for _, pkg := range inventory.Packages {
 		for _, artifact := range pkg.Artifacts {
@@ -594,7 +612,7 @@ func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedS
 				continue
 			}
 			for _, native := range artifact.Natives {
-				retained = append(retained, migrate.RetentionRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Reason: artifact.Classification})
+				addFallback(migrate.RetentionRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Reason: artifact.Classification})
 			}
 		}
 	}

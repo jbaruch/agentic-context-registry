@@ -33,7 +33,9 @@ const (
 // accepted suppresses exactly the two blockers a reviewed-change acceptance
 // answers, artifact by artifact: the artifact's own lossy report and its
 // effective difference. Every other gate here is untouched by acceptance.
-func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, accepted migrate.AcceptedSet) []migrate.Blocker {
+// reviewable is the offered token's coverage. CompareEffective reports at
+// most one difference per artifact, so that coverage also scopes the remedy.
+func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, accepted, reviewable migrate.AcceptedSet) []migrate.Blocker {
 	var blockers []migrate.Blocker
 	for _, agent := range inventory.Agents {
 		if agent.Covered {
@@ -70,7 +72,6 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 					Code: blockerLossyArtifact, Kind: artifact.Kind, ID: id, Detail: strings.Join(artifact.Lossy, ", "),
 					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize",
 				})
-				continue
 			}
 			if artifact.Classification == "ambiguous" {
 				blockers = append(blockers, migrate.Blocker{
@@ -84,23 +85,16 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 		if accepted.Covers(diff.Package, diff.Kind, diff.ID) {
 			continue
 		}
+		remedy := "ACR's realization differs from Tessl's for this artifact; reconcile the difference before finalizing"
+		if reviewable.Covers(diff.Package, diff.Kind, diff.ID) {
+			remedy += ", or accept the reviewed change with 'acr migrate tessl --finalize --accept-reviewed-changes <token>' using the token this report's acceptance block carries"
+		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerEffectiveDiff, Kind: diff.Kind, ID: diff.Package + "/" + diff.Kind + "/" + diff.ID, Detail: diff.Reason,
-			Remedy: acceptanceRemedy(diff.Reason),
+			Remedy: remedy,
 		})
 	}
 	return blockers
-}
-
-// acceptanceRemedy names the acceptance path for a difference an operator may
-// review and accept, and keeps the reconcile-only remedy for one that has no
-// replacement to review.
-func acceptanceRemedy(reason string) string {
-	const reconcile = "ACR's realization differs from Tessl's for this artifact; reconcile the difference before finalizing"
-	if !migrate.AcceptableDiff(reason) {
-		return reconcile
-	}
-	return reconcile + ", or accept the reviewed change with 'acr migrate tessl --finalize --accept-reviewed-changes <token>' using the token this report's acceptance block carries"
 }
 
 // staleAcceptanceBlocker refuses evidence that does not describe this project.

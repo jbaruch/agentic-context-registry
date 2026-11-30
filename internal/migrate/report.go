@@ -294,8 +294,31 @@ func FormatCoexistenceText(report MigrationReport) string {
 		if len(report.Retained) == 0 {
 			builder.WriteString("  (none)\n")
 		}
+		retainedByPath := make(map[string][]RetentionRecord)
 		for _, item := range report.Retained {
-			fmt.Fprintf(&builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
+			retainedByPath[item.Path] = append(retainedByPath[item.Path], item)
+		}
+		for _, item := range report.Retained {
+			entries := retainedByPath[item.Path]
+			delete(retainedByPath, item.Path)
+			switch len(entries) {
+			case 0:
+				continue
+			case 1:
+				fmt.Fprintf(&builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
+			default:
+				fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(item.Path))
+				for index, entry := range entries {
+					fmt.Fprintf(&builder, "    [%d] ", index+1)
+					if entry.Kind != "" {
+						fmt.Fprintf(&builder, "%s ", entry.Kind)
+					}
+					if entry.ID != "" {
+						fmt.Fprintf(&builder, "%s  ", DiagnosticToken(entry.ID))
+					}
+					fmt.Fprintln(&builder, entry.Reason)
+				}
+			}
 		}
 		builder.WriteString("\nStale tracked references\n")
 		if len(report.StaleReferences) == 0 {
@@ -396,7 +419,10 @@ func writeAcceptanceSections(builder *strings.Builder, report MigrationReport) {
 	for _, change := range report.Acceptance.Changes {
 		fmt.Fprintf(builder, "  %s %s %s  %s\n", DiagnosticToken(change.Package), change.Kind, DiagnosticToken(change.ID), change.Reason)
 	}
-	builder.WriteString("  Review each change, then re-run with --accept-reviewed-changes <token> to finalize against exactly this evidence.\n")
+	if len(report.AcceptedChanges) == 0 {
+		builder.WriteString("  Review each change, then rerun with --accept-reviewed-changes <token> to accept them.\n")
+	}
+	builder.WriteString("  The token accepts only the listed changes. Blockers outside that acceptance still prevent finalization.\n")
 }
 
 func writeOwnershipSection(builder *strings.Builder, title string, records []OwnershipRecord) {

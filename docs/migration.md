@@ -24,7 +24,7 @@ A replacement package that intentionally differs from the Tessl original is fina
 
 A `--finalize --dry-run` preview reports an `acceptance` bundle. `bindings[]` carries, per mapped package, the installed Tessl package's own evidence digest and version, and the replacement's source, requested ref, resolved commit, and resolved content hash. `changes[]` carries every reviewable difference with its reason, its dropped behaviour, and both digests. `token` is the SHA-256 of that bundle, prefixed `acr-accept-1:`.
 
-Re-running with `--accept-reviewed-changes TOKEN` recomputes the bundle from the project's current state and compares. An exact match accepts exactly the listed differences; any other value is refused with an `acceptance-stale` blocker. `--accept-reviewed-changes` requires `--finalize`, and `--non-interactive` never stands in for it.
+Re-running with `--accept-reviewed-changes TOKEN` recomputes the bundle from the project's current state and compares. An exact match accepts exactly the listed differences; any other value is refused with an `acceptance-stale` blocker. A matching token does not clear blockers outside those changes. Resolve any remaining blockers before finalizing. `--accept-reviewed-changes` requires `--finalize`, and `--non-interactive` never stands in for it.
 
 The token binds evidence, not project identity. There is no project identifier in the bundle, so two projects whose installed package, mapping, resolution and differences are all identical share one token and each accepts the other's — they reviewed the same evidence and reached the same review. What invalidates a token is a change to the evidence itself:
 
