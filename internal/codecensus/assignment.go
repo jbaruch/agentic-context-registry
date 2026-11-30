@@ -4,148 +4,53 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 )
 
-type capture struct {
-	value    *node
-	retained bool    // referenced in a closure formed in this scope
-	earlier  []*node // cells retained by closures from preceding select cases
+type operands struct {
+	reads   map[types.Object][]*node
+	effects map[types.Object][]*node
 }
 
-func (cell *capture) write(v *node) {
-	cell.value.edges = append(cell.value.edges, v)
-	for _, earlier := range cell.earlier {
-		earlier.edges = append(earlier.edges, v)
-	}
-}
-
-func (cell *capture) snapshot(replacements map[*node]*node) *node {
-	fork := join(slices.Clone(cell.value.edges)...)
-	replacements[cell.value] = fork
-	// A preceding select can leave retained case cells in an environment join.
-	for _, earlier := range cell.earlier {
-		replacements[earlier] = join(slices.Clone(earlier.edges)...)
-	}
-	return fork
-}
-
-// Copy only paths to the captured cells. A control-flow join can reach a
-// live cell indirectly or through a cycle. Unrelated nodes, including the
-// parameter and result summaries populated after traversal, stay shared.
-func rebindCapturePaths(roots []*node, replacements map[*node]*node) {
-	if len(replacements) == 0 {
-		return
-	}
-	parents := map[*node][]*node{}
-	var index func(*node)
-	index = func(n *node) {
-		if _, seen := parents[n]; n == nil || seen {
-			return
-		}
-		parents[n] = nil
-		for _, edge := range n.edges {
-			if edge != nil {
-				index(edge)
-				parents[edge] = append(parents[edge], n)
-			}
-		}
-	}
-	affected := make([]*node, 0, len(replacements))
-	for cell := range replacements {
-		affected = append(affected, cell)
-		index(cell)
-	}
-	for _, root := range roots {
-		index(root)
-	}
-	for i := 0; i < len(affected); i++ {
-		for _, parent := range parents[affected[i]] {
-			if replacements[parent] == nil {
-				clone := *parent
-				clone.edges = slices.Clone(parent.edges)
-				replacements[parent] = &clone
-				affected = append(affected, parent)
-			}
-		}
-	}
-	for _, original := range affected {
-		rebindEdges(replacements[original], replacements)
-	}
-}
-
-func rebindEdges(n *node, replacements map[*node]*node) {
-	for i, edge := range n.edges {
-		if replacement := replacements[edge]; replacement != nil {
-			n.edges[i] = replacement
-		}
-	}
-}
-
-// Operand reads retain their value dependency and any capture cell introduced
-// while evaluating sibling operands. Go does not order ordinary variable reads
-// relative to independent calls. A shallow env copy, or storing a callee node
-// before an argument creates its capture, would lose that possible dependency.
+// Ordinary reads may float relative to sibling operand calls. Collect the
+// lexical versions those calls can produce, not the live capture summaries.
 func (c *census) beginOperands() func() {
-	outer := c.operandReads
-	reads := map[types.Object][]*node{}
-	c.operandReads = reads
+	outer := c.operands
+	group := &operands{reads: map[types.Object][]*node{}}
+	if outer != nil {
+		group.effects = outer.effects
+	} else {
+		group.effects = map[types.Object][]*node{}
+	}
+	c.operands = group
 	return func() {
-		for obj, nodes := range reads {
-			if cell := c.captures[obj]; cell != nil {
-				for _, read := range nodes {
-					read.edges = append(read.edges, cell.value)
-				}
-			}
-			// A capture may be introduced by a later operand in the enclosing
-			// assignment, after this nested call has finished evaluation.
-			if outer != nil {
-				outer[obj] = append(outer[obj], nodes...)
+		for obj, reads := range group.reads {
+			for _, read := range reads {
+				read.edges = append(read.edges, group.effects[obj]...)
 			}
 		}
-		c.operandReads = outer
+		c.operands = outer
 	}
 }
 
 func (c *census) readOperand(obj types.Object, current *node) *node {
-	if c.operandReads == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
+	if c.operands == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
 		return current
 	}
 	read := join(current)
-	c.operandReads[obj] = append(c.operandReads[obj], read)
+	c.operands.reads[obj] = append(c.operands.reads[obj], read)
 	return read
 }
 
-// Select orders whole communication operands. Keep the possible reads within
-// this expression, but stop later operands and selected cases from adding to
-// them. Escaping closure bodies have their own read scopes and stay live.
-func (c *census) selectOperand(e ast.Expr, env environment) {
-	finish := c.beginOperands()
-	reads := c.operandReads
-	c.expr(e, env)
-	finish()
-	replacements := map[*node]*node{}
-	var roots []*node
-	for obj, nodes := range reads {
-		if cell := c.captures[obj]; cell != nil {
-			cell.snapshot(replacements)
-		}
-		for _, read := range nodes {
-			roots = append(roots, read.edges...)
-		}
+func (c *census) setLocal(env *scope, obj types.Object, v *node) {
+	if before := env.values[obj]; c.operands != nil && before != nil && before != v {
+		c.operands.effects[obj] = append(c.operands.effects[obj], before, v)
 	}
-	rebindCapturePaths(roots, replacements)
-	for _, nodes := range reads {
-		for _, read := range nodes {
-			rebindEdges(read, replacements)
-		}
-	}
+	env.values[obj] = v
 }
 
 // assignmentTarget is an evaluated destination, not syntax to revisit. read is
 // the dependency observed while evaluating it; object/field identify supported
-// writes. The graph's shared field/capture summaries keep their existing joins.
-// A snapshot of the environment alone would still share those mutable nodes.
+// writes. The graph's shared field summaries keep their existing joins.
 type assignmentTarget struct {
 	pos     token.Pos
 	object  types.Object
@@ -154,7 +59,7 @@ type assignmentTarget struct {
 	tracked bool
 }
 
-func (c *census) assignmentTarget(lhs ast.Expr, env environment) assignmentTarget {
+func (c *census) assignmentTarget(lhs ast.Expr, env *scope) assignmentTarget {
 	lhs = ast.Unparen(lhs)
 	target := assignmentTarget{
 		pos:     lhs.Pos(),
@@ -181,7 +86,7 @@ func (c *census) assignmentTarget(lhs ast.Expr, env environment) assignmentTarge
 	return target
 }
 
-func (c *census) assignmentTargets(lhs []ast.Expr, env environment) []assignmentTarget {
+func (c *census) assignmentTargets(lhs []ast.Expr, env *scope) []assignmentTarget {
 	targets := make([]assignmentTarget, len(lhs))
 	for i, expr := range lhs {
 		targets[i] = c.assignmentTarget(expr, env)
@@ -189,7 +94,7 @@ func (c *census) assignmentTargets(lhs []ast.Expr, env environment) []assignment
 	return targets
 }
 
-func (c *census) writeAssignments(targets []assignmentTarget, values []*node, env environment, compound bool) {
+func (c *census) writeAssignments(targets []assignmentTarget, values []*node, env *scope, compound bool) {
 	values = unpackResults(values, len(targets))
 	for i, target := range targets {
 		v := unknown(target.pos)
@@ -202,7 +107,7 @@ func (c *census) writeAssignments(targets []assignmentTarget, values []*node, en
 
 // No expression evaluation belongs here: writes run only after operand
 // evaluation. Shared graph joins do not erase an already evaluated dependency.
-func (c *census) writeAssignment(target assignmentTarget, v *node, env environment, compound bool) {
+func (c *census) writeAssignment(target assignmentTarget, v *node, env *scope, compound bool) {
 	if !target.tracked {
 		return
 	}
@@ -213,19 +118,22 @@ func (c *census) writeAssignment(target assignmentTarget, v *node, env environme
 		v = join(v, unknown(c.jump))
 	}
 	if obj := target.object; obj != nil {
-		if cell := c.captures[obj]; cell != nil {
-			cell.write(v)
-			env[obj] = cell.value
-		} else if isGlobalVariable(obj) {
+		if isGlobalVariable(obj) {
 			n := c.globals[obj]
 			if n == nil {
 				n = &node{}
 				c.globals[obj] = n
 			}
 			n.edges = append(n.edges, v)
-			env[obj] = n
+			env.values[obj] = n
 		} else {
-			env[obj] = v
+			if live, weak := env.captures[obj]; weak {
+				for _, reader := range live.readers {
+					reader.edges = append(reader.edges, v)
+				}
+				v = join(env.values[obj], v)
+			}
+			c.setLocal(env, obj, v)
 		}
 	} else if target.field != nil {
 		target.field.edges = append(target.field.edges, v)
@@ -236,7 +144,7 @@ func (c *census) writeAssignment(target assignmentTarget, v *node, env environme
 	}
 }
 
-func (c *census) assign(lhs ast.Expr, v *node, env environment, compound bool) {
+func (c *census) assign(lhs ast.Expr, v *node, env *scope, compound bool) {
 	finish := c.beginOperands()
 	target := c.assignmentTarget(lhs, env)
 	finish()
@@ -251,8 +159,8 @@ func isGlobalVariable(obj types.Object) bool {
 }
 
 // Statement operands close dependencies before any following body or write.
-// A nested call contributes its reads to this phase without re-evaluation.
-func (c *census) statementOperands(env environment, expressions ...ast.Expr) {
+// A nested call may add effects here, but its argument reads are consumed.
+func (c *census) statementOperands(env *scope, expressions ...ast.Expr) {
 	finish := c.beginOperands()
 	for _, expression := range expressions {
 		c.expr(expression, env)

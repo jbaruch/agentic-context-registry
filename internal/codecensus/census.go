@@ -6,6 +6,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"sort"
 )
 
@@ -57,6 +59,24 @@ type node struct {
 }
 type environment map[types.Object]*node
 
+type capture struct {
+	readers []*node
+	delayed []delayedWrite
+}
+
+// A delayed body can write live storage without executing at formation.
+type delayedWrite struct {
+	function *types.Signature
+	value    *node
+}
+
+// Fork lexical values and the set of live readers that can be reached on the
+// path. The live reader nodes themselves are shared by paths after creation.
+type scope struct {
+	values   environment
+	captures map[types.Object]capture
+}
+
 type invocation struct {
 	function     *node
 	args         []*node
@@ -67,20 +87,20 @@ type invocation struct {
 }
 
 type census struct {
-	operandReads  map[types.Object][]*node
+	operands      *operands
 	calls         []invocation
-	loopContinues []*[]environment
-	breakExits    []*[]environment
+	loopContinues []*[]*scope
+	breakExits    []*[]*scope
+	returnExits   *[]*scope
 	jump          token.Pos
 	*sourceImporter
-	captures map[types.Object]*capture
-	fields   map[types.Object]*node
-	params   map[types.Object]*node
-	results  map[*types.Signature][]*node
-	bodies   map[*types.Signature]bool
-	current  *types.Signature
-	funcs    map[*types.Func]bool
-	globals  environment
+	fields  map[types.Object]*node
+	params  map[types.Object]*node
+	results map[*types.Signature][]*node
+	bodies  map[*types.Signature]bool
+	current *types.Signature
+	funcs   map[*types.Func]bool
+	globals environment
 }
 
 // Analyze checks supplied source bodies. Constants, lexical local assignments,
@@ -93,7 +113,8 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	c := &census{sourceImporter: parsed, captures: map[types.Object]*capture{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, bodies: map[*types.Signature]bool{}, funcs: map[*types.Func]bool{}, globals: environment{}}
+	c := &census{sourceImporter: parsed, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, bodies: map[*types.Signature]bool{}, funcs: map[*types.Func]bool{}, globals: environment{}}
+	globals := &scope{values: c.globals, captures: map[types.Object]capture{}}
 	for _, files := range c.files {
 		for _, file := range files {
 			for _, decl := range file.Decls {
@@ -118,7 +139,7 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 				if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.VAR {
 					for _, spec := range d.Specs {
 						if len(spec.(*ast.ValueSpec).Values) == 0 {
-							c.declaration(&ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{spec}}, c.globals)
+							c.declaration(&ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{spec}}, globals)
 						}
 					}
 				}
@@ -127,21 +148,21 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 	}
 	for _, init := range c.initializers {
 		finish := c.beginOperands()
-		values := unpackResults([]*node{c.expr(init.Rhs, c.globals)}, len(init.Lhs))
+		values := unpackResults([]*node{c.expr(init.Rhs, globals)}, len(init.Lhs))
 		finish()
 		for i, obj := range init.Lhs {
 			v := unknown(init.Rhs.Pos())
 			if i < len(values) {
 				v = values[i]
 			}
-			c.writeAssignment(assignmentTarget{pos: obj.Pos(), object: obj, tracked: isString(obj.Type()) || isFunction(obj.Type())}, v, c.globals, false)
+			c.writeAssignment(assignmentTarget{pos: obj.Pos(), object: obj, tracked: isString(obj.Type()) || isFunction(obj.Type())}, v, globals, false)
 		}
 	}
 	for _, files := range c.files {
 		for _, file := range files {
 			for _, decl := range file.Decls {
 				if f, ok := decl.(*ast.FuncDecl); ok && f.Body != nil {
-					c.functionBody(f.Body, c.info.Defs[f.Name].Type().(*types.Signature), c.globals)
+					c.functionBody(f.Body, c.info.Defs[f.Name].Type().(*types.Signature), globals.fork(), nil)
 				}
 			}
 		}
@@ -296,21 +317,45 @@ func (c *census) resolve(n *node, seen map[*node]bool) []value {
 func unknown(pos token.Pos) *node              { return &node{values: []value{{pos: pos, unknown: true}}} }
 func literal(text string, pos token.Pos) *node { return &node{values: []value{{text: text, pos: pos}}} }
 func join(nodes ...*node) *node                { return &node{edges: nodes} }
-func copyEnv(env environment) environment {
-	copy := environment{}
-	for k, v := range env {
-		copy[k] = v
-	}
-	return copy
+func (env *scope) fork() *scope {
+	return &scope{values: maps.Clone(env.values), captures: maps.Clone(env.captures)}
 }
-func mergeEnv(dst environment, branches ...environment) {
-	for _, branch := range branches {
-		for key, v := range branch {
-			if old := dst[key]; old != v {
-				dst[key] = join(old, v)
+
+// Keep only bindings already in scope and use only the supplied continuations.
+func (env *scope) joinPaths(paths ...*scope) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for obj := range env.values {
+		v := paths[0].values[obj]
+		var live capture
+		var weak bool
+		for i, path := range paths {
+			if next := path.values[obj]; i > 0 && next != v {
+				v = join(v, next)
+			}
+			if captured, ok := path.captures[obj]; ok {
+				weak = true
+				for _, reader := range captured.readers {
+					if !slices.Contains(live.readers, reader) {
+						live.readers = append(live.readers, reader)
+					}
+				}
+				for _, writes := range captured.delayed {
+					if !slices.Contains(live.delayed, writes) {
+						live.delayed = append(live.delayed, writes)
+					}
+				}
 			}
 		}
+		env.values[obj] = v
+		if weak {
+			env.captures[obj] = live
+		} else {
+			delete(env.captures, obj)
+		}
 	}
+	return true
 }
 func (c *census) field(obj types.Object) *node {
 	if c.fields[obj] == nil {
@@ -332,7 +377,7 @@ func isString(t types.Type) bool {
 	return ok && b.Info()&types.IsString != 0
 }
 
-func (c *census) expr(e ast.Expr, env environment) *node {
+func (c *census) expr(e ast.Expr, env *scope) *node {
 	if e == nil {
 		return nil
 	}
@@ -342,7 +387,7 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 	switch e := e.(type) {
 	case *ast.Ident:
 		obj := c.object(e)
-		if n := env[obj]; n != nil {
+		if n := env.values[obj]; n != nil {
 			return c.readOperand(obj, n)
 		}
 		if p := c.params[obj]; p != nil {
@@ -405,12 +450,11 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 			// destination once, then attach uncertainty to that destination.
 			target := c.assignmentTarget(e.X, env)
 			if obj := target.object; obj != nil && !isGlobalVariable(obj) {
-				// Escape uncertainty outlives ordinary replacement. Reuse the
-				// lexical cell used for captures, without interpreting aliases.
-				if c.captures[obj] == nil {
-					c.captures[obj] = &capture{value: join(env[obj])}
+				// Escape uncertainty outlives ordinary replacement on this path.
+				// Keep subsequent writes weak without interpreting aliases.
+				if _, captured := env.captures[obj]; !captured {
+					env.captures[obj] = capture{}
 				}
-				env[obj] = c.captures[obj].value
 			}
 			c.writeAssignment(target, unknown(e.Pos()), env, false)
 			return target.read
@@ -432,13 +476,7 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 	case *ast.TypeAssertExpr:
 		c.expr(e.X, env)
 	case *ast.FuncLit:
-		// A literal that is not called here keeps its live captures. Its
-		// body reads do not occur in the enclosing operand evaluation.
-		outer := c.operandReads
-		c.operandReads = nil
-		fun := c.funcLiteral(e, env)
-		c.operandReads = outer
-		return fun
+		return c.funcLiteral(e, env, false)
 	case *ast.KeyValueExpr:
 		c.expr(e.Key, env)
 		c.expr(e.Value, env)
@@ -446,9 +484,20 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 	return unknown(e.Pos())
 }
 
-func (c *census) call(e *ast.CallExpr, env environment, immediate bool) *node {
+func (c *census) call(e *ast.CallExpr, env *scope, immediate bool) *node {
+	if c.info.Types[e.Fun].IsType() && len(e.Args) == 1 {
+		// A conversion is an expression, not an invocation boundary.
+		arg := c.expr(e.Args[0], env)
+		dst, src := c.info.TypeOf(e), c.info.TypeOf(e.Args[0])
+		if (isString(dst) && isString(src)) || (isFunction(dst) && isFunction(src)) {
+			return arg
+		}
+		// Legal aggregate conversions connect type fields, even when the
+		// converted value is subsequently forwarded through another helper.
+		c.convertFields(dst, src, false, map[[2]types.Type]bool{})
+		return unknown(e.Pos())
+	}
 	finish := c.beginOperands()
-	defer finish()
 	// Evaluate calls inside the function operand before argument calls.
 	// Ordinary reads retain possible capture effects through this phase.
 	var fun *node
@@ -465,26 +514,30 @@ func (c *census) call(e *ast.CallExpr, env environment, immediate bool) *node {
 			callee = ast.Unparen(conv.Args[0])
 		}
 	}
-	if lit, ok := callee.(*ast.FuncLit); immediate && ok {
-		fun = c.funcLiteral(lit, env)
-	} else {
+	lit, direct := callee.(*ast.FuncLit)
+	direct = immediate && direct
+	if !direct {
 		fun = c.expr(e.Fun, env)
 	}
 	args := make([]*node, len(e.Args))
 	for i, arg := range e.Args {
 		args[i] = c.expr(arg, env)
 	}
-	if c.info.Types[e.Fun].IsType() && len(args) == 1 {
-		if isString(c.info.TypeOf(e)) && isString(c.info.TypeOf(e.Args[0])) {
-			return args[0]
+	finish()
+	if direct {
+		fun = c.funcLiteral(lit, env, true)
+	} else if immediate && len(env.captures) != 0 {
+		// Preserve known writes through lexical function values. Forming a
+		// literal (or passing it to go/defer) does not execute those writes.
+		for _, fn := range functionValues(fun, map[*node]bool{}) {
+			for obj, live := range env.captures {
+				for _, write := range live.delayed {
+					if write.function == fn.signature {
+						c.setLocal(env, obj, join(env.values[obj], write.value))
+					}
+				}
+			}
 		}
-		if isFunction(c.info.TypeOf(e)) && isFunction(c.info.TypeOf(e.Args[0])) {
-			return args[0]
-		}
-		// Legal aggregate conversions connect type fields, even when the
-		// converted value is subsequently forwarded through another helper.
-		c.convertFields(c.info.TypeOf(e), c.info.TypeOf(e.Args[0]), false, map[[2]types.Type]bool{})
-		return unknown(e.Pos())
 	}
 	if len(e.Args) == 1 && e.Ellipsis == token.NoPos && args[0] != nil && len(args[0].slots) > 1 {
 		args = args[0].slots
@@ -510,33 +563,75 @@ func (c *census) call(e *ast.CallExpr, env environment, immediate bool) *node {
 	return result
 }
 
-func (c *census) funcLiteral(e *ast.FuncLit, env environment) *node {
-	// Closures capture variable cells, not the value at their declaration.
-	ast.Inspect(e.Body, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		obj := c.info.Uses[id]
-		if current := env[obj]; current != nil && !isGlobalVariable(obj) {
-			cell := c.captures[obj]
-			if cell == nil {
-				cell = &capture{value: join(current)}
-				c.captures[obj] = cell
-			}
-			cell.retained = true
-			env[obj] = cell.value
-		}
-		return true
-	})
+func (c *census) funcLiteral(e *ast.FuncLit, env *scope, immediate bool) *node {
 	sig := c.info.TypeOf(e).(*types.Signature)
+	body := env.fork()
+	var delayed environment
+	if !immediate {
+		// A delayed body reads shared storage. Only its free variables hold
+		// live dependencies; lexical reads in the enclosing scope do not.
+		delayed = environment{}
+		ast.Inspect(e.Body, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			obj := c.info.Uses[id]
+			if current := env.values[obj]; current != nil && delayed[obj] == nil && !isGlobalVariable(obj) {
+				live := env.captures[obj]
+				reader := join(current)
+				for _, write := range live.delayed {
+					reader.edges = append(reader.edges, write.value)
+				}
+				live.readers = slices.Concat(live.readers, []*node{reader})
+				env.captures[obj] = live
+				// Observe writes in this delayed body separately so a reader
+				// formed later can still see them without inheriting past
+				// lexical writes from an unrelated path.
+				delayed[obj] = &node{}
+				live.readers = slices.Concat(live.readers, []*node{delayed[obj]})
+				body.captures[obj] = live
+				body.values[obj] = reader
+			}
+			return true
+		})
+	}
 	for i := 0; i < sig.Params().Len(); i++ {
 		p := sig.Params().At(i)
 		if c.params[p] == nil {
 			c.params[p] = &node{}
 		}
 	}
-	c.functionBody(e.Body, sig, env)
+	outer := c.operands
+	c.operands = nil
+	var exits []*scope
+	if immediate {
+		c.functionBody(e.Body, sig, body, &exits)
+	} else {
+		c.functionBody(e.Body, sig, body, nil)
+		for obj, writes := range delayed {
+			if len(writes.edges) > 0 {
+				live := env.captures[obj]
+				live.delayed = slices.Concat(live.delayed, []delayedWrite{{function: sig, value: writes}})
+				env.captures[obj] = live
+			}
+		}
+	}
+	c.operands = outer
+	if immediate && body.joinPaths(exits...) {
+		for obj, before := range env.values {
+			if !isGlobalVariable(obj) {
+				if live, ok := body.captures[obj]; ok {
+					env.captures[obj] = live
+				}
+				if after := body.values[obj]; after != before {
+					// Preserve the conservative union for a write through a
+					// closure, without making an earlier value live.
+					c.setLocal(env, obj, join(before, after))
+				}
+			}
+		}
+	}
 	return &node{functions: []callable{{signature: sig}}}
 }
 
@@ -588,7 +683,7 @@ func (c *census) convertFields(dst, src types.Type, shared bool, seen map[[2]typ
 	}
 }
 
-func (c *census) declaration(d *ast.GenDecl, env environment) {
+func (c *census) declaration(d *ast.GenDecl, env *scope) {
 	if d.Tok != token.VAR {
 		return
 	}
@@ -618,29 +713,22 @@ func (c *census) declaration(d *ast.GenDecl, env environment) {
 	}
 }
 
-// block reports a directly reached return so a select can exclude that exit.
-func (c *census) block(b *ast.BlockStmt, env environment) bool {
+// block and stmt report whether control can reach the next statement.
+func (c *census) block(b *ast.BlockStmt, env *scope) bool {
 	if b != nil {
 		for _, s := range b.List {
-			c.stmt(s, env)
 			// A jump can make a later label reachable past a lexical exit.
-			if c.jump.IsValid() {
-				continue
-			}
-			switch s.(type) {
-			case *ast.BranchStmt:
+			if !c.stmt(s, env) && !c.jump.IsValid() {
 				return false
-			case *ast.ReturnStmt:
-				return true
 			}
 		}
 	}
-	return false
+	return true
 }
-func (c *census) stmt(s ast.Stmt, env environment) {
+func (c *census) stmt(s ast.Stmt, env *scope) bool {
 	switch s := s.(type) {
 	case *ast.BlockStmt:
-		c.block(s, env)
+		return c.block(s, env)
 	case *ast.DeclStmt:
 		if d, ok := s.Decl.(*ast.GenDecl); ok {
 			c.declaration(d, env)
@@ -666,70 +754,72 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 		}
 		finish()
 		c.keepReturnedCallables(s, returned, env)
+		if c.returnExits != nil {
+			*c.returnExits = append(*c.returnExits, env.fork())
+		}
+		return false
 	case *ast.IfStmt:
 		c.stmt(s.Init, env)
 		c.statementOperands(env, s.Cond)
-		yes, no := copyEnv(env), copyEnv(env)
-		c.block(s.Body, yes)
-		c.stmt(s.Else, no)
-		// Each lexical object is distinct, so a shadow cannot replace an outer
-		// variable. Join only the two outcomes, not the pre-branch value.
-		mergeEnv(yes, no)
-		for key := range env {
-			env[key] = yes[key]
+		yes, no := env.fork(), env.fork()
+		var paths []*scope
+		if c.block(s.Body, yes) {
+			paths = append(paths, yes)
 		}
+		if c.stmt(s.Else, no) {
+			paths = append(paths, no)
+		}
+		return env.joinPaths(paths...)
 	case *ast.SwitchStmt:
 		c.stmt(s.Init, env)
 		c.statementOperands(env, s.Tag)
-		var branches []environment
+		var branches []*scope
 		c.breakExits = append(c.breakExits, &branches)
 		hasDefault := false
-		var fall environment
+		var fall *scope
 		for _, item := range s.Body.List {
 			cl := item.(*ast.CaseClause)
-			branch := copyEnv(env)
+			branch := env.fork()
 			if fall != nil {
-				mergeEnv(branch, fall)
+				branch.joinPaths(branch, fall)
 			}
 			fall = nil
 			if len(cl.List) == 0 {
 				hasDefault = true
 			}
 			c.statementOperands(branch, cl.List...)
-			c.block(&ast.BlockStmt{List: cl.Body}, branch)
+			reachesEnd := c.block(&ast.BlockStmt{List: cl.Body}, branch)
 			if len(cl.Body) > 0 {
 				if last, ok := cl.Body[len(cl.Body)-1].(*ast.BranchStmt); ok && last.Tok == token.FALLTHROUGH {
 					fall = branch
+					continue
 				}
 			}
-			branches = append(branches, branch)
+			if reachesEnd {
+				branches = append(branches, branch)
+			}
 		}
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 		if !hasDefault {
-			branches = append(branches, copyEnv(env))
+			branches = append(branches, env)
 		}
-		for key := range env {
-			var values []*node
-			for _, branch := range branches {
-				values = append(values, branch[key])
-			}
-			env[key] = join(values...)
-		}
+		return env.joinPaths(branches...)
 	case *ast.BranchStmt:
 		if s.Tok == token.BREAK && len(c.breakExits) > 0 {
 			exits := c.breakExits[len(c.breakExits)-1]
-			*exits = append(*exits, copyEnv(env))
+			*exits = append(*exits, env.fork())
 		}
 		if s.Tok == token.CONTINUE && len(c.loopContinues) > 0 {
 			continues := c.loopContinues[len(c.loopContinues)-1]
-			*continues = append(*continues, copyEnv(env))
+			*continues = append(*continues, env.fork())
 		}
+		return false
 	case *ast.RangeStmt:
 		c.statementOperands(env, s.X)
 		branch, headers := loopEnv(env)
-		var continues []environment
+		var continues []*scope
 		c.loopContinues = append(c.loopContinues, &continues)
-		var exits []environment
+		var exits []*scope
 		c.breakExits = append(c.breakExits, &exits)
 		var lhs []ast.Expr
 		if s.Key != nil {
@@ -742,152 +832,91 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 		targets := c.assignmentTargets(lhs, branch)
 		finish()
 		c.writeAssignments(targets, nil, branch, false)
-		c.block(s.Body, branch)
-		mergeEnv(branch, continues...)
-		closeLoop(env, branch, headers)
-		mergeEnv(env, exits...)
+		if c.block(s.Body, branch) {
+			continues = append(continues, branch)
+		}
+		if branch.joinPaths(continues...) {
+			closeLoop(branch, headers)
+			exits = append(exits, branch)
+		}
+		env.joinPaths(append(exits, &scope{values: headers, captures: env.captures})...)
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 		c.loopContinues = c.loopContinues[:len(c.loopContinues)-1]
 	case *ast.ForStmt:
 		c.stmt(s.Init, env)
 		branch, headers := loopEnv(env)
 		c.statementOperands(branch, s.Cond)
-		var continues []environment
+		conditionExit := branch.fork()
+		var continues []*scope
 		c.loopContinues = append(c.loopContinues, &continues)
-		var exits []environment
+		var exits []*scope
 		c.breakExits = append(c.breakExits, &exits)
-		c.block(s.Body, branch)
+		if c.block(s.Body, branch) {
+			continues = append(continues, branch)
+		}
 		// A continue executes this loop's post statement before its back edge.
 		// Restore saved values even if the continuing path overwrote them.
-		mergeEnv(branch, continues...)
-		c.stmt(s.Post, branch)
-		closeLoop(env, branch, headers)
-		mergeEnv(env, exits...)
+		if branch.joinPaths(continues...) {
+			c.stmt(s.Post, branch)
+			closeLoop(branch, headers)
+			exits = append(exits, branch)
+		}
+		env.joinPaths(append(exits, conditionExit)...)
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 		c.loopContinues = c.loopContinues[:len(c.loopContinues)-1]
 	case *ast.TypeSwitchStmt:
-		var exits []environment
+		var exits []*scope
 		c.breakExits = append(c.breakExits, &exits)
 		c.stmt(s.Init, env)
 		c.stmt(s.Assign, env)
+		hasDefault := false
 		for _, item := range s.Body.List {
-			branch := copyEnv(env)
-			for _, stmt := range item.(*ast.CaseClause).Body {
-				c.stmt(stmt, branch)
+			cl := item.(*ast.CaseClause)
+			hasDefault = hasDefault || len(cl.List) == 0
+			branch := env.fork()
+			if c.block(&ast.BlockStmt{List: cl.Body}, branch) {
+				exits = append(exits, branch)
 			}
-			mergeEnv(env, branch)
 		}
-		mergeEnv(env, exits...)
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
+		if !hasDefault {
+			exits = append(exits, env)
+		}
+		return env.joinPaths(exits...)
 	case *ast.SelectStmt:
 		// Every communication operand runs once, in source order, before any
 		// case is selected. Receive destinations are not part of that phase.
-		outerReads := c.operandReads
-		c.operandReads = nil
 		for _, item := range s.Body.List {
 			switch comm := item.(*ast.CommClause).Comm.(type) {
 			case *ast.SendStmt:
-				c.selectOperand(comm.Chan, env)
-				c.selectOperand(comm.Value, env)
+				c.statementOperands(env, comm.Chan)
+				c.statementOperands(env, comm.Value)
 			case *ast.ExprStmt:
-				c.selectOperand(ast.Unparen(comm.X).(*ast.UnaryExpr).X, env)
+				c.statementOperands(env, ast.Unparen(comm.X).(*ast.UnaryExpr).X)
 			case *ast.AssignStmt:
-				c.selectOperand(ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X, env)
+				c.statementOperands(env, ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X)
 			}
 		}
 
-		entryCaptures := c.captures
-		captureWrites := environment{}
-		caseClosures := map[types.Object][]*node{}
-		var exits []environment
+		var exits []*scope
 		c.breakExits = append(c.breakExits, &exits)
 		for _, item := range s.Body.List {
 			cl := item.(*ast.CommClause)
-			branch := copyEnv(env)
-			// Lexical capture cells are mutable, unlike ordinary local values.
-			// Fork the visible cells so a destination can update its own case
-			// without changing what a sibling reads, even if visited first.
-			c.captures = map[types.Object]*capture{}
-			replacements := map[*node]*node{}
-			var roots []*node
-			for obj, value := range env {
-				if cell := entryCaptures[obj]; cell != nil {
-					c.captures[obj] = &capture{value: cell.snapshot(replacements)}
-				}
-				roots = append(roots, value)
-			}
-			rebindCapturePaths(roots, replacements)
-			for obj, value := range branch {
-				if replacement := replacements[value]; replacement != nil {
-					branch[obj] = replacement
-				}
-			}
+			branch := env.fork()
 			if recv, ok := cl.Comm.(*ast.AssignStmt); ok {
-				// Evaluate destinations after the receive, then write the
-				// unmodeled received value without revisiting the channel.
+				// Receive destinations run only in the selected case. Write
+				// the unmodeled receive result without replaying its operand.
 				finish := c.beginOperands()
 				targets := c.assignmentTargets(recv.Lhs, branch)
 				finish()
 				c.writeAssignments(targets, []*node{unknown(recv.Rhs[0].Pos())}, branch, false)
 			}
-			before := len(exits)
-			returned := c.block(&ast.BlockStmt{List: cl.Body}, branch)
-			continues := !returned || len(exits) > before
-			for obj, value := range env {
-				cell := c.captures[obj]
-				entry := entryCaptures[obj]
-				if cell == nil || (entry == nil && !continues) {
-					continue
-				}
-				if continues {
-					if cell.retained {
-						caseClosures[obj] = append(caseClosures[obj], cell.value)
-					}
-					if len(cell.earlier) > 0 {
-						caseClosures[obj] = append(caseClosures[obj], cell.earlier...)
-					}
-				}
-				writes := cell.value
-				if entry != nil {
-					edges := cell.value.edges[len(entry.value.edges):]
-					if len(edges) == 0 {
-						if branch[obj] == cell.value {
-							branch[obj] = value
-						}
-						continue
-					}
-					writes = join(edges...)
-				}
-				captureWrites[obj] = join(captureWrites[obj], writes)
-			}
-			if !returned {
+			if c.block(&ast.BlockStmt{List: cl.Body}, branch) {
 				exits = append(exits, branch)
 			}
 		}
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
-		c.operandReads = outerReads
-		c.captures = entryCaptures
-		if len(exits) > 0 {
-			// Join only after all cases have started from the same entry.
-			merged := exits[0]
-			mergeEnv(merged, exits[1:]...)
-			for key := range env {
-				env[key] = merged[key]
-			}
-		}
-		for obj, writes := range captureWrites {
-			if cell := entryCaptures[obj]; cell != nil {
-				// Closures formed before the select still share this cell.
-				cell.write(writes)
-			} else {
-				entryCaptures[obj] = &capture{value: join(env[obj])}
-			}
-		}
-		// A closure created in a case can outlive it. Give it writes from the
-		// continuation, but not writes from the sibling cases just joined.
-		for obj, readers := range caseClosures {
-			entryCaptures[obj].earlier = append(entryCaptures[obj].earlier, readers...)
-		}
+		return env.joinPaths(exits...)
 	case *ast.GoStmt:
 		c.call(s.Call, env, false)
 	case *ast.DeferStmt:
@@ -897,8 +926,9 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 	case *ast.IncDecStmt:
 		c.assign(s.X, unknown(s.Pos()), env, true)
 	case *ast.LabeledStmt:
-		c.stmt(s.Stmt, env)
+		return c.stmt(s.Stmt, env)
 	}
+	return true
 }
 
 func isFunction(t types.Type) bool {
@@ -1017,7 +1047,7 @@ func functionResults(sig *types.Signature) bool {
 	return false
 }
 
-func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env environment) {
+func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env *scope) {
 	if c.current == nil {
 		return
 	}
@@ -1031,7 +1061,7 @@ func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env 
 			if dests[i] == nil {
 				continue
 			}
-			if value := env[results.At(i)]; value != nil {
+			if value := env.values[results.At(i)]; value != nil {
 				dests[i].edges = append(dests[i].edges, value)
 			}
 		}
@@ -1049,19 +1079,22 @@ func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env 
 	}
 }
 
-func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, outer environment) {
+func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, env *scope, returns *[]*scope) {
 	c.bodies[sig] = true
 	previousJump, previousLoops, previousExits, previousFn := c.jump, c.loopContinues, c.breakExits, c.current
+	previousReturns := c.returnExits
 	defer func() {
 		c.jump = previousJump
 		c.loopContinues = previousLoops
 		c.breakExits = previousExits
 		c.current = previousFn
+		c.returnExits = previousReturns
 	}()
 	c.jump = token.NoPos
 	c.loopContinues = nil
 	c.breakExits = nil
 	c.current = sig
+	c.returnExits = returns
 	if functionResults(sig) && c.results[sig] == nil {
 		dests := make([]*node, sig.Results().Len())
 		for i := range dests {
@@ -1080,27 +1113,29 @@ func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, outer e
 		}
 		return true
 	})
-	env := copyEnv(outer)
 	for i := 0; i < sig.Params().Len(); i++ {
 		p := sig.Params().At(i)
-		env[p] = c.params[p]
+		env.values[p] = c.params[p]
 	}
-	c.block(body, env)
+	if c.block(body, env) && returns != nil {
+		*returns = append(*returns, env)
+	}
 }
 
 // A loop header joins entry and back-edge values. Emissions inside the body
 // therefore include later iterations, not just the first lexical traversal.
-func loopEnv(env environment) (environment, environment) {
-	branch, headers := environment{}, environment{}
-	for key, v := range env {
+func loopEnv(env *scope) (*scope, environment) {
+	branch, headers := env.fork(), environment{}
+	for key, v := range env.values {
 		headers[key] = join(v)
-		branch[key] = headers[key]
+		branch.values[key] = headers[key]
 	}
 	return branch, headers
 }
-func closeLoop(env, branch, headers environment) {
+func closeLoop(branch *scope, headers environment) {
 	for key, header := range headers {
-		header.edges = append(header.edges, branch[key])
-		env[key] = join(header, branch[key])
+		if next := branch.values[key]; next != header {
+			header.edges = append(header.edges, next)
+		}
 	}
 }

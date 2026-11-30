@@ -163,9 +163,13 @@ func TestAssignmentEffectsAgainstRuntime(t *testing.T) {
 		unknown               bool
 	}{
 		{"unused_late", `c:="first"; a:=[]int{0}; c,a[record(Error{Code:c})]="unused_bad",1; _=c`, `observed=="first" && calls==1`, []string{"first"}, false},
-		{"shared_rhs", `c:="second"; _=func(){_=c}; next:="first"; c,next="first",c; record(Error{Code:next})`, `observed=="second" && calls==1`, []string{"first", "second"}, false},
+		{"shared_rhs", `c:="second"; _=func(){_=c}; next:="first"; c,next="first",c; record(Error{Code:next})`, `observed=="second" && calls==1`, []string{"second"}, false},
 		{"global_rhs", `global,a[record(Error{Code:global})]="first",1`, `observed=="second" && calls==1`, []string{"first", "second"}, false},
 		{"captured_effect", `c:="first"; set:=func()int{c="second";return 1}; read:=func()int{return record(Error{Code:c})}; slots:=[]int{0,0}; slots[set()],slot.N=1,read(); _=slots`, `observed=="second" && calls==1`, []string{"first", "second"}, false},
+		{"invoked_capture", `c:="first"; set:=func(){c="second"}; set(); record(Error{Code:c})`, `observed=="second" && calls==1`, []string{"first", "second"}, false},
+		{"uninvoked_capture", `c:="first"; set:=func(){c="second"}; _=set; record(Error{Code:c})`, `observed=="first" && calls==1`, []string{"first"}, false},
+		{"deferred_capture", `c:="first"; defer func(){c="second"}(); record(Error{Code:c})`, `observed=="first" && calls==1`, []string{"first"}, false},
+		{"goroutine_capture", `c:="first"; start,done:=make(chan struct{}),make(chan struct{}); go func(){<-start;c="second";close(done)}(); record(Error{Code:c}); close(start); <-done`, `observed=="first" && calls==1`, []string{"first"}, false},
 		{"effect_order", `slots:=[]int{0}; slots[func()int{order+="L";record(Error{Code:"first"});return 0}()]=func()int{order+="R";record(Error{Code:"second"});return 1}()`, `order=="LR" && calls==2 && observed=="second"`, []string{"first", "second"}, false},
 		{"compound_once", `dest:=func()*Slot{order+="L";record(Error{Code:"first"});return &slot}; dest().Text += func()string{order+="R";return "x"}()`, `order=="LR" && calls==1 && slot.Text=="x"`, []string{"first"}, false},
 		{"address_once", `p:=&func()*Slot{order+="L";record(Error{Code:"first"});return &slot}().Text; _=p`, `order=="L" && calls==1`, []string{"first"}, false},
