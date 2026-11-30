@@ -41,7 +41,7 @@ func BuildArchive(repository, version string, files []File) (Archive, error) {
 	}
 	var writer tarball.Writer
 	for _, file := range files {
-		if err := writer.Add(root+"/"+file.Path, normalizedFileMode(file.Mode), file.Content); err != nil {
+		if err := writer.Add(root+"/"+file.Path, file.Mode, file.Content); err != nil {
 			return Archive{}, fmt.Errorf("build package archive: %w", err)
 		}
 	}
@@ -55,13 +55,6 @@ func BuildArchive(repository, version string, files []File) (Archive, error) {
 		Bytes:     compressed,
 		TarSHA256: hex.EncodeToString(tarDigest[:]),
 	}, nil
-}
-
-func normalizedFileMode(mode fs.FileMode) fs.FileMode {
-	if mode.Perm()&0o111 != 0 {
-		return 0o755
-	}
-	return 0o644
 }
 
 // checkDistribution also protects direct archive and content callers, which do

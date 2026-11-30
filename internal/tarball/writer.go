@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
 )
 
 type entry struct {
@@ -38,7 +40,7 @@ func (writer *Writer) Add(name string, mode fs.FileMode, content []byte) error {
 		return fmt.Errorf("build deterministic tarball: file %q appears more than once", name)
 	}
 	writer.seen[name] = struct{}{}
-	writer.entries = append(writer.entries, entry{name: name, mode: normalizeMode(mode), content: append([]byte(nil), content...)})
+	writer.entries = append(writer.entries, entry{name: name, mode: packagemode.Normalize(mode), content: append([]byte(nil), content...)})
 	return nil
 }
 
@@ -91,11 +93,4 @@ func ValidateName(name string) error {
 		return fmt.Errorf("build deterministic tarball: file path %q is not normalized relative POSIX syntax", name)
 	}
 	return nil
-}
-
-func normalizeMode(mode fs.FileMode) fs.FileMode {
-	if mode.Perm()&0o111 != 0 {
-		return 0o755
-	}
-	return 0o644
 }
