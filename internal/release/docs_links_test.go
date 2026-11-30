@@ -72,12 +72,12 @@ func markdownHeadingAnchors(t *testing.T, filename string) map[string]bool {
 	var fence byte
 	fenceWidth := 0
 	for _, line := range strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n") {
-		if marker, width, ok := markdownFence(line); ok {
+		if marker, width, bare := markdownFence(line); marker != 0 {
 			switch {
 			case fence == 0:
 				fence = marker
 				fenceWidth = width
-			case marker == fence && width >= fenceWidth:
+			case marker == fence && width >= fenceWidth && bare:
 				fence = 0
 				fenceWidth = 0
 			}
@@ -105,17 +105,19 @@ func markdownHeadingAnchors(t *testing.T, filename string) map[string]bool {
 	return result
 }
 
-func markdownFence(line string) (byte, int, bool) {
+func markdownFence(line string) (marker byte, width int, bare bool) {
 	trimmed := strings.TrimLeft(line, " ")
 	if len(line)-len(trimmed) > 3 || len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
 		return 0, 0, false
 	}
-	marker := trimmed[0]
-	width := 0
+	marker = trimmed[0]
 	for width < len(trimmed) && trimmed[width] == marker {
 		width++
 	}
-	return marker, width, width >= 3
+	if width < 3 {
+		return 0, 0, false
+	}
+	return marker, width, strings.Trim(trimmed[width:], " \t") == ""
 }
 
 func githubHeadingAnchor(title string) string {
@@ -139,12 +141,32 @@ func githubHeadingAnchor(title string) string {
 func TestMarkdownHeadingAnchorsSkipFencedRegions(t *testing.T) {
 	t.Parallel()
 	filename := filepath.Join(t.TempDir(), "headings.md")
-	content := "# Visible\n\n```text\n# Hidden\n```\n\n~~~text\n# Also hidden\n~~~\n"
+	content := strings.Join([]string{
+		"# Before",
+		"````text",
+		"# Inside backticks",
+		"```",
+		"# After a shorter run",
+		"~~~~",
+		"# After a different marker",
+		"`````go",
+		"# After an info string",
+		"    `````",
+		"# After an indented run",
+		"   ````` \t",
+		"# Between fences",
+		"~~~text",
+		"# Inside tildes",
+		"~~~go",
+		"# After a tilde info string",
+		"~~~",
+		"# After",
+	}, "\r\n")
 	if err := os.WriteFile(filename, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	anchors := markdownHeadingAnchors(t, filename)
-	if len(anchors) != 1 || !anchors["visible"] {
-		t.Fatalf("heading anchors = %v, want only visible", anchors)
+	if len(anchors) != 3 || !anchors["before"] || !anchors["between-fences"] || !anchors["after"] {
+		t.Fatalf("heading anchors = %v, want only before, between-fences, and after", anchors)
 	}
 }

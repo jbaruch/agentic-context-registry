@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,8 +26,12 @@ func TestReadmeCommandFenceMatchesCommandSurface(t *testing.T) {
 		}
 	}
 
+	commands, err := readmeCommandFence(readDocsFile(t, filepath.Join(root, "README.md")))
+	if err != nil {
+		t.Fatal(err)
+	}
 	listed := map[string]bool{}
-	for _, line := range readmeCommandFence(t, readDocsFile(t, filepath.Join(root, "README.md"))) {
+	for _, line := range commands {
 		base := longestCommandBase(bases, line)
 		if base == "" {
 			t.Errorf("README command fence lists unknown command %q", line)
@@ -35,6 +40,21 @@ func TestReadmeCommandFenceMatchesCommandSurface(t *testing.T) {
 		listed[base] = true
 	}
 	assertStringSet(t, "README command fence commands", listed, bases)
+}
+
+func TestReadmeCommandFenceRejectsUnterminatedFence(t *testing.T) {
+	t.Parallel()
+
+	readme := "# ACR\n\n## CLI\n\n```text non-executable\nacr realize\n"
+	commands, err := readmeCommandFence(readme)
+	if err == nil {
+		t.Fatalf("unterminated README command fence accepted: %q", commands)
+	}
+	for _, evidence := range []string{"README.md", "## CLI", "unterminated"} {
+		if !strings.Contains(err.Error(), evidence) {
+			t.Errorf("error %q does not identify %q", err, evidence)
+		}
+	}
 }
 
 // The invalid_include remedy has to say that removal is the exit-0 recovery and
@@ -65,19 +85,18 @@ func troubleshootingRemedy(t *testing.T, root, code string) string {
 	return ""
 }
 
-func readmeCommandFence(t *testing.T, readme string) []string {
-	t.Helper()
+func readmeCommandFence(readme string) ([]string, error) {
 	lines := strings.Split(readme, "\n")
 	index := 0
 	for ; index < len(lines) && lines[index] != "## CLI"; index++ {
 	}
 	if index == len(lines) {
-		t.Fatal("README lacks a CLI section")
+		return nil, errors.New("README.md lacks a ## CLI section")
 	}
 	for ; index < len(lines) && !strings.HasPrefix(lines[index], "```"); index++ {
 	}
 	if index == len(lines) {
-		t.Fatal("README CLI section has no command fence")
+		return nil, errors.New("README.md ## CLI section has no command fence")
 	}
 	var commands []string
 	for index++; index < len(lines) && lines[index] != "```"; index++ {
@@ -85,10 +104,13 @@ func readmeCommandFence(t *testing.T, readme string) []string {
 			commands = append(commands, line)
 		}
 	}
-	if len(commands) == 0 {
-		t.Fatal("README command fence is empty")
+	if index == len(lines) {
+		return nil, errors.New("README.md ## CLI command fence is unterminated")
 	}
-	return commands
+	if len(commands) == 0 {
+		return nil, errors.New("README.md ## CLI command fence is empty")
+	}
+	return commands, nil
 }
 
 // commandWords keeps a usage line's leading literal command words, dropping the
