@@ -18,11 +18,12 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 	root, state := t.TempDir(), t.TempDir()
 	journeyGit(t, root, "init", "-q", "-b", "main")
 	reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
-	const readme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the repository root:\r\n\r\n```sh\r\n  tessl plugin lint .  \r\n```\r\n\r\nRead `.tessl/plugins/example/orbit/skills/check/guide.md`.\r\n"
-	const wantReadme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the repository root:\r\n\r\n```sh\r\n  acr validate .  \r\n```\r\n\r\nRead `skills/check/guide.md`.\r\n"
+	const readme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the root of the checkout containing this file:\r\n\r\n```sh\r\n  tessl plugin lint .  \r\n```\r\n\r\nRead `.tessl/plugins/example/orbit/skills/check/guide.md`.\r\n"
+	const wantReadme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the root of the checkout containing this file:\r\n\r\n```sh\r\n  acr validate .  \r\n```\r\n\r\nRead `skills/check/guide.md`.\r\n"
 	const provenance = "Originally distributed with [`tessl`](https://github.com/example/orbit).\n"
-	const guide = provenance + "\nRun `tessl plugin lint` from the checkout root to validate the package.\n\nFor the other checks, use the separate demo clone.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n"
-	const wantGuide = provenance + "\nRun `acr validate .` from the checkout root to validate the package.\n\nFor the other checks, use the separate demo clone.\n\nRun `acr validate .` from the root of the checkout containing this file.\n"
+	const guide = provenance + "\nRun `tessl plugin lint` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n"
+	const wantGuide = provenance + "\nRun `acr validate .` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `acr validate .` from the root of the checkout containing this file.\n"
+	const script = "#!/bin/sh\n\n# Previous bootstrap used tessl install example/tools\nprintf '%s\\n' ! /usr/local/bin/tessl\nprintf '%s\\n' env -u QA_DEMO tessl\n"
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
 		name, before, after string
@@ -34,7 +35,7 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 		{".gitignore", "# Previously used tessl install example/tools\n.tessl/config\n", "# Previously used tessl install example/tools\n.tessl/config\n", 0o644},
 		{"pyrightconfig.json", config, config, 0o644},
 		{"tools/tessl.json-fixtures/sample.py", "print('ok')\n", "print('ok')\n", 0o644},
-		{"skills/check/run.sh", "#!/bin/sh\n\n# Previous bootstrap used tessl install example/tools\nprintf '%s\\n' ok\n", "#!/bin/sh\n\n# Previous bootstrap used tessl install example/tools\nprintf '%s\\n' ok\n", 0o755},
+		{"skills/check/run.sh", script, script, 0o755},
 	}
 	for _, file := range files {
 		reverify2Put(t, root, file.name, file.before, file.mode)
@@ -112,12 +113,12 @@ func TestProducerRefusesUnprovenInstructionsWithoutWrites(t *testing.T) {
 			want = append(want, producerconvert.Blocker{Path: filepath.ToSlash(relative), Reason: reason})
 		}
 		if nested {
-			put("README.md", "Run `tessl plugin lint .`.\n\nRun `tessl plugin lint .` from the repository root.\n", "line 1: "+unsupported+"; line 3: "+unsupported)
+			put("README.md", "Run `tessl plugin lint .`.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n", "line 1: "+unsupported+"; line 3: "+unsupported)
 		} else {
-			put("README.md", "# Check\n\nRun `tessl plugin lint` from the repository root.\n\nSee [`tessl`](https://github.com/example/orbit).\n\nRun `tessl plugin lint \"$PACKAGE\"`.\nRun `tessl customize-example`.\nRun `tessl install example/orbit`.\nRun `tessl skill lint skills/check`.\nRun `tessl lint`.\nRun `tessl plugin publish`.\nRun `tessl review run`.\n",
+			put("README.md", "# Check\n\nRun `tessl plugin lint` from the root of the checkout containing this file.\n\nSee [`tessl`](https://github.com/example/orbit).\n\nRun `tessl plugin lint \"$PACKAGE\"`.\nRun `tessl customize-example`.\nRun `tessl install example/orbit`.\nRun `tessl skill lint skills/check`.\nRun `tessl lint`.\nRun `tessl plugin publish`.\nRun `tessl review run`.\n",
 				"line 7: Tessl plugin lint has an unresolved validation target; line 8: "+custom+"; line 9: "+install+"; line 10: Tessl skill lint checks a skill, not the whole package validated by acr validate; line 11: Tessl lint has no established whole-package validation contract; line 12: Tessl hosted publication has no local validation equivalent; line 13: Tessl hosted checks or review policy have no local validation equivalent")
 			put("pyrightconfig.json", "{\"include\":[\"skills/check\"],\n\"sample\":\"tessl.json\"}\n", "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)")
-			put("skills/check/examples.md", "```sh\ntessl plugin lint\n```\n\nFrom the repository root:\n```sh\ntessl plugin lint . | consume\n```\n\nFrom the repository root:\n```text\ntessl plugin lint\n```\n\n<!--\n\nRun `tessl plugin lint` from the repository root.\n\n-->\n",
+			put("skills/check/examples.md", "```sh\ntessl plugin lint\n```\n\nFrom the root of the checkout containing this file:\n```sh\ntessl plugin lint . | consume\n```\n\nFrom the root of the checkout containing this file:\n```text\ntessl plugin lint\n```\n\n<!--\n\nRun `tessl plugin lint` from the root of the checkout containing this file.\n\n-->\n",
 				"line 2: "+unsupported+"; line 7: "+unsupported+"; line 12: "+unsupported+"; line 17: "+unsupported)
 			put("skills/check/restore.py", "print('tessl install example/orbit')\n", "line 1: "+install)
 			put("skills/check/sample.sh", "#!/bin/sh\n# Old setup used tessl install example/orbit\ncat <<'END'\n# tessl install example/orbit\nEND\n", "line 4: "+install)
@@ -136,15 +137,23 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		mode                     os.FileMode
 	}{
 		{"env wrapper", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"env unset operand", "skills/check/helper.sh", "#!/bin/sh\nenv -u QA_DEMO tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"multiple wrappers with literal assignment", "skills/check/helper.sh", "#!/bin/sh\nexec env -i MODE='demo package' /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"absolute executable", "skills/check/helper.sh", "#!/bin/sh\n/usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"negated absolute executable", "skills/check/helper.sh", "#!/bin/sh\n! /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"quoted absolute executable", "skills/check/helper.sh", "#!/bin/sh\n\"/a directory/bin/tessl\" frobnicate\n", "line 2: " + custom, 0o755},
 		{"wrapped supported operation", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"foreign root", "README.md", "# Demo\n\nHere, the repository refers to a separate Tessl demo clone.\n\nFrom the repository root:\n\n```sh\ntessl plugin lint .\n```\n", "line 8: " + unsupported, 0o644},
 		{"foreign root inline", "README.md", "First switch to the demo checkout.\n\nRun `tessl plugin lint` from the checkout root.\n", "line 3: " + unsupported, 0o644},
+		{"foreign root defined later", "README.md", "Run `tessl plugin lint .` from the repository root.\n\nHere the repository root is a separate demo clone, not this checkout.\n", "line 1: " + unsupported, 0o644},
+		{"foreign root in opening title", "README.md", "# The repository root is a separate demo clone, not this checkout\n\nFrom the repository root:\n```sh\ntessl plugin lint .\n```\n", "line 5: " + unsupported, 0o644},
+		{"foreign root in skill title", "skills/check/guide.md", "# Run these checks in the separate demo checkout\n\nFrom the repository root:\n```sh\ntessl plugin lint .\n```\n", "line 5: " + unsupported, 0o644},
+		{"foreign root in HTML", "skills/check/guide.md", "<div>For the instructions below, the repository means a separate demo checkout.</div>\n\nFrom the repository root:\n```sh\ntessl plugin lint .\n```\n", "line 5: " + unsupported, 0o644},
+		{"foreign root in preceding fence", "skills/check/guide.md", "```sh\ncd ../demo\n```\n\nFrom the repository root:\n```sh\ntessl plugin lint .\n```\n", "line 7: " + unsupported, 0o644},
 		{"raw HTML until blank line", "README.md", "<div></div>\nFrom the repository root:\n```sh\ntessl plugin lint .\n```\n", "line 4: " + unsupported, 0o644},
+		{"explicit anchor in raw HTML", "README.md", "<div></div>\nFrom the root of the checkout containing this file:\n```sh\ntessl plugin lint .\n```\n", "line 4: " + unsupported, 0o644},
 		{"exact command tokens", "README.md", "# Check\n\nRun `tessl install2`.\n\nRun `tessl plugin lint2`.\n", "line 3: " + custom + "; line 5: " + custom, 0o644},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +170,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state string, want []producerconvert.Blocker, redacted ...string) {
 	t.Helper()
 	before := snapshotProjectTree(t, root)
+	stateBefore := snapshotProjectTree(t, state)
 	for _, dry := range []bool{true, false} {
 		args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit"}
 		if dry {
@@ -197,6 +207,7 @@ func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state 
 				}
 			}
 			assertTreeUnchanged(t, before, root, "unsupported instructions left no edits, receipt or transaction")
+			assertTreeUnchanged(t, stateBefore, state, "unsupported instructions left no local state")
 		}
 	}
 }

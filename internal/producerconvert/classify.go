@@ -19,15 +19,22 @@ const (
 	shellWord   = `(?:[^\s;&|()<>\x60"']|"[^"\r\n]*"|'[^'\r\n]*')+`
 	assignments = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:` + shellWord + `)?` + shellGap + `+)*`
 	pathPrefix  = `(?:[^\s;&|()<>\x60"'=]*/)?`
+	shellFlags  = `(?:--?[^\s;&|()<>]+` + shellGap + `+)*`
+	shellStart  = `(?:^|[;&|()\x60]|\b(?:then|do|if)` + shellGap + `+)` + shellGap + `*`
 )
 
 var (
-	commandPosition = regexp.MustCompile(`(?m)(?:^|[;&|()\x60]|\b(?:then|do|if)` + shellGap + `+|\b(?:exec|command|env|sudo)` + shellGap + `+(?:--?[^\s;&|()<>]+` + shellGap + `+)*)` + shellGap + `*` + assignments + pathPrefix + `(tessl)(?:[\s;&|()<>]|$|\\\r?\n)|"(?:[^"\r\n]*/)?(tessl)"|'(?:[^'\r\n]*/)?(tessl)'`)
-	knownCommand    = regexp.MustCompile(`(?i)\b(tessl)\s+(?:--?[^\s]+\s+)*(?:install|uninstall|update|publish|review|login|plugin|lint|init|tile|build)(?:` + wordEnd + `)`)
-	otherCommand    = regexp.MustCompile(`(?i)\b(tessl)[ \t]+(?:skill[ \t]+(?:lint|publish)|config[ \t]+(?:get|set|list|add|remove)|eval[ \t]+(?:run|lint))(?:` + wordEnd + `)|["'](tessl)[ \t]+`)
-	commandWords    = regexp.MustCompile(`(?i)^tessl["']?[ \t]+(?:--?[^\s]+[ \t]+)*([^\s;&|()<>\x60]+)(?:[ \t]+([^\s;&|()<>\x60]+))?`)
-	targetWord      = regexp.MustCompile(`^` + shellWord)
-	continuations   = strings.NewReplacer("\\\r\n", "", "\\\n", "")
+	// At a shell command boundary, ! still runs the pipeline and env -u
+	// consumes a separate operand. Neither token is the executable.
+	commandPosition = regexp.MustCompile(`(?m)(?:` + shellStart + `(?:!` + shellGap + `+)?` +
+		`(?:env` + shellGap + `+` + shellFlags + `-u` + shellGap + `+` + shellWord + shellGap + `+` + shellFlags + `)?` +
+		`|\b(?:exec|command|env|sudo)` + shellGap + `+` + shellFlags + `)` + shellGap + `*` + assignments + pathPrefix +
+		`(tessl)(?:[\s;&|()<>]|$|\\\r?\n)|"(?:[^"\r\n]*/)?(tessl)"|'(?:[^'\r\n]*/)?(tessl)'`)
+	knownCommand  = regexp.MustCompile(`(?i)\b(tessl)\s+(?:--?[^\s]+\s+)*(?:install|uninstall|update|publish|review|login|plugin|lint|init|tile|build)(?:` + wordEnd + `)`)
+	otherCommand  = regexp.MustCompile(`(?i)\b(tessl)[ \t]+(?:skill[ \t]+(?:lint|publish)|config[ \t]+(?:get|set|list|add|remove)|eval[ \t]+(?:run|lint))(?:` + wordEnd + `)|["'](tessl)[ \t]+`)
+	commandWords  = regexp.MustCompile(`(?i)^tessl["']?[ \t]+(?:--?[^\s]+[ \t]+)*([^\s;&|()<>\x60]+)(?:[ \t]+([^\s;&|()<>\x60]+))?`)
+	targetWord    = regexp.MustCompile(`^` + shellWord)
+	continuations = strings.NewReplacer("\\\r\n", "", "\\\n", "")
 )
 
 // Refusals recognize literal operation syntax, never infer arbitrary behavior.
