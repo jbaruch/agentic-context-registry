@@ -166,6 +166,25 @@ func TestCleanProducerSemanticGapRegression(t *testing.T) {
 			assertTreeUnchanged(t, settled, source, "missing or byte-different input on rerun")
 		}
 	}
+
+	// Repeated JSON members are invalid even when their values agree.
+	malformed := strings.Replace(string(receipt), "{", `{"schemaVersion":4,`, 1)
+	reverify2Put(t, source, producerconvert.ReceiptPath, malformed, 0o600)
+	settled = snapshotProjectTree(t, source)
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		replay := append(append(slices.Clone(args), "--conversion-input", "identical.json"), extra...)
+		refused := project.runBinary(binary, 1, replay...)
+		failure := journeyError(t, refused.stderr)
+		var envelope struct{ Result producerconvert.Report }
+		if err := json.Unmarshal([]byte(refused.stderr), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if refused.stdout != "" || failure["code"] != "receipt_conflict" || failure["field"] != producerconvert.ReceiptPath ||
+			envelope.Result.Current || envelope.Result.Wrote || len(envelope.Result.Changes) != 0 {
+			t.Fatalf("malformed receipt response = %s", refused.stderr)
+		}
+		assertTreeUnchanged(t, settled, source, "malformed receipt on rerun")
+	}
 }
 
 func TestReviewedConversionDiagnostics(t *testing.T) {

@@ -814,36 +814,95 @@ func TestReceiptVersionSpecificDecoding(t *testing.T) {
 				canonical = read(t, root, ReceiptPath)
 			}
 			before := treeAt(t, root)
-			type receiptCase struct{ name, data, reason string }
+			var snapshots struct {
+				Source map[string]json.RawMessage
+				Output map[string]json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(canonical), &snapshots); err != nil {
+				t.Fatal(err)
+			}
+			const sourcePath = `".github/workflows/publish.yml"`
+			const outputPath = `"agent-plugin.yaml"`
+			type receiptCase struct{ name, old, new string }
 			cases := []receiptCase{
-				{"unknown", strings.Replace(canonical, "{", `{"extra":null,`, 1), `unknown field "extra"`},
-				{"trailing", canonical + "{}", "receipt must contain exactly one JSON object"},
+				{"unknown", "{", `{"unrecognized-receipt-member":null,`},
+				{"trailing-object", canonical, canonical + "{}"},
+				{"non-object", canonical, "[]"},
+				{"null-object", canonical, "null"},
+				{"invalid-utf8", "upstream/orbit", "\xff"},
+				{"absent-version", fmt.Sprintf(`"schemaVersion": %d,`, version), ""},
+				{"null-version", fmt.Sprintf(`"schemaVersion": %d`, version), `"schemaVersion": null`},
+				{"string-version", fmt.Sprintf(`"schemaVersion": %d`, version), fmt.Sprintf(`"schemaVersion": "%d"`, version)},
+				{"duplicate-version", "{", fmt.Sprintf(`{"schemaVersion":%d,`, version)},
+				{"case-aliased-version", `"schemaVersion"`, `"SchemaVersion"`},
+				{"escape-equivalent-version", "{", fmt.Sprintf(`{"schema\u0056ersion":%d,`, version)},
+				{"duplicate-options-member", `"options": {`, `"options": {"packageRoot":"plugins/orbit",`},
+				{"case-aliased-options-member", `"repository"`, `"Repository"`},
+				{"escape-equivalent-options-member", `"options": {`, `"options": {"package\u0052oot":"plugins/orbit",`},
+				{"duplicate-artifact-member", `"id": "check"`, `"id":"check", "id": "check"`},
+				{"case-aliased-artifact-member", `"id"`, `"ID"`},
+				{"escape-equivalent-fingerprint-member", `"mode": 420`, `"m\u006fde":420, "mode": 420`},
+				{"duplicate-source-path", sourcePath, sourcePath + ":" + string(snapshots.Source[".github/workflows/publish.yml"]) + "," + sourcePath},
+				{"duplicate-output-path", outputPath + ": {", outputPath + ":" + string(snapshots.Output["agent-plugin.yaml"]) + "," + outputPath + ": {"},
 			}
 			if version < 4 {
-				cases = append(cases, receiptCase{
-					"digest", strings.Replace(canonical, "{", `{"conversionInputSha256":"`+strings.Repeat("a", 64)+`",`, 1), `unknown field "conversionInputSha256"`,
-				})
+				cases = append(cases, receiptCase{"cross-version-digest", "{", `{"conversionInputSha256":"",`})
+			} else {
+				cases = append(cases,
+					receiptCase{"empty-digest", "{", `{"conversionInputSha256":"",`},
+					receiptCase{"null-digest", "{", `{"conversionInputSha256":null,`},
+					receiptCase{"non-string-digest", "{", `{"conversionInputSha256":false,`},
+					receiptCase{"duplicate-digest", "{", `{"conversionInputSha256":"", "conversionInputSha256":"",`},
+					receiptCase{"case-aliased-digest", "{", `{"ConversionInputSha256":"",`},
+					receiptCase{"escape-equivalent-digest", "{", `{"conversionInputSha256":"", "conversionInputSha\u003256":"",`},
+				)
 			}
 			if version > 2 {
-				cases = append(cases, receiptCase{
-					"legacy-agent", strings.Replace(canonical, `"options": {`, `"options": {"agent":"",`, 1), `unknown field "agent"`,
-				})
+				cases = append(cases, receiptCase{"legacy-agent", `"options": {`, `"options": {"agent":"",`})
 			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
-					put(t, root, ReceiptPath, tc.data, 0o640)
+					data := strings.Replace(canonical, tc.old, tc.new, 1)
+					if data == canonical {
+						t.Fatal("case did not change receipt")
+					}
+					put(t, root, ReceiptPath, data, 0o640)
 					for _, dry := range []bool{true, false} {
 						opts.DryRun = dry
 						report, err := Convert(opts)
 						var refusal *Error
-						if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || !strings.Contains(refusal.Reason, tc.reason) || report.Current || report.Wrote || len(report.Changes) != 0 {
+						if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || refusal.Reason != "invalid receipt; restore the original receipt or source checkout" || report.Current || report.Wrote || len(report.Changes) != 0 {
 							t.Fatalf("dry=%v report=%+v error=%v", dry, report, err)
 						}
-						assertReceiptUnchanged(t, root, before, tc.data, 0o640)
+						assertReceiptUnchanged(t, root, before, data, 0o640)
 					}
 				})
 			}
 		})
+	}
+}
+
+func TestReceiptReplayAcceptsJSONFormatting(t *testing.T) {
+	root, opts, canonical := schema3ReceiptFixture(t)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(canonical), &members); err != nil {
+		t.Fatal(err)
+	}
+	// Marshal the object in a different member order and escape one name.
+	reordered, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := " \n" + strings.Replace(string(reordered), `"schemaVersion"`, `"schema\u0056ersion"`, 1) + "\n\t"
+	put(t, root, ReceiptPath, data, 0o640)
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+			t.Fatalf("dry=%t report=%+v error=%v", dry, report, err)
+		}
+		assertReceiptUnchanged(t, root, before, data, 0o640)
 	}
 }
 

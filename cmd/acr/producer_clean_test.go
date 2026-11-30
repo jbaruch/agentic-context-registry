@@ -720,7 +720,7 @@ func TestProducerOperationalErrorsPreserveBaseGuidance(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	for _, tc := range []struct{ code, path, content, reason string }{
 		{"transaction_conflict", ".acr-producer-transaction", "occupied", "another migration or interrupted transaction exists; inspect its backups before retrying"},
-		{"receipt_conflict", ".acr-producer-migration.json", "{", "invalid receipt; restore the original receipt or source checkout: unexpected EOF"},
+		{"receipt_conflict", ".acr-producer-migration.json", "{", "invalid receipt; restore the original receipt or source checkout"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			root, stateHome := t.TempDir(), t.TempDir()

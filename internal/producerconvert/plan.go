@@ -3,9 +3,10 @@ package producerconvert
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -628,13 +629,15 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 }
 
 func resume(plan Plan, state fileState) (Plan, error) {
-	data := state.Content
-	var version struct {
-		SchemaVersion int `json:"schemaVersion"`
+	const invalidReceipt = "invalid receipt; restore the original receipt or source checkout"
+	var header struct {
+		SchemaVersion *int           `json:"schemaVersion"`
+		InputDigest   jsontext.Value `json:"conversionInputSha256"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&version); err != nil {
-		return plan, refuse("receipt_conflict", ReceiptPath, "invalid receipt; restore the original receipt or source checkout: "+err.Error())
+	if err := jsonv2.Unmarshal(state.Content, &header); err != nil || header.SchemaVersion == nil {
+		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
 	}
+	version := *header.SchemaVersion
 	// Released deterministic schema-2 receipts included zero-valued agent
 	// options. Accepted receipts are rewritten without rebuilding their evidence.
 	var legacy struct {
@@ -650,7 +653,7 @@ func resume(plan Plan, state fileState) (Plan, error) {
 	var current receiptV4
 	rec := &current.receipt
 	var target any
-	switch version.SchemaVersion {
+	switch version {
 	case 2:
 		target = &legacy
 	case 3:
@@ -658,21 +661,19 @@ func resume(plan Plan, state fileState) (Plan, error) {
 	case currentReceiptVersion:
 		target = &current
 	default:
-		return plan, refuse("receipt_conflict", ReceiptPath, fmt.Sprintf("receipt schema version %d is not supported; current schema version is %d. Restore the original receipt or source checkout.", version.SchemaVersion, currentReceiptVersion))
+		return plan, refuse("receipt_conflict", ReceiptPath, fmt.Sprintf("receipt schema version %d is not supported; current schema version is %d. Restore the original receipt or source checkout.", version, currentReceiptVersion))
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return plan, refuse("receipt_conflict", ReceiptPath, "invalid receipt; restore the original receipt or source checkout: "+err.Error())
+	if err := jsonv2.Unmarshal(state.Content, target, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
 	}
-	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return plan, refuse("receipt_conflict", ReceiptPath, "receipt must contain exactly one JSON object")
+	// Only omission means unbound. A present null or empty digest is invalid.
+	if version == currentReceiptVersion && len(header.InputDigest) != 0 && current.InputDigest == "" {
+		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
 	}
 	if legacy.Options.Agent != "" || legacy.Options.AcceptAgentWidening || len(legacy.AgentRuns) != 0 || len(legacy.PolicyChanges) != 0 {
 		return plan, refuse("receipt_conflict", ReceiptPath, "receipt came from the removed agent path; restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion")
 	}
-	if version.SchemaVersion == 2 {
+	if version == 2 {
 		*rec = legacy.receipt
 		rec.Options = legacy.Options.Options
 		rec.SchemaVersion = 3
@@ -693,7 +694,7 @@ func resume(plan Plan, state fileState) (Plan, error) {
 	plan.Report.SourcePackage, plan.Report.SourceVersion = rec.SourcePackage, rec.SourceVersion
 	plan.Report.Package, plan.Report.Version = rec.Package, rec.Version
 	plan.Report.PublishedFiles, plan.Report.Artifacts = rec.PublishedFiles, rec.Artifacts
-	if version.SchemaVersion == 2 {
+	if version == 2 {
 		data, err := json.MarshalIndent(rec, "", "  ")
 		if err != nil {
 			return plan, err
