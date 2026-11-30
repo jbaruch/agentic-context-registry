@@ -213,12 +213,17 @@ func readState(root *os.Root, filename string) (fileState, error) {
 // Consumer surfaces are outside producer ownership. They are neither followed
 // nor edited; Git internals likewise are not source files or receipt inputs.
 func excluded(filename string) bool {
-	first := strings.Split(filename, "/")[0]
+	first, _, _ := strings.Cut(strings.ToLower(filename), "/")
 	switch first {
-	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor":
+	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".grok", ".gemini", ".vscode", ".openhands":
 		return true
 	}
-	return filename == ReceiptPath || first == transactionPath
+	return strings.EqualFold(filename, ReceiptPath) || first == transactionPath || strings.EqualFold(filename, ".github/mcp.json")
+}
+
+func sensitiveFile(filename string) bool {
+	base := strings.ToLower(path.Base(filename))
+	return base == ".env" || strings.HasPrefix(base, ".env.") && base != ".env.example"
 }
 
 func snapshot(root *os.Root, selected string) (tree, error) {
@@ -235,13 +240,7 @@ func snapshot(root *os.Root, selected string) (tree, error) {
 		if filename == "." {
 			return nil
 		}
-		if otherConsumerPath(filename) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if excluded(filename) {
+		if excluded(filename) || sensitiveFile(filename) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -340,9 +339,4 @@ func receiptFingerprints(value tree) tree {
 		result[name] = state
 	}
 	return result
-}
-
-func otherConsumerPath(name string) bool {
-	first := strings.Split(name, "/")[0]
-	return first == ".gemini" || first == ".vscode" || first == ".openhands" || name == ".github/mcp.json"
 }

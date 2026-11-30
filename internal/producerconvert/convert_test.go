@@ -636,9 +636,9 @@ func TestMappingFailureIncludesHookReferences(t *testing.T) {
 				}
 				want := []Blocker{
 					{Path: "plugins/orbit/hooks/stop.sh", Reason: "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"},
-					{Path: "plugins/orbit/skills/check/hook.md", Reason: "owned reference \"hooks/stop.sh`.\" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"},
+					{Path: "plugins/orbit/skills/check/hook.md", Reason: "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"},
 				}
-				if !reflect.DeepEqual(report.Blockers, want) {
+				if !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 					t.Fatalf("dry=%t: incomplete hook inventory: %+v", dry, report.Blockers)
 				}
 				if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
@@ -676,7 +676,7 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		opts.DryRun = dry
 		report, err := Convert(opts)
 		var refusal *Error
-		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(report.Blockers, want) {
+		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 			t.Fatalf("dry=%t: blockers=%+v error=%v; want %+v", dry, report.Blockers, err, want)
 		}
 		if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
@@ -888,7 +888,7 @@ func TestRootSelectedConversionRefusesLicenseRewrites(t *testing.T) {
 			want := []Blocker{{Path: name, Reason: "owned reference in license/notice text cannot be rewritten while preserving its bytes"}}
 			for _, dry := range []bool{true, false} {
 				report, err := Convert(Options{PackageRoot: root, Repository: "https://github.com/destination/nebula", DryRun: dry})
-				if err == nil || report.Wrote || !reflect.DeepEqual(report.Blockers, want) {
+				if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 					t.Fatalf("dry=%v: blockers=%+v, wrote=%v, err=%v; want %+v", dry, report.Blockers, report.Wrote, err, want)
 				}
 				if got := read(t, root, name); got != notice {
@@ -913,7 +913,7 @@ func TestCleanConversionRefusesUnpackagedNotices(t *testing.T) {
 			for _, dry := range []bool{true, false} {
 				opts.DryRun = dry
 				report, err := Convert(opts)
-				if err == nil || report.Wrote || !reflect.DeepEqual(report.Blockers, want) {
+				if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 					t.Fatalf("dry=%v: blockers=%+v, wrote=%v, err=%v; want %+v", dry, report.Blockers, report.Wrote, err, want)
 				}
 				if !matches(before, treeAt(t, root)) {
@@ -946,7 +946,7 @@ func TestSuffixedSourceRootNoticesRefuseCleanConversion(t *testing.T) {
 					want := []Blocker{{Path: source, Reason: reason}}
 					for _, dry := range []bool{true, false} {
 						report, err := Convert(Options{PackageRoot: filepath.Join(root, selected), Repository: "https://github.com/destination/nebula", DryRun: dry})
-						if err == nil || report.Wrote || !reflect.DeepEqual(report.Blockers, want) {
+						if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 							t.Fatalf("dry=%v: %+v, %v", dry, report, err)
 						}
 						if !matches(before, treeAt(t, root)) || read(t, root, source) != notice {
@@ -1563,4 +1563,13 @@ func TestSourceRootPrefixFilesAreOrdinaryInputs(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Compare the first blocker reason and ordering independently of presentation.
+func blockerReasons(blockers []Blocker) []Blocker {
+	projected := make([]Blocker, len(blockers))
+	for i, blocker := range blockers {
+		projected[i] = Blocker{Path: blocker.Path, Reason: blocker.Reason}
+	}
+	return projected
 }

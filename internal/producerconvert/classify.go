@@ -1,8 +1,10 @@
 package producerconvert
 
 import (
+	"bytes"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -34,7 +36,31 @@ func runtimeSemanticOperation(data []byte) string {
 
 func instructionSemanticOperation(data []byte) string {
 	data = publicRepositoryURLs.ReplaceAll(data, nil)
-	return retiredMetadataReason(semanticOperation(data), markdownCode(data, true), "executable Markdown example references the retired .tessl-plugin directory and requires manual migration")
+	return retiredMetadataReason(semanticOperation(data), markdownCode(data, false), "executable Markdown example references the retired .tessl-plugin directory and requires manual migration")
+}
+
+func sourceLine(data []byte, offset int) int {
+	return 1 + bytes.Count(data[:offset], []byte{'\n'})
+}
+
+// Operation diagnostics carry locations, never the matched text.
+func operationLines(data []byte, retiredCode []byte) []int {
+	var lines []int
+	add := func(body []byte, pattern *regexp.Regexp) {
+		for _, match := range pattern.FindAllIndex(body, -1) {
+			lines = append(lines, sourceLine(body, match[1]-1))
+		}
+	}
+	masked := bytes.Clone(data)
+	for _, match := range publicRepositoryURLs.FindAllIndex(masked, -1) {
+		blankText(masked[match[0]:match[1]])
+	}
+	for _, rule := range semanticPatterns {
+		add(masked, rule.pattern)
+	}
+	add(retiredCode, retiredMetadataDirectory)
+	slices.Sort(lines)
+	return slices.Compact(lines)
 }
 
 func retiredMetadataReason(reason string, code []byte, subject string) string {

@@ -73,6 +73,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				var refusal *producerconvert.Error
 				if errors.As(err, &refusal) {
 					failure := cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Field: refusal.Path, Message: refusal.Reason, Cause: err}
+					if refusal.InputField != "" {
+						failure.Message = refusal.Error()
+						return result, cli.NewActionableError(failure)
+					}
 					if refusal.Code == "unsupported_semantic_conversion" {
 						return result, cli.NewActionableError(failure)
 					}

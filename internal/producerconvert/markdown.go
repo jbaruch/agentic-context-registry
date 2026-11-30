@@ -11,14 +11,19 @@ import (
 // `.tessl-plugin` stay ordinary content. List items are followed far enough to
 // keep their continuation paragraphs out of the indented form; block quotes and
 // raw HTML are not interpreted.
-func markdownCode(data []byte, includeInline bool) []byte {
-	var code bytes.Buffer
+func markdownCode(data []byte, released bool) []byte {
+	// Mask non-code while retaining source offsets for diagnostics.
+	code := bytes.Clone(data)
+	blankText(code)
 	var fence []byte
 	var htmlEnd []byte
 	quoted := false
 	var items []int // content columns of the open list items
 	indented, blockStart := false, true
+	offset := 0
 	for _, raw := range bytes.Split(data, []byte("\n")) {
+		projected := code[offset : offset+len(raw)]
+		offset += len(raw) + 1
 		line := bytes.TrimRight(raw, "\r")
 		content := bytes.TrimLeft(line, " \t")
 		indent := columns(line[:len(line)-len(content)])
@@ -33,14 +38,12 @@ func markdownCode(data []byte, includeInline bool) []byte {
 				fence, blockStart = nil, true
 				continue
 			}
-			code.Write(line)
-			code.WriteByte('\n')
+			copy(projected, line)
 			continue
 		}
 		if indented {
 			if len(content) == 0 || indent >= listColumn(items)+4 {
-				code.Write(line)
-				code.WriteByte('\n')
+				copy(projected, line)
 				continue
 			}
 			indented = false
@@ -61,8 +64,7 @@ func markdownCode(data []byte, includeInline bool) []byte {
 		}
 		if blockStart && indent >= base+4 {
 			indented, blockStart = true, false
-			code.Write(line)
-			code.WriteByte('\n')
+			copy(projected, line)
 			continue
 		}
 		if thematicBreak(content) {
@@ -72,6 +74,10 @@ func markdownCode(data []byte, includeInline bool) []byte {
 		if width := listMarker(content); width > 0 {
 			items = append(items, indent+width)
 			content = content[min(width, len(content)):]
+			if opened := openFence(content); opened != nil {
+				fence = opened
+				continue
+			}
 		}
 		if bytes.HasPrefix(content, []byte(">")) {
 			quoted, blockStart = true, true
@@ -90,11 +96,17 @@ func markdownCode(data []byte, includeInline bool) []byte {
 			continue
 		}
 		blockStart = heading(content)
-		if includeInline {
-			code.Write(inlineCommands(content))
+		inlineCommands(content, projected[len(line)-len(content):], released)
+	}
+	return code
+}
+
+func blankText(data []byte) {
+	for i, b := range data {
+		if b != '\n' {
+			data[i] = ' '
 		}
 	}
-	return code.Bytes()
 }
 
 var rawHTMLTag = regexp.MustCompile(`^</?([A-Za-z][A-Za-z0-9-]*)(?:[\t />]|$)`)
@@ -212,8 +224,9 @@ func listMarker(content []byte) int {
 
 // A code span is an operation when it holds more than one word. A lone path or
 // name is a mention that stays with the prose around it.
-func inlineCommands(line []byte) []byte {
-	var out []byte
+var invocationLead = regexp.MustCompile(`(?i)\b(?:run|execute|invoke|enter|use|type|call|command|setup|example)[ \t]*:?[ \t]*$`)
+
+func inlineCommands(line, projected []byte, released bool) {
 	for i := 0; i < len(line); {
 		if line[i] != '`' {
 			i++
@@ -242,10 +255,15 @@ func inlineCommands(line []byte) []byte {
 			i = start
 			continue
 		}
-		if span := bytes.TrimSpace(line[start:end]); bytes.ContainsAny(span, " \t") {
-			out = append(append(out, span...), '\n')
+		span := bytes.TrimSpace(line[start:end])
+		before, after := line[:i], line[end+n:]
+		invoked := invocationLead.Match(before)
+		standalone := len(bytes.TrimSpace(before)) == 0 && len(bytes.Trim(after, " \t.!")) == 0
+		// A released section can name a past command in prose. Fences and
+		// explicit inline invocations are still operational, even in history.
+		if bytes.ContainsAny(span, " \t") && (!released || invoked || standalone) || released && invoked && bytes.ContainsRune(span, '/') {
+			copy(projected[i:end+n], line[i:end+n])
 		}
 		i = end + n
 	}
-	return out
 }

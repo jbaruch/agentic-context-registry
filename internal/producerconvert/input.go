@@ -3,11 +3,16 @@ package producerconvert
 import (
 	"bytes"
 	json "encoding/json/v2"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
@@ -30,31 +35,61 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 		return input, "", nil
 	}
 	invalid := func(message string) (conversionInput, string, error) {
-		return input, "", refuse("invalid_options", "--conversion-input", message)
+		return input, "", invalidInput("--conversion-input", "--conversion-input", message)
 	}
+	regular := "provide a readable regular JSON file outside the source checkout, not a symlink"
 	info, err := os.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
-		return invalid("provide a readable regular JSON file outside the source checkout")
+		return invalid(regular)
 	}
 	canonical, err := filepath.EvalSymlinks(name)
 	if err != nil {
-		return input, "", err
+		return invalid(regular)
 	}
 	canonical, err = filepath.Abs(canonical)
 	if err != nil {
-		return input, "", err
+		return invalid(regular)
 	}
-	// Resolve platform anchors such as /tmp on both sides.
-	root, err = filepath.EvalSymlinks(root)
+	checkout, err := os.Stat(root)
 	if err != nil {
-		return input, "", err
+		return invalid("could not verify the checkout boundary; check that the source directory is accessible")
 	}
-	if relative, err := filepath.Rel(root, canonical); err == nil && filepath.IsLocal(relative) {
-		return invalid("keep the conversion input outside the source checkout")
-	}
-	data, err := os.ReadFile(canonical)
+	parent := filepath.Dir(canonical)
+	dir, err := os.OpenRoot(parent)
 	if err != nil {
-		return input, "", err
+		return invalid(regular)
+	}
+	defer dir.Close()
+	openedParent, err := dir.Stat(".")
+	if err != nil {
+		return invalid(regular)
+	}
+	// Compare filesystem identities, not spellings: case and Unicode aliases
+	// can refer to the same directory even after symlinks are resolved.
+	for current := parent; ; current = filepath.Dir(current) {
+		ancestor, err := os.Stat(current)
+		if err != nil || current == parent && !os.SameFile(openedParent, ancestor) {
+			return invalid("could not verify the input directory; use a stable path outside the source checkout")
+		}
+		if os.SameFile(checkout, ancestor) {
+			return invalid("keep the conversion input outside the source checkout")
+		}
+		if filepath.Dir(current) == current {
+			break
+		}
+	}
+	f, err := dir.OpenFile(filepath.Base(canonical), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return invalid(regular)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return invalid("the input changed while opening; use a stable regular file outside the source checkout")
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return invalid(regular)
 	}
 	if err := json.Unmarshal(data, &input, json.RejectUnknownMembers(true)); err != nil || len(input.Edits) == 0 {
 		// Do not echo input text, which can contain sensitive source bytes.
@@ -63,57 +98,87 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 	return input, digest(data), nil
 }
 
+func invalidInput(source, position, message string) error {
+	return &Error{Code: "invalid_options", Path: source, InputField: position, Reason: message}
+}
+
+func editRestriction(name, selected string, state fileState, exists bool, retired map[string]bool) string {
+	switch {
+	case sensitiveFile(name):
+		return "local environment files cannot be edited; use .env.example for shareable defaults"
+	case excluded(name) || consumerFile(name):
+		return "consumer state and reserved paths cannot be edited"
+	case strings.HasPrefix(name, ".github/"):
+		return "workflow and delivery files cannot be edited"
+	case retired[name] || path.Base(name) == "agent-plugin.yaml":
+		return "producer metadata cannot be edited"
+	case !exists || state.Directory || state.Link != "" || !within(selected, name) || !utf8.Valid(state.Content) || bytes.IndexByte(state.Content, 0) >= 0:
+		return "use an existing regular UTF-8 text file in the selected authored package"
+	}
+	return ""
+}
+
 // Resolve exact replacements against the original snapshot, never against text
 // produced by another replacement. The ordinary plan and transaction still
 // validate, fingerprint and write the resulting files.
 func (input conversionInput) resolve(before tree, selected string, retired map[string]bool) (map[string][]byte, error) {
 	output := make(map[string][]byte, len(input.Edits))
-	for _, edit := range input.Edits {
+	for i, edit := range input.Edits {
 		name := edit.Path
-		fail := func(message string) (map[string][]byte, error) {
-			return nil, refuse("invalid_options", name, message)
+		position := fmt.Sprintf("edits[%d]", i)
+		if !fs.ValidPath(name) || name == "." || strings.Contains(name, `\`) || strings.ContainsFunc(name, unicode.IsControl) {
+			return nil, invalidInput("--conversion-input", position+".path", "use a normalized repository-relative POSIX path")
+		}
+		fail := func(field, message string) (map[string][]byte, error) {
+			return nil, invalidInput(name, position+field, message)
 		}
 		state, exists := before[name]
-		if !exists || state.Directory || state.Link != "" || !within(selected, name) || consumerFile(name) ||
-			retired[name] || excluded(name) || strings.HasPrefix(name, ".github/") || path.Base(name) == "agent-plugin.yaml" ||
-			!utf8.Valid(state.Content) || bytes.IndexByte(state.Content, 0) >= 0 {
-			return fail("replace only existing regular authored text, not workflow, consumer or producer metadata")
+		if reason := editRestriction(name, selected, state, exists, retired); reason != "" {
+			return fail(".path", reason)
 		}
 		notice, err := before.distributionNotice(name, selected)
 		if err != nil {
 			return nil, err
 		}
 		if notice {
-			return fail("license and notice bytes cannot be replaced")
+			return fail(".path", "license and notice bytes cannot be replaced")
 		}
 		if _, exists := output[name]; exists || len(edit.Replace) == 0 {
-			return fail("declare one nonempty replacement list per file")
+			return fail(".replace", "declare one nonempty replacement list per file")
 		}
 		if "sha256:"+edit.SHA256 != state.Digest {
-			return fail("source SHA-256 differs; review the current file and update the conversion input")
+			return fail(".sha256", "source SHA-256 differs; review the current file and update the conversion input")
 		}
 		type replacement struct {
 			start, end int
+			index      int
 			text       string
 		}
 		ranges := make([]replacement, 0, len(edit.Replace))
-		for _, change := range edit.Replace {
-			if change.After == nil {
-				return fail("each replacement requires explicit after text; use an empty string to remove the match")
+		for j, change := range edit.Replace {
+			field := fmt.Sprintf(".replace[%d]", j)
+			if change.After == nil || strings.ContainsRune(*change.After, 0) {
+				return fail(field+".after", "supply explicit text without NUL bytes; use an empty string to remove the match")
 			}
 			start := bytes.Index(state.Content, []byte(change.Before))
-			if change.Before == "" || change.Before == *change.After || strings.ContainsRune(*change.After, 0) ||
-				start < 0 || bytes.Contains(state.Content[start+1:], []byte(change.Before)) {
-				return fail("each nonempty before text must match exactly once in the original file and change its bytes")
+			switch {
+			case change.Before == "":
+				return fail(field+".before", "supply a nonempty exact excerpt from the original file")
+			case start < 0:
+				return fail(field+".before", "no match in the original file; copy an exact excerpt including whitespace")
+			case bytes.Contains(state.Content[start+1:], []byte(change.Before)):
+				return fail(field+".before", "multiple matches in the original file; widen before with unique surrounding text")
+			case change.Before == *change.After:
+				return fail(field+".before", "no-op replacement; change after or remove this replacement")
 			}
-			ranges = append(ranges, replacement{start, start + len(change.Before), *change.After})
+			ranges = append(ranges, replacement{start, start + len(change.Before), j, *change.After})
 		}
 		slices.SortFunc(ranges, func(a, b replacement) int { return a.start - b.start })
 		var next bytes.Buffer
 		prev := 0
 		for _, change := range ranges {
 			if change.start < prev {
-				return fail("replacement ranges overlap in the original file")
+				return fail(fmt.Sprintf(".replace[%d].before", change.index), "replacement ranges overlap in the original file; make them disjoint")
 			}
 			next.Write(state.Content[prev:change.start])
 			next.WriteString(change.text)
@@ -124,7 +189,7 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 			old, _, hadHeader := tesslplugin.SplitRuleFrontmatter(state.Content)
 			new, _, hasHeader := tesslplugin.SplitRuleFrontmatter(next.Bytes())
 			if hadHeader != hasHeader || !bytes.Equal(old, new) {
-				return fail("Markdown frontmatter cannot be changed by a body replacement")
+				return fail(".replace", "Markdown frontmatter cannot be changed; restrict replacements to the body")
 			}
 		}
 		output[name] = next.Bytes()

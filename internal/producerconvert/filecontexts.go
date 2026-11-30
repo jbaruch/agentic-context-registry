@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
-	"fmt"
+	"errors"
 	"io/fs"
 	"path"
 	"regexp"
@@ -18,7 +18,24 @@ import (
 
 type changelogSection struct {
 	body     []byte
+	start    int
 	released bool
+}
+
+type sourceProblem struct {
+	reason      string
+	lines       []int
+	restriction string
+}
+
+func (e *sourceProblem) Error() string { return e.reason }
+
+func referenceProblem(err error, data []byte, baseLine int) error {
+	var ref *packageref.ReferenceError
+	if !errors.As(err, &ref) {
+		return err
+	}
+	return &sourceProblem{reason: "owned reference " + ref.Reason, lines: []int{baseLine + sourceLine(data, ref.Offset) - 1}}
 }
 
 var stampedRelease = regexp.MustCompile(`^## ([0-9]+\.[0-9]+\.[0-9]+) — [0-9]{4}-[0-9]{2}-[0-9]{2}$`)
@@ -43,7 +60,7 @@ func changelogSections(data []byte, sourceVersion string) []changelogSection {
 				fence = openFence(content)
 			case indent == 0 && (bytes.HasPrefix(content, []byte("## ")) || bytes.HasPrefix(content, []byte("# "))):
 				if offset > start {
-					sections = append(sections, changelogSection{data[start:offset], released})
+					sections = append(sections, changelogSection{data[start:offset], start, released})
 				}
 				start, released = offset, false
 				if version := stampedRelease.FindSubmatch(content); version != nil {
@@ -54,7 +71,7 @@ func changelogSections(data []byte, sourceVersion string) []changelogSection {
 		}
 		offset += len(line)
 	}
-	return append(sections, changelogSection{data[start:], released})
+	return append(sections, changelogSection{data[start:], start, released})
 }
 
 // Pyright's include array is path data relative to this configuration file,
@@ -82,10 +99,13 @@ func checkPyrightPaths(data []byte, files tree, selected string, owned []string)
 			continue
 		}
 		if _, err := packageref.RewriteFiles([]byte(entry), nil, owned, nil); err != nil {
-			return nil, fmt.Errorf("invalid Pyright include path: %w", err)
+			return nil, referenceProblem(err, []byte(entry), sourceLine(data, bytes.Index(data, raw)))
 		}
 	}
-	return bytes.Replace(data, raw, bytes.Repeat([]byte(" "), len(raw)), 1), nil
+	check := bytes.Clone(data)
+	start := bytes.Index(data, raw)
+	blankText(check[start : start+len(raw)])
+	return check, nil
 }
 
 func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data []byte, files map[string]string, roots []string, checkoutLinks map[string]bool, declaredRule bool, scope string) ([]byte, error) {
@@ -103,32 +123,37 @@ func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data [
 		}
 		next, err := packageref.RewriteFiles(check, files, roots, nil)
 		if err != nil {
-			return nil, err
+			return nil, referenceProblem(err, check, 1)
 		}
 		if !bytes.Equal(check, next) {
-			return nil, fmt.Errorf("owned Pyright reference outside the supported include array requires an explicit conversion input")
+			first := 0
+			for first < min(len(check), len(next)) && check[first] == next[first] {
+				first++
+			}
+			return nil, &sourceProblem{reason: "owned Pyright reference outside the supported include array requires an explicit conversion input", lines: []int{sourceLine(check, first)}}
 		}
 		return data, nil
 	case relative == "CHANGELOG.md" && checkoutData:
 		var out bytes.Buffer
 		for _, section := range changelogSections(data, plan.Report.SourceVersion) {
+			base := sourceLine(data, section.start)
 			if section.released {
-				code := markdownCode(section.body, false)
+				code := markdownCode(section.body, true)
 				if reason := runtimeSemanticOperation(code); reason != "" {
-					return nil, fmt.Errorf("%s", reason)
+					return nil, operationProblem(reason, code, code, base)
 				}
 				if _, err := packageref.RewriteFiles(code, nil, roots, nil); err != nil {
-					return nil, err
+					return nil, referenceProblem(err, code, base)
 				}
 				out.Write(section.body)
 				continue
 			}
 			if reason := instructionSemanticOperation(section.body); reason != "" {
-				return nil, fmt.Errorf("%s", reason)
+				return nil, operationProblem(reason, section.body, markdownCode(section.body, false), base)
 			}
 			next, err := packageref.RewriteFiles(section.body, files, roots, nil)
 			if err != nil {
-				return nil, err
+				return nil, referenceProblem(err, section.body, base)
 			}
 			out.Write(next)
 		}
@@ -141,11 +166,15 @@ func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data [
 			}
 			// Only activation fields are known declarative path syntax. Still
 			// refuse unsupported references in other frontmatter fields.
+			scopeLine := 2
 			if len(fields.Content) != 0 && fields.Content[0].Kind == yaml.MappingNode {
 				entries := fields.Content[0].Content
 				for i := 0; i < len(entries); i += 2 {
 					switch entries[i].Value {
-					case "applyTo", "globs", "paths":
+					case "applyTo":
+						scopeLine = entries[i].Line + 1
+						continue
+					case "globs", "paths":
 						continue
 					}
 					field, err := yaml.Marshal(entries[i+1])
@@ -153,24 +182,42 @@ func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data [
 						return nil, err
 					}
 					if _, err := packageref.RewriteFiles(field, nil, roots, nil); err != nil {
-						return nil, err
+						return nil, &sourceProblem{reason: "unresolved owned reference in Markdown frontmatter", lines: []int{entries[i].Line + 1}, restriction: "Markdown frontmatter is not editable"}
 					}
 				}
 			}
 			header := data[:len(data)-len(body)]
+			var prefix []byte
 			if scope != "" {
 				eol := "\n"
 				if bytes.HasPrefix(header, []byte("---\r\n")) {
 					eol = "\r\n"
 				}
-				body = append([]byte("Apply this rule only under the following condition."+eol+eol+scope+eol+eol), body...)
+				prefix = []byte("Apply this rule only under the following condition." + eol + eol + scope + eol + eol)
+				body = append(bytes.Clone(prefix), body...)
+				if reason := instructionSemanticOperation(body); reason != "" {
+					return nil, &sourceProblem{reason: reason, lines: []int{scopeLine}, restriction: "decoded rule activation comes from non-editable Markdown frontmatter"}
+				}
 			}
 			next, err := packageref.RewriteFiles(body, files, roots, nil)
 			if err != nil {
-				return nil, err
+				var ref *packageref.ReferenceError
+				if errors.As(err, &ref) && ref.Offset < len(prefix) {
+					return nil, &sourceProblem{reason: "owned reference " + ref.Reason, lines: []int{scopeLine}, restriction: "decoded rule activation comes from non-editable Markdown frontmatter"}
+				}
+				return nil, referenceProblem(err, body, sourceLine(data, len(header))-sourceLine(prefix, len(prefix))+1)
 			}
 			return append(bytes.Clone(header), next...), nil
 		}
 	}
-	return packageref.RewriteFiles(data, files, roots, links)
+	next, err := packageref.RewriteFiles(data, files, roots, links)
+	return next, referenceProblem(err, data, 1)
+}
+
+func operationProblem(reason string, data, code []byte, base int) *sourceProblem {
+	lines := operationLines(data, code)
+	for i := range lines {
+		lines[i] += base - 1
+	}
+	return &sourceProblem{reason: reason, lines: lines}
 }

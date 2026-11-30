@@ -6,6 +6,18 @@ import (
 	"strings"
 )
 
+// ReferenceError locates an unresolved owned path. Reason is safe to display
+// without reproducing the source token.
+type ReferenceError struct {
+	Offset int
+	Reason string
+	token  string
+}
+
+func (e *ReferenceError) Error() string {
+	return fmt.Sprintf("owned reference %q %s", e.token, e.Reason)
+}
+
 // RewriteFiles rewrites only complete, declared file paths at the same token
 // boundaries used by native realization. Roots identify owned but unsupported
 // paths: missing files, directory references and dynamic suffixes must refuse.
@@ -19,7 +31,7 @@ func RewriteFiles(content []byte, files map[string]string, roots []string, check
 		// Inspect every unsupported position, including emphasis, redirections
 		// and quoted interiors. A longer foreign path or URL is not owned.
 		if !scanner.atReferenceStart() && scanner.index > 0 && !pathByte(content[scanner.index-1]) && ownedPrefix(content[scanner.index:], roots) && !inURL(content, scanner.index) {
-			return nil, fmt.Errorf("owned reference %q is in an unsupported context; the file requires manual migration", boundedToken(content[scanner.index:]))
+			return nil, &ReferenceError{scanner.index, "is in an unsupported context; the file requires manual migration", boundedToken(content[scanner.index:])}
 		}
 		if scanner.atReferenceStart() {
 			rest := content[scanner.index:]
@@ -40,7 +52,7 @@ func RewriteFiles(content []byte, files map[string]string, roots []string, check
 					next, exists = old, true
 				}
 				if !exists || end < len(token) && !pathTerminator(token[end]) {
-					return nil, fmt.Errorf("owned reference %q is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration", boundedToken(token))
+					return nil, &ReferenceError{scanner.index + carried, "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration", boundedToken(token)}
 				}
 				result = append(result, rest[:carried]...)
 				result = append(result, next...)

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
 
 func TestCleanProducerSemanticGapRegression(t *testing.T) {
@@ -136,4 +137,144 @@ func TestCleanProducerSemanticGapRegression(t *testing.T) {
 		t.Fatal("converted source accepted a different conversion input")
 	}
 	assertTreeUnchanged(t, settled, source, "changed conversion input on rerun")
+}
+
+func TestReviewedConversionDiagnostics(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	project := newJourneyProject(t, nil)
+	source := t.TempDir()
+	journeyGit(t, source, "init", "-q", "-b", "main")
+	reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
+	reverify2Put(t, source, "skills/check/SKILL.md", "# Check\n", 0o644)
+	const old = "tessl install example/orbit"
+	const replacement = "reviewed replacement marker"
+	const private = "unrelated local value marker"
+	const readme = "# Install\n\nRun `" + old + "`.\n\nFor a clean setup, run `" + old + "`.\n"
+	const workflow = "on: pull_request\njobs:\n  review:\n    steps:\n      - run: tessl review\n"
+	const workflowName = ".github/workflows/review.yml"
+	reverify2Put(t, source, "README.md", readme, 0o644)
+	reverify2Put(t, source, workflowName, workflow, 0o644)
+	reverify2Put(t, source, ".gitignore", ".env\n.env.*\n!.env.example\n.grok/\n", 0o644)
+	const local = "Original setting\n" + private + "\n" + old + "\n"
+	const localTemplate = "Original example setting\n"
+	protected := []string{".env", ".env.local", "nested/.env.dev", ".grok/config.toml", ".grok/skills/test/SKILL.md"}
+	for _, name := range protected {
+		reverify2Put(t, source, name, local, 0o644)
+	}
+	reverify2Put(t, source, ".env.example", localTemplate, 0o644)
+	args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit", "--package-version", "1.2.4"}
+	before := snapshotProjectTree(t, source)
+	for _, structured := range []bool{false, true} {
+		mode := slices.Clone(args)
+		if structured {
+			mode = append(mode, "--json")
+		}
+		refusal := project.runBinary(binary, 1, mode...)
+		if strings.Contains(refusal.stderr, old) || refusal.stdout != "" {
+			t.Fatal("refusal exposed the operation or produced stdout")
+		}
+		if structured {
+			var envelope struct {
+				Result producerconvert.Report
+			}
+			if err := json.Unmarshal([]byte(refusal.stderr), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			blockers := envelope.Result.Blockers
+			if envelope.Result.Wrote || len(blockers) != 2 || blockers[0].Path != workflowName || !slices.Equal(blockers[0].Lines, []int{5}) || !strings.Contains(blockers[0].Remedy, "cannot edit workflow") || blockers[1].Path != "README.md" || !slices.Equal(blockers[1].Lines, []int{3, 5}) || !strings.Contains(blockers[1].Remedy, "outside the checkout, then rerun with --conversion-input PATH --dry-run") {
+				t.Fatalf("mixed refusal = %+v", blockers)
+			}
+		} else {
+			for _, want := range []string{workflowName + ":5:", "cannot edit workflow", "README.md:3,5:", "outside the checkout, then rerun with --conversion-input PATH --dry-run"} {
+				if !strings.Contains(refusal.stderr, want) {
+					t.Fatalf("missing %q in %s", want, refusal.stderr)
+				}
+			}
+		}
+		assertTreeUnchanged(t, before, source, "mixed refusal")
+	}
+
+	writeInput := func(name, original, old, new string) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"edits": []any{map[string]any{
+			"path": name, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(original))),
+			"replace": []any{map[string]string{"before": old, "after": new}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reverify2Put(t, project.root, "conversion.json", string(data), 0o600)
+	}
+	args = append(args, "--conversion-input", "conversion.json")
+	for _, tc := range []struct{ before, after, want string }{
+		{"missing match marker", replacement, "no match in the original file"},
+		{old, replacement, "multiple matches in the original file; widen before with unique surrounding text"},
+		{"For a clean setup", "For a clean setup", "no-op replacement; change after or remove this replacement"},
+	} {
+		writeInput("README.md", readme, tc.before, tc.after)
+		for _, mode := range [][]string{args, append(slices.Clone(args), "--json")} {
+			refused := project.runBinary(binary, 1, mode...)
+			if refused.stdout != "" || !strings.Contains(refused.stderr, "README.md (edits[0].replace[0].before)") || !strings.Contains(refused.stderr, tc.want) || strings.Contains(refused.stderr, tc.before) || strings.Contains(refused.stderr, tc.after) || strings.Contains(refused.stderr, "retry the command") {
+				t.Fatalf("invalid replacement diagnostic = %s", refused.stderr)
+			}
+			if slices.Contains(mode, "--json") && journeyError(t, refused.stderr)["code"] != "invalid_options" {
+				t.Fatalf("wrong invalid replacement code: %s", refused.stderr)
+			}
+			assertTreeUnchanged(t, before, source, "invalid replacement")
+		}
+	}
+	for _, name := range protected {
+		writeInput(name, local, "Original setting", replacement)
+		for _, mode := range [][]string{args, append(slices.Clone(args), "--json")} {
+			refused := project.runBinary(binary, 1, mode...)
+			if refused.stdout != "" || strings.Contains(refused.stderr, private) || strings.Contains(refused.stderr, replacement) || !strings.Contains(refused.stderr, name+" (edits[0].path)") {
+				t.Fatalf("protected file diagnostic = %s", refused.stderr)
+			}
+			assertTreeUnchanged(t, before, source, "protected file replacement")
+		}
+	}
+
+	// Keep the protected local and consumer files present during a successful
+	// conversion. Only the example file is authored edit input.
+	reverify2Put(t, source, "README.md", "# Install\n", 0o644)
+	reverify2Put(t, source, workflowName, "on: pull_request\n", 0o644)
+	before = snapshotProjectTree(t, source)
+	const unresolved = "skills/check/unique-missing-input.md"
+	writeInput(".env.example", localTemplate, "Original example setting", unresolved)
+	for _, mode := range [][]string{args, append(slices.Clone(args), "--json")} {
+		refused := project.runBinary(binary, 1, mode...)
+		if refused.stdout != "" || strings.Contains(refused.stderr, unresolved) || !strings.Contains(refused.stderr, "owned reference") {
+			t.Fatalf("unresolved reference diagnostic = %s", refused.stderr)
+		}
+		assertTreeUnchanged(t, before, source, "unresolved replacement")
+	}
+	writeInput(".env.example", localTemplate, "Original example setting", replacement)
+	text := project.runBinary(binary, 0, append(slices.Clone(args), "--dry-run")...).stdout
+	preview := project.runBinary(binary, 0, append(slices.Clone(args), "--dry-run", "--json")...).stdout
+	for _, output := range []string{text, preview} {
+		if strings.Contains(output, private) || strings.Contains(output, localTemplate) || strings.Contains(output, replacement) {
+			t.Fatal("preview exposed replacement or protected file content")
+		}
+	}
+	if !strings.Contains(text, "Reviewed replacement content omitted.") || !strings.Contains(preview, `"redacted":true`) {
+		t.Fatal("preview did not mark redaction")
+	}
+	assertTreeUnchanged(t, before, source, "redacted dry run")
+	apply := project.runBinary(binary, 0, append(slices.Clone(args), "--json")...).stdout
+	if strings.Contains(apply, private) || strings.Contains(apply, replacement) || !strings.Contains(apply, `"redacted":true`) {
+		t.Fatal("apply exposed content or did not mark redaction")
+	}
+	assertFileBody(t, source, ".env.example", replacement+"\n")
+	for _, name := range protected {
+		assertFileBody(t, source, name, local)
+	}
+	for _, name := range []string{".env.local", ".grok/config.toml"} {
+		reverify2Put(t, source, name, "changed local state\n", 0o644)
+	}
+	settled := snapshotProjectTree(t, source)
+	rerun := journeyResult(t, project.runBinary(binary, 0, append(slices.Clone(args), "--json")...).stdout)
+	if rerun["current"] != true || rerun["wrote"] != false {
+		t.Fatal("local state changes invalidated or wrote the conversion receipt")
+	}
+	assertTreeUnchanged(t, settled, source, "rerun after local state changes")
 }

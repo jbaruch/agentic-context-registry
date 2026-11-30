@@ -30,11 +30,14 @@ type Change struct {
 	BeforeMode uint32 `json:"beforeMode"`
 	AfterMode  uint32 `json:"afterMode"`
 	Diff       string `json:"diff"`
+	Redacted   bool   `json:"redacted,omitempty"`
 }
 
 type Blocker struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	Lines  []int  `json:"lines,omitempty"`
+	Remedy string `json:"remedy"`
 }
 
 type Report struct {
@@ -57,12 +60,18 @@ type Report struct {
 }
 
 type Error struct {
-	Code   string
-	Path   string
-	Reason string
+	Code       string
+	Path       string
+	Reason     string
+	InputField string
 }
 
-func (e *Error) Error() string               { return fmt.Sprintf("%s: %s", e.Path, e.Reason) }
+func (e *Error) Error() string {
+	if e.InputField != "" && e.InputField != e.Path {
+		return fmt.Sprintf("%s (%s): %s", e.Path, e.InputField, e.Reason)
+	}
+	return fmt.Sprintf("%s: %s", e.Path, e.Reason)
+}
 func refuse(code, path, reason string) error { return &Error{Code: code, Path: path, Reason: reason} }
 
 func FormatText(r Report) string {
@@ -70,9 +79,16 @@ func FormatText(r Report) string {
 	if len(r.Blockers) != 0 {
 		b.WriteString("Clean conversion refused before writes:\n")
 		for _, v := range r.Blockers {
-			fmt.Fprintf(&b, "  %s: %s\n", v.Path, v.Reason)
+			fmt.Fprintf(&b, "  %s", v.Path)
+			for i, line := range v.Lines {
+				if i == 0 {
+					fmt.Fprintf(&b, ":%d", line)
+				} else {
+					fmt.Fprintf(&b, ",%d", line)
+				}
+			}
+			fmt.Fprintf(&b, ": %s\n    %s\n", v.Reason, v.Remedy)
 		}
-		b.WriteString("Supply reviewed replacements for supported authored files with --conversion-input. Other blockers require a separate migration. ACR does not run agents.\n")
 		return b.String()
 	}
 	action := "Converted"
@@ -92,6 +108,9 @@ func FormatText(r Report) string {
 	}
 	for _, c := range r.Changes {
 		fmt.Fprintf(&b, "%s %s (mode %04o → %04o)\n%s", c.Operation, c.Path, c.BeforeMode, c.AfterMode, c.Diff)
+		if c.Redacted {
+			b.WriteString("Reviewed replacement content omitted.\n")
+		}
 	}
 	b.WriteString("Published files:\n")
 	for _, f := range r.PublishedFiles {

@@ -3,6 +3,7 @@ package producerconvert
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -81,6 +82,53 @@ func TestReviewedInputRefusesInvalidDocument(t *testing.T) {
 	}
 }
 
+func TestReviewedInputCheckoutDirectoryIdentity(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "Source")
+	const input = `{"edits":[{"path":"README.md"}]}`
+	put(t, parent, "Source/nested/input.json", input, 0o600)
+	put(t, parent, "external/input.json", input, 0o600)
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{filepath.Join(root, "nested", "input.json"), filepath.Join(alias, "nested", "input.json")}
+	caseAlias := filepath.Join(parent, "SOURCE", "nested", "input.json")
+	if _, err := os.Stat(caseAlias); err == nil {
+		paths = append(paths, caseAlias)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, name := range paths {
+		if _, _, err := readConversionInput(name, root); err == nil || !strings.Contains(err.Error(), "keep the conversion input outside the source checkout") {
+			t.Fatalf("inside input %s returned %v", name, err)
+		}
+	}
+	external := filepath.Join(parent, "external", "input.json")
+	if _, got, err := readConversionInput(external, root); err != nil || got != digest([]byte(input)) {
+		t.Fatalf("external input digest = %q, %v", got, err)
+	}
+	if err := os.Symlink(external, filepath.Join(parent, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readConversionInput(filepath.Join(parent, "link.json"), root); err == nil {
+		t.Fatal("accepted a symlink instead of a regular input")
+	}
+}
+
+func TestProducerRefusesLocalEnvironmentFileInPublishedSkill(t *testing.T) {
+	root, opts := fixture(t)
+	const name = "plugins/orbit/skills/check/.env.local"
+	const body = "local value marker\n"
+	put(t, root, name, body, 0o600)
+	before := treeAt(t, root)
+	report, err := Convert(opts)
+	refusedInstruction(t, root, name, before, report, err)
+	if len(report.Changes) != 0 || read(t, root, name) != body || strings.Contains(FormatText(report), body) || !strings.Contains(report.Blockers[0].Remedy, "outside the published artifact tree") {
+		t.Fatalf("unexpected distribution refusal: %+v", report.Blockers)
+	}
+}
+
 func TestDeclarativeContextsStillRefuseOperationalReferences(t *testing.T) {
 	for _, test := range []struct{ path, body string }{
 		{"pyrightconfig.json", `{"include":["skills/check/missing"]}`},
@@ -92,6 +140,11 @@ func TestDeclarativeContextsStillRefuseOperationalReferences(t *testing.T) {
 		{"CHANGELOG.md", "## 9.9.9 — 2026-01-09\n\nRun `tessl update`.\n"},
 		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\n```sh\ntessl update\n```\n"},
 		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\n```sh\nsh .tessl/plugins/upstream/orbit/skills/check/check.sh\n```\n"},
+		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\nFor current installs, run `sh .tessl/plugins/upstream/orbit/skills/check/check.sh` before use.\n"},
+		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\nRun `tessl update` before use.\n"},
+		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\nRun `.tessl/plugins/upstream/orbit/skills/check/check.sh`.\n"},
+		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\n- ```sh\n  sh .tessl/plugins/upstream/orbit/skills/check/check.sh\n  ```\n"},
+		{"CHANGELOG.md", "## 1.2.3 — 2026-01-09\n\n1. ~~~sh\n   sh .tessl/plugins/upstream/orbit/skills/check/check.sh\n   ~~~\n"},
 		{"CHANGELOG.md", "```md\n## 1.2.3 — 2026-01-09\n```\nRun `tessl update`.\n"},
 	} {
 		t.Run(test.path+"/"+test.body[:min(25, len(test.body))], func(t *testing.T) {
@@ -104,5 +157,34 @@ func TestDeclarativeContextsStillRefuseOperationalReferences(t *testing.T) {
 			report, err := Convert(opts)
 			refusedInstruction(t, root, name, before, report, err)
 		})
+	}
+}
+
+func TestReleasedHistoryPreservesNonOperationalMentions(t *testing.T) {
+	root, opts := fixture(t)
+	const name = "plugins/orbit/CHANGELOG.md"
+	const history = "## 1.2.3 — 2026-01-09\n\n- The limit `tessl plugin lint` recommended changed.\n- Previously used `.tessl/plugins/upstream/orbit/skills/check/check.sh`.\n"
+	put(t, root, name, history, 0o644)
+	if report, err := Convert(opts); err != nil || !report.Wrote || read(t, root, name) != history {
+		t.Fatalf("released history was not preserved: %+v, %v", report.Blockers, err)
+	}
+}
+
+func TestDecodedRuleScopeRefusesOperationalInstructions(t *testing.T) {
+	for _, scope := range []string{
+		`"skills/check/** — Run ` + "`" + `t\x65ssl update` + "`" + ` before checking"`,
+		"\"skills/check/** — Run `tes\\\n  sl update` before checking\"",
+	} {
+		root, opts := fixture(t)
+		put(t, root, "plugins/orbit/.tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/check","skills/inspect"],"rules":["rules/during.md"]}`, 0o644)
+		const name = "plugins/orbit/rules/during.md"
+		put(t, root, name, "---\nalwaysApply: false\napplyTo: "+scope+"\n---\n# Rule\n", 0o644)
+		before := treeAt(t, root)
+		report, err := Convert(opts)
+		refusedInstruction(t, root, name, before, report, err)
+		blocker := report.Blockers[0]
+		if !reflect.DeepEqual(blocker.Lines, []int{3}) || !strings.Contains(blocker.Remedy, "decoded rule activation") {
+			t.Fatalf("decoded scope diagnostic = %+v", blocker)
+		}
 	}
 }

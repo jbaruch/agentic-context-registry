@@ -242,15 +242,15 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			switch {
 			case notice:
 				if reason := semanticOperation(content); reason != "" {
-					plan.block(name, reason)
+					plan.blockText(name, content, operationProblem(reason, content, nil, 1), "license and notice bytes must stay unchanged")
 				}
 			case state.Mode&0o111 != 0 || semanticScope(name) != "instructions":
 				if reason := runtimeSemanticOperation(content); reason != "" {
-					plan.block(name, reason)
+					plan.blockText(name, content, operationProblem(reason, content, content, 1), editRestriction(name, selected, state, true, retired))
 				}
 			default:
 				if reason := instructionSemanticOperation(content); reason != "" {
-					plan.block(name, reason)
+					plan.blockText(name, content, operationProblem(reason, content, markdownCode(content, false), 1), editRestriction(name, selected, state, true, retired))
 				}
 			}
 		}
@@ -439,13 +439,26 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			checkoutData = state.Mode&0o111 == 0 && !slices.Contains(published, relative) && !slices.Contains(published, name)
 			if !checkoutData && state.Mode&0o111 == 0 && (relative == ".gitignore" || relative == "CHANGELOG.md") {
 				if reason := runtimeSemanticOperation(content); reason != "" {
-					plan.block(name, reason)
+					plan.blockText(name, content, operationProblem(reason, content, content, 1), editRestriction(name, selected, state, true, retired))
 				}
 			}
 		}
 		next, e := plan.rewriteProducerFile(relative, checkoutData, content, files, roots, checkoutLinks, declaredRules[name], scopeProse[name])
 		if e != nil {
-			plan.block(name, e.Error())
+			var problem *sourceProblem
+			if errors.As(e, &problem) {
+				restriction := editRestriction(name, selected, state, true, retired)
+				notice, err := plan.before.distributionNotice(name, selected)
+				if err != nil {
+					return plan, err
+				}
+				if notice {
+					restriction = "license and notice bytes must stay unchanged"
+				}
+				plan.blockText(name, content, problem, restriction)
+			} else {
+				plan.block(name, e.Error())
+			}
 			continue
 		}
 		if !bytes.Equal(state.Content, next) {
@@ -508,6 +521,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	publishedSet := map[string]bool{}
 	for _, name := range plan.Report.PublishedFiles {
 		publishedSet[name] = true
+		if excluded(name) || sensitiveFile(name) {
+			plan.recordBlocker(Blocker{Path: name, Reason: "protected consumer state or local environment file is in the published inventory", Remedy: "Reviewed input cannot change distribution ownership; keep this file outside the published artifact tree before converting."})
+		}
 		if retired[name] {
 			plan.block(name, "retired producer metadata is inside a published artifact tree")
 		}
@@ -569,6 +585,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	sort.Slice(plan.changes, func(i, j int) bool { return plan.changes[i].Path < plan.changes[j].Path })
 	if err := plan.sealReceipt(); err != nil {
 		return plan, err
+	}
+	for i := range plan.Report.Changes {
+		change := &plan.Report.Changes[i]
+		if _, reviewed := replacements[change.Path]; reviewed {
+			change.Before, change.After, change.Diff, change.Redacted = "", "", "", true
+		}
 	}
 	// Recheck every input after all parser/inventory reads, before yielding a plan.
 	current, err := snapshot(root, selected)
@@ -650,16 +672,50 @@ func resume(plan Plan, state fileState) (Plan, error) {
 }
 
 func (p *Plan) block(name, reason string) {
-	for _, blocker := range p.Report.Blockers {
-		if blocker.Path == name {
+	remedy := "Reviewed input cannot resolve this structural or metadata issue; address the reported issue separately before converting."
+	var lines []int
+	if strings.HasPrefix(name, ".github/") {
+		remedy = "Reviewed input cannot edit workflow or delivery files; migrate the reported behavior separately."
+		data := p.before[name].Content
+		lines = operationLines(data, data)
+	}
+	p.recordBlocker(Blocker{Path: name, Reason: reason, Lines: lines, Remedy: remedy})
+}
+
+const replacementRemedy = "Record a reviewed replacement in a JSON file outside the checkout, then rerun with --conversion-input PATH --dry-run."
+
+func (p *Plan) blockText(name string, data []byte, problem *sourceProblem, restriction string) {
+	if problem.restriction != "" {
+		restriction = problem.restriction
+	}
+	if strings.EqualFold(path.Ext(name), ".md") {
+		if _, body, ok := tesslplugin.SplitRuleFrontmatter(data); ok && len(problem.lines) > 0 && problem.lines[0] < sourceLine(data, len(data)-len(body)) {
+			if restriction == "" {
+				restriction = "Markdown frontmatter is not editable"
+			}
+		}
+	}
+	remedy := replacementRemedy
+	if restriction != "" {
+		remedy = "Reviewed input cannot resolve this because " + restriction + "; address the reported issue separately."
+	}
+	p.recordBlocker(Blocker{Path: name, Reason: problem.reason, Lines: problem.lines, Remedy: remedy})
+}
+
+func (p *Plan) recordBlocker(next Blocker) {
+	for i, blocker := range p.Report.Blockers {
+		if blocker.Path == next.Path {
+			if next.Remedy != replacementRemedy && blocker.Remedy == replacementRemedy {
+				p.Report.Blockers[i].Remedy = next.Remedy
+			}
 			return
 		}
 	}
-	p.Report.Blockers = append(p.Report.Blockers, Blocker{Path: name, Reason: reason})
+	p.Report.Blockers = append(p.Report.Blockers, next)
 }
 func (p *Plan) blocked() error {
 	sort.SliceStable(p.Report.Blockers, func(i, j int) bool { return p.Report.Blockers[i].Path < p.Report.Blockers[j].Path })
-	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) need manual migration; see the list below", len(p.Report.Blockers)))
+	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(p.Report.Blockers)))
 }
 func (p *Plan) change(name string, data []byte, mode uint32) {
 	p.recordChange(name, data, mode, false)

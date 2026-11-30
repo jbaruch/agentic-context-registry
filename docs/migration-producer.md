@@ -19,14 +19,14 @@ acr migrate tessl-plugin plugins/example --acr-only --repository https://github.
 acr migrate tessl-plugin plugins/example --acr-only --repository https://github.com/OWNER/REPO --package-version 1.2.3 --json
 ```
 
-Review the dry-run's complete before/after file contents, diffs, removals, permission bits, identity and version, and `publishedFiles`. Apply the same command without `--dry-run`. Commit the resulting repository, create and push `v1.2.3`, and run `acr publish` at the repository root, or use the translated tag workflow. The command executes no package scripts, agents, model services or publishing operations.
+Review the dry-run's before/after file contents, diffs, removals, permission bits, identity and version, and `publishedFiles`. For files changed by [reviewed conversion input](#reviewed-conversion-input), the report omits file contents. Apply the same command without `--dry-run`. Commit the resulting repository, create and push `v1.2.3`, and run `acr publish` at the repository root, or use the translated tag workflow. The command executes no package scripts, agents, model services or publishing operations.
 
 The enclosing Git checkout is the output boundary; outside Git, the selected directory is the boundary. The converter writes root `agent-plugin.yaml` and retains nested package files with prefixed artifact paths. Multiple authored packages, competing ACR manifests, symlinks in selected producer/workflow paths and path escapes refuse. Unrelated repository symlinks are preserved without traversal. The shared Tessl parser still validates artifact IDs, hooks, activation and manifest disagreements.
 
 Clean conversion supports these deterministic changes:
 
 - Rewrite complete references to files in declared skill trees into repository-relative paths, including owned `.tessl/plugins/<source-identity>/...` references and cross-skill links. An exact canonical skill root with a trailing slash is also supported. Missing files, partial legacy mounts, other directory-only references, dynamic suffixes, opaque structured contexts and other unsupported owned paths refuse. Standalone rule and hook paths have no native path contract. Literal links to declared rule files in the non-shipped package README can remain as checkout links. Hook paths use the shared closed parser; owned runtime paths in hook arguments still refuse. Foreign references and attribution stay unchanged.
-- Keep the root `.gitignore` as ignore data. Preserve fleet-stamped CHANGELOG sections through the source version verbatim, while still checking code blocks there and scanning unreleased sections normally. Preserve existing checkout paths in the root `pyrightconfig.json` JSON `include` array without treating them as native mounts. Preserve a declared rule's activation globs in the manifest and its natural-language condition in the rule body, where native adapters can read it after removing the original frontmatter.
+- Keep the root `.gitignore` as ignore data. Preserve fleet-stamped CHANGELOG history through the source version verbatim while checking code blocks and explicit inline invocations. Scan unreleased sections normally. Preserve existing checkout paths in the root `pyrightconfig.json` JSON `include` array without treating them as native mounts. Preserve a declared rule's activation globs in the manifest and its natural-language condition in the rule body, where native adapters can read it after removing the original frontmatter. Check the generated rule body for unresolved operations.
 - Retire only the selected `.tessl-plugin/plugin.json`, `tile.json`, `.tesslignore` and `.tileignore` files when present. Empty directories stay. Retired ignore entries are listed in notes with literal, directory and simple-glob matches against the publication inventory; other ignore syntax needs review against the complete `publishedFiles` list. Original name, repository, homepage, author and license metadata becomes comments in the distributed manifest. Root agent instructions, consumer `tessl.json`, install state, foreign installed content and unrelated files stay untouched.
 - Preserve source permission bits, including executable status. A planned fresh regular file with mode `000` refuses as `unsupported_file_mode` before a successful plan or any writes: ACR cannot preserve verification access on the new inode. The original source stays intact. Unchanged readable `000` files in deterministic conversion and intentional deletion of readable `000` metadata remain supported. Ordinary read-only files and traversable read-only directories remain supported. Publication normalizes permissions through Git to executable `0755` and ordinary `0644`; installation and native materialization preserve those statuses. No consumer `chmod` or interpreter-prefix repair is required.
 - Preserve license and notice bytes. Regular root files with one of the [twelve exact, case-sensitive names](package-manifest.md#published-files) ship automatically. Rename other spellings to a supported name or carry them inside a declared artifact. Conversion protects exact, dot-suffixed and hyphen-suffixed `LICENSE`, `LICENCE`, `COPYING`, `UNLICENSE`, `NOTICE`, `COPYRIGHT` and `AUTHORS` names (case insensitive) at every depth, including the repository and selected-package roots. A protected notice outside the published inventory still blocks clean conversion with its path.
@@ -86,15 +86,22 @@ source checkout. Relative paths to the JSON file resolve against `--project`.
 Use repository-relative paths within the selected authored package and the
 SHA-256 of each original file. Each `before` must be nonempty and occur once
 in the original file. Replacements may not overlap. An empty `after` removes
-only the matched text. The input cannot edit workflows, consumer state,
-producer manifests, Markdown frontmatter, licenses, or notices, or add or
-delete files. ACR does not execute the input or the producer's code.
+only the matched text. The input cannot edit workflows, consumer state
+(including `.grok`), producer manifests, Markdown frontmatter, licenses,
+notices, or local `.env` and `.env.*` files. `.env.example` is allowed. The
+input cannot add or delete files. ACR does not execute the input or the
+producer's code.
 
-Review the dry-run diff and use the same input bytes for apply and for
-idempotent reruns. The receipt records only the input digest, not its path
-or contents. ACR runs its ordinary checks on the replacement text, so an
-unresolved operation still blocks writes. Whether a reviewed change is
-behaviorally correct remains a decision for the package owner.
+Review the input alongside the dry-run report, then use the same input bytes
+for apply and idempotent reruns. For files edited by reviewed input, both
+reports list the file and operation but omit the before, after, and diff
+content. JSON marks these changes with `redacted: true`. Refusals identify
+each blocked file, relevant lines when available, and its next action. Invalid
+replacements identify the input field and source file without printing edit
+text. The receipt records only the input digest, not its path or contents.
+ACR runs its ordinary checks on replacements, so unresolved operations still
+block writes. Whether a reviewed change is behaviorally correct remains a
+decision for the package owner.
 
 ### Custom-code limitation
 
