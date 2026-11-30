@@ -167,7 +167,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			continue
 		}
 		if name == ".gitignore" {
-			plan.planGitignore(state)
+			if err := plan.planGitignore(root, state); err != nil {
+				return plan, err
+			}
 			continue
 		}
 		if strings.HasPrefix(name, ".github/") && workflowSemantic(state.Content) {

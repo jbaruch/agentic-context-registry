@@ -2,6 +2,7 @@ package producerconvert
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,9 +59,20 @@ func gitignoreProducer(t *testing.T, ignore string) (string, Options) {
 	return root, Options{PackageRoot: root, Repository: "https://github.com/destination/nebula"}
 }
 
+func expectGitIgnore(t *testing.T, root, path string, ignored bool) {
+	t.Helper()
+	cmd := exec.Command("git", "-c", "core.excludesFile="+os.DevNull, "check-ignore", "--no-index", "-q", "--", path)
+	cmd.Dir = root
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if (ignored && err != nil) || (!ignored && (!errors.As(err, &exit) || exit.ExitCode() != 1)) {
+		t.Errorf("git check-ignore %s: want ignored=%t, got %v", path, ignored, err)
+	}
+}
+
 func TestCleanConversionManagedGitignore(t *testing.T) {
-	const beforeBlock = "# Local `tessl install` history\n/fixtures/tessl.json\n/cache/*\n!/.claude/settings.json\n"
-	const afterBlock = "\n!/cache/keep.txt\n!/.codex/config.toml\n!/.agents/vendor/\n/private/*.local"
+	const beforeBlock = "# Local `tessl install` history\n/fixtures/tessl.json\n/cache/*\n!/.claude/settings.json\n!*.json\n!/.agents/vendor/\n"
+	const afterBlock = "\n!/cache/keep.txt\n!/.codex/config.toml\n!/nested/.agents/cache/\n!/.agents/cache/generated.txt\n/private/*.local"
 	for _, nl := range []string{"\n", "\r\n"} {
 		name := "LF"
 		if nl == "\r\n" {
@@ -71,6 +83,20 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 			suffix := strings.ReplaceAll(afterBlock, "\n", nl)
 			original := prefix + strings.ReplaceAll(fixtureManagedGitignore, "\n", nl) + suffix
 			root, opts := gitignoreProducer(t, original)
+			put(t, root, ".agents/cache/.gitignore", "!generated.txt\n", 0o644)
+			ignored := map[string]bool{
+				".agents/.acr-applied.json": true, ".agents/vendor/kept.txt": true,
+				".agents/cache/generated.txt": true, "nested/.agents/cache/file.txt": true,
+				".tessl/cache/file.txt": true, ".mcp.json": true, ".claude/settings.json": true,
+				".codex/config.toml": false, ".codex/skills/.gitignore": true,
+				".github/hooks/tessl.json": true, ".github/hooks/custom.json": false,
+				"fixtures/tessl.json": false, "cache/keep.txt": false, "cache/drop.txt": true,
+				"private/settings.local": true, "agent-plugin.yaml": false,
+			}
+			expectGitIgnore(t, root, ".agents/registry.lock", true)
+			for name, want := range ignored {
+				expectGitIgnore(t, root, name, want)
+			}
 			opts.DryRun = true
 			preview, err := Convert(opts)
 			if err != nil || preview.Wrote || !preview.DryRun {
@@ -103,26 +129,96 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 			if !found || info.Mode().Perm() != 0o640 {
 				t.Fatal(".gitignore delta or on-disk permissions did not match the plan")
 			}
-			for path, ignored := range map[string]bool{
-				".agents/registry.lock": false, ".agents/.acr-applied.json": true,
-				".agents/vendor/kept.txt": false, "nested/.agents/cache/file.txt": true,
-				".tessl/cache/file.txt": true, ".mcp.json": true, ".claude/settings.json": true,
-				".codex/config.toml": false, ".codex/skills/.gitignore": true,
-				".github/hooks/tessl.json": true, ".github/hooks/custom.json": false,
-				"fixtures/tessl.json": true, "cache/keep.txt": false, "cache/drop.txt": true,
-				"private/settings.local": true, "agent-plugin.yaml": false,
-			} {
-				cmd := exec.Command("git", "-c", "core.excludesFile="+os.DevNull, "check-ignore", "--no-index", "-q", "--", path)
-				cmd.Dir = root
-				err := cmd.Run()
-				var exit *exec.ExitError
-				if (ignored && err != nil) || (!ignored && (!errors.As(err, &exit) || exit.ExitCode() != 1)) {
-					t.Errorf("git check-ignore %s: want ignored=%t, got %v", path, ignored, err)
-				}
+			expectGitIgnore(t, root, ".agents/registry.lock", false)
+			for name, want := range ignored {
+				expectGitIgnore(t, root, name, want)
 			}
 			if rerun, err := Convert(opts); err != nil || !rerun.Current || rerun.Wrote || len(rerun.Changes) != 0 {
 				t.Fatalf("rerun: current=%t wrote=%t changes=%d err=%v", rerun.Current, rerun.Wrote, len(rerun.Changes), err)
 			}
+		})
+	}
+}
+
+func TestCleanConversionKeepsLockNamedDirectoryIgnored(t *testing.T) {
+	root, opts := gitignoreProducer(t, fixtureManagedGitignore)
+	const generated = ".agents/registry.lock/generated.txt"
+	put(t, root, generated, "synthetic\n", 0o644)
+	expectGitIgnore(t, root, generated, true)
+	if report, err := Convert(opts); err != nil || !report.Wrote {
+		t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
+	}
+	expectGitIgnore(t, root, generated, true)
+}
+
+func TestCleanConversionRefusesConflictingManagedGitignore(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, nested, path string
+		ignored                    bool
+	}{
+		{"child negation", "!/.agents/cache/", "", ".agents/cache/generated.txt", true},
+		{"parent negation", "!/.agents/", "", ".agents/vendor/runtime.txt", false},
+		{"basename negation", "!*.json", "", ".agents/.acr-applied.json", true},
+		{"parent exclusion", "**/.agents/", "", ".agents/cache/generated.txt", true},
+		{"lock exclusion", "/.agents/**/registry.lock", "", ".agents/registry.lock", true},
+		{"nested negation", "", "!cache/\n", ".agents/cache/generated.txt", true},
+		{"nested lock exclusion", "", "/registry.lock\n", ".agents/registry.lock", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+tc.suffix)
+			put(t, root, tc.path, "synthetic\n", 0o644)
+			blockPath, reason := ".gitignore", fmt.Sprintf("line %d", strings.Count(fixtureManagedGitignore, "\n")+2)
+			if tc.nested != "" {
+				put(t, root, ".agents/.gitignore", tc.nested, 0o644)
+				blockPath, reason = ".agents/.gitignore", "activate this nested ignore file"
+			}
+			expectGitIgnore(t, root, tc.path, tc.ignored)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || report.Wrote {
+					t.Fatalf("dry-run=%t: wanted refusal, got wrote=%t err=%v", dry, report.Wrote, err)
+				}
+				if len(report.Blockers) != 1 || report.Blockers[0].Path != blockPath || !strings.Contains(report.Blockers[0].Reason, reason) {
+					t.Fatalf("wanted diagnostic for %s mentioning %q, got %v", blockPath, reason, report.Blockers)
+				}
+				if !matches(before, treeAt(t, root)) || (tc.nested != "" && read(t, root, ".agents/.gitignore") != tc.nested) {
+					t.Fatal("refusal changed source")
+				}
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+				expectGitIgnore(t, root, tc.path, tc.ignored)
+			}
+		})
+	}
+}
+
+func TestCleanConversionRejectsNewNestedGitignore(t *testing.T) {
+	for _, phase := range []string{"validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := treeAt(t, root)
+			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					put(t, root, ".agents/.gitignore", "!cache/\n", 0o644)
+				}
+				return nil
+			}})
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ".agents/.gitignore" || report.Wrote {
+				t.Fatalf("wanted refusal for new nested ignore file, got wrote=%t err=%v", report.Wrote, err)
+			}
+			if !matches(before, treeAt(t, root)) || read(t, root, ".agents/.gitignore") != "!cache/\n" {
+				t.Fatal("refusal did not preserve source")
+			}
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
 		})
 	}
 }

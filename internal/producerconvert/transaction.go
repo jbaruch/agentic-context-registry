@@ -41,7 +41,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = hooks.call("validate", ""); err != nil {
 		return report, err
 	}
-	if err = verifyBefore(root, p.options.PackageRoot, p.before); err != nil {
+	if err = p.verifyBefore(root); err != nil {
 		return report, err
 	}
 	if err = validateOutputModes(p.changes); err != nil {
@@ -81,7 +81,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = hooks.call("write", ReceiptPath); err != nil {
 			return report, err
 		}
-		if err = verifyBefore(root, p.options.PackageRoot, p.before); err != nil {
+		if err = p.verifyBefore(root); err != nil {
 			return report, err
 		}
 		current, readErr := readState(root, ReceiptPath)
@@ -115,7 +115,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = writeExclusive(root, path.Join(transactionPath, "receipt.json"), p.receipt, 0o600); err != nil {
 		return report, err
 	}
-	if err = verifyBefore(root, p.options.PackageRoot, p.before); err != nil {
+	if err = p.verifyBefore(root); err != nil {
 		return report, err
 	}
 	type progress struct {
@@ -217,17 +217,35 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if !matches(p.after, current) {
 		return report, rollback(refuse("source_changed", p.root, "source changed during application; retry from a stable checkout"))
 	}
+	if err = p.verifyNestedGitignore(root); err != nil {
+		return report, rollback(err)
+	}
 	report.Wrote = true
 	return report, nil
 }
 
-func verifyBefore(root *os.Root, selected string, want tree) error {
-	current, err := snapshot(root, selected)
+func (p Plan) verifyBefore(root *os.Root) error {
+	current, err := snapshot(root, p.options.PackageRoot)
 	if err != nil {
 		return err
 	}
-	if !matches(want, current) {
+	if !matches(p.before, current) {
 		return refuse("source_changed", root.Name(), "source bytes, modes or paths changed since planning; rerun the dry-run")
+	}
+	return p.verifyNestedGitignore(root)
+}
+
+func (p Plan) verifyNestedGitignore(root *os.Root) error {
+	for _, change := range p.changes {
+		if change.Path == ".gitignore" {
+			conflict, err := nestedAgentsIgnore(root)
+			if err != nil {
+				return err
+			}
+			if conflict {
+				return refuse("source_changed", agentsIgnoreFile, nestedAgentsIgnoreReason)
+			}
+		}
 	}
 	return nil
 }
