@@ -13,10 +13,11 @@ const transactionPath = ".acr-producer-transaction"
 
 // Options binds a clean migration to its selected source and explicit target.
 type Options struct {
-	PackageRoot    string `json:"packageRoot"`
-	Repository     string `json:"repository"`
-	PackageVersion string `json:"packageVersion,omitempty"`
-	DryRun         bool   `json:"-"`
+	PackageRoot     string `json:"packageRoot"`
+	Repository      string `json:"repository"`
+	PackageVersion  string `json:"packageVersion,omitempty"`
+	ConversionInput string `json:"-"`
+	DryRun          bool   `json:"-"`
 }
 
 // Change is an exact before/after diff, including deletions and permission bits.
@@ -71,7 +72,7 @@ func FormatText(r Report) string {
 		for _, v := range r.Blockers {
 			fmt.Fprintf(&b, "  %s: %s\n", v.Path, v.Reason)
 		}
-		b.WriteString("Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n")
+		b.WriteString("Supply reviewed replacements for supported authored files with --conversion-input. Other blockers require a separate migration. ACR does not run agents.\n")
 		return b.String()
 	}
 	action := "Converted"

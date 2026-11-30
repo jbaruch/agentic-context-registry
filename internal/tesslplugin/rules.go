@@ -39,7 +39,7 @@ func manualActivationError(relative, format string, args ...any) *Error {
 }
 
 func activationFromRuleFile(relative string, content []byte) (ruleActivation, error) {
-	metadata, _, hasFrontmatter := splitFirstFrontmatter(content)
+	metadata, _, hasFrontmatter := SplitRuleFrontmatter(content)
 	if !hasFrontmatter {
 		return ruleActivation{}, manualActivationError(relative,
 			"rule %s has no YAML frontmatter; set alwaysApply and convert again", relative)
@@ -152,7 +152,8 @@ type physicalLine struct {
 	end        int
 }
 
-func splitFirstFrontmatter(content []byte) (metadata, body []byte, ok bool) {
+// SplitRuleFrontmatter separates the leading Tessl metadata from the rule body.
+func SplitRuleFrontmatter(content []byte) (metadata, body []byte, ok bool) {
 	lines := physicalLines(content)
 	if len(lines) == 0 || !bytes.Equal(content[lines[0].start:lines[0].contentEnd], []byte("---")) {
 		return nil, content, false

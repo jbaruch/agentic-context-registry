@@ -11,7 +11,7 @@ import (
 // `.tessl-plugin` stay ordinary content. List items are followed far enough to
 // keep their continuation paragraphs out of the indented form; block quotes and
 // raw HTML are not interpreted.
-func markdownCode(data []byte) []byte {
+func markdownCode(data []byte, includeInline bool) []byte {
 	var code bytes.Buffer
 	var fence []byte
 	var htmlEnd []byte
@@ -90,7 +90,9 @@ func markdownCode(data []byte) []byte {
 			continue
 		}
 		blockStart = heading(content)
-		code.Write(inlineCommands(content))
+		if includeInline {
+			code.Write(inlineCommands(content))
+		}
 	}
 	return code.Bytes()
 }

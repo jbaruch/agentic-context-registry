@@ -10,12 +10,12 @@ func TestExactOwnedPathsAndForeignBoundaries(t *testing.T) {
 	roots := []string{"skills/check/", ".tessl/plugins/old/demo/"}
 	source := "Run `skills/check/run.sh`.\n[helper](.tessl/plugins/old/demo/skills/check/run.sh)\nFILE=\"skills/check/run.sh\"\nhttps://example.test/skills/check/run.sh\n.tessl/plugins/foreign/demo/skills/check/run.sh\n"
 	want := "Run `plugins/demo/skills/check/run.sh`.\n[helper](plugins/demo/skills/check/run.sh)\nFILE=\"plugins/demo/skills/check/run.sh\"\nhttps://example.test/skills/check/run.sh\n.tessl/plugins/foreign/demo/skills/check/run.sh\n"
-	got, err := RewriteFiles([]byte(source), files, roots)
+	got, err := RewriteFiles([]byte(source), files, roots, nil)
 	if err != nil || string(got) != want {
 		t.Fatalf("rewrite=%s %v", got, err)
 	}
 	for _, invalid := range []string{`{"path":"skills/check/run.sh"}`, `open("skills/check/run.sh")`, "skills/check/run.sh$SUFFIX", "skills/check/$HELPER", "skills/check/missing.sh", "skills/check/../run.sh", ".tessl/plugins/old/demo/skills/check/"} {
-		if _, err := RewriteFiles([]byte(invalid), files, roots); err == nil {
+		if _, err := RewriteFiles([]byte(invalid), files, roots, nil); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}
 	}
@@ -33,7 +33,7 @@ func TestOwnedReferenceManualMigrationReasons(t *testing.T) {
 		{"**skills/check/run.sh**", `owned reference "skills/check/run.sh**" is in an unsupported context; the file requires manual migration`},
 		{"skills/check/missing.sh", `owned reference "skills/check/missing.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`},
 	} {
-		_, err := RewriteFiles([]byte(tc.source), map[string]string{"skills/check/run.sh": "plugins/demo/skills/check/run.sh"}, []string{"skills/check/"})
+		_, err := RewriteFiles([]byte(tc.source), map[string]string{"skills/check/run.sh": "plugins/demo/skills/check/run.sh"}, []string{"skills/check/"}, nil)
 		if err == nil || err.Error() != tc.want {
 			t.Fatalf("%q: error=%v; want %q", tc.source, err, tc.want)
 		}
@@ -43,7 +43,7 @@ func TestOwnedReferenceManualMigrationReasons(t *testing.T) {
 func TestFirstOwnedReferenceFailureIsReported(t *testing.T) {
 	source := "**skills/check/one.sh**\nskills/check/two.sh\nopen(\"skills/check/three.sh\")\n"
 	want := `owned reference "skills/check/one.sh**" is in an unsupported context; the file requires manual migration`
-	got, err := RewriteFiles([]byte(source), nil, []string{"skills/check/"})
+	got, err := RewriteFiles([]byte(source), nil, []string{"skills/check/"}, nil)
 	if err == nil || err.Error() != want || got != nil {
 		t.Fatalf("rewrite=%q err=%v; want %s", got, err, want)
 	}
@@ -54,7 +54,7 @@ func TestNonASCIIReferenceRootsRefuse(t *testing.T) {
 		{"Read **é/check/missing.sh**.", `owned reference "é/check/missing.sh**." is in an unsupported context; the file requires manual migration`},
 		{"Read `é/check/missing.sh`.", "owned reference \"é/check/missing.sh`.\" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"},
 	} {
-		got, err := RewriteFiles([]byte(tc.source), nil, []string{"é/check/"})
+		got, err := RewriteFiles([]byte(tc.source), nil, []string{"é/check/"}, nil)
 		if got != nil || err == nil || err.Error() != tc.want {
 			t.Fatalf("%q: rewrite=%q err=%v; want %s", tc.source, got, err, tc.want)
 		}
@@ -65,12 +65,12 @@ func TestUnsupportedOwnedPositionsAndForeignURLs(t *testing.T) {
 	files := map[string]string{"skills/check/run.sh": "plugins/demo/skills/check/run.sh"}
 	roots := []string{"skills/check/", ".tessl/plugins/old/demo/", "rules/context.md", "hooks/start.sh"}
 	for _, source := range []string{"**skills/check/run.sh**", "*skills/check/run.sh*", "path:skills/check/run.sh", "→skills/check/run.sh", `"see skills/check/run.sh"`, "echo x >skills/check/run.sh", "`rules/context.md`", "`hooks/start.sh`", "ROOT=.tessl/plugins/old/demo", "**.tessl/plugins/old/demo/skills/check/run.sh**"} {
-		if _, err := RewriteFiles([]byte(source), files, roots); err == nil {
+		if _, err := RewriteFiles([]byte(source), files, roots, nil); err == nil {
 			t.Fatalf("accepted unsupported %s", source)
 		}
 	}
 	for _, source := range []string{"https://host/skills/check/run.sh", "https://host/?file=skills/check/run.sh", "https://host/a'skills/check/run.sh", ".tessl/plugins/foreign/demo/skills/check/run.sh", "other/rules/context.md", "skills/checkmate/run.sh"} {
-		got, err := RewriteFiles([]byte(source), files, roots)
+		got, err := RewriteFiles([]byte(source), files, roots, nil)
 		if err != nil || string(got) != source {
 			t.Fatalf("foreign reference changed: %q %v", got, err)
 		}

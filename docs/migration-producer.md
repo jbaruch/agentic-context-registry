@@ -3,7 +3,7 @@
 `acr migrate tessl-plugin [PATH]` offers two producer modes. The default adds `agent-plugin.yaml` for dual distribution and preserves source files. `--acr-only` plans and applies a supported clean conversion, including target identity and retirement of selected Tessl producer metadata. PATH is the plugin package root and defaults to `.`.
 
 ```text non-executable
-acr migrate tessl-plugin [PATH] [--dry-run] [--json] [--repository URL] [--acr-only [--package-version SEMVER]]
+acr migrate tessl-plugin [PATH] [--dry-run] [--json] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]
 ```
 
 Consumer inventory (`acr migrate tessl`) is a separate command. This page covers only producer conversion.
@@ -25,7 +25,8 @@ The enclosing Git checkout is the output boundary; outside Git, the selected dir
 
 Clean conversion supports these deterministic changes:
 
-- Rewrite complete references to existing files in declared skill trees into repository-relative paths, including owned `.tessl/plugins/<source-identity>/...` references and cross-skill links. It uses the same boundary scanner as native realization. Missing files, directory-only references, dynamic suffixes, emphasis without code delimiters, quoted interiors, opaque structured contexts, redirections and other unsupported owned paths refuse in all authored files. Standalone rule/hook references also refuse because native rebasing has no path contract for those artifacts. Hook paths use the shared closed parser; owned runtime paths in hook arguments require manual migration. Foreign references and attribution remain unchanged.
+- Rewrite complete references to files in declared skill trees into repository-relative paths, including owned `.tessl/plugins/<source-identity>/...` references and cross-skill links. An exact canonical skill root with a trailing slash is also supported. Missing files, partial legacy mounts, other directory-only references, dynamic suffixes, opaque structured contexts and other unsupported owned paths refuse. Standalone rule and hook paths have no native path contract. Literal links to declared rule files in the non-shipped package README can remain as checkout links. Hook paths use the shared closed parser; owned runtime paths in hook arguments still refuse. Foreign references and attribution stay unchanged.
+- Keep the root `.gitignore` as ignore data. Preserve fleet-stamped CHANGELOG sections through the source version verbatim, while still checking code blocks there and scanning unreleased sections normally. Preserve existing checkout paths in the root `pyrightconfig.json` JSON `include` array without treating them as native mounts. Preserve a declared rule's activation globs in the manifest and its natural-language condition in the rule body, where native adapters can read it after removing the original frontmatter.
 - Retire only the selected `.tessl-plugin/plugin.json`, `tile.json`, `.tesslignore` and `.tileignore` files when present. Empty directories stay. Retired ignore entries are listed in notes with literal, directory and simple-glob matches against the publication inventory; other ignore syntax needs review against the complete `publishedFiles` list. Original name, repository, homepage, author and license metadata becomes comments in the distributed manifest. Root agent instructions, consumer `tessl.json`, install state, foreign installed content and unrelated files stay untouched.
 - Preserve source permission bits, including executable status. A planned fresh regular file with mode `000` refuses as `unsupported_file_mode` before a successful plan or any writes: ACR cannot preserve verification access on the new inode. The original source stays intact. Unchanged readable `000` files in deterministic conversion and intentional deletion of readable `000` metadata remain supported. Ordinary read-only files and traversable read-only directories remain supported. Publication normalizes permissions through Git to executable `0755` and ordinary `0644`; installation and native materialization preserve those statuses. No consumer `chmod` or interpreter-prefix repair is required.
 - Preserve license and notice bytes. Regular root files with one of the [twelve exact, case-sensitive names](package-manifest.md#published-files) ship automatically. Rename other spellings to a supported name or carry them inside a declared artifact. Conversion protects exact, dot-suffixed and hyphen-suffixed `LICENSE`, `LICENCE`, `COPYING`, `UNLICENSE`, `NOTICE`, `COPYRIGHT` and `AUTHORS` names (case insensitive) at every depth, including the repository and selected-package roots. A protected notice outside the published inventory still blocks clean conversion with its path.
@@ -57,6 +58,43 @@ A versioned `.acr-producer-migration.json` receipt is initially written with mod
 The reader accepts schema 3 natively and upgrades schema-2 deterministic receipts when `options.agent` is empty, `options.acceptAgentWidening` is false, and `agentRuns` and `policyChanges` are absent or empty. The first successful non-dry rerun automatically persists schema 3, preserving the original source/output fingerprints, identity, artifacts, distribution inventory and receipt mode. It returns `current: true`, `wrote: true`, one receipt `modify` change, and the note `Upgraded .acr-producer-migration.json from schema 2 to 3.` A dry run proposes the same change with `current: true`, `wrote: false`, `dryRun: true`, and the note `Would upgrade .acr-producer-migration.json from schema 2 to 3.` It writes no receipt or temporary files. Text output begins with `Updated receipt for` or `Would update receipt for`, respectively. Subsequent schema-3 reruns preserve receipt bytes and mode, report `current: true`, `wrote: false`, and have no changes or upgrade note.
 
 Receipts recording an agent selection, accepted agent widening, an agent run or a policy change came from the removed agent path and require restarting from the original source checkout. To perform a different conversion, also begin from the original source checkout. Preview and unsupported input create no receipt or temporary files.
+
+### Reviewed conversion input
+
+Use `--conversion-input PATH` when the correct replacement depends on the
+package's intent, such as whether a legacy environment variable is retired or
+what an installed-path assertion should check. Keep the JSON file outside the
+source checkout. Relative paths to the JSON file resolve against `--project`.
+
+```json
+{
+  "edits": [
+    {
+      "path": "README.md",
+      "sha256": "<64 lowercase hex characters from shasum -a 256 README.md>",
+      "replace": [
+        {
+          "before": "tessl install example/orbit",
+          "after": "acr install github:example/orbit"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use repository-relative paths within the selected authored package and the
+SHA-256 of each original file. Each `before` must be nonempty and occur once
+in the original file. Replacements may not overlap. An empty `after` removes
+only the matched text. The input cannot edit workflows, consumer state,
+producer manifests, Markdown frontmatter, licenses, or notices, or add or
+delete files. ACR does not execute the input or the producer's code.
+
+Review the dry-run diff and use the same input bytes for apply and for
+idempotent reruns. The receipt records only the input digest, not its path
+or contents. ACR runs its ordinary checks on the replacement text, so an
+unresolved operation still blocks writes. Whether a reviewed change is
+behaviorally correct remains a decision for the package owner.
 
 ### Custom-code limitation
 
@@ -138,7 +176,7 @@ A second run that would write the same bytes exits 0 with `wrote: false`. Differ
 
 ## Report and exit codes
 
-Both modes use exit `0` for a complete/current result, `1` for refusal and `2` for usage. `--package-version` outside clean mode, `--acr-only` without explicit `--repository`, or either new flag on another command is a usage error. Clean reports expose `changes`, `blockers`, `publishedFiles`, old/new identity and receipt path.
+Both modes use exit `0` for a complete/current result, `1` for refusal and `2` for usage. `--package-version` and `--conversion-input` require clean mode, and `--acr-only` requires explicit `--repository`. Clean reports expose `changes`, `blockers`, `publishedFiles`, old/new identity and receipt path.
 
 For default conversion, `--json` success writes one envelope to stdout. Failures write one error envelope to stderr; when conversion identifies unmapped input, its partial report is included as `result` with the populated `unmapped` entries. Text failures print the same unmapped entries after the diagnostic. Exit `0` means written or already current, `1` is a named refusal, and `2` is usage. Conversion never uses exit `3` or `4`.
 
@@ -158,7 +196,11 @@ ACR does not run AI agents or model CLIs. For readable sources that pass ordinar
 
 Ordinary syntax, path, I/O, distribution-inventory, manifest-validation and receipt errors retain their existing error codes and fail-fast behavior. They are not converted into manual-migration findings. The checks detect the literal operations described above; they do not infer arbitrary program behavior.
 
-Keep the original checkout. Ask your own agent to migrate the listed files in your own sandbox, including dependency behavior, metadata reads and review policy. Review and test the result, then rerun deterministic conversion with the same target repository and version.
+Keep the original checkout. For a reviewed substitution in an authored file,
+use [conversion input](#reviewed-conversion-input) to preview and apply it in
+the same transaction. If a blocker is outside that contract, resolve it in a
+separate migration that preserves dependency behavior, metadata reads and
+review policy. Review and test the result before rerunning conversion.
 
 ### Breaking upgrade
 

@@ -57,7 +57,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			packageRoot = projectRoot + string(filepath.Separator) + packageRoot
 		}
 		if invocation.ACROnly {
-			report, err := application.service.ConvertClean(ctx, producerconvert.Options{PackageRoot: packageRoot, Repository: invocation.Repository, PackageVersion: invocation.PackageVersion, DryRun: invocation.DryRun})
+			input := invocation.ConversionInput
+			if input != "" && !filepath.IsAbs(input) {
+				input = filepath.Join(invocation.ProjectDirectory, input)
+			}
+			report, err := application.service.ConvertClean(ctx, producerconvert.Options{
+				PackageRoot: packageRoot, Repository: invocation.Repository, PackageVersion: invocation.PackageVersion,
+				ConversionInput: input, DryRun: invocation.DryRun,
+			})
 			result := cli.Result{Value: report, Message: producerconvert.FormatText(report)}
 			if err != nil {
 				if len(report.Blockers) == 0 {

@@ -34,7 +34,7 @@ func runtimeSemanticOperation(data []byte) string {
 
 func instructionSemanticOperation(data []byte) string {
 	data = publicRepositoryURLs.ReplaceAll(data, nil)
-	return retiredMetadataReason(semanticOperation(data), markdownCode(data), "executable Markdown example references the retired .tessl-plugin directory and requires manual migration")
+	return retiredMetadataReason(semanticOperation(data), markdownCode(data, true), "executable Markdown example references the retired .tessl-plugin directory and requires manual migration")
 }
 
 func retiredMetadataReason(reason string, code []byte, subject string) string {

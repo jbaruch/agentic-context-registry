@@ -210,10 +210,13 @@ func TestCleanProducerCLIUsageAndRefusal(t *testing.T) {
 	for _, args := range [][]string{
 		{"migrate", "tessl-plugin", "--acr-only"},
 		{"migrate", "tessl-plugin", "--package-version", "1.2.3"},
+		{"migrate", "tessl-plugin", "--conversion-input", "input.json"},
 		{"migrate", "tessl", "--acr-only"},
 		{"migrate", "tessl", "--package-version", "1.2.3"},
+		{"migrate", "tessl", "--conversion-input", "input.json"},
 		{"publish", "--acr-only"},
 		{"install", "--package-version", "1.2.3"},
+		{"install", "--conversion-input", "input.json"},
 		{"migrate", "tessl-plugin", "--acr-only=false"},
 	} {
 		result := project.runBinary(binary, 2, append(args, "--json")...)
@@ -390,7 +393,7 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 		"  skills/check/SKILL.md: " + operation + "\n" +
 		"  skills/check/config.py: " + config + "\n" +
 		"  skills/check/install.sh: " + operation + "\n" +
-		"Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
+		"Supply reviewed replacements for supported authored files with --conversion-input. Other blockers require a separate migration. ACR does not run agents.\n"
 	for _, dry := range []bool{false, true} {
 		args := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/example/manual"}
 		if dry {
@@ -469,7 +472,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 			for _, finding := range findings {
 				want += "  " + finding["path"] + ": " + finding["reason"] + "\n"
 			}
-			want += "Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
+			want += "Supply reviewed replacements for supported authored files with --conversion-input. Other blockers require a separate migration. ACR does not run agents.\n"
 			blockers, err := json.Marshal(findings)
 			if err != nil {
 				t.Fatal(err)
@@ -595,7 +598,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 			for _, finding := range findings {
 				want += "  " + finding["path"] + ": " + finding["reason"] + "\n"
 			}
-			want += "Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
+			want += "Supply reviewed replacements for supported authored files with --conversion-input. Other blockers require a separate migration. ACR does not run agents.\n"
 			blockers, err := json.Marshal(findings)
 			if err != nil {
 				t.Fatal(err)

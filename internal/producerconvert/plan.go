@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -24,18 +25,20 @@ import (
 // Plan holds a complete delta and private fingerprint-bound source evidence.
 // Apply never trusts caller-edited report fields as filesystem operations.
 type Plan struct {
-	Report  Report
-	root    string
-	options Options
-	before  tree
-	after   tree
-	changes []Change
-	receipt []byte
+	Report      Report
+	root        string
+	options     Options
+	before      tree
+	after       tree
+	changes     []Change
+	receipt     []byte
+	inputDigest string
 }
 
 type receipt struct {
 	SchemaVersion  int                          `json:"schemaVersion"`
 	Options        Options                      `json:"options"`
+	InputDigest    string                       `json:"conversionInputSha256,omitempty"`
 	SourcePackage  string                       `json:"sourcePackage"`
 	SourceVersion  string                       `json:"sourceVersion"`
 	Package        string                       `json:"package"`
@@ -88,6 +91,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	plan.options = options
 	plan.options.PackageRoot = selected
 	plan.options.DryRun = false
+	plan.options.ConversionInput = ""
+	input, inputDigest, err := readConversionInput(options.ConversionInput, boundary)
+	if err != nil {
+		return plan, err
+	}
+	plan.inputDigest = inputDigest
 	root, err := os.OpenRoot(boundary)
 	if err != nil {
 		return plan, err
@@ -158,6 +167,16 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			plan.remove(full)
 		}
 	}
+	replacements, err := input.resolve(plan.before, selected, retired)
+	if err != nil {
+		return plan, err
+	}
+	contentFor := func(name string, state fileState) []byte {
+		if data, ok := replacements[name]; ok {
+			return data
+		}
+		return state.Content
+	}
 	fleetWorkflow := ""
 	// Analyze all authored runtime and delivery files before mapping. This makes
 	// custom operations visible even when another limitation also blocks mapping.
@@ -213,22 +232,26 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			continue
 		}
-		if within(selected, name) {
-			content := state.Content
+		checkoutData := name == path.Join(selected, ".gitignore") || name == path.Join(selected, "CHANGELOG.md")
+		if within(selected, name) && !(checkoutData && state.Mode&0o111 == 0) {
+			content := contentFor(name, state)
 			notice, err := plan.before.distributionNotice(name, selected)
 			if err != nil {
 				return plan, err
 			}
-			reason := semanticOperation(content)
-			if !notice {
-				if state.Mode&0o111 != 0 || semanticScope(name) != "instructions" {
-					reason = runtimeSemanticOperation(content)
-				} else {
-					reason = instructionSemanticOperation(content)
+			switch {
+			case notice:
+				if reason := semanticOperation(content); reason != "" {
+					plan.block(name, reason)
 				}
-			}
-			if reason != "" {
-				plan.block(name, reason)
+			case state.Mode&0o111 != 0 || semanticScope(name) != "instructions":
+				if reason := runtimeSemanticOperation(content); reason != "" {
+					plan.block(name, reason)
+				}
+			default:
+				if reason := instructionSemanticOperation(content); reason != "" {
+					plan.block(name, reason)
+				}
 			}
 		}
 	}
@@ -271,16 +294,36 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	// lack that native path contract and are refused instead of guessed.
 	files := map[string]string{}
 	roots := []string{".tessl/plugins/" + plan.Report.SourcePackage + "/"}
+	checkoutLinks := map[string]bool{}
+	declaredRules := map[string]bool{}
+	scopeProse := map[string]string{}
 	for _, artifact := range artifactRecords(original) {
 		if artifact.Kind != "skill" {
 			roots = append(roots, artifact.Path, path.Join(selected, artifact.Path))
 		}
+		if artifact.Kind == "rule" {
+			checkoutLinks[artifact.Path] = true
+			declaredRules[path.Join(selected, artifact.Path)] = true
+		}
+	}
+	for _, item := range compat.Lossy {
+		if item.Reason == "applyTo-prose" {
+			scopeProse[path.Join(selected, strings.TrimSuffix(item.Field, "#applyTo"))] = item.Value
+		}
+	}
+	for _, rule := range original.Artifacts.Rules {
+		if rule.Activation.Mode != manifest.ActivationPaths {
+			delete(scopeProse, path.Join(selected, rule.Path))
+		}
 	}
 	for _, skill := range original.Artifacts.Skills {
-		roots = append(roots, skill.Path+"/")
-		if selected != "." {
-			roots = append(roots, path.Join(selected, skill.Path)+"/")
-		}
+		relative := skill.Path + "/"
+		target := path.Join(selected, skill.Path) + "/"
+		roots = append(roots, relative, target)
+		// An explicit canonical skill root with a trailing slash has a real
+		// native mount (for example, an assertion over all bundled scripts).
+		// A partial legacy mount or an arbitrary subdirectory still refuses.
+		files[relative], files[target] = target, target
 	}
 	for _, name := range published {
 		for _, skill := range original.Artifacts.Skills {
@@ -385,7 +428,22 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
-		next, e := packageref.RewriteFiles(state.Content, files, roots)
+		content := contentFor(name, state)
+		relative := name
+		if selected != "." {
+			relative = strings.TrimPrefix(name, selected+"/")
+		}
+		checkoutData := false
+		switch relative {
+		case ".gitignore", "CHANGELOG.md", "README.md", "pyrightconfig.json":
+			checkoutData = state.Mode&0o111 == 0 && !slices.Contains(published, relative) && !slices.Contains(published, name)
+			if !checkoutData && state.Mode&0o111 == 0 && (relative == ".gitignore" || relative == "CHANGELOG.md") {
+				if reason := runtimeSemanticOperation(content); reason != "" {
+					plan.block(name, reason)
+				}
+			}
+		}
+		next, e := plan.rewriteProducerFile(relative, checkoutData, content, files, roots, checkoutLinks, declaredRules[name], scopeProse[name])
 		if e != nil {
 			plan.block(name, e.Error())
 			continue
@@ -408,7 +466,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for _, hook := range value.Artifacts.Hooks {
 		for _, arg := range hook.Args {
-			updated, e := packageref.RewriteFiles([]byte(arg), files, roots)
+			updated, e := packageref.RewriteFiles([]byte(arg), files, roots, nil)
 			if e != nil || string(updated) != arg || runtimeSemanticOperation([]byte(arg)) != "" {
 				plan.block(path.Join(selected, hook.Path), "hook argument contains an owned or Tessl-dependent path; native argument-path translation requires manual migration")
 			}
@@ -564,6 +622,9 @@ func resume(plan Plan, state fileState) (Plan, error) {
 		rec = legacy.receipt
 		rec.Options = legacy.Options.Options
 		rec.SchemaVersion = 3
+	}
+	if rec.InputDigest != plan.inputDigest {
+		return plan, refuse("receipt_conflict", ReceiptPath, "conversion input differs; rerun with the same --conversion-input bytes or restore the original source for a different migration")
 	}
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
 		return plan, refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ; restore the original source for a different migration")
@@ -741,7 +802,7 @@ func (plan *Plan) sealReceipt() error {
 	if err := validateOutputModes(plan.changes); err != nil {
 		return err
 	}
-	rec := receipt{SchemaVersion: 3, Options: plan.options, SourcePackage: plan.Report.SourcePackage, SourceVersion: plan.Report.SourceVersion, Package: plan.Report.Package, Version: plan.Report.Version, PublishedFiles: plan.Report.PublishedFiles, Artifacts: plan.Report.Artifacts, Source: receiptFingerprints(plan.before), Output: receiptFingerprints(plan.after)}
+	rec := receipt{SchemaVersion: 3, Options: plan.options, InputDigest: plan.inputDigest, SourcePackage: plan.Report.SourcePackage, SourceVersion: plan.Report.SourceVersion, Package: plan.Report.Package, Version: plan.Report.Version, PublishedFiles: plan.Report.PublishedFiles, Artifacts: plan.Report.Artifacts, Source: receiptFingerprints(plan.before), Output: receiptFingerprints(plan.after)}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err

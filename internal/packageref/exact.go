@@ -10,7 +10,9 @@ import (
 // boundaries used by native realization. Roots identify owned but unsupported
 // paths: missing files, directory references and dynamic suffixes must refuse.
 // Foreign paths and URLs retain every byte; unsupported owned positions refuse.
-func RewriteFiles(content []byte, files map[string]string, roots []string) ([]byte, error) {
+// checkoutLinks are repository files, valid only as literal Markdown link
+// destinations in checkout documentation that will not be installed.
+func RewriteFiles(content []byte, files map[string]string, roots []string, checkoutLinks map[string]bool) ([]byte, error) {
 	result := make([]byte, 0, len(content))
 	scanner := newReferenceScanner(content)
 	for scanner.index < len(content) {
@@ -34,6 +36,9 @@ func RewriteFiles(content []byte, files map[string]string, roots []string) ([]by
 				}
 				old := string(token[:end])
 				next, exists := files[old]
+				if !exists && carried == 0 && scanner.index == scanner.destinationAt && end < len(token) && token[end] == ')' && checkoutLinks[old] {
+					next, exists = old, true
+				}
 				if !exists || end < len(token) && !pathTerminator(token[end]) {
 					return nil, fmt.Errorf("owned reference %q is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration", boundedToken(token))
 				}

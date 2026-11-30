@@ -81,6 +81,7 @@ type Invocation struct {
 	Repository            string
 	ACROnly               bool
 	PackageVersion        string
+	ConversionInput       string
 	MappingFile           string
 	Mappings              []string
 	Finalize              bool
