@@ -134,7 +134,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 
 	github.ResetRequests()
 	current := project.run(0, "outdated")
-	if !strings.Contains(strings.ToLower(current.stdout), "current") {
+	if strings.TrimSpace(current.stdout) != "All dependencies tracking 'latest' are current." {
 		t.Fatalf("acr outdated with nothing newer = %q", current.stdout)
 	}
 	if github.RequestCount("/repos/example/alpha/releases/latest") != 1 {
@@ -146,7 +146,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 
 	github.SeedRelease(alphaV2.fullName, alphaV2.tag, alphaV2.commit, alphaV2.archive)
 	newer := project.run(0, "outdated")
-	if !strings.Contains(newer.stdout, "1 latest") || !strings.Contains(newer.stdout, "outdated") {
+	if strings.TrimSpace(newer.stdout) != "1 dependency tracking 'latest' is outdated." {
 		t.Fatalf("acr outdated = %q, want it to report the actionable row", newer.stdout)
 	}
 	structured := project.run(0, "outdated", "--json")
@@ -166,7 +166,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 	pinned.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	pinned.run(0, "install", beta.source+"@"+beta.tag, "--non-interactive")
 	pinnedRun := pinned.run(0, "outdated")
-	if !strings.Contains(strings.ToLower(pinnedRun.stdout), "no latest") {
+	if strings.TrimSpace(pinnedRun.stdout) != "No dependencies track 'latest'; every declaration is pinned or vendored." {
 		t.Fatalf("acr outdated on an all-pinned project = %q", pinnedRun.stdout)
 	}
 	return len(rows) + 1

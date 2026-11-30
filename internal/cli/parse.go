@@ -94,7 +94,7 @@ var commandSpecs = map[Command]commandSpec{
 	CommandOutdated: {
 		command: CommandOutdated,
 		usage:   "acr outdated",
-		summary: "Check latest dependencies for newer stable releases",
+		summary: "Check dependencies tracking 'latest' for newer stable releases",
 	},
 	CommandFreshness: {
 		command:          CommandFreshness,

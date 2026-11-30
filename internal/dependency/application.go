@@ -207,16 +207,18 @@ func outdatedMessage(report OutdatedReport) string {
 			vendored = append(vendored, fmt.Sprintf("%s (%s, %s; run 'acr migrate tessl --map <ws>/<pkg>=github:owner/repo')", item.Source, item.CurrentTag, item.CurrentContentHash))
 		}
 	}
-	message := "All latest dependencies are current."
+	message := "All dependencies tracking 'latest' are current."
 	switch {
-	case actionable != 0:
-		message = fmt.Sprintf("%d latest dependencies are outdated.", actionable)
+	case actionable == 1:
+		message = "1 dependency tracking 'latest' is outdated."
+	case actionable > 1:
+		message = fmt.Sprintf("%d dependencies tracking 'latest' are outdated.", actionable)
 	case report.Declared == 0:
 		message = "No dependencies declared; nothing to check."
 	case report.LatestTracked == 0 && len(local) != 0:
-		message = "No latest dependencies to check; local paths are not tracked upstream."
+		message = "No dependencies track 'latest'; local paths are not tracked upstream."
 	case report.LatestTracked == 0:
-		message = "No latest dependencies to check; every declaration is pinned or vendored."
+		message = "No dependencies track 'latest'; every declaration is pinned or vendored."
 	}
 	if len(held) != 0 {
 		message += "\nHeld behind a rollback barrier:\n" + strings.Join(held, "\n")

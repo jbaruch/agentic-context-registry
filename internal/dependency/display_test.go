@@ -102,7 +102,7 @@ func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 		t.Fatalf("Run(outdated) exit = %d, stderr = %q", exitCode, stderr.String())
 	}
 	output := stdout.String()
-	if !strings.Contains(output, "2 latest dependencies are outdated.") {
+	if !strings.HasPrefix(output, "2 dependencies tracking 'latest' are outdated.\n") {
 		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the count", output)
 	}
 	heldSection, barrierSection, split := strings.Cut(output, "Beyond a rollback barrier:")
@@ -150,7 +150,7 @@ func TestOutdatedTextSummaryReportsAHeldOnlyProject(t *testing.T) {
 		t.Fatalf("Run(outdated) exit = %d, stderr = %q", exitCode, stderr.String())
 	}
 	output := stdout.String()
-	if !strings.Contains(output, "All latest dependencies are current.") {
+	if !strings.HasPrefix(output, "All dependencies tracking 'latest' are current.\n") {
 		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the actionable count", output)
 	}
 	wantRow := "Held behind a rollback barrier:\n" + heldSource + " (pin " + heldTag + ", barrier " + rejectedTag + ")"
