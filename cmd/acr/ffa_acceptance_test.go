@@ -483,22 +483,22 @@ func TestFFAOutdatedStates(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := reverify2HashTree(t, root)
-			text := strings.ToLower(ffaRun(t, remote, root, 0, "outdated"))
+			text := strings.TrimSpace(ffaRun(t, remote, root, 0, "outdated"))
 			switch name {
 			case "empty":
-				if !strings.Contains(text, "no dependencies") || strings.Contains(text, "are current") {
+				if text != "No dependencies declared; nothing to check." {
 					t.Errorf("empty state misleading: %q", text)
 				}
 			case "pinned-tag", "pinned-commit":
-				if !strings.Contains(text, "no latest") || strings.Contains(text, "are current") {
+				if text != "No dependencies track 'latest'; every declaration is pinned or vendored." {
 					t.Errorf("pinned-only state misleading: %q", text)
 				}
 			case "current":
-				if !strings.Contains(text, "current") || strings.Contains(text, "no latest") {
+				if text != "All dependencies tracking 'latest' are current." {
 					t.Errorf("current state=%q", text)
 				}
 			case "outdated":
-				if !strings.Contains(text, "outdated") || strings.Contains(text, "are current") {
+				if text != "1 dependency tracking 'latest' is outdated." {
 					t.Errorf("outdated state=%q", text)
 				}
 				output := ffaRun(t, remote, root, 0, "outdated", "--json")
@@ -525,7 +525,7 @@ func TestFFAOutdatedStates(t *testing.T) {
 			if name == "absent" && !strings.Contains(strings.ToLower(output), "no dependencies") {
 				t.Errorf("absent state did not report empty: %s", output)
 			}
-			if strings.Contains(output, "All latest dependencies are current") {
+			if strings.Contains(output, "are current") {
 				t.Fatalf("invalid project certified current: %s", output)
 			}
 		})

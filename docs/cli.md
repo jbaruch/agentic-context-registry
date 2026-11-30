@@ -66,7 +66,7 @@ No dependencies declared.
 $ acr outdated
 # fixture: github-installed
 # exit: 0
-All latest dependencies are current.
+All dependencies tracking 'latest' are current.
 ```
 
 `outdated` confirms currency only when a latest lookup ran. A project with no

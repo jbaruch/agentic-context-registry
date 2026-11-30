@@ -75,7 +75,8 @@ Pass requires all of these, each observed and written down, none inferred:
   at `0644`.
 - `acr check` reports current, and repeated `install` and `realize` leave a
   byte-and-mode-identical tree.
-- An immutable pin reports no latest dependency to check.
+- With only an immutable pin, `acr outdated` reports that no dependencies track
+  `latest`.
 - `acr uninstall` removes every ACR-owned target, splices shared files, restores
   a human-authored file's exact bytes and mode, and leaves operator files alone.
 - No credential appears in any stream.

@@ -159,9 +159,12 @@ func TestLocalInstallRefreshAndMachineBinding(t *testing.T) {
 	if err != nil || !strings.Contains(rows[0].LocalAuthorization, "not authorized") {
 		t.Fatalf("list: %+v %v", rows, err)
 	}
-	outdated, err := service.Outdated(ctx, project)
-	if err != nil || len(outdated) != 1 || outdated[0].Actionable() || outdated[0].Status != OutdatedLocal {
-		t.Fatalf("outdated: %+v %v", outdated, err)
+	outdated, err := service.OutdatedReport(ctx, project)
+	if err != nil || len(outdated.Dependencies) != 1 || outdated.Dependencies[0].Actionable() || outdated.Dependencies[0].Status != OutdatedLocal {
+		t.Fatalf("outdated report: %+v %v", outdated, err)
+	}
+	if message := outdatedMessage(outdated); !strings.HasPrefix(message, "No dependencies track 'latest'; local paths are not tracked upstream.\n") {
+		t.Fatalf("outdated message for local dependency: %q", message)
 	}
 	result, err = service.InstallLocal(ctx, project, source, false)
 	if err != nil || result.Changed {

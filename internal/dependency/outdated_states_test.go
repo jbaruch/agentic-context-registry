@@ -6,10 +6,8 @@ import (
 	"testing"
 )
 
-// TestOutdatedMessageDistinguishesNothingToCheck covers issue #85: a project
-// with nothing to check reported `All latest dependencies are current.`, which
-// reads as a confirmation the command never made — in the dogfood it appeared
-// right after a failed install.
+// TestOutdatedMessageDistinguishesNothingToCheck ensures that a project
+// with nothing to check does not get the same headline as a checked project.
 func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 	t.Parallel()
 
@@ -19,10 +17,9 @@ func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 	commit := strings.Repeat("1", 40)
 
 	tests := []struct {
-		name     string
-		state    State
-		want     string
-		unwanted string
+		name  string
+		state State
+		want  string
 	}{
 		{
 			name: "no declarations",
@@ -30,8 +27,7 @@ func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 				Project: Project{SchemaVersion: CurrentSchemaVersion},
 				Lock:    Lockfile{SchemaVersion: CurrentSchemaVersion},
 			},
-			want:     "No dependencies declared; nothing to check.",
-			unwanted: "current",
+			want: "No dependencies declared; nothing to check.",
 		},
 		{
 			name: "every declaration pinned",
@@ -44,8 +40,7 @@ func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 						Commit: commit, PackageVersion: "2.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64)},
 				}},
 			},
-			want:     "No latest dependencies to check; every declaration is pinned or vendored.",
-			unwanted: "current",
+			want: "No dependencies track 'latest'; every declaration is pinned or vendored.",
 		},
 		{
 			name: "latest checked and current",
@@ -58,8 +53,7 @@ func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 						Commit: commit, PackageVersion: "2.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64)},
 				}},
 			},
-			want:     "All latest dependencies are current.",
-			unwanted: "nothing to check",
+			want: "All dependencies tracking 'latest' are current.",
 		},
 		{
 			name: "latest checked and behind",
@@ -72,8 +66,7 @@ func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 						Commit: strings.Repeat("9", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64)},
 				}},
 			},
-			want:     "1 latest dependencies are outdated.",
-			unwanted: "nothing to check",
+			want: "1 dependency tracking 'latest' is outdated.",
 		},
 	}
 	for _, test := range tests {
@@ -93,11 +86,8 @@ func TestOutdatedMessageDistinguishesNothingToCheck(t *testing.T) {
 				t.Fatalf("OutdatedReport() error = %v", err)
 			}
 			message := outdatedMessage(report)
-			if !strings.Contains(message, test.want) {
-				t.Errorf("message = %q, want it to contain %q", message, test.want)
-			}
-			if strings.Contains(message, test.unwanted) {
-				t.Errorf("message = %q, want it to omit %q", message, test.unwanted)
+			if message != test.want {
+				t.Errorf("message = %q, want %q", message, test.want)
 			}
 		})
 	}
