@@ -5,7 +5,7 @@ ACR writes only project state, adapter output it can prove ownership of, and its
 Three rules apply to every row:
 
 1. A generated-only target is locally excluded through `.git/info/exclude`. `git checkout` cannot restore an untracked generated target; run `acr realize` to regenerate it.
-2. A shared target is project source. ACR changes only its managed entries, emits `shared_file_requires_commit`, and never stages it. Commit shared files; `git checkout <path>` restores the committed version.
+2. A shared target is project source. ACR changes only its managed entries and never stages it. When an ensure operation promotes a generated target to shared, ACR emits `shared_file_requires_commit`. Commit shared files; `git checkout <path>` restores the committed version.
 3. `--dry-run` prints the same plan and writes nothing, including no `agents.yaml`, `.agents/registry.lock`, transaction, vendor-tree, native-file, or Git-exclusion update.
 
 ## Command matrix
