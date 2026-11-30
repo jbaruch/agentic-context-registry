@@ -248,15 +248,17 @@ func (p Plan) verifyGitignore(root *os.Root, current tree) error {
 	}
 	for _, change := range p.changes {
 		if change.Path == name {
-			// This change was planned only for a recognized managed block.
-			// Recheck its original suffix even after writing the replacement.
-			_, end, _ := managedGitignoreBlock(change.Before)
-			conflict, err := checkManagedGitignore(root, name, change.Before, len(change.After), end)
+			// The commit check sees the installed file. Rebuild from its saved
+			// preimage with fresh checkout facts, not from the installed rules.
+			after, conflict, err := rewriteManagedGitignore(root, name, change.Before)
 			if err != nil {
 				return err
 			}
 			if conflict.Path != "" {
 				return refuse("source_changed", conflict.Path, conflict.Reason)
+			}
+			if after != change.After {
+				return refuse("source_changed", name, "effective Git ignore decisions changed since planning; rerun the dry-run")
 			}
 		}
 	}

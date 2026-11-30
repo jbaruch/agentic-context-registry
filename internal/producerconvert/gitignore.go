@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"slices"
 	"strings"
 )
@@ -53,46 +52,23 @@ const codingPolicyIgnoreRules = `.tessl/
 .vscode/skills/.gitignore`
 
 func (p *Plan) planGitignore(root *os.Root, name string, state fileState) error {
-	body := string(state.Content)
-	start, end, reason := managedGitignoreBlock(body)
-	if reason != "" {
-		p.block(name, reason)
-		return nil
-	}
-	if start == -1 {
-		return nil
-	}
-	block := body[start:end]
-	// Reopen the root directory for the lock file, not a directory named
-	// registry.lock. The unanchored rule still excludes nested .agents dirs.
-	next := "# Local agent output\n" + strings.Replace(codingPolicyIgnoreRules, "\n.agents/\n", `
-.agents/
-!/.agents/
-/.agents/*
-!/.agents/registry.lock
-/.agents/registry.lock/
-`, 1)
-	if strings.HasSuffix(block, "\n") {
-		next += "\n"
-	}
-	firstLine, _, _ := strings.Cut(block, "\n")
-	if strings.HasSuffix(firstLine, "\r") {
-		next = strings.ReplaceAll(next, "\n", "\r\n")
-	}
-	if conflict, err := checkManagedGitignore(root, name, body, len(body)-len(block)+len(next), end); err != nil {
+	next, conflict, err := rewriteManagedGitignore(root, name, string(state.Content))
+	if err != nil {
 		return err
-	} else if conflict.Path != "" {
-		p.block(conflict.Path, conflict.Reason)
-		return nil
 	}
-	p.change(name, []byte(body[:start]+next+body[end:]), state.Mode)
+	if conflict.Path != "" {
+		p.block(conflict.Path, conflict.Reason)
+	} else if next != string(state.Content) {
+		p.change(name, []byte(next), state.Mode)
+	}
 	return nil
 }
 
 func managedGitignoreBlock(body string) (int, int, string) {
 	const reason = "unrecognized or altered Tessl ignore block; reconcile its rules and remove the managed markers manually before retrying"
-	start, end, offset := -1, -1, 0
-	for line := range strings.SplitAfterSeq(body, "\n") {
+	text := strings.TrimPrefix(body, "\xef\xbb\xbf")
+	start, end, offset := -1, -1, len(body)-len(text)
+	for line := range strings.SplitAfterSeq(text, "\n") {
 		marker := strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(marker, tesslIgnoreStart):
@@ -131,10 +107,14 @@ func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err 
 		if _, ok := files[".gitignore"]; ok {
 			return ".gitignore", false, nil
 		}
+		metadata, err := gitIgnoreMetadata(root)
+		if err != nil || metadata == nil {
+			return "", false, err
+		}
 		// Git opens the lowercase path. If that succeeds but the snapshot
 		// lists a different spelling, retain the actual directory entry.
 		for name := range files {
-			if strings.EqualFold(name, ".gitignore") {
+			if ignoreEqualFold(name, ".gitignore") {
 				return name, false, nil
 			}
 		}
@@ -164,61 +144,6 @@ func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err 
 	return "", slices.Contains(strings.Split(string(index), "\x00"), "S .gitignore"), nil
 }
 
-func checkManagedGitignore(root *os.Root, name, before string, afterSize, suffixStart int) (Blocker, error) {
-	// Only the immediate .gitignore can override the direct-child rules.
-	// Check through the canonical path even on a case-folding filesystem.
-	if err := checkParents(root, agentsIgnoreFile); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return Blocker{}, err
-		}
-	} else if _, err := root.Lstat(agentsIgnoreFile); err == nil {
-		return Blocker{Path: agentsIgnoreFile, Reason: nestedAgentsIgnoreReason}, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Blocker{}, fmt.Errorf("inspect %s before reopening .agents: %w", agentsIgnoreFile, err)
-	}
-
-	// Standalone packages have no Git index. Conservatively check case aliases
-	// on disk because the replacement may later be used in a Git checkout.
-	foldCase := true
-	metadata, err := gitIgnoreMetadata(root)
-	if err != nil {
-		return Blocker{}, err
-	}
-	if metadata != nil {
-		var conflict Blocker
-		foldCase, conflict, err = indexedAgentsIgnore(root)
-		if err != nil || conflict.Path != "" {
-			return conflict, err
-		}
-	}
-	if reason := validateManagedIgnoreSuffix(before, afterSize, suffixStart, foldCase, metadata == nil); reason != "" {
-		return Blocker{Path: name, Reason: reason}, nil
-	}
-	if !foldCase {
-		return Blocker{}, nil
-	}
-	// Git folds the exception as well as the original exclusion. Refuse if
-	// the exception could cover another existing spelling of the lock path.
-	for _, target := range []string{".agents", agentsLockFile} {
-		entries, err := fs.ReadDir(root.FS(), path.Dir(target))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return Blocker{}, fmt.Errorf("inspect case variants of %s: %w", target, err)
-		}
-		for _, entry := range entries {
-			if entry.Name() != path.Base(target) && strings.EqualFold(entry.Name(), path.Base(target)) {
-				if entry.IsDir() != (target == ".agents") {
-					continue // Both the original rule and the replacement ignore directories named registry.lock.
-				}
-				return Blocker{Path: path.Join(path.Dir(target), entry.Name()), Reason: agentsCaseReason}, nil
-			}
-		}
-	}
-	return Blocker{}, nil
-}
-
 func gitIgnoreMetadata(root *os.Root) (fs.FileInfo, error) {
 	info, err := root.Lstat(".git")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -243,12 +168,20 @@ func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
 		return strings.HasPrefix(entry, "GIT_CONFIG=")
 	}), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",
 		"GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
+	if args[0] == "check-ignore" {
+		cmd.Stdin = strings.NewReader(agentsLockFile + "\x00")
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	var exit *exec.ExitError
-	if args[0] == "config" && errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 && len(output) == 0 {
-		return nil, nil // Unset core.ignoreCase defaults to false.
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 {
+		if args[0] == "config" && len(output) == 0 {
+			return nil, nil // No configured value.
+		}
+		if args[0] == "check-ignore" {
+			return output, nil // No positive match.
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("inspect Git %s for .gitignore (check the checkout's configuration and index): %w", args[0], err)
@@ -257,34 +190,4 @@ func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("Git %s reported a diagnostic while checking .gitignore; check the checkout's configuration and index", args[0])
 	}
 	return output, nil
-}
-
-func indexedAgentsIgnore(root *os.Root) (bool, Blocker, error) {
-	config, err := runGitIgnoreQuery(root, "config", "--type=bool", "--get", "core.ignoreCase")
-	if err != nil {
-		return false, Blocker{}, err
-	}
-	if len(config) != 0 && string(config) != "false\n" && string(config) != "true\n" {
-		return false, Blocker{}, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
-	}
-	foldCase := string(config) == "true\n"
-	pathspecs := []string{":(top,literal)" + agentsIgnoreFile}
-	if foldCase {
-		pathspecs = []string{":(top,literal,icase)" + agentsIgnoreFile, ":(top,literal,icase)" + agentsLockFile}
-	}
-	// Git can read a skip-worktree .gitignore from the index when it is
-	// missing on disk. Refuse any tracked match, without parsing Git's index.
-	index, err := runGitIgnoreQuery(root, append([]string{"ls-files", "--cached", "-z", "--"}, pathspecs...)...)
-	if err != nil {
-		return false, Blocker{}, err
-	}
-	for name := range strings.SplitSeq(string(index), "\x00") {
-		switch {
-		case name == agentsIgnoreFile || (foldCase && strings.EqualFold(name, agentsIgnoreFile)):
-			return foldCase, Blocker{Path: name, Reason: nestedAgentsIgnoreReason}, nil
-		case foldCase && name != agentsLockFile && strings.EqualFold(name, agentsLockFile):
-			return foldCase, Blocker{Path: name, Reason: agentsCaseReason}, nil
-		}
-	}
-	return foldCase, Blocker{}, nil
 }

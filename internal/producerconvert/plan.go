@@ -536,7 +536,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if !matches(plan.before, current) {
 		return plan, refuse("source_changed", boundary, "source changed during planning; rerun the dry-run")
 	}
-	return plan, nil
+	return plan, plan.verifyGitignore(root, current)
 }
 
 func resume(plan Plan, state fileState) (Plan, error) {

@@ -51,6 +51,7 @@ func gitignoreProducer(t *testing.T, ignore string) (string, Options) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_COUNT", "0")
 	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg"))
 	producerGit(t, root, "init", "-q", "--template=")
 	put(t, root, ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"1.2.3","rules":["rules/guide.md"]}`, 0o644)
 	put(t, root, "rules/guide.md", "---\nalwaysApply: true\n---\n# Guide\n", 0o644)
@@ -129,7 +130,7 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 				t.Fatalf("apply did not match dry-run: wrote=%t blockers=%v err=%v", applied.Wrote, applied.Blockers, err)
 			}
 			desired := read(t, root, ".gitignore")
-			if !strings.HasPrefix(desired, prefix) || !strings.HasSuffix(desired, suffix) || strings.Contains(desired, "Tessl-generated artifacts") {
+			if !strings.HasPrefix(desired, prefix) || !strings.Contains(desired, strings.TrimPrefix(suffix, nl)) || strings.Contains(desired, "Tessl-generated artifacts") {
 				t.Fatalf("unexpected .gitignore after conversion:\n%s", desired)
 			}
 			found := false
@@ -251,35 +252,18 @@ func TestCleanConversionKeepsLockNamedDirectoryIgnored(t *testing.T) {
 	expectGitIgnore(t, root, generated, true)
 }
 
-func TestCleanConversionRefusesConflictingManagedGitignore(t *testing.T) {
-	for _, tc := range []struct {
-		name, suffix, nested, path string
-		ignored                    bool
-	}{
-		{"child negation", "!/.agents/cache/", "", ".agents/cache/generated.txt", true},
-		{"parent negation", "!/.agents/", "", ".agents/vendor/runtime.txt", false},
-		{"basename negation", "!*.json", "", ".agents/.acr-applied.json", true},
-		{"recursive negation", "!**/cache/", "", ".agents/cache/generated.txt", true},
-		{"parent exclusion", "**/.agents/", "", ".agents/cache/generated.txt", true},
-		{"recursive lock exclusion", "**/registry.lock", "", ".agents/registry.lock", true},
-		{"lock exclusion", "/.agents/**/registry.lock", "", ".agents/registry.lock", true},
-		{"nested negation", "", "!cache/\n", ".agents/cache/generated.txt", true},
-		{"nested lock exclusion", "", "/registry.lock\n", ".agents/registry.lock", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+tc.suffix)
-			put(t, root, tc.path, "synthetic\n", 0o644)
-			blockPath, reason := ".gitignore", fmt.Sprintf("line %d", strings.Count(fixtureManagedGitignore, "\n")+2)
-			if tc.nested != "" {
-				put(t, root, ".agents/.gitignore", tc.nested, 0o644)
-				blockPath, reason = ".agents/.gitignore", "activate this nested ignore file"
-			}
-			expectGitIgnore(t, root, tc.path, tc.ignored)
-			expectManagedIgnoreRefusal(t, root, opts, blockPath, reason)
-			if tc.nested != "" && read(t, root, ".agents/.gitignore") != tc.nested {
+func TestCleanConversionRefusesNewlyActivatedNestedGitignore(t *testing.T) {
+	for _, nested := range []string{"!cache/\n", "/registry.lock\n"} {
+		t.Run(nested, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			put(t, root, agentsIgnoreFile, nested, 0o644)
+			put(t, root, agentsLockFile, "synthetic\n", 0o644)
+			expectGitIgnore(t, root, agentsLockFile, true)
+			expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "activate this nested ignore file")
+			if read(t, root, agentsIgnoreFile) != nested {
 				t.Fatal("refusal changed the nested ignore file")
 			}
-			expectGitIgnore(t, root, tc.path, tc.ignored)
+			expectGitIgnore(t, root, agentsLockFile, true)
 		})
 	}
 }
@@ -341,7 +325,7 @@ func TestCleanConversionAcceptsUnrelatedFullIgnorePatterns(t *testing.T) {
 				if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
 					t.Fatalf("apply did not match dry-run: wrote=%t blockers=%v err=%v", applied.Wrote, applied.Blockers, err)
 				}
-				if got := read(t, root, ".gitignore"); !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, suffix) {
+				if got := read(t, root, ".gitignore"); !strings.HasPrefix(got, prefix) || !strings.Contains(got, strings.TrimPrefix(suffix, "\n")) {
 					t.Fatal("conversion changed surrounding rules")
 				}
 				if replay, err := Convert(opts); err != nil || !replay.Current || replay.Wrote || len(replay.Changes) != 0 {
@@ -367,48 +351,50 @@ func TestCleanConversionAcceptsUnrelatedFullIgnorePatterns(t *testing.T) {
 	}
 }
 
-func TestCleanConversionRejectsMatchingFullIgnorePatterns(t *testing.T) {
-	for _, tc := range []struct {
-		suffix, probe string
-		ignored       bool
-	}{
-		{"**/[.][aA]gents/", ".agents/registry.lock", true},
-		{"**/.agents/**/[rR]egistry.lock", ".agents/registry.lock", true},
-		{"/.agents/**", ".agents/registry.lock", true},
-		{"/**", ".agents/registry.lock", true},
-		{"!**/.agents/[nN]?w-output/", ".agents/new-output/file", false},
-		{"!/.agents/[.][.][.]", ".agents/...", false},
-		{"!/.agents/**", ".agents/future-output", false},
+func TestCleanConversionReconcilesMatchingFullIgnorePatterns(t *testing.T) {
+	for _, suffix := range []string{
+		"**/[.][aA]gents/",
+		"**/.agents/**/[rR]egistry.lock",
+		"/.agents/**",
+		"/**",
+		"!**/.agents/[nN]?w-output/",
+		"!/.agents/[.][.][.]",
+		"!/.agents/**",
+		"!/.agents/cache/\n/.agents/[cd]ache/",
+		"/.agents/[cd]ache/\n!/.agents/cache/",
 	} {
-		t.Run(tc.suffix, func(t *testing.T) {
-			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+tc.suffix+"\n")
+		t.Run(suffix, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+suffix+"\n")
 			producerGit(t, root, "config", "core.ignoreCase", "true")
-			producerGit(t, root, "add", "-f", "--", ".gitignore")
-			index := producerGit(t, root, "ls-files", "--stage")
-			// No child needs to exist for an unsafe negation to be refused.
-			expectManagedIgnoreRefusal(t, root, opts, ".gitignore", "can change .agents ignore behavior")
-			if got := producerGit(t, root, "ls-files", "--stage"); got != index {
-				t.Fatal("refusal changed the index")
+			if report, err := Convert(opts); err != nil || !report.Wrote {
+				t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
 			}
-			put(t, root, tc.probe, "synthetic\n", 0o644)
-			expectGitIgnore(t, root, tc.probe, true)
-			// Ask Git what the unchanged suffix would do after reopening the
-			// directory, even though the converter refused to write that image.
-			put(t, root, ".gitignore", ".agents/\n!/.agents/\n/.agents/*\n!/.agents/registry.lock\n/.agents/registry.lock/\n"+tc.suffix+"\n", 0o640)
-			expectGitIgnore(t, root, tc.probe, tc.ignored)
+			// Both the lock and other future children were absent at conversion.
+			for _, name := range []string{agentsLockFile, ".agents/cache/output", ".agents/dache/output", ".agents/new-output/file", ".agents/..."} {
+				put(t, root, name, "synthetic\n", 0o644)
+				expectGitIgnore(t, root, name, name != agentsLockFile)
+			}
+			producerGit(t, root, "add", "--all")
+			if got := producerGit(t, root, "ls-files", "--", ".agents"); got != agentsLockFile+"\n" {
+				t.Fatalf("staged paths under .agents: %q", got)
+			}
 		})
 	}
 }
 
-func TestCleanConversionRefusesUnsupportedManagedIgnorePatterns(t *testing.T) {
+func TestCleanConversionAcceptsOtherIgnoreSyntax(t *testing.T) {
 	for _, pattern := range []string{`unrelated/a\ b`, "a**b", "[a-z]", "[[:digit:]]", "[!x]", "[]", "[abc", "a//b", "aé"} {
 		t.Run(pattern, func(t *testing.T) {
 			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n# suffix\n"+pattern+"\n")
-			line := strings.Count(fixtureManagedGitignore, "\n") + 3
-			expectManagedIgnoreRefusal(t, root, opts, ".gitignore", fmt.Sprintf("line %d uses unsupported .gitignore syntax", line))
+			if report, err := Convert(opts); err != nil || !report.Wrote {
+				t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
+			}
+			if !strings.Contains(read(t, root, ".gitignore"), "# suffix\n"+pattern+"\n") {
+				t.Fatal("conversion changed the original rule")
+			}
 		})
 	}
-	t.Run("NUL outside suffix", func(t *testing.T) {
+	t.Run("NUL outside block", func(t *testing.T) {
 		root, opts := gitignoreProducer(t, "# comment\x00\n"+fixtureManagedGitignore+"\n")
 		expectManagedIgnoreRefusal(t, root, opts, ".gitignore", "line 1 contains a NUL")
 	})
@@ -715,11 +701,11 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 	}
 }
 
-func TestCleanConversionRevalidatesSuffixWithNewGitCase(t *testing.T) {
+func TestCleanConversionRevalidatesTypedDecisionsWithNewGitCase(t *testing.T) {
 	for _, phase := range []string{"validate", "commit"} {
 		t.Run(phase, func(t *testing.T) {
 			const lock = ".agents/registry.lock"
-			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n**/REGISTRY.lock\n")
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n!/.agents/\n**/registry.lock\n!/.agents/registry.lock/\n**/REGISTRY.lock/\n")
 			producerGit(t, root, "config", "core.ignoreCase", "false")
 			put(t, root, lock, "synthetic\n", 0o644)
 			plan, err := Prepare(opts)
@@ -736,7 +722,7 @@ func TestCleanConversionRevalidatesSuffixWithNewGitCase(t *testing.T) {
 			}})
 			var refusal *Error
 			if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ".gitignore" ||
-				!strings.Contains(err.Error(), "can change .agents ignore behavior") || report.Wrote {
+				!strings.Contains(err.Error(), "effective Git ignore decisions changed") || report.Wrote {
 				t.Fatalf("wanted refusal for newly matching suffix, got wrote=%t err=%v", report.Wrote, err)
 			}
 			if !matches(before, treeAt(t, root)) || producerGit(t, root, "ls-files", "--stage") != index {
@@ -826,5 +812,312 @@ func TestCleanConversionPreservesOrdinaryGitignore(t *testing.T) {
 		if c.Path == ".gitignore" {
 			t.Fatal("reported a change to ordinary .gitignore")
 		}
+	}
+}
+
+func TestStandaloneManagedGitignoreSharedRewrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix string
+		noTail       bool
+	}{
+		{"folded parent open", "!/.AGENTS/\n/.Agents/cache/\n!/.Agents/fleet/**/kept\n" +
+			"/.agents/[A-C][[:digit:]].txt\n/.agents/**/build\\ output\n/.agents\\/escaped\n" +
+			"/**\\/leaf\n/.agents/***/stars\n/.agents/[x/]class\n/.agents/odd\r\r\n/.agents/[bogus\n", false},
+		{"sensitive parent open", "!/.agents/\n/.AGENTS/\n/.agents/private/\n/.Agents/private/\n/.Agents/registry.lock/\n", false},
+		{"divergent directory only", "!/.agents/\n/.agents/registry.lock\n!/.AGENTS/registry.lock/\n", false},
+		{"both admitted by different rules", "!/.agents/\n!/.agents/registry.lock\n!/.AGENTS/REGISTRY.LOCK\n" +
+			"/.agents/registry.lock/\n!/.AGENTS/REGISTRY.LOCK/\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := fixtureManagedGitignore + "\n" + tc.suffix
+			root, opts := gitignoreProducer(t, original)
+			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			// Standalone planning must not use the embedding process's Git config.
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.ignoreCase")
+			t.Setenv("GIT_CONFIG_VALUE_0", "not-a-boolean")
+			opts.DryRun = true
+			preview, err := Convert(opts)
+			if err != nil || preview.Wrote || read(t, root, ".gitignore") != original {
+				t.Fatalf("standalone preview: wrote=%t err=%v", preview.Wrote, err)
+			}
+			absent(t, root, ReceiptPath)
+			opts.DryRun = false
+			applied, err := Convert(opts)
+			if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+				t.Fatalf("standalone apply: wrote=%t err=%v", applied.Wrote, err)
+			}
+			after := read(t, root, ".gitignore")
+			if retained := retainedFixtureRules("\n") + tc.suffix; !strings.HasPrefix(after, retained) || tc.noTail && after != retained {
+				t.Fatalf("retained rules or no-tail decision differs:\n%s", after)
+			}
+			absent(t, root, ".git")
+			for _, fold := range []string{"false", "true"} {
+				for _, lockDir := range []bool{false, true} {
+					t.Run(fmt.Sprintf("folded=%s/lock_dir=%t", fold, lockDir), func(t *testing.T) {
+						compareStaging(t, original, after, fold, agentsDir, lockDir)
+						if fold == "false" {
+							// A separate checkout can represent the sensitive mixed-case
+							// alias even on a host that folds directory names.
+							compareStaging(t, original, after, fold, agentsAlias, lockDir)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+func retainedFixtureRules(eol string) string {
+	var rules strings.Builder
+	for line := range strings.SplitSeq(fixtureManagedGitignore, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			rules.WriteString(line + eol)
+		}
+	}
+	return rules.String()
+}
+
+func compareStaging(t *testing.T, original, after, fold, parent string, lockDir bool) {
+	t.Helper()
+	root, _ := gitignoreProducer(t, original)
+	producerGit(t, root, "config", "core.ignoreCase", fold)
+	lock := parent + "/" + agentsLockName
+	for _, child := range []string{
+		"custom", "cache/output", "dache/output", "private/output", "fleet/kept", "fleet/more/kept",
+		"A1.txt", "d1.txt", "build output", "escaped", "leaf", "stars", "xclass", "odd", "odd\r",
+	} {
+		put(t, root, parent+"/"+child, "synthetic\n", 0o644)
+	}
+	put(t, root, "nested/.agents/cache/output", "synthetic\n", 0o644)
+	if lockDir {
+		put(t, root, lock+"/child", "synthetic\n", 0o644)
+	} else {
+		put(t, root, lock, "synthetic\n", 0o644)
+	}
+	staging := func() string {
+		producerGit(t, root, "add", "--all")
+		return producerGit(t, root, "ls-files", "-z", "--", parent, "nested")
+	}
+	before := staging()
+	producerGit(t, root, "read-tree", "--empty")
+	put(t, root, ".gitignore", after, 0o640)
+	got := staging()
+	want := before
+	if parent == agentsDir && !lockDir {
+		if !strings.Contains(got, lock+"\x00") {
+			t.Fatal("ordinary git add did not stage the canonical lock")
+		}
+		if !strings.Contains(before, lock+"\x00") {
+			got = strings.Replace(got, lock+"\x00", "", 1)
+		}
+	}
+	if want != got {
+		t.Fatalf("ordinary staging changed non-lock paths under %s: before=%q after=%q", parent, want, got)
+	}
+}
+
+func TestManagedGitignorePreservesBOMAndBareCREOF(t *testing.T) {
+	eol := "\r\n"
+	suffix := "/unrelated\\ space   \r"
+	original := "\xef\xbb\xbf" + strings.ReplaceAll(fixtureManagedGitignore, "\n", eol) + eol + suffix
+	root, opts := gitignoreProducer(t, original)
+	put(t, root, "unrelated space", "synthetic\n", 0o644)
+	expectGitIgnore(t, root, "unrelated space", true)
+	if report, err := Convert(opts); err != nil || !report.Wrote {
+		t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
+	}
+	if want := "\xef\xbb\xbf" + retainedFixtureRules(eol) + suffix + "\n!/.agents/\r\n"; !strings.HasPrefix(read(t, root, ".gitignore"), want) {
+		t.Fatal("conversion altered the original bytes or used the wrong boundary delimiter")
+	}
+	expectGitIgnore(t, root, "unrelated space", true)
+}
+
+func TestManagedGitignoreNestedWinner(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		folded  bool
+		block   bool
+		remedy  bool
+	}{
+		{"/REGISTRY.LOCK", true, true, true},
+		{"/REGISTRY.LOCK", false, false, false},
+		{"/registry.lock", true, true, false},
+		{"/registry.lock", false, true, false},
+		{"!/registry.lock", true, false, false},
+	} {
+		for _, standalone := range []bool{false, true} {
+			if standalone && !tc.folded {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/folded=%t/standalone=%t", tc.pattern, tc.folded, standalone), func(t *testing.T) {
+				suffix := "\n!/.agents/\n!/.agents/registry.lock\n"
+				root, opts := gitignoreProducer(t, fixtureManagedGitignore+suffix)
+				producerGit(t, root, "config", "core.ignoreCase", fmt.Sprint(tc.folded))
+				put(t, root, agentsIgnoreFile, tc.pattern+"\n", 0o644)
+				put(t, root, agentsLockFile, "synthetic\n", 0o644)
+				expectGitIgnore(t, root, agentsLockFile, tc.block)
+				if standalone {
+					if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.block {
+					reason := "line 1 excludes .agents/registry.lock with core.ignoreCase="
+					if tc.remedy {
+						expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "effective core.ignoreCase is false")
+					} else {
+						expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, reason)
+						_, err := Prepare(opts)
+						if strings.Contains(err.Error(), "retry from a Git checkout") {
+							t.Fatalf("block in both modes must not give a checkout remedy: %v", err)
+						}
+					}
+				} else if report, err := Convert(opts); err != nil || !report.Wrote {
+					t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
+				}
+			})
+		}
+	}
+}
+
+func TestManagedGitignoreLowerPrecedenceAndRollback(t *testing.T) {
+	for _, phase := range []string{"stable", "validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n!/.agents/\n")
+			const global = "excludes"
+			const info = ".git/info/exclude"
+			put(t, root, global, "/.agents/registry.lock\n", 0o644)
+			put(t, root, info, "!/.agents/registry.lock/\n", 0o644)
+			producerGit(t, root, "config", "core.excludesFile", global)
+			put(t, root, agentsLockFile, "synthetic\n", 0o644)
+			cmd := exec.Command("git", "check-ignore", "-q", "--", agentsLockFile)
+			cmd.Dir = root
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("Git did not use the configured global ignore: %v", err)
+			}
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := treeAt(t, root)
+			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					put(t, root, info, "!/.agents/registry.lock\n", 0o644)
+				}
+				return nil
+			}})
+			if phase == "stable" {
+				if err != nil || !report.Wrote {
+					t.Fatalf("apply: wrote=%t err=%v", report.Wrote, err)
+				}
+				producerGit(t, root, "add", "--all")
+				if got := producerGit(t, root, "ls-files", "--", agentsLockFile); got != agentsLockFile+"\n" {
+					t.Fatalf("ordinary git add did not stage the canonical lock: %q", got)
+				}
+				return
+			}
+			var refusal *Error
+			if report.Wrote || !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ".gitignore" {
+				t.Fatalf("changed exclude: wrote=%t err=%v", report.Wrote, err)
+			}
+			if !matches(before, treeAt(t, root)) || producerGit(t, root, "ls-files", "--stage") != "" {
+				t.Fatal("rollback changed source or index")
+			}
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
+		})
+	}
+}
+
+func TestTypedIgnoreMatcherAgainstGit(t *testing.T) {
+	for _, folded := range []bool{false, true} {
+		for _, dir := range []bool{false, true} {
+			t.Run(fmt.Sprintf("folded=%t/lock_dir=%t", folded, dir), func(t *testing.T) {
+				root, _ := gitignoreProducer(t, "")
+				producerGit(t, root, "config", "core.ignoreCase", fmt.Sprint(folded))
+				target := agentsLockFile
+				if dir {
+					target += "/child"
+				}
+				put(t, root, target, "synthetic\n", 0o644)
+				for _, pattern := range []string{
+					"\xef\xbb\xbf/.agents/registry.lock",
+					"registry.lock  ", "registry.lock\r", "registry.lock\\ ", "registry.lock\\",
+					"REGISTRY.LOCK", "\\Registry.lock", "[R]egistry.lock", "[R-S]egistry.lock",
+					"[[:upper:]]egistry.lock", "[[:lower:]]egistry.lock", "[!A-Q]egistry.lock",
+					"[]r]egistry.lock", "[r", "[[:bogus:]]egistry.lock", "r**y.lock",
+					".agents[/]registry.lock", ".agents\\/registry.lock", ".agents//registry.lock",
+					"/**/registry.lock", "/**\\/registry.lock", "/.agents/**\\/registry.lock",
+					"/.agents/***/registry.lock", "/.agents/**/**/registry.lock",
+					"/.agents/**", "/**", "/.agents/registry.lock/", "registry.lock\n!/.agents/registry.lock",
+				} {
+					put(t, root, ".gitignore", pattern, 0o640)
+					mode := agentsIgnoreMode{folded: folded}
+					rules := parseIgnoreRules(".gitignore", pattern)
+					git := exec.Command("git", "check-ignore", "-q", "--", agentsLockFile)
+					git.Dir = root
+					err := git.Run()
+					var exit *exec.ExitError
+					if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+						t.Fatalf("git check-ignore for %q: %v", pattern, err)
+					}
+					if got := mode.lock(rules, dir).ignored(); got != (err == nil) {
+						t.Errorf("pattern %q: evaluator ignored=%t, Git ignored=%t", pattern, got, err == nil)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestManagedGitignoreActiveIndexWinner(t *testing.T) {
+	for _, pattern := range []string{"/registry.lock", "!/registry.lock"} {
+		t.Run(pattern, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n!/.agents/\n!/.agents/registry.lock\n")
+			put(t, root, agentsIgnoreFile, pattern+"\n", 0o644)
+			producerGit(t, root, "add", "--", agentsIgnoreFile)
+			producerGit(t, root, "update-index", "--skip-worktree", "--", agentsIgnoreFile)
+			if err := os.Remove(filepath.Join(root, agentsIgnoreFile)); err != nil {
+				t.Fatal(err)
+			}
+			put(t, root, agentsLockFile, "synthetic\n", 0o644)
+			ignored := pattern[0] != '!'
+			expectGitIgnore(t, root, agentsLockFile, ignored)
+			if ignored {
+				expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "line 1 excludes .agents/registry.lock")
+			} else if report, err := Convert(opts); err != nil || !report.Wrote {
+				t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
+			}
+			absent(t, root, agentsIgnoreFile)
+		})
+	}
+}
+
+func TestManagedGitignoreUsesGitConfiguredPath(t *testing.T) {
+	root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n!/.agents/\n")
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "target", "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "target", "child"), filepath.Join(outside, "link")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, outside, "target/excludes", "/.agents/registry.lock\n", 0o644)
+	put(t, outside, "excludes", "/unrelated\n", 0o644)
+	relative, err := filepath.Rel(root, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	producerGit(t, root, "config", "core.excludesFile", relative+"/link/../excludes")
+	put(t, root, agentsLockFile, "synthetic\n", 0o644)
+	if report, err := Convert(opts); err != nil || !report.Wrote {
+		t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)
+	}
+	producerGit(t, root, "add", "--all")
+	if got := producerGit(t, root, "ls-files", "--", agentsLockFile); got != agentsLockFile+"\n" {
+		t.Fatalf("ordinary git add did not stage the canonical lock: %q", got)
 	}
 }
