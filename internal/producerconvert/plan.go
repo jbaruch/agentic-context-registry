@@ -166,6 +166,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) {
 			continue
 		}
+		if name == ".gitignore" {
+			plan.planGitignore(state)
+			continue
+		}
 		if strings.HasPrefix(name, ".github/") && workflowSemantic(state.Content) {
 			if strings.HasPrefix(name, ".github/workflows/") && (strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")) {
 				switch publisherRoute(state.Content) {
@@ -382,7 +386,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
-		if state.Directory || retired[name] || consumerFile(name) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
+		if state.Directory || retired[name] || consumerFile(name) || name == ".gitignore" || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
 		next, e := packageref.RewriteFiles(state.Content, files, roots)
