@@ -52,7 +52,7 @@ const codingPolicyIgnoreRules = `.tessl/
 .vscode/skills/tessl__*
 .vscode/skills/.gitignore`
 
-func (p *Plan) planGitignore(root *os.Root, state fileState) error {
+func (p *Plan) planGitignore(root *os.Root, name string, state fileState) error {
 	const reason = "unrecognized or altered Tessl ignore block; reconcile its rules and remove the managed markers manually before retrying"
 	body := string(state.Content)
 	start, end, offset := -1, -1, 0
@@ -61,13 +61,13 @@ func (p *Plan) planGitignore(root *os.Root, state fileState) error {
 		switch {
 		case strings.HasPrefix(marker, tesslIgnoreStart):
 			if start != -1 || end != -1 {
-				p.block(".gitignore", reason)
+				p.block(name, reason)
 				return nil
 			}
 			start = offset
 		case strings.HasPrefix(marker, tesslIgnoreEnd):
 			if start == -1 || end != -1 {
-				p.block(".gitignore", reason)
+				p.block(name, reason)
 				return nil
 			}
 			end = offset + len(line)
@@ -78,17 +78,17 @@ func (p *Plan) planGitignore(root *os.Root, state fileState) error {
 		return nil
 	}
 	if end == -1 {
-		p.block(".gitignore", reason)
+		p.block(name, reason)
 		return nil
 	}
 	block := body[start:end]
 	if strings.TrimSuffix(strings.ReplaceAll(block, "\r\n", "\n"), "\n") != codingPolicyGitignore {
-		p.block(".gitignore", reason)
+		p.block(name, reason)
 		return nil
 	}
 	for i, line := range strings.Split(body[end:], "\n") {
 		if agentsIgnoreOverlap(line) {
-			p.block(".gitignore", fmt.Sprintf("line %d can change .agents ignore behavior when exposing .agents/registry.lock; reconcile the .agents rules and remove the Tessl markers before retrying", strings.Count(body[:end], "\n")+i+1))
+			p.block(name, fmt.Sprintf("line %d can change .agents ignore behavior when exposing .agents/registry.lock; reconcile the .agents rules and remove the Tessl markers before retrying", strings.Count(body[:end], "\n")+i+1))
 			return nil
 		}
 	}
@@ -114,7 +114,7 @@ func (p *Plan) planGitignore(root *os.Root, state fileState) error {
 	if strings.HasSuffix(firstLine, "\r") {
 		next = strings.ReplaceAll(next, "\n", "\r\n")
 	}
-	p.change(".gitignore", []byte(body[:start]+next+body[end:]), state.Mode)
+	p.change(name, []byte(body[:start]+next+body[end:]), state.Mode)
 	return nil
 }
 
@@ -134,6 +134,15 @@ func agentsIgnoreOverlap(line string) bool {
 	}
 	dirOnly := strings.HasSuffix(pattern, "/")
 	pattern = strings.TrimSuffix(pattern, "/")
+	if !negated && strings.Contains(pattern, "**") && !strings.ContainsAny(pattern, "[\\\x00") {
+		// A positive rule can only defeat the exceptions if its last
+		// component matches the root .agents directory or the lock file.
+		// Globstars can change the depth, but not this requirement.
+		last := path.Base(pattern)
+		if !ignoreComponentMayMatch(last, ".agents") && (dirOnly || !ignoreComponentMayMatch(last, "registry.lock")) {
+			return false
+		}
+	}
 	anchored := strings.HasPrefix(pattern, "/")
 	first, child, hasChild := strings.Cut(strings.TrimPrefix(pattern, "/"), "/")
 	if !anchored && !hasChild {
@@ -168,32 +177,44 @@ const indexOnlyRootIgnoreReason = "Git can still use this index-only ignore file
 const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index; reconcile the .agents rules and remove the Tessl markers before retrying"
 const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path; reconcile the case variants and remove the Tessl markers before retrying"
 
-func indexOnlyRootIgnore(root *os.Root) (bool, error) {
+// rootGitignore returns the effective ignore's spelling in the snapshot, or
+// reports an index-only ignore that Git can still use without a working file.
+func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err error) {
 	if _, err := root.Lstat(".gitignore"); err == nil {
-		return false, nil
+		if _, ok := files[".gitignore"]; ok {
+			return ".gitignore", false, nil
+		}
+		// Git opens the lowercase path. If that succeeds but the snapshot
+		// lists a different spelling, retain the actual directory entry.
+		for name := range files {
+			if strings.EqualFold(name, ".gitignore") {
+				return name, false, nil
+			}
+		}
+		return "", false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("inspect root .gitignore: %w", err)
+		return "", false, fmt.Errorf("inspect root .gitignore: %w", err)
 	}
 	metadata, err := gitIgnoreMetadata(root)
 	if err != nil || metadata == nil {
-		return false, err
+		return "", false, err
 	}
 	// A direct .git directory without an index cannot supply ignore rules.
 	// Git resolves the index itself for linked worktrees and alternate indexes.
 	if metadata.IsDir() && os.Getenv("GIT_INDEX_FILE") == "" {
 		if _, err := root.Lstat(".git/index"); errors.Is(err, fs.ErrNotExist) {
-			return false, nil
+			return "", false, nil
 		} else if err != nil {
-			return false, fmt.Errorf("inspect .git/index for an index-only .gitignore: %w", err)
+			return "", false, fmt.Errorf("inspect .git/index for an index-only .gitignore: %w", err)
 		}
 	}
 	index, err := runGitIgnoreQuery(root, "ls-files", "--cached", "-t", "-z", "--", ":(top,literal).gitignore")
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	// S marks skip-worktree. A normal unstaged deletion does not activate
 	// the index copy of .gitignore.
-	return slices.Contains(strings.Split(string(index), "\x00"), "S .gitignore"), nil
+	return "", slices.Contains(strings.Split(string(index), "\x00"), "S .gitignore"), nil
 }
 
 func agentsIgnoreConflict(root *os.Root) (Blocker, error) {

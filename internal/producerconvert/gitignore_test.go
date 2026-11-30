@@ -82,7 +82,7 @@ func expectGitIgnore(t *testing.T, root, path string, ignored bool) {
 
 func TestCleanConversionManagedGitignore(t *testing.T) {
 	const beforeBlock = "# Local `tessl install` history\n/fixtures/tessl.json\n/cache/*\n!/.claude/settings.json\n!*.json\n!/.agents/vendor/\n"
-	const afterBlock = "\n!/cache/keep.txt\n!/.codex/config.toml\n!/nested/.agents/cache/\n!/.agents/cache/generated.txt\n/private/*.local"
+	const afterBlock = "\n!/cache/keep.txt\n!/.codex/config.toml\n!/nested/.agents/cache/\n!/.agents/cache/generated.txt\n**/.DS_Store\n**/node_modules/\n/.agents/**/extra.txt\n/private/*.local"
 	for _, nl := range []string{"\n", "\r\n"} {
 		name := "LF"
 		if nl == "\r\n" {
@@ -97,6 +97,8 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 			put(t, root, ".agents/.acr-applied.json", "{}\n", 0o644)
 			put(t, root, ".agents/vendor/kept.txt", "synthetic\n", 0o644)
 			put(t, root, ".agents/cache/.gitignore", "!generated.txt\n", 0o644)
+			put(t, root, "nested/.DS_Store", "synthetic\n", 0o644)
+			put(t, root, "nested/node_modules/output.txt", "synthetic\n", 0o644)
 			ignored := map[string]bool{
 				".agents/.acr-applied.json": true, ".agents/vendor/kept.txt": true,
 				".agents/cache/generated.txt": true, "nested/.agents/cache/file.txt": true,
@@ -105,6 +107,7 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 				".github/hooks/tessl.json": true, ".github/hooks/custom.json": false,
 				"fixtures/tessl.json": false, "cache/keep.txt": false, "cache/drop.txt": true,
 				"private/settings.local": true, "agent-plugin.yaml": false,
+				"nested/.DS_Store": true, "nested/node_modules/output.txt": true, ".agents/extra.txt": true,
 			}
 			expectGitIgnore(t, root, ".agents/registry.lock", true)
 			for name, want := range ignored {
@@ -147,8 +150,88 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 				expectGitIgnore(t, root, name, want)
 			}
 			producerGit(t, root, "add", "--all")
-			if tracked := producerGit(t, root, "ls-files", "--", ".agents"); tracked != ".agents/registry.lock\n" {
-				t.Fatalf("git add should track the lock and not generated state, got %q", tracked)
+			if tracked := producerGit(t, root, "ls-files", "--", ".agents", "nested"); tracked != ".agents/registry.lock\n" {
+				t.Fatalf("git add should track the lock and not generated or recursively ignored output, got %q", tracked)
+			}
+			if rerun, err := Convert(opts); err != nil || !rerun.Current || rerun.Wrote || len(rerun.Changes) != 0 {
+				t.Fatalf("rerun: current=%t wrote=%t changes=%d err=%v", rerun.Current, rerun.Wrote, len(rerun.Changes), err)
+			}
+		})
+	}
+}
+
+func TestCleanConversionCaseAliasedGitignore(t *testing.T) {
+	const alias = ".GITIGNORE"
+	const original = fixtureManagedGitignore + "\n"
+	for _, phase := range []string{"stable", "validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, original)
+			if err := os.Remove(filepath.Join(root, ".gitignore")); err != nil {
+				t.Fatal(err)
+			}
+			put(t, root, alias, original, 0o640)
+			if _, err := os.Lstat(filepath.Join(root, ".gitignore")); errors.Is(err, os.ErrNotExist) {
+				t.Skip("Git requires a case-folding filesystem to open this alias")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+			producerGit(t, root, "add", "--", alias)
+			put(t, root, agentsLockFile, "synthetic lock\n", 0o644)
+			const generated = ".agents/cache/generated.txt"
+			put(t, root, generated, "synthetic cache\n", 0o644)
+			expectGitIgnore(t, root, agentsLockFile, true)
+			expectGitIgnore(t, root, generated, true)
+			opts.DryRun = true
+			before := treeAt(t, root)
+			index := producerGit(t, root, "ls-files", "--stage")
+			preview, err := Convert(opts)
+			if err != nil || preview.Wrote || !preview.DryRun || !matches(before, treeAt(t, root)) || index != producerGit(t, root, "ls-files", "--stage") {
+				t.Fatalf("preview should report changes without modifying the checkout or index: wrote=%t blockers=%v err=%v", preview.Wrote, preview.Blockers, err)
+			}
+			opts.DryRun = false
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applied, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					put(t, root, agentsIgnoreFile, "!cache/\n", 0o644)
+				}
+				return nil
+			}})
+			if phase != "stable" {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != agentsIgnoreFile || applied.Wrote || read(t, root, alias) != original {
+					t.Fatalf("apply should refuse a new nested ignore and preserve the alias: wrote=%t err=%v", applied.Wrote, err)
+				}
+				absent(t, root, "agent-plugin.yaml")
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+				expectGitIgnore(t, root, agentsLockFile, true)
+				expectGitIgnore(t, root, generated, true)
+				return
+			}
+			if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+				t.Fatalf("apply did not match the preview: wrote=%t err=%v", applied.Wrote, err)
+			}
+			if _, ok := treeAt(t, root)[alias]; !ok {
+				t.Fatal("apply changed the root ignore file's spelling")
+			}
+			desired, found := read(t, root, alias), false
+			for _, c := range applied.Changes {
+				if c.Path == alias && c.Operation == "modify" && c.Before == original && c.After == desired && c.BeforeMode == 0o640 && c.AfterMode == 0o640 {
+					found = true
+				}
+			}
+			if !found || strings.Contains(desired, "Tessl-generated artifacts") {
+				t.Fatal("missing in-place delta for the case-aliased ignore file")
+			}
+			expectGitIgnore(t, root, agentsLockFile, false)
+			expectGitIgnore(t, root, generated, true)
+			producerGit(t, root, "add", "--all")
+			if tracked := producerGit(t, root, "ls-files", "--", alias, ".agents"); tracked != alias+"\n"+agentsLockFile+"\n" {
+				t.Fatalf("git add should stage the alias and lock but not generated state, got %q", tracked)
 			}
 			if rerun, err := Convert(opts); err != nil || !rerun.Current || rerun.Wrote || len(rerun.Changes) != 0 {
 				t.Fatalf("rerun: current=%t wrote=%t changes=%d err=%v", rerun.Current, rerun.Wrote, len(rerun.Changes), err)
@@ -176,7 +259,9 @@ func TestCleanConversionRefusesConflictingManagedGitignore(t *testing.T) {
 		{"child negation", "!/.agents/cache/", "", ".agents/cache/generated.txt", true},
 		{"parent negation", "!/.agents/", "", ".agents/vendor/runtime.txt", false},
 		{"basename negation", "!*.json", "", ".agents/.acr-applied.json", true},
+		{"recursive negation", "!**/cache/", "", ".agents/cache/generated.txt", true},
 		{"parent exclusion", "**/.agents/", "", ".agents/cache/generated.txt", true},
+		{"recursive lock exclusion", "**/registry.lock", "", ".agents/registry.lock", true},
 		{"lock exclusion", "/.agents/**/registry.lock", "", ".agents/registry.lock", true},
 		{"nested negation", "", "!cache/\n", ".agents/cache/generated.txt", true},
 		{"nested lock exclusion", "", "/registry.lock\n", ".agents/registry.lock", true},

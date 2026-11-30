@@ -24,13 +24,14 @@ import (
 // Plan holds a complete delta and private fingerprint-bound source evidence.
 // Apply never trusts caller-edited report fields as filesystem operations.
 type Plan struct {
-	Report  Report
-	root    string
-	options Options
-	before  tree
-	after   tree
-	changes []Change
-	receipt []byte
+	Report     Report
+	root       string
+	rootIgnore string
+	options    Options
+	before     tree
+	after      tree
+	changes    []Change
+	receipt    []byte
 }
 
 type receipt struct {
@@ -102,12 +103,15 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if err != nil {
 		return plan, err
 	}
-	if hidden, err := indexOnlyRootIgnore(root); err != nil {
+	rootIgnore, hidden, err := rootGitignore(root, plan.before)
+	if err != nil {
 		return plan, err
-	} else if hidden {
+	}
+	if hidden {
 		plan.block(".gitignore", indexOnlyRootIgnoreReason)
 		return plan, plan.blocked()
 	}
+	plan.rootIgnore = rootIgnore
 	if data, e := readState(root, ReceiptPath); e == nil {
 		return resume(plan, data)
 	} else if !errors.Is(e, fs.ErrNotExist) {
@@ -172,8 +176,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) {
 			continue
 		}
-		if name == ".gitignore" {
-			if err := plan.planGitignore(root, state); err != nil {
+		if name == plan.rootIgnore {
+			if err := plan.planGitignore(root, name, state); err != nil {
 				return plan, err
 			}
 			continue
@@ -394,7 +398,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
-		if state.Directory || retired[name] || consumerFile(name) || name == ".gitignore" || !within(selected, name) || strings.HasPrefix(name, ".github/") {
+		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
 		next, e := packageref.RewriteFiles(state.Content, files, roots)
