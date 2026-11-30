@@ -11,6 +11,75 @@ type operands struct {
 	effects map[types.Object][]*node
 }
 
+type localWrite struct {
+	live                  *capture
+	before, value, result *node
+}
+
+type callEffect struct {
+	live  *capture
+	delta *node
+}
+
+type effectEdge struct {
+	destination, source *node
+}
+
+func (state *capture) visit(enclosing bool, see func(*capture)) {
+	seen := map[*capture]bool{}
+	var walk func(*capture)
+	walk = func(next *capture) {
+		if next == nil || seen[next] {
+			return
+		}
+		seen[next] = true
+		see(next)
+		for _, parent := range next.parents {
+			walk(parent)
+		}
+		if enclosing {
+			walk(next.enclosing)
+		}
+	}
+	walk(state)
+}
+
+// Resolve membership after walking the bodies, when each loop header has its
+// back edge. Call write deltas are linked by the known-callee fixed point.
+func (c *census) linkCaptures() []map[*types.Signature][]effectEdge {
+	for _, write := range c.localWrites {
+		weak := false
+		write.live.visit(false, func(live *capture) {
+			weak = weak || live.escaped || live.reader != nil
+			if live.reader != nil {
+				live.reader.edges = append(live.reader.edges, write.value)
+			}
+		})
+		if weak {
+			write.result.edges = append(write.result.edges, write.before)
+		}
+	}
+	effects := make([]map[*types.Signature][]effectEdge, len(c.calls))
+	for i, call := range c.calls {
+		for _, effect := range call.effects {
+			effect.live.visit(false, func(live *capture) {
+				if live.reader != nil {
+					live.reader.edges = append(live.reader.edges, effect.delta)
+				}
+			})
+			effect.live.visit(true, func(live *capture) {
+				if writes := live.delayed; writes.function != nil {
+					if effects[i] == nil {
+						effects[i] = map[*types.Signature][]effectEdge{}
+					}
+					effects[i][writes.function] = append(effects[i][writes.function], effectEdge{effect.delta, writes.value})
+				}
+			})
+		}
+	}
+	return effects
+}
+
 // Ordinary reads may float relative to sibling operand calls. Collect the
 // lexical versions those calls can produce, not the live capture summaries.
 func (c *census) beginOperands() func() {
@@ -127,11 +196,10 @@ func (c *census) writeAssignment(target assignmentTarget, v *node, env *scope, c
 			n.edges = append(n.edges, v)
 			env.values[obj] = n
 		} else {
-			if live, weak := env.captures[obj]; weak {
-				for _, reader := range live.readers {
-					reader.edges = append(reader.edges, v)
-				}
-				v = join(env.values[obj], v)
+			if live := env.captures[obj]; live != nil {
+				result := join(v)
+				c.localWrites = append(c.localWrites, localWrite{live, env.values[obj], v, result})
+				v = result
 			}
 			c.setLocal(env, obj, v)
 		}

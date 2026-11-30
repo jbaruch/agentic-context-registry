@@ -40,7 +40,7 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
 
 	const filename = "internal/migrateapp/service.go"
 	const anchor = `return &Error{Code: code, Message: message, Cause: cause}`
-	const body = `ready := make(chan int, 1)
+	const direct = `ready := make(chan int, 1)
  select {
  case ready <- 1:
   return &Error{Code: code, Message: message, Cause: cause}
@@ -48,6 +48,21 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
   code = %s
   return nil
  }():
+ }
+ panic("unreachable")`
+	const carried = `ready := make(chan int, 1)
+ change := func() chan int { return nil }
+ for i := 0; i < 2; i++ {
+  select {
+  case ready <- 1:
+   if i == 1 { return &Error{Code: code, Message: message, Cause: cause} }
+   <-ready
+  case <-change():
+  }
+  change = func() chan int {
+   code = %s
+   return nil
+  }
  }
  panic("unreachable")`
 	index := slices.IndexFunc(sources, func(s codecensus.Source) bool { return s.Filename == filename })
@@ -59,70 +74,72 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
 		{"unregistered", `"select_unregistered"`, "select_unregistered", `unregistered code "select_unregistered"`},
 		{"computed", `fmt.Sprint("select", "_unregistered")`, "select_unregistered", "cannot prove code expression; use a constant or a supported assignment flow"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			content := strings.Replace(string(sources[index].Content), anchor, fmt.Sprintf(body, tc.expression), 1)
-			changed := slices.Clone(sources)
-			changed[index].Content = []byte(content)
-			offset := strings.Index(content, "code = "+tc.expression)
-			if offset < 0 {
-				t.Fatal("missing select operand source in namedError")
-			}
-			line := 1 + strings.Count(content[:offset], "\n")
+		for _, layout := range []struct{ name, body string }{{"direct", direct}, {"loop", carried}} {
+			t.Run(tc.name+"/"+layout.name, func(t *testing.T) {
+				content := strings.Replace(string(sources[index].Content), anchor, fmt.Sprintf(layout.body, tc.expression), 1)
+				changed := slices.Clone(sources)
+				changed[index].Content = []byte(content)
+				offset := strings.Index(content, "code = "+tc.expression)
+				if offset < 0 {
+					t.Fatal("missing select operand source in namedError")
+				}
+				line := 1 + strings.Count(content[:offset], "\n")
 
-			temp := t.TempDir()
-			service, probe := filepath.Join(temp, "service.go"), filepath.Join(temp, "select_runtime_test.go")
-			overlay, err := json.Marshal(map[string]map[string]string{"Replace": {
-				filepath.Join(root, filename):                                     service,
-				filepath.Join(root, "internal/migrateapp/select_runtime_test.go"): probe,
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			runtimeTest := fmt.Sprintf(`package migrateapp
+				temp := t.TempDir()
+				service, probe := filepath.Join(temp, "service.go"), filepath.Join(temp, "select_runtime_test.go")
+				overlay, err := json.Marshal(map[string]map[string]string{"Replace": {
+					filepath.Join(root, filename):                                     service,
+					filepath.Join(root, "internal/migrateapp/select_runtime_test.go"): probe,
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtimeTest := fmt.Sprintf(`package migrateapp
 import ("testing"; "github.com/jbaruch/agentic-context-registry/internal/cli")
 func TestSelectRuntime(t *testing.T) {
  got := migrateCLIError(namedError("migrate_failed", "select timing", nil))
  if e, ok := got.(*cli.Error); !ok || e.Code != %q { t.Fatalf("CLI error = %%#v", got) }
 }
 `, tc.actual)
-			overlayPath := filepath.Join(temp, "overlay.json")
-			for path, data := range map[string][]byte{service: []byte(content), probe: []byte(runtimeTest), overlayPath: overlay} {
-				if err := os.WriteFile(path, data, 0o600); err != nil {
+				overlayPath := filepath.Join(temp, "overlay.json")
+				for path, data := range map[string][]byte{service: []byte(content), probe: []byte(runtimeTest), overlayPath: overlay} {
+					if err := os.WriteFile(path, data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := exec.Command("go", "test", "-overlay", overlayPath, "-count=1", "-run", "^TestSelectRuntime$", "./internal/migrateapp")
+				cmd.Dir = root
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("actual production runtime: %v\n%s", err, out)
+				}
+
+				got, err := codecensus.Analyze(changed, imports, targets)
+				if err != nil {
 					t.Fatal(err)
 				}
-			}
-			cmd := exec.Command("go", "test", "-overlay", overlayPath, "-count=1", "-run", "^TestSelectRuntime$", "./internal/migrateapp")
-			cmd.Dir = root
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("actual production runtime: %v\n%s", err, out)
-			}
-
-			got, err := codecensus.Analyze(changed, imports, targets)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantCodes := slices.Clone(baseline.Codes["refusal"])
-			if tc.name != "computed" {
-				wantCodes = append(wantCodes, tc.actual)
-				slices.Sort(wantCodes)
-			}
-			if !slices.Equal(got.Codes["refusal"], wantCodes) {
-				t.Errorf("refusal vocabulary changed: probe code %q present = %t, got %d codes, want %d", tc.actual, slices.Contains(got.Codes["refusal"], tc.actual), len(got.Codes["refusal"]), len(wantCodes))
-			}
-			if !slices.Equal(got.Codes["notice"], baseline.Codes["notice"]) {
-				t.Errorf("notice codes = %v, want %v", got.Codes["notice"], baseline.Codes["notice"])
-			}
-			var want []string
-			if tc.diagnostic != "" {
-				want = []string{fmt.Sprintf("%s:%d: refusal: %s", filename, line, tc.diagnostic)}
-			}
-			var diagnostics []string
-			for _, d := range got.Diagnostics {
-				diagnostics = append(diagnostics, d.String())
-			}
-			if !slices.Equal(diagnostics, want) {
-				t.Errorf("diagnostics = %v, want %v", diagnostics, want)
-			}
-		})
+				wantCodes := slices.Clone(baseline.Codes["refusal"])
+				if tc.name != "computed" {
+					wantCodes = append(wantCodes, tc.actual)
+					slices.Sort(wantCodes)
+				}
+				if !slices.Equal(got.Codes["refusal"], wantCodes) {
+					t.Errorf("refusal vocabulary changed: probe code %q present = %t, got %d codes, want %d", tc.actual, slices.Contains(got.Codes["refusal"], tc.actual), len(got.Codes["refusal"]), len(wantCodes))
+				}
+				if !slices.Equal(got.Codes["notice"], baseline.Codes["notice"]) {
+					t.Errorf("notice codes = %v, want %v", got.Codes["notice"], baseline.Codes["notice"])
+				}
+				var want []string
+				if tc.diagnostic != "" {
+					want = []string{fmt.Sprintf("%s:%d: refusal: %s", filename, line, tc.diagnostic)}
+				}
+				var diagnostics []string
+				for _, d := range got.Diagnostics {
+					diagnostics = append(diagnostics, d.String())
+				}
+				if !slices.Equal(diagnostics, want) {
+					t.Errorf("diagnostics = %v, want %v", diagnostics, want)
+				}
+			})
+		}
 	}
 }
