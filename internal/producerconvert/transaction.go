@@ -236,6 +236,11 @@ func (p Plan) verifyBefore(root *os.Root) error {
 }
 
 func (p Plan) verifyGitignore(root *os.Root) error {
+	if hidden, err := indexOnlyRootIgnore(root); err != nil {
+		return err
+	} else if hidden {
+		return refuse("source_changed", ".gitignore", indexOnlyRootIgnoreReason)
+	}
 	for _, change := range p.changes {
 		if change.Path == ".gitignore" {
 			conflict, err := agentsIgnoreConflict(root)

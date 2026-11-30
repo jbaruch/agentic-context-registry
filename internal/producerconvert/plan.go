@@ -102,6 +102,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if err != nil {
 		return plan, err
 	}
+	if hidden, err := indexOnlyRootIgnore(root); err != nil {
+		return plan, err
+	} else if hidden {
+		plan.block(".gitignore", indexOnlyRootIgnoreReason)
+		return plan, plan.blocked()
+	}
 	if data, e := readState(root, ReceiptPath); e == nil {
 		return resume(plan, data)
 	} else if !errors.Is(e, fs.ErrNotExist) {

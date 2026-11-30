@@ -164,8 +164,37 @@ func ignoreComponentMayMatch(pattern, name string) bool {
 
 const agentsIgnoreFile = ".agents/.gitignore"
 const agentsLockFile = ".agents/registry.lock"
+const indexOnlyRootIgnoreReason = "Git can still use this index-only ignore file; materialize .gitignore (adjust the sparse checkout or use a full checkout), then rerun the dry-run"
 const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index; reconcile the .agents rules and remove the Tessl markers before retrying"
 const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path; reconcile the case variants and remove the Tessl markers before retrying"
+
+func indexOnlyRootIgnore(root *os.Root) (bool, error) {
+	if _, err := root.Lstat(".gitignore"); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("inspect root .gitignore: %w", err)
+	}
+	metadata, err := gitIgnoreMetadata(root)
+	if err != nil || metadata == nil {
+		return false, err
+	}
+	// A direct .git directory without an index cannot supply ignore rules.
+	// Git resolves the index itself for linked worktrees and alternate indexes.
+	if metadata.IsDir() && os.Getenv("GIT_INDEX_FILE") == "" {
+		if _, err := root.Lstat(".git/index"); errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("inspect .git/index for an index-only .gitignore: %w", err)
+		}
+	}
+	index, err := runGitIgnoreQuery(root, "ls-files", "--cached", "-t", "-z", "--", ":(top,literal).gitignore")
+	if err != nil {
+		return false, err
+	}
+	// S marks skip-worktree. A normal unstaged deletion does not activate
+	// the index copy of .gitignore.
+	return slices.Contains(strings.Split(string(index), "\x00"), "S .gitignore"), nil
+}
 
 func agentsIgnoreConflict(root *os.Root) (Blocker, error) {
 	// Only the immediate .gitignore can override the direct-child rules.
@@ -183,17 +212,16 @@ func agentsIgnoreConflict(root *os.Root) (Blocker, error) {
 	// Standalone packages have no Git index. Conservatively check case aliases
 	// on disk because the replacement may later be used in a Git checkout.
 	foldCase := true
-	if info, err := root.Lstat(".git"); err == nil {
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return Blocker{}, refuse("unsafe_path", ".git", ".git cannot be a symlink")
-		}
+	metadata, err := gitIgnoreMetadata(root)
+	if err != nil {
+		return Blocker{}, err
+	}
+	if metadata != nil {
 		var conflict Blocker
 		foldCase, conflict, err = indexedAgentsIgnore(root)
 		if err != nil || conflict.Path != "" {
 			return conflict, err
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Blocker{}, fmt.Errorf("inspect .git before reopening .agents: %w", err)
 	}
 	if !foldCase {
 		return Blocker{}, nil
@@ -220,33 +248,48 @@ func agentsIgnoreConflict(root *os.Root) (Blocker, error) {
 	return Blocker{}, nil
 }
 
-func indexedAgentsIgnore(root *os.Root) (bool, Blocker, error) {
-	run := func(args ...string) ([]byte, error) {
-		// Bind Git to this checkout (including linked worktrees). These are
-		// read-only queries. Do not run fsmonitor or fetch missing index objects.
-		cmd := exec.Command("git", append([]string{"--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor="}, args...)...)
-		cmd.Dir = root.Name()
-		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
-			// GIT_CONFIG redirects only "git config", not Git's ignore evaluation.
-			return strings.HasPrefix(entry, "GIT_CONFIG=")
-		}), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",
-			"GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		output, err := cmd.Output()
-		var exit *exec.ExitError
-		if args[0] == "config" && errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 && len(output) == 0 {
-			return nil, nil // Unset core.ignoreCase defaults to false.
-		}
-		if err != nil {
-			return nil, fmt.Errorf("inspect Git %s before rewriting .gitignore (check Git and the checkout's configuration and index): %w", args[0], err)
-		}
-		if stderr.Len() != 0 {
-			return nil, fmt.Errorf("Git %s reported a diagnostic before rewriting .gitignore; check the checkout's configuration and index", args[0])
-		}
-		return output, nil
+func gitIgnoreMetadata(root *os.Root) (fs.FileInfo, error) {
+	info, err := root.Lstat(".git")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	config, err := run("config", "--type=bool", "--get", "core.ignoreCase")
+	if err != nil {
+		return nil, fmt.Errorf("inspect .git before checking ignore rules: %w", err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil, refuse("unsafe_path", ".git", ".git cannot be a symlink")
+	}
+	return info, nil
+}
+
+func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
+	// Bind Git to this checkout without running fsmonitor or fetching objects.
+	// An expanded sparse index is expected. Leave other diagnostics enabled.
+	cmd := exec.Command("git", append([]string{"--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=", "-c", "advice.sparseIndexExpanded=false"}, args...)...)
+	cmd.Dir = root.Name()
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		// GIT_CONFIG redirects only "git config", not Git's ignore evaluation.
+		return strings.HasPrefix(entry, "GIT_CONFIG=")
+	}), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",
+		"GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	var exit *exec.ExitError
+	if args[0] == "config" && errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 && len(output) == 0 {
+		return nil, nil // Unset core.ignoreCase defaults to false.
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect Git %s for .gitignore (check the checkout's configuration and index): %w", args[0], err)
+	}
+	if stderr.Len() != 0 {
+		return nil, fmt.Errorf("Git %s reported a diagnostic while checking .gitignore; check the checkout's configuration and index", args[0])
+	}
+	return output, nil
+}
+
+func indexedAgentsIgnore(root *os.Root) (bool, Blocker, error) {
+	config, err := runGitIgnoreQuery(root, "config", "--type=bool", "--get", "core.ignoreCase")
 	if err != nil {
 		return false, Blocker{}, err
 	}
@@ -260,7 +303,7 @@ func indexedAgentsIgnore(root *os.Root) (bool, Blocker, error) {
 	}
 	// Git can read a skip-worktree .gitignore from the index when it is
 	// missing on disk. Refuse any tracked match, without parsing Git's index.
-	index, err := run(append([]string{"ls-files", "--cached", "-z", "--"}, pathspecs...)...)
+	index, err := runGitIgnoreQuery(root, append([]string{"ls-files", "--cached", "-z", "--"}, pathspecs...)...)
 	if err != nil {
 		return false, Blocker{}, err
 	}

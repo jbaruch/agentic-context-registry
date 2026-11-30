@@ -291,6 +291,81 @@ func TestCleanConversionRefusesIndexOnlyGitignore(t *testing.T) {
 	}
 }
 
+func TestCleanConversionConeSparseIndexGitignore(t *testing.T) {
+	for _, nestedIgnore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nested ignore=%t", nestedIgnore), func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+			producerGit(t, root, "config", "advice.sparseIndexExpanded", "true")
+			put(t, root, "outside/keep.txt", "tracked outside the cone\n", 0o644)
+			if nestedIgnore {
+				put(t, root, ".agents/.gitignore", "/registry.lock\n", 0o644)
+				producerGit(t, root, "add", "-f", "--", ".agents/.gitignore")
+			}
+			producerGit(t, root, "add", "--all")
+			producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Fixture")
+			producerGit(t, root, "sparse-checkout", "set", "--cone", "--sparse-index", "rules", ".tessl-plugin")
+			if got := producerGit(t, root, "ls-files", "--sparse", "-t"); !strings.Contains(got, "S outside/\n") {
+				t.Fatalf("expected a collapsed sparse index directory, got %q", got)
+			}
+			absent(t, root, ".agents/.gitignore")
+			if nestedIgnore {
+				expectManagedIgnoreRefusal(t, root, opts, ".agents/.gitignore", "activate this nested ignore file")
+				return
+			}
+			expectManagedIgnoreConversion(t, root, opts)
+		})
+	}
+}
+
+func TestCleanConversionNonConeSparseRootGitignore(t *testing.T) {
+	root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+	producerGit(t, root, "add", "--all")
+	producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Fixture")
+	producerGit(t, root, "sparse-checkout", "set", "--no-cone", "/*", "!/.gitignore")
+	absent(t, root, ".gitignore")
+	expectGitIgnore(t, root, ".agents/registry.lock", true)
+	expectGitIgnore(t, root, ".agents/cache/output", true)
+	expectManagedIgnoreRefusal(t, root, opts, ".gitignore", "materialize .gitignore")
+	expectGitIgnore(t, root, ".agents/registry.lock", true)
+	expectGitIgnore(t, root, ".agents/cache/output", true)
+	absent(t, root, ".gitignore")
+	if got := producerGit(t, root, "ls-files", "-t", "--", ".gitignore"); got != "S .gitignore\n" {
+		t.Fatalf("expected the root ignore's skip-worktree entry to be preserved, got %q", got)
+	}
+
+	producerGit(t, root, "sparse-checkout", "disable")
+	expectManagedIgnoreConversion(t, root, opts)
+}
+
+func expectManagedIgnoreConversion(t *testing.T, root string, opts Options) {
+	t.Helper()
+	const lock = ".agents/registry.lock"
+	const cache = ".agents/cache/output"
+	put(t, root, lock, "synthetic lock\n", 0o644)
+	put(t, root, cache, "synthetic output\n", 0o644)
+	expectGitIgnore(t, root, lock, true)
+	expectGitIgnore(t, root, cache, true)
+	before := treeAt(t, root)
+	opts.DryRun = true
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+		t.Fatalf("preview: wrote=%t blockers=%v err=%v", preview.Wrote, preview.Blockers, err)
+	}
+	absent(t, root, ReceiptPath)
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+		t.Fatalf("apply did not match dry-run: wrote=%t blockers=%v err=%v", applied.Wrote, applied.Blockers, err)
+	}
+	expectGitIgnore(t, root, lock, false)
+	expectGitIgnore(t, root, cache, true)
+	producerGit(t, root, "add", "--sparse", "--all")
+	if got := producerGit(t, root, "-c", "advice.sparseIndexExpanded=false", "ls-files", "--", ".agents"); got != lock+"\n" {
+		t.Fatalf("expected to stage the lock and not generated state, got %q", got)
+	}
+}
+
 func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathname, reason string) {
 	t.Helper()
 	before := treeAt(t, root)
@@ -309,6 +384,40 @@ func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathnam
 		}
 		absent(t, root, ReceiptPath)
 		absent(t, root, transactionPath)
+	}
+}
+
+func TestCleanConversionRevalidatesIndexOnlyRootGitignore(t *testing.T) {
+	for _, phase := range []string{"validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			producerGit(t, root, "add", "--", ".gitignore")
+			if err := os.Remove(filepath.Join(root, ".gitignore")); err != nil {
+				t.Fatal(err)
+			}
+			expectGitIgnore(t, root, ".agents/registry.lock", false)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := treeAt(t, root)
+			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					producerGit(t, root, "update-index", "--skip-worktree", "--", ".gitignore")
+				}
+				return nil
+			}})
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ".gitignore" || !strings.Contains(err.Error(), "materialize .gitignore") || report.Wrote {
+				t.Fatalf("wanted refusal for a new index-only root ignore, got wrote=%t err=%v", report.Wrote, err)
+			}
+			if !matches(before, treeAt(t, root)) {
+				t.Fatal("refusal did not preserve source")
+			}
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
+			expectGitIgnore(t, root, ".agents/registry.lock", true)
+		})
 	}
 }
 
@@ -392,19 +501,25 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 }
 
 func TestCleanConversionRefusesUnreadableGitIgnoreState(t *testing.T) {
-	for _, badConfig := range []bool{true, false} {
-		t.Run(fmt.Sprintf("invalid config=%t", badConfig), func(t *testing.T) {
+	for _, scenario := range []string{"invalid config", "invalid index", "invalid index with missing root ignore"} {
+		t.Run(scenario, func(t *testing.T) {
 			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
-			if badConfig {
+			switch scenario {
+			case "invalid config":
 				producerGit(t, root, "config", "core.ignoreCase", "not-a-boolean")
-			} else {
+			case "invalid index", "invalid index with missing root ignore":
 				put(t, root, ".git/index", "not an index\n", 0o644)
+			}
+			if scenario == "invalid index with missing root ignore" {
+				if err := os.Remove(filepath.Join(root, ".gitignore")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := treeAt(t, root)
 			for _, dry := range []bool{true, false} {
 				opts.DryRun = dry
 				report, err := Convert(opts)
-				if err == nil || !strings.Contains(err.Error(), "before rewriting .gitignore") || report.Wrote {
+				if err == nil || !strings.Contains(err.Error(), "check the checkout's configuration and index") || report.Wrote {
 					t.Fatalf("dry-run=%t: wanted Git inspection error, got wrote=%t err=%v", dry, report.Wrote, err)
 				}
 				if !matches(before, treeAt(t, root)) {
