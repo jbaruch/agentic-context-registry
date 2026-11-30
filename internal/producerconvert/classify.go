@@ -11,11 +11,23 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// Shell continuations are recognized for refusal only. Keep the original
+// source offsets and never run or rewrite a wrapped executable.
+const (
+	shellGap    = `(?:[ \t]|\\\r?\n)`
+	wordEnd     = `[\s;&|()<>\x60]|$`
+	shellWord   = `(?:[^\s;&|()<>\x60"']|"[^"\r\n]*"|'[^'\r\n]*')+`
+	assignments = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:` + shellWord + `)?` + shellGap + `+)*`
+	pathPrefix  = `(?:[^\s;&|()<>\x60"'=]*/)?`
+)
+
 var (
-	commandPosition = regexp.MustCompile("(?m)(?:^|[;&|()`]|\\b(?:exec|command|env|sudo|then|do|if)\\s+)\\s*(tessl)(?:\\s|$)|[\"'](tessl)[\"']")
-	knownCommand    = regexp.MustCompile(`(?i)\b(tessl)\s+(?:--?[^\s]+\s+)*(install|uninstall|update|publish|review|login|plugin|lint|init|tile|build)\b`)
-	otherCommand    = regexp.MustCompile(`(?i)\b(tessl)[ \t]+(?:skill[ \t]+(?:lint|publish)|config[ \t]+(?:get|set|list|add|remove)|eval[ \t]+(?:run|lint))\b|["'](tessl)[ \t]+`)
-	commandWords    = regexp.MustCompile(`(?i)^tessl[ \t]+(?:--?[^ \t]+[ \t]+)*([a-z-]+)(?:[ \t]+([a-z-]+))?`)
+	commandPosition = regexp.MustCompile(`(?m)(?:^|[;&|()\x60]|\b(?:then|do|if)` + shellGap + `+|\b(?:exec|command|env|sudo)` + shellGap + `+(?:--?[^\s;&|()<>]+` + shellGap + `+)*)` + shellGap + `*` + assignments + pathPrefix + `(tessl)(?:[\s;&|()<>]|$|\\\r?\n)|"(?:[^"\r\n]*/)?(tessl)"|'(?:[^'\r\n]*/)?(tessl)'`)
+	knownCommand    = regexp.MustCompile(`(?i)\b(tessl)\s+(?:--?[^\s]+\s+)*(?:install|uninstall|update|publish|review|login|plugin|lint|init|tile|build)(?:` + wordEnd + `)`)
+	otherCommand    = regexp.MustCompile(`(?i)\b(tessl)[ \t]+(?:skill[ \t]+(?:lint|publish)|config[ \t]+(?:get|set|list|add|remove)|eval[ \t]+(?:run|lint))(?:` + wordEnd + `)|["'](tessl)[ \t]+`)
+	commandWords    = regexp.MustCompile(`(?i)^tessl["']?[ \t]+(?:--?[^\s]+[ \t]+)*([^\s;&|()<>\x60]+)(?:[ \t]+([^\s;&|()<>\x60]+))?`)
+	targetWord      = regexp.MustCompile(`^` + shellWord)
+	continuations   = strings.NewReplacer("\\\r\n", "", "\\\n", "")
 )
 
 // Refusals recognize literal operation syntax, never infer arbitrary behavior.
@@ -63,6 +75,20 @@ func runtimeSemanticOperation(data []byte) bool {
 }
 
 func commandReason(tail []byte) string {
+	// Stop at the end of this logical line, not a later source command.
+	end, continued := 0, false
+	for line := range bytes.SplitSeq(tail, []byte("\n")) {
+		end += len(line)
+		if end == len(tail) || !bytes.HasSuffix(bytes.TrimSuffix(line, []byte("\r")), []byte("\\")) {
+			break
+		}
+		end++
+		continued = true
+	}
+	tail = tail[:end]
+	if continued {
+		tail = []byte(continuations.Replace(string(tail)))
+	}
 	words := commandWords.FindSubmatchIndex(tail)
 	if words == nil {
 		return "Tessl invocation has no established ACR command contract"
@@ -75,9 +101,10 @@ func commandReason(tail []byte) string {
 	switch {
 	case command == "plugin" && subcommand == "lint":
 		target := bytes.TrimLeft(tail[words[1]:], " \t")
-		if end := bytes.IndexAny(target, " \t\r\n"); end >= 0 {
-			target = target[:end]
+		if bytes.HasPrefix(target, []byte("-- ")) || bytes.HasPrefix(target, []byte("--\t")) {
+			target = bytes.TrimLeft(target[2:], " \t")
 		}
+		target = targetWord.Find(target)
 		if bytes.ContainsAny(target, "$*?{") || bytes.HasPrefix(target, []byte("~")) {
 			return "Tessl plugin lint has an unresolved validation target"
 		}
@@ -108,11 +135,11 @@ func semanticRefusal(data []byte, metadata []sourceSpan) string {
 	findings := map[int]string{}
 	for _, pattern := range []*regexp.Regexp{commandPosition, knownCommand, otherCommand} {
 		for _, match := range pattern.FindAllSubmatchIndex(data, -1) {
-			at := match[2]
-			if at < 0 {
-				at = match[4]
+			for i := 2; i < len(match); i += 2 {
+				if at := match[i]; at >= 0 {
+					findings[at] = commandReason(data[at:])
+				}
 			}
-			findings[at] = commandReason(data[at:])
 		}
 	}
 	for _, rule := range statePatterns {

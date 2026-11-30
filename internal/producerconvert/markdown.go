@@ -15,12 +15,13 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 	fenceStart := 0
 	rootFence := false
 	var htmlEnd []byte
-	htmlAcrossBlank := false
+	html := false
 	quoted := false
 	frontmatter := bytes.HasPrefix(data, []byte("---\n")) || bytes.HasPrefix(data, []byte("---\r\n"))
 	var items []int // content columns of the open list items
 	indented, blockStart := false, true
 	rootLead := false
+	implicitRoot, title := true, true
 	offset := 0
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
 		start := offset
@@ -31,9 +32,9 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 		}
 		content := bytes.TrimLeft(line, " \t")
 		indent := columns(line[:len(line)-len(content)])
-		if htmlEnd != nil {
-			if !htmlAcrossBlank && len(content) == 0 || bytes.Contains(bytes.ToLower(content), htmlEnd) {
-				htmlEnd, blockStart = nil, true
+		if html {
+			if htmlEnd == nil && len(content) == 0 || htmlEnd != nil && bytes.Contains(bytes.ToLower(content), htmlEnd) {
+				html, blockStart = false, true
 			}
 			continue
 		}
@@ -83,10 +84,12 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 			continue
 		}
 		if width := listMarker(content); width > 0 {
+			implicitRoot = false
 			items = append(items, indent+width)
 			content = content[min(width, len(content)):]
 		}
 		if bytes.HasPrefix(content, []byte(">")) {
+			implicitRoot = false
 			quoted, blockStart = true, true
 			continue
 		}
@@ -95,25 +98,22 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 			continue
 		}
 		quoted = false
-		if end := rawHTMLEnd(content); end != nil {
-			if !bytes.Contains(bytes.ToLower(content), end) {
-				htmlEnd = end
-				htmlAcrossBlank = bytes.HasPrefix(content, []byte("<!")) || bytes.HasPrefix(content, []byte("<?"))
-				switch string(end) {
-				case "</pre>", "</script>", "</style>", "</textarea>":
-					htmlAcrossBlank = true
-				}
-			}
+		if end, ok := rawHTMLBlock(content); ok {
+			htmlEnd = end
+			html = end == nil || !bytes.Contains(bytes.ToLower(content), end)
 			blockStart = true
 			continue
 		}
 		proseStart := blockStart && !frontmatter && len(items) == 0 && indent == 0
 		blockStart = heading(content)
-		if proseStart {
-			rootLead = rootFenceIntro.Match(bytes.TrimRight(content, " \t"))
+		prose := bytes.TrimRight(content, " \t")
+		rootInline := false
+		if proseStart && (implicitRoot || bytes.Contains(bytes.ToLower(prose), []byte(explicitCheckoutRoot))) {
+			rootLead = rootFenceIntro.Match(prose)
 			following, _, _ := bytes.Cut(data[min(offset, len(data)):], []byte("\n"))
 			if len(bytes.TrimSpace(following)) == 0 || heading(following) {
-				if indexes := rootInlineInstruction.FindSubmatchIndex(bytes.TrimRight(content, " \t")); indexes != nil {
+				if indexes := rootInlineInstruction.FindSubmatchIndex(prose); indexes != nil {
+					rootInline = true
 					for i := 2; i < len(indexes); i += 2 {
 						if indexes[i] >= 0 {
 							rootInstruction(sourceSpan{start + indexes[i], start + indexes[i+1]})
@@ -122,12 +122,22 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 				}
 			}
 		}
+		// Only an opening instruction can use the unqualified shorthand.
+		// Other prose can establish a different repository even across sections.
+		if !frontmatter {
+			implicitRoot = implicitRoot && (rootLead || rootInline || title && bytes.HasPrefix(content, []byte("# ")) || provenanceLine.Match(prose))
+			title = false
+		}
 		inlineCommands(content, start+len(line)-len(content), code)
 	}
 }
 
-var rootFenceIntro = regexp.MustCompile(`(?i)^(?:(?:from|at) the (?:repository|checkout) root(?:, run)?|run(?: this command| the following command)? from the (?:repository|checkout) root):$`)
-var rootInlineInstruction = regexp.MustCompile("(?i)^(?:(?:from|at) the (?:repository|checkout) root, run `([^`]+)`|run `([^`]+)` from the (?:repository|checkout) root)(?: to validate the (?:package|plugin))?\\.?$")
+const explicitCheckoutRoot = "the root of the checkout containing this file"
+const checkoutRoot = `(?:the (?:repository|checkout) root|` + explicitCheckoutRoot + `)`
+
+var rootFenceIntro = regexp.MustCompile(`(?i)^(?:(?:from|at) ` + checkoutRoot + `(?:, run)?|run(?: this command| the following command)? from ` + checkoutRoot + `):$`)
+var rootInlineInstruction = regexp.MustCompile("(?i)^(?:(?:from|at) " + checkoutRoot + ", run `([^`]+)`|run `([^`]+)` from " + checkoutRoot + ")(?: to validate the (?:package|plugin))?\\.?$")
+var provenanceLine = regexp.MustCompile("^Originally distributed with \\[" + "`tessl`" + "\\]\\(" + publicRepositoryURLs.String() + "\\)\\.$")
 
 func trimmedSpan(body []byte, offset int) sourceSpan {
 	left := bytes.TrimLeft(body, " \t\r\n")
@@ -137,19 +147,23 @@ func trimmedSpan(body []byte, offset int) sourceSpan {
 
 var rawHTMLTag = regexp.MustCompile(`^</?([A-Za-z][A-Za-z0-9-]*)(?:[\t />]|$)`)
 
-func rawHTMLEnd(content []byte) []byte {
+// Ordinary tag blocks end at a blank line, not at their closing tag (GFM 4.6).
+func rawHTMLBlock(content []byte) ([]byte, bool) {
 	for _, delimiters := range [][2]string{{"<!--", "-->"}, {"<?", "?>"}, {"<![CDATA[", "]]>"}, {"<!", ">"}} {
 		if bytes.HasPrefix(content, []byte(delimiters[0])) {
-			return []byte(delimiters[1])
+			return []byte(delimiters[1]), true
 		}
 	}
 	if match := rawHTMLTag.FindSubmatch(content); match != nil {
-		if bytes.HasPrefix(content, []byte("</")) || bytes.HasSuffix(content, []byte("/>")) {
-			return []byte(">")
+		if !bytes.HasPrefix(content, []byte("</")) {
+			switch tag := string(bytes.ToLower(match[1])); tag {
+			case "pre", "script", "style", "textarea":
+				return []byte("</" + tag + ">"), true
+			}
 		}
-		return append(append([]byte("</"), bytes.ToLower(match[1])...), '>')
+		return nil, true
 	}
-	return nil
+	return nil, false
 }
 
 func columns(prefix []byte) int {

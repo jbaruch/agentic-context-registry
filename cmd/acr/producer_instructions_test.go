@@ -18,11 +18,11 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 	root, state := t.TempDir(), t.TempDir()
 	journeyGit(t, root, "init", "-q", "-b", "main")
 	reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
-	const readme = "# Development\r\n\r\nFrom the repository root:\r\n\r\n```sh\r\n  tessl plugin lint .  \r\n```\r\n\r\nRead `.tessl/plugins/example/orbit/skills/check/guide.md`.\r\n"
-	const wantReadme = "# Development\r\n\r\nFrom the repository root:\r\n\r\n```sh\r\n  acr validate .  \r\n```\r\n\r\nRead `skills/check/guide.md`.\r\n"
+	const readme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the repository root:\r\n\r\n```sh\r\n  tessl plugin lint .  \r\n```\r\n\r\nRead `.tessl/plugins/example/orbit/skills/check/guide.md`.\r\n"
+	const wantReadme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the repository root:\r\n\r\n```sh\r\n  acr validate .  \r\n```\r\n\r\nRead `skills/check/guide.md`.\r\n"
 	const provenance = "Originally distributed with [`tessl`](https://github.com/example/orbit).\n"
-	const guide = provenance + "\nRun `tessl plugin lint` from the checkout root to validate the package.\n"
-	const wantGuide = provenance + "\nRun `acr validate .` from the checkout root to validate the package.\n"
+	const guide = provenance + "\nRun `tessl plugin lint` from the checkout root to validate the package.\n\nFor the other checks, use the separate demo clone.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n"
+	const wantGuide = provenance + "\nRun `acr validate .` from the checkout root to validate the package.\n\nFor the other checks, use the separate demo clone.\n\nRun `acr validate .` from the root of the checkout containing this file.\n"
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
 		name, before, after string
@@ -122,39 +122,81 @@ func TestProducerRefusesUnprovenInstructionsWithoutWrites(t *testing.T) {
 			put("skills/check/restore.py", "print('tessl install example/orbit')\n", "line 1: "+install)
 			put("skills/check/sample.sh", "#!/bin/sh\n# Old setup used tessl install example/orbit\ncat <<'END'\n# tessl install example/orbit\nEND\n", "line 4: "+install)
 		}
-		before := snapshotProjectTree(t, root)
-		for _, dry := range []bool{true, false} {
-			args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit"}
-			if dry {
-				args = append(args, "--dry-run")
+		assertProducerInstructionRefusal(t, binary, root, source, state, want, "$PACKAGE", "customize-example")
+	}
+}
+
+func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	const unsupported = "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
+	const unresolved = "Tessl plugin lint has an unresolved validation target"
+	const custom = "unknown or custom Tessl command has no established ACR command contract"
+	for _, tc := range []struct {
+		name, path, body, reason string
+		mode                     os.FileMode
+	}{
+		{"env wrapper", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"multiple wrappers with literal assignment", "skills/check/helper.sh", "#!/bin/sh\nexec env -i MODE='demo package' /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"absolute executable", "skills/check/helper.sh", "#!/bin/sh\n/usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"quoted absolute executable", "skills/check/helper.sh", "#!/bin/sh\n\"/a directory/bin/tessl\" frobnicate\n", "line 2: " + custom, 0o755},
+		{"wrapped supported operation", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
+		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
+		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
+		{"foreign root", "README.md", "# Demo\n\nHere, the repository refers to a separate Tessl demo clone.\n\nFrom the repository root:\n\n```sh\ntessl plugin lint .\n```\n", "line 8: " + unsupported, 0o644},
+		{"foreign root inline", "README.md", "First switch to the demo checkout.\n\nRun `tessl plugin lint` from the checkout root.\n", "line 3: " + unsupported, 0o644},
+		{"raw HTML until blank line", "README.md", "<div></div>\nFrom the repository root:\n```sh\ntessl plugin lint .\n```\n", "line 4: " + unsupported, 0o644},
+		{"exact command tokens", "README.md", "# Check\n\nRun `tessl install2`.\n\nRun `tessl plugin lint2`.\n", "line 3: " + custom + "; line 5: " + custom, 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, state := t.TempDir(), t.TempDir()
+			journeyGit(t, root, "init", "-q", "-b", "main")
+			reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
+			reverify2Put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
+			reverify2Put(t, root, tc.path, tc.body, tc.mode)
+			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "frobnicate", "install2", "lint2")
+		})
+	}
+}
+
+func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state string, want []producerconvert.Blocker, redacted ...string) {
+	t.Helper()
+	before := snapshotProjectTree(t, root)
+	for _, dry := range []bool{true, false} {
+		args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		for _, asJSON := range []bool{false, true} {
+			command := slices.Clone(args)
+			if asJSON {
+				command = append(command, "--json")
 			}
-			for _, asJSON := range []bool{false, true} {
-				command := slices.Clone(args)
-				if asJSON {
-					command = append(command, "--json")
-				}
-				stdout, stderr, exit := hostileRunBinary(t, binary, state, strings.NewReader(""), command...)
-				if exit != 1 || stdout != "" || strings.Contains(stderr, "$PACKAGE") || strings.Contains(stderr, "customize-example") {
-					t.Fatalf("refusal: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
-				}
-				if asJSON {
-					var response struct {
-						Result producerconvert.Report
-						Error  struct{ Code string }
-					}
-					if err := json.Unmarshal([]byte(stderr), &response); err != nil || response.Error.Code != "unsupported_semantic_conversion" ||
-						response.Result.Wrote || len(response.Result.Changes) != 0 || !reflect.DeepEqual(response.Result.Blockers, want) {
-						t.Fatalf("unexpected JSON refusal: %s (decode err %v)\nwant blockers: %+v", stderr, err, want)
-					}
-				} else {
-					for _, blocker := range want {
-						if !strings.Contains(stderr, "  "+blocker.Path+": "+blocker.Reason+"\n") {
-							t.Fatalf("missing text refusal for %+v in %s", blocker, stderr)
-						}
-					}
-				}
-				assertTreeUnchanged(t, before, root, "unsupported instructions left no edits, receipt or transaction")
+			stdout, stderr, exit := hostileRunBinary(t, binary, state, strings.NewReader(""), command...)
+			if exit != 1 || stdout != "" {
+				t.Fatalf("dry=%t json=%t: exit=%d stdout=%q stderr=%q", dry, asJSON, exit, stdout, stderr)
 			}
+			for _, value := range redacted {
+				if strings.Contains(stderr, value) {
+					t.Fatalf("refusal exposed source text: %s", stderr)
+				}
+			}
+			if asJSON {
+				var response struct {
+					Result producerconvert.Report
+					Error  struct{ Code string }
+				}
+				if err := json.Unmarshal([]byte(stderr), &response); err != nil || response.Error.Code != "unsupported_semantic_conversion" ||
+					response.Result.Wrote || len(response.Result.Changes) != 0 || !reflect.DeepEqual(response.Result.Blockers, want) {
+					t.Fatalf("unexpected JSON refusal: %s (decode err %v)\nwant blockers: %+v", stderr, err, want)
+				}
+			} else {
+				for _, blocker := range want {
+					if !strings.Contains(stderr, "  "+blocker.Path+": "+blocker.Reason+"\n") {
+						t.Fatalf("missing text refusal for %+v in %s", blocker, stderr)
+					}
+				}
+			}
+			assertTreeUnchanged(t, before, root, "unsupported instructions left no edits, receipt or transaction")
 		}
 	}
 }
