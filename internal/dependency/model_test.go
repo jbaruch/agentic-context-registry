@@ -431,7 +431,7 @@ func TestAdapterProjectSchema(t *testing.T) {
 			t.Fatalf("MarshalState() = %q, %v; want baseline project version", projectData, err)
 		}
 	})
-	for _, version := range []int{6, 7} {
+	for _, version := range []int{7, 8} {
 		t.Run("lock rejects project-only version "+strconv.Itoa(version), func(t *testing.T) {
 			root := t.TempDir()
 			writeStateFixture(t, root, "schemaVersion: 7\nagents: [grok]\n", "schemaVersion: "+strconv.Itoa(version)+"\n")
@@ -445,6 +445,53 @@ func TestAdapterProjectSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRealizationHashLockSchemaMatchesRuntime(t *testing.T) {
+	t.Parallel()
+
+	schema := compileDependencySchema(t, "registry-lock.schema.json")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	ledger := map[string]any{"schemaVersion": 1}
+	check := func(t *testing.T, lock map[string]any, wantVersion int, wantError string) {
+		t.Helper()
+		root := t.TempDir()
+		lockData, err := yaml.Marshal(lock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeStateFixture(t, root, "schemaVersion: 2\n", string(lockData))
+		state, loadErr := LoadState(root)
+		schemaErr := validateDependencySchema(t, schema, lock)
+		if wantError != "" {
+			if loadErr == nil || !strings.Contains(loadErr.Error(), wantError) || schemaErr == nil {
+				t.Fatalf("lock %v: runtime error = %v, schema error = %v; want refusal mentioning %q", lock, loadErr, schemaErr, wantError)
+			}
+			return
+		}
+		if loadErr != nil || schemaErr != nil || state.Lock.SchemaVersion != wantVersion {
+			t.Fatalf("lock %v: runtime error = %v, schema error = %v, in-memory version = %d; want acceptance at version %d", lock, loadErr, schemaErr, state.Lock.SchemaVersion, wantVersion)
+		}
+		if got := readTestFile(t, filepath.Join(root, LockFilename)); got != string(lockData) {
+			t.Fatalf("LoadState() rewrote the lock: %s", got)
+		}
+	}
+	for version := 1; version <= 5; version++ {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			check(t, map[string]any{"schemaVersion": version, "realization": ledger}, 2, "")
+			for _, value := range []any{digest, "", nil} {
+				check(t, map[string]any{"schemaVersion": version, "realization": ledger, "realizationHash": value}, 0, "set schemaVersion 6")
+			}
+		})
+	}
+	t.Run("version 6", func(t *testing.T) {
+		check(t, map[string]any{"schemaVersion": 6, "realization": ledger, "realizationHash": digest}, 6, "")
+		check(t, map[string]any{"schemaVersion": 6, "realization": ledger}, 2, "")
+		check(t, map[string]any{"schemaVersion": 6, "realizationHash": digest}, 0, "requires realization")
+		for _, value := range []any{"not-a-digest", "", nil} {
+			check(t, map[string]any{"schemaVersion": 6, "realization": ledger, "realizationHash": value}, 0, "invalid .agents/registry.lock realizationHash")
+		}
+	})
 }
 
 func TestRealizationLedgerSchemaMatchesRuntime(t *testing.T) {

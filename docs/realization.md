@@ -156,7 +156,7 @@ A before-state mismatch keeps the fence closed. Preserve the live exclusion file
 
 ## Tracked realization
 
-Opt in with `acr init --track` when initializing a project or `acr realize --track` when adopting tracking for an existing project. Init records intent only. A successful full realization records the inventory and its digest in `.agents/registry.lock` in the same transaction as the output. Subsequent full runs need no flag. A dry run writes nothing. An explicit `--agent` run never records a new complete digest, even if its selection happens to cover every configured agent.
+Opt in with `acr init --track` when initializing a project or `acr realize --track` when adopting tracking for an existing project. Init records intent only. A successful full realization records the inventory and its digest in `.agents/registry.lock` in the same transaction as the output. The digest requires lockfile `schemaVersion: 6`, independent of `agents.yaml` and the nested realization inventory's own version. A lock without the digest keeps the normal content-based version. Subsequent full runs need no flag. A dry run writes nothing. An explicit `--agent` run never records a new complete digest, even if its selection happens to cover every configured agent.
 
 ACR leaves Git exclusions, any existing ignore blocks, and the Git index unchanged in this mode. It neither creates nor refreshes the checkout-local applied receipt or its ignore rule. If a pending default-mode transaction contains a Git exclusion edit or a receipt ignore-rule edit, finish recovery with tracking disabled before attempting to switch modes. Tracking changes no ownership rules. Review any obsolete tracked output left behind by a removal before staging a deletion.
 

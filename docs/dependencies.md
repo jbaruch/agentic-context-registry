@@ -32,7 +32,7 @@ dependencies:
 
 ## Immutable lock
 
-`.agents/registry.lock` uses the minimum schema its contents require: version 2 for GitHub-only state and version 3 when it records a local vendor resolution, and version 5 for a local path resolution. It is written deterministically:
+`.agents/registry.lock` uses the minimum schema its contents require: version 2 for GitHub-only state, version 3 for a local vendor resolution, version 5 for a local path resolution, and version 6 whenever it records a tracked `realizationHash`. It is written deterministically:
 
 ```yaml
 schemaVersion: 2
@@ -118,7 +118,7 @@ Removing a hold is always explicit: `acr resume SOURCE` retires the barrier, and
 
 ## Schema versions
 
-Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Version 6 adds the `antigravity` adapter to `agents.yaml` only. Version 7 adds the `grok` adapter to `agents.yaml` only. Project version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Readers accept project versions 1 through 8 and lock versions 1 through 5. Each file is stamped with the minimum version its own content requires. Read-only commands leave on-disk versions untouched.
+Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 8 and lock versions 1 through 6. Each file is stamped with the minimum version its own content requires. Read-only commands leave on-disk versions untouched.
 
 An `acr` predating holds refuses a version 2 file with an `unsupported schemaVersion` error rather than ignoring an unrecognized `hold` field and reinstalling the rejected release. A file that records a hold while still stamped version 1 is refused by both the runtime and the JSON Schemas: that stamp reads as understood to an older `acr`, which would then resolve `latest` straight over the barrier. Stamp `schemaVersion: 2` on such a file. `internal/dependency` owns both files and is their sole migrator.
 

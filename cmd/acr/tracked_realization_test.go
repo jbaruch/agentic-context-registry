@@ -32,6 +32,9 @@ func journeyTrackedVerify(t *testing.T) int {
 	project.run(0, "init", "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	project.run(0, "install", pkg.source, "--non-interactive")
 	project.run(0, "realize")
+	if lock := readProjectText(t, project.root, dependency.LockFilename); !strings.HasPrefix(lock, "schemaVersion: 2\n") || strings.Contains(lock, "realizationHash:") {
+		t.Fatal("default realization did not keep a version 2 lock without a digest")
+	}
 	before := project.snapshot()
 	exclusions := readProjectText(t, project.root, gitExcludePath)
 	if !strings.Contains(exclusions, ".cursor/rules/") {
@@ -51,6 +54,9 @@ func journeyTrackedVerify(t *testing.T) int {
 	state := loadJourneyState(t, project)
 	if !state.Project.TrackRealized || state.Project.SchemaVersion != 8 || state.Lock.RealizationHash == "" {
 		t.Fatalf("tracked state not recorded: project=%+v hash=%q", state.Project, state.Lock.RealizationHash)
+	}
+	if lock := readProjectText(t, project.root, dependency.LockFilename); !strings.HasPrefix(lock, "schemaVersion: 6\n") {
+		t.Fatal("tracked realization did not write a version 6 lock")
 	}
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
@@ -155,6 +161,9 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "init", "--track", "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--dry-run")
 	project.assertUnchanged(before, "tracked init dry run")
 	project.run(0, "init", "--track", "--agent", "codex", "--agent", "cursor", "--freshness", "none")
+	if lock := readProjectText(t, project.root, dependency.LockFilename); !strings.HasPrefix(lock, "schemaVersion: 2\n") || strings.Contains(lock, "realizationHash:") {
+		t.Fatal("tracked init did not keep a version 2 lock without a digest")
+	}
 	refuse("no complete tracked realization")
 	project.run(0, "realize")
 	project.run(0, "verify") // A recorded empty realization is valid.
@@ -164,6 +173,18 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "realize")
 	state := loadJourneyState(t, project)
 	project.run(0, "verify")
+	lock := readProjectText(t, project.root, dependency.LockFilename)
+	writeProjectText(t, project.root, dependency.LockFilename, strings.Replace(lock, "schemaVersion: 6\n", "schemaVersion: 5\n", 1))
+	invalid := project.snapshot()
+	github.ResetRequests()
+	if bad := project.run(cli.ExitOperational, "verify", "--json"); !strings.Contains(bad.stderr, "set schemaVersion 6") {
+		t.Fatalf("verify did not explain the older lock stamp: %s", bad.stderr)
+	}
+	if got := github.Requests(); len(got) != 0 {
+		t.Fatalf("verification with a misversioned lock contacted GitHub: %v", got)
+	}
+	project.assertUnchanged(invalid, "verification with a misversioned lock")
+	writeProjectText(t, project.root, dependency.LockFilename, lock)
 	host := readProjectText(t, project.root, "AGENTS.md")
 	writeProjectText(t, project.root, "AGENTS.md", strings.Replace(host, "Maintainer notes", "Changed notes", 1))
 	refuse("recorded SHA-256")
@@ -235,7 +256,7 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "verify")
 	project.run(0, "uninstall", seed.source)
 	refuse("stale or invalid")
-	return 13
+	return 14
 }
 
 func TestVerifyBypassesTerminalVersionCache(t *testing.T) {

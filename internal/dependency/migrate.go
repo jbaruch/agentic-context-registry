@@ -33,7 +33,10 @@ func migrateState(project *Project, lock *Lockfile) error {
 		project.SchemaVersion = TrackedRealizationSchemaVersion
 	}
 	lockRequired, lockFeature := requiredLockSchema(*lock)
-	return migrateSchemaVersion(LockFilename, &lock.SchemaVersion, CurrentSchemaVersion, lockRequired, lockFeature)
+	if lock.RealizationHash != "" {
+		lockRequired = RealizationHashLockSchemaVersion
+	}
+	return migrateSchemaVersion(LockFilename, &lock.SchemaVersion, RealizationHashLockSchemaVersion, lockRequired, lockFeature)
 }
 
 func migrateSchemaVersion(filename string, version *int, maximum, required int, feature string) error {

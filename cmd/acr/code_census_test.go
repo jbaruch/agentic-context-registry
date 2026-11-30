@@ -533,14 +533,16 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	}
 	baseline, err := codecensus.Analyze(sources, imports, targets)
 	// The static census includes the legacy exclusion and unsupported receipt
-	// notices and stale_transaction_staging, which has no message at runtime.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 88 || len(baseline.Codes["notice"]) != 17 || len(baseline.Diagnostics) != 0 {
+	// notices, stale_transaction_staging, and the tracked realization codes.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 89 || len(baseline.Codes["notice"]) != 18 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
-	if !slices.Contains(baseline.Codes["refusal"], "unsupported_adapter_capability") {
-		t.Fatal("missing refusal unsupported_adapter_capability")
+	for _, code := range []string{"tracked_realization_unverified", "unsupported_adapter_capability"} {
+		if !slices.Contains(baseline.Codes["refusal"], code) {
+			t.Errorf("missing refusal %s", code)
+		}
 	}
-	for _, code := range []string{"adapter_hook_skipped", "ambiguous_legacy_git_exclusion", "stale_transaction_staging", "unsupported_git_exclusion_receipt_version"} {
+	for _, code := range []string{"adapter_hook_skipped", "ambiguous_legacy_git_exclusion", "stage_tracked_realization", "stale_transaction_staging", "unsupported_git_exclusion_receipt_version"} {
 		if !slices.Contains(baseline.Codes["notice"], code) {
 			t.Errorf("missing notice %s", code)
 		}
