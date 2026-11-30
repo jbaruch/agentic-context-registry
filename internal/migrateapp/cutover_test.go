@@ -514,52 +514,70 @@ func TestSharedSurfaceRetentionAndBlocking(t *testing.T) {
 	})
 }
 
-func TestBlockedPreviewKeepsMultipleRetentionsInOneHost(t *testing.T) {
+func TestBlockedFinalizationShowsMultipleRetentionsInOneHost(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const settings = ".claude/settings.json"
-	writeProjectFile(t, root, settings, `{"tessl":{"hooks":{"example/orphan":[],"example/extra":[]}}}`+"\n")
+	writeProjectFile(t, root, settings, `{"tessl":{"hooks":{"example/orphan":[],"example/extra\n\"quoted\"\u001b[2J":[]}}}`+"\n")
 	writeProjectFile(t, root, ".mcp.json", `{"mcpServers":{"tessl":{"type":"stdio","command":"example-mcp","args":["mcp","start"]}}}`+"\n")
 	coexist(t, root)
-	before := hashTreeWithModes(t, root)
+	gitCommitFixture(t, root)
+	before := snapshotRetainedRoute(t, root)
 	application := &Application{service: newService(vendorPanicRemote{})}
-	args := []string{"migrate", "tessl", "--project", root, "--finalize", "--dry-run"}
-
-	stdout, stderr, exit := runCLI(t, application, args...)
-	if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, "Tessl finalization refused.") {
-		t.Fatalf("text preview exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
-	}
 	const reason = "empty Tessl hook container"
-	if row := `  "` + settings + `"  ` + reason + "\n"; strings.Count(stderr, row) != 2 {
-		t.Errorf("text preview did not retain both hook containers:\n%s", stderr)
-	}
-	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-		t.Fatalf("text preview wrote to the project; delta: %v", treeDelta(before, after))
-	}
-
-	stdout, stderr, exit = runCLI(t, application, append(args, "--json")...)
-	if exit != cli.ExitConflict || stdout != "" {
-		t.Fatalf("JSON preview exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
-	}
-	envelope := decodeAcceptanceEnvelope(t, stderr)
-	report := *envelope.Result
-	if envelope.OK || envelope.Error.Code != "finalization_blocked" || report.FinalizationReady || report.Wrote || !hasBlocker(report, blockerMCPAmbiguous, ".mcp.json") {
-		t.Errorf("JSON preview did not report the expected refusal: %s", stderr)
-	}
-	var got []migrate.RetentionRecord
-	for _, record := range report.Retained {
-		if record.Path == settings {
-			got = append(got, record)
-		}
-	}
 	want := []migrate.RetentionRecord{
-		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/extra", Reason: reason},
+		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/extra\n\"quoted\"\x1b[2J", Reason: reason},
 		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/orphan", Reason: reason},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("JSON settings retentions = %+v, want %+v", got, want)
-	}
-	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-		t.Fatalf("JSON preview wrote to the project; delta: %v", treeDelta(before, after))
+	const host = `  "` + settings + `"`
+	const group = host + "\n" +
+		`    structured-container "tessl.hooks.example/extra\n\"quoted\"\x1b[2J"  ` + reason + "\n" +
+		`    structured-container "tessl.hooks.example/orphan"  ` + reason + "\n"
+
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		json  bool
+	}{
+		{"text preview", []string{"--dry-run"}, false},
+		{"JSON preview", []string{"--dry-run", "--json"}, true},
+		{"text apply", nil, false},
+		{"JSON apply", []string{"--json"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"migrate", "tessl", "--project", root, "--finalize"}, tc.flags...)
+			stdout, stderr, exit := runCLI(t, application, args...)
+			if after := snapshotRetainedRoute(t, root); !mapsEqual(before, after) {
+				t.Errorf("blocked finalization changed the project; delta: %v", treeDelta(before, after))
+			}
+			if exit != cli.ExitConflict || stdout != "" {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+			if !tc.json {
+				if !strings.Contains(stderr, "Tessl finalization refused.") || !strings.Contains(stderr, blockerMCPAmbiguous) {
+					t.Errorf("text did not report the expected refusal: %s", stderr)
+				}
+				_, section, _ := strings.Cut(stderr, "\nRetained Tessl output\n")
+				section, _, _ = strings.Cut(section, "\nStale tracked references\n")
+				if strings.Count(section, host) != 1 || !strings.Contains(section, group) || strings.Contains(section, "\x1b") {
+					t.Errorf("expected both escaped hook IDs under one host, got:\n%s", section)
+				}
+				return
+			}
+			envelope := decodeAcceptanceEnvelope(t, stderr)
+			report := *envelope.Result
+			if envelope.OK || envelope.Error.Code != "finalization_blocked" || report.FinalizationReady || report.Wrote || !hasBlocker(report, blockerMCPAmbiguous, ".mcp.json") {
+				t.Errorf("JSON did not report the expected refusal: %s", stderr)
+			}
+			var got []migrate.RetentionRecord
+			for _, record := range report.Retained {
+				if record.Path == settings {
+					got = append(got, record)
+				}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("JSON settings retentions = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

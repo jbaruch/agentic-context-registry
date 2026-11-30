@@ -294,8 +294,31 @@ func FormatCoexistenceText(report MigrationReport) string {
 		if len(report.Retained) == 0 {
 			builder.WriteString("  (none)\n")
 		}
+		retainedByPath := make(map[string][]RetentionRecord)
 		for _, item := range report.Retained {
-			fmt.Fprintf(&builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
+			retainedByPath[item.Path] = append(retainedByPath[item.Path], item)
+		}
+		for _, item := range report.Retained {
+			entries := retainedByPath[item.Path]
+			delete(retainedByPath, item.Path)
+			switch len(entries) {
+			case 0:
+				continue
+			case 1:
+				fmt.Fprintf(&builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
+			default:
+				fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(item.Path))
+				for _, entry := range entries {
+					builder.WriteString("    ")
+					if entry.Kind != "" {
+						fmt.Fprintf(&builder, "%s ", entry.Kind)
+					}
+					if entry.ID != "" {
+						fmt.Fprintf(&builder, "%s  ", DiagnosticToken(entry.ID))
+					}
+					fmt.Fprintln(&builder, entry.Reason)
+				}
+			}
 		}
 		builder.WriteString("\nStale tracked references\n")
 		if len(report.StaleReferences) == 0 {

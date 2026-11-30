@@ -313,6 +313,8 @@ Effective differences
 
 Finalization removes only positively identified Tessl files, managed spans, and objects; preserves unrelated siblings and every MCP entry it cannot prove; re-anchors affected ledger `OutputHash` values; removes `tessl.json` last and writes `.agents/registry.lock` last.
 
+When several entries are retained in one file, the text report lists the file once and shows each entry's reason and ID, when available, underneath. JSON lists the retained entries as separate records.
+
 An ordinary Tessl consumer also carries `.agents/skills/tessl__*` links and a `tessl` MCP server. Both are retired in the same transaction, each against its own positive evidence, and both are described in [Migration](migration.md#shared-skill-surface). After the cutover the consumer keeps every skill: `.agents/skills/acr__…` for a generic reader, plus the per-agent tree of each selected client. Nothing on that surface starts `tessl`, so a consumer works with the executable removed from `PATH` entirely.
 
 Finalize may splice the Tessl-generated span out of `.gitignore`. If vendor evidence is ignored, the refusal prints `/.agents/*` plus `!/.agents/vendor/` as a suggested remedy; ACR never writes those lines. To undo finalization, restore committed `tessl.json` and vendor files with `git checkout`, restore other committed splices named by the report, and run `tessl install`.
