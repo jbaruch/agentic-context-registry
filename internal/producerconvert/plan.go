@@ -227,7 +227,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 		if strings.HasPrefix(name, ".github/") && within(selected, name) {
 			if reason := runtimeSemanticOperation(state.Content); reason != "" {
-				plan.blockText(name, reviewedFile{content: state.Content}, operationProblem(reason, state.Content, state.Content, 0), editRestriction(name, selected, state, true, retired))
+				plan.blockText(name, reviewedFile{content: state.Content}, operationProblem(reason, state.Content, state.Content, 0), editRestriction(name, selected, state, true, retired), nil)
 			}
 		}
 	}
@@ -421,16 +421,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if notice {
 			restriction = "license and notice bytes must stay unchanged"
 		}
-		blockedFile := false
-		block := func(err error) {
-			blockedFile = true
-			var problem *sourceProblem
-			if errors.As(err, &problem) {
-				plan.blockText(name, reviewed, problem, restriction)
-			} else {
-				plan.block(name, err.Error())
-			}
-		}
 		relative := name
 		if selected != "." {
 			relative = strings.TrimPrefix(name, selected+"/")
@@ -439,6 +429,42 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		switch relative {
 		case ".gitignore", "CHANGELOG.md", "README.md", "pyrightconfig.json":
 			checkoutData = state.Mode&0o111 == 0 && !slices.Contains(published, relative) && !slices.Contains(published, name)
+		}
+		archives, notes, err := reviewed.changelogArchives(name, state.Content, checkoutData && relative == "CHANGELOG.md", plan.Report.SourceVersion)
+		if err != nil {
+			return plan, err
+		}
+		plan.Report.Notes = append(plan.Report.Notes, notes...)
+		blockedFile := false
+		var originalSpans []sourceSpan
+		var scannedOriginal bool
+		block := func(err error) {
+			blockedFile = true
+			var problem *sourceProblem
+			if !errors.As(err, &problem) {
+				plan.block(name, err.Error())
+				return
+			}
+			if ok && !scannedOriginal && problem.restriction == "" {
+				scannedOriginal = true
+				original := state.Content
+				if _, declared := declaredRules[name]; declared {
+					if _, body, hasHeader := tesslplugin.SplitRuleFrontmatter(original); hasHeader {
+						original = body
+					}
+				}
+				base := len(state.Content) - len(original)
+				if found := producerOperations(name, relative, original, statementContext{notice, checkoutData, state.Mode&0o111 != 0}, base); found != nil {
+					originalSpans = append(originalSpans, found.spans...)
+				}
+				_, err := plan.rewriteProducerFile(relative, checkoutData, original, files, roots, checkoutLinks, base, nil)
+				var found *sourceProblem
+				if errors.As(err, &found) {
+					originalSpans = append(originalSpans, found.spans...)
+					originalSpans = append(originalSpans, found.laterSpans...)
+				}
+			}
+			plan.blockText(name, reviewed, problem, restriction, originalSpans)
 		}
 		var header, prefix []byte
 		if globs, declared := declaredRules[name]; declared {
@@ -450,23 +476,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				}
 			}
 		}
-		switch {
-		case notice:
-			if reason := semanticOperation(content); reason != "" {
-				block(operationProblem(reason, content, nil, len(header)))
-			}
-		case checkoutData && (relative == ".gitignore" || relative == "CHANGELOG.md"):
-			// Their own formats decide what is an operation.
-		case state.Mode&0o111 != 0 || semanticScope(name) != "instructions" || relative == "CHANGELOG.md":
-			if reason := runtimeSemanticOperation(content); reason != "" {
-				block(operationProblem(reason, content, content, len(header)))
-			}
-		default:
-			if reason := instructionSemanticOperation(content); reason != "" {
-				block(operationProblem(reason, content, markdownCode(content, false), len(header)))
-			}
+		if problem := producerOperations(name, relative, content, statementContext{notice, checkoutData, state.Mode&0o111 != 0}, len(header)); problem != nil {
+			block(problem)
 		}
-		next, err := plan.rewriteProducerFile(relative, checkoutData, content, files, roots, checkoutLinks, len(header))
+		next, err := plan.rewriteProducerFile(relative, checkoutData, content, files, roots, checkoutLinks, len(header), archives)
 		if err != nil {
 			block(err)
 			continue
@@ -688,7 +701,7 @@ func (p *Plan) block(name, reason string) {
 
 const replacementRemedy = "Record a reviewed replacement in a JSON file outside the checkout, then rerun with --conversion-input PATH --dry-run."
 
-func (p *Plan) blockText(name string, file reviewedFile, problem *sourceProblem, restriction string) {
+func (p *Plan) blockText(name string, file reviewedFile, problem *sourceProblem, restriction string, originalSpans []sourceSpan) {
 	if problem.restriction != "" {
 		restriction = problem.restriction
 	}
@@ -700,7 +713,11 @@ func (p *Plan) blockText(name string, file reviewedFile, problem *sourceProblem,
 		}
 	}
 	remedy := replacementRemedy
-	lines, fields := file.locations(p.before[name].Content, problem.spans)
+	if restriction != "" {
+		// Reviewed replacements cannot change restricted source locations.
+		originalSpans = problem.spans
+	}
+	lines, fields := file.locations(p.before[name].Content, problem.spans, originalSpans)
 	if len(fields) > 0 {
 		remedy = "Correct the listed --conversion-input fields"
 		if len(lines) > 0 {

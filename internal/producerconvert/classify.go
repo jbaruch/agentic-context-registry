@@ -15,7 +15,7 @@ var semanticPatterns = []struct {
 	pattern *regexp.Regexp
 	reason  string
 }{
-	{regexp.MustCompile("(?m)(?:^|[;&|()`]|\\b(?:exec|command|env|sudo|then|do|if)\\s+)\\s*tessl(?:\\s|$)|[\"']tessl[\"']"), "unknown or custom Tessl command requires manual migration"},
+	{regexp.MustCompile("(?m)(?:^|[;&|()>`]|\\b(?:exec|command|env|sudo|then|do|if)\\s+)\\s*tessl(?:[\\s`]|$)|[\"']tessl[\"']"), "unknown or custom Tessl command requires manual migration"},
 	{regexp.MustCompile(`(?i)\btessl\s+(?:--?[^\s]+\s+)*(install|uninstall|update|publish|review|login|plugin|lint|init|tile|build)\b`), "Tessl command/dependency operation has no deterministic semantic translation"},
 	{regexp.MustCompile(`(?i)(?:tessl(?:-lock|-package)?\.json|\.tessl-plugin/plugin\.json)`), "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"},
 	{regexp.MustCompile(`\bTESSL_[A-Z0-9_]+\b`), "custom Tessl environment or dynamic path operation requires manual migration"},
@@ -36,7 +36,28 @@ func runtimeSemanticOperation(data []byte) string {
 
 func instructionSemanticOperation(data []byte) string {
 	data = publicRepositoryURLs.ReplaceAll(data, nil)
-	return retiredMetadataReason(semanticOperation(data), markdownCode(data, false), "executable Markdown example references the retired .tessl-plugin directory and requires manual migration")
+	return retiredMetadataReason(semanticOperation(data), markdownCode(data), "executable Markdown example references the retired .tessl-plugin directory and requires manual migration")
+}
+
+type statementContext struct{ notice, checkoutData, executable bool }
+
+func producerOperations(name, relative string, data []byte, context statementContext, base int) *sourceProblem {
+	var reason string
+	var code []byte
+	switch {
+	case context.notice:
+		reason = semanticOperation(data)
+	case context.checkoutData && (relative == ".gitignore" || relative == "CHANGELOG.md"):
+		return nil // Their own formats decide what is an operation.
+	case context.executable || semanticScope(name) != "instructions" || relative == "CHANGELOG.md":
+		reason, code = runtimeSemanticOperation(data), data
+	default:
+		reason, code = instructionSemanticOperation(data), markdownCode(data)
+	}
+	if reason == "" {
+		return nil
+	}
+	return operationProblem(reason, data, code, base)
 }
 
 func sourceLine(data []byte, offset int) int {
@@ -52,7 +73,7 @@ func operationSpans(data []byte, retiredCode []byte, base int) []sourceSpan {
 		for _, match := range pattern.FindAllIndex(body, -1) {
 			// Patterns may consume delimiters. Anchor the diagnostic on the
 			// operation itself, not unchanged whitespace around it.
-			const delim = " \t\r\n;&|()`\"'"
+			const delim = " \t\r\n;&|()>`\"'"
 			start := match[1] - len(bytes.TrimLeft(body[match[0]:match[1]], delim))
 			end := start + len(bytes.TrimRight(body[start:match[1]], delim))
 			spans = append(spans, sourceSpan{base + start, base + end})

@@ -1,9 +1,21 @@
 package packageref
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestRewriteFilesReportsEachUnresolvedReference(t *testing.T) {
+	const source = "'quoted/file.md\nskills/check/missing.sh\n"
+	_, err := RewriteFiles([]byte(source), nil, []string{"'quoted/file.md", "skills/check/"}, nil)
+	var first *ReferenceError
+	var all interface{ Unwrap() []error }
+	if !errors.As(err, &first) || first.Offset != 0 || first.End != strings.IndexByte(source, '\n') ||
+		!errors.As(err, &all) || len(all.Unwrap()) != 2 {
+		t.Fatalf("expected both references, starting at the leading punctuation: %v", err)
+	}
+}
 
 func TestExactOwnedPathsAndForeignBoundaries(t *testing.T) {
 	files := map[string]string{"skills/check/run.sh": "plugins/demo/skills/check/run.sh", ".tessl/plugins/old/demo/skills/check/run.sh": "plugins/demo/skills/check/run.sh"}

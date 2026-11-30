@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
@@ -20,50 +21,80 @@ type changelogSection struct {
 	body     []byte
 	start    int
 	released bool
+	fences   []sourceSpan
 }
 
 type sourceProblem struct {
 	reason      string
 	spans       []sourceSpan
+	laterSpans  []sourceSpan // other reference failures needed to compare original findings
 	restriction string
 }
 
 func (e *sourceProblem) Error() string { return e.reason }
 
-func referenceProblem(err error, base int) error {
-	var ref *packageref.ReferenceError
-	if !errors.As(err, &ref) {
-		return err
+func referenceProblem(err error, base int) *sourceProblem {
+	var problem sourceProblem
+	add := func(err error) {
+		var ref *packageref.ReferenceError
+		if errors.As(err, &ref) {
+			span := sourceSpan{base + ref.Offset, base + ref.End}
+			if problem.reason == "" {
+				problem.reason = "owned reference " + ref.Reason
+				problem.spans = append(problem.spans, span)
+			} else {
+				// Keep the first-reference diagnostic. A reviewed edit can
+				// clear it and leave a subsequent reference unchanged.
+				problem.laterSpans = append(problem.laterSpans, span)
+			}
+		}
 	}
-	return &sourceProblem{reason: "owned reference " + ref.Reason, spans: []sourceSpan{{base + ref.Offset, base + ref.End}}}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			add(child)
+		}
+	} else {
+		add(err)
+	}
+	return &problem
 }
 
 var stampedRelease = regexp.MustCompile(`^## ([0-9]+\.[0-9]+\.[0-9]+) — [0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
-// Keep stamped history byte-for-byte. A heading inside a fenced example is
-// not a section boundary. A stamp above the source version is not evidence of
-// released history and stays in the ordinary scan.
+// A heading inside a literal block is not a release boundary. Stamps above
+// the source version stay in the ordinary scan.
 func changelogSections(data []byte, sourceVersion string) []changelogSection {
 	var sections []changelogSection
-	start, offset, released := 0, 0, false
-	var fence []byte
+	start, offset, fenceStart, released := 0, 0, 0, false
+	var fence, htmlEnd []byte
+	var fences []sourceSpan
 	for line := range bytes.SplitAfterSeq(data, []byte("\n")) {
 		headingText := bytes.TrimRight(line, "\r\n")
 		content := bytes.TrimLeft(headingText, " \t")
 		if indent := columns(headingText[:len(headingText)-len(content)]); indent <= 3 {
 			switch {
+			case htmlEnd != nil:
+				if bytes.Contains(bytes.ToLower(content), htmlEnd) {
+					htmlEnd = nil
+				}
 			case fence != nil:
 				if closesFence(content, fence) {
+					fences = append(fences, sourceSpan{fenceStart, offset + len(line)})
 					fence = nil
 				}
 			case openFence(content) != nil:
-				fence = openFence(content)
-			case indent == 0 && (bytes.HasPrefix(content, []byte("## ")) || bytes.HasPrefix(content, []byte("# "))):
-				if offset > start {
-					sections = append(sections, changelogSection{data[start:offset], start, released})
+				fence, fenceStart = openFence(content), offset
+			case verbatimHTML(content) != nil:
+				end := verbatimHTML(content)
+				if !bytes.Contains(bytes.ToLower(content[1:]), end) {
+					htmlEnd = end
 				}
-				start, released = offset, false
-				if version := stampedRelease.FindSubmatch(content); version != nil {
+			case indent == 0 && heading(content) && !bytes.HasPrefix(content, []byte("###")):
+				if offset > start {
+					sections = append(sections, changelogSection{data[start:offset], start, released, fences})
+				}
+				start, released, fences = offset, false, nil
+				if version := stampedRelease.FindSubmatch(headingText); version != nil {
 					tag := "v" + string(version[1])
 					released = semver.IsValid(tag) && semver.Compare(tag, "v"+sourceVersion) <= 0
 				}
@@ -71,7 +102,95 @@ func changelogSections(data []byte, sourceVersion string) []changelogSection {
 		}
 		offset += len(line)
 	}
-	return append(sections, changelogSection{data[start:], start, released})
+	return append(sections, changelogSection{data[start:], start, released, fences})
+}
+
+// These Markdown HTML blocks can hide a fence even after a blank line.
+var verbatimTag = regexp.MustCompile(`(?i)^<(script|pre|style|textarea)(?:[\t />]|$)`)
+
+func verbatimHTML(content []byte) []byte {
+	if bytes.HasPrefix(content, []byte("<!")) || bytes.HasPrefix(content, []byte("<?")) {
+		return rawHTMLEnd(content)
+	}
+	if match := verbatimTag.FindSubmatch(content); match != nil {
+		return []byte("</" + strings.ToLower(string(match[1])) + ">")
+	}
+	return nil
+}
+
+const archiveLabel = "Historical Tessl record — not current instructions"
+
+// Only exact replacements resolved against the original digest can authorize
+// archival treatment. A fence found in source prose is not authorization.
+func (f reviewedFile) changelogArchives(name string, original []byte, eligible bool, version string) ([]sourceSpan, []string, error) {
+	var payloads []sourceSpan
+	var notes []string
+	var originalSections, reviewedSections []changelogSection
+	for _, edit := range f.origins {
+		after := f.content[edit.after.start:edit.after.end]
+		firstLine, _, _ := bytes.Cut(bytes.TrimLeft(after, "\r\n"), []byte("\n"))
+		if !bytes.Equal(bytes.TrimSuffix(firstLine, []byte("\r")), []byte(archiveLabel)) {
+			continue
+		}
+		fail := func(message string) ([]sourceSpan, []string, error) {
+			return nil, nil, invalidInput(name, edit.field, message)
+		}
+		if !eligible {
+			return fail("archival replacements require a checkout-only, non-executable CHANGELOG.md")
+		}
+		start, end := edit.before.start, edit.before.end
+		before := original[start:end]
+		if start != 0 && original[start-1] != '\n' || end != len(original) && original[end-1] != '\n' {
+			return fail("archive complete original lines, including their line endings")
+		}
+		released := func(section changelogSection, start, end int) bool {
+			headingEnd := bytes.IndexByte(section.body, '\n')
+			return section.released && headingEnd >= 0 && start > section.start+headingEnd && end <= section.start+len(section.body)
+		}
+		if originalSections == nil {
+			originalSections = changelogSections(original, version)
+			reviewedSections = changelogSections(f.content, version)
+		}
+		if !slices.ContainsFunc(originalSections, func(section changelogSection) bool {
+			return released(section, start, end)
+		}) {
+			return fail("archive only within one stamped source release, excluding its heading")
+		}
+		const fence = "```"
+		eol := "\n"
+		if bytes.HasPrefix(after, []byte("\r\n")) {
+			eol = "\r\n"
+		}
+		label := eol + archiveLabel + eol + eol
+		prefix := label + fence + "text" + eol
+		suffix := fence + eol + eol
+		separator := ""
+		if before[len(before)-1] != '\n' {
+			separator = eol
+		}
+		if !bytes.Equal(after, slices.Concat([]byte(prefix), before, []byte(separator+suffix))) {
+			return fail("use the exact archive label and text fence with an unchanged original excerpt")
+		}
+		if edit.after.start > 0 && f.content[edit.after.start-1] != '\n' {
+			return fail("keep the reviewed archive at the start of a line")
+		}
+		open := edit.after.start + len(label)
+		closed := edit.after.end - len(eol)
+		if !slices.ContainsFunc(reviewedSections, func(section changelogSection) bool {
+			return released(section, edit.after.start, edit.after.end) &&
+				slices.Contains(section.fences, sourceSpan{open, closed})
+		}) {
+			return fail("the reviewed archive must form one visible text fence inside a stamped release, with no closing fence in the excerpt")
+		}
+		payloads = append(payloads, sourceSpan{edit.after.start + len(prefix), edit.after.start + len(prefix) + len(before)})
+		first, last := sourceLine(original, start), sourceLine(original, end-1)
+		location := fmt.Sprintf("%s:%d", name, first)
+		if first != last {
+			location += fmt.Sprintf("–%d", last)
+		}
+		notes = append(notes, "Archived historical Tessl record at "+location+".")
+	}
+	return payloads, notes, nil
 }
 
 // Pyright's include array is path data relative to this configuration file,
@@ -121,7 +240,7 @@ func checkPyrightPaths(data []byte, files tree, selected string, owned []string)
 	return check, nil
 }
 
-func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data []byte, files map[string]string, roots []string, checkoutLinks map[string]bool, base int) ([]byte, error) {
+func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data []byte, files map[string]string, roots []string, checkoutLinks map[string]bool, base int, archives []sourceSpan) ([]byte, error) {
 	links := checkoutLinks
 	if relative != "README.md" || !checkoutData {
 		links = nil
@@ -143,6 +262,7 @@ func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data [
 			for first < min(len(check), len(next)) && check[first] == next[first] {
 				first++
 			}
+			first = min(first, len(check)-1)
 			return nil, &sourceProblem{reason: "owned Pyright reference outside the supported include array requires an explicit conversion input", spans: []sourceSpan{{first, first + 1}}}
 		}
 		return data, nil
@@ -150,7 +270,7 @@ func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data [
 		// An exact checkout-relative path that survives conversion still
 		// resolves here. Never grant that allowance to an installed mount.
 		stable := make(map[string]string)
-		for name, state := range plan.before {
+		for name, state := range plan.after {
 			if !within(plan.options.PackageRoot, name) || state.Link != "" {
 				continue
 			}
@@ -166,32 +286,56 @@ func (plan *Plan) rewriteProducerFile(relative string, checkoutData bool, data [
 				stable[name+"/"], stable[local+"/"] = name+"/", local+"/"
 			}
 		}
+		literalData := data
+		if len(archives) != 0 {
+			literalData = bytes.Clone(data)
+			for _, payload := range archives {
+				blankText(literalData[payload.start:payload.end])
+			}
+		}
 		var out bytes.Buffer
+		var history sourceProblem
 		for _, section := range changelogSections(data, plan.Report.SourceVersion) {
 			if section.released {
-				code := markdownCode(section.body, true)
-				if reason := runtimeSemanticOperation(code); reason != "" {
-					return nil, operationProblem(reason, code, code, section.start)
+				literal := literalData[section.start : section.start+len(section.body)]
+				if reason := runtimeSemanticOperation(literal); reason != "" {
+					history.add(operationProblem(reason, literal, literal, section.start))
 				}
-				if _, err := packageref.RewriteFiles(code, stable, roots, nil); err != nil {
-					return nil, referenceProblem(err, section.start)
+				if _, err := packageref.RewriteFiles(literal, stable, roots, nil); err != nil {
+					history.add(referenceProblem(err, section.start))
 				}
 				out.Write(section.body)
 				continue
 			}
 			if reason := instructionSemanticOperation(section.body); reason != "" {
-				return nil, operationProblem(reason, section.body, markdownCode(section.body, false), section.start)
+				history.add(operationProblem(reason, section.body, markdownCode(section.body), section.start))
 			}
 			next, err := packageref.RewriteFiles(section.body, files, roots, nil)
 			if err != nil {
-				return nil, referenceProblem(err, section.start)
+				history.add(referenceProblem(err, section.start))
 			}
 			out.Write(next)
+		}
+		if history.reason != "" {
+			return nil, &history
 		}
 		return out.Bytes(), nil
 	}
 	next, err := packageref.RewriteFiles(data, files, roots, links)
-	return next, referenceProblem(err, base)
+	if err != nil {
+		return nil, referenceProblem(err, base)
+	}
+	return next, nil
+}
+
+func (p *sourceProblem) add(other *sourceProblem) {
+	if p.reason == "" {
+		p.reason = other.reason
+	} else if !strings.Contains(p.reason, other.reason) {
+		p.reason += "; " + other.reason
+	}
+	p.spans = append(p.spans, other.spans...)
+	p.laterSpans = append(p.laterSpans, other.laterSpans...)
 }
 
 func operationProblem(reason string, data, code []byte, base int) *sourceProblem {

@@ -160,10 +160,10 @@ func TestDeclarativeContextsStillRefuseOperationalReferences(t *testing.T) {
 	}
 }
 
-func TestReleasedHistoryPreservesNonOperationalMentions(t *testing.T) {
+func TestReleasedHistoryPreservesNeutralTextAndCheckoutPaths(t *testing.T) {
 	root, opts := fixture(t)
 	const name = "plugins/orbit/CHANGELOG.md"
-	const history = "## 1.2.3 — 2026-01-09\n\n- The limit `tessl plugin lint` recommended changed.\n- Previously used `.tessl/plugins/upstream/orbit/skills/check/check.sh`.\n- `skills/check` contains the checkout helper.\n"
+	const history = "## 1.2.3 — 2026-01-09\n\n- The Tessl release included new checks.\n- `skills/check` contains the checkout helper.\n"
 	put(t, root, name, history, 0o644)
 	if report, err := Convert(opts); err != nil || !report.Wrote || read(t, root, name) != history {
 		t.Fatalf("released history was not preserved: %+v, %v", report.Blockers, err)

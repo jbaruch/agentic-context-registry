@@ -184,25 +184,9 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 			next.Write(state.Content[prev:change.start])
 			start := next.Len()
 			next.WriteString(change.text)
-			// Excerpts often include unchanged context to make a match unique.
-			// Keep its coordinates on both sides of the changed bytes.
-			old, new := state.Content[change.start:change.end], []byte(change.text)
-			prefix, suffix := 0, 0
-			common := min(len(old), len(new))
-			// Prefer keeping a complete surviving suffix to keeping a
-			// partial prefix, e.g. two "Run" lines reduced to the second.
-			if bytes.HasSuffix(old, new) || bytes.HasSuffix(new, old) {
-				suffix = common
-			}
-			for prefix < common-suffix && old[prefix] == new[prefix] {
-				prefix++
-			}
-			for suffix < common-prefix && old[len(old)-1-suffix] == new[len(new)-1-suffix] {
-				suffix++
-			}
 			origins = append(origins, replacementOrigin{
-				sourceSpan{start + prefix, next.Len() - suffix},
-				change.end - suffix,
+				sourceSpan{change.start, change.end},
+				sourceSpan{start, next.Len()},
 				fmt.Sprintf("%s.replace[%d].after", position, change.index),
 			})
 			prev = change.end
@@ -226,31 +210,116 @@ type reviewedFile struct {
 }
 
 type replacementOrigin struct {
-	sourceSpan      // changed range in the reviewed file, empty for a deletion
-	originalEnd int // original offset at which unchanged source resumes
-	field       string
+	before, after sourceSpan
+	field         string
 }
 
-// A surviving operation is anchored in the original file. A changed operation
-// belongs to the input fields it crosses, including a deletion joining it.
-func (f reviewedFile) locations(original []byte, spans []sourceSpan) ([]int, []string) {
+func (s sourceSpan) touches(other sourceSpan) bool {
+	return s.start < other.end && other.start < s.end ||
+		s.start == s.end && other.start <= s.start && s.start <= other.end
+}
+
+func (s sourceSpan) lines(data []byte) sourceSpan {
+	start := bytes.LastIndexByte(data[:s.start], '\n') + 1
+	end := s.end
+	if end > start && data[end-1] == '\n' {
+		return sourceSpan{start, end}
+	}
+	if newline := bytes.IndexByte(data[end:], '\n'); newline >= 0 {
+		end += newline + 1
+	} else {
+		end = len(data)
+	}
+	return sourceSpan{start, end}
+}
+
+// Compare actual detected operations, not just identical bytes. A deletion can
+// turn an unchanged token into a command, while a broad replacement can carry
+// a complete existing operation on an unchanged interior line.
+func (f reviewedFile) locations(original []byte, spans, originalSpans []sourceSpan) ([]int, []string) {
 	var lines []int
 	var fields []string
 	for _, span := range spans {
-		offset, changed := 0, false
+		if len(f.origins) == 0 {
+			lines = append(lines, sourceLine(original, span.end-1))
+			continue
+		}
+		offset, replaced := 0, false
 		for _, edit := range f.origins {
-			if edit.start >= span.end {
-				break
+			if edit.after.end <= span.start {
+				offset = edit.before.end - edit.after.end
+			} else if edit.after.start < span.end {
+				replaced = true
 			}
-			if edit.end <= span.start {
-				offset = edit.originalEnd - edit.end
+		}
+		mapped := sourceSpan{span.start + offset, span.end + offset}
+		if !replaced && slices.Contains(originalSpans, mapped) {
+			lines = append(lines, sourceLine(original, mapped.end-1))
+			continue
+		}
+
+		context := span.lines(f.content)
+		var edits []replacementOrigin
+		for _, edit := range f.origins {
+			if edit.after.touches(context) {
+				edits = append(edits, edit)
+			}
+		}
+		if len(edits) == 0 {
+			// Edits outside the physical line can change block or section
+			// context. Without a local cause, show the reviewed fields and
+			// the mapped line so the reader can inspect both.
+			edits = f.origins
+			if !replaced {
+				lines = append(lines, sourceLine(original, mapped.end-1))
+			}
+		}
+		var exact, possible []sourceSpan
+		for _, edit := range edits {
+			neighborhood := edit.before.lines(original)
+			for _, prior := range originalSpans {
+				if !prior.touches(neighborhood) ||
+					!bytes.Equal(original[prior.start:prior.end], f.content[span.start:span.end]) {
+					continue
+				}
+				if !slices.Contains(possible, prior) {
+					possible = append(possible, prior)
+				}
+				oldContext := prior.lines(original)
+				if prior.start-oldContext.start == span.start-context.start &&
+					bytes.Equal(original[oldContext.start:oldContext.end], f.content[context.start:context.end]) &&
+					!slices.Contains(exact, prior) {
+					exact = append(exact, prior)
+				}
+			}
+		}
+		matches, fullLine := exact, len(exact) > 0
+		if !fullLine {
+			matches = possible
+		}
+		if len(matches) == 1 {
+			count := 0
+			for _, next := range spans {
+				window := next.lines(f.content)
+				if !bytes.Equal(f.content[next.start:next.end], f.content[span.start:span.end]) ||
+					fullLine && (next.start-window.start != span.start-context.start ||
+						!bytes.Equal(f.content[window.start:window.end], f.content[context.start:context.end])) {
+					continue
+				}
+				if slices.ContainsFunc(edits, func(edit replacementOrigin) bool { return edit.after.touches(window) }) {
+					count++
+				}
+			}
+			if count == 1 {
+				lines = append(lines, sourceLine(original, matches[0].end-1))
 				continue
 			}
-			fields = append(fields, edit.field)
-			changed = true
 		}
-		if !changed {
-			lines = append(lines, sourceLine(original, span.end-1+offset))
+		for _, prior := range possible {
+			lines = append(lines, sourceLine(original, prior.end-1))
+		}
+		for _, edit := range edits {
+			fields = append(fields, edit.field)
 		}
 	}
 	slices.Sort(lines)

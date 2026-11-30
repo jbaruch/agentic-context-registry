@@ -19,6 +19,12 @@ func (e *ReferenceError) Error() string {
 	return fmt.Sprintf("owned reference %q %s", e.token, e.Reason)
 }
 
+// Keep the first-error diagnostic for callers that don't need positions.
+type referenceErrors []error
+
+func (e referenceErrors) Error() string   { return e[0].Error() }
+func (e referenceErrors) Unwrap() []error { return e }
+
 // RewriteFiles rewrites only complete, declared file paths at the same token
 // boundaries used by native realization. Roots identify owned but unsupported
 // paths: missing files, directory references and dynamic suffixes must refuse.
@@ -27,12 +33,16 @@ func (e *ReferenceError) Error() string {
 // destinations in checkout documentation that will not be installed.
 func RewriteFiles(content []byte, files map[string]string, roots []string, checkoutLinks map[string]bool) ([]byte, error) {
 	result := make([]byte, 0, len(content))
+	var problems referenceErrors
 	scanner := newReferenceScanner(content)
 	for scanner.index < len(content) {
 		// Inspect every unsupported position, including emphasis, redirections
 		// and quoted interiors. A longer foreign path or URL is not owned.
 		if !scanner.atReferenceStart() && scanner.index > 0 && !pathByte(content[scanner.index-1]) && ownedPrefix(content[scanner.index:], roots) && !inURL(content, scanner.index) {
-			return nil, unresolvedReference(content, scanner.index, "is in an unsupported context; the file requires manual migration")
+			ref := unresolvedReference(content, scanner.index, "is in an unsupported context; the file requires manual migration")
+			problems = append(problems, ref)
+			scanner.consume(ref.End - scanner.index)
+			continue
 		}
 		if scanner.atReferenceStart() {
 			rest := content[scanner.index:]
@@ -53,7 +63,10 @@ func RewriteFiles(content []byte, files map[string]string, roots []string, check
 					next, exists = old, true
 				}
 				if !exists || end < len(token) && !pathTerminator(token[end]) {
-					return nil, unresolvedReference(content, scanner.index+carried, "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration")
+					ref := unresolvedReference(content, scanner.index+carried, "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration")
+					problems = append(problems, ref)
+					scanner.consume(ref.End - scanner.index)
+					continue
 				}
 				result = append(result, rest[:carried]...)
 				result = append(result, next...)
@@ -64,7 +77,14 @@ func RewriteFiles(content []byte, files map[string]string, roots []string, check
 		result = append(result, content[scanner.index])
 		scanner.consume(1)
 	}
-	return result, nil
+	switch len(problems) {
+	case 0:
+		return result, nil
+	case 1:
+		return nil, problems[0]
+	default:
+		return nil, problems
+	}
 }
 
 func pathByte(b byte) bool {
@@ -75,7 +95,9 @@ func pathTerminator(b byte) bool {
 }
 
 func unresolvedReference(content []byte, start int, reason string) *ReferenceError {
-	end := start
+	// An owned path can begin with punctuation that is normally a token
+	// terminator. Include that byte so the scanner always makes progress.
+	end := start + 1
 	for end < len(content) && (pathByte(content[end]) || !pathTerminator(content[end])) {
 		end++
 	}
@@ -95,7 +117,7 @@ func boundedToken(token []byte) string {
 func ownedPrefix(token []byte, roots []string) bool {
 	for _, root := range roots {
 		root = strings.TrimSuffix(root, "/")
-		if bytes.HasPrefix(token, []byte(root)) && (len(token) == len(root) || token[len(root)] == '/' || !pathByte(token[len(root)])) {
+		if root != "" && bytes.HasPrefix(token, []byte(root)) && (len(token) == len(root) || token[len(root)] == '/' || !pathByte(token[len(root)])) {
 			return true
 		}
 	}

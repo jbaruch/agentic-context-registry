@@ -26,7 +26,7 @@ The enclosing Git checkout is the output boundary; outside Git, the selected dir
 Clean conversion supports these deterministic changes:
 
 - Rewrite complete references to files in declared skill trees into repository-relative paths, including owned `.tessl/plugins/<source-identity>/...` references and cross-skill links. An exact canonical skill root with a trailing slash is also supported. Missing files, partial legacy mounts, other directory-only references, dynamic suffixes, opaque structured contexts and other unsupported owned paths refuse. Standalone rule and hook paths have no native path contract. Literal links to declared rule files in the non-shipped package README can remain as checkout links. Hook paths use the shared closed parser; owned runtime paths in hook arguments still refuse. Foreign references and attribution stay unchanged.
-- Keep the root `.gitignore` as ignore data. Preserve fleet-stamped CHANGELOG history through the source version verbatim. Inline code in a recognized historical prose role can remain a mention. Check code blocks and other inline spans, including spans split across lines, and refuse unresolved or ambiguous legacy operations rather than rewriting stamped history. Exact paths that still exist in the checkout can stay. Scan unreleased sections normally. Preserve existing checkout paths in the root `pyrightconfig.json` JSON `include` array without treating them as native mounts. Preserve a declared rule's activation globs in the manifest and its natural-language condition in the rule body, where native adapters can read it after removing the original frontmatter. Check the generated condition separately from the authored body.
+- Keep the root `.gitignore` as ignore data. Scan stamped CHANGELOG sections through the source version literally, including prose, quotes and code. Leave their bytes alone unless reviewed input changes them. Exact paths that still resolve in the checkout can stay. Refuse unresolved legacy references unless reviewed input replaces them or explicitly [archives obsolete records](#archive-an-obsolete-changelog-record). Scan unreleased sections normally. Preserve existing checkout paths in the root `pyrightconfig.json` JSON `include` array without treating them as native mounts. Preserve a declared rule's activation globs in the manifest and its natural-language condition in the rule body, where native adapters can read it after removing the original frontmatter. Check the generated condition separately from the authored body.
 - Retire only the selected `.tessl-plugin/plugin.json`, `tile.json`, `.tesslignore` and `.tileignore` files when present. Empty directories stay. Retired ignore entries are listed in notes with literal, directory and simple-glob matches against the publication inventory; other ignore syntax needs review against the complete `publishedFiles` list. Original name, repository, homepage, author and license metadata becomes comments in the distributed manifest. Root agent instructions, consumer `tessl.json`, install state, foreign installed content and unrelated files stay untouched.
 - Preserve source permission bits, including executable status. A planned fresh regular file with mode `000` refuses as `unsupported_file_mode` before a successful plan or any writes: ACR cannot preserve verification access on the new inode. The original source stays intact. Unchanged readable `000` files in deterministic conversion and intentional deletion of readable `000` metadata remain supported. Ordinary read-only files and traversable read-only directories remain supported. Publication normalizes permissions through Git to executable `0755` and ordinary `0644`; installation and native materialization preserve those statuses. No consumer `chmod` or interpreter-prefix repair is required.
 - Preserve license and notice bytes. Regular root files with one of the [twelve exact, case-sensitive names](package-manifest.md#published-files) ship automatically. Rename other spellings to a supported name or carry them inside a declared artifact. Conversion protects exact, dot-suffixed and hyphen-suffixed `LICENSE`, `LICENCE`, `COPYING`, `UNLICENSE`, `NOTICE`, `COPYRIGHT` and `AUTHORS` names (case insensitive) at every depth, including the repository and selected-package roots. A protected notice outside the published inventory still blocks clean conversion with its path.
@@ -99,19 +99,44 @@ content. JSON marks these changes with `redacted: true`. Refusals identify
 each blocked file and its next action. Source lines refer to the original
 checkout even if a replacement added or removed lines. For operations created
 by a replacement, the report names the affected `edits[i].replace[j].after`
-fields instead (the JSON `inputFields` list). A decoded rule condition points
-to its non-editable frontmatter field, even when the same rule also has
+fields instead (the JSON `inputFields` list). When the same finding cannot be
+traced uniquely, the report names both the possible source lines and the
+reviewed fields. A decoded rule condition points to its non-editable
+frontmatter field, even when the same rule also has
 editable body blockers. Input diagnostics do not print edit text. The receipt
 records only the input digest, not its path or contents.
 ACR runs its ordinary checks on replacements, so unresolved operations still
 block writes. Whether a reviewed change is behaviorally correct remains a
 decision for the package owner.
 
+#### Archive an obsolete CHANGELOG record
+
+Update or remove any guidance that readers should still follow. To keep an
+obsolete record verbatim, use the same digest-bound replacement, selecting
+complete original lines within one stamped release. Do not include the heading.
+Only a non-executable `CHANGELOG.md` at the selected package root that is not
+part of the published inventory supports this form.
+
+For example, one entry in `replace` could be:
+
+```json
+{
+  "before": "Used `tessl update` in that release.\n",
+  "after": "\nHistorical Tessl record — not current instructions\n\n```text\nUsed `tessl update` in that release.\n```\n\n"
+}
+```
+
+Keep the excerpt byte-for-byte inside the fence. Use LF or CRLF for the wrapper.
+If the final original line has no line ending, add one before the closing fence.
+The excerpt cannot close the fence. A label already in the source grants no
+exemption. ACR checks the rest of the changelog and reports the archived source
+lines without including their text.
+
 ### Custom-code limitation
 
 This initial deterministic implementation does **not** complete issue #117's untouched-Good-OSS-Citizen acceptance. Custom operations that read/write Tessl configuration, declare or resolve dependencies, build installed paths dynamically, or change Tessl-backed review policy return `unsupported_semantic_conversion` with actionable paths before writes. The converter detects literal Tessl operations; it cannot infer arbitrary program behavior or port obfuscated/dynamically synthesized code. Historical Tessl mentions and research URLs are not by themselves executable dependencies.
 
-Explicit `.tessl-plugin` directory components in runtime/support files, templates, tests, executable files and hook arguments require manual migration even when `plugin.json` is joined separately or paths use Windows separators. Markdown instructions receive the same check on the code a reader copies and runs: fenced code blocks, indented code blocks and inline code spans holding a command with arguments. Surrounding prose, links, single-name spans such as `.tessl-plugin` and recognized legal notices retain their existing literal-operation checks; a historical directory mention alone does not widen that scope. Code inside block quotes or raw HTML is not classified. These dependencies refuse before writes and need manual migration.
+Explicit `.tessl-plugin` directory components in runtime/support files, templates, tests, executable files and hook arguments require manual migration even when `plugin.json` is joined separately or paths use Windows separators. Outside stamped CHANGELOG sections, the Markdown-specific directory check covers fenced code blocks, indented code blocks and inline spans holding a command with arguments. It does not project code from block quotes or raw HTML. Those contexts, surrounding prose, links, single-name spans such as `.tessl-plugin` and recognized legal notices still receive the ordinary literal-operation checks. These dependencies refuse before writes and need manual migration.
 
 GOC's original install-gate reads its installed plugin version, writes dependency state while preserving pins, installs templates and coordinates rollback. Its preflight/commit helpers and review workflows also depend on Tessl state and policy. Substituting path strings cannot preserve those semantics. Manual migration needs a replacement review policy and positive end-to-end tests. A GOC refusal proves this boundary, not successful GOC migration.
 
