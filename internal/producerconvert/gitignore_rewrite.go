@@ -73,7 +73,7 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 	retained.WriteString(before[end:])
 
 	rules := parseIgnoreRules(name, before)
-	facts, err := readIgnoreCheckout(root)
+	facts, err := readIgnoreCheckout(root, rules)
 	if err != nil {
 		return "", Blocker{}, err
 	}
@@ -89,11 +89,6 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 		modes = append(modes, mode)
 	}
 
-	if facts.git {
-		if err := verifyLiveLockDecision(root, name, before, rules, modes[0]); err != nil {
-			return "", Blocker{}, err
-		}
-	}
 	for i, mode := range modes {
 		winner := mode.nestedLockBlocker()
 		if !winner.ignored() {
@@ -111,8 +106,8 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 		} else {
 			other = modes[1-i]
 		}
-		if other.folded && guard.Path == "" && other.lock(rules, false).ignored() {
-			guard, err = facts.lockAlias(root)
+		if guard.Path == "" && !other.nestedLockBlocker().ignored() {
+			guard, err = facts.lockSpellingBlocker(root, other.folded, other.lock(rules, false).ignored())
 			if err != nil {
 				return "", Blocker{}, err
 			}
@@ -133,13 +128,12 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 	if len(after) >= gitPatternFileLimit {
 		return "", Blocker{Path: name, Reason: sizeReason}, nil
 	}
-	for _, mode := range modes {
-		// A shared tail always contains the lock exception. It can reach
-		// folded aliases even when a nested rule already admits the lock.
-		if mode.folded && len(tail) != 0 {
-			if conflict, err := facts.lockAlias(root); err != nil || conflict.Path != "" {
-				return "", conflict, err
-			}
+	if conflict, err := facts.lockSpellingBlocker(root, !facts.git || facts.folded, len(tail) != 0); err != nil || conflict.Path != "" {
+		return "", conflict, err
+	}
+	if facts.git {
+		if err := verifyLiveLockDecision(root, name, before, rules, modes[0]); err != nil {
+			return "", Blocker{}, err
 		}
 	}
 	return after, Blocker{}, nil

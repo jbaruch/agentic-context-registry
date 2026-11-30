@@ -11,77 +11,115 @@ import (
 )
 
 type ignoreCheckout struct {
-	git    bool
-	folded bool
-	index  string
+	git              bool
+	folded           bool
+	index            string
+	nestedSource     string
+	nested           []ignoreRule
+	nestedIndexAlias string
+	lockSpelling     string
 }
 
-func readIgnoreCheckout(root *os.Root) (ignoreCheckout, error) {
+func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, error) {
+	var c ignoreCheckout
 	metadata, err := gitIgnoreMetadata(root)
-	if err != nil || metadata == nil {
-		return ignoreCheckout{}, err
-	}
-	config, err := runGitIgnoreQuery(root, "config", "--type=bool", "--get", "core.ignoreCase")
 	if err != nil {
-		return ignoreCheckout{}, err
+		return c, err
 	}
-	if string(config) != "" && string(config) != "false\n" && string(config) != "true\n" {
-		return ignoreCheckout{}, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
+	if metadata != nil {
+		config, err := runGitIgnoreQuery(root, "config", "--type=bool", "--get", "core.ignoreCase")
+		if err != nil {
+			return c, err
+		}
+		if string(config) != "" && string(config) != "false\n" && string(config) != "true\n" {
+			return c, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
+		}
+		index, err := runGitIgnoreQuery(root, "ls-files", "--cached", "--stage", "-t", "-z", "--",
+			":(top,literal,icase)"+agentsIgnoreFile, ":(top,literal,icase)"+agentsLockFile)
+		if err != nil {
+			return c, err
+		}
+		c.git, c.folded, c.index = true, string(config) == "true\n", string(index)
 	}
-	index, err := runGitIgnoreQuery(root, "ls-files", "--cached", "--stage", "-t", "-z", "--",
-		":(top,literal,icase)"+agentsIgnoreFile, ":(top,literal,icase)"+agentsLockFile)
-	return ignoreCheckout{git: true, folded: string(config) == "true\n", index: string(index)}, err
-}
 
-func (c ignoreCheckout) mode(root *os.Root, rules []ignoreRule, folded bool) (agentsIgnoreMode, Blocker, error) {
-	mode := agentsIgnoreMode{folded: folded}
-	pruned := mode.parent(rules).ignored()
-	exists, err := c.nestedOnDisk(root)
-	if err != nil {
-		return mode, Blocker{}, err
-	}
-	if exists && pruned {
-		return mode, Blocker{Path: agentsIgnoreFile, Reason: nestedAgentsIgnoreReason}, nil
-	}
-	if exists {
-		data, err := readState(root, agentsIgnoreFile)
+	if err := checkParents(root, agentsIgnoreFile); err == nil {
+		parent, err := ignorePathSpelling(root, agentsDir)
 		if err != nil {
-			return mode, Blocker{}, err
+			return c, err
 		}
-		mode.nested, err = externalIgnoreRules(agentsIgnoreFile, data.Content)
+		if parent == "" {
+			return c, refuse("source_changed", agentsDir, "directory changed during ignore lookup; rerun the dry-run")
+		}
+		c.nestedSource, err = ignorePathSpelling(root, path.Join(parent, ".gitignore"))
 		if err != nil {
-			return mode, Blocker{}, err
+			return c, err
 		}
+		c.lockSpelling, err = ignorePathSpelling(root, path.Join(parent, agentsLockName))
+		if err != nil {
+			return c, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return c, err
 	}
+	// A source in a pruned scope is a reopening blocker. It does not
+	// contribute rules to a plan and does not have to be opened.
+	active := !ignoreWinner(rules, agentsDir, true, c.folded).ignored()
+	if !c.git {
+		active = active && !ignoreWinner(rules, agentsDir, true, true).ignored()
+	}
+	if c.nestedSource != "" {
+		if !active {
+			return c, nil
+		}
+		state, err := readState(root, c.nestedSource)
+		if err != nil {
+			return c, err
+		}
+		c.nested, err = externalIgnoreRules(c.nestedSource, state.Content)
+		return c, err
+	}
+
 	for entry := range strings.SplitSeq(c.index, "\x00") {
 		meta, name, ok := strings.Cut(entry, "\t")
-		if !ok || !(name == agentsIgnoreFile || folded && ignoreEqualFold(name, agentsIgnoreFile)) {
+		if !ok || !ignoreEqualFold(name, agentsIgnoreFile) {
 			continue
 		}
-		if pruned {
-			// Keep the conservative guard for every potentially newly
-			// activated nested source, including folded index aliases.
-			return mode, Blocker{Path: name, Reason: nestedAgentsIgnoreReason}, nil
-		}
 		// Git's index-only fallback uses a byte-exact skip-worktree
-		// entry. A normal unstaged deletion does not load its blob.
-		if exists || name != agentsIgnoreFile {
+		// entry. A folded alias is only a reopening guard, not a source.
+		if name != agentsIgnoreFile {
+			c.nestedIndexAlias = name
 			continue
 		}
 		fields := strings.Fields(meta)
 		if len(fields) != 4 {
-			return mode, Blocker{}, fmt.Errorf("invalid nested ignore index entry; check the checkout's index")
+			return c, fmt.Errorf("invalid nested ignore index entry; check the checkout's index")
 		}
 		if fields[0] != "S" || fields[3] != "0" || !strings.HasPrefix(fields[1], "100") {
 			continue
 		}
+		c.nestedSource = name
+		if !active {
+			return c, nil
+		}
 		data, err := runGitIgnoreQuery(root, "cat-file", "blob", fields[2])
 		if err != nil {
-			return mode, Blocker{}, err
+			return c, err
 		}
-		mode.nested, err = externalIgnoreRules(name, data)
-		if err != nil {
-			return mode, Blocker{}, err
+		c.nested, err = externalIgnoreRules(name, data)
+		return c, err
+	}
+	return c, nil
+}
+
+func (c ignoreCheckout) mode(root *os.Root, rules []ignoreRule, folded bool) (agentsIgnoreMode, Blocker, error) {
+	mode := agentsIgnoreMode{folded: folded, nested: c.nested}
+	pruned := mode.parent(rules).ignored()
+	if pruned {
+		if c.nestedSource != "" {
+			return mode, Blocker{Path: c.nestedSource, Reason: nestedAgentsIgnoreReason}, nil
+		}
+		if folded && c.nestedIndexAlias != "" {
+			return mode, Blocker{Path: c.nestedIndexAlias, Reason: nestedAgentsIgnoreReason}, nil
 		}
 	}
 	if mode.nestedLockBlocker().ignored() {
@@ -124,50 +162,58 @@ func unresolvedLock(mode agentsIgnoreMode, rootRules []ignoreRule) bool {
 	return mode.lock(rootRules, false).line == 0 || mode.lock(rootRules, true).line == 0
 }
 
-func (c ignoreCheckout) nestedOnDisk(root *os.Root) (bool, error) {
-	if !c.git {
-		// A standalone archive has no checkout spelling resolution. Use
-		// the authored entries, independent of the host filesystem's fold.
-		for _, name := range []string{agentsDir, agentsIgnoreFile} {
-			entries, err := fs.ReadDir(root.FS(), path.Dir(name))
-			if err != nil {
-				return false, err
-			}
-			found := false
-			for _, entry := range entries {
-				if entry.Name() == path.Base(name) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false, nil
-			}
-			if name == agentsDir {
-				if err := checkParents(root, agentsIgnoreFile); err != nil {
-					return false, err
-				}
-			}
-		}
-		return true, nil
-	}
-	if err := checkParents(root, agentsIgnoreFile); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	_, err := root.Lstat(agentsIgnoreFile)
+// Look up the requested spelling natively first. A distinct entry that only
+// matches under Git's pattern folding is not the file the filesystem opens.
+func ignorePathSpelling(root *os.Root, name string) (string, error) {
+	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect nested %s: %w", agentsIgnoreFile, err)
+		return "", fmt.Errorf("inspect %s for ignore evaluation: %w", name, err)
 	}
-	return true, nil
+	dir, base := path.Split(name)
+	entries, err := fs.ReadDir(root.FS(), path.Dir(name))
+	if err != nil {
+		return "", fmt.Errorf("inspect spelling of %s: %w", name, err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == base {
+			return name, nil
+		}
+	}
+	for _, entry := range entries {
+		if !ignoreEqualFold(entry.Name(), base) {
+			continue
+		}
+		authored, err := entry.Info()
+		if err != nil {
+			return "", fmt.Errorf("inspect spelling of %s: %w", name, err)
+		}
+		if os.SameFile(info, authored) {
+			return dir + entry.Name(), nil
+		}
+	}
+	return "", refuse("source_changed", name, "cannot establish the spelling reached by native lookup; restore the canonical spelling and rerun the dry-run")
 }
 
-func (c ignoreCheckout) lockAlias(root *os.Root) (Blocker, error) {
+func (c ignoreCheckout) lockSpellingBlocker(root *os.Root, folded, hasTail bool) (Blocker, error) {
+	// Pattern folding can widen a new exception to a distinct path. Keep
+	// this guard even when the effective source already admits the lock.
+	if folded && hasTail {
+		if conflict, err := c.foldedLockAlias(root); err != nil || conflict.Path != "" {
+			return conflict, err
+		}
+	}
+	// Successful lowercase lookup does not establish the path that an
+	// ordinary git add records, even when no new exception is needed.
+	if c.lockSpelling != "" && c.lockSpelling != agentsLockFile {
+		return Blocker{Path: c.lockSpelling, Reason: "Git can traverse this spelling instead of .agents/registry.lock; restore the canonical path spelling and rerun the dry-run"}, nil
+	}
+	return Blocker{}, nil
+}
+
+func (c ignoreCheckout) foldedLockAlias(root *os.Root) (Blocker, error) {
 	for entry := range strings.SplitSeq(c.index, "\x00") {
 		_, name, _ := strings.Cut(entry, "\t")
 		if name != agentsLockFile && ignoreEqualFold(name, agentsLockFile) {

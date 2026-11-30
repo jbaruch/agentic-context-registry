@@ -482,7 +482,7 @@ func TestCleanConversionChecksEffectiveGitCase(t *testing.T) {
 				pathname, reason := ".AGENTS", "case-insensitive ignore rules"
 				if _, err := os.Lstat(filepath.Join(root, agentsIgnoreFile)); err == nil {
 					// On a case-folding filesystem even a lowercase lookup finds the file.
-					pathname, reason = agentsIgnoreFile, "activate this nested ignore file"
+					pathname, reason = ".AGENTS/.gitignore", "activate this nested ignore file"
 				} else if !errors.Is(err, os.ErrNotExist) {
 					t.Fatal(err)
 				}
