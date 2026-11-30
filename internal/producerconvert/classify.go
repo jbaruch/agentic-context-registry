@@ -17,16 +17,17 @@ const (
 	shellGap    = `(?:[ \t]|\\\r?\n)`
 	wordEnd     = `[\s;&|()<>\x60]|$`
 	shellWord   = `(?:[^\s;&|()<>\x60"']|"[^"\r\n]*"|'[^'\r\n]*')+`
-	assignments = `(?:[A-Za-z_][A-Za-z0-9_]*=(?:` + shellWord + `)?` + shellGap + `+)*`
+	assignment  = `[A-Za-z_][A-Za-z0-9_]*=`
+	assignments = `(?:` + assignment + `(?:` + shellWord + `)?` + shellGap + `+)*`
 	pathPrefix  = `(?:[^\s;&|()<>\x60"'=]*/)?`
 	shellFlags  = `(?:--?[^\s;&|()<>]+` + shellGap + `+)*`
 	shellStart  = `(?:^|[;&|()\x60]|\b(?:then|do|if)` + shellGap + `+)` + shellGap + `*`
 )
 
 var (
-	// At a shell command boundary, ! still runs the pipeline and env -u
-	// consumes a separate operand. Neither token is the executable.
-	commandPosition = regexp.MustCompile(`(?m)(?:` + shellStart + `(?:!` + shellGap + `+)?` +
+	// Mixed prose, code and configuration still use conservative text checks.
+	// Shell sources have their own command-position scan.
+	textCommandPosition = regexp.MustCompile(`(?m)(?:` + shellStart + `(?:!` + shellGap + `+)?` +
 		`(?:env` + shellGap + `+` + shellFlags + `-u` + shellGap + `+` + shellWord + shellGap + `+` + shellFlags + `)?` +
 		`|\b(?:exec|command|env|sudo)` + shellGap + `+` + shellFlags + `)` + shellGap + `*` + assignments + pathPrefix +
 		`(tessl)(?:[\s;&|()<>]|$|\\\r?\n)|"(?:[^"\r\n]*/)?(tessl)"|'(?:[^'\r\n]*/)?(tessl)'`)
@@ -70,7 +71,7 @@ func metadataOffsets(data []byte) []int {
 
 func runtimeSemanticOperation(data []byte) bool {
 	data = publicRepositoryURLs.ReplaceAll(data, nil)
-	if commandPosition.Match(data) || knownCommand.Match(data) || len(metadataOffsets(data)) != 0 {
+	if textCommandPosition.Match(data) || knownCommand.Match(data) || len(metadataOffsets(data)) != 0 {
 		return true
 	}
 	for _, rule := range statePatterns {
@@ -98,20 +99,26 @@ func commandReason(tail []byte) string {
 	}
 	words := commandWords.FindSubmatchIndex(tail)
 	if words == nil {
-		return "Tessl invocation has no established ACR command contract"
+		return unknownInvocation
 	}
-	command := strings.ToLower(string(tail[words[2]:words[3]]))
+	command := string(tail[words[2]:words[3]])
 	subcommand := ""
 	if words[4] >= 0 {
-		subcommand = strings.ToLower(string(tail[words[4]:words[5]]))
+		subcommand = string(tail[words[4]:words[5]])
 	}
+	target := bytes.TrimLeft(tail[words[1]:], " \t")
+	if bytes.HasPrefix(target, []byte("-- ")) || bytes.HasPrefix(target, []byte("--\t")) {
+		target = bytes.TrimLeft(target[2:], " \t")
+	}
+	return operationReason(command, subcommand, targetWord.Find(target))
+}
+
+const unknownInvocation = "Tessl invocation has no established ACR command contract"
+
+func operationReason(command, subcommand string, target []byte) string {
+	command, subcommand = strings.ToLower(command), strings.ToLower(subcommand)
 	switch {
 	case command == "plugin" && subcommand == "lint":
-		target := bytes.TrimLeft(tail[words[1]:], " \t")
-		if bytes.HasPrefix(target, []byte("-- ")) || bytes.HasPrefix(target, []byte("--\t")) {
-			target = bytes.TrimLeft(target[2:], " \t")
-		}
-		target = targetWord.Find(target)
 		if bytes.ContainsAny(target, "$*?{") || bytes.HasPrefix(target, []byte("~")) {
 			return "Tessl plugin lint has an unresolved validation target"
 		}
@@ -137,17 +144,25 @@ func commandReason(tail []byte) string {
 	}
 }
 
-// Match on a masked copy, retaining original offsets for source locations.
-func semanticRefusal(data []byte, metadata []sourceSpan) string {
-	findings := map[int]string{}
-	for _, pattern := range []*regexp.Regexp{commandPosition, knownCommand, otherCommand} {
+func textCommandRefusals(data []byte, start int, findings map[int]string) {
+	for _, pattern := range []*regexp.Regexp{textCommandPosition, knownCommand, otherCommand} {
 		for _, match := range pattern.FindAllSubmatchIndex(data, -1) {
 			for i := 2; i < len(match); i += 2 {
 				if at := match[i]; at >= 0 {
-					findings[at] = commandReason(data[at:])
+					findings[start+at] = commandReason(data[at:])
 				}
 			}
 		}
+	}
+}
+
+// Match on a masked copy, retaining original offsets for source locations.
+func semanticRefusal(data []byte, metadata []sourceSpan, shell bool) string {
+	findings := map[int]string{}
+	if shell {
+		shellCommandRefusals(data, findings)
+	} else {
+		textCommandRefusals(data, 0, findings)
 	}
 	for _, rule := range statePatterns {
 		for _, match := range rule.pattern.FindAllIndex(data, -1) {

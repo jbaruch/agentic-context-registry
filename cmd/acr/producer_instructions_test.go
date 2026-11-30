@@ -23,7 +23,20 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 	const provenance = "Originally distributed with [`tessl`](https://github.com/example/orbit).\n"
 	const guide = provenance + "\nRun `tessl plugin lint` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n"
 	const wantGuide = provenance + "\nRun `acr validate .` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `acr validate .` from the root of the checkout containing this file.\n"
-	const script = "#!/bin/sh\n\n# Previous bootstrap used tessl install example/tools\nprintf '%s\\n' ! /usr/local/bin/tessl\nprintf '%s\\n' env -u QA_DEMO tessl\n"
+	const script = `#!/bin/sh
+
+# Previous bootstrap used tessl install example/tools
+: > "$ACR_STATE_HOME/fixture-was-run"
+printf '%s\n' ! /usr/local/bin/tessl
+printf '%s\n' env -u QA_DEMO tessl
+printf '%s\n' '; ! /usr/local/bin/tessl frobnicate'
+printf '%s\n' '; env -u QA_DEMO tessl frobnicate'
+printf '%s\n' "escaped \" quote; env -u QA_DEMO tessl install example/tools"
+printf '%s\n' 'first line
+env -u QA_DEMO tessl frobnicate'
+env -u FIRST -u tessl /usr/bin/printf '%s' fixture
+exec /usr/bin/env -u FIRST -u 'tessl' /usr/bin/printf '%s' fixture
+`
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
 		name, before, after string
@@ -55,10 +68,17 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 		return response.Result
 	}
 	before := snapshotProjectTree(t, root)
+	stateBefore := snapshotProjectTree(t, state)
 	preview := run(true)
 	assertTreeUnchanged(t, before, root, "local validation preview")
+	assertTreeUnchanged(t, stateBefore, state, "local validation preview left no local state")
 	applied := run(false)
-	if preview.Wrote || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+	if _, err := os.Stat(filepath.Join(state, "fixture-was-run")); !os.IsNotExist(err) {
+		t.Fatalf("fixture execution marker: %v", err)
+	}
+	if preview.Wrote || !applied.Wrote || len(preview.Blockers)+len(applied.Blockers) != 0 ||
+		!reflect.DeepEqual(preview.Changes, applied.Changes) || !slices.Equal(preview.PublishedFiles, applied.PublishedFiles) ||
+		!slices.Contains(applied.PublishedFiles, "skills/check/run.sh") {
 		t.Fatalf("preview and apply disagree: preview=%+v applied=%+v", preview, applied)
 	}
 	for _, file := range files {
@@ -138,6 +158,11 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 	}{
 		{"env wrapper", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"env unset operand", "skills/check/helper.sh", "#!/bin/sh\nenv -u QA_DEMO tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"repeated env unset operands", "skills/check/helper.sh", "#!/bin/sh\nenv -u FIRST -u SECOND tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"absolute env with an unset operand", "skills/check/helper.sh", "#!/bin/sh\n/usr/bin/env -u QA_DEMO tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"exec env with an unset operand", "skills/check/helper.sh", "#!/bin/sh\nexec env -u QA_DEMO tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"negated wrapper chain after a literal separator", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' '; fixture'; ! exec /usr/bin/env -u 'tessl' --unset SECOND -- MODE=demo /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
+		{"continued wrapper chain", "skills/check/helper.sh", "#!/bin/sh\r\ncommand env -u FIRST \\\r\n -u SECOND tessl frobnicate\r\n", "line 3: " + custom, 0o755},
 		{"multiple wrappers with literal assignment", "skills/check/helper.sh", "#!/bin/sh\nexec env -i MODE='demo package' /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"absolute executable", "skills/check/helper.sh", "#!/bin/sh\n/usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"negated absolute executable", "skills/check/helper.sh", "#!/bin/sh\n! /usr/local/bin/tessl frobnicate\n", "line 2: " + custom, 0o755},
@@ -145,6 +170,8 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"wrapped supported operation", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
+		{"literal substitution", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' \"$(tessl frobnicate)\"\n", "line 2: " + custom, 0o755},
+		{"literal shell passed to an interpreter", "skills/check/helper.sh", "#!/bin/sh\nsh -c 'tessl frobnicate'\n", "line 2: " + custom, 0o755},
 		{"foreign root", "README.md", "# Demo\n\nHere, the repository refers to a separate Tessl demo clone.\n\nFrom the repository root:\n\n```sh\ntessl plugin lint .\n```\n", "line 8: " + unsupported, 0o644},
 		{"foreign root inline", "README.md", "First switch to the demo checkout.\n\nRun `tessl plugin lint` from the checkout root.\n", "line 3: " + unsupported, 0o644},
 		{"foreign root defined later", "README.md", "Run `tessl plugin lint .` from the repository root.\n\nHere the repository root is a separate demo clone, not this checkout.\n", "line 1: " + unsupported, 0o644},

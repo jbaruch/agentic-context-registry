@@ -30,7 +30,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	}
 	mask(check[include.start:include.end])
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
-	shell := runtime && !notice && (bytes.HasPrefix(data, []byte("#!/bin/sh\n")) || bytes.HasPrefix(data, []byte("#!/bin/sh\r\n")))
+	shell := runtime && !notice && (path.Ext(name) == ".sh" || bytes.HasPrefix(data, []byte("#!/bin/sh\n")) || bytes.HasPrefix(data, []byte("#!/bin/sh\r\n")))
 	if shell {
 		offset := 0
 		for line := range bytes.SplitSeq(data, []byte("\n")) {
@@ -60,7 +60,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 			}
 		})
 	}
-	if reason := semanticRefusal(check, metadata); reason != "" {
+	if reason := semanticRefusal(check, metadata, shell); reason != "" {
 		return data, reason
 	}
 	if len(edits) == 0 {
