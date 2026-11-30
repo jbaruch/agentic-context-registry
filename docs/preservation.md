@@ -57,9 +57,9 @@ The TOML dependency is pinned to v2.4.3. Weekly Go module Renovate updates are t
 
 ## Ownership transitions and removal
 
-Promotion returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file.
+Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file.
 
-Removing the final package from a shared target writes back only unmanaged content and drops the ledger target. A changed generated-only target can take the same path when the compiler proves the exact observed hash, intact managed regions, and nonempty preserved content. An unchanged untracked generated-only target can still be deleted as wholly owned. A tracked target is retained when ownership is dropped, regardless of its former ownership state.
+Removing the final package from a shared target writes back only unmanaged content and drops the ledger target. A changed generated-only target can take the same path when the compiler proves the exact observed hash, intact managed regions, and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged untracked generated-only target can still be deleted as wholly owned. A tracked target is retained when ownership is dropped, regardless of its former ownership state.
 
 Dry-run reports `promote`, `demote`, `remove`, and Git-exclusion changes without writing. Apply performs the file, ledger, and exclusion changes in one rollback-capable transaction.
 

@@ -125,7 +125,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		candidateFile = &adapter.CandidateFile{Path: target.Path, Content: candidate.Bytes(), Mode: fs.FileMode(mode), Ownership: candidateOwnership}
 	}
 	compilation := adapter.SharedCompilation{Action: action, Candidate: candidateFile, Managed: managed, Proof: proof}
-	if promoted {
+	if promoted && action == realize.ActionEnsure {
 		compilation.Notices = []adapter.Notice{{
 			Code: "shared_file_requires_commit", Path: target.Path,
 			Message: "commit the now-authoritative shared file; ACR did not stage it",

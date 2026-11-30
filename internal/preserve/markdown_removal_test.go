@@ -44,6 +44,40 @@ func TestMarkdownFinalRemovalTransitionsToUnmanaged(t *testing.T) {
 	}
 }
 
+func TestMarkdownPromotedFinalRemovalOmitsCommitNotice(t *testing.T) {
+	t.Parallel()
+
+	const path = "AGENTS.md"
+	initial := compileMissingMarkdown(t, testMarkdownInsertion("rule-a", "managed\n"))
+	previous := markdownTarget(path, initial.Candidate.Content, realize.OwnershipGenerated, initial.Managed)
+	human := []byte("user notes\r\nno trailing newline")
+	content := append(bytes.Clone(initial.Candidate.Content), human...)
+	observed := observedFile(path, content)
+	observed.Mode = 0o640
+
+	removed, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+		Target: adapter.SharedTarget{Path: path, Observed: &observed, Previous: &previous},
+	})
+	if err != nil {
+		t.Fatalf("CompileMarkdown() error = %v", err)
+	}
+	if removed.Action != realize.ActionRemove || removed.Candidate == nil {
+		t.Fatalf("removal = %#v, want a final removal with a candidate", removed)
+	}
+	if len(removed.Notices) != 0 {
+		t.Errorf("notices = %#v, want none on removal", removed.Notices)
+	}
+	if got := removed.Candidate; got.Ownership != realize.OwnershipUnmanaged || got.Mode != observed.Mode || !bytes.Equal(got.Content, human) {
+		t.Errorf("candidate = %#v, want unmanaged content %q with mode %v", got, human, observed.Mode)
+	}
+	if proof := removed.Proof; !proof.ManagedIntact || proof.ObservedHash != observed.Hash || len(proof.PreservedContent) != 1 || !bytes.Equal(proof.PreservedContent[0], human) {
+		t.Errorf("proof = %#v, want intact managed content, observed hash %q, and preserved bytes %q", proof, observed.Hash, human)
+	}
+	if len(removed.Managed) != 0 {
+		t.Errorf("managed results = %#v, want none on final removal", removed.Managed)
+	}
+}
+
 // TestMarkdownRemovalKeepsSharedOwnershipWhileBlocksRemain keeps the
 // transition scoped to the final removal.
 func TestMarkdownRemovalKeepsSharedOwnershipWhileBlocksRemain(t *testing.T) {

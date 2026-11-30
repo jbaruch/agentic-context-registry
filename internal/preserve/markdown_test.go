@@ -143,7 +143,11 @@ func TestMarkdownPromotionIsStickyAndReportsCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if promoted.Candidate.Ownership != realize.OwnershipShared || len(promoted.Notices) != 1 || promoted.Notices[0].Code != "shared_file_requires_commit" {
+	wantNotice := adapter.Notice{
+		Code: "shared_file_requires_commit", Path: "AGENTS.md",
+		Message: "commit the now-authoritative shared file; ACR did not stage it",
+	}
+	if promoted.Action != realize.ActionEnsure || promoted.Candidate == nil || promoted.Candidate.Ownership != realize.OwnershipShared || len(promoted.Notices) != 1 || promoted.Notices[0] != wantNotice {
 		t.Fatalf("promotion = %#v", promoted)
 	}
 	shared := markdownTarget("AGENTS.md", promoted.Candidate.Content, realize.OwnershipShared, promoted.Managed)
