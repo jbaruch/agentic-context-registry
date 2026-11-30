@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -25,28 +26,18 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		return data, "" // Git interprets this file as comments and ignore patterns.
 	}
 	check := bytes.Clone(data)
-	for _, match := range publicRepositoryURLs.FindAllIndex(check, -1) {
-		mask(check[match[0]:match[1]])
-	}
-	mask(check[include.start:include.end])
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
 	shell := runtime && !notice && (path.Ext(name) == ".sh" || bytes.HasPrefix(data, []byte("#!/bin/sh\n")) || bytes.HasPrefix(data, []byte("#!/bin/sh\r\n")))
-	if shell {
-		offset := 0
-		for line := range bytes.SplitSeq(data, []byte("\n")) {
-			if bytes.HasPrefix(bytes.TrimLeft(line, " \t"), []byte("#")) {
-				mask(check[offset : offset+len(line)])
-			} else if len(bytes.TrimSpace(line)) != 0 {
-				break // Later shell lines may be quoted or inside a heredoc.
-			}
-			offset += len(line) + 1
-		}
-	}
+	mask(check[include.start:include.end])
 	var metadata, edits []sourceSpan
+	var shells []shellSpan
 	switch {
 	case notice:
 	case runtime:
 		metadata = []sourceSpan{{0, len(data)}}
+		if shell {
+			shells = []shellSpan{{sourceSpan{0, len(data)}, true}}
+		}
 	default:
 		translate := rootPackage && !strings.EqualFold(path.Base(name), "CHANGELOG.md") && utf8.Valid(data)
 		scanMarkdown(data, func(span sourceSpan) { metadata = append(metadata, span) }, func(span sourceSpan) {
@@ -58,9 +49,16 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 				edits = append(edits, span)
 				mask(check[span.start:span.end])
 			}
-		})
+		}, func(span shellSpan) { shells = append(shells, span) })
 	}
-	if reason := semanticRefusal(check, metadata, shell); reason != "" {
+	if notice || !runtime {
+		for _, match := range publicRepositoryURLs.FindAllIndex(check, -1) {
+			if !slices.ContainsFunc(shells, func(s shellSpan) bool { return match[0] < s.end && match[1] > s.start }) {
+				mask(check[match[0]:match[1]])
+			}
+		}
+	}
+	if reason := semanticRefusal(check, metadata, shells); reason != "" {
 		return data, reason
 	}
 	if len(edits) == 0 {

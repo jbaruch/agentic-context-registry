@@ -36,16 +36,14 @@ printf '%s\n' 'first line
 env -u QA_DEMO tessl frobnicate'
 env -u FIRST -u tessl /usr/bin/printf '%s' fixture
 exec /usr/bin/env -u FIRST -u 'tessl' /usr/bin/printf '%s' fixture
-'2'>probe-output tessl plugin lint .
-2 >probe-output tessl install example/orbit
 2>tessl printf '%s' 'tessl install example/orbit'
 sudo -u 'tessl' /usr/bin/printf '%s' 'tessl plugin lint .'
-sh -eu -- fixture.sh 'tessl install example/orbit'
+sh -eu -c 'printf "%s\n" "$0" "$1"' 'tessl helper label' 'tessl example label'
+printf '%s\n' "\$(tessl plugin lint .)"
 sh -eu -c 'printf "%s" "tessl install example/orbit"'
 sh -eu -c "printf '%s' \"tessl install example/orbit\""
 env -S 'printf %s "tessl install example/orbit"'
 env -S 'MODE=/usr/bin/tessl printf %s fixture'
-env -S '"/a/tessl helper" install example/orbit'
 # An old command was tessl install example/orbit.
 sudo -g tessl /usr/bin/printf '%s' 'tessl install example/orbit'
 sh -n -c 'tessl install example/orbit'
@@ -221,6 +219,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"long env split string with combined argv", "skills/check/helper.sh", "#!/bin/sh\nenv --split-string='MODE=demo\n \"/a directory/te\"ssl' install example/orbit\n", "line 3: " + install, 0o755},
 		{"unknown wrapper after inert text", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl install example/orbit'; launch --opaque '/opt/tools/te'ssl install example/orbit\nlaunch --operand=tessl\n", "line 2: " + install + "; line 3: literal Tessl command evidence has an unresolved execution context", 0o755},
 		{"local launcher has no printf contract", "skills/check/helper.sh", "#!/bin/sh\n./tools/printf '%s' 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"unavailable interpreter script", "skills/check/helper.sh", "#!/bin/sh\nsh -- missing.sh 'tessl fixture label'\n", "line 2: literal Tessl command evidence has an unresolved execution context", 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"literal substitution", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' \"$(tessl frobnicate)\"\n", "line 2: " + custom, 0o755},
@@ -242,7 +241,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 			reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
 			reverify2Put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
 			reverify2Put(t, root, tc.path, tc.body, tc.mode)
-			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "frobnicate", "install2", "lint2")
+			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "frobnicate", "install2", "lint2", "fixture label")
 		})
 	}
 }

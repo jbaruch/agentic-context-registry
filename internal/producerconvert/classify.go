@@ -113,7 +113,11 @@ func commandReason(tail []byte) string {
 	return operationReason(command, subcommand, targetWord.Find(target))
 }
 
-const unknownInvocation = "Tessl invocation has no established ACR command contract"
+const (
+	unknownInvocation         = "Tessl invocation has no established ACR command contract"
+	customInvocation          = "unknown or custom Tessl command has no established ACR command contract"
+	retiredMetadataDependency = "retired .tessl-plugin directory access has an unresolved metadata dependency"
+)
 
 func operationReason(command, subcommand string, target []byte) string {
 	command, subcommand = strings.ToLower(command), strings.ToLower(subcommand)
@@ -140,7 +144,7 @@ func operationReason(command, subcommand string, target []byte) string {
 	case command == "login":
 		return "Tessl login has no established ACR authentication contract"
 	default:
-		return "unknown or custom Tessl command has no established ACR command contract"
+		return customInvocation
 	}
 }
 
@@ -157,13 +161,17 @@ func textCommandRefusals(data []byte, start int, findings map[int]string) {
 }
 
 // Match on a masked copy, retaining original offsets for source locations.
-func semanticRefusal(data []byte, metadata []sourceSpan, shell bool) string {
+func semanticRefusal(data []byte, metadata []sourceSpan, shells []shellSpan) string {
 	findings := map[int]string{}
-	if shell {
-		shellCommandRefusals(data, findings)
-	} else {
-		textCommandRefusals(data, 0, findings)
+	prose := data
+	if len(shells) != 0 {
+		prose = bytes.Clone(data)
+		for _, s := range shells {
+			shellCommandRefusals(data, s, findings)
+			mask(prose[s.start:s.end])
+		}
 	}
+	textCommandRefusals(prose, 0, findings)
 	for _, rule := range statePatterns {
 		for _, match := range rule.pattern.FindAllIndex(data, -1) {
 			findings[match[0]] = rule.reason
@@ -173,7 +181,7 @@ func semanticRefusal(data []byte, metadata []sourceSpan, shell bool) string {
 		for _, offset := range metadataOffsets(data[span.start:span.end]) {
 			at := span.start + offset
 			if _, exists := findings[at]; !exists {
-				findings[at] = "retired .tessl-plugin directory access has an unresolved metadata dependency"
+				findings[at] = retiredMetadataDependency
 			}
 		}
 	}

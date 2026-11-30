@@ -7,13 +7,18 @@ import (
 
 type sourceSpan struct{ start, end int }
 
+type shellSpan struct {
+	sourceSpan
+	complete bool
+}
+
 // scanMarkdown locates code in source bytes. Only an explicit root instruction
 // paired with a standalone inline command or a closed, single-command shell
 // fence supplies enough context to replace an invocation.
-func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
+func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode func(shellSpan)) {
 	var fence []byte
 	fenceStart := 0
-	rootFence := false
+	rootFence, shellFence := false, false
 	var htmlEnd []byte
 	html := false
 	quoted := false
@@ -39,6 +44,9 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 		}
 		if fence != nil {
 			if indent-listColumn(items) <= 3 && closesFence(content, fence) {
+				if shellFence {
+					shellCode(shellSpan{sourceSpan{fenceStart, start}, true})
+				}
 				if rootFence {
 					rootInstruction(trimmedSpan(data[fenceStart:start], fenceStart))
 				}
@@ -67,7 +75,8 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 			if opened := openFence(content); opened != nil {
 				fence = opened
 				info := string(bytes.TrimSpace(content[len(opened):]))
-				rootFence = rootLead && !quoted && base == 0 && (info == "sh" || info == "shell" || info == "bash")
+				shellFence = !quoted && !frontmatter && (info == "sh" || info == "shell" || info == "bash")
+				rootFence = rootLead && base == 0 && shellFence
 				fenceStart, rootLead = offset, false
 				continue
 			}
@@ -118,6 +127,9 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 			}
 		}
 		inlineCommands(content, start+len(line)-len(content), code)
+	}
+	if fence != nil && shellFence {
+		shellCode(shellSpan{sourceSpan{min(fenceStart, len(data)), len(data)}, false})
 	}
 }
 
