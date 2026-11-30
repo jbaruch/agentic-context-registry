@@ -308,8 +308,8 @@ func FormatCoexistenceText(report MigrationReport) string {
 				fmt.Fprintf(&builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
 			default:
 				fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(item.Path))
-				for _, entry := range entries {
-					builder.WriteString("    ")
+				for index, entry := range entries {
+					fmt.Fprintf(&builder, "    [%d] ", index+1)
 					if entry.Kind != "" {
 						fmt.Fprintf(&builder, "%s ", entry.Kind)
 					}

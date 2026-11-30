@@ -517,21 +517,29 @@ func TestSharedSurfaceRetentionAndBlocking(t *testing.T) {
 func TestBlockedFinalizationShowsMultipleRetentionsInOneHost(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	const settings = ".claude/settings.json"
-	writeProjectFile(t, root, settings, `{"tessl":{"hooks":{"example/orphan":[],"example/extra\n\"quoted\"\u001b[2J":[]}}}`+"\n")
+	longKeyPrefix := "example/shared-" + strings.Repeat("long-label-", 12)
+	writeProjectFile(t, root, settings, `{"tessl":{"hooks":{"example/orphan":[],"example/extra\n\"quoted\"\u001b[2J":[],"`+
+		longKeyPrefix+`b":[],"`+longKeyPrefix+`a":[]}}}`+"\n")
 	writeProjectFile(t, root, ".mcp.json", `{"mcpServers":{"tessl":{"type":"stdio","command":"example-mcp","args":["mcp","start"]}}}`+"\n")
 	coexist(t, root)
 	gitCommitFixture(t, root)
 	before := snapshotRetainedRoute(t, root)
 	application := &Application{service: newService(vendorPanicRemote{})}
 	const reason = "empty Tessl hook container"
+	longIDPrefix := "tessl.hooks." + longKeyPrefix
 	want := []migrate.RetentionRecord{
 		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/extra\n\"quoted\"\x1b[2J", Reason: reason},
 		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/orphan", Reason: reason},
+		{Path: settings, Kind: "structured-container", ID: longIDPrefix + "a", Reason: reason},
+		{Path: settings, Kind: "structured-container", ID: longIDPrefix + "b", Reason: reason},
 	}
 	const host = `  "` + settings + `"`
-	const group = host + "\n" +
-		`    structured-container "tessl.hooks.example/extra\n\"quoted\"\x1b[2J"  ` + reason + "\n" +
-		`    structured-container "tessl.hooks.example/orphan"  ` + reason + "\n"
+	truncated := `"` + longIDPrefix[:128] + `...[truncated]"  ` + reason + "\n"
+	group := host + "\n" +
+		`    [1] structured-container "tessl.hooks.example/extra\n\"quoted\"\x1b[2J"  ` + reason + "\n" +
+		`    [2] structured-container "tessl.hooks.example/orphan"  ` + reason + "\n" +
+		"    [3] structured-container " + truncated +
+		"    [4] structured-container " + truncated
 
 	for _, tc := range []struct {
 		name  string
@@ -559,13 +567,13 @@ func TestBlockedFinalizationShowsMultipleRetentionsInOneHost(t *testing.T) {
 				_, section, _ := strings.Cut(stderr, "\nRetained Tessl output\n")
 				section, _, _ = strings.Cut(section, "\nStale tracked references\n")
 				if strings.Count(section, host) != 1 || !strings.Contains(section, group) || strings.Contains(section, "\x1b") {
-					t.Errorf("expected both escaped hook IDs under one host, got:\n%s", section)
+					t.Errorf("expected four numbered hooks with escaped, bounded IDs under one host, got:\n%s", section)
 				}
 				return
 			}
 			envelope := decodeAcceptanceEnvelope(t, stderr)
 			report := *envelope.Result
-			if envelope.OK || envelope.Error.Code != "finalization_blocked" || report.FinalizationReady || report.Wrote || !hasBlocker(report, blockerMCPAmbiguous, ".mcp.json") {
+			if envelope.OK || envelope.Error.Code != "finalization_blocked" || report.FinalizationReady || report.Wrote || len(report.Removed) != 0 || !hasBlocker(report, blockerMCPAmbiguous, ".mcp.json") {
 				t.Errorf("JSON did not report the expected refusal: %s", stderr)
 			}
 			var got []migrate.RetentionRecord
