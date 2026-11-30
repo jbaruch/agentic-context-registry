@@ -514,6 +514,55 @@ func TestSharedSurfaceRetentionAndBlocking(t *testing.T) {
 	})
 }
 
+func TestBlockedPreviewKeepsMultipleRetentionsInOneHost(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	const settings = ".claude/settings.json"
+	writeProjectFile(t, root, settings, `{"tessl":{"hooks":{"example/orphan":[],"example/extra":[]}}}`+"\n")
+	writeProjectFile(t, root, ".mcp.json", `{"mcpServers":{"tessl":{"type":"stdio","command":"example-mcp","args":["mcp","start"]}}}`+"\n")
+	coexist(t, root)
+	before := hashTreeWithModes(t, root)
+	application := &Application{service: newService(vendorPanicRemote{})}
+	args := []string{"migrate", "tessl", "--project", root, "--finalize", "--dry-run"}
+
+	stdout, stderr, exit := runCLI(t, application, args...)
+	if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, "Tessl finalization refused.") {
+		t.Fatalf("text preview exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+	}
+	const reason = "empty Tessl hook container"
+	if row := `  "` + settings + `"  ` + reason + "\n"; strings.Count(stderr, row) != 2 {
+		t.Errorf("text preview did not retain both hook containers:\n%s", stderr)
+	}
+	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+		t.Fatalf("text preview wrote to the project; delta: %v", treeDelta(before, after))
+	}
+
+	stdout, stderr, exit = runCLI(t, application, append(args, "--json")...)
+	if exit != cli.ExitConflict || stdout != "" {
+		t.Fatalf("JSON preview exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+	}
+	envelope := decodeAcceptanceEnvelope(t, stderr)
+	report := *envelope.Result
+	if envelope.OK || envelope.Error.Code != "finalization_blocked" || report.FinalizationReady || report.Wrote || !hasBlocker(report, blockerMCPAmbiguous, ".mcp.json") {
+		t.Errorf("JSON preview did not report the expected refusal: %s", stderr)
+	}
+	var got []migrate.RetentionRecord
+	for _, record := range report.Retained {
+		if record.Path == settings {
+			got = append(got, record)
+		}
+	}
+	want := []migrate.RetentionRecord{
+		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/extra", Reason: reason},
+		{Path: settings, Kind: "structured-container", ID: "tessl.hooks.example/orphan", Reason: reason},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("JSON settings retentions = %+v, want %+v", got, want)
+	}
+	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+		t.Fatalf("JSON preview wrote to the project; delta: %v", treeDelta(before, after))
+	}
+}
+
 // TestBlockedFinalizationReportsEveryBlocker is D19: the blocked run still
 // produces the detailed report, in JSON and in text, naming each blocker and
 // its remedy.

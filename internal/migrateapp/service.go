@@ -582,23 +582,23 @@ func blockedFinalizationRemedy(blockers []migrate.Blocker) string {
 }
 
 func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedSet, planned []migrate.RetentionRecord) []migrate.RetentionRecord {
-	var retained []migrate.RetentionRecord
+	retained := append([]migrate.RetentionRecord(nil), planned...)
 	seen := make(map[string]bool, len(planned))
-	add := func(record migrate.RetentionRecord) {
+	// A host can contain multiple planned retentions. Only inventory fallbacks deduplicate by path.
+	for _, record := range planned {
+		seen[record.Path] = true
+	}
+	addFallback := func(record migrate.RetentionRecord) {
 		if !seen[record.Path] {
 			seen[record.Path] = true
 			retained = append(retained, record)
 		}
 	}
-	// Prefer the plan's path-specific evidence where it overlaps inventory.
-	for _, record := range planned {
-		add(record)
-	}
 	for _, record := range inventory.Ambiguous {
-		add(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
+		addFallback(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
 	for _, record := range inventory.Unsupported {
-		add(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
+		addFallback(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
 	for _, pkg := range inventory.Packages {
 		for _, artifact := range pkg.Artifacts {
@@ -606,7 +606,7 @@ func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedS
 				continue
 			}
 			for _, native := range artifact.Natives {
-				add(migrate.RetentionRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Reason: artifact.Classification})
+				addFallback(migrate.RetentionRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Reason: artifact.Classification})
 			}
 		}
 	}
