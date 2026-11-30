@@ -263,12 +263,12 @@ The inventory report's `schemaVersion` is `2`; the coexistence and finalization 
 
 Coexistence and finalization text quote package-derived values and escape control characters. The text report also quotes free-form detail carried by notes, blockers and accepted changes. Any quoted value or detail over 128 bytes of input ends with `...[truncated]` inside the quotes. Use `--json` to read the original identities and evidence, including any text shortened for display.
 
-The example below is the **inventory** report, which `acr migrate tessl --dry-run` returns only through the inventory-only embedder seam (`internal/migrateapp/application.go`, no GitHub client configured). The shipped binary always resolves mappings and returns the migration report instead.
+The example below is the **inventory** report for `acr migrate tessl --dry-run --json` when an [embedder runs ACR without a GitHub client](../internal/migrateapp/application.go). The shipped binary resolves mappings and returns the migration report instead.
 
 ```json
 {
   "ok": true,
-  "command": "migrate (inventory-only seam)",
+  "command": "migrate",
   "result": {
     "schemaVersion": 2,
     "dryRun": true,
