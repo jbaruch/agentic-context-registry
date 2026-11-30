@@ -91,7 +91,7 @@ func TestVendorDeclarationRejectsHold(t *testing.T) {
 func TestForwardSchemaVersionSaysUpgradeAcr(t *testing.T) {
 	t.Parallel()
 
-	project := Project{SchemaVersion: grokSchemaVersion + 1}
+	project := Project{SchemaVersion: TrackedRealizationSchemaVersion + 1}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
 	err := migrateState(&project, &lock)
 	if err == nil || !strings.Contains(err.Error(), "upgrade acr") {

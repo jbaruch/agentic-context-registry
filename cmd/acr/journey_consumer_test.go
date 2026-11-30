@@ -22,6 +22,8 @@ func consumerJourneys() []journeyCase {
 		{leaf: "install", name: "unknown-source-and-empty-argument", kind: journeyRefusal, run: journeyInstallRefusals},
 		{leaf: "realize", name: "native-layouts-and-subset", kind: journeySuccess, run: journeyRealizeSuccess},
 		{leaf: "realize", name: "unselected-agent", kind: journeyRefusal, run: journeyRealizeRefusals},
+		{leaf: "verify", name: "committed-clone-and-worktree", kind: journeySuccess, run: journeyTrackedVerify},
+		{leaf: "verify", name: "stale-missing-modified", kind: journeyRefusal, run: journeyTrackedVerifyRefusals},
 		{leaf: "check", name: "current-drift-and-repair", kind: journeySuccess, run: journeyCheckSuccess},
 		{leaf: "check", name: "tampered-source", kind: journeyRefusal, run: journeyCheckRefusals},
 	}

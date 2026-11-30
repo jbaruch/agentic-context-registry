@@ -103,6 +103,7 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | An Antigravity user hook repeats a member, ignoring letter case | 4 | `realization_conflict` | The message contains `duplicate_config_entry`. Keep one spelling in the named hook, then run `acr realize --dry-run` | [Antigravity](adapters.md#antigravity) |
 | Cursor rule frontmatter cannot be parsed safely | 4 | `malformed_frontmatter` | Correct the source rule frontmatter, then run `acr realize --dry-run` | [Native adapters](adapters.md#native-adapters) |
 | `acr check` found a conflict-free plan with unapplied work | 3 | `realization_changes` | Review the plan and run `acr realize` | [Modes](realization.md#modes-and-transaction-boundary) |
+| Tracked evidence is absent, stale, or disagrees with a recorded file | 3 | `tracked_realization_unverified` | Restore the reviewed commit's state and files or run a full `acr realize --track` | [Tracked realization](realization.md#tracked-realization) |
 | Materialization, rendering, or planning fails without a narrower code | 1 | `realization_failed` | Run `acr realize --dry-run --json`, inspect the cause, and retry | [Realization](realization.md) |
 | A remaining dependency cannot be fetched while uninstalling another | 1 | `remaining_packages_unavailable` | Restore repository access, then run `acr uninstall SOURCE` | [CLI removal](cli.md#removing-a-dependency) |
 
@@ -169,6 +170,7 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `gitignored_state` | An ignore rule covers named ACR state; the notice includes its `<file>:<line>` evidence. |
 | `local_dependency` | A local package is user/machine-specific; the message reports its path and authorization. Keep local rows out of commits; run `acr install github:owner/plugin` to switch to a release. |
 | `applied_evidence_unavailable` | The checkout-local receipt is unusable, so planning uses the committed ledger. A safe successful `acr realize` replaces the receipt; if a pulled lock bump conflicts, use the [generated-only recovery](realization.md#checkout-local-evidence). |
+| `stage_tracked_realization` | Review the recorded paths and stage them yourself. For exact paths Git already ignores, use `git --literal-pathspecs add -f -- PATH` or change your own ignore rules. |
 | `lossy` | Producer or consumer normalization has information with no v1 ACR field. |
 | `no-version-control` | Finalization tracking checks do not apply outside a Git worktree. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. |

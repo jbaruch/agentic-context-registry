@@ -1,0 +1,292 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
+)
+
+func journeyTrackedVerify(t *testing.T) int {
+	binary := journeyBuiltBinary(t)
+	project := newGitJourneyProject(t)
+	github := newJourneyGitHub(t)
+	project.github = github
+	pkg := newJourneyPackage(t, "example/tracked", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	writeProjectText(t, project.root, ".gitignore", "/.cursor/\n")
+	writeProjectText(t, project.root, "AGENTS.md", "# Maintainer notes\n")
+	writeProjectText(t, project.root, gitExcludePath, "keep-*.local\n")
+	runDocsGit(t, project.root, "add", "--", ".gitignore", "AGENTS.md")
+	runDocsGit(t, project.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "-qm", "Baseline")
+	project.run(0, "init", "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", pkg.source, "--non-interactive")
+	project.run(0, "realize")
+	before := project.snapshot()
+	exclusions := readProjectText(t, project.root, gitExcludePath)
+	if !strings.Contains(exclusions, ".cursor/rules/") {
+		t.Fatalf("default realization wrote no ordinary exclusion: %s", exclusions)
+	}
+	index := readProjectText(t, project.root, ".git/index")
+	project.run(0, "realize", "--track", "--dry-run")
+	project.run(cli.ExitUsage, "realize", "--track", "--agent", "codex")
+	project.assertUnchanged(before, "dry-run and rejected subset opt-in")
+	adopt := project.run(0, "realize", "--track")
+	if !strings.Contains(adopt.stderr, "git --literal-pathspecs add -f -- PATH") {
+		t.Fatalf("missing explicit staging guidance: %s", adopt.stderr)
+	}
+	if readProjectText(t, project.root, gitExcludePath) != exclusions || readProjectText(t, project.root, ".git/index") != index {
+		t.Fatal("tracked adoption changed the existing exclusion file or index")
+	}
+	state := loadJourneyState(t, project)
+	if !state.Project.TrackRealized || state.Project.SchemaVersion != 8 || state.Lock.RealizationHash == "" {
+		t.Fatalf("tracked state not recorded: project=%+v hash=%q", state.Project, state.Lock.RealizationHash)
+	}
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{dependency.ProjectFilename, dependency.LockFilename}
+	var shared, executable bool
+	for _, target := range ledger.Targets {
+		if target.Excluded {
+			t.Fatalf("tracked target still claims an exclusion: %s", target.Path)
+		}
+		shared = shared || target.Path == "AGENTS.md" && target.Ownership == realize.OwnershipShared
+		executable = executable || target.Mode&0o100 != 0 && target.Ownership == realize.OwnershipGenerated
+		paths = append(paths, target.Path)
+	}
+	if !shared || !executable {
+		t.Fatal("fixture did not realize a shared host and a generated executable")
+	}
+	ignore := ".cursor/rules/" + nativeArtifactName(pkg.fullName, "scoped") + ".mdc"
+	if got := runDocsGit(t, project.root, "check-ignore", "--no-index", "--", ignore); strings.TrimSpace(got) != ignore {
+		t.Fatalf("fixture's pre-existing ignore did not match %s: %q", ignore, got)
+	}
+	// Only the fixture operator stages the reviewed inventory.
+	runDocsGit(t, project.root, append([]string{"--literal-pathspecs", "add", "-f", "--"}, paths...)...)
+	runDocsGit(t, project.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "-qm", "Track realization")
+	clone := filepath.Join(t.TempDir(), "clone")
+	runDocsGit(t, project.root, "clone", "--quiet", "--no-local", project.root, clone)
+	linked := filepath.Join(t.TempDir(), "linked")
+	runDocsGit(t, project.root, "worktree", "add", "--quiet", "--detach", linked)
+	t.Cleanup(func() { runDocsGit(t, project.root, "worktree", "remove", linked) })
+	var requests atomic.Int32
+	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "offline fixture", http.StatusForbidden)
+	}))
+	defer deny.Close()
+	t.Setenv("HTTPS_PROXY", deny.URL)
+	t.Setenv("HTTP_PROXY", deny.URL)
+	t.Setenv("NO_PROXY", "")
+	for _, checkout := range []string{clone, linked} {
+		consumer := *project
+		consumer.root = checkout
+		assertProjectAbsent(t, &consumer, ".agents/.acr-applied.json")
+		assertProjectAbsent(t, &consumer, ".agents/.gitignore")
+		prior := consumer.snapshot()
+		text := consumer.runBinary(binary, 0, "verify")
+		json := consumer.runBinary(binary, 0, "verify", "--json")
+		if !strings.Contains(text.stdout, "Upstream packages were not authenticated") {
+			t.Fatalf("verification overstated its result: %s", text.stdout)
+		}
+		data := journeyEnvelope(t, json.stdout)["result"].(map[string]any)
+		if listed := data["paths"].([]any); len(listed) != len(ledger.Targets) {
+			t.Fatalf("verification listed %v, want %d files", listed, len(ledger.Targets))
+		}
+		consumer.assertUnchanged(prior, "offline verification of the committed checkout")
+		if got := runDocsGit(t, checkout, "status", "--porcelain"); got != "" {
+			t.Fatalf("verification left a dirty checkout: %q", got)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("verification attempted %d network requests", requests.Load())
+	}
+	rule := readProjectText(t, project.root, ignore)
+	project.run(0, "uninstall", pkg.source)
+	if readProjectText(t, project.root, ignore) != rule || readProjectText(t, project.root, gitExcludePath) != exclusions {
+		t.Fatal("tracked uninstall removed a committed native file or rewrote Git exclusions")
+	}
+	after := loadJourneyState(t, project)
+	if len(after.Lock.Dependencies) != 0 {
+		t.Fatal("tracked uninstall did not remove the dependency")
+	}
+	return 3
+}
+
+func journeyTrackedVerifyRefusals(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	project := newJourneyProject(t, github)
+	seed := newJourneyPackage(t, "example/tracked", "1.0.0")
+	github.SeedRelease(seed.fullName, seed.tag, seed.commit, seed.archive)
+	refuse := func(want string) {
+		t.Helper()
+		before := project.snapshot()
+		github.ResetRequests()
+		result := project.run(cli.ExitChanges, "verify", "--json")
+		if journeyError(t, result.stderr)["code"] != "tracked_realization_unverified" || !strings.Contains(result.stderr, want) {
+			t.Fatalf("verify did not report %q: %s", want, result.stderr)
+		}
+		if got := github.Requests(); len(got) != 0 {
+			t.Fatalf("refusal contacted GitHub: %v", got)
+		}
+		project.assertUnchanged(before, "failed verification")
+	}
+	refuse("no complete tracked realization")
+	writeProjectText(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\ntrack_realized: true\n")
+	if bad := project.run(cli.ExitOperational, "verify"); !strings.Contains(bad.stderr, "set schemaVersion 8") {
+		t.Fatalf("legacy schema silently accepted the opt-in: %s", bad.stderr)
+	}
+	if err := os.Remove(project.path(dependency.ProjectFilename)); err != nil {
+		t.Fatal(err)
+	}
+	before := project.snapshot()
+	project.run(0, "init", "--track", "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--dry-run")
+	project.assertUnchanged(before, "tracked init dry run")
+	project.run(0, "init", "--track", "--agent", "codex", "--agent", "cursor", "--freshness", "none")
+	refuse("no complete tracked realization")
+	project.run(0, "realize")
+	project.run(0, "verify") // A recorded empty realization is valid.
+	writeProjectText(t, project.root, "AGENTS.md", "# Maintainer notes\n")
+	project.run(0, "install", seed.source, "--non-interactive")
+	refuse("stale or invalid")
+	project.run(0, "realize")
+	state := loadJourneyState(t, project)
+	project.run(0, "verify")
+	host := readProjectText(t, project.root, "AGENTS.md")
+	writeProjectText(t, project.root, "AGENTS.md", strings.Replace(host, "Maintainer notes", "Changed notes", 1))
+	refuse("recorded SHA-256")
+	writeProjectText(t, project.root, "AGENTS.md", host)
+	path := nativeHookExecutable(".codex", seed.fullName, "session-start", "session-start.sh")
+	body := readProjectText(t, project.root, path)
+	if err := os.Chmod(project.path(path), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refuse("recorded executable mode")
+	reverify2Put(t, project.root, path, body+"# local edit\n", 0o755)
+	refuse("recorded SHA-256")
+	if err := os.Remove(project.path(path)); err != nil {
+		t.Fatal(err)
+	}
+	refuse("is missing")
+	writeProjectText(t, project.root, "same-bytes.sh", body)
+	if err := os.Symlink("../../../same-bytes.sh", project.path(path)); err != nil {
+		t.Fatal(err)
+	}
+	refuse("not a symlink")
+	if err := os.Remove(project.path(path)); err != nil {
+		t.Fatal(err)
+	}
+	reverify2Put(t, project.root, path, body, 0o755)
+
+	changed := state
+	changed.Project.SharedSkills = true
+	if err := dependency.WriteState(project.root, changed); err != nil {
+		t.Fatal(err)
+	}
+	refuse("stale or invalid")
+	changed = state
+	changed.Project.Freshness = "install"
+	if err := dependency.WriteState(project.root, changed); err != nil {
+		t.Fatal(err)
+	}
+	refuse("stale or invalid")
+	changed = state
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Targets = ledger.Targets[:len(ledger.Targets)-1]
+	changed.Lock.Realization, err = realize.EncodeLedger(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dependency.WriteState(project.root, changed); err != nil {
+		t.Fatal(err)
+	}
+	refuse("stale or invalid")
+	if err := dependency.WriteState(project.root, state); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "verify")
+	next := newJourneyPackage(t, seed.fullName, "1.1.0")
+	github.SeedRelease(next.fullName, next.tag, next.commit, next.archive)
+	project.run(0, "install", "--non-interactive")
+	resolved := loadJourneyState(t, project)
+	if resolved.Lock.Dependencies[0].Commit == state.Lock.Dependencies[0].Commit ||
+		!reflect.DeepEqual(resolved.Lock.Realization, state.Lock.Realization) || readProjectText(t, project.root, path) != body {
+		t.Fatal("the dependency-only update did not change just the resolution")
+	}
+	refuse("stale or invalid")
+	project.run(0, "realize", "--agent", "codex")
+	refuse("stale or invalid")
+	project.run(0, "realize")
+	project.run(0, "verify")
+	project.run(0, "uninstall", seed.source)
+	refuse("stale or invalid")
+	return 13
+}
+
+func TestVerifyBypassesTerminalVersionCache(t *testing.T) {
+	harness := newNoticeHarness(t)
+	harness.seedCache(noticeLatest)
+	harness.probe = func(io.Writer) bool { t.Fatal("verify checked terminal eligibility for version notices"); return true }
+	harness.extra = []versioncheck.Option{versioncheck.WithDirectoryInspectionHook(func() {
+		t.Fatal("verify inspected the release notice cache")
+	})}
+	root := t.TempDir()
+	for _, flags := range [][]string{nil, {"--json"}} {
+		args := append([]string{"verify", "--project", root}, flags...)
+		out, diagnostic, code := harness.capture(args...)
+		if code != cli.ExitChanges || strings.Contains(out+diagnostic, noticeLatest) || harness.source.count() != 0 {
+			t.Fatalf("verify consulted version notices: exit %d, %s%s", code, out, diagnostic)
+		}
+	}
+}
+
+func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
+	project, owner := journeyCrashedExclusion(t)
+	exclusion := readProjectText(t, project.root, gitExcludePath)
+	owning := *project
+	owning.root = owner
+	binary := journeyBuiltBinary(t)
+	assertRefusal := func(args ...string) {
+		t.Helper()
+		before := owning.snapshot()
+		// The project claim may retire its stale lock. The pending journal
+		// and the files it would restore must stay unchanged.
+		delete(before, ".agents/.acr-transactions/.lock")
+		result := owning.runBinary(binary, cli.ExitOperational, append(args, "--json")...)
+		if !strings.Contains(result.stderr, "finish its recovery with tracked mode disabled") ||
+			journeyError(t, result.stderr)["code"] != cli.CodeRecoveryConflict {
+			t.Fatalf("pending exclusion recovery was not refused: %s", result.stderr)
+		}
+		after := owning.snapshot()
+		delete(after, ".agents/.acr-transactions/.lock")
+		if !reflect.DeepEqual(before, after) {
+			t.Fatal("refused tracked exclusion recovery changed the pending journal or product files")
+		}
+		if readProjectText(t, project.root, gitExcludePath) != exclusion {
+			t.Fatal("refused recovery changed the shared exclusion file")
+		}
+	}
+	assertRefusal("realize", "--track")
+	writeProjectText(t, owner, dependency.ProjectFilename, "schemaVersion: 8\nagents: [cursor]\nfreshness: none\ntrack_realized: true\n")
+	assertRefusal("realize")
+	// Finish recovery in the synthetic owner with its original default policy.
+	if err := os.Remove(owning.path(dependency.ProjectFilename)); err != nil {
+		t.Fatal(err)
+	}
+	owning.runBinary(binary, 0, "prepare-exclusion")
+}

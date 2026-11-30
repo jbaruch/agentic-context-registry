@@ -8,9 +8,10 @@ The executable and shell command are named `acr`. The command layer parses user 
 | --- | --- | --- |
 | `acr version [--json]` | Report the release version and source commit when known; `--version` and `-v` are aliases | Available |
 | `acr help [COMMAND]` | Show root help or the exact usage and options for one command | Available |
-| `acr init [--agent NAME] [--freshness POLICY] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
+| `acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
 | `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
-| `acr realize [--agent NAME] [--dry-run]` | Verify and reapply locked packages into selected native layouts | Available |
+| `acr realize [--agent NAME \| --track] [--dry-run]` | Verify and reapply locked packages into selected native layouts | Available |
+| `acr verify` | Verify a complete tracked realization offline | Available |
 | `acr list` | List declared and resolved dependencies | Available |
 | `acr outdated` | Check `latest` dependencies without modifying project state | Available |
 | `acr freshness run [--policy POLICY]` | Run the throttled session-start policy for this project | Available |
@@ -129,6 +130,8 @@ Would remove github:example/alpha@v1.0.0; deleted 0 target(s) and spliced 0 shar
 
 `acr check` runs the same materialization, rendering, preservation, and planning path in read-only mode. It exits `0` when current, `3` when a conflict-free plan has unapplied changes, and `4` for a refusal listed in the [exit-4 table](#exit-4-refusal-codes). Adapter validation completes before the transactional engine is invoked.
 
+`acr init --track` records the project's intent to commit native outputs. `acr realize --track` enables tracking as part of a successful full apply and cannot be combined with `--agent`. Once opted in, use a flag-free `acr realize` to refresh the complete record. `acr verify` compares that record with the effective settings, locked resolutions, and realized files without Git, network, or version-cache access. Its JSON result lists the checked paths. See [Tracked realization](realization.md#tracked-realization) for staging, exit behavior, and the limits of verification.
+
 An explicit `--agent` list overrides the persisted selection for that invocation and does not rewrite `agents.yaml`. A project with neither flags nor persisted agents fails with guidance to select an adapter.
 
 `--agent` is a pure subset override: the agents it omits keep their realized outputs and their ownership entries, and `acr check --agent` reports only the selected agents' drift. Removing an agent from `agents.yaml` is the persisted change, and the next `acr realize` without flags removes what that agent left behind. A single ownership entry owned by both a selected and an omitted agent cannot be scoped either way, so it exits `4` with `realization_conflict` and names `--agent`.
@@ -139,7 +142,7 @@ An explicit `--agent` list overrides the persisted selection for that invocation
 
 For a `vendor:<workspace>/<package>` source, uninstall also plans removal of `.agents/vendor/<workspace>/<package>`. The vendor tree is ACR-owned, so hand edits do not block its removal. The tree is removed through a second recovery journal only after the prune-and-realize transaction commits; shared vendor parents remain until empty.
 
-After the expected `agents.yaml` and `.agents/registry.lock` state updates, `.git/info/exclude` is the sole path outside the previous ownership ledger an uninstall may write. The `# BEGIN ACR GENERATED OUTPUTS` block is ACR's own local metadata, not a package output, so removing a generated-only target also prunes that target's pattern from the block. The file is never removed, the block is never removed while another generated-only target still needs it, and no byte outside the block changes.
+By default, removing a generated-only target also prunes its pattern from ACR's local exclusion block. Tracked projects do not update exclusions. Neither mode stages files or changes removal ownership.
 
 Removal keys on the declaration, never on a ledger source match. The session-start hook is contributed under this repository's own source, so a project that also declares `github:jbaruch/agentic-context-registry` keeps its hook; `--freshness none` remains the only way to remove it.
 
@@ -325,7 +328,7 @@ Producer conversion refusals include `field` on the error object when the named 
 | `0` | Command, help, or version completed successfully |
 | `1` | Operational failure, including producer conversion refusals (`unknown_field`, `unmapped_field`, `agent_widening`, `ambiguous_manifest`, `manifest_conflict`, `unpublishable_content`, and #4 validation codes) |
 | `2` | Invalid command, flag, argument, or dependency source |
-| `3` | `check` found unapplied changes |
+| `3` | `check` found unapplied changes, or `verify` could not confirm the recorded realization |
 | `4` | A refusal listed below |
 
 ### Exit-4 refusal codes

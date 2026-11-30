@@ -100,6 +100,13 @@ type Result struct {
 // Run renders and executes one realization mode against the project's own
 // persisted dependency state.
 func (service *Service) Run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode) (Result, error) {
+	return service.run(ctx, projectDirectory, selected, mode, false)
+}
+
+func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track bool) (Result, error) {
+	if track {
+		ctx = realize.WithoutGitExclusion(ctx)
+	}
 	if mode == realize.ModeApply {
 		// Check live and recovered local rows before recovery creates even its
 		// claim paths, including individually readable but inconsistent state.
@@ -132,7 +139,11 @@ func (service *Service) Run(ctx context.Context, projectDirectory string, select
 	if err != nil {
 		return Result{}, err
 	}
-	return service.RunStateFrom(ctx, projectDirectory, state, state, selected, mode)
+	desired := state
+	if track {
+		desired.Project.EnableTrackedRealization()
+	}
+	return service.RunStateFrom(ctx, projectDirectory, state, desired, selected, mode)
 }
 
 // RunState renders and executes one realization mode against a caller-supplied
@@ -169,6 +180,10 @@ func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory s
 }
 
 func (service *Service) runStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+	tracked := state.Project.TrackRealized
+	if tracked {
+		ctx = realize.WithoutGitExclusion(ctx)
+	}
 	agentIDs := append([]string(nil), selected...)
 	if len(agentIDs) == 0 {
 		agentIDs = append(agentIDs, state.Project.Agents...)
@@ -230,9 +245,11 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 			}
 			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
 		}
-		ignoreBefore, ignoreExists, err = realize.ReadStateFile(projectDirectory, appliedIgnorePath)
-		if err != nil {
-			return Result{}, err
+		if !tracked {
+			ignoreBefore, ignoreExists, err = realize.ReadStateFile(projectDirectory, appliedIgnorePath)
+			if err != nil {
+				return Result{}, err
+			}
 		}
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
@@ -472,7 +489,8 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		if err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(committed, merged) {
+		completeTracked := tracked && len(selected) == 0 && maintainApplied
+		if completeTracked || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
 				return nil, err
@@ -482,13 +500,21 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		if persistPolicy {
 			state.Project.Freshness = string(policy)
 		}
+		if completeTracked {
+			state.Lock.RealizationHash, err = realizationHash(state, merged)
+			if err != nil {
+				return nil, err
+			}
+		} else if !tracked {
+			state.Lock.RealizationHash = ""
+		}
 		projectData, lockData, err := service.marshalState(state)
 		if err != nil {
 			return nil, err
 		}
 		files[0].Content, files[0].Mode = projectData, 0o644
 		files[1].Content, files[1].Mode = lockData, 0o644
-		if mode != realize.ModeApply || !maintainApplied {
+		if mode != realize.ModeApply || !maintainApplied || tracked {
 			return files, nil
 		}
 		nextApplied, err := realize.MergeLedgers(generatedLedger(next), appliedCarried)
@@ -520,6 +546,9 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	plan.Operations = operations
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: receiptProblem})
+	}
+	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && maintainApplied && plan.HasChanges() {
+		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
 		if note.Message != "" {

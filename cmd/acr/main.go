@@ -48,8 +48,12 @@ func runWith(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer
 func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer, args []string, freshnessOptions []freshnessapp.Option, versionOptions []versioncheck.Option) int {
 	info, _ := debug.ReadBuildInfo()
 	build := buildinfo.Resolve(version, commit, info)
-	check := versioncheck.New(remote, append([]versioncheck.Option{versioncheck.WithTerminalProbe(terminalWriter)}, versionOptions...)...)
-	eligible := check.Eligible(args, stdout, stderr)
+	var check *versioncheck.Checker
+	eligible := false
+	if len(args) == 0 || args[0] != string(cli.CommandVerify) {
+		check = versioncheck.New(remote, append([]versioncheck.Option{versioncheck.WithTerminalProbe(terminalWriter)}, versionOptions...)...)
+		eligible = check.Eligible(args, stdout, stderr)
+	}
 	if eligible {
 		if notice, _ := check.Notice(build.Version); notice != "" {
 			// A terminal that refuses the notice will refuse the command's own

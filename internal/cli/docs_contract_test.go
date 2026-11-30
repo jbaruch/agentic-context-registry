@@ -367,6 +367,7 @@ func mutatingHelpFlags(help string) []string {
 		"--pin":                     true,
 		"--policy":                  true,
 		"--repository":              true,
+		"--track":                   true,
 		"--vendor-unmapped":         true,
 	}
 	var result []string
@@ -395,6 +396,7 @@ func safetyFlagKey(base, flag string) string {
 		"--pin":                     "--pin",
 		"--policy":                  "--policy POLICY",
 		"--repository":              "--repository URL",
+		"--track":                   "--track",
 		"--vendor-unmapped":         "--vendor-unmapped",
 	}
 	return base + " " + suffixes[flag]

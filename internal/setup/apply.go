@@ -14,13 +14,15 @@ import (
 type Selection struct {
 	Agents    []string
 	Freshness string
+	Track     bool
 }
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed   bool     `json:"changed"`
-	Agents    []string `json:"agents"`
-	Freshness string   `json:"freshness"`
+	Changed       bool     `json:"changed"`
+	Agents        []string `json:"agents"`
+	Freshness     string   `json:"freshness"`
+	TrackRealized bool     `json:"track_realized,omitempty"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -60,15 +62,19 @@ func Apply(root string, selection Selection, dryRun bool) (Result, error) {
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
 	result := Result{
-		Changed:   !reflect.DeepEqual(state.Project.Agents, agents) || state.Project.Freshness != selection.Freshness,
-		Agents:    agents,
-		Freshness: selection.Freshness,
+		Changed:       !reflect.DeepEqual(state.Project.Agents, agents) || state.Project.Freshness != selection.Freshness || selection.Track && !state.Project.TrackRealized,
+		Agents:        agents,
+		Freshness:     selection.Freshness,
+		TrackRealized: selection.Track || state.Project.TrackRealized,
 	}
 	if !result.Changed || dryRun {
 		return result, nil
 	}
 	state.Project.Agents = agents
 	state.Project.Freshness = selection.Freshness
+	if selection.Track {
+		state.Project.EnableTrackedRealization()
+	}
 	if err := dependency.WriteState(root, state); err != nil {
 		return Result{}, err
 	}

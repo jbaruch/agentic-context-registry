@@ -20,11 +20,17 @@ import (
 // and would resolve latest straight over the barrier.
 func migrateState(project *Project, lock *Lockfile) error {
 	projectRequired, projectFeature := requiredProjectSchema(*project)
-	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, grokSchemaVersion, projectRequired, projectFeature); err != nil {
+	if project.TrackRealized && project.SchemaVersion < TrackedRealizationSchemaVersion {
+		return fmt.Errorf("%s opts into track_realized under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion)
+	}
+	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, TrackedRealizationSchemaVersion, projectRequired, projectFeature); err != nil {
 		return err
 	}
 	if required, _ := requiredAdapterSchema(project.Agents); required > project.SchemaVersion {
 		project.SchemaVersion = required
+	}
+	if project.TrackRealized {
+		project.SchemaVersion = TrackedRealizationSchemaVersion
 	}
 	lockRequired, lockFeature := requiredLockSchema(*lock)
 	return migrateSchemaVersion(LockFilename, &lock.SchemaVersion, CurrentSchemaVersion, lockRequired, lockFeature)

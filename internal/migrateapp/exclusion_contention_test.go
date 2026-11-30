@@ -15,6 +15,39 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
+func TestTrackedMigrationKeepsExistingExclusion(t *testing.T) {
+	const exclude = ".git/info/exclude"
+	root := writeCodexRuleConsumerWithGit(t, "")
+	coexist(t, root)
+	writeProjectFile(t, root, "AGENTS.md", readProjectFile(t, root, "AGENTS.md")+
+		"## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md follow the [instructions](.tessl/RULES.md)\n")
+	coexist(t, root)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.EnableTrackedRealization()
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, exclude, "keep-*.local\n")
+	coexist(t, root)
+	runGitFixture(t, root, "add", "tessl.json", ".tessl", ".agents", "agents.yaml")
+	if _, err := finalize(t, root, false); err != nil {
+		t.Fatal(err)
+	}
+	after, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Project.TrackRealized || readProjectFile(t, root, exclude) != "keep-*.local\n" {
+		t.Fatal("migration or finalization removed the opt-in or changed the exclusion file")
+	}
+	if _, err := os.Stat(filepath.Join(root, "tessl.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fixture did not finalize: %v", err)
+	}
+}
+
 func TestFinalizeLinkedWorktreeExclusionRetirement(t *testing.T) {
 	const child = "ACR_TEST_FINALIZE_RETIREMENT_OWNER"
 	const exclude = ".git/info/exclude"

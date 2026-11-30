@@ -450,7 +450,7 @@ func (plan *Plan) addConflict(targetPath string, before Ownership, reason string
 }
 
 func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gitState gitContext, plan *Plan, retained Ledger, claim *gitExclusionClaim) error {
-	if !gitState.enabled {
+	if !gitState.enabled || skipsGitExclusion(ctx) {
 		for index := range plan.NextLedger.Targets {
 			plan.NextLedger.Targets[index].Excluded = false
 		}

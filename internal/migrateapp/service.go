@@ -426,7 +426,11 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "no-version-control", Detail: "Git tracking checks are not applicable"})
 		}
 		report.Removed, report.Retained = finalizationRecords(finalizePlan, ledger)
-		reanchored, excludes, exclusionNotes, err := plannedReanchors(ctx, projectDirectory, ledger, finalizePlan)
+		exclusionContext := ctx
+		if desired.Project.TrackRealized {
+			exclusionContext = realize.WithoutGitExclusion(ctx)
+		}
+		reanchored, excludes, exclusionNotes, err := plannedReanchors(exclusionContext, projectDirectory, ledger, finalizePlan)
 		if err != nil {
 			return report, err
 		}
@@ -777,8 +781,8 @@ func classifyVendorError(err error) error {
 
 func (service *Service) resolveState(ctx context.Context, existing dependency.State, mappings []migrate.Mapping, vendorPlans []migrate.VendorPlan) (dependency.State, []migrate.Mapping, error) {
 	state := dependency.State{
-		Project: dependency.Project{SchemaVersion: dependency.BaselineSchemaVersion, Freshness: existing.Project.Freshness, Extra: existing.Project.Extra},
-		Lock:    dependency.Lockfile{SchemaVersion: dependency.BaselineSchemaVersion, Realization: existing.Lock.Realization, Extra: existing.Lock.Extra},
+		Project: dependency.Project{SchemaVersion: dependency.BaselineSchemaVersion, Freshness: existing.Project.Freshness, TrackRealized: existing.Project.TrackRealized, Extra: existing.Project.Extra},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.BaselineSchemaVersion, Realization: existing.Lock.Realization, RealizationHash: existing.Lock.RealizationHash, Extra: existing.Lock.Extra},
 	}
 	if len(vendorPlans) != 0 {
 		state.Project.SchemaVersion = dependency.VendorSchemaVersion

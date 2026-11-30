@@ -49,6 +49,7 @@ acr init
 acr install github:OWNER/REPO
 acr realize
 acr check
+acr verify
 acr list
 acr outdated
 acr update

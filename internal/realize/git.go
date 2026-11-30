@@ -43,6 +43,18 @@ type gitInspector interface {
 
 type commandGitInspector struct{}
 
+type trackedRealizationKey struct{}
+
+// WithoutGitExclusion carries the tracked-project policy through planning and
+// recovery while leaving Git index inspection available for ownership checks.
+func WithoutGitExclusion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, trackedRealizationKey{}, true)
+}
+
+func skipsGitExclusion(ctx context.Context) bool {
+	return ctx.Value(trackedRealizationKey{}) == true
+}
+
 func (commandGitInspector) Inspect(ctx context.Context, root string, targets []string) (gitContext, error) {
 	local, err := checkGitMetadata(root)
 	if err != nil {
@@ -71,17 +83,19 @@ func (commandGitInspector) Inspect(ctx context.Context, root string, targets []s
 	if _, err := checkGitMetadata(worktree); err != nil {
 		return gitContext{}, err
 	}
-	worktreeID, err := gitWorktreeID(gitDir)
-	if err != nil {
-		return gitContext{}, err
-	}
-	excludeRoot, excludePath, err := resolveGitExclude(ctx, worktree)
-	if err != nil {
-		return gitContext{}, err
-	}
 	result := gitContext{
 		enabled: true, tracked: make(map[string]bool),
-		prefix: prefix, worktreeID: worktreeID, excludeRoot: excludeRoot, excludePath: excludePath,
+		prefix: prefix,
+	}
+	if !skipsGitExclusion(ctx) {
+		result.worktreeID, err = gitWorktreeID(gitDir)
+		if err != nil {
+			return gitContext{}, err
+		}
+		result.excludeRoot, result.excludePath, err = resolveGitExclude(ctx, worktree)
+		if err != nil {
+			return gitContext{}, err
+		}
 	}
 	if len(targets) == 0 {
 		return result, nil
@@ -262,6 +276,12 @@ func PlanGitExclusionEdit(ctx context.Context, projectDirectory string, ledger L
 
 func planGitExclusionEdit(ctx context.Context, projectDirectory string, ledger Ledger, claim *gitExclusionClaim) (Ledger, *FileTransactionEdit, []TransactionNote, error) {
 	ledger = canonicalLedger(ledger)
+	if skipsGitExclusion(ctx) {
+		for index := range ledger.Targets {
+			ledger.Targets[index].Excluded = false
+		}
+		return ledger, nil, nil, nil
+	}
 	paths := make([]string, 0, len(ledger.Targets))
 	for _, target := range ledger.Targets {
 		paths = append(paths, target.Path)

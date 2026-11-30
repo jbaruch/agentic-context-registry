@@ -41,7 +41,10 @@ const (
 	// Project-only adapter versions: the lock does not store adapter selections.
 	antigravitySchemaVersion = 6
 	grokSchemaVersion        = 7
-	RequestedLocal           = "local"
+	// TrackedRealizationSchemaVersion makes older clients refuse the opt-in
+	// instead of treating it as an unknown key and writing exclusions.
+	TrackedRealizationSchemaVersion = 8
+	RequestedLocal                  = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -54,8 +57,15 @@ type Project struct {
 	Agents        []string       `yaml:"agents,omitempty" json:"agents,omitempty"`
 	Freshness     string         `yaml:"freshness,omitempty" json:"freshness,omitempty"`
 	SharedSkills  bool           `yaml:"sharedSkills,omitempty" json:"sharedSkills,omitempty"`
+	TrackRealized bool           `yaml:"track_realized,omitempty" json:"track_realized,omitempty"`
 	Dependencies  []Declaration  `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 	Extra         map[string]any `yaml:",inline" json:"-"`
+}
+
+// EnableTrackedRealization records the opt-in and stamps its project format.
+func (project *Project) EnableTrackedRealization() {
+	project.TrackRealized = true
+	project.SchemaVersion = TrackedRealizationSchemaVersion
 }
 
 // Declaration records one requested GitHub dependency policy. A non-nil Hold
@@ -71,10 +81,11 @@ type Declaration struct {
 // Lockfile records immutable resolutions separately from requested policy.
 // Extra top-level fields are preserved for realization ownership metadata.
 type Lockfile struct {
-	SchemaVersion int                `yaml:"schemaVersion" json:"schemaVersion"`
-	Dependencies  []LockedDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
-	Realization   map[string]any     `yaml:"realization,omitempty" json:"realization,omitempty"`
-	Extra         map[string]any     `yaml:",inline" json:"-"`
+	SchemaVersion   int                `yaml:"schemaVersion" json:"schemaVersion"`
+	Dependencies    []LockedDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
+	Realization     map[string]any     `yaml:"realization,omitempty" json:"realization,omitempty"`
+	RealizationHash string             `yaml:"realizationHash,omitempty" json:"realizationHash,omitempty"`
+	Extra           map[string]any     `yaml:",inline" json:"-"`
 }
 
 // LockedDependency is one reproducible package resolution.
@@ -423,7 +434,7 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, grokSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion); err != nil {
 		return err
 	}
 	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, CurrentSchemaVersion); err != nil {

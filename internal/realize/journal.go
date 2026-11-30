@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -485,7 +486,7 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 		return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("open journal %s: %v", id, err)}
 	}
 	defer journalRoot.Close()
-	exclusionRoot, exclusionPath, err := recoveryGitExclusion(ctx, projectDirectory, manifest)
+	exclusionRoot, exclusionPath, err := recoveryGitExclusion(ctx, projectRoot, projectDirectory, manifest)
 	if err != nil {
 		return &RecoveryConflictError{ID: id, Detail: err.Error()}
 	}
@@ -1261,13 +1262,40 @@ func requireJSONEOF(decoder *json.Decoder) error {
 	return err
 }
 
-func recoveryGitExclusion(ctx context.Context, projectDirectory string, manifest journalManifest) (string, string, error) {
-	usesGitExclusion := false
+func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDirectory string, manifest journalManifest) (string, string, error) {
+	usesGitExclusion, usesReceiptIgnore := false, false
 	for _, entry := range manifest.Entries {
 		usesGitExclusion = usesGitExclusion || entry.GitExclusion
+		usesReceiptIgnore = usesReceiptIgnore || entry.Path == ".agents/.gitignore"
 	}
 	for _, directory := range manifest.Directories {
 		usesGitExclusion = usesGitExclusion || directory.GitExclusion
+	}
+	if !usesGitExclusion && !usesReceiptIgnore {
+		return "", "", nil
+	}
+	// Check the live opt-in even for recovery called before dependency state
+	// can be loaded, or from a command other than realize. A journal from a
+	// tracked realization never contains this edit.
+	tracked := skipsGitExclusion(ctx)
+	if !tracked {
+		project, err := snapshotFile(projectRoot, "agents.yaml")
+		if err != nil {
+			return "", "", fmt.Errorf("inspect agents.yaml before Git exclusion recovery: %w", err)
+		}
+		if project.exists {
+			var policy struct {
+				Track bool `yaml:"track_realized"`
+			}
+			// Malformed YAML has no effective opt-in. Preserve the ability
+			// to restore the valid before-image of a default transaction.
+			if err := yaml.Unmarshal(project.content, &policy); err == nil {
+				tracked = policy.Track
+			}
+		}
+	}
+	if tracked {
+		return "", "", errors.New("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; finish its recovery with tracked mode disabled before retrying tracked realization")
 	}
 	if !usesGitExclusion {
 		return "", "", nil

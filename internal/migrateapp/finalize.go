@@ -423,6 +423,9 @@ func reanchorLedger(ledger realize.Ledger, plan migrate.FinalizePlan) (realize.L
 }
 
 func applyFinalization(ctx context.Context, projectDirectory string, state *dependency.State, plan migrate.FinalizePlan) ([]migrate.ReanchoredTarget, error) {
+	if state.Project.TrackRealized {
+		ctx = realize.WithoutGitExclusion(ctx)
+	}
 	decoded, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
 		return nil, err

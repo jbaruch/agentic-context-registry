@@ -36,6 +36,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
+	case cli.CommandVerify:
+		return verify(invocation.ProjectDirectory)
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandPrepareExclusion:
@@ -52,7 +54,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
-	result, err := application.service.Run(ctx, invocation.ProjectDirectory, invocation.Agents, mode)
+	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track)
 	if err != nil {
 		return cli.Result{}, realizationError(err, invocation.Command)
 	}

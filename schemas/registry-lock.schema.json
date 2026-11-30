@@ -16,9 +16,17 @@
     },
     "realization": {
       "$ref": "#/$defs/realization"
+    },
+    "realizationHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
     }
   },
   "allOf": [
+    {
+      "if": {"required": ["realizationHash"]},
+      "then": {"required": ["realization"]}
+    },
     {
       "if": {"properties": {"schemaVersion": {"enum": [1, 2, 3, 4]}}},
       "then": {"properties": {"dependencies": {"items": {

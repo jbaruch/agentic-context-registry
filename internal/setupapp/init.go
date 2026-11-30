@@ -48,7 +48,7 @@ func (application *Application) runSetup(ctx context.Context, invocation cli.Inv
 	if err != nil {
 		return setup.Result{}, err
 	}
-	return setup.Apply(invocation.ProjectDirectory, setup.Selection{Agents: agents, Freshness: string(policy)}, invocation.DryRun)
+	return setup.Apply(invocation.ProjectDirectory, setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, invocation.DryRun)
 }
 
 // chooseAgents resolves the agent selection. A repeated --agent wins outright
@@ -206,6 +206,12 @@ func setupError(err error) error {
 
 func initMessage(result setup.Result, dryRun bool) string {
 	selection := strings.Join(result.Agents, ", ")
+	if result.TrackRealized {
+		if dryRun && result.Changed {
+			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s; rerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
+		}
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization; run 'acr install SOURCE' to add a package, then run 'acr realize'.", dependency.ProjectFilename, selection, result.Freshness)
+	}
 	switch {
 	case !result.Changed:
 		return fmt.Sprintf("%s already selects %s with freshness %s; run 'acr install SOURCE' to add a package.",
