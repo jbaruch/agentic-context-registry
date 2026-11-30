@@ -15,7 +15,6 @@ func TestStaticShellSourceProof(t *testing.T) {
 		{"lexical comment after a command", ":\n# Previously used tessl.json\n", ""},
 		{"lexical comment in a literal body", "sh -c '# Previous config: tessl.json\nprintf %s sample'\n", ""},
 		{"escaped literal in a print argument", "printf '%s' \"\\$(tessl plugin lint .)\"\n", ""},
-		{"nested print data", "printf '%s' \"$(printf '%s' 'tessl label')\"\n", ""},
 		{"fixed shell name and first argument", "sh -c 'printf \"%s\" \"$0\" \"$1\"' 'tessl label' 'tessl heading'\n", ""},
 		{"fixed split string and remaining argument", "env -S 'printf %s' 'tessl label'\n", ""},
 		{"standard output path", "printf '%s' 'sample' > tessl\n", ""},
@@ -54,7 +53,7 @@ func TestStaticShellSourceProof(t *testing.T) {
 		{"public URL in the proven target slot", "curl '" + url + "'\n", ""},
 		{"opaque command before public URL target", "fixture-step\n/usr/bin/curl '" + url + "'\n", "line 2: " + statePatterns[0].reason},
 		{"literal provenance as print data", "printf '%s\\n' '" + url + "'\n", ""},
-		{"local redirection beside proven print data", "printf '%s' 'tessl.json' > tessl.json\n", "line 1: " + statePatterns[0].reason},
+		{"local redirection retains both manifest references", "printf '%s' 'tessl.json' > tessl.json\n", "line 1: " + statePatterns[0].reason + "; line 1: " + statePatterns[0].reason},
 		{"expanded sibling beside proven print data", "printf '%s' '" + url + "' \"$FIXTURE/tessl.json\"\n", "line 1: " + statePatterns[0].reason},
 		{"local utility receives the filename", "printf() { :; }\nprintf '%s' 'tessl.json'\n", "line 2: " + statePatterns[0].reason},
 		{"filename as an unproven format", "printf 'tessl.json'\n", "line 1: " + statePatterns[0].reason},
@@ -72,14 +71,55 @@ func TestStaticShellSourceProof(t *testing.T) {
 	}
 }
 
-func TestStaticShellFenceSourceProof(t *testing.T) {
-	const code = "printf '%s' 'tessl label'\n"
-	for _, tc := range []struct{ name, closing, reason string }{
-		{"closed", "```\n", ""},
-		{"unclosed", "", "line 4: " + unresolvedShellContext},
+func TestStaticShellDirectOutputBoundary(t *testing.T) {
+	const marker = "'tessl label'"
+	const format = "printf " + marker
+	const data = "printf '%s' " + marker
+	const body = `sh -c 'printf "%s" "tessl label"'`
+	const slot = `sh -c 'printf "%s" "$1"' fixture ` + marker
+	capture := func(print string) string { return `: "$(` + print + `)"` }
+	const refusal = "line 2: " + unresolvedShellContext
+	for _, tc := range []struct{ name, source, reason string }{
+		{"direct format and data", format + "\nMODE=demo " + data, ""},
+		{"direct literal body and positional data", body + "\n" + slot, ""},
+		{"captured format", capture(format), refusal},
+		{"captured data", capture(data), refusal},
+		{"captured interpreter body", capture(body), refusal},
+		{"captured interpreter positional data", capture(slot), refusal},
+		{"captured output reprinted", `printf '%s' "$( ` + data + ` )"`, refusal},
+		{"capture leaves later direct data eligible", capture(data) + "\n" + data, refusal},
+		{"redirected format", format + " >fixture-output", refusal},
+		{"redirected data", "2>&1 " + data, refusal},
+		{"redirected interpreter body", body + " >fixture-output", refusal},
+		{"redirected interpreter positional data", "<fixture-input " + slot, refusal},
+		{"redirected literal print inside direct interpreter", `sh -c 'printf "%s" "tessl label" >fixture-output'`, refusal},
+		{"redirection leaves later direct data eligible", data + " >fixture-output\n" + data, refusal},
+		{"piped data", data + " | :", refusal},
+		{"standalone assignment", "MODE=" + marker, refusal},
+		{"prefix assignment", "MODE=" + marker + " printf '%s' fixture", refusal},
+		{"split assignment", `env -S 'MODE="tessl label" printf %s fixture'`, refusal},
+		{"redirected format with independent decoded state", "printf 'tessl label\nReference: te'ssl.json >fixture-output", refusal + "; line 3: " + statePatterns[0].reason},
+		{"redirected syntax check and target stay inert", "sh -nc 'tessl label' >tessl", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source := "# Guide\n\n```sh\n" + code + tc.closing
+			source := "#!/bin/sh\n" + tc.source + "\n"
+			got, reason := producerInstructions("fixture.sh", fileState{Content: []byte(source), Mode: 0o755}, false, true, false, sourceSpan{})
+			if reason != tc.reason || string(got) != source {
+				t.Fatalf("reason = %q, want %q; bytes changed = %t", reason, tc.reason, string(got) != source)
+			}
+		})
+	}
+}
+
+func TestStaticShellFenceSourceProof(t *testing.T) {
+	const code = "printf '%s' 'tessl label'"
+	for _, tc := range []struct{ name, suffix, reason string }{
+		{"closed", "\n```\n", ""},
+		{"closed with redirection", " >fixture-output\n```\n", "line 4: " + unresolvedShellContext},
+		{"unclosed", "\n", "line 4: " + unresolvedShellContext},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "# Guide\n\n```sh\n" + code + tc.suffix
 			data, reason := producerInstructions("README.md", fileState{Content: []byte(source)}, false, true, false, sourceSpan{})
 			if reason != tc.reason || string(data) != source {
 				t.Fatalf("reason = %q, want %q; bytes changed = %t", reason, tc.reason, string(data) != source)

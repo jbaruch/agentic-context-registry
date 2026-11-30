@@ -41,8 +41,9 @@ type shellPreserve func(span sourceSpan, commandsOnly bool)
 func (preserve shellPreserve) all(span sourceSpan) { preserve(span, false) }
 
 // Walk in source order. Unknown effects have no refusal of their own, but
-// cannot establish the context for a later exemption.
-func (r *shellRegion) refusals(depth int, b shellBindings, uncertain bool, preserve shellPreserve, report func(int, string)) bool {
+// cannot establish the context for a later exemption. Direct output excludes
+// capture and redirection visible in the source, not inherited descriptors.
+func (r *shellRegion) refusals(depth int, b shellBindings, uncertain, directOutput bool, preserve shellPreserve, report func(int, string)) bool {
 	uncertain = uncertain || r.uncertain
 	b.names = maps.Clone(b.names)
 	for _, occurrence := range r.opaque {
@@ -57,7 +58,7 @@ func (r *shellRegion) refusals(depth int, b shellBindings, uncertain bool, prese
 		if cmd.body != nil {
 			// A definition changes lookup, not the shell state of its
 			// body. The body may be called under a different binding.
-			cmd.body.refusals(depth+1, shellBindings{unknown: true}, uncertain, preserve, report)
+			cmd.body.refusals(depth+1, shellBindings{unknown: true}, uncertain, false, preserve, report)
 			if b.names == nil {
 				b.names = make(map[string]bool)
 			}
@@ -68,7 +69,7 @@ func (r *shellRegion) refusals(depth int, b shellBindings, uncertain bool, prese
 		for _, word := range cmd.words {
 			b.unknown = b.unknown || word.opaque
 			for _, child := range word.children {
-				if !child.refusals(depth+1, b, contextUnknown, preserve, report) {
+				if !child.refusals(depth+1, b, contextUnknown, false, preserve, report) {
 					b.unknown = true
 				}
 			}
@@ -77,7 +78,7 @@ func (r *shellRegion) refusals(depth int, b shellBindings, uncertain bool, prese
 		if contextUnknown {
 			refuseWords(cmd.words, false, report)
 			b.unknown = true
-		} else if !b.command(cmd.words, depth, preserve, report) {
+		} else if !b.command(cmd.words, depth, directOutput, preserve, report) {
 			b.unknown = true
 		}
 	}
@@ -132,7 +133,7 @@ func refuseWords(words []shellWordValue, executable bool, report func(int, strin
 	}
 }
 
-func (b *shellBindings) command(input []shellWordValue, depth int, preserve shellPreserve, report func(int, string)) bool {
+func (b *shellBindings) command(input []shellWordValue, depth int, directOutput bool, preserve shellPreserve, report func(int, string)) bool {
 	var words, assignments, targets, options []shellWordValue
 	for _, word := range input {
 		switch {
@@ -142,6 +143,7 @@ func (b *shellBindings) command(input []shellWordValue, depth int, preserve shel
 			words = append(words, word)
 		}
 	}
+	directOutput = directOutput && len(targets) == 0
 	if len(words) != 0 && words[0].raw == "!" {
 		words = words[1:]
 	}
@@ -239,7 +241,7 @@ consumer:
 		case name == "printf" && bound && shellPrint(words):
 			known = true
 			// Keep state evidence even when command text is proven inert.
-			if offsets := words[1].offsets; len(offsets) != 0 {
+			if offsets := words[1].offsets; directOutput && len(offsets) != 0 {
 				preserve(sourceSpan{offsets[0], offsets[len(offsets)-1] + 1}, true)
 			}
 			data, words = words[2:], words[:2]
@@ -259,7 +261,7 @@ consumer:
 			spelling := shellBasename(words[0].value)
 			switch spelling {
 			case "sh", "bash", "dash", "ksh", "zsh":
-				if handled, effectsKnown := local.interpreter(bound && name == spelling, spelling, words[1:], depth, preserve, report); handled {
+				if handled, effectsKnown := local.interpreter(bound && name == spelling, spelling, words[1:], depth, directOutput, preserve, report); handled {
 					known, words = effectsKnown, words[:1]
 				}
 			}
@@ -268,7 +270,9 @@ consumer:
 	refuseWords(words, true, report)
 	for _, w := range data {
 		refuseWords([]shellWordValue{w}, false, report)
-		proveShellData(w, true, preserve.all)
+		if directOutput {
+			proveShellData(w, true, preserve.all)
+		}
 	}
 	for _, w := range targets {
 		refuseWords([]shellWordValue{w}, false, report)
@@ -284,9 +288,6 @@ consumer:
 	}
 	for _, w := range assignments {
 		refuseWords([]shellWordValue{w}, false, report)
-		if known && strings.HasPrefix(w.value, "MODE=") {
-			proveShellData(w, false, preserve.all)
-		}
 	}
 	return known
 }
@@ -319,7 +320,7 @@ func shellPrint(words []shellWordValue) bool {
 	}
 }
 
-func (b shellBindings) interpreter(bound bool, name string, words []shellWordValue, depth int, preserve shellPreserve, report func(int, string)) (handled, known bool) {
+func (b shellBindings) interpreter(bound bool, name string, words []shellWordValue, depth int, directOutput bool, preserve shellPreserve, report func(int, string)) (handled, known bool) {
 	var command, noexec, interactive bool
 	for len(words) != 0 && strings.HasPrefix(words[0].value, "-") {
 		w := words[0]
@@ -359,10 +360,10 @@ func (b shellBindings) interpreter(bound bool, name string, words []shellWordVal
 		return true, true // parent-shell expansions were already classified
 	}
 
-	known = region.refusals(depth+1, b, !prove, preserve, report)
+	known = region.refusals(depth+1, b, !prove, directOutput, preserve, report)
 	for slot, w := range words[1:] {
 		refuseWords([]shellWordValue{w}, false, report)
-		if known && region.printSlot(b, slot) {
+		if directOutput && known && region.printSlot(b, slot) {
 			proveShellData(w, false, preserve.all)
 		}
 	}

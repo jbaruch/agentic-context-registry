@@ -77,7 +77,7 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 	}
 	var preserved []proof
 	preserve := func(span sourceSpan, commandsOnly bool) { preserved = append(preserved, proof{span, commandsOnly}) }
-	region.refusals(0, shellBindings{}, !span.complete, preserve, func(at int, reason string) {
+	region.refusals(0, shellBindings{}, !span.complete, span.complete, preserve, func(at int, reason string) {
 		at += span.start
 		if reason != unresolvedShellContext || findings[at] == "" {
 			findings[at] = reason

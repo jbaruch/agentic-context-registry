@@ -38,14 +38,13 @@ printf '%s\n' 'first line
 env -u QA_DEMO tessl frobnicate'
 env -u FIRST -u tessl /usr/bin/printf '%s' fixture
 exec /usr/bin/env -u FIRST -u 'tessl' /usr/bin/printf '%s' fixture
-2>tessl printf '%s' 'tessl install example/orbit'
+2>tessl printf '%s' fixture
 sudo -u 'tessl' /usr/bin/printf '%s' 'tessl plugin lint .'
 sh -eu -c 'printf "%s\n" "$0" "$1"' 'tessl helper label' 'tessl example label'
 printf '%s\n' "\$(tessl plugin lint .)"
 sh -eu -c 'printf "%s" "tessl install example/orbit"'
 sh -eu -c "printf '%s' \"tessl install example/orbit\""
 env -S 'printf %s "tessl install example/orbit"'
-env -S 'MODE=/usr/bin/tessl printf %s fixture'
 # An old command was tessl install example/orbit.
 sudo -g tessl /usr/bin/printf '%s' 'tessl install example/orbit'
 sh -n -c 'tessl install example/orbit'
@@ -199,6 +198,29 @@ func TestProducerRefusesUnprovenInstructionsWithoutWrites(t *testing.T) {
 	}
 }
 
+func TestProducerRefusesNonDirectOutputWithoutWrites(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	root, state := t.TempDir(), t.TempDir()
+	journeyGit(t, root, "init", "-q", "-b", "main")
+	reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
+	reverify2Put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
+	const path = "skills/check/output.sh"
+	reverify2Put(t, root, path, `#!/bin/sh
+printf '%s' 'tessl label'
+printf 'tessl label' >fixture-output
+printf '%s' "$(printf '%s' 'tessl label')"
+2>tessl printf '%s' 'tessl label'
+sh -c 'printf "%s" "$1"' fixture 'tessl label' >fixture-output
+printf '%s' 'tessl label'
+MODE='tessl label'
+`, 0o755)
+	var reasons []string
+	for _, line := range []int{3, 4, 5, 6, 8} {
+		reasons = append(reasons, fmt.Sprintf("line %d: literal Tessl command evidence has an unresolved execution context", line))
+	}
+	assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: path, Reason: strings.Join(reasons, "; ")}}, "fixture-output", "tessl label")
+}
+
 func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	const unsupported = "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
@@ -260,7 +282,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"fixed unsupported target", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint 'fixture/$TARGET'\n", "line 2: " + unsupported, 0o755},
 		{"unresolved target", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint \"fixture/$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"quoted inline skill validation", "README.md", "# Check\n\nRun `tessl \"skill\" 'lint' skills/check/example-skill`.\n", "line 3: Tessl skill lint checks a skill, not the whole package validated by acr validate", 0o644},
-		{"local redirection beside proven print data", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl.json' > tessl.json\n", "line 2: " + stateDependency, 0o755},
+		{"local redirection retains both manifest references", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl.json' > tessl.json\n", "line 2: " + stateDependency + "; line 2: " + stateDependency, 0o755},
 		{"opaque command before explicit print", "skills/check/helper.sh", "#!/bin/sh\nfixture-step\n/usr/bin/printf '%s' 'tessl.json'\n", "line 3: " + stateDependency, 0o755},
 		{"unsupported grammar before decoded print data", "skills/check/helper.sh", "#!/bin/sh\n: | :\nprintf '%s' 'te'ssl.json\n", "line 3: " + stateDependency, 0o755},
 		{"Python local state beside proven provenance", "skills/check/provenance.py", "# Historical source: " + publicManifest + "\r\nlabel = 'tessl.json'\r\n", "line 2: " + stateDependency, 0o640},
