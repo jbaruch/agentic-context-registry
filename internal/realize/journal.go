@@ -212,6 +212,46 @@ func claimTransactions(projectDirectory string) (*transactionClaim, error) {
 	return claimTransactionsWithOps(projectDirectory, nil)
 }
 
+// ClaimTrackingOptIn checks that enabling tracking will not strand exclusion
+// recovery. The caller holds the returned claim through the configuration write.
+// This never recovers or cleans a pending transaction.
+func ClaimTrackingOptIn(projectDirectory string) (func() error, error) {
+	projectDirectory, err := filepath.Abs(projectDirectory)
+	if err != nil {
+		return nil, fmt.Errorf("locate the project before enabling tracked realization: %w", err)
+	}
+	// Refuse an existing incompatible journal without even retiring its stale
+	// lock. Recheck under the claim in case a transaction started in between.
+	if err := checkTrackingOptIn(projectDirectory); err != nil {
+		return nil, err
+	}
+	claim, err := claimTransactions(projectDirectory)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTrackingOptIn(projectDirectory); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
+	return claim.Close, nil
+}
+
+func checkTrackingOptIn(projectDirectory string) error {
+	_, err := inspectTransactions(projectDirectory)
+	var pending *PendingTransactionError
+	if !errors.As(err, &pending) {
+		return err
+	}
+	manifest, err := loadJournal(projectDirectory, pending.ID)
+	if err != nil {
+		return err
+	}
+	exclusion, receiptIgnore := manifest.exclusionRecoveryTargets()
+	if exclusion || receiptIgnore {
+		return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; run 'acr realize' without --track in the owning project %q with tracking disabled before retrying 'acr init --track'", projectDirectory)}
+	}
+	return nil
+}
+
 const transactionClaimAttempts = 8
 
 var errTransactionClaimChanged = errors.New("transaction claim changed during acquisition")
@@ -1262,8 +1302,7 @@ func requireJSONEOF(decoder *json.Decoder) error {
 	return err
 }
 
-func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDirectory string, manifest journalManifest) (string, string, error) {
-	usesGitExclusion, usesReceiptIgnore := false, false
+func (manifest journalManifest) exclusionRecoveryTargets() (usesGitExclusion, usesReceiptIgnore bool) {
 	for _, entry := range manifest.Entries {
 		usesGitExclusion = usesGitExclusion || entry.GitExclusion
 		usesReceiptIgnore = usesReceiptIgnore || entry.Path == ".agents/.gitignore"
@@ -1271,6 +1310,11 @@ func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDire
 	for _, directory := range manifest.Directories {
 		usesGitExclusion = usesGitExclusion || directory.GitExclusion
 	}
+	return usesGitExclusion, usesReceiptIgnore
+}
+
+func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDirectory string, manifest journalManifest) (string, string, error) {
+	usesGitExclusion, usesReceiptIgnore := manifest.exclusionRecoveryTargets()
 	if !usesGitExclusion && !usesReceiptIgnore {
 		return "", "", nil
 	}

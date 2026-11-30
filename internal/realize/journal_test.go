@@ -425,6 +425,43 @@ func writeJournalFixture(t *testing.T, project string, manifest journalManifest,
 	}
 }
 
+func TestClaimTrackingOptInInspectsLocalIgnoreRecoveryWithoutApplyingIt(t *testing.T) {
+	for _, test := range []struct {
+		name, target string
+		refuse       bool
+	}{
+		{name: "receipt ignore", target: ".agents/.gitignore", refuse: true},
+		{name: "native output", target: ".cursor/rules/generated.mdc"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			const current = "# generated locally\n"
+			writeFile(t, root, test.target, current)
+			writeJournalFixture(t, root, journalManifest{SchemaVersion: journalSchemaVersion, ID: "interrupted", Entries: []journalEntry{{
+				Path: test.target, AfterExists: true, AfterHash: contentHash([]byte(current)), AfterMode: 0o644,
+			}}}, nil)
+			before := treeSnapshot(t, root)
+			release, err := ClaimTrackingOptIn(root)
+			if test.refuse {
+				var conflict *RecoveryConflictError
+				if !errors.As(err, &conflict) || conflict.ID != "interrupted" {
+					t.Fatalf("opt-in error = %v, want recovery conflict for interrupted journal", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := release(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if after := treeSnapshot(t, root); !reflect.DeepEqual(before, after) {
+				t.Fatal("checking the opt-in changed the pending journal or its target")
+			}
+		})
+	}
+}
+
 func TestUnsupportedJournalVersionFailsClosed(t *testing.T) {
 	for _, version := range []int{0, 999} {
 		version := version

@@ -282,6 +282,33 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	owning := *project
 	owning.root = owner
 	binary := journeyBuiltBinary(t)
+	owning.runBinary(binary, 0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	config := readProjectText(t, owner, dependency.ProjectFilename)
+	before := owning.snapshot()
+	fence := readProjectText(t, project.root, exclusionJourneyFence)
+	for _, flags := range [][]string{nil, {"--json"}} {
+		args := append([]string{"init", "--track", "--non-interactive"}, flags...)
+		result := owning.runBinary(binary, cli.ExitOperational, args...)
+		message := result.stderr
+		if len(flags) != 0 {
+			failure := journeyError(t, result.stderr)
+			if failure["code"] != cli.CodeRecoveryConflict {
+				t.Fatalf("init returned the wrong recovery code: %s", result.stderr)
+			}
+			message, _ = failure["message"].(string)
+		}
+		for _, fragment := range []string{owner, "'acr realize' without --track", "before retrying 'acr init --track'"} {
+			if !strings.Contains(message, fragment) {
+				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
+			}
+		}
+		owning.assertUnchanged(before, "refused init --track")
+		if readProjectText(t, project.root, gitExcludePath) != exclusion || readProjectText(t, project.root, exclusionJourneyFence) != fence {
+			t.Fatal("refused init --track changed the shared exclusion or fence")
+		}
+	}
+	owning.runBinary(binary, 0, "init", "--track", "--dry-run", "--non-interactive")
+	owning.assertUnchanged(before, "dry-run init --track")
 	assertRefusal := func(args ...string) {
 		t.Helper()
 		before := owning.snapshot()
@@ -306,8 +333,12 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	writeProjectText(t, owner, dependency.ProjectFilename, "schemaVersion: 8\nagents: [cursor]\nfreshness: none\ntrack_realized: true\n")
 	assertRefusal("realize")
 	// Finish recovery in the synthetic owner with its original default policy.
-	if err := os.Remove(owning.path(dependency.ProjectFilename)); err != nil {
-		t.Fatal(err)
+	writeProjectText(t, owner, dependency.ProjectFilename, config)
+	owning.runBinary(binary, 0, "realize")
+	owning.runBinary(binary, 0, "init", "--track", "--non-interactive")
+	if !loadJourneyState(t, &owning).Project.TrackRealized {
+		t.Fatal("init did not enable tracking after explicit recovery")
 	}
-	owning.runBinary(binary, 0, "prepare-exclusion")
+	owning.runBinary(binary, 0, "realize")
+	owning.runBinary(binary, 0, "verify")
 }

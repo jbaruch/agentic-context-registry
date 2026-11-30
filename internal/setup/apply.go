@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Selection is the answered init selection.
@@ -54,14 +55,26 @@ func Stored(root string) (Selection, error) {
 // every other field — dependencies, holds, and unknown top-level keys other
 // owners add — is preserved. Re-applying the same selection reports no change
 // and writes nothing, and a dry run never writes.
-func Apply(root string, selection Selection, dryRun bool) (Result, error) {
+func Apply(root string, selection Selection, dryRun bool) (result Result, err error) {
 	state, err := dependency.LoadState(root)
 	if err != nil {
 		return Result{}, err
 	}
+	if selection.Track && !state.Project.TrackRealized && !dryRun {
+		release, claimErr := realize.ClaimTrackingOptIn(root)
+		if claimErr != nil {
+			return Result{}, claimErr
+		}
+		defer func() { err = errors.Join(err, release()) }()
+		// Realization may have changed the stored state before we claimed it.
+		state, err = dependency.LoadState(root)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
-	result := Result{
+	result = Result{
 		Changed:       !reflect.DeepEqual(state.Project.Agents, agents) || state.Project.Freshness != selection.Freshness || selection.Track && !state.Project.TrackRealized,
 		Agents:        agents,
 		Freshness:     selection.Freshness,
