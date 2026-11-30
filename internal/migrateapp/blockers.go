@@ -70,7 +70,6 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 					Code: blockerLossyArtifact, Kind: artifact.Kind, ID: id, Detail: strings.Join(artifact.Lossy, ", "),
 					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize",
 				})
-				continue
 			}
 			if artifact.Classification == "ambiguous" {
 				blockers = append(blockers, migrate.Blocker{

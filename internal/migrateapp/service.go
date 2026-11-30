@@ -338,7 +338,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		refuse := func(blocker migrate.Blocker, err error) (migrate.MigrationReport, error) {
 			report.FinalizationReady = false
 			report.Blockers = append(report.Blockers, blocker)
-			report.Retained = append(finalizationRetentions(inventory, accepted), finalizePlan.Retained...)
+			report.Retained = finalizationRetentions(inventory, accepted, finalizePlan.Retained)
 			migrate.SortMigrationReport(&report)
 			return report, err
 		}
@@ -392,7 +392,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		report.FinalizationReady = finalizationReady(inventory, report.EffectiveDiffs, accepted) && len(planBlockers) == 0 && !staleAcceptance
 		if !report.FinalizationReady {
-			report.Retained = append(finalizationRetentions(inventory, accepted), finalizePlan.Retained...)
+			report.Retained = finalizationRetentions(inventory, accepted, finalizePlan.Retained)
 			migrate.SortMigrationReport(&report)
 			return report, &Error{
 				Code:       "finalization_blocked",
@@ -580,13 +580,24 @@ func blockedFinalizationRemedy(blockers []migrate.Blocker) string {
 	return ""
 }
 
-func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedSet) []migrate.RetentionRecord {
+func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedSet, planned []migrate.RetentionRecord) []migrate.RetentionRecord {
 	var retained []migrate.RetentionRecord
+	seen := make(map[string]bool, len(planned))
+	add := func(record migrate.RetentionRecord) {
+		if !seen[record.Path] {
+			seen[record.Path] = true
+			retained = append(retained, record)
+		}
+	}
+	// Prefer the plan's path-specific evidence where it overlaps inventory.
+	for _, record := range planned {
+		add(record)
+	}
 	for _, record := range inventory.Ambiguous {
-		retained = append(retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
+		add(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
 	for _, record := range inventory.Unsupported {
-		retained = append(retained, migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
+		add(migrate.RetentionRecord{Path: record.Path, Reason: record.Reason})
 	}
 	for _, pkg := range inventory.Packages {
 		for _, artifact := range pkg.Artifacts {
@@ -594,7 +605,7 @@ func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedS
 				continue
 			}
 			for _, native := range artifact.Natives {
-				retained = append(retained, migrate.RetentionRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Reason: artifact.Classification})
+				add(migrate.RetentionRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Reason: artifact.Classification})
 			}
 		}
 	}

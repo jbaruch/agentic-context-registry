@@ -26,6 +26,7 @@ import (
 const (
 	reviewedDescription = "keeps the reviewer honest"
 	reviewedRuleBody    = "# Always\n"
+	reviewedRuleNative  = ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc"
 	reviewedSkillBody   = "# Review, revised for ACR\n"
 )
 
@@ -45,7 +46,7 @@ func writeReviewedRule(t *testing.T, root, description, body string) {
 	t.Helper()
 	source := []byte("---\nalwaysApply: true\ndescription: " + description + "\n---\n" + body)
 	writeFile(t, root, ".tessl/plugins/example/alpha/rules/always-rule.md", source, 0o644)
-	writeFile(t, root, ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc",
+	writeFile(t, root, reviewedRuleNative,
 		append([]byte("---\nalwaysApply: true\n---\n\n"), source...), 0o644)
 }
 
@@ -221,8 +222,8 @@ func TestReviewedPreviewIssuesABoundTokenAndStillRefuses(t *testing.T) {
 		t.Fatal("the preview reported readiness without acceptance")
 	}
 	codes := blockerCodeSet(report)
-	if !codes["effective-diff"] || !codes["lossy-artifact"] {
-		t.Fatalf("blockers = %+v, want the reviewed differences to keep blocking", report.Blockers)
+	if !codes["effective-diff"] || !codes["lossy-artifact"] || codes["ambiguous-artifact"] {
+		t.Fatalf("blockers = %+v, want lossiness and an effective diff without ambiguity", report.Blockers)
 	}
 	if len(report.AcceptedChanges) != 0 {
 		t.Fatalf("acceptedChanges = %+v, want none without a token", report.AcceptedChanges)
@@ -252,14 +253,74 @@ func TestReviewedPreviewIssuesABoundTokenAndStillRefuses(t *testing.T) {
 	}
 	// Without acceptance the lossy rule's Tessl native is retained, so the
 	// accepted run's removal of the same path is the behaviour change.
-	retained := false
+	assertReviewedRuleRetention(t, report, "migratable")
+}
+
+func assertReviewedRuleRetention(t *testing.T, report migrate.MigrationReport, reason string) {
+	t.Helper()
+	retained := make(map[string]migrate.RetentionRecord, len(report.Retained))
 	for _, record := range report.Retained {
-		if record.Path == ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc" {
-			retained = true
+		if _, seen := retained[record.Path]; seen {
+			t.Errorf("retained path %q appears more than once", record.Path)
 		}
+		retained[record.Path] = record
 	}
-	if !retained {
-		t.Fatalf("retained = %+v, want the lossy rule's native held back", report.Retained)
+	want := migrate.RetentionRecord{Path: reviewedRuleNative, Kind: "rule", ID: "always-rule", Reason: reason}
+	if got := retained[reviewedRuleNative]; got != want {
+		t.Errorf("rule retention = %+v, want %+v", got, want)
+	}
+}
+
+func TestLossyDriftedRuleBlocksFinalization(t *testing.T) {
+	project := reviewedConsumer(t)
+	application := reviewedCoexistence(t, project)
+	// Change only the native body. The installed source still supplies the
+	// description loss, while the native no longer matches that source.
+	writeFile(t, project, reviewedRuleNative, []byte("---\nalwaysApply: true\n---\n\n---\nalwaysApply: true\ndescription: "+reviewedDescription+"\n---\n# Local edit\n"), 0o644)
+	before := hashTreeWithModes(t, project)
+
+	preview := reviewedPreview(t, application, project)
+	if preview.Acceptance == nil {
+		t.Fatal("preview did not offer acceptance for the unrelated skill rewrite")
+	}
+	if got, want := strings.Join(changeKeys(preview.Acceptance.Changes), ","), "example/alpha/skill/review-change/body"; got != want {
+		t.Fatalf("reviewable changes = %q, want %q", got, want)
+	}
+	if after := hashTreeWithModes(t, project); !mapsEqual(before, after) {
+		t.Fatalf("the preview wrote to the project; delta: %v", treeDelta(before, after))
+	}
+
+	stdout, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
+	if exitCode != cli.ExitConflict || stdout != "" {
+		t.Fatalf("finalize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	envelope := decodeAcceptanceEnvelope(t, stderr)
+	if envelope.OK || envelope.Error.Code != "finalization_blocked" {
+		t.Fatalf("finalize error = %+v, want finalization_blocked", envelope.Error)
+	}
+	if got, want := strings.Join(changeKeys(envelope.Result.AcceptedChanges), ","), "example/alpha/skill/review-change/body"; got != want {
+		t.Fatalf("accepted changes = %q, want %q", got, want)
+	}
+	if after := hashTreeWithModes(t, project); !mapsEqual(before, after) {
+		t.Fatalf("the refused finalization wrote to the project; delta: %v", treeDelta(before, after))
+	}
+
+	for _, report := range []migrate.MigrationReport{preview, *envelope.Result} {
+		if report.FinalizationReady || report.Wrote {
+			t.Errorf("blocked report readiness = %t, wrote = %t", report.FinalizationReady, report.Wrote)
+		}
+		assertReviewedRuleRetention(t, report, "ambiguous")
+		for _, code := range []string{"lossy-artifact", "ambiguous-artifact"} {
+			found := false
+			for _, blocker := range report.Blockers {
+				if blocker.Code == code && blocker.ID == "example/alpha/rule/always-rule" && blocker.Kind == "rule" && blocker.Remedy != "" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("blockers = %+v, want %s with a remedy for the drifted rule", report.Blockers, code)
+			}
+		}
 	}
 }
 
