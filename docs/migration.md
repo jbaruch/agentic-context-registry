@@ -209,7 +209,7 @@ The inventory reads:
 - native agent outputs Tessl wrote under `.claude`, `.codex`, `.cursor`, `.gemini`, `.github`, `.vscode`, `.openhands`, and the shared `.agents/skills` surface
 - MCP server maps in `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `.vscode/mcp.json`, `.github/mcp.json`, and `.gemini/settings.json`
 
-`plugin.json` is authoritative when both manifests exist. A path disagreement between the two is `ambiguous`. A rule or skill declared by only one manifest is not: a stale `tile.json` that omits a newly added `plugin.json` rule does not taint that rule. `tile.json` cannot express hooks, so plugin-declared hooks are not a disagreement.
+`plugin.json` is authoritative when both manifests exist. If both declare the same rule or skill ID with different paths, inventory keeps the plugin path and marks the artifact `ambiguous`. A rule or skill declared by only one manifest is not ambiguous for that reason. `tile.json` cannot express hooks, so plugin-declared hooks are not a disagreement. See the [manifest reader contracts](testing.md#tessl-manifest-reader-contracts) for how inventory differs from producer conversion.
 
 ## Ownership markers
 
