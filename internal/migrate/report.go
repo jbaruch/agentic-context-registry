@@ -406,11 +406,11 @@ func writeOwnershipSection(builder *strings.Builder, title string, records []Own
 		return
 	}
 	for _, record := range records {
-		id := record.ID
-		if id != "" {
-			id = DiagnosticToken(id)
+		idSuffix := ""
+		if record.ID != "" {
+			idSuffix = " " + DiagnosticToken(record.ID)
 		}
-		fmt.Fprintf(builder, "  %s  %s %s\n", DiagnosticToken(record.Path), record.Kind, id)
+		fmt.Fprintf(builder, "  %s  %s%s\n", DiagnosticToken(record.Path), record.Kind, idSuffix)
 	}
 }
 

@@ -567,8 +567,6 @@ func normalizeCommandOutput(output, root string) string {
 
 func compareDocumentedStdout(t *testing.T, actual, expected string) {
 	t.Helper()
-	actual = trimTranscriptLineEnds(actual)
-	expected = trimTranscriptLineEnds(expected)
 	var actualJSON, expectedJSON any
 	if json.Unmarshal([]byte(actual), &actualJSON) == nil && json.Unmarshal([]byte(expected), &expectedJSON) == nil {
 		if !reflect.DeepEqual(actualJSON, expectedJSON) {
@@ -579,14 +577,6 @@ func compareDocumentedStdout(t *testing.T, actual, expected string) {
 	if actual != expected {
 		t.Errorf("stdout mismatch\ngot:\n%s\nwant:\n%s", actual, expected)
 	}
-}
-
-func trimTranscriptLineEnds(value string) string {
-	lines := strings.Split(value, "\n")
-	for index := range lines {
-		lines[index] = strings.TrimRight(lines[index], " \t")
-	}
-	return strings.Join(lines, "\n")
 }
 
 func commandDocsRoot(t *testing.T) string {
