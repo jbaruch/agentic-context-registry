@@ -1,6 +1,7 @@
 package producerconvert
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -157,6 +158,68 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 			if rerun, err := Convert(opts); err != nil || !rerun.Current || rerun.Wrote || len(rerun.Changes) != 0 {
 				t.Fatalf("rerun: current=%t wrote=%t changes=%d err=%v", rerun.Current, rerun.Wrote, len(rerun.Changes), err)
 			}
+		})
+	}
+}
+
+func TestManagedGitignoreJSONPreviewMatchesAppliedBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		nonUTF8      bool
+	}{
+		{"UTF-8", "/legacy-\uFFFD*\n", false},
+		{"non-UTF-8", "/legacy-\xe9*\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := tc.prefix + fixtureManagedGitignore + "\n"
+			root, opts := gitignoreProducer(t, original)
+			opts.DryRun = true
+			preview, err := Convert(opts)
+			if err != nil || preview.Wrote || !preview.DryRun || read(t, root, ".gitignore") != original {
+				t.Fatalf("preview: wrote=%t dryRun=%t err=%v", preview.Wrote, preview.DryRun, err)
+			}
+			absent(t, root, transactionPath)
+			blob, err := json.Marshal(preview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Changes []struct {
+					Path         string  `json:"path"`
+					Before       *string `json:"before"`
+					After        *string `json:"after"`
+					BeforeBase64 []byte  `json:"beforeBase64"`
+					AfterBase64  []byte  `json:"afterBase64"`
+					Diff         string  `json:"diff"`
+				} `json:"changes"`
+			}
+			if err := json.Unmarshal(blob, &wire); err != nil {
+				t.Fatal(err)
+			}
+			opts.DryRun = false
+			applied, err := Convert(opts)
+			if err != nil || !applied.Wrote {
+				t.Fatalf("apply: wrote=%t err=%v", applied.Wrote, err)
+			}
+			after := read(t, root, ".gitignore")
+			if !strings.HasPrefix(after, tc.prefix) {
+				t.Fatal("apply changed the unrelated byte pattern")
+			}
+			for _, c := range wire.Changes {
+				if c.Path != ".gitignore" {
+					continue
+				}
+				if tc.nonUTF8 {
+					if c.Before != nil || c.After != nil || string(c.BeforeBase64) != original || string(c.AfterBase64) != after {
+						t.Fatal("decoded base64 preview did not contain exact preimage and applied bytes")
+					}
+				} else if c.Before == nil || *c.Before != original || c.After == nil || *c.After != after ||
+					c.BeforeBase64 != nil || c.AfterBase64 != nil || !strings.Contains(c.Diff, tc.prefix) {
+					t.Fatal("UTF-8 preview did not retain its readable exact text fields")
+				}
+				return
+			}
+			t.Fatal("JSON preview omitted the .gitignore change")
 		})
 	}
 }
@@ -866,6 +929,37 @@ func TestStandaloneManagedGitignoreSharedRewrite(t *testing.T) {
 					})
 				}
 			}
+		})
+	}
+}
+
+func TestStandaloneManagedGitignoreGuardsSharedLockException(t *testing.T) {
+	for _, tc := range []struct{ name, alias, blocker string }{
+		{"terminal alias", ".agents/REGISTRY.LOCK", ".agents/REGISTRY.LOCK"},
+		{"parent alias", ".Agents/registry.lock", ".Agents"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := fixtureManagedGitignore + "\n!/.agents/\n/.agents/registry.lock\n"
+			root, opts := gitignoreProducer(t, original)
+			put(t, root, agentsIgnoreFile, "!/REGISTRY.LOCK\n", 0o644)
+			if tc.blocker == agentsAlias {
+				if _, err := os.Stat(filepath.Join(root, agentsAlias)); err == nil {
+					t.Skip("distinct alias and canonical directories require a case-sensitive filesystem")
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			}
+			put(t, root, tc.alias, "synthetic\n", 0o644)
+			producerGit(t, root, "config", "core.ignoreCase", "false")
+			expectGitIgnore(t, root, agentsLockFile, true)
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+			expectGitIgnore(t, root, agentsLockFile, false)
+			// A separate parent has no nested rule to admit its alias.
+			expectGitIgnore(t, root, tc.alias, tc.blocker == agentsAlias)
+			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			expectManagedIgnoreRefusal(t, root, opts, tc.blocker, "case-insensitive ignore rules")
 		})
 	}
 }

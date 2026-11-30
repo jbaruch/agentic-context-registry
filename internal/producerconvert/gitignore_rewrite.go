@@ -134,7 +134,9 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 		return "", Blocker{Path: name, Reason: sizeReason}, nil
 	}
 	for _, mode := range modes {
-		if mode.folded && mode.lock(rules, false).ignored() {
+		// A shared tail always contains the lock exception. It can reach
+		// folded aliases even when a nested rule already admits the lock.
+		if mode.folded && len(tail) != 0 {
 			if conflict, err := facts.lockAlias(root); err != nil || conflict.Path != "" {
 				return "", conflict, err
 			}
