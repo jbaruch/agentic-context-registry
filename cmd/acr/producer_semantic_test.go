@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -108,10 +110,10 @@ func TestCleanProducerSemanticGapRegression(t *testing.T) {
 	}
 	assertTreeUnchanged(t, before, source, "missing explicit input")
 
-	args = append(args, "--conversion-input", "conversion.json")
-	dry := journeyResult(t, project.runBinary(binary, 0, append(append([]string{}, args...), "--dry-run")...).stdout)
+	withInput := append(slices.Clone(args), "--conversion-input", "conversion.json")
+	dry := journeyResult(t, project.runBinary(binary, 0, append(slices.Clone(withInput), "--dry-run")...).stdout)
 	assertTreeUnchanged(t, before, source, "reviewed dry-run")
-	applied := journeyResult(t, project.runBinary(binary, 0, args...).stdout)
+	applied := journeyResult(t, project.runBinary(binary, 0, withInput...).stdout)
 	if dry["wrote"] != false || applied["wrote"] != true || !reflect.DeepEqual(dry["changes"], applied["changes"]) {
 		t.Fatal("preview does not match the applied delta")
 	}
@@ -128,17 +130,42 @@ func TestCleanProducerSemanticGapRegression(t *testing.T) {
 		}
 	}
 	assertFileBody(t, source, "tessl.json", `{"dependencies":{"example/tools":{"version":"3.2.1"}}}`)
+	receipt, err := os.ReadFile(filepath.Join(source, producerconvert.ReceiptPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var binding struct {
+		SchemaVersion int    `json:"schemaVersion"`
+		Digest        string `json:"conversionInputSha256"`
+	}
+	if err := json.Unmarshal(receipt, &binding); err != nil || binding.SchemaVersion != 4 || binding.Digest != fmt.Sprintf("sha256:%x", sha256.Sum256(input)) {
+		t.Fatalf("reviewed input receipt = %+v, %v", binding, err)
+	}
+	for _, private := range []string{"conversion.json", `"conversionInput":`, warningNew, installNew} {
+		if strings.Contains(string(receipt), private) {
+			t.Fatalf("receipt stored reviewed input path or text: %q", private)
+		}
+	}
+	assertCleanMode(t, source, producerconvert.ReceiptPath, 0o600)
+
 	settled := snapshotProjectTree(t, source)
-	rerun := journeyResult(t, project.runBinary(binary, 0, args...).stdout)
-	if rerun["current"] != true || rerun["wrote"] != false {
-		t.Fatal("same input did not yield an inert rerun")
-	}
+	reverify2Put(t, project.root, "identical.json", string(input), 0o600)
 	reverify2Put(t, project.root, "conversion.json", string(input)+"\n", 0o600)
-	refused = project.runBinary(binary, 1, args...)
-	if journeyError(t, refused.stderr)["code"] != "receipt_conflict" {
-		t.Fatal("converted source accepted a different conversion input")
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		replay := append(append(slices.Clone(args), "--conversion-input", "identical.json"), extra...)
+		rerun := journeyResult(t, project.runBinary(binary, 0, replay...).stdout)
+		if rerun["current"] != true || rerun["wrote"] != false || !reflect.DeepEqual(rerun["changes"], []any{}) || !reflect.DeepEqual(rerun["notes"], []any{}) {
+			t.Fatal("identical input at another path did not yield an inert rerun")
+		}
+		assertTreeUnchanged(t, settled, source, "same input bytes at another path")
+		for _, retry := range [][]string{args, withInput} {
+			refused := project.runBinary(binary, 1, append(slices.Clone(retry), extra...)...)
+			if failure := journeyError(t, refused.stderr); failure["code"] != "receipt_conflict" || failure["field"] != producerconvert.ReceiptPath {
+				t.Fatalf("missing or byte-different input = %v", failure)
+			}
+			assertTreeUnchanged(t, settled, source, "missing or byte-different input on rerun")
+		}
 	}
-	assertTreeUnchanged(t, settled, source, "changed conversion input on rerun")
 }
 
 func TestReviewedConversionDiagnostics(t *testing.T) {

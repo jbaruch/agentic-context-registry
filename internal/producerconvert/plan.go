@@ -35,10 +35,12 @@ type Plan struct {
 	inputDigest string
 }
 
+const currentReceiptVersion = 4
+
+// receipt is the historical schema 3 wire shape shared by the other versions.
 type receipt struct {
 	SchemaVersion  int                          `json:"schemaVersion"`
 	Options        Options                      `json:"options"`
-	InputDigest    string                       `json:"conversionInputSha256,omitempty"`
 	SourcePackage  string                       `json:"sourcePackage"`
 	SourceVersion  string                       `json:"sourceVersion"`
 	Package        string                       `json:"package"`
@@ -47,6 +49,11 @@ type receipt struct {
 	Artifacts      []tesslplugin.ArtifactRecord `json:"artifacts"`
 	Source         tree                         `json:"source"`
 	Output         tree                         `json:"output"`
+}
+
+type receiptV4 struct {
+	receipt
+	InputDigest string `json:"conversionInputSha256,omitempty"`
 }
 
 // Convert plans first; unsupported sources and previews do not change the source.
@@ -625,8 +632,8 @@ func resume(plan Plan, state fileState) (Plan, error) {
 	var version struct {
 		SchemaVersion int `json:"schemaVersion"`
 	}
-	if err := json.Unmarshal(data, &version); err == nil && version.SchemaVersion != 2 && version.SchemaVersion != 3 {
-		return plan, refuse("receipt_conflict", ReceiptPath, fmt.Sprintf("receipt schema version %d is not supported; current schema version is 3. Restore the original receipt or source checkout.", version.SchemaVersion))
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&version); err != nil {
+		return plan, refuse("receipt_conflict", ReceiptPath, "invalid receipt; restore the original receipt or source checkout: "+err.Error())
 	}
 	// Released deterministic schema-2 receipts included zero-valued agent
 	// options. Accepted receipts are rewritten without rebuilding their evidence.
@@ -640,10 +647,18 @@ func resume(plan Plan, state fileState) (Plan, error) {
 		AgentRuns     []json.RawMessage `json:"agentRuns"`
 		PolicyChanges []json.RawMessage `json:"policyChanges"`
 	}
-	var rec receipt
-	var target any = &rec
-	if version.SchemaVersion == 2 {
+	var current receiptV4
+	rec := &current.receipt
+	var target any
+	switch version.SchemaVersion {
+	case 2:
 		target = &legacy
+	case 3:
+		target = rec
+	case currentReceiptVersion:
+		target = &current
+	default:
+		return plan, refuse("receipt_conflict", ReceiptPath, fmt.Sprintf("receipt schema version %d is not supported; current schema version is %d. Restore the original receipt or source checkout.", version.SchemaVersion, currentReceiptVersion))
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -658,11 +673,14 @@ func resume(plan Plan, state fileState) (Plan, error) {
 		return plan, refuse("receipt_conflict", ReceiptPath, "receipt came from the removed agent path; restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion")
 	}
 	if version.SchemaVersion == 2 {
-		rec = legacy.receipt
+		*rec = legacy.receipt
 		rec.Options = legacy.Options.Options
 		rec.SchemaVersion = 3
 	}
-	if rec.InputDigest != plan.inputDigest {
+	if current.InputDigest != plan.inputDigest {
+		if current.InputDigest == "" {
+			return plan, refuse("receipt_conflict", ReceiptPath, "receipt has no conversion input binding; omit --conversion-input or restore the original source for a different migration")
+		}
 		return plan, refuse("receipt_conflict", ReceiptPath, "conversion input differs; rerun with the same --conversion-input bytes or restore the original source for a different migration")
 	}
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
@@ -890,7 +908,14 @@ func (plan *Plan) sealReceipt() error {
 	if err := validateOutputModes(plan.changes); err != nil {
 		return err
 	}
-	rec := receipt{SchemaVersion: 3, Options: plan.options, InputDigest: plan.inputDigest, SourcePackage: plan.Report.SourcePackage, SourceVersion: plan.Report.SourceVersion, Package: plan.Report.Package, Version: plan.Report.Version, PublishedFiles: plan.Report.PublishedFiles, Artifacts: plan.Report.Artifacts, Source: receiptFingerprints(plan.before), Output: receiptFingerprints(plan.after)}
+	rec := receiptV4{
+		receipt: receipt{
+			SchemaVersion: currentReceiptVersion, Options: plan.options, SourcePackage: plan.Report.SourcePackage, SourceVersion: plan.Report.SourceVersion,
+			Package: plan.Report.Package, Version: plan.Report.Version, PublishedFiles: plan.Report.PublishedFiles, Artifacts: plan.Report.Artifacts,
+			Source: receiptFingerprints(plan.before), Output: receiptFingerprints(plan.after),
+		},
+		InputDigest: plan.inputDigest,
+	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err

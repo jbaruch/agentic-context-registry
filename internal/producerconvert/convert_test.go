@@ -260,35 +260,46 @@ func TestDeterministicConvertOmitsSemanticInventory(t *testing.T) {
 	absent(t, root, "plugins/orbit/skills/check/.acr-package.json")
 }
 
-func TestSchema3ReceiptRoundTrip(t *testing.T) {
+func TestSchema4ReceiptRoundTripWithoutInput(t *testing.T) {
 	root, opts := fixture(t)
 	applied, err := Convert(opts)
 	if err != nil || !applied.Wrote {
 		t.Fatalf("initial conversion: %+v, %v", applied, err)
 	}
 	data := read(t, root, ReceiptPath)
-	var rec receipt
+	var rec receiptV4
 	if err := json.Unmarshal([]byte(data), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.SchemaVersion != 3 || rec.SourcePackage != "upstream/orbit" || rec.Package != "destination/nebula" || rec.Version != "2.3.4" {
-		t.Fatalf("schema-3 receipt: %+v", rec)
+	if rec.SchemaVersion != 4 || rec.SourcePackage != "upstream/orbit" || rec.Package != "destination/nebula" || rec.Version != "2.3.4" || strings.Contains(data, `"conversionInputSha256"`) {
+		t.Fatalf("unbound schema-4 receipt: %+v", rec)
 	}
 	encoded, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil || string(encoded)+"\n" != data {
-		t.Fatalf("schema-3 round trip differs: %v", err)
+		t.Fatalf("schema-4 round trip differs: %v", err)
 	}
 	before := treeAt(t, root)
 	for _, dry := range []bool{false, true} {
 		opts.DryRun = dry
 		report, err := Convert(opts)
-		if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || report.Package != applied.Package || !reflect.DeepEqual(report.Artifacts, applied.Artifacts) || !reflect.DeepEqual(report.PublishedFiles, applied.PublishedFiles) {
-			t.Fatalf("dry=%t: schema-3 rerun: %+v, %v", dry, report, err)
+		if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 || report.Package != applied.Package || !reflect.DeepEqual(report.Artifacts, applied.Artifacts) || !reflect.DeepEqual(report.PublishedFiles, applied.PublishedFiles) {
+			t.Fatalf("dry=%t: schema-4 rerun: %+v, %v", dry, report, err)
 		}
-		if !reflect.DeepEqual(before, treeAt(t, root)) || read(t, root, ReceiptPath) != data {
-			t.Fatal("schema-3 rerun wrote state")
+		assertReceiptUnchanged(t, root, before, data, 0o600)
+	}
+}
+
+func TestSchema3ReceiptReplay(t *testing.T) {
+	root, opts, canonical := schema3ReceiptFixture(t)
+	put(t, root, ReceiptPath, canonical, 0o644)
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err != nil || !report.Current || report.Wrote || report.DryRun != dry || len(report.Changes) != 0 || len(report.Notes) != 0 || report.Package != "destination/nebula" {
+			t.Fatalf("dry=%t: historical schema-3 rerun: %+v, %v", dry, report, err)
 		}
-		absent(t, root, transactionPath)
+		assertReceiptUnchanged(t, root, before, canonical, 0o644)
 	}
 }
 
@@ -308,24 +319,8 @@ func TestSchema2ReceiptCompatibility(t *testing.T) {
 		{"policy-change", "", `"policyChanges": [{"path":"review.yml","from":"score","to":"review"}],`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, opts := fixture(t)
-			if _, err := Convert(opts); err != nil {
-				t.Fatal(err)
-			}
-			data := read(t, root, ReceiptPath)
-			canonical := data
-			var current struct {
-				SchemaVersion int `json:"schemaVersion"`
-			}
-			if err := json.Unmarshal([]byte(data), &current); err != nil || current.SchemaVersion != 3 {
-				t.Fatalf("new receipt schema: %d, %v", current.SchemaVersion, err)
-			}
-			for _, key := range []string{"agent", "acceptAgentWidening", "agentRuns", "policyChanges"} {
-				if strings.Contains(data, `"`+key+`":`) {
-					t.Fatalf("new receipt retains removed field %s", key)
-				}
-			}
-			data = strings.Replace(data, `"options": {`, `"options": {`+tc.options, 1)
+			root, opts, canonical := schema3ReceiptFixture(t)
+			data := strings.Replace(canonical, `"options": {`, `"options": {`+tc.options, 1)
 			data = strings.Replace(data, `"schemaVersion": 3,`, `"schemaVersion": 2,`+tc.fields, 1)
 			mode := os.FileMode(0o600)
 			if tc.name == "empty-legacy-fields" {
@@ -345,10 +340,10 @@ func TestSchema2ReceiptCompatibility(t *testing.T) {
 					if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || refusal.Reason != want || report.Current {
 						t.Fatalf("dry=%t: report=%+v error=%v", dry, report, err)
 					}
-					if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) || read(t, root, ReceiptPath) != data {
-						t.Fatal("refused legacy receipt rerun wrote state")
+					if report.Wrote {
+						t.Fatal("refused legacy receipt rerun reported a write")
 					}
-					absent(t, root, transactionPath)
+					assertReceiptUnchanged(t, root, before, data, mode)
 					continue
 				}
 				if err != nil || !report.Current || report.Wrote == dry || report.DryRun != dry || report.ReportVersion != 1 || len(report.Changes) != 1 {
@@ -371,14 +366,7 @@ func TestSchema2ReceiptCompatibility(t *testing.T) {
 				if !strings.HasPrefix(FormatText(report), action+" upstream/orbit 2.3.4 → destination/nebula 2.3.4\n") {
 					t.Fatalf("unexpected text action: %s", FormatText(report))
 				}
-				if !reflect.DeepEqual(before, treeAt(t, root)) || read(t, root, ReceiptPath) != wantBytes {
-					t.Fatal("upgrade changed more than receipt schema or preview wrote state")
-				}
-				info, err := os.Stat(filepath.Join(root, ReceiptPath))
-				if err != nil || info.Mode().Perm() != mode {
-					t.Fatalf("receipt mode changed: %v, %v", info, err)
-				}
-				absent(t, root, transactionPath)
+				assertReceiptUnchanged(t, root, before, wantBytes, mode)
 			}
 			if tc.removedAgentPath {
 				return
@@ -389,29 +377,43 @@ func TestSchema2ReceiptCompatibility(t *testing.T) {
 				if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
 					t.Fatalf("dry=%t: upgraded rerun: %+v, %v", dry, report, err)
 				}
-				info, statErr := os.Stat(filepath.Join(root, ReceiptPath))
-				if statErr != nil || info.Mode().Perm() != mode || read(t, root, ReceiptPath) != canonical || !reflect.DeepEqual(before, treeAt(t, root)) {
-					t.Fatal("upgraded rerun changed bytes or modes")
-				}
-				absent(t, root, transactionPath)
+				assertReceiptUnchanged(t, root, before, canonical, mode)
 			}
 		})
 	}
 }
 
-// Keep the original v3 bytes as an independent witness of historical evidence;
-// rebuilding the receipt from today's converted tree must not pass these tests.
-func schema2ReceiptFixture(t *testing.T) (root string, opts Options, legacy, canonical string) {
+// testdata/receipt-v3.json is the v0.6.0 writer's output for fixture.
+// Use it as the byte oracle, independently of today's writer.
+func schema3ReceiptFixture(t *testing.T) (string, Options, string) {
 	t.Helper()
-	root, opts = fixture(t)
+	root, opts := fixture(t)
 	if _, err := Convert(opts); err != nil {
 		t.Fatal(err)
 	}
-	canonical = read(t, root, ReceiptPath)
+	historical, err := os.ReadFile("testdata/receipt-v3.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, opts, string(historical)
+}
+
+func schema2ReceiptFixture(t *testing.T) (root string, opts Options, legacy, canonical string) {
+	t.Helper()
+	root, opts, canonical = schema3ReceiptFixture(t)
 	legacy = strings.Replace(canonical, `"schemaVersion": 3,`, `"schemaVersion": 2,`, 1)
 	legacy = strings.Replace(legacy, `"options": {`, `"options": {"acceptAgentWidening": false,`, 1)
 	put(t, root, ReceiptPath, legacy, 0o644)
 	return
+}
+
+func assertReceiptUnchanged(t *testing.T, root string, before tree, receiptBytes string, mode os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(root, ReceiptPath))
+	if err != nil || info.Mode().Perm() != mode || read(t, root, ReceiptPath) != receiptBytes || !reflect.DeepEqual(before, treeAt(t, root)) {
+		t.Fatal("rerun changed receipt bytes or mode, or converted output")
+	}
+	absent(t, root, transactionPath)
 }
 
 func TestSchema2ReceiptPrepareApply(t *testing.T) {
@@ -745,7 +747,7 @@ func TestLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 }
 
 func TestVersionOverrideAndReceiptBinding(t *testing.T) {
-	for _, change := range []string{"options", "content", "mode", "addition", "receipt-version", "receipt-json", "receipt-trailing"} {
+	for _, change := range []string{"options", "content", "mode", "addition", "receipt-version", "receipt-json"} {
 		t.Run(change, func(t *testing.T) {
 			root, opts := fixture(t)
 			opts.PackageVersion = "7.8.9"
@@ -768,31 +770,78 @@ func TestVersionOverrideAndReceiptBinding(t *testing.T) {
 			case "addition":
 				put(t, root, "plugins/orbit/skills/check/new.txt", "new", 0o644)
 			case "receipt-version":
-				put(t, root, ReceiptPath, strings.Replace(read(t, root, ReceiptPath), `"schemaVersion": 3`, `"schemaVersion": 99`, 1), 0o600)
-			case "receipt-trailing":
-				put(t, root, ReceiptPath, read(t, root, ReceiptPath)+"{}", 0o600)
+				put(t, root, ReceiptPath, strings.Replace(read(t, root, ReceiptPath), `"schemaVersion": 4`, `"schemaVersion": 99`, 1), 0o600)
 			case "receipt-json":
 				put(t, root, ReceiptPath, "invalid", 0o600)
 			}
 			before := treeAt(t, root)
 			receiptBefore := read(t, root, ReceiptPath)
-			_, err = Convert(opts)
+			report, err := Convert(opts)
 			var refusal *Error
-			if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" {
-				t.Fatalf("error=%v", err)
+			if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || report.Wrote || report.Current {
+				t.Fatalf("report=%+v error=%v", report, err)
 			}
 			var want string
 			switch change {
 			case "receipt-version":
-				want = "receipt schema version 99 is not supported; current schema version is 3. Restore the original receipt or source checkout."
+				want = "receipt schema version 99 is not supported; current schema version is 4. Restore the original receipt or source checkout."
 			case "options":
 				want = "receipt conversion options or required fields differ; restore the original source for a different migration"
 			}
 			if want != "" && refusal.Reason != want {
 				t.Fatalf("reason=%q; want %q", refusal.Reason, want)
 			}
-			if !matches(before, treeAt(t, root)) || read(t, root, ReceiptPath) != receiptBefore {
-				t.Fatal("refusal wrote state")
+			assertReceiptUnchanged(t, root, before, receiptBefore, 0o600)
+		})
+	}
+}
+
+func TestReceiptVersionSpecificDecoding(t *testing.T) {
+	for _, version := range []int{2, 3, 4} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			var root, canonical string
+			var opts Options
+			switch version {
+			case 2:
+				root, opts, canonical, _ = schema2ReceiptFixture(t)
+			case 3:
+				root, opts, canonical = schema3ReceiptFixture(t)
+			case 4:
+				root, opts = fixture(t)
+				if _, err := Convert(opts); err != nil {
+					t.Fatal(err)
+				}
+				canonical = read(t, root, ReceiptPath)
+			}
+			before := treeAt(t, root)
+			type receiptCase struct{ name, data, reason string }
+			cases := []receiptCase{
+				{"unknown", strings.Replace(canonical, "{", `{"extra":null,`, 1), `unknown field "extra"`},
+				{"trailing", canonical + "{}", "receipt must contain exactly one JSON object"},
+			}
+			if version < 4 {
+				cases = append(cases, receiptCase{
+					"digest", strings.Replace(canonical, "{", `{"conversionInputSha256":"`+strings.Repeat("a", 64)+`",`, 1), `unknown field "conversionInputSha256"`,
+				})
+			}
+			if version > 2 {
+				cases = append(cases, receiptCase{
+					"legacy-agent", strings.Replace(canonical, `"options": {`, `"options": {"agent":"",`, 1), `unknown field "agent"`,
+				})
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					put(t, root, ReceiptPath, tc.data, 0o640)
+					for _, dry := range []bool{true, false} {
+						opts.DryRun = dry
+						report, err := Convert(opts)
+						var refusal *Error
+						if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || !strings.Contains(refusal.Reason, tc.reason) || report.Current || report.Wrote || len(report.Changes) != 0 {
+							t.Fatalf("dry=%v report=%+v error=%v", dry, report, err)
+						}
+						assertReceiptUnchanged(t, root, before, tc.data, 0o640)
+					}
+				})
 			}
 		})
 	}

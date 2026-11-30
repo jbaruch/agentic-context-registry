@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 3,
+  "options": {
+    "packageRoot": "plugins/orbit",
+    "repository": "https://github.com/destination/nebula"
+  },
+  "sourcePackage": "upstream/orbit",
+  "sourceVersion": "2.3.4",
+  "package": "destination/nebula",
+  "version": "2.3.4",
+  "publishedFiles": [
+    "agent-plugin.yaml",
+    "plugins/orbit/skills/check/LICENSE",
+    "plugins/orbit/skills/check/SKILL.md",
+    "plugins/orbit/skills/check/check.sh",
+    "plugins/orbit/skills/check/data.txt",
+    "plugins/orbit/skills/inspect/SKILL.md"
+  ],
+  "artifacts": [
+    {
+      "id": "check",
+      "kind": "skill",
+      "path": "plugins/orbit/skills/check"
+    },
+    {
+      "id": "inspect",
+      "kind": "skill",
+      "path": "plugins/orbit/skills/inspect"
+    }
+  ],
+  "source": {
+    ".github/workflows/publish.yml": {
+      "digest": "sha256:14a8c5e03e17a5a36893c297cd0fa34e0b0491101d1265d7ec985be2bf51b307",
+      "mode": 420
+    },
+    "plugins/orbit/.tessl-plugin/plugin.json": {
+      "digest": "sha256:95fcf110e87a515ec47bee4bcd86f5f7f9bafe6c4f48c131c6253ec292876af1",
+      "mode": 420
+    },
+    "plugins/orbit/.tesslignore": {
+      "digest": "sha256:08c5cc7829fa520a00e4a997e93e17ab886ea5a208b7d29087f6432af372ae81",
+      "mode": 420
+    },
+    "plugins/orbit/skills/check/LICENSE": {
+      "digest": "sha256:b5dd95a8341629ac6ec077638d8d43505c782c13ba52033c39d2df149826840c",
+      "mode": 420
+    },
+    "plugins/orbit/skills/check/SKILL.md": {
+      "digest": "sha256:f0a0d85dd21693d0bdada9eaa0973bc06ff341a926d12ed3bde07e34b0fc3469",
+      "mode": 420
+    },
+    "plugins/orbit/skills/check/check.sh": {
+      "digest": "sha256:bcc57e913d9736a1f24846e60835a8d770aee2bd4d884ed5cabf5f7238ce8201",
+      "mode": 493
+    },
+    "plugins/orbit/skills/check/data.txt": {
+      "digest": "sha256:4849d721e60eab02ac4296f5228ff2aac81a6d06fa880608784c93002d7956aa",
+      "mode": 420
+    },
+    "plugins/orbit/skills/inspect/SKILL.md": {
+      "digest": "sha256:e3fd282a0991c7b202d01237fc5f48b5f9cd26d55af783f334691c3bab8fe883",
+      "mode": 420
+    }
+  },
+  "output": {
+    ".github/workflows/acr-publish.yml": {
+      "digest": "sha256:1a8bba71980ebfff1e2eee56cf02b64ea76c8df1fa6498ecf18c1b2bc0c7fa5d",
+      "mode": 420
+    },
+    ".github/workflows/publish.yml": {
+      "digest": "sha256:2000ce5ed87c3463b3847935fa9a9b7bb28f5531e82087ca3017744c94769ebd",
+      "mode": 420
+    },
+    "agent-plugin.yaml": {
+      "digest": "sha256:125141a67b249853aa1286f588ae9944722c22bc989d12c4a9e69668db3c6916",
+      "mode": 420
+    },
+    "plugins/orbit/skills/check/LICENSE": {
+      "digest": "sha256:b5dd95a8341629ac6ec077638d8d43505c782c13ba52033c39d2df149826840c",
+      "mode": 420
+    },
+    "plugins/orbit/skills/check/SKILL.md": {
+      "digest": "sha256:e5d9ff2ae1662bbfb1b44221d0c48e70fd7c20b012fa022aef47f1b0b242d8d1",
+      "mode": 420
+    },
+    "plugins/orbit/skills/check/check.sh": {
+      "digest": "sha256:bcc57e913d9736a1f24846e60835a8d770aee2bd4d884ed5cabf5f7238ce8201",
+      "mode": 493
+    },
+    "plugins/orbit/skills/check/data.txt": {
+      "digest": "sha256:4849d721e60eab02ac4296f5228ff2aac81a6d06fa880608784c93002d7956aa",
+      "mode": 420
+    },
+    "plugins/orbit/skills/inspect/SKILL.md": {
+      "digest": "sha256:f88f9cae4062b28bb962c188fb2efad0dcab518d4f47749f9a3da4e47ba1a5c3",
+      "mode": 420
+    }
+  }
+}

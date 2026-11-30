@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -574,12 +576,21 @@ func TestAcceptanceCleanCloneRerunAndRelevantChanges(t *testing.T) {
 	acceptancePut(t, clone, "docs/unrelated.md", "independent edit\n", 0o644)
 	args = acceptanceCleanArgs(filepath.Join(clone, "pkgs/telescope"), acceptanceNestedRepository, "--package-version", "4.0.0")
 	settled := snapshotProjectTree(t, clone)
+	inputPath := filepath.Join(project.root, "conversion.json")
+	input := fmt.Sprintf(`{"edits":[{"path":"pkgs/telescope/skills/focus/private.txt","sha256":"%x","replace":[{"before":"fixed data","after":"reviewed data"}]}]}`, sha256.Sum256([]byte("fixed data\n")))
+	acceptancePut(t, project.root, "conversion.json", input, 0o600)
 	for _, extra := range [][]string{nil, {"--dry-run"}} {
 		result := journeyResult(t, project.runBinary(binary, 0, append(append([]string{}, args...), extra...)...).stdout)
 		if result["current"] != true || result["wrote"] != false {
 			t.Fatalf("clone rerun=%v", result)
 		}
 		assertTreeUnchanged(t, settled, clone, "clone rerun")
+		withInput := append(append(append([]string{}, args...), "--conversion-input", inputPath), extra...)
+		refusal := project.runBinary(binary, 1, withInput...)
+		if failure := journeyError(t, refusal.stderr); failure["code"] != "receipt_conflict" || !strings.Contains(fmt.Sprint(failure["message"]), "omit --conversion-input") {
+			t.Fatalf("unbound clone accepted conversion input or gave no remedy: %v", failure)
+		}
+		assertTreeUnchanged(t, settled, clone, "unbound clone given reviewed input")
 	}
 	for _, change := range []string{"addition", "removal", "executable-bit", "workflow"} {
 		t.Run(change, func(t *testing.T) {
