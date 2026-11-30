@@ -15,6 +15,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -177,7 +178,7 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 	if size > limit {
 		return 0, errors.New("local package exceeds byte limit; reduce package size")
 	}
-	if err := output.Chmod(normalizedPackageMode(opened.Mode())); err != nil {
+	if err := output.Chmod(packagemode.Normalize(opened.Mode())); err != nil {
 		return 0, err
 	}
 	return size, nil

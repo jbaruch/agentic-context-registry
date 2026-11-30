@@ -11,6 +11,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
 )
 
 // FileMetadata records distribution bytes, including implicit root licenses.
@@ -44,7 +45,7 @@ func describeContent(value manifest.Manifest, files []File) (contentHash string,
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return "", nil, fmt.Errorf("create content hash parent for %q: %w", file.Path, err)
 		}
-		mode := normalizedFileMode(file.Mode)
+		mode := packagemode.Normalize(file.Mode)
 		output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, os.ErrExist) {
 			return "", nil, fmt.Errorf("materialize package file %q for hashing: %w; rename the conflicting source path and update its declarations before retrying", file.Path, err)

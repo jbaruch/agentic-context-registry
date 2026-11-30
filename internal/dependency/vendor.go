@@ -15,6 +15,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
@@ -278,10 +279,7 @@ func hashVendorFile(root *os.Root, relative string) (record vendorFileRecord, er
 	if current.Mode()&fs.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(openedAfter, current) || vendorMetadataChanged(opened, openedAfter) || vendorMetadataChanged(openedAfter, current) {
 		return vendorFileRecord{}, fmt.Errorf("vendor file %q changed while being hashed; keep it stable and retry", relative)
 	}
-	mode := fs.FileMode(0o644)
-	if current.Mode().Perm()&0o111 != 0 {
-		mode = 0o755
-	}
+	mode := packagemode.Normalize(current.Mode())
 	return vendorFileRecord{path: relative, mode: mode, size: current.Size(), hash: hex.EncodeToString(digest.Sum(nil))}, nil
 }
 
