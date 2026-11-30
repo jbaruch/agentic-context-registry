@@ -53,51 +53,16 @@ const codingPolicyIgnoreRules = `.tessl/
 .vscode/skills/.gitignore`
 
 func (p *Plan) planGitignore(root *os.Root, name string, state fileState) error {
-	const reason = "unrecognized or altered Tessl ignore block; reconcile its rules and remove the managed markers manually before retrying"
 	body := string(state.Content)
-	start, end, offset := -1, -1, 0
-	for line := range strings.SplitAfterSeq(body, "\n") {
-		marker := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(marker, tesslIgnoreStart):
-			if start != -1 || end != -1 {
-				p.block(name, reason)
-				return nil
-			}
-			start = offset
-		case strings.HasPrefix(marker, tesslIgnoreEnd):
-			if start == -1 || end != -1 {
-				p.block(name, reason)
-				return nil
-			}
-			end = offset + len(line)
-		}
-		offset += len(line)
+	start, end, reason := managedGitignoreBlock(body)
+	if reason != "" {
+		p.block(name, reason)
+		return nil
 	}
 	if start == -1 {
 		return nil
 	}
-	if end == -1 {
-		p.block(name, reason)
-		return nil
-	}
 	block := body[start:end]
-	if strings.TrimSuffix(strings.ReplaceAll(block, "\r\n", "\n"), "\n") != codingPolicyGitignore {
-		p.block(name, reason)
-		return nil
-	}
-	for i, line := range strings.Split(body[end:], "\n") {
-		if agentsIgnoreOverlap(line) {
-			p.block(name, fmt.Sprintf("line %d can change .agents ignore behavior when exposing .agents/registry.lock; reconcile the .agents rules and remove the Tessl markers before retrying", strings.Count(body[:end], "\n")+i+1))
-			return nil
-		}
-	}
-	if conflict, err := agentsIgnoreConflict(root); err != nil {
-		return err
-	} else if conflict.Path != "" {
-		p.block(conflict.Path, conflict.Reason)
-		return nil
-	}
 	// Reopen the root directory for the lock file, not a directory named
 	// registry.lock. The unanchored rule still excludes nested .agents dirs.
 	next := "# Local agent output\n" + strings.Replace(codingPolicyIgnoreRules, "\n.agents/\n", `
@@ -114,65 +79,47 @@ func (p *Plan) planGitignore(root *os.Root, name string, state fileState) error 
 	if strings.HasSuffix(firstLine, "\r") {
 		next = strings.ReplaceAll(next, "\n", "\r\n")
 	}
+	if conflict, err := checkManagedGitignore(root, name, body, len(body)-len(block)+len(next), end); err != nil {
+		return err
+	} else if conflict.Path != "" {
+		p.block(conflict.Path, conflict.Reason)
+		return nil
+	}
 	p.change(name, []byte(body[:start]+next+body[end:]), state.Mode)
 	return nil
 }
 
-// The original directory exclusion wins over earlier rules for all its
-// children. Only later root rules can defeat the replacement's directory,
-// direct-child or lock decisions. Prove non-overlap for simple patterns and
-// leave ambiguous wildmatch syntax to manual migration.
-func agentsIgnoreOverlap(line string) bool {
-	pattern := strings.TrimRight(strings.TrimSuffix(line, "\r"), " ")
-	if pattern == "" || strings.HasPrefix(pattern, "#") {
-		return false
-	}
-	negated := strings.HasPrefix(pattern, "!")
-	pattern = strings.TrimPrefix(pattern, "!")
-	if pattern == "" {
-		return false
-	}
-	dirOnly := strings.HasSuffix(pattern, "/")
-	pattern = strings.TrimSuffix(pattern, "/")
-	if !negated && strings.Contains(pattern, "**") && !strings.ContainsAny(pattern, "[\\\x00") {
-		// A positive rule can only defeat the exceptions if its last
-		// component matches the root .agents directory or the lock file.
-		// Globstars can change the depth, but not this requirement.
-		last := path.Base(pattern)
-		if !ignoreComponentMayMatch(last, ".agents") && (dirOnly || !ignoreComponentMayMatch(last, "registry.lock")) {
-			return false
+func managedGitignoreBlock(body string) (int, int, string) {
+	const reason = "unrecognized or altered Tessl ignore block; reconcile its rules and remove the managed markers manually before retrying"
+	start, end, offset := -1, -1, 0
+	for line := range strings.SplitAfterSeq(body, "\n") {
+		marker := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(marker, tesslIgnoreStart):
+			if start != -1 || end != -1 {
+				return -1, -1, reason
+			}
+			start = offset
+		case strings.HasPrefix(marker, tesslIgnoreEnd):
+			if start == -1 || end != -1 {
+				return -1, -1, reason
+			}
+			end = offset + len(line)
 		}
+		offset += len(line)
 	}
-	anchored := strings.HasPrefix(pattern, "/")
-	first, child, hasChild := strings.Cut(strings.TrimPrefix(pattern, "/"), "/")
-	if !anchored && !hasChild {
-		// A basename negation could expose any matching direct child.
-		return negated || ignoreComponentMayMatch(first, ".agents") || (!dirOnly && ignoreComponentMayMatch(first, "registry.lock"))
+	if start == -1 {
+		return -1, -1, ""
 	}
-	if !ignoreComponentMayMatch(first, ".agents") {
-		return false
+	if end == -1 || strings.TrimSuffix(strings.ReplaceAll(body[start:end], "\r\n", "\n"), "\n") != codingPolicyGitignore {
+		return -1, -1, reason
 	}
-	if !hasChild || strings.Contains(first, "**") {
-		return true
-	}
-	if negated {
-		// A rule confined below a direct child cannot take effect unless
-		// another rule opens that child, which this check refuses.
-		return !strings.Contains(child, "/") || strings.Contains(child, "**") || strings.ContainsAny(child, "[\\\x00")
-	}
-	return !dirOnly && (strings.Contains(child, "**") || ignoreComponentMayMatch(child, "registry.lock"))
-}
-
-func ignoreComponentMayMatch(pattern, name string) bool {
-	if strings.ContainsAny(pattern, "[\\\x00") {
-		return true // Git bracket classes and quoting are not path.Match syntax.
-	}
-	matched, err := path.Match(strings.ToLower(pattern), name)
-	return err != nil || matched
+	return start, end, ""
 }
 
 const agentsIgnoreFile = ".agents/.gitignore"
-const agentsLockFile = ".agents/registry.lock"
+const agentsLockName = "registry.lock"
+const agentsLockFile = ".agents/" + agentsLockName
 const indexOnlyRootIgnoreReason = "Git can still use this index-only ignore file; materialize .gitignore (adjust the sparse checkout or use a full checkout), then rerun the dry-run"
 const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index; reconcile the .agents rules and remove the Tessl markers before retrying"
 const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path; reconcile the case variants and remove the Tessl markers before retrying"
@@ -217,7 +164,7 @@ func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err 
 	return "", slices.Contains(strings.Split(string(index), "\x00"), "S .gitignore"), nil
 }
 
-func agentsIgnoreConflict(root *os.Root) (Blocker, error) {
+func checkManagedGitignore(root *os.Root, name, before string, afterSize, suffixStart int) (Blocker, error) {
 	// Only the immediate .gitignore can override the direct-child rules.
 	// Check through the canonical path even on a case-folding filesystem.
 	if err := checkParents(root, agentsIgnoreFile); err != nil {
@@ -243,6 +190,9 @@ func agentsIgnoreConflict(root *os.Root) (Blocker, error) {
 		if err != nil || conflict.Path != "" {
 			return conflict, err
 		}
+	}
+	if reason := validateManagedIgnoreSuffix(before, afterSize, suffixStart, foldCase, metadata == nil); reason != "" {
+		return Blocker{Path: name, Reason: reason}, nil
 	}
 	if !foldCase {
 		return Blocker{}, nil

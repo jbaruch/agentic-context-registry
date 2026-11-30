@@ -248,7 +248,10 @@ func (p Plan) verifyGitignore(root *os.Root, current tree) error {
 	}
 	for _, change := range p.changes {
 		if change.Path == name {
-			conflict, err := agentsIgnoreConflict(root)
+			// This change was planned only for a recognized managed block.
+			// Recheck its original suffix even after writing the replacement.
+			_, end, _ := managedGitignoreBlock(change.Before)
+			conflict, err := checkManagedGitignore(root, name, change.Before, len(change.After), end)
 			if err != nil {
 				return err
 			}

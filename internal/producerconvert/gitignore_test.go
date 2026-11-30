@@ -284,6 +284,136 @@ func TestCleanConversionRefusesConflictingManagedGitignore(t *testing.T) {
 	}
 }
 
+func TestCleanConversionAcceptsUnrelatedFullIgnorePatterns(t *testing.T) {
+	for _, tc := range []struct {
+		suffix, probe string
+		ignored       bool
+	}{
+		{"**/build/.agents/", "out/build/.agents", true},
+		{"**/build/registry.lock", "out/build/registry.lock", true},
+		{"**/fixtures/.agents/", "fixtures/.agents", true},
+		{"**/fixtures/registry.lock", "fixtures/registry.lock", true},
+		{"**/[Tt]humbs.db", "out/Thumbs.db", true},
+		{"**/.DS_Store", "out/.DS_Store", true},
+		{"**/node_modules/", "out/node_modules", true},
+		{"**/[R]egistry.lock", ".agents/registry.lock", false}, // Git does not fold bracket members.
+		{"!**/fixtures/cache/", "out/fixtures/cache", false},
+		{"!/.agents/cache/**", ".agents/cache/output", true}, // Cannot reopen cache itself.
+		{"!/.agents/[.][.]", ".agents/cache/output", true},   // Has no legal child witness.
+		{"/.agents/**/", ".agents/cache", true},              // Lock is not a directory.
+	} {
+		for _, standalone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/standalone=%t", tc.suffix, standalone), func(t *testing.T) {
+				const lock = ".agents/registry.lock"
+				const cache = ".agents/cache/output"
+				const prefix = "# Local rules\n!/.agents/vendor/\n"
+				suffix := "\n# Keep in place\n" + tc.suffix + "  \n"
+				root, opts := gitignoreProducer(t, prefix+fixtureManagedGitignore+suffix)
+				producerGit(t, root, "config", "core.ignoreCase", "true")
+				for _, file := range []string{lock, cache, ".tessl/cache/output", ".codex/skills/tessl__orbit/SKILL.md"} {
+					put(t, root, file, "synthetic\n", 0o644)
+					expectGitIgnore(t, root, file, true)
+				}
+				// Query typed directory paths without a trailing slash.
+				if strings.HasSuffix(tc.suffix, "/") {
+					if err := os.MkdirAll(filepath.Join(root, tc.probe), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				expectGitIgnore(t, root, tc.probe, tc.probe == lock || tc.ignored)
+				var metadata string
+				if standalone {
+					metadata = filepath.Join(t.TempDir(), "git")
+					if err := os.Rename(filepath.Join(root, ".git"), metadata); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := treeAt(t, root)
+				opts.DryRun = true
+				preview, err := Convert(opts)
+				if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+					t.Fatalf("preview: wrote=%t blockers=%v err=%v", preview.Wrote, preview.Blockers, err)
+				}
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+				opts.DryRun = false
+				applied, err := Convert(opts)
+				if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+					t.Fatalf("apply did not match dry-run: wrote=%t blockers=%v err=%v", applied.Wrote, applied.Blockers, err)
+				}
+				if got := read(t, root, ".gitignore"); !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, suffix) {
+					t.Fatal("conversion changed surrounding rules")
+				}
+				if replay, err := Convert(opts); err != nil || !replay.Current || replay.Wrote || len(replay.Changes) != 0 {
+					t.Fatalf("replay: current=%t wrote=%t changes=%d err=%v", replay.Current, replay.Wrote, len(replay.Changes), err)
+				}
+				if standalone {
+					absent(t, root, ".git")
+					if err := os.Rename(metadata, filepath.Join(root, ".git")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, file := range []string{cache, ".tessl/cache/output", ".codex/skills/tessl__orbit/SKILL.md"} {
+					expectGitIgnore(t, root, file, true)
+				}
+				expectGitIgnore(t, root, lock, false)
+				expectGitIgnore(t, root, tc.probe, tc.ignored)
+				producerGit(t, root, "add", "--all")
+				if got := producerGit(t, root, "ls-files", "--", ".agents"); got != lock+"\n" {
+					t.Fatalf("expected to stage only the lock under .agents, got %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestCleanConversionRejectsMatchingFullIgnorePatterns(t *testing.T) {
+	for _, tc := range []struct {
+		suffix, probe string
+		ignored       bool
+	}{
+		{"**/[.][aA]gents/", ".agents/registry.lock", true},
+		{"**/.agents/**/[rR]egistry.lock", ".agents/registry.lock", true},
+		{"/.agents/**", ".agents/registry.lock", true},
+		{"/**", ".agents/registry.lock", true},
+		{"!**/.agents/[nN]?w-output/", ".agents/new-output/file", false},
+		{"!/.agents/[.][.][.]", ".agents/...", false},
+		{"!/.agents/**", ".agents/future-output", false},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+tc.suffix+"\n")
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+			producerGit(t, root, "add", "-f", "--", ".gitignore")
+			index := producerGit(t, root, "ls-files", "--stage")
+			// No child needs to exist for an unsafe negation to be refused.
+			expectManagedIgnoreRefusal(t, root, opts, ".gitignore", "can change .agents ignore behavior")
+			if got := producerGit(t, root, "ls-files", "--stage"); got != index {
+				t.Fatal("refusal changed the index")
+			}
+			put(t, root, tc.probe, "synthetic\n", 0o644)
+			expectGitIgnore(t, root, tc.probe, true)
+			// Ask Git what the unchanged suffix would do after reopening the
+			// directory, even though the converter refused to write that image.
+			put(t, root, ".gitignore", ".agents/\n!/.agents/\n/.agents/*\n!/.agents/registry.lock\n/.agents/registry.lock/\n"+tc.suffix+"\n", 0o640)
+			expectGitIgnore(t, root, tc.probe, tc.ignored)
+		})
+	}
+}
+
+func TestCleanConversionRefusesUnsupportedManagedIgnorePatterns(t *testing.T) {
+	for _, pattern := range []string{`unrelated/a\ b`, "a**b", "[a-z]", "[[:digit:]]", "[!x]", "[]", "[abc", "a//b", "aé"} {
+		t.Run(pattern, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n# suffix\n"+pattern+"\n")
+			line := strings.Count(fixtureManagedGitignore, "\n") + 3
+			expectManagedIgnoreRefusal(t, root, opts, ".gitignore", fmt.Sprintf("line %d uses unsupported .gitignore syntax", line))
+		})
+	}
+	t.Run("NUL outside suffix", func(t *testing.T) {
+		root, opts := gitignoreProducer(t, "# comment\x00\n"+fixtureManagedGitignore+"\n")
+		expectManagedIgnoreRefusal(t, root, opts, ".gitignore", "line 1 contains a NUL")
+	})
+}
+
 func TestCleanConversionChecksEffectiveGitCase(t *testing.T) {
 	for _, ignoreCase := range []string{"false", "true"} {
 		t.Run(ignoreCase, func(t *testing.T) {
@@ -582,6 +712,40 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 				absent(t, root, transactionPath)
 			})
 		}
+	}
+}
+
+func TestCleanConversionRevalidatesSuffixWithNewGitCase(t *testing.T) {
+	for _, phase := range []string{"validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			const lock = ".agents/registry.lock"
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n**/REGISTRY.lock\n")
+			producerGit(t, root, "config", "core.ignoreCase", "false")
+			put(t, root, lock, "synthetic\n", 0o644)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := treeAt(t, root)
+			index := producerGit(t, root, "ls-files", "--stage")
+			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					producerGit(t, root, "config", "core.ignoreCase", "true")
+				}
+				return nil
+			}})
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ".gitignore" ||
+				!strings.Contains(err.Error(), "can change .agents ignore behavior") || report.Wrote {
+				t.Fatalf("wanted refusal for newly matching suffix, got wrote=%t err=%v", report.Wrote, err)
+			}
+			if !matches(before, treeAt(t, root)) || producerGit(t, root, "ls-files", "--stage") != index {
+				t.Fatal("refusal did not preserve source and index")
+			}
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
+			expectGitIgnore(t, root, lock, true)
+		})
 	}
 }
 
