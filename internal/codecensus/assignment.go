@@ -6,19 +6,37 @@ import (
 	"go/types"
 )
 
+type capture struct {
+	value    *node
+	retained bool    // referenced in a closure formed in this scope
+	earlier  []*node // cells retained by closures from preceding select cases
+}
+
+func (cell *capture) write(v *node) {
+	cell.value.edges = append(cell.value.edges, v)
+	for _, earlier := range cell.earlier {
+		earlier.edges = append(earlier.edges, v)
+	}
+}
+
+type operandRead struct {
+	value    *node
+	function *types.Signature
+}
+
 // Operand reads retain their value dependency and any capture cell introduced
 // while evaluating sibling operands. Go does not order ordinary variable reads
 // relative to independent calls. A shallow env copy, or storing a callee node
 // before an argument creates its capture, would lose that possible dependency.
 func (c *census) beginOperands() func() {
 	outer := c.operandReads
-	reads := map[types.Object][]*node{}
+	reads := map[types.Object][]operandRead{}
 	c.operandReads = reads
 	return func() {
 		for obj, nodes := range reads {
 			if cell := c.captures[obj]; cell != nil {
-				for _, n := range nodes {
-					n.edges = append(n.edges, cell)
+				for _, read := range nodes {
+					read.value.edges = append(read.value.edges, cell.value)
 				}
 			}
 			// A capture may be introduced by a later operand in the enclosing
@@ -36,7 +54,7 @@ func (c *census) readOperand(obj types.Object, current *node) *node {
 		return current
 	}
 	read := join(current)
-	c.operandReads[obj] = append(c.operandReads[obj], read)
+	c.operandReads[obj] = append(c.operandReads[obj], operandRead{value: read, function: c.current})
 	return read
 }
 
@@ -112,8 +130,8 @@ func (c *census) writeAssignment(target assignmentTarget, v *node, env environme
 	}
 	if obj := target.object; obj != nil {
 		if cell := c.captures[obj]; cell != nil {
-			cell.edges = append(cell.edges, v)
-			env[obj] = cell
+			cell.write(v)
+			env[obj] = cell.value
 		} else if isGlobalVariable(obj) {
 			n := c.globals[obj]
 			if n == nil {

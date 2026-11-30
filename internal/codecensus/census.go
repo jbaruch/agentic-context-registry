@@ -67,13 +67,13 @@ type invocation struct {
 }
 
 type census struct {
-	operandReads  map[types.Object][]*node
+	operandReads  map[types.Object][]operandRead
 	calls         []invocation
 	loopContinues []*[]environment
 	breakExits    []*[]environment
 	jump          token.Pos
 	*sourceImporter
-	captures map[types.Object]*node
+	captures map[types.Object]*capture
 	fields   map[types.Object]*node
 	params   map[types.Object]*node
 	results  map[*types.Signature][]*node
@@ -93,7 +93,7 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	c := &census{sourceImporter: parsed, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, bodies: map[*types.Signature]bool{}, funcs: map[*types.Func]bool{}, globals: environment{}}
+	c := &census{sourceImporter: parsed, captures: map[types.Object]*capture{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, bodies: map[*types.Signature]bool{}, funcs: map[*types.Func]bool{}, globals: environment{}}
 	for _, files := range c.files {
 		for _, file := range files {
 			for _, decl := range file.Decls {
@@ -450,9 +450,9 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 				// Escape uncertainty outlives ordinary replacement. Reuse the
 				// lexical cell used for captures, without interpreting aliases.
 				if c.captures[obj] == nil {
-					c.captures[obj] = join(env[obj])
+					c.captures[obj] = &capture{value: join(env[obj])}
 				}
-				env[obj] = c.captures[obj]
+				env[obj] = c.captures[obj].value
 			}
 			c.writeAssignment(target, unknown(e.Pos()), env, false)
 			return target.read
@@ -482,10 +482,13 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 			}
 			obj := c.info.Uses[id]
 			if current := env[obj]; current != nil && !isGlobalVariable(obj) {
-				if c.captures[obj] == nil {
-					c.captures[obj] = join(current)
+				cell := c.captures[obj]
+				if cell == nil {
+					cell = &capture{value: join(current)}
+					c.captures[obj] = cell
 				}
-				env[obj] = c.captures[obj]
+				cell.retained = true
+				env[obj] = cell.value
 			}
 			return true
 		})
@@ -582,22 +585,25 @@ func (c *census) declaration(d *ast.GenDecl, env environment) {
 		}
 	}
 }
-func (c *census) block(b *ast.BlockStmt, env environment) {
+
+// block reports a directly reached return so a select can exclude that exit.
+func (c *census) block(b *ast.BlockStmt, env environment) bool {
 	if b != nil {
 		for _, s := range b.List {
 			c.stmt(s, env)
-			switch branch := s.(type) {
+			// A jump can make a later label reachable past a lexical exit.
+			if c.jump.IsValid() {
+				continue
+			}
+			switch s.(type) {
 			case *ast.BranchStmt:
-				if branch.Tok != token.GOTO {
-					return
-				}
+				return false
 			case *ast.ReturnStmt:
-				if !c.jump.IsValid() {
-					return
-				}
+				return true
 			}
 		}
 	}
+	return false
 }
 func (c *census) stmt(s ast.Stmt, env environment) {
 	switch s := s.(type) {
@@ -636,8 +642,9 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 		c.stmt(s.Else, no)
 		// Each lexical object is distinct, so a shadow cannot replace an outer
 		// variable. Join only the two outcomes, not the pre-branch value.
+		mergeEnv(yes, no)
 		for key := range env {
-			env[key] = join(yes[key], no[key])
+			env[key] = yes[key]
 		}
 	case *ast.SwitchStmt:
 		c.stmt(s.Init, env)
@@ -743,7 +750,10 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 	case *ast.SelectStmt:
 		// Every communication operand runs once, in source order, before any
 		// case is selected. Receive destinations are not part of that phase.
+		outerReads := c.operandReads
+		c.operandReads = nil
 		finish := c.beginOperands()
+		reads := c.operandReads
 		for _, item := range s.Body.List {
 			switch comm := item.(*ast.CommClause).Comm.(type) {
 			case *ast.SendStmt:
@@ -756,12 +766,44 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 			}
 		}
 		finish()
+		for obj, positions := range reads {
+			if cell := c.captures[obj]; cell != nil {
+				// A direct operand read must not gain writes from a selected
+				// clause. Closure bodies still need their live capture cells.
+				snapshot := join(append([]*node(nil), cell.value.edges...)...)
+				for _, read := range positions {
+					if read.function == c.current {
+						for i, edge := range read.value.edges {
+							if edge == cell.value {
+								read.value.edges[i] = snapshot
+							}
+						}
+					}
+				}
+			}
+		}
 
+		entryCaptures := c.captures
+		captureWrites := environment{}
+		caseClosures := map[types.Object][]*node{}
 		var exits []environment
 		c.breakExits = append(c.breakExits, &exits)
 		for _, item := range s.Body.List {
 			cl := item.(*ast.CommClause)
 			branch := copyEnv(env)
+			// Lexical capture cells are mutable, unlike ordinary local values.
+			// Fork the visible cells so a destination can update its own case
+			// without changing what a sibling reads, even if visited first.
+			c.captures = map[types.Object]*capture{}
+			for obj, value := range branch {
+				if cell := entryCaptures[obj]; cell != nil {
+					fork := join(append([]*node(nil), cell.value.edges...)...)
+					c.captures[obj] = &capture{value: fork}
+					if value == cell.value {
+						branch[obj] = fork
+					}
+				}
+			}
 			if recv, ok := cl.Comm.(*ast.AssignStmt); ok {
 				// Evaluate destinations after the receive, then write the
 				// unmodeled received value without revisiting the channel.
@@ -770,10 +812,43 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 				finish()
 				c.writeAssignments(targets, []*node{unknown(recv.Rhs[0].Pos())}, branch, false)
 			}
-			c.block(&ast.BlockStmt{List: cl.Body}, branch)
-			exits = append(exits, branch)
+			before := len(exits)
+			returned := c.block(&ast.BlockStmt{List: cl.Body}, branch)
+			continues := !returned || len(exits) > before
+			for obj, value := range env {
+				cell := c.captures[obj]
+				entry := entryCaptures[obj]
+				if cell == nil || (entry == nil && !continues) {
+					continue
+				}
+				if continues {
+					if cell.retained {
+						caseClosures[obj] = append(caseClosures[obj], cell.value)
+					}
+					if len(cell.earlier) > 0 {
+						caseClosures[obj] = append(caseClosures[obj], cell.earlier...)
+					}
+				}
+				writes := cell.value
+				if entry != nil {
+					edges := cell.value.edges[len(entry.value.edges):]
+					if len(edges) == 0 {
+						if branch[obj] == cell.value {
+							branch[obj] = value
+						}
+						continue
+					}
+					writes = join(edges...)
+				}
+				captureWrites[obj] = join(captureWrites[obj], writes)
+			}
+			if !returned {
+				exits = append(exits, branch)
+			}
 		}
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
+		c.operandReads = outerReads
+		c.captures = entryCaptures
 		if len(exits) > 0 {
 			// Join only after all cases have started from the same entry.
 			merged := exits[0]
@@ -781,6 +856,19 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 			for key := range env {
 				env[key] = merged[key]
 			}
+		}
+		for obj, writes := range captureWrites {
+			if cell := entryCaptures[obj]; cell != nil {
+				// Closures formed before the select still share this cell.
+				cell.write(writes)
+			} else {
+				entryCaptures[obj] = &capture{value: join(env[obj])}
+			}
+		}
+		// A closure created in a case can outlive it. Give it writes from the
+		// continuation, but not writes from the sibling cases just joined.
+		for obj, readers := range caseClosures {
+			entryCaptures[obj].earlier = append(entryCaptures[obj].earlier, readers...)
 		}
 	case *ast.GoStmt:
 		c.expr(s.Call, env)

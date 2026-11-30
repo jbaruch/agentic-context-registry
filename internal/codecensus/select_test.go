@@ -189,3 +189,186 @@ func TestRuntime(t *testing.T) {
 		t.Errorf("diagnostics = %v, want %s", result.Diagnostics, want)
 	}
 }
+
+func TestSelectCaseIsolationAgainstRuntime(t *testing.T) {
+	const header = `package sample
+type Error struct{ Code string }
+type Notice struct{ Code string }
+type Joined struct{ Code string }
+type Operand struct{ Code string }
+var observed Operand
+func observe(value Operand) int { observed = value; return 0 }
+func emit(receive bool) (Error, Notice, Joined) {
+ code := "first"
+ %s
+ dst := []int{0}
+ send := make(chan int, 1)
+ var recv chan int
+ if receive { recv = make(chan int, 1); recv <- 1; send = nil }
+ var refusal Error
+ var notice Notice
+ select {
+%s%s }
+ return refusal, notice, Joined{Code: code}
+}
+func jump(takeJump bool) Error {
+ var disabled chan int
+ select {
+%s%s }
+ return Error{Code: "ordinary"}
+}
+func branchReturn(selected bool) Error {
+ code := "before"
+ ready := make(chan int, 1)
+ if !selected { ready = nil }
+ select {
+ case ready <- 1:
+  code = "never_forwarded"
+  return Error{Code: "early"}
+ default:
+  code = "after"
+ }
+ return Error{Code: code}
+}
+func closureAfterSelect(selected bool) Error {
+ code := "closure_entry"
+ %s
+ ready := make(chan int, 1)
+ if !selected { ready = nil }
+ read := func() Error { return Error{Code: "idle_closure"} }
+ select {
+ case ready <- 1:
+  read = func() Error { return Error{Code: code} }
+ default:
+ }
+ code = "after_capture"
+ return read()
+}
+`
+	const receive = ` case dst[func() int { code = "only_on_receive"; return 0 }()] = <-recv:
+  if dst[0] != 1 { panic("receive assignment lost") }
+  refusal, notice = Error{Code: "received"}, Notice{Code: code}
+`
+	const send = ` case send <- observe(Operand{Code: code}):
+  refusal, notice = Error{Code: code}, Notice{Code: "idle"}
+`
+	const jump = ` default:
+  if takeJump { goto Emit }
+  break
+ Emit:
+  return Error{Code: "labeled_unregistered"}
+`
+	const disabled = ` case <-disabled:
+`
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module selectisolation\n\ngo 1.25\n")
+	for _, capture := range []struct{ name, setup string }{{"new_capture", ""}, {"existing_capture", `_ = func() string { return code }`}} {
+		for _, order := range []struct{ name, first, second, jumpFirst, jumpSecond string }{
+			{"receive_first", receive, send, jump, disabled},
+			{"send_first", send, receive, disabled, jump},
+		} {
+			t.Run(capture.name+"/"+order.name, func(t *testing.T) {
+				source := fmt.Sprintf(header, capture.setup, order.first, order.second, order.jumpFirst, order.jumpSecond, capture.setup)
+				dir := filepath.Join(root, capture.name, order.name)
+				writeAssignmentFixture(t, filepath.Join(dir, "source.go"), source)
+				writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), `package sample
+import "testing"
+func TestRuntime(t *testing.T) {
+ for _, tc := range []struct{ selected bool; refusal, notice, joined, jumped, returned, captured string }{
+  {false, "first", "idle", "first", "ordinary", "after", "idle_closure"},
+  {true, "received", "only_on_receive", "only_on_receive", "labeled_unregistered", "early", "after_capture"},
+ } {
+  refusal, notice, joined := emit(tc.selected)
+  if refusal.Code != tc.refusal || notice.Code != tc.notice || joined.Code != tc.joined || observed.Code != "first" || jump(tc.selected).Code != tc.jumped {
+   t.Fatalf("selected = %t: operand = %q, refusal = %q, notice = %q, joined = %q, jump = %q", tc.selected, observed.Code, refusal.Code, notice.Code, joined.Code, jump(tc.selected).Code)
+  }
+  if got := branchReturn(tc.selected).Code; got != tc.returned { t.Fatalf("selected = %t: branchReturn = %q", tc.selected, got) }
+  if got := closureAfterSelect(tc.selected).Code; got != tc.captured { t.Fatalf("selected = %t: closureAfterSelect = %q", tc.selected, got) }
+ }
+}
+`)
+				const filename = "nested/select.go"
+				result, err := Analyze([]Source{{Package: "sample", Filename: filename, Content: []byte(source)}}, nil, []Target{
+					{Package: "sample", Type: "Error", Field: "Code", Namespace: "refusal", Registered: []string{"after", "after_capture", "closure_entry", "early", "first", "idle_closure", "ordinary", "received"}},
+					{Package: "sample", Type: "Notice", Field: "Code", Namespace: "notice", Registered: []string{"first", "idle", "only_on_receive"}},
+					{Package: "sample", Type: "Joined", Field: "Code", Namespace: "joined", Registered: []string{"first", "only_on_receive"}},
+					{Package: "sample", Type: "Operand", Field: "Code", Namespace: "operand", Registered: []string{"first"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantCodes := map[string][]string{
+					"refusal": {"after", "after_capture", "closure_entry", "early", "first", "idle_closure", "labeled_unregistered", "ordinary", "received"},
+					"notice":  {"first", "idle", "only_on_receive"}, // lexical captures conservatively retain entry values
+					"joined":  {"first", "only_on_receive"},
+					"operand": {"first"},
+				}
+				if !reflect.DeepEqual(result.Codes, wantCodes) {
+					t.Errorf("codes = %v, want %v", result.Codes, wantCodes)
+				}
+				line := 1 + strings.Count(source[:strings.Index(source, `return Error{Code: "labeled_unregistered"}`)], "\n")
+				want := fmt.Sprintf(`%s:%d: refusal: unregistered code "labeled_unregistered"`, filename, line)
+				if len(result.Diagnostics) != 1 || result.Diagnostics[0].String() != want {
+					t.Errorf("diagnostics = %v, want %s", result.Diagnostics, want)
+				}
+			})
+		}
+	}
+	pendingWriteRuntime(t, root)
+}
+
+func TestSelectOperandSweepAgainstRuntime(t *testing.T) {
+	// The inner selects expose the value at each observation point. The early
+	// namespace must not gain values from a second sweep, and the late one
+	// must see the send RHS effect before the receive-channel effect.
+	const source = `package sample
+type Early struct{ Code string }
+type Late struct{ Code string }
+type Error struct{ Code string }
+var early Early
+var late Late
+func emit() Error {
+ code := "initial"
+ ready := make(chan int, 1)
+ select {
+ case func() chan int {
+  select { default: early = Early{Code: code} }
+  return ready
+ }() <- func() int { code = "send_value"; return 1 }():
+  return Error{Code: code}
+ case <-func() chan int {
+  select { default: late = Late{Code: code} }
+  code = "receive_channel"
+  return nil
+ }():
+ }
+ panic("unreachable")
+}
+`
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module selectsweep\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(root, "source.go"), source)
+	writeAssignmentFixture(t, filepath.Join(root, "source_test.go"), `package sample
+import "testing"
+func TestRuntime(t *testing.T) {
+ if got := emit().Code; early.Code != "initial" || late.Code != "send_value" || got != "receive_channel" {
+  t.Fatalf("early = %q, late = %q, selected = %q", early.Code, late.Code, got)
+ }
+}
+`)
+	pendingWriteRuntime(t, root)
+	result, err := Analyze([]Source{{Package: "sample", Filename: "sweep.go", Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Early", Field: "Code", Namespace: "early", Registered: []string{"initial"}},
+		{Package: "sample", Type: "Late", Field: "Code", Namespace: "late", Registered: []string{"initial", "send_value"}},
+		{Package: "sample", Type: "Error", Field: "Code", Namespace: "refusal", Registered: []string{"initial", "receive_channel", "send_value"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"early": {"initial"}, "late": {"initial", "send_value"}, "refusal": {"initial", "receive_channel", "send_value"},
+	}
+	if !reflect.DeepEqual(result.Codes, want) || len(result.Diagnostics) != 0 {
+		t.Errorf("codes = %v, want %v, diagnostics = %v", result.Codes, want, result.Diagnostics)
+	}
+}
