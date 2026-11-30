@@ -5,42 +5,52 @@ import (
 	"regexp"
 )
 
-// markdownCode returns the literal code a Markdown instruction asks a reader to
-// run: fenced code blocks, indented code blocks and inline code spans holding a
-// command with arguments. Prose, links and single-name spans such as
-// `.tessl-plugin` stay ordinary content. List items are followed far enough to
-// keep their continuation paragraphs out of the indented form; block quotes and
-// raw HTML are not interpreted.
-func markdownCode(data []byte) []byte {
-	var code bytes.Buffer
+type sourceSpan struct{ start, end int }
+
+// scanMarkdown locates code in source bytes. Only an explicit root instruction
+// paired with a standalone inline command or a closed, single-command shell
+// fence supplies enough context to replace an invocation.
+func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan)) {
 	var fence []byte
+	fenceStart := 0
+	rootFence := false
 	var htmlEnd []byte
+	htmlAcrossBlank := false
 	quoted := false
+	frontmatter := bytes.HasPrefix(data, []byte("---\n")) || bytes.HasPrefix(data, []byte("---\r\n"))
 	var items []int // content columns of the open list items
 	indented, blockStart := false, true
-	for _, raw := range bytes.Split(data, []byte("\n")) {
+	rootLead := false
+	offset := 0
+	for raw := range bytes.SplitSeq(data, []byte("\n")) {
+		start := offset
+		offset += len(raw) + 1
 		line := bytes.TrimRight(raw, "\r")
+		if frontmatter && start > 0 && bytes.Equal(line, []byte("---")) {
+			frontmatter = false
+		}
 		content := bytes.TrimLeft(line, " \t")
 		indent := columns(line[:len(line)-len(content)])
 		if htmlEnd != nil {
-			if len(content) == 0 || bytes.Contains(bytes.ToLower(content), htmlEnd) {
+			if !htmlAcrossBlank && len(content) == 0 || bytes.Contains(bytes.ToLower(content), htmlEnd) {
 				htmlEnd, blockStart = nil, true
 			}
 			continue
 		}
 		if fence != nil {
 			if indent-listColumn(items) <= 3 && closesFence(content, fence) {
+				if rootFence {
+					rootInstruction(trimmedSpan(data[fenceStart:start], fenceStart))
+				}
 				fence, blockStart = nil, true
 				continue
 			}
-			code.Write(line)
-			code.WriteByte('\n')
+			code(sourceSpan{start, start + len(line)})
 			continue
 		}
 		if indented {
 			if len(content) == 0 || indent >= listColumn(items)+4 {
-				code.Write(line)
-				code.WriteByte('\n')
+				code(sourceSpan{start, start + len(line)})
 				continue
 			}
 			indented = false
@@ -56,13 +66,16 @@ func markdownCode(data []byte) []byte {
 		if indent-base <= 3 {
 			if opened := openFence(content); opened != nil {
 				fence = opened
+				info := string(bytes.TrimSpace(content[len(opened):]))
+				rootFence = rootLead && !quoted && base == 0 && (info == "sh" || info == "shell" || info == "bash")
+				fenceStart, rootLead = offset, false
 				continue
 			}
 		}
+		rootLead = false
 		if blockStart && indent >= base+4 {
 			indented, blockStart = true, false
-			code.Write(line)
-			code.WriteByte('\n')
+			code(sourceSpan{start, start + len(line)})
 			continue
 		}
 		if thematicBreak(content) {
@@ -85,14 +98,41 @@ func markdownCode(data []byte) []byte {
 		if end := rawHTMLEnd(content); end != nil {
 			if !bytes.Contains(bytes.ToLower(content), end) {
 				htmlEnd = end
+				htmlAcrossBlank = bytes.HasPrefix(content, []byte("<!")) || bytes.HasPrefix(content, []byte("<?"))
+				switch string(end) {
+				case "</pre>", "</script>", "</style>", "</textarea>":
+					htmlAcrossBlank = true
+				}
 			}
 			blockStart = true
 			continue
 		}
+		proseStart := blockStart && !frontmatter && len(items) == 0 && indent == 0
 		blockStart = heading(content)
-		code.Write(inlineCommands(content))
+		if proseStart {
+			rootLead = rootFenceIntro.Match(bytes.TrimRight(content, " \t"))
+			following, _, _ := bytes.Cut(data[min(offset, len(data)):], []byte("\n"))
+			if len(bytes.TrimSpace(following)) == 0 || heading(following) {
+				if indexes := rootInlineInstruction.FindSubmatchIndex(bytes.TrimRight(content, " \t")); indexes != nil {
+					for i := 2; i < len(indexes); i += 2 {
+						if indexes[i] >= 0 {
+							rootInstruction(sourceSpan{start + indexes[i], start + indexes[i+1]})
+						}
+					}
+				}
+			}
+		}
+		inlineCommands(content, start+len(line)-len(content), code)
 	}
-	return code.Bytes()
+}
+
+var rootFenceIntro = regexp.MustCompile(`(?i)^(?:(?:from|at) the (?:repository|checkout) root(?:, run)?|run(?: this command| the following command)? from the (?:repository|checkout) root):$`)
+var rootInlineInstruction = regexp.MustCompile("(?i)^(?:(?:from|at) the (?:repository|checkout) root, run `([^`]+)`|run `([^`]+)` from the (?:repository|checkout) root)(?: to validate the (?:package|plugin))?\\.?$")
+
+func trimmedSpan(body []byte, offset int) sourceSpan {
+	left := bytes.TrimLeft(body, " \t\r\n")
+	start := offset + len(body) - len(left)
+	return sourceSpan{start, start + len(bytes.TrimRight(left, " \t\r\n"))}
 }
 
 var rawHTMLTag = regexp.MustCompile(`^</?([A-Za-z][A-Za-z0-9-]*)(?:[\t />]|$)`)
@@ -210,8 +250,7 @@ func listMarker(content []byte) int {
 
 // A code span is an operation when it holds more than one word. A lone path or
 // name is a mention that stays with the prose around it.
-func inlineCommands(line []byte) []byte {
-	var out []byte
+func inlineCommands(line []byte, offset int, code func(sourceSpan)) {
 	for i := 0; i < len(line); {
 		if line[i] != '`' {
 			i++
@@ -241,9 +280,8 @@ func inlineCommands(line []byte) []byte {
 			continue
 		}
 		if span := bytes.TrimSpace(line[start:end]); bytes.ContainsAny(span, " \t") {
-			out = append(append(out, span...), '\n')
+			code(sourceSpan{offset + start, offset + end})
 		}
 		i = end + n
 	}
-	return out
 }

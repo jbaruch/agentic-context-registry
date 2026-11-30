@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -159,8 +160,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 	}
 	fleetWorkflow := ""
-	// Analyze all authored runtime and delivery files before mapping. This makes
-	// custom operations visible even when another limitation also blocks mapping.
+	// Analyze delivery files before mapping, independently of local instructions.
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
 		if state.Directory || retired[name] || consumerFile(name) {
@@ -212,24 +212,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				plan.block(name, "Tessl-dependent file outside the recognized standalone publisher requires manual migration")
 			}
 			continue
-		}
-		if within(selected, name) {
-			content := state.Content
-			notice, err := plan.before.distributionNotice(name, selected)
-			if err != nil {
-				return plan, err
-			}
-			reason := semanticOperation(content)
-			if !notice {
-				if state.Mode&0o111 != 0 || semanticScope(name) != "instructions" {
-					reason = runtimeSemanticOperation(content)
-				} else {
-					reason = instructionSemanticOperation(content)
-				}
-			}
-			if reason != "" {
-				plan.block(name, reason)
-			}
 		}
 	}
 	if err := validateOutputModes(plan.changes); err != nil {
@@ -385,16 +367,41 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
-		next, e := packageref.RewriteFiles(state.Content, files, roots)
+		notice, err := plan.before.distributionNotice(name, selected)
+		if err != nil {
+			return plan, err
+		}
+		relative := name
+		if selected != "." {
+			relative = strings.TrimPrefix(name, selected+"/")
+		}
+		checkoutData := mappingErr == nil && state.Mode&0o111 == 0 && !slices.Contains(published, relative)
+		checkoutIgnore := checkoutData && relative == ".gitignore"
+		var include sourceSpan
+		if checkoutData && relative == "pyrightconfig.json" {
+			include = stablePyrightInclude(state.Content, selected, plan.after)
+		}
+		content, reason := producerInstructions(name, state, notice, selected == ".", checkoutIgnore, include)
+		if reason != "" {
+			plan.block(name, reason)
+			continue
+		}
+		if include.end > 0 {
+			content = bytes.Clone(content)
+			mask(content[include.start:include.end])
+		}
+		next, e := packageref.RewriteFiles(content, files, roots)
 		if e != nil {
 			plan.block(name, e.Error())
 			continue
 		}
-		if !bytes.Equal(state.Content, next) {
-			notice, err := plan.before.distributionNotice(name, selected)
-			if err != nil {
-				return plan, err
+		if include.end > 0 || checkoutIgnore {
+			if !bytes.Equal(content, next) {
+				plan.block(name, "owned reference in checkout configuration requires manual migration to preserve path semantics")
 			}
+			continue
+		}
+		if !bytes.Equal(state.Content, next) {
 			if notice {
 				plan.block(name, "owned reference in license/notice text cannot be rewritten while preserving its bytes")
 				continue
@@ -409,7 +416,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	for _, hook := range value.Artifacts.Hooks {
 		for _, arg := range hook.Args {
 			updated, e := packageref.RewriteFiles([]byte(arg), files, roots)
-			if e != nil || string(updated) != arg || runtimeSemanticOperation([]byte(arg)) != "" {
+			if e != nil || string(updated) != arg || runtimeSemanticOperation([]byte(arg)) {
 				plan.block(path.Join(selected, hook.Path), "hook argument contains an owned or Tessl-dependent path; native argument-path translation requires manual migration")
 			}
 		}
