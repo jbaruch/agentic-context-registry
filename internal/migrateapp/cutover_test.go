@@ -563,6 +563,83 @@ func TestBlockedPreviewKeepsMultipleRetentionsInOneHost(t *testing.T) {
 	}
 }
 
+func TestBlockedFinalizationDeduplicatesIdenticalSkillRetentions(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	writeProjectFile(t, root, "tessl.json", `{"name":"consumer","dependencies":{"example/orphan":{"version":"legacy"},"example/extra":{"version":"legacy"}}}`)
+	writeProjectFile(t, root, ".tessl/plugins/example/extra/.tessl-plugin/plugin.json", `{"name":"example/extra","version":"legacy","skills":["skills"]}`)
+	writeProjectFile(t, root, ".tessl/plugins/example/extra/skills/review/SKILL.md", "# Extra review\n")
+	coexist(t, root)
+	const native = ".claude/skills/tessl__review"
+	if err := os.Remove(filepath.Join(root, native)); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, native+"/SKILL.md", "# Local review\n")
+	gitCommitFixture(t, root)
+	before := snapshotRetainedRoute(t, root)
+	application := &Application{service: newService(vendorPanicRemote{})}
+	want := migrate.RetentionRecord{Path: native, Kind: "skill", ID: "review", Reason: "ambiguous"}
+	wantBlockers := []string{"example/extra/skill/review", "example/orphan/skill/review"}
+
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		json  bool
+	}{
+		{"text preview", []string{"--dry-run"}, false},
+		{"JSON preview", []string{"--dry-run", "--json"}, true},
+		{"text apply", nil, false},
+		{"JSON apply", []string{"--json"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"migrate", "tessl", "--project", root, "--finalize"}, tc.flags...)
+			stdout, stderr, exit := runCLI(t, application, args...)
+			if after := snapshotRetainedRoute(t, root); !mapsEqual(before, after) {
+				t.Errorf("blocked finalization changed the project; delta: %v", treeDelta(before, after))
+			}
+			if exit != cli.ExitConflict || stdout != "" {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+			if tc.json {
+				envelope := decodeAcceptanceEnvelope(t, stderr)
+				report := *envelope.Result
+				if envelope.OK || envelope.Error.Code != "finalization_blocked" || report.FinalizationReady || report.Wrote {
+					t.Errorf("expected a zero-write refusal: %s", stderr)
+				}
+				var retained []migrate.RetentionRecord
+				for _, record := range report.Retained {
+					if record.Path == native {
+						retained = append(retained, record)
+					}
+				}
+				if !reflect.DeepEqual(retained, []migrate.RetentionRecord{want}) {
+					t.Errorf("retained = %+v, want exactly one %+v", retained, want)
+				}
+				var blockers []string
+				for _, blocker := range report.Blockers {
+					if blocker.Code == blockerAmbiguousArtifac {
+						blockers = append(blockers, blocker.ID)
+					}
+				}
+				if !reflect.DeepEqual(blockers, wantBlockers) {
+					t.Errorf("ambiguity blockers = %v, want %v", blockers, wantBlockers)
+				}
+				return
+			}
+			if !strings.Contains(stderr, "Tessl finalization refused.") {
+				t.Errorf("expected a refusal: %s", stderr)
+			}
+			if row := `  "` + native + `"  ambiguous` + "\n"; strings.Count(stderr, row) != 1 {
+				t.Errorf("expected one retention row, got %d", strings.Count(stderr, row))
+			}
+			for _, id := range wantBlockers {
+				if !strings.Contains(stderr, `  ambiguous-artifact  "`+id+`"`+"\n") {
+					t.Errorf("missing ambiguity blocker for %s", id)
+				}
+			}
+		})
+	}
+}
+
 // TestBlockedFinalizationReportsEveryBlocker is D19: the blocked run still
 // produces the detailed report, in JSON and in text, naming each blocker and
 // its remedy.

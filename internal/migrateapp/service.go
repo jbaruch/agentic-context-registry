@@ -582,15 +582,21 @@ func blockedFinalizationRemedy(blockers []migrate.Blocker) string {
 }
 
 func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedSet, planned []migrate.RetentionRecord) []migrate.RetentionRecord {
-	retained := append([]migrate.RetentionRecord(nil), planned...)
-	seen := make(map[string]bool, len(planned))
-	// A host can contain multiple planned retentions. Only inventory fallbacks deduplicate by path.
+	var retained []migrate.RetentionRecord
+	seenRecords := make(map[migrate.RetentionRecord]bool, len(planned))
+	seenPaths := make(map[string]bool, len(planned))
+	// A host can contain distinct planned retentions. Suppress inventory fallbacks by path.
 	for _, record := range planned {
-		seen[record.Path] = true
+		if seenRecords[record] {
+			continue
+		}
+		seenRecords[record] = true
+		seenPaths[record.Path] = true
+		retained = append(retained, record)
 	}
 	addFallback := func(record migrate.RetentionRecord) {
-		if !seen[record.Path] {
-			seen[record.Path] = true
+		if !seenPaths[record.Path] {
+			seenPaths[record.Path] = true
 			retained = append(retained, record)
 		}
 	}
