@@ -33,11 +33,11 @@ type shellWordValue struct {
 	raw, value string
 	offsets    []int
 	children   []*shellRegion
-	comments   []sourceSpan
 	evidence   []shellOccurrence
 	literal    bool
 	redirect   bool
 	descriptor bool
+	opaque     bool
 }
 
 type shellOccurrence struct {
@@ -48,15 +48,16 @@ type shellOccurrence struct {
 type shellCommand struct {
 	words     []shellWordValue
 	function  string
+	body      *shellRegion
 	uncertain bool
-	grouped   bool
 }
 
 type shellRegion struct {
-	commands  []shellCommand
-	comments  []sourceSpan
-	opaque    []shellOccurrence
-	uncertain bool
+	commands   []shellCommand
+	comments   []sourceSpan
+	opaque     []shellOccurrence
+	uncertain  bool
+	incomplete bool
 }
 
 type shellLexer struct {
@@ -66,7 +67,7 @@ type shellLexer struct {
 
 func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) {
 	l := shellLexer{shellSource: shellSource{data: data[span.start:span.end]}}
-	region, _ := l.region(0, 0)
+	region, _ := l.region(0, 0, false)
 	if !span.complete {
 		region.opaque = append(region.opaque, l.rawEvidence(0)...)
 	}
@@ -78,9 +79,6 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 			findings[at] = reason
 		}
 	})
-	if span.complete {
-		preserved = append(preserved, region.comments...)
-	}
 	// The exact proof applies to both decoded findings and the later raw scan.
 	for _, proof := range preserved {
 		start, end := span.start+proof.start, span.start+proof.end
@@ -93,24 +91,28 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 
 // Only delimited lexical regions can grant proofs. Unsupported grammar keeps
 // the unparsed remainder as evidence, not as comments or data arguments.
-func (l *shellLexer) region(stop byte, depth int) (*shellRegion, bool) {
+func (l *shellLexer) region(stop byte, depth int, block bool) (*shellRegion, bool) {
 	r := &shellRegion{}
 	var cmd shellCommand
-	start, groups := l.i, 0
+	start := l.i
+	head := false
 	redirect := false
+	pending := func() bool {
+		return redirect || !head && len(cmd.words) != 0 && cmd.words[0].raw == "!"
+	}
 	finish := func() {
-		if len(cmd.words) != 0 || cmd.grouped {
-			cmd.uncertain = cmd.uncertain || redirect
+		if len(cmd.words) != 0 || cmd.body != nil || redirect {
 			r.commands = append(r.commands, cmd)
 		}
-		cmd, redirect = shellCommand{}, false
+		cmd, head, redirect = shellCommand{}, false, false
 		start = l.i
 	}
 	fail := func(at int) (*shellRegion, bool) {
 		cmd.uncertain = true
 		finish()
 		r.opaque = l.rawEvidence(at)
-		r.uncertain = stop != 0 || groups != 0
+		r.uncertain = stop != 0
+		r.incomplete = true
 		l.i = len(l.data)
 		return r, false
 	}
@@ -120,7 +122,10 @@ func (l *shellLexer) region(stop byte, depth int) (*shellRegion, bool) {
 			continue
 		}
 		b := l.data[l.i]
-		if stop != 0 && b == stop && (b != ')' || groups == 0) {
+		if stop != 0 && b == stop && (!block || len(cmd.words) == 0 && !redirect && shellWordEnd(l.data[l.i+1:])) {
+			if pending() {
+				return fail(start)
+			}
 			finish()
 			l.i++
 			return r, true
@@ -128,37 +133,47 @@ func (l *shellLexer) region(stop byte, depth int) (*shellRegion, bool) {
 		switch b {
 		case 0:
 			return fail(start)
-		case ' ', '\t', '\r':
+		case '\r':
+			if l.i+1 == len(l.data) || l.data[l.i+1] != '\n' {
+				return fail(start)
+			}
+			l.i++
+		case ' ', '\t':
 			l.i++
 		case '#':
 			at := l.i
 			for l.i < len(l.data) && l.data[l.i] != '\n' {
 				l.i++
 			}
-			r.comments = append(r.comments, sourceSpan{at, l.i})
-		case '\n', ';', '&', '|':
-			if bytes.HasPrefix(l.data[l.i:], []byte("&>")) || bytes.HasPrefix(l.data[l.i:], []byte(";&")) {
+			r.comments = append(r.comments, l.original(sourceSpan{at, l.i}))
+		case '\n', ';':
+			if pending() || b == ';' && len(cmd.words) == 0 && cmd.body == nil {
 				return fail(start)
 			}
 			l.i++
 			finish()
-		case '(', ')':
-			cmd.grouped = true
-			if b == '(' {
-				groups++
-				if len(cmd.words) == 1 && bytes.HasPrefix(bytes.TrimLeft(l.data[l.i+1:], " \t"), []byte(")")) {
-					cmd.function = cmd.words[0].value
-				} else if len(cmd.words) != 0 || bytes.HasPrefix(l.data[l.i:], []byte("((")) {
-					return fail(start)
-				}
-			} else {
-				groups--
-				if groups < 0 {
-					return fail(start)
-				}
+		case '(':
+			// A plain name() { list; } defines a local binding. Its body
+			// is not run here. All other compound forms are opaque.
+			tail := bytes.TrimLeft(l.data[l.i+1:], " \t")
+			if depth >= maxShellDepth || redirect || len(cmd.words) != 1 || cmd.words[0].redirect ||
+				!shellAssignment.MatchString(cmd.words[0].raw+"=") || strings.ContainsRune(cmd.words[0].raw, '=') ||
+				len(tail) == 0 || tail[0] != ')' {
+				return fail(start)
 			}
-			l.i++
-			finish()
+			tail = bytes.TrimLeft(tail[1:], " \t\r\n")
+			if len(tail) == 0 || tail[0] != '{' || !shellWordEnd(tail[1:]) {
+				return fail(start)
+			}
+			l.i = len(l.data) - len(tail) + 1
+			body, ok := l.region('}', depth+1, true)
+			tail = bytes.TrimLeft(l.data[l.i:], " \t\r")
+			if !ok || len(body.commands) == 0 || len(tail) != 0 && tail[0] != '\n' && tail[0] != ';' {
+				return fail(start)
+			}
+			cmd.function, cmd.body = cmd.words[0].value, body
+		case ')', '&', '|':
+			return fail(start)
 		case '<', '>':
 			if redirect || bytes.HasPrefix(l.data[l.i:], []byte("<<")) || l.i+1 < len(l.data) && l.data[l.i+1] == '(' {
 				return fail(start)
@@ -174,7 +189,11 @@ func (l *shellLexer) region(stop byte, depth int) (*shellRegion, bool) {
 			}
 			redirect = true
 		default:
-			w, ok := l.word(depth, stop)
+			wordStop := stop
+			if block {
+				wordStop = 0
+			}
+			w, ok := l.word(depth, wordStop)
 			w.evidence = shellWordEvidence(w.value, w.offsets)
 			w.redirect = redirect
 			cmd.words = append(cmd.words, w)
@@ -182,19 +201,29 @@ func (l *shellLexer) region(stop byte, depth int) (*shellRegion, bool) {
 			if !ok {
 				return fail(start)
 			}
-			r.comments = append(r.comments, w.comments...)
-			// These forms cannot be segmented into simple commands by
-			// this lexer. They cannot establish any consumer proof.
-			if len(cmd.words) == 1 && (w.raw == "case" || w.raw == "[[" || w.raw == "for" || w.raw == "select") {
-				return fail(start)
+			if !head && !w.redirect {
+				switch w.raw {
+				case "!":
+					if len(cmd.words) != 1 {
+						return fail(start)
+					}
+				case "if", "then", "elif", "else", "fi", "while", "until", "for", "select", "do", "done", "case", "in", "esac", "function", "time", "coproc", "{", "}", "[[", "]]":
+					return fail(start)
+				default:
+					head = !shellAssignment.MatchString(w.raw)
+				}
 			}
 		}
 	}
-	if stop != 0 || groups != 0 {
+	if stop != 0 || pending() {
 		return fail(start)
 	}
 	finish()
 	return r, true
+}
+
+func shellWordEnd(tail []byte) bool {
+	return len(tail) == 0 || strings.ContainsRune(" \t\r\n;&|()<>", rune(tail[0]))
 }
 
 func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
@@ -248,17 +277,14 @@ func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
 			}
 			arithmetic := end == ')' && l.i < len(l.data) && l.data[l.i] == '('
 			childStart := l.i
-			child, ok := l.region(end, depth+1)
+			child, ok := l.region(end, depth+1, false)
 			legacyEscapes := end == '`' && bytes.ContainsRune(l.data[childStart:l.i], '\\')
 			if end == '}' || arithmetic || legacyEscapes {
 				// These bodies cannot establish simple-command roles from
 				// this lexical view alone.
 				child.uncertain = true
+				w.opaque = true
 				child.opaque = append(child.opaque, l.rawEvidenceSpan(i, l.i)...)
-			} else if ok {
-				// The child shares the same original source as this lexer.
-				// Only its own lexer can establish comment boundaries.
-				w.comments = append(w.comments, child.comments...)
 			}
 			w.children = append(w.children, child)
 			w.literal = false
@@ -267,6 +293,7 @@ func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
 			continue
 		case quote != '\'' && b == '$':
 			w.literal = false
+			w.opaque = w.opaque || l.i < len(l.data) && l.data[l.i] == '['
 			if l.i < len(l.data) && (l.data[l.i] == '\'' || l.data[l.i] == '"') {
 				valid = false // dialect-dependent quoting/decoding
 			}

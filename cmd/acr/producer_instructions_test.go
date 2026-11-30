@@ -53,7 +53,7 @@ sh -enc "tessl plugin lint ."
 sh -euc 'printf "%s" "tessl install example/orbit"'
 env -S'printf %s' 'tessl install example/orbit'
 env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
-` + "# Historical source: " + publicManifest + "\n: builtin\nprintf '%s\\n' 'tessl.json' '" + publicManifest + "'\n"
+` + "# Historical source: " + publicManifest + "\n: builtin\nprintf '%s\\n' 'tessl.json' '" + publicManifest + "'\nPATH=./fixture\n/usr/bin/printf '%s' 'tessl.json'\n"
 	const python = "# Historical source: " + publicManifest + "\r\nlabel = 'fixture'\r\n"
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
@@ -235,7 +235,8 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"unresolved target", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint \"fixture/$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"quoted inline skill validation", "README.md", "# Check\n\nRun `tessl \"skill\" 'lint' skills/check/example-skill`.\n", "line 3: Tessl skill lint checks a skill, not the whole package validated by acr validate", 0o644},
 		{"local redirection beside proven print data", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl.json' > tessl.json\n", "line 2: " + stateDependency, 0o755},
-		{"dispatcher with unknown binding effects", "skills/check/helper.sh", "#!/bin/bash\nbuiltin \"$FIXTURE_ACTION\"\nprintf '%s' 'tessl.json'\n", "line 3: " + stateDependency, 0o755},
+		{"opaque command before explicit print", "skills/check/helper.sh", "#!/bin/sh\nfixture-step\n/usr/bin/printf '%s' 'tessl.json'\n", "line 3: " + stateDependency, 0o755},
+		{"unsupported grammar before decoded print data", "skills/check/helper.sh", "#!/bin/sh\n: | :\nprintf '%s' 'te'ssl.json\n", "line 3: " + stateDependency, 0o755},
 		{"Python local state beside proven provenance", "skills/check/provenance.py", "# Historical source: " + publicManifest + "\r\nlabel = 'tessl.json'\r\n", "line 2: " + stateDependency, 0o640},
 		{"literal substitution", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' \"$(tessl frobnicate)\"\n", "line 2: " + custom, 0o755},
 		{"literal shell passed to an interpreter", "skills/check/helper.sh", "#!/bin/sh\nsh -c 'tessl frobnicate'\n", "line 2: " + custom, 0o755},
@@ -256,7 +257,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 			reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
 			reverify2Put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
 			reverify2Put(t, root, tc.path, tc.body, tc.mode)
-			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "$OPERATION", "$FIXTURE_ACTION", "frobnicate", "install2", "lint2", "fixture label", "skills/check/example-skill", "tessl.json", publicManifest)
+			assertProducerInstructionRefusal(t, binary, root, root, state, []producerconvert.Blocker{{Path: tc.path, Reason: tc.reason}}, "$TARGET", "$OPERATION", "fixture-step", "frobnicate", "install2", "lint2", "fixture label", "skills/check/example-skill", "tessl.json", publicManifest)
 		})
 	}
 }

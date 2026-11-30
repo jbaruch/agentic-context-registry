@@ -1,19 +1,20 @@
 package producerconvert
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
 
-// These bindings are source-local evidence, not claims about the caller's
-// environment. Unmodeled source-visible changes disable bare utility proofs.
+// Source-local binding proof. A known lookup change affects bare names, but
+// an opaque effect leaves neither a bare nor an explicit utility established.
 type shellBindings struct {
 	names   map[string]bool
 	path    bool
-	startup bool
+	unknown bool
 }
 
-func (b shellBindings) utility(word shellWordValue) string {
+func shellUtility(word shellWordValue) string {
 	if !word.literal {
 		return ""
 	}
@@ -22,99 +23,76 @@ func (b shellBindings) utility(word shellWordValue) string {
 			return name
 		}
 	}
-	if b.path || b.names[word.value] {
-		return ""
-	}
 	return word.value
 }
 
-func (r *shellRegion) bindings(inherited shellBindings) shellBindings {
-	b := inherited
-	b.names = make(map[string]bool, len(inherited.names))
-	for name := range inherited.names {
-		b.names[name] = true
+func (b shellBindings) bound(word shellWordValue) bool {
+	if b.unknown || !word.literal {
+		return false
 	}
-	for _, cmd := range r.commands {
-		if cmd.function != "" {
-			b.names[cmd.function] = true
-		}
-		var head string
-		for _, word := range cmd.words {
-			if word.redirect || word.descriptor {
-				continue
-			}
-			name, _, assigned := strings.Cut(word.value, "=")
-			if head == "" {
-				if shellAssignment.MatchString(word.raw) {
-					b.changedVariable(name)
-					continue
-				}
-				switch word.raw {
-				case "!", "if", "then", "elif", "else", "while", "until", "do", "{", "command", "exec", "--":
-					continue
-				}
-				head = word.value
-				switch head {
-				case "alias", "unalias", "hash", "enable", ".", "source", "eval", "builtin":
-					b.path, b.startup = true, true
-				}
-				continue
-			}
-			switch head {
-			case "function":
-				b.names[word.value] = true
-				head = "function-name"
-			case "export", "readonly", "unset", "local", "typeset", "declare", "read", "getopts", "let", "printf":
-				if assigned || head != "printf" {
-					b.changedVariable(name)
-				}
-			}
-			if head == "printf" && word.value == "-v" {
-				head = "read"
-			}
-		}
+	if name := shellUtility(word); name != word.value {
+		return true
 	}
-	return b
+	return !b.path && !b.names[word.value]
 }
 
-func (b *shellBindings) changedVariable(name string) {
-	switch name {
-	case "PATH":
-		b.path = true
-	case "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "ZDOTDIR":
-		b.startup = true
-	}
-}
-
-func (r *shellRegion) refusals(depth int, inherited shellBindings, uncertain bool, preserve func(sourceSpan), report func(int, string)) {
+// Walk in source order. Unknown effects have no refusal of their own, but
+// cannot establish the context for a later exemption.
+func (r *shellRegion) refusals(depth int, b shellBindings, uncertain bool, preserve func(sourceSpan), report func(int, string)) bool {
 	uncertain = uncertain || r.uncertain
-	bindings := r.bindings(inherited)
+	b.names = maps.Clone(b.names)
 	for _, occurrence := range r.opaque {
 		report(occurrence.at, occurrence.reason)
 	}
-	for _, cmd := range r.commands {
-		if !uncertain && !cmd.uncertain && cmd.function == "" && len(cmd.words) == 2 &&
-			!cmd.words[0].redirect && bindings.utility(cmd.words[0]) == "curl" {
-			url := cmd.words[1]
-			match := publicRepositoryURLs.FindStringIndex(url.value)
-			if !url.redirect && url.literal && match != nil && match[0] == 0 && match[1] == len(url.value) {
-				// An exact public repository URL in curl's target slot
-				// is provenance, not an access to local checkout state.
-				preserve(sourceSpan{url.offsets[0], url.offsets[len(url.offsets)-1] + 1})
-				continue
-			}
+	if !uncertain {
+		for _, comment := range r.comments {
+			preserve(comment)
 		}
+	}
+	for _, cmd := range r.commands {
+		if cmd.body != nil {
+			// A definition changes lookup, not the shell state of its
+			// body. The body may be called under a different binding.
+			cmd.body.refusals(depth+1, shellBindings{unknown: true}, uncertain, preserve, report)
+			if b.names == nil {
+				b.names = make(map[string]bool)
+			}
+			b.names[cmd.function] = true
+			continue
+		}
+		contextUnknown := uncertain || cmd.uncertain
 		for _, word := range cmd.words {
+			b.unknown = b.unknown || word.opaque
 			for _, child := range word.children {
-				child.refusals(depth+1, bindings, uncertain || cmd.uncertain, preserve, report)
+				if !child.refusals(depth+1, b, contextUnknown, preserve, report) {
+					b.unknown = true
+				}
 			}
 			word.stateEvidence(report)
 		}
-		if uncertain || cmd.uncertain || cmd.function != "" {
+		if contextUnknown {
 			refuseWords(cmd.words, false, report)
-		} else {
-			bindings.command(cmd.words, depth, preserve, report)
+			b.unknown = true
+		} else if !b.command(cmd.words, depth, preserve, report) {
+			b.unknown = true
 		}
+	}
+	return !uncertain && !r.incomplete && !b.unknown
+}
+
+// A data role is not a blanket exemption for other local state dependencies.
+func proveShellData(w shellWordValue, manifest bool, preserve func(sourceSpan)) {
+	if !w.literal {
+		return
+	}
+	state := false
+	w.stateEvidence(func(int, string) { state = true })
+	if state && !(manifest && (w.value == "tessl.json" ||
+		strings.HasSuffix(w.value, retiredManifestSuffix) && publicRepositoryURLs.FindString(w.value) == w.value)) {
+		return
+	}
+	if len(w.offsets) != 0 {
+		preserve(sourceSpan{w.offsets[0], w.offsets[len(w.offsets)-1] + 1})
 	}
 }
 
@@ -150,50 +128,55 @@ func refuseWords(words []shellWordValue, executable bool, report func(int, strin
 	}
 }
 
-func (b shellBindings) command(input []shellWordValue, depth int, preserve func(sourceSpan), report func(int, string)) {
-	var words, assignments []shellWordValue
+func (b *shellBindings) command(input []shellWordValue, depth int, preserve func(sourceSpan), report func(int, string)) bool {
+	var words, assignments, targets, options []shellWordValue
 	for _, word := range input {
-		if word.redirect {
-			if !word.literal {
-				refuseWords([]shellWordValue{word}, false, report)
-			}
-			continue // lexical redirection target, not argv
-		}
-		if !word.descriptor {
+		switch {
+		case word.redirect:
+			targets = append(targets, word)
+		case !word.descriptor:
 			words = append(words, word)
 		}
 	}
-	for len(words) != 0 {
-		switch words[0].raw {
-		case "!", "if", "then", "elif", "else", "while", "until", "do", "{":
-			words = words[1:]
-			continue
-		}
-		if shellAssignment.MatchString(words[0].raw) {
-			assignments = append(assignments, words[0])
-			words = words[1:]
-			continue
-		}
-		break
+	if len(words) != 0 && words[0].raw == "!" {
+		words = words[1:]
+	}
+	for len(words) != 0 && shellAssignment.MatchString(words[0].raw) {
+		assignments = append(assignments, words[0])
+		words = words[1:]
+	}
+	// Prefix assignments are local to the invocation. Only a standalone
+	// literal PATH assignment establishes a lookup-only change afterward.
+	local := *b
+	for _, word := range assignments {
+		local.assignment(word)
+	}
+	if len(words) == 0 {
+		b.path = local.path
 	}
 
-	split, external := false, false
+	trusted, split, external, wrapped := !local.unknown, false, false, false
 	for len(words) != 0 {
-		launcher := b.utility(words[0])
+		launcher := shellUtility(words[0])
 		switch launcher {
 		case "command", "exec":
-			if external || strings.Contains(words[0].value, "/") {
+			if external || launcher != words[0].value {
 				goto consumer
 			}
 		case "env", "sudo":
-			external = true
 		default:
 			goto consumer
 		}
+		if !local.bound(words[0]) {
+			trusted = false
+		}
+		external = external || launcher == "env" || launcher == "sudo"
+		wrapped = true
 		words = words[1:]
 		for len(words) != 0 && strings.HasPrefix(words[0].value, "-") {
 			option := words[0].value
 			if !words[0].literal {
+				trusted = false
 				goto consumer
 			}
 			if option == "--" {
@@ -206,126 +189,186 @@ func (b shellBindings) command(input []shellWordValue, depth int, preserve func(
 			case launcher == "env" && (option == "-u" || option == "--unset" || option == "-C" || option == "--chdir"),
 				launcher == "sudo" && (option == "-u" || option == "--user" || option == "-g" || option == "--group"):
 				if len(words) < 2 || !words[1].literal || strings.HasPrefix(words[1].value, "-") {
+					trusted = false
 					goto consumer
 				}
-				if launcher == "env" && (option == "-u" || option == "--unset") {
-					b.changedVariable(words[1].value)
+				if launcher == "env" && (option == "-u" || option == "--unset") && words[1].value == "PATH" {
+					local.path = true
 				}
+				options = append(options, words[1])
 				words = words[2:]
 			case launcher == "env" && !split:
 				decoded, skip, ok := splitEnvWords(words)
 				if !ok {
+					trusted = false
 					goto consumer
 				}
+				refuseWords(words[:skip], false, report)
 				for _, w := range decoded {
 					w.stateEvidence(report)
 				}
 				words, split = slices.Concat(decoded, words[skip:]), true
 			default:
+				trusted = false
 				goto consumer
 			}
 		}
 		if launcher == "env" {
 			for len(words) != 0 && shellAssignment.MatchString(words[0].value) {
 				assignments = append(assignments, words[0])
-				name, _, _ := strings.Cut(words[0].value, "=")
-				b.changedVariable(name)
+				local.assignment(words[0])
 				words = words[1:]
 			}
 		}
 	}
+
 consumer:
-	if len(words) != 0 {
-		name := b.utility(words[0])
-		if name == "printf" && shellPrint(words) {
-			// Only the exact literal data operand is proved, not the
-			// format, expansions, redirections or other occurrences.
-			for _, w := range words[2:] {
-				if w.literal && (w.value == "tessl.json" ||
-					strings.HasSuffix(w.value, retiredManifestSuffix) && publicRepositoryURLs.FindString(w.value) == w.value) {
-					preserve(sourceSpan{w.offsets[0], w.offsets[len(w.offsets)-1] + 1})
+	known := false
+	var data []shellWordValue
+	trusted = trusted && !local.unknown
+	if len(words) == 0 {
+		known = trusted && !wrapped
+	} else {
+		name := shellUtility(words[0])
+		bound := trusted && local.bound(words[0])
+		switch {
+		case name == "printf" && bound && shellPrint(words):
+			known = true
+			data, words = words[2:], words[:2]
+		case name == "curl" && bound && !wrapped && len(input) == 2 && len(words) == 2 &&
+			words[1].literal && publicRepositoryURLs.FindString(words[1].value) == words[1].value && words[1].value != "":
+			known = true
+			url := words[1]
+			preserve(sourceSpan{url.offsets[0], url.offsets[len(url.offsets)-1] + 1})
+		case (name == ":" || name == "set") && bound && !wrapped && name == words[0].value && len(assignments) == 0:
+			known = name == ":"
+			if name == "set" && len(words) > 1 {
+				known = !slices.ContainsFunc(words[1:], func(w shellWordValue) bool {
+					return !w.literal || !strings.HasPrefix(w.value, "-") || len(w.value) == 1 || strings.Trim(w.value[1:], "eu") != ""
+				})
+			}
+		default:
+			spelling := shellBasename(words[0].value)
+			switch spelling {
+			case "sh", "bash", "dash", "ksh", "zsh":
+				if handled, effectsKnown := local.interpreter(bound && name == spelling, spelling, words[1:], depth, preserve, report); handled {
+					known, words = effectsKnown, words[:1]
 				}
 			}
-			for _, w := range assignments {
-				// A standard printf does not interpret the value of a
-				// literal application variable as a command.
-				if !w.literal || !strings.HasPrefix(w.value, "MODE=") {
-					refuseWords([]shellWordValue{w}, false, report)
-				}
-			}
-			return
-		}
-		spelling := shellBasename(words[0].value)
-		if (spelling == "sh" || spelling == "bash" || spelling == "dash" || spelling == "ksh" || spelling == "zsh") &&
-			b.interpreter(name == spelling && !b.startup, spelling, words[1:], depth, preserve, report) {
-			refuseWords(assignments, false, report)
-			return
 		}
 	}
-	refuseWords(assignments, false, report)
 	refuseWords(words, true, report)
+	for _, w := range data {
+		refuseWords([]shellWordValue{w}, false, report)
+		proveShellData(w, true, preserve)
+	}
+	for _, w := range targets {
+		refuseWords([]shellWordValue{w}, false, report)
+		if trusted {
+			proveShellData(w, false, preserve)
+		}
+	}
+	for _, w := range options {
+		refuseWords([]shellWordValue{w}, false, report)
+		if trusted {
+			proveShellData(w, false, preserve)
+		}
+	}
+	for _, w := range assignments {
+		refuseWords([]shellWordValue{w}, false, report)
+		if known && strings.HasPrefix(w.value, "MODE=") {
+			proveShellData(w, false, preserve)
+		}
+	}
+	return known
+}
+
+func (b *shellBindings) assignment(w shellWordValue) {
+	name, _, _ := strings.Cut(w.value, "=")
+	switch {
+	case w.literal && name == "PATH":
+		b.path = true
+	case w.literal && name == "MODE":
+	default:
+		b.unknown = true
+	}
 }
 
 func shellPrint(words []shellWordValue) bool {
-	return len(words) > 1 && words[1].literal && !strings.HasPrefix(words[1].value, "-") &&
-		!strings.Contains(words[1].value, "%n")
+	if len(words) < 2 || !words[1].literal || strings.HasPrefix(words[1].value, "-") {
+		return false
+	}
+	format := words[1].value
+	for {
+		_, tail, found := strings.Cut(format, "%")
+		if !found {
+			return true
+		}
+		if len(tail) == 0 || tail[0] != 's' && tail[0] != '%' {
+			return false
+		}
+		format = tail[1:]
+	}
 }
 
-func (b shellBindings) interpreter(bound bool, name string, words []shellWordValue, depth int, preserve func(sourceSpan), report func(int, string)) bool {
+func (b shellBindings) interpreter(bound bool, name string, words []shellWordValue, depth int, preserve func(sourceSpan), report func(int, string)) (handled, known bool) {
 	var command, noexec, interactive bool
 	for len(words) != 0 && strings.HasPrefix(words[0].value, "-") {
 		w := words[0]
 		words = words[1:]
 		if !w.literal {
-			return false
+			return false, false
 		}
 		if w.value == "--" {
 			break
 		}
 		flags := w.value[1:]
 		if flags == "" || strings.Trim(flags, "abCefhmnuvxci") != "" {
-			return false
+			return false, false
 		}
 		command = command || strings.ContainsRune(flags, 'c')
 		noexec = noexec || strings.ContainsRune(flags, 'n')
 		interactive = interactive || strings.ContainsRune(flags, 'i')
 	}
 	if !command || len(words) == 0 || strings.HasPrefix(words[0].value, "+") || depth >= maxShellDepth {
-		return false
+		return false, false
 	}
 	body := words[0]
-	prove := bound && body.literal && !interactive
-	if prove && name == "sh" && noexec {
-		return true // lexical children were already classified in the parent
-	}
-
 	l := shellLexer{shellSource: shellSource{data: []byte(body.value), offsets: body.offsets}}
-	region, complete := l.region(0, depth+1)
+	region, complete := l.region(0, depth+1, false)
+	prove := bound && body.literal && !interactive && complete
 	if !prove {
 		region.opaque = append(region.opaque, l.rawEvidence(0)...)
 	}
-	region.refusals(depth+1, b, !prove, preserve, report)
-	if prove && complete {
-		for _, comment := range region.comments {
-			preserve(l.original(comment))
+	if prove && name == "sh" && noexec {
+		for _, occurrence := range l.rawEvidence(0) {
+			report(occurrence.at, occurrence.reason)
 		}
+		if len(l.data) != 0 {
+			preserve(l.original(sourceSpan{0, len(l.data)}))
+		}
+		refuseWords(words[1:], false, report)
+		return true, true // parent-shell expansions were already classified
 	}
+
+	known = region.refusals(depth+1, b, !prove, preserve, report)
 	for slot, w := range words[1:] {
-		if !complete || !prove || !region.printSlot(b, slot) {
-			refuseWords([]shellWordValue{w}, false, report)
+		refuseWords([]shellWordValue{w}, false, report)
+		if known && region.printSlot(b, slot) {
+			proveShellData(w, false, preserve)
 		}
 	}
-	return true
+	return true, known
 }
 
 // An interpreter argument is proved only for its exact used slot in a
 // single, fixed-format, print-only body. Slot zero is the shell name.
 func (r *shellRegion) printSlot(b shellBindings, slot int) bool {
-	if len(r.commands) != 1 || r.opaque != nil {
+	if len(r.commands) != 1 {
 		return false
 	}
 	cmd := r.commands[0]
-	if cmd.uncertain || cmd.grouped || cmd.function != "" || !shellPrint(cmd.words) || b.utility(cmd.words[0]) != "printf" {
+	if cmd.uncertain || cmd.body != nil || !shellPrint(cmd.words) || shellUtility(cmd.words[0]) != "printf" || !b.bound(cmd.words[0]) {
 		return false
 	}
 	used := false
@@ -336,14 +379,14 @@ func (r *shellRegion) printSlot(b shellBindings, slot int) bool {
 		if w.literal {
 			continue
 		}
-		if i < 2 {
+		switch {
+		case i < 2:
 			return false
-		}
-		if w.raw == `"$@"` || w.raw == `"$*"` {
+		case w.raw == `"$@"` || w.raw == `"$*"`:
 			used = used || slot > 0
-		} else if len(w.raw) == 4 && strings.HasPrefix(w.raw, `"$`) && w.raw[3] == '"' && decimal(w.raw[2:3]) {
+		case len(w.raw) == 4 && strings.HasPrefix(w.raw, `"$`) && w.raw[3] == '"' && decimal(w.raw[2:3]):
 			used = used || slot == int(w.raw[2]-'0')
-		} else {
+		default:
 			return false
 		}
 	}

@@ -1,6 +1,9 @@
 package producerconvert
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The fixtures are source strings provided directly to the converter.
 func TestStaticShellSourceProof(t *testing.T) {
@@ -17,6 +20,7 @@ func TestStaticShellSourceProof(t *testing.T) {
 		{"fixed split string and remaining argument", "env -S 'printf %s' 'tessl label'\n", ""},
 		{"standard output path", "printf '%s' 'sample' > tessl\n", ""},
 		{"syntax check", "sh -nc 'tessl example'\n", ""},
+		{"syntax check proves only the body", "sh -nc ':' 'tessl label'\n", "line 1: " + unresolvedShellContext},
 		{"local print function", "printf() { :; }\nprintf '%s' 'tessl label'\n", "line 2: " + unresolvedShellContext},
 		{"explicit system print", "printf() { :; }\n/usr/bin/printf '%s' 'tessl label'\n", ""},
 		{"local launcher function", "env() { :; }\nenv -u tessl /usr/bin/printf '%s' label\n", "line 2: " + unresolvedShellContext},
@@ -29,8 +33,20 @@ func TestStaticShellSourceProof(t *testing.T) {
 		{"unterminated argument", "printf '%s' 'tessl plugin lint .\n", "line 1: " + unsupported},
 		{"literal filename as print data", "printf '%s' 'tessl.json'\n", ""},
 		{"dispatcher name as ordinary data", ": builtin\nprintf '%s' 'tessl.json'\n", ""},
-		{"dispatcher with unknown binding effects", "builtin \"$FIXTURE_ACTION\"\nprintf '%s' 'tessl.json'\n", "line 2: " + statePatterns[0].reason},
-		{"explicit system print after unknown binding effects", "builtin \"$FIXTURE_ACTION\"\n/usr/bin/printf '%s' 'tessl.json'\n", ""},
+		{"opaque command with no evidence", "fixture-step\n", ""},
+		{"opaque command before lexical comment", "fixture-step\n# Formerly tessl.json\n", ""},
+		{"opaque command after proven data", "printf '%s' 'tessl.json'\nfixture-step\n", ""},
+		{"opaque command before bare print", "fixture-step\nprintf '%s' 'tessl.json'\n", "line 2: " + statePatterns[0].reason},
+		{"opaque command before explicit print", "fixture-step\n/usr/bin/printf '%s' 'tessl.json'\n", "line 2: " + statePatterns[0].reason},
+		{"explicit print after literal lookup change", "PATH=./fixture\n/usr/bin/printf '%s' 'tessl.json'\n", ""},
+		{"unsupported list before decoded data", ": | :\nprintf '%s' 'te'ssl.json\n", "line 2: " + statePatterns[0].reason},
+		{"incomplete redirection before decoded data", ": >\nprintf '%s' 'te'ssl.json\n", "line 2: " + statePatterns[0].reason},
+		{"nesting bound before decoded data", strings.Repeat("$(", maxShellDepth+1) + ":" + strings.Repeat(")", maxShellDepth+1) + "\nprintf '%s' 'te'ssl.json\n", "line 2: " + statePatterns[0].reason},
+		{"opaque nested effect before print data", "printf '%s' \"$(fixture-step)\" 'tessl.json'\n", "line 1: " + statePatterns[0].reason},
+		{"literal print with a proven nested effect", "printf '%s' \"$(printf %s sample)\" 'tessl.json'\n", ""},
+		{"opaque command before syntax check", "fixture-step\n/bin/sh -nc 'tessl example'\n", "line 2: " + unresolvedShellContext},
+		{"public URL in the proven target slot", "curl '" + url + "'\n", ""},
+		{"opaque command before public URL target", "fixture-step\n/usr/bin/curl '" + url + "'\n", "line 2: " + statePatterns[0].reason},
 		{"literal provenance as print data", "printf '%s\\n' '" + url + "'\n", ""},
 		{"local redirection beside proven print data", "printf '%s' 'tessl.json' > tessl.json\n", "line 1: " + statePatterns[0].reason},
 		{"expanded sibling beside proven print data", "printf '%s' '" + url + "' \"$FIXTURE/tessl.json\"\n", "line 1: " + statePatterns[0].reason},
