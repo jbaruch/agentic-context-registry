@@ -46,6 +46,13 @@ sh -eu -c "printf '%s' \"tessl install example/orbit\""
 env -S 'printf %s "tessl install example/orbit"'
 env -S 'MODE=/usr/bin/tessl printf %s fixture'
 env -S '"/a/tessl helper" install example/orbit'
+# An old command was tessl install example/orbit.
+sudo -g tessl /usr/bin/printf '%s' 'tessl install example/orbit'
+sh -n -c 'tessl install example/orbit'
+sh -enc "tessl plugin lint ."
+sh -euc 'printf "%s" "tessl install example/orbit"'
+env -S'printf %s' 'tessl install example/orbit'
+env --split-string='MODE=demo printf %s' 'tessl install example/orbit'
 `
 	const config = "{\n  \"include\": [\".\\u002fskills/check\", \"tools/tessl.json-fixtures\"],\n  \"pythonVersion\": \"3.12\"\n}\n"
 	files := []struct {
@@ -116,6 +123,20 @@ env -S '"/a/tessl helper" install example/orbit'
 		}
 		assertTreeUnchanged(t, settled, root, "validation and rerun")
 	}
+	if err := os.Remove(filepath.Join(root, "skills/check/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	missing := snapshotProjectTree(t, root)
+	stateSettled := snapshotProjectTree(t, state)
+	validate = exec.Command(binary, "validate", ".", "--json")
+	validate.Dir = root
+	validate.Env = environmentWith("ACR_STATE_HOME", state)
+	stdout, stderr, exit = hostileRunCommand(t, validate)
+	if exit != 1 || stdout != "" || !strings.Contains(stderr, `"code":"path_not_found"`) {
+		t.Fatalf("translated validation with missing skill: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+	}
+	assertTreeUnchanged(t, missing, root, "refused validation")
+	assertTreeUnchanged(t, stateSettled, state, "refused validation left no local state")
 }
 
 func TestProducerRefusesUnprovenInstructionsWithoutWrites(t *testing.T) {
@@ -188,6 +209,18 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"multiline literal shell code", "skills/check/helper.sh", "#!/bin/sh\nsh -e -u -c 'printf \"%s\" \"tessl install example/orbit\"\ntessl install example/orbit'\n", "line 3: " + install, 0o755},
 		{"continued double-quoted shell code", "skills/check/helper.sh", "#!/bin/sh\nsh -eu -c \"\\\n\\\"/usr/local/bin/tessl\\\" install example/orbit\"\n", "line 3: " + install, 0o755},
 		{"env literal split string", "skills/check/helper.sh", "#!/bin/sh\nenv -S 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"grouped interpreter flags", "skills/check/helper.sh", "#!/bin/sh\nsh -euc 'tessl plugin lint .'\nsh -euc 'tessl install example/orbit'\n", "line 2: " + unsupported + "; line 3: " + install, 0o755},
+		{"syntax check with parent-shell expansion", "skills/check/helper.sh", "#!/bin/sh\nsh -n -c \"$(tessl install example/orbit)\"\n", "line 2: " + install, 0o755},
+		{"interactive shell does not prove no-execute", "skills/check/helper.sh", "#!/bin/sh\nsh -inc 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"unknown shell option does not prove no-execute", "skills/check/helper.sh", "#!/bin/sh\nsh -nc +n 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"sudo group operand", "skills/check/helper.sh", "#!/bin/sh\nsudo -g wheel tessl plugin lint .\n", "line 2: " + unsupported, 0o755},
+		{"attached env split string", "skills/check/helper.sh", "#!/bin/sh\nenv -S'tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"env split string with assignment and command", "skills/check/helper.sh", "#!/bin/sh\nenv -S 'MODE=demo tessl install example/orbit'\n", "line 2: " + install, 0o755},
+		{"env split assignment followed by argv", "skills/check/helper.sh", "#!/bin/sh\nenv -S 'MODE=demo' tessl install example/orbit\n", "line 2: " + install, 0o755},
+		{"env split executable followed by argv", "skills/check/helper.sh", "#!/bin/sh\nenv -S tessl install example/orbit\n", "line 2: " + install, 0o755},
+		{"long env split string with combined argv", "skills/check/helper.sh", "#!/bin/sh\nenv --split-string='MODE=demo\n \"/a directory/te\"ssl' install example/orbit\n", "line 3: " + install, 0o755},
+		{"unknown wrapper after inert text", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' 'tessl install example/orbit'; launch --opaque '/opt/tools/te'ssl install example/orbit\nlaunch --operand=tessl\n", "line 2: " + install + "; line 3: literal Tessl command evidence has an unresolved execution context", 0o755},
+		{"local launcher has no printf contract", "skills/check/helper.sh", "#!/bin/sh\n./tools/printf '%s' 'tessl install example/orbit'\n", "line 2: " + install, 0o755},
 		{"continued target", "skills/check/helper.sh", "#!/bin/sh\ntessl \\\n  plugin lint \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"target after option terminator", "skills/check/helper.sh", "#!/bin/sh\ntessl plugin lint -- \"$TARGET\"\n", "line 2: " + unresolved, 0o755},
 		{"literal substitution", "skills/check/helper.sh", "#!/bin/sh\nprintf '%s' \"$(tessl frobnicate)\"\n", "line 2: " + custom, 0o755},

@@ -3,77 +3,38 @@ package producerconvert
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-var shellAssignment = regexp.MustCompile(`^` + assignment)
+var shellAssignment = regexp.MustCompile("^" + assignment)
 
 type shellToken struct {
-	value string
 	sourceSpan
-	substitution bool
+	value    string
+	offsets  []int // one source byte offset per byte of value
+	literal  bool
+	assigned bool // assignment prefix was unquoted in the source
 }
 
-// Scan literal simple commands for refusal only. Quotes and continuations are
-// lexical, not evaluated. Keep original offsets for diagnostics.
+const unresolvedShellContext = "literal Tessl command evidence has an unresolved execution context"
+
+// Start with evidence in every word. A recognized data role can clear only its
+// own literal bytes, not expansions, sibling words or later commands.
 func shellCommandRefusals(data []byte, findings map[int]string) {
+	scanShell(data, true, func(at int, reason string) { findings[at] = reason })
+}
+
+func scanShell(data []byte, codeProof bool, report func(int, string)) {
 	var words []shellToken
-	redirect := false
+	var redirect, hasRedirect, opaque bool
 	finish := func() {
-		if i := shellExecutable(data, words, findings); i < len(words) {
-			command := words[i]
-			switch shellBasename(command.value) {
-			case "tessl":
-				args := words[i+1:]
-				for len(args) > 0 && len(args[0].value) > 1 && args[0].value[0] == '-' {
-					args = args[1:]
-				}
-				reason := unknownInvocation
-				if len(args) > 0 {
-					var sub string
-					var target []byte
-					if len(args) > 1 {
-						sub = args[1].value
-					}
-					argsAfterLint := args[min(2, len(args)):]
-					if len(argsAfterLint) > 0 && argsAfterLint[0].value == "--" {
-						argsAfterLint = argsAfterLint[1:]
-					}
-					if len(argsAfterLint) > 0 {
-						tok := argsAfterLint[0]
-						target = data[tok.start:tok.end]
-					}
-					reason = operationReason(args[0].value, sub, target)
-				}
-				findings[command.start] = reason
-			case "eval":
-				if i+1 < len(words) {
-					start, end := words[i+1].start, words[len(words)-1].end
-					textCommandRefusals(data[start:end], start, findings)
-				}
-			case "sh", "bash", "dash", "ksh", "zsh":
-				for j := i + 1; j+1 < len(words); j++ {
-					option, short := strings.CutPrefix(words[j].value, "-")
-					if option == "c" && short {
-						// Scan the code word with its own quote boundaries. Map any
-						// finding back through lexical unquoting to the source.
-						var offsets []int
-						body := readShellWord(data, words[j+1].start, &offsets)
-						nested := map[int]string{}
-						shellCommandRefusals([]byte(body.value), nested)
-						for at, reason := range nested {
-							findings[offsets[at]] = reason
-						}
-						break
-					}
-					// Only operand-free short flags may precede a separate -c.
-					if !short || option == "" || strings.Trim(option, "abCefhmnuvx") != "" {
-						break
-					}
-				}
-			}
+		if opaque {
+			shellEvidence(words, report)
+		} else {
+			shellRoles(words, hasRedirect, codeProof, report)
 		}
-		words, redirect = words[:0], false
+		words, redirect, hasRedirect = words[:0], false, false
 	}
 	for i := 0; i < len(data); {
 		if n := shellContinuation(data[i:]); n > 0 {
@@ -83,110 +44,292 @@ func shellCommandRefusals(data []byte, findings map[int]string) {
 		switch data[i] {
 		case ' ', '\t', '\r':
 			i++
-		case '\n', ';', '&', '|', '(', ')', '`':
+		case '\n', ';', '&', '|', '(', ')', '\x60':
 			finish()
 			i++
 		case '<', '>':
-			redirect = true
+			// No role proofs inside an unparsed here-document or after it.
+			opaque = opaque || bytes.HasPrefix(data[i:], []byte("<<"))
+			redirect, hasRedirect = true, true
 			i++
 			for i < len(data) && strings.ContainsRune("<>&|", rune(data[i])) {
 				i++
 			}
 		case '#':
-			end := len(data)
-			if n := bytes.IndexByte(data[i:], '\n'); n >= 0 {
-				end = i + n
+			if !opaque {
+				end := bytes.IndexByte(data[i:], '\n')
+				if end < 0 {
+					i = len(data)
+				} else {
+					i += end
+				}
+				continue
 			}
-			// Only leading comments are proven outside a here-document.
-			textCommandRefusals(data[i:end], i, findings)
-			i = end
+			fallthrough
 		default:
-			word := readShellWord(data, i, nil)
+			word := readShellWord(data, i)
 			i = word.end
-			if word.substitution {
-				textCommandRefusals(data[word.start:word.end], word.start, findings)
+			switch {
+			case redirect && !opaque:
+				if !word.literal {
+					shellEvidence([]shellToken{word}, report)
+				}
+			case !opaque && i < len(data) && (data[i] == '<' || data[i] == '>') &&
+				decimal(word.value) && continuations.Replace(string(data[word.start:i])) == word.value:
+				// Adjacent unquoted digits are a descriptor, not a word.
+			default:
+				words = append(words, word)
 			}
-			if redirect {
-				redirect = false
-				continue
-			}
-			// An adjacent unquoted decimal word belongs to the redirect.
-			if i < len(data) && (data[i] == '<' || data[i] == '>') && word.value != "" &&
-				strings.Trim(word.value, "0123456789") == "" && continuations.Replace(string(data[word.start:i])) == word.value {
-				continue
-			}
-			words = append(words, word)
+			redirect = false
 		}
 	}
 	finish()
 }
 
-func shellExecutable(data []byte, words []shellToken, findings map[int]string) int {
-	i := 0
-	for i < len(words) {
-		word := words[i]
-		raw := data[word.start:word.end]
-		if shellAssignment.Match(raw) {
-			i++
-			continue
-		}
+func decimal(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
+
+// Establish only the argv roles used by the supported corpus. Stopping at an
+// unknown option or launcher leaves the unclassified words for shellEvidence.
+func shellRoles(words []shellToken, hasRedirect, codeProof bool, report func(int, string)) {
+	for len(words) != 0 {
+		word := words[0]
 		switch word.value {
 		case "!", "if", "then", "elif", "else", "while", "until", "do", "{":
-			if string(raw) == word.value {
-				i++
+			if word.end-word.start == len(word.value) {
+				words = words[1:]
 				continue
 			}
 		}
+		if word.assigned {
+			if !word.literal {
+				shellEvidence(words[:1], report)
+			}
+			words = words[1:]
+			continue
+		}
 		break
 	}
-	for i < len(words) {
-		word := words[i]
-		wrapper := shellBasename(word.value)
-		if wrapper != "env" && wrapper != "sudo" && word.value != "exec" && word.value != "command" {
-			return i
+
+	split := false
+	for len(words) != 0 && words[0].literal {
+		wrapper := shellUtility(words[0].value)
+		if wrapper != "env" && wrapper != "sudo" && words[0].value != "exec" && words[0].value != "command" {
+			break
 		}
-		i++
-		for i < len(words) && strings.HasPrefix(words[i].value, "-") {
-			option := words[i].value
-			i++
-			if option == "--" {
+		words = words[1:]
+		for len(words) != 0 && strings.HasPrefix(words[0].value, "-") {
+			option := words[0].value
+			if option == "--" && words[0].literal {
+				words = words[1:]
 				break
 			}
 			switch {
+			case wrapper == "env" && option == "-i" && words[0].literal:
+				words = words[1:]
 			case wrapper == "env" && (option == "-u" || option == "--unset" || option == "-C" || option == "--chdir"),
-				wrapper == "sudo" && (option == "-u" || option == "--user"):
-				i = min(i+1, len(words)) // consume each separate operand, even one named tessl
-			case wrapper == "env" && (option == "-S" || option == "--split-string"):
-				if i < len(words) {
-					arg := words[i]
-					const splitSpace = " \t\r\n"
-					split := strings.TrimLeft(arg.value, splitSpace)
-					end := strings.IndexAny(split, splitSpace)
-					if end < 0 {
-						end = len(split)
-					}
-					program := split[:end]
-					// Recognize a direct literal executable without emulating env's
-					// splitting, quoting rules, or substitutions.
-					if shellBasename(program) == "tessl" && !shellAssignment.MatchString(program) && !strings.ContainsAny(program, "'\"\\$#") {
-						if at := bytes.Index(data[arg.start:arg.end], []byte(program)); at >= 0 {
-							findings[arg.start+at] = commandReason([]byte("tessl" + split[end:]))
-						}
-					}
+				wrapper == "sudo" && (option == "-u" || option == "--user" || option == "-g" || option == "--group"):
+				if len(words) < 2 || !words[1].literal {
+					shellEvidence(words, report)
+					return
 				}
-				return len(words)
+				words = words[2:]
+			case wrapper == "env" && !split:
+				next, ok := splitEnvWords(words)
+				if !ok {
+					shellEvidence(words, report)
+					return
+				}
+				words, split = next, true
+			default:
+				shellEvidence(words, report)
+				return
 			}
 		}
 		if wrapper == "env" {
-			for i < len(words) && shellAssignment.MatchString(words[i].value) {
-				i++
+			for len(words) != 0 && shellAssignment.MatchString(words[0].value) {
+				if !words[0].literal {
+					shellEvidence(words[:1], report)
+				}
+				words = words[1:]
 			}
 		}
 	}
-	return i
+	if len(words) != 0 && words[0].literal {
+		name := shellUtility(words[0].value)
+		switch name {
+		case "printf":
+			shellDataWords(words[1:], report)
+			return
+		case "sh", "bash", "dash", "ksh", "zsh":
+			if shellInterpreter(words, codeProof, report) {
+				return
+			}
+		}
+		// Quoted or separated decimal words with redirections are ordinary
+		// command words, not descriptors introducing the following argv.
+		if hasRedirect && decimal(words[0].value) {
+			shellDataWords(words[1:], report)
+			return
+		}
+		if split && shellBasename(words[0].value) != "tessl" {
+			// In a proven split argv, a literal program pathname is one
+			// word even when a directory or filename contains spaces.
+			words = words[1:]
+		}
+	}
+	shellEvidence(words, report)
+}
+
+func shellDataWords(words []shellToken, report func(int, string)) {
+	for i, word := range words {
+		if !word.literal {
+			shellEvidence(words[i:i+1], report)
+		}
+	}
+}
+
+func shellInterpreter(words []shellToken, codeProof bool, report func(int, string)) bool {
+	directSh := shellUtility(words[0].value) == "sh"
+	words = words[1:]
+	var command, noexec, interactive, endOptions bool
+	for len(words) != 0 && strings.HasPrefix(words[0].value, "-") {
+		word := words[0]
+		if !word.literal {
+			return false
+		}
+		words = words[1:]
+		if word.value == "--" {
+			endOptions = true
+			break
+		}
+		short := word.value[1:]
+		if short == "" || strings.Trim(short, "abCefhmnuvxci") != "" {
+			return false
+		}
+		command = command || strings.ContainsRune(short, 'c')
+		noexec = noexec || strings.ContainsRune(short, 'n')
+		interactive = interactive || strings.ContainsRune(short, 'i')
+	}
+	if len(words) == 0 || !words[0].literal || !endOptions && strings.HasPrefix(words[0].value, "+") {
+		return false
+	}
+	switch {
+	case !command && endOptions:
+		shellEvidence(words[:1], report) // the script path is not a positional argument
+	case !command:
+		return false
+	case directSh && noexec && !interactive:
+		// Noninteractive sh syntax-checks a literal body without running it.
+	case codeProof:
+		// One literal code body gets its own lexical roles. Deeper code
+		// remains evidence, without another layer of inertness proofs.
+		body := words[0]
+		scanShell([]byte(body.value), false, func(at int, reason string) { report(body.offsets[at], reason) })
+	default:
+		return false
+	}
+	shellDataWords(words[1:], report)
+	return true
+}
+
+// Reuse lexical word boundaries for the literal subset of env split strings.
+// Their resulting words precede, rather than replace, the rest of argv.
+func splitEnvWords(words []shellToken) ([]shellToken, bool) {
+	option := words[0]
+	operand, skip, prefix := option, 1, 0
+	switch {
+	case option.value == "-S" || option.value == "--split-string":
+		if len(words) < 2 {
+			return nil, false
+		}
+		operand, skip = words[1], 2
+	case strings.HasPrefix(option.value, "-S"):
+		prefix = len("-S")
+	case strings.HasPrefix(option.value, "--split-string="):
+		prefix = len("--split-string=")
+	default:
+		return nil, false
+	}
+	if !operand.literal || strings.ContainsAny(operand.value[prefix:], "\\$#\x60") {
+		return nil, false
+	}
+	var split []shellToken
+	data := []byte(operand.value[prefix:])
+	for i := 0; i < len(data); {
+		if strings.ContainsRune(" \t\r\n", rune(data[i])) {
+			i++
+			continue
+		}
+		word := readShellWord(data, i)
+		if word.end == i || !word.literal {
+			return nil, false
+		}
+		for j, at := range word.offsets {
+			word.offsets[j] = operand.offsets[prefix+at]
+		}
+		split = append(split, word)
+		i = word.end
+	}
+	return slices.Concat(split, words[skip:]), true
+}
+
+var tesslWord = regexp.MustCompile("tessl")
+
+func shellEvidence(words []shellToken, report func(int, string)) {
+	for i, word := range words {
+		if shellBasename(word.value) == "tessl" {
+			args := words[i+1:]
+			for len(args) > 0 && strings.HasPrefix(args[0].value, "-") && len(args[0].value) > 1 {
+				args = args[1:]
+			}
+			reason := unresolvedShellContext
+			if len(args) != 0 {
+				var sub string
+				var target []byte
+				if len(args) > 1 {
+					sub = args[1].value
+				}
+				after := args[min(2, len(args)):]
+				if len(after) > 0 && after[0].value == "--" {
+					after = after[1:]
+				}
+				if len(after) > 0 {
+					target = []byte(after[0].value)
+				}
+				reason = operationReason(args[0].value, sub, target)
+			} else if i == 0 {
+				reason = unknownInvocation
+			}
+			report(word.offsets[len(word.value)-len("tessl")], reason)
+			// A quoted word can contain more than one piece of evidence.
+		}
+		for _, span := range tesslWord.FindAllStringIndex(word.value, -1) {
+			start, end := span[0], span[1]
+			if end == len(word.value) && shellBasename(word.value) == "tessl" {
+				continue // emitted above, with adjacent argv available
+			}
+			if (start == 0 || word.value[:start] == "-S" || strings.ContainsRune(" \t\r\n/'\";|&()<>=,[{\x60", rune(word.value[start-1]))) &&
+				(end == len(word.value) || strings.ContainsRune(" \t\r\n'\";|&()<>,]}\x60", rune(word.value[end]))) {
+				reason := commandReason([]byte(word.value[start:]))
+				if reason == unknownInvocation {
+					reason = unresolvedShellContext
+				}
+				report(word.offsets[start], reason)
+			}
+		}
+	}
 }
 
 func shellBasename(word string) string { return word[strings.LastIndexByte(word, '/')+1:] }
+
+// A checkout-local program named printf, env or sh has no standard argv
+// contract. Recognize only the bare utility and its system path spellings.
+func shellUtility(word string) string {
+	if name, ok := strings.CutPrefix(word, "/usr/bin/"); ok {
+		return name
+	}
+	return strings.TrimPrefix(word, "/bin/")
+}
 
 func shellContinuation(data []byte) int {
 	if bytes.HasPrefix(data, []byte("\\\n")) {
@@ -198,14 +341,14 @@ func shellContinuation(data []byte) int {
 	return 0
 }
 
-func readShellWord(data []byte, start int, offsets *[]int) shellToken {
+func readShellWord(data []byte, start int) shellToken {
 	var value strings.Builder
 	var quote byte
-	word := shellToken{sourceSpan: sourceSpan{start, start}}
+	word := shellToken{sourceSpan: sourceSpan{start, start}, literal: true}
 	for word.end < len(data) {
 		i := word.end
 		b := data[i]
-		if quote == 0 && strings.ContainsRune(" \t\r\n;&|()<>`", rune(b)) {
+		if quote == 0 && strings.ContainsRune(" \t\r\n;&|()<>\x60", rune(b)) {
 			break
 		}
 		word.end++
@@ -221,20 +364,20 @@ func readShellWord(data []byte, start int, offsets *[]int) shellToken {
 				word.end = i + n
 				continue
 			}
-			if next := data[word.end]; quote == 0 || strings.ContainsRune("$`\"\\", rune(next)) {
+			if next := data[word.end]; quote == 0 || strings.ContainsRune("$\x60\"\\", rune(next)) {
 				i, b = word.end, next
 				word.end++
 			}
 		default:
-			if quote == '"' && (b == '`' || b == '$' && word.end < len(data) && data[word.end] == '(') {
-				word.substitution = true
+			if quote != '\'' && (b == '$' || b == '\x60') || quote == 0 && strings.ContainsRune("*?[{~", rune(b)) {
+				word.literal = false
 			}
 		}
 		value.WriteByte(b)
-		if offsets != nil {
-			*offsets = append(*offsets, i)
-		}
+		word.offsets = append(word.offsets, i)
 	}
 	word.value = value.String()
+	word.literal = word.literal && quote == 0
+	word.assigned = shellAssignment.Match(data[word.start:word.end])
 	return word
 }
