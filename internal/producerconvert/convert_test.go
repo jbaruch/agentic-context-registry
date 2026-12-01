@@ -999,7 +999,7 @@ func TestRejectUnsafeAndAmbiguousSources(t *testing.T) {
 }
 
 func TestSourceRacesAndRollback(t *testing.T) {
-	for _, kind := range []string{"before", "mode", "edit", "write", "commit", "collision", "rollback-fault"} {
+	for _, kind := range []string{"before", "mode", "edit", "write", "commit", "collision", "rollback-fault", "rollback-parent"} {
 		t.Run(kind, func(t *testing.T) {
 			root, opts := fixture(t)
 			plan, err := Prepare(opts)
@@ -1008,6 +1008,8 @@ func TestSourceRacesAndRollback(t *testing.T) {
 			}
 			before := treeAt(t, root)
 			fault := errors.New("injected filesystem fault")
+			const inspect = "plugins/orbit/skills/inspect"
+			const inspectSkill = inspect + "/SKILL.md"
 			hooks := transactionHooks{Before: func(phase, name string) error {
 				switch kind {
 				case "before":
@@ -1030,6 +1032,14 @@ func TestSourceRacesAndRollback(t *testing.T) {
 					}
 				case "commit":
 					if phase == "commit" {
+						return fault
+					}
+				case "rollback-parent":
+					if phase == "commit" {
+						if err := os.Rename(filepath.Join(root, inspect), filepath.Join(root, inspect+"-saved")); err != nil {
+							t.Fatal(err)
+						}
+						put(t, root, inspect, "independent edit", 0o640)
 						return fault
 					}
 				case "collision":
@@ -1060,13 +1070,24 @@ func TestSourceRacesAndRollback(t *testing.T) {
 				if read(t, root, "agent-plugin.yaml") != "racing creation" {
 					t.Fatal("overwrote collision")
 				}
-			case "rollback-fault":
-				if !strings.Contains(err.Error(), "rollback incomplete") || !strings.Contains(err.Error(), "injected restore fault") {
+			case "rollback-fault", "rollback-parent":
+				var recovery *IncompleteRollbackError
+				if !errors.As(err, &recovery) || !errors.Is(err, fault) ||
+					!slices.Equal(recovery.AffectedOutputs, []string{inspectSkill}) ||
+					recovery.BackupDirectory != filepath.Join(root, transactionPath) {
 					t.Fatalf("rollback error hidden: %v", err)
 				}
-				if _, e := os.Stat(filepath.Join(root, transactionPath)); e != nil {
+				if _, e := os.Stat(recovery.BackupDirectory); e != nil {
 					t.Fatal("recovery evidence discarded")
 				}
+				if kind == "rollback-fault" && !strings.Contains(err.Error(), "injected restore fault") {
+					t.Fatalf("restore fault hidden: %v", err)
+				}
+				if kind == "rollback-parent" && (read(t, root, inspect) != "independent edit" ||
+					!strings.Contains(err.Error(), "symlink or non-directory parent")) {
+					t.Fatalf("parent-check failure lost the edit or diagnostic: %v", err)
+				}
+				absent(t, root, ReceiptPath)
 				return
 			default:
 				if !matches(before, treeAt(t, root)) {

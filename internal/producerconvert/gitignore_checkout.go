@@ -3,11 +3,14 @@ package producerconvert
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 const foldedAgentsPathspec = ":(top,icase,glob)" + agentsDir + "/**"
@@ -15,6 +18,7 @@ const foldedAgentsPathspec = ":(top,icase,glob)" + agentsDir + "/**"
 type ignoreCheckout struct {
 	git, folded            bool
 	nestedSource           string
+	nestedIndexOnly        bool
 	nested                 []ignoreRule
 	nativeLock             string
 	indexedLockAlias       string
@@ -172,6 +176,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 	if c.nestedSource == "" {
 		indexedSource = indexIgnoreSource(index, path.Join(parent, ".gitignore"))
 		c.nestedSource = indexedSource.name
+		c.nestedIndexOnly = indexedSource.name != ""
 	}
 	// A source in a pruned scope is a reopening blocker. It does not
 	// contribute rules to a plan and does not have to be opened.
@@ -183,23 +188,41 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		return c, nil
 	}
 	var data []byte
-	if indexedSource.name == "" {
-		state, err := readState(root, c.nestedSource)
+	if !c.nestedIndexOnly {
+		info, err := root.Lstat(c.nestedSource)
 		if err != nil {
 			return c, err
 		}
-		data = state.Content
+		data, err = readBoundedIgnoreFile(root, c.nestedSource, info)
+		if err != nil {
+			return c, err
+		}
 	} else {
 		if indexedSource.mode != "100644" && indexedSource.mode != "100755" {
 			return c, refuse("unsafe_path", c.nestedSource, "only regular index-only ignore files can be evaluated; replace this entry with a regular file and rerun the dry-run")
 		}
+		metadata, err := runGitIgnoreQuery(root, "cat-file", "-s", indexedSource.blob)
+		if err != nil {
+			return c, fmt.Errorf("inspect index copy of %s: %w", c.nestedSource, err)
+		}
+		text, terminated := strings.CutSuffix(string(metadata), "\n")
+		size, err := strconv.ParseUint(text, 10, 64)
+		if err != nil || !terminated {
+			return c, fmt.Errorf("invalid Git blob size for %s; check the checkout's index", c.nestedSource)
+		}
+		if size >= gitPatternFileLimit {
+			return c, ignoreFileLimit(c.nestedSource)
+		}
 		data, err = runGitIgnoreQuery(root, "cat-file", "blob", indexedSource.blob)
 		if err != nil {
-			return c, err
+			return c, fmt.Errorf("read index copy of %s: %w", c.nestedSource, err)
+		}
+		if uint64(len(data)) != size {
+			return c, fmt.Errorf("Git blob size changed for %s; check the checkout's index", c.nestedSource)
 		}
 	}
-	c.nested, err = externalIgnoreRules(c.nestedSource, data)
-	return c, err
+	c.nested = parseIgnoreRules(c.nestedSource, string(data))
+	return c, nil
 }
 
 func (c ignoreCheckout) mode(root *os.Root, rules []ignoreRule, folded bool) (agentsIgnoreMode, Blocker, error) {
@@ -381,14 +404,11 @@ func standaloneLockAlias(root *os.Root, rules []ignoreRule, dirAdmitted bool) (B
 		name := path.Join(dir, ".gitignore")
 		var nested []ignoreRule
 		if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() {
-			state, err := readState(root, name)
+			data, err := readBoundedIgnoreFile(root, name, info)
 			if err != nil {
 				return Blocker{}, err
 			}
-			nested, err = externalIgnoreRules(name, state.Content)
-			if err != nil {
-				return Blocker{}, err
-			}
+			nested = parseIgnoreRules(name, string(data))
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return Blocker{}, fmt.Errorf("inspect %s for ignore evaluation: %w", name, err)
 		}
@@ -520,21 +540,70 @@ func readLowerIgnore(root *os.Root, name string) ([]ignoreRule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inspect Git exclude source: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Size() >= gitPatternFileLimit {
+	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("cannot evaluate Git exclude source %s; use a regular file below Git's 100 MiB pattern limit", name)
 	}
-	data, err := os.ReadFile(name)
+	data, err := readBoundedIgnoreFile(nil, name, info)
 	if err != nil {
-		return nil, fmt.Errorf("read Git exclude source: %w", err)
-	}
-	return externalIgnoreRules(name, data)
-}
-
-func externalIgnoreRules(name string, data []byte) ([]ignoreRule, error) {
-	if len(data) >= gitPatternFileLimit {
-		return nil, fmt.Errorf("cannot evaluate Git exclude source %s; reduce it below Git's 100 MiB pattern limit", name)
+		return nil, err
 	}
 	return parseIgnoreRules(name, string(data)), nil
+}
+
+func ignoreFileLimit(name string) error {
+	return fmt.Errorf("cannot evaluate Git exclude source %s; reduce it below Git's 100 MiB pattern limit", name)
+}
+
+// The caller selects the path and its expected file. Configured excludes may
+// resolve symlinks outside the checkout; nested ignores use the confined root.
+func readBoundedIgnoreFile(root *os.Root, name string, expected fs.FileInfo) (data []byte, err error) {
+	if !expected.Mode().IsRegular() {
+		return nil, refuse("unsafe_path", name, "only regular files can be converted; replace the symlink or special file")
+	}
+	if expected.Size() >= gitPatternFileLimit {
+		return nil, ignoreFileLimit(name)
+	}
+	open := os.OpenFile
+	flags := os.O_RDONLY | syscall.O_NONBLOCK
+	if root != nil {
+		if err := checkParents(root, name); err != nil {
+			return nil, err
+		}
+		open = root.OpenFile
+		flags |= syscall.O_NOFOLLOW
+	}
+	f, err := open(name, flags, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open Git exclude source %q: %w", name, err)
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect open Git exclude source %q: %w", name, err)
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(expected, opened) || (root != nil && expected.Mode() != opened.Mode()) {
+		return nil, refuse("source_changed", name, "ignore file changed while opening; rerun the dry-run")
+	}
+	if opened.Size() >= gitPatternFileLimit {
+		return nil, ignoreFileLimit(name)
+	}
+	data, err = io.ReadAll(io.LimitReader(f, gitPatternFileLimit))
+	if err != nil {
+		return nil, fmt.Errorf("read Git exclude source %q: %w", name, err)
+	}
+	if len(data) >= gitPatternFileLimit {
+		return nil, ignoreFileLimit(name)
+	}
+	if root != nil {
+		again, err := root.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(expected, again) || expected.Mode() != again.Mode() {
+			return nil, refuse("source_changed", name, "ignore file changed while reading; rerun the dry-run")
+		}
+	}
+	return data, nil
 }
 
 // Ask Git for a live, typed verdict only when the actual terminal and the

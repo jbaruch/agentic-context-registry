@@ -63,6 +63,22 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				if len(report.Blockers) == 0 {
 					result.Message = ""
 				}
+				var incomplete *producerconvert.IncompleteRollbackError
+				if errors.As(err, &incomplete) {
+					failure := migrateError(incomplete.Cause)
+					var refusal *producerconvert.Error
+					if errors.As(incomplete.Cause, &refusal) {
+						failure.Code, failure.Field = refusal.Code, refusal.Path
+					}
+					where := failure.Code
+					if failure.Field != "" {
+						where += fmt.Sprintf(" at %q", failure.Field)
+					}
+					failure.Message = fmt.Sprintf("conversion failed (%s). Rollback incomplete for %q. Backups retained in %q. Preserve concurrent edits and verify recovery before retrying",
+						where, incomplete.AffectedOutputs, incomplete.BackupDirectory)
+					failure.Cause = err
+					return result, cli.NewActionableError(*failure)
+				}
 				var refusal *producerconvert.Error
 				if errors.As(err, &refusal) {
 					failure := cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Field: refusal.Path, Message: refusal.Reason, Cause: err}
@@ -221,7 +237,7 @@ func migrateCLIError(err error) error {
 	return &cli.Error{ExitCode: exitCode, Code: code, Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
-func migrateError(err error) error {
+func migrateError(err error) *cli.Error {
 	var conv *tesslplugin.Error
 	if errors.As(err, &conv) {
 		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, Message: conv.Message, Field: conv.Field, Cause: err}

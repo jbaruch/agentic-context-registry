@@ -101,9 +101,13 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 		if facts.git {
 			condition = "with effective"
 		}
-		reason := fmt.Sprintf("line %d excludes %s %s core.ignoreCase=%t and cannot be overridden from the root .gitignore. "+
-			"Reconcile the rule in this nested ignore source, preserve unrelated ignore decisions, and rerun the dry-run",
+		reason := fmt.Sprintf("line %d excludes %s %s core.ignoreCase=%t and cannot be overridden from the root .gitignore. ",
 			winner.line, agentsLockFile, condition, mode.folded)
+		if facts.nestedIndexOnly {
+			reason += fmt.Sprintf("Git is using the index copy. Inspect it with %q. Materialize and reconcile this file without losing unrelated ignore rules, then rerun the dry-run", "git show :"+winner.source)
+		} else {
+			reason += "Reconcile the rule in this nested ignore source, preserve unrelated ignore decisions, and rerun the dry-run"
+		}
 		return "", Blocker{Path: winner.source, Reason: reason}, nil
 	}
 

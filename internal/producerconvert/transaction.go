@@ -19,6 +19,21 @@ func (h transactionHooks) call(phase, name string) error {
 	return nil
 }
 
+// IncompleteRollbackError identifies outputs that could not be restored and
+// the directory retaining their recovery data. Cause is the apply failure.
+type IncompleteRollbackError struct {
+	Cause           error
+	AffectedOutputs []string
+	BackupDirectory string
+	failures        error
+}
+
+func (e *IncompleteRollbackError) Error() string {
+	return fmt.Sprintf("rollback incomplete for %q; inspect retained backups in %q: %v", e.AffectedOutputs, e.BackupDirectory, e.failures)
+}
+
+func (e *IncompleteRollbackError) Unwrap() error { return e.Cause }
+
 // Apply commits exactly the prepared delta after rechecking all source bytes
 // and modes. The private transaction directory is an exclusive claim and holds
 // before-images until commit. Recovery faults retain it and name the paths.
@@ -125,6 +140,11 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	applied := []progress{}
 	rollback := func(cause error) error {
 		var failures []error
+		var affected []string
+		recordFailure := func(name string, failure error) {
+			affected = append(affected, name)
+			failures = append(failures, failure)
+		}
 		for i := len(applied) - 1; i >= 0; i-- {
 			done := applied[i]
 			if !done.created && !done.moved {
@@ -132,21 +152,21 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			}
 			c := changes[done.index]
 			if e := hooks.call("rollback", c.Path); e != nil {
-				failures = append(failures, fmt.Errorf("rollback %s: %w", c.Path, e))
+				recordFailure(c.Path, fmt.Errorf("rollback %s: %w", c.Path, e))
 				continue
 			}
 			if e := checkParents(root, c.Path); e != nil {
-				failures = append(failures, e)
+				recordFailure(c.Path, fmt.Errorf("rollback %s: %w", c.Path, e))
 				continue
 			}
 			if done.created {
 				current, e := readState(root, c.Path)
 				if e != nil || current.Digest != digest([]byte(c.After)) || current.Mode != c.AfterMode {
-					failures = append(failures, fmt.Errorf("rollback %s: output changed; preserve it and restore its before-image manually (read error: %v)", c.Path, e))
+					recordFailure(c.Path, fmt.Errorf("rollback %s: output changed; preserve it and restore its before-image manually (read error: %v)", c.Path, e))
 					continue
 				}
 				if e := root.Remove(c.Path); e != nil {
-					failures = append(failures, fmt.Errorf("rollback remove %s: %w", c.Path, e))
+					recordFailure(c.Path, fmt.Errorf("rollback remove %s: %w", c.Path, e))
 					continue
 				}
 			}
@@ -154,14 +174,16 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 				// Link is an exclusive restore: a racing/user-created destination is never
 				// overwritten. The moved original retains its exact executable mode.
 				if e := root.Link(stageName("original", done.index), c.Path); e != nil {
-					failures = append(failures, fmt.Errorf("rollback restore %s: %w", c.Path, e))
+					recordFailure(c.Path, fmt.Errorf("rollback restore %s: %w", c.Path, e))
 				}
 			}
 		}
 		if len(failures) > 0 {
 			retain = true
-			failures = append([]error{cause, fmt.Errorf("rollback incomplete; inspect retained backups in %s", path.Join(p.root, transactionPath))}, failures...)
-			return errors.Join(failures...)
+			return &IncompleteRollbackError{
+				Cause: cause, AffectedOutputs: affected,
+				BackupDirectory: path.Join(p.root, transactionPath), failures: errors.Join(failures...),
+			}
 		}
 		return cause
 	}
