@@ -224,7 +224,7 @@ func TestManagedGitignoreAuthoredLockWithoutTail(t *testing.T) {
 }
 
 func TestManagedGitignorePendingLockNativeParent(t *testing.T) {
-	original := fixtureManagedGitignore + "\n/.Agents/\n!/.agents/\n!/.agents/registry.lock\n"
+	original := fixtureManagedGitignore + "\n/.Agents/\n!/.agents/\n!/.agents/registry.lock\n/.Agents/generated.txt\n"
 	for _, git := range []bool{false, true} {
 		t.Run(fmt.Sprintf("git=%t", git), func(t *testing.T) {
 			root, opts := gitignoreProducer(t, original)

@@ -124,10 +124,14 @@ func ignoreLower(b byte) byte {
 }
 
 // matchIgnore matches Git's byte patterns, not filesystem glob syntax.
-// Each state is a reachable offset in the fixed, short probe path. Walking
+// Each state is a reachable offset in the probe path. Walking
 // the pattern once avoids recursive backtracking on runs of globstars.
 func matchIgnore(pattern, name string, folded, pathname bool) bool {
-	var states, next [len(agentsLockFile) + 1]bool
+	var shortStates, shortNext [len(agentsLockFile) + 1]bool
+	states, next := shortStates[:], shortNext[:]
+	if len(name) >= len(states) {
+		states, next = make([]bool, len(name)+1), make([]bool, len(name)+1)
+	}
 	states[0] = true
 	for i := 0; i < len(pattern); {
 		atom := pattern[i]
@@ -142,7 +146,7 @@ func matchIgnore(pattern, name string, folded, pathname bool) bool {
 				(i == len(pattern) || slash || escapedSlash))
 			if pathname && broad && slash {
 				// A component globstar can skip its following unescaped slash.
-				next = states
+				copy(next, states)
 				for j := 0; j < len(name); j++ {
 					if states[j] {
 						states[j+1] = true
@@ -151,7 +155,7 @@ func matchIgnore(pattern, name string, folded, pathname bool) bool {
 						}
 					}
 				}
-				states = next
+				states, next = next, states
 				i++
 			} else {
 				for j := 0; j < len(name); j++ {
@@ -181,7 +185,7 @@ func matchIgnore(pattern, name string, folded, pathname bool) bool {
 		} else if folded {
 			atom = ignoreLower(atom)
 		}
-		clear(next[:])
+		clear(next)
 		any := false
 		for j := 0; j < len(name); j++ {
 			if !states[j] {
@@ -205,7 +209,7 @@ func matchIgnore(pattern, name string, folded, pathname bool) bool {
 		if !any {
 			return false
 		}
-		states = next
+		states, next = next, states
 	}
 	return states[len(name)]
 }

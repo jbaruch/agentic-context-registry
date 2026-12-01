@@ -107,7 +107,7 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 			other = modes[1-i]
 		}
 		if guard.Path == "" && !other.nestedLockBlocker().ignored() {
-			guard, err = facts.lockSpellingBlocker(root, other.folded, other.lock(rules, false).ignored())
+			guard, err = facts.lockSpellingBlocker(root, rules, other, other.lock(rules, false).ignored())
 			if err != nil {
 				return "", Blocker{}, err
 			}
@@ -128,7 +128,7 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 	if len(after) >= gitPatternFileLimit {
 		return "", Blocker{Path: name, Reason: sizeReason}, nil
 	}
-	if conflict, err := facts.lockSpellingBlocker(root, !facts.git || facts.folded, len(tail) != 0); err != nil || conflict.Path != "" {
+	if conflict, err := facts.lockSpellingBlocker(root, rules, modes[len(modes)-1], len(tail) != 0); err != nil || conflict.Path != "" {
 		return "", conflict, err
 	}
 	if facts.git {

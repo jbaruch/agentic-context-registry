@@ -10,12 +10,16 @@ import (
 	"strings"
 )
 
+const foldedAgentsPathspec = ":(top,icase,glob)" + agentsDir + "/**"
+
 type ignoreCheckout struct {
-	git, folded      bool
-	nestedSource     string
-	nested           []ignoreRule
-	nativeLock       string
-	indexedLockAlias string
+	git, folded            bool
+	nestedSource           string
+	nested                 []ignoreRule
+	nativeLock             string
+	indexedLockAlias       string
+	indexedCanonicalLock   bool
+	indexedCanonicalParent bool
 }
 
 type ignoreIndexEntry struct {
@@ -54,31 +58,37 @@ func readIgnoreIndex(root *os.Root, pathspec string) ([]ignoreIndexEntry, error)
 	return entries, nil
 }
 
-func indexedLockAlias(entries []ignoreIndexEntry) string {
+func (c *ignoreCheckout) inspectLockIndex(entries []ignoreIndexEntry) {
 	var parentAlias string
-	var canonicalLock bool
 	for _, entry := range entries {
 		if ignoreEqualFold(entry.name, agentsLockFile) {
 			// Git can treat the lock as already tracked under the alias
 			// during discovery, before applying staged deletions. On a
 			// folding filesystem, creating the lock can also revive it.
 			if entry.name != agentsLockFile {
-				return entry.name
+				c.indexedLockAlias = entry.name
+				return
 			}
-			canonicalLock = true
+			// A stage-zero lock will be updated as tracked when materialized,
+			// even if the file was missing during planning.
+			c.indexedCanonicalLock = c.indexedCanonicalLock || entry.stage == "0"
+			continue
+		}
+		if entry.deleted {
 			continue
 		}
 		parent, _, _ := strings.Cut(entry.name, "/")
-		if !entry.deleted && parent != agentsDir && parentAlias == "" {
+		if parent == agentsDir {
+			c.indexedCanonicalParent = true
+		} else if parentAlias == "" {
 			parentAlias = parent + "/" + agentsLockName
 		}
 	}
 	// If the exact file is already indexed, a sibling's directory spelling
 	// cannot override it without a competing file alias.
-	if canonicalLock {
-		return ""
+	if !c.indexedCanonicalLock {
+		c.indexedLockAlias = parentAlias
 	}
-	return parentAlias
 }
 
 func indexIgnoreSource(entries []ignoreIndexEntry, name string) ignoreIndexEntry {
@@ -107,7 +117,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		if string(config) != "" && string(config) != "false\n" && string(config) != "true\n" {
 			return c, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
 		}
-		index, err = readIgnoreIndex(root, ":(top,icase,glob)"+agentsDir+"/**")
+		index, err = readIgnoreIndex(root, foldedAgentsPathspec)
 		if err != nil {
 			return c, err
 		}
@@ -137,7 +147,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return c, err
 	}
-	c.indexedLockAlias = indexedLockAlias(index)
+	c.inspectLockIndex(index)
 	// The fallback follows native traversal, not the directory spelling
 	// Git could later inherit when staging the lock.
 	var indexedSource ignoreIndexEntry
@@ -255,24 +265,189 @@ func ignorePathSpelling(root *os.Root, name string) (string, error) {
 	return "", refuse("source_changed", name, "cannot establish the spelling reached by native lookup; restore the canonical spelling and rerun the dry-run")
 }
 
-func (c ignoreCheckout) lockSpellingBlocker(root *os.Root, folded, hasTail bool) (Blocker, error) {
+func (c ignoreCheckout) lockSpellingBlocker(root *os.Root, rules []ignoreRule, mode agentsIgnoreMode, hasTail bool) (Blocker, error) {
 	// Successful lowercase lookup does not establish the path that an
 	// ordinary git add records, even when no new exception is needed.
 	if c.nativeLock != "" && c.nativeLock != agentsLockFile {
 		return Blocker{Path: c.nativeLock, Reason: "Git can traverse this spelling instead of .agents/registry.lock; restore the canonical path spelling and rerun the dry-run"}, nil
 	}
-	if c.git && folded && c.indexedLockAlias != "" {
+	if c.git && mode.folded && c.indexedLockAlias != "" {
 		return Blocker{Path: c.indexedLockAlias, Reason: "this spelling in Git's index can prevent staging .agents/registry.lock under its canonical name; restore the canonical path spelling in the index and rerun the dry-run"}, nil
 	}
 	// Separately, pattern folding can widen a new exception to a distinct
 	// path that native lookup and staged spelling did not select.
-	if folded && hasTail {
-		return foldedLockAlias(root)
+	if !mode.folded {
+		return Blocker{}, nil
+	}
+	dirAdmitted := !mode.lock(rules, true).ignored()
+	if hasTail {
+		return foldedLockAlias(root, dirAdmitted && !c.indexedCanonicalLock)
+	}
+	if c.indexedCanonicalLock {
+		return Blocker{}, nil
+	}
+
+	// Removing managed comments leaves these live rules unchanged. Git can
+	// enumerate admitted authored paths, but cannot report the spelling it
+	// would assign to the not-yet-materialized canonical lock.
+	if !c.git {
+		return standaloneLockAlias(root, rules, dirAdmitted)
+	}
+	args := []string{"ls-files", "--others", "--exclude-standard", "-z", "--", foldedAgentsPathspec}
+	if !c.folded { // Checking advice for the alternate mode.
+		args = append([]string{"-c", "core.ignoreCase=true"}, args...)
+	}
+	data, err := runGitIgnoreQuery(root, args...)
+	if err != nil {
+		return Blocker{}, err
+	}
+	for name := range strings.SplitSeq(string(data), "\x00") {
+		leaf := strings.TrimSuffix(name, "/")
+		parent, _, descendant := strings.Cut(leaf, "/")
+		if leaf != agentsLockFile && ignoreEqualFold(leaf, agentsLockFile) ||
+			descendant && !c.indexedCanonicalParent && parent != agentsDir && ignoreEqualFold(parent, agentsDir) {
+			return stagingAliasBlocker(leaf), nil
+		}
 	}
 	return Blocker{}, nil
 }
 
-func foldedLockAlias(root *os.Root) (Blocker, error) {
+func stagingAliasBlocker(name string) Blocker {
+	return Blocker{Path: name, Reason: "this path can prevent Git from staging .agents/registry.lock under its canonical name; reconcile the path spelling and rerun the dry-run"}
+}
+
+// An admitted directory with embedded Git metadata might itself be staged
+// as a Git link, even when it has no stageable worktree files. This checks
+// for metadata without interpreting it or following Git's references.
+func hasEmbeddedGitMetadata(root *os.Root, dir string) (bool, error) {
+	name := path.Join(dir, ".git")
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect %s for embedded Git metadata: %w", name, err)
+	}
+	switch {
+	case info.IsDir():
+		if _, err := root.Lstat(path.Join(name, "HEAD")); errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("inspect %s/HEAD for embedded Git metadata: %w", name, err)
+		}
+	case info.Mode().IsRegular():
+		state, err := readState(root, name)
+		return strings.HasPrefix(string(state.Content), "gitdir: "), err
+	default:
+		return info.Mode()&fs.ModeSymlink != 0, nil
+	}
+	return true, nil
+}
+
+func standaloneGitlinkBlocker(root *os.Root, dir string) (Blocker, error) {
+	if embedded, err := hasEmbeddedGitMetadata(root, dir); !embedded || err != nil {
+		return Blocker{}, err
+	}
+	return Blocker{Path: dir, Reason: "embedded Git metadata makes the staging spelling uncertain in a standalone package; rerun the dry-run from the intended Git checkout"}, nil
+}
+
+func standaloneLockAlias(root *os.Root, rules []ignoreRule, dirAdmitted bool) (Blocker, error) {
+	parents, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return Blocker{}, fmt.Errorf("inspect .agents case variants: %w", err)
+	}
+	// A distinct folded parent matters only if Git could stage a descendant.
+	// Each scope has precedence over its ancestors and uses paths relative
+	// to the directory it came from. Never descend through an ignored dir.
+	var firstAdmitted func(string, [][]ignoreRule) (Blocker, error)
+	firstAdmitted = func(dir string, scopes [][]ignoreRule) (Blocker, error) {
+		if conflict, err := standaloneGitlinkBlocker(root, dir); conflict.Path != "" || err != nil {
+			return conflict, err
+		}
+		name := path.Join(dir, ".gitignore")
+		var nested []ignoreRule
+		if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() {
+			state, err := readState(root, name)
+			if err != nil {
+				return Blocker{}, err
+			}
+			nested, err = externalIgnoreRules(name, state.Content)
+			if err != nil {
+				return Blocker{}, err
+			}
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return Blocker{}, fmt.Errorf("inspect %s for ignore evaluation: %w", name, err)
+		}
+		scopes = append(scopes, nested)
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			return Blocker{}, fmt.Errorf("inspect staging candidates in %s: %w", dir, err)
+		}
+		for _, entry := range entries {
+			if ignoreEqualFold(entry.Name(), ".git") {
+				continue
+			}
+			name := path.Join(dir, entry.Name())
+			var winner ignoreRule
+			relative := name
+			for _, scope := range scopes {
+				if rule := ignoreWinner(scope, relative, entry.IsDir(), true); rule.line != 0 {
+					winner = rule
+				}
+				_, relative, _ = strings.Cut(relative, "/")
+			}
+			if winner.ignored() {
+				continue
+			}
+			if entry.IsDir() {
+				if conflict, err := firstAdmitted(name, scopes); conflict.Path != "" || err != nil {
+					return conflict, err
+				}
+			} else if entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0 {
+				return stagingAliasBlocker(name), nil
+			}
+		}
+		return Blocker{}, nil
+	}
+	for _, parent := range parents {
+		name := parent.Name()
+		if !parent.IsDir() || !ignoreEqualFold(name, agentsDir) {
+			continue
+		}
+		if name != agentsDir {
+			if conflict, err := firstAdmitted(name, [][]ignoreRule{rules}); conflict.Path != "" || err != nil {
+				return conflict, err
+			}
+			continue
+		}
+		entries, err := fs.ReadDir(root.FS(), name)
+		if err != nil {
+			return Blocker{}, fmt.Errorf("inspect case variants of %s: %w", agentsLockFile, err)
+		}
+		for _, entry := range entries {
+			leaf := entry.Name()
+			if leaf == agentsLockName || !ignoreEqualFold(leaf, agentsLockName) {
+				continue
+			}
+			alias := path.Join(name, leaf)
+			if entry.IsDir() {
+				// Git applies directory rules before considering a Git link.
+				if !dirAdmitted {
+					continue
+				}
+				if conflict, err := standaloneGitlinkBlocker(root, alias); conflict.Path != "" || err != nil {
+					return conflict, err
+				}
+			} else if entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0 {
+				// The same folded file rules admit either spelling.
+				return stagingAliasBlocker(alias), nil
+			}
+		}
+	}
+	return Blocker{}, nil
+}
+
+func foldedLockAlias(root *os.Root, dirAdmitted bool) (Blocker, error) {
 	for _, target := range []string{agentsDir, agentsLockFile} {
 		entries, err := fs.ReadDir(root.FS(), path.Dir(target))
 		if errors.Is(err, fs.ErrNotExist) {
@@ -282,9 +457,21 @@ func foldedLockAlias(root *os.Root) (Blocker, error) {
 			return Blocker{}, fmt.Errorf("inspect case variants of %s: %w", target, err)
 		}
 		for _, entry := range entries {
-			if entry.IsDir() == (target == agentsDir) && entry.Name() != path.Base(target) &&
-				ignoreEqualFold(entry.Name(), path.Base(target)) {
-				return Blocker{Path: path.Join(path.Dir(target), entry.Name()), Reason: agentsCaseReason}, nil
+			if entry.Name() == path.Base(target) || !ignoreEqualFold(entry.Name(), path.Base(target)) {
+				continue
+			}
+			alias := path.Join(path.Dir(target), entry.Name())
+			if entry.IsDir() == (target == agentsDir) {
+				return Blocker{Path: alias, Reason: agentsCaseReason}, nil
+			}
+			if target == agentsLockFile && dirAdmitted {
+				// The rendered tail preserves directory ignore decisions, but
+				// an already admitted Git link can collide with the new lock.
+				if embedded, err := hasEmbeddedGitMetadata(root, alias); err != nil {
+					return Blocker{}, err
+				} else if embedded {
+					return stagingAliasBlocker(alias), nil
+				}
 			}
 		}
 	}

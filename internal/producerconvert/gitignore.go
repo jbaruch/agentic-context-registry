@@ -100,6 +100,12 @@ const indexOnlyRootIgnoreReason = "Git can still use this index-only ignore file
 const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index; reconcile the .agents rules and remove the Tessl markers before retrying"
 const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path; reconcile the case variants and remove the Tessl markers before retrying"
 
+// A distinct spelling is still ignore metadata, even if native lookup does
+// not select it as an input. A nested file is not root ignore metadata.
+func rootIgnoreMetadata(name string, state fileState) bool {
+	return !state.Directory && state.Link == "" && ignoreEqualFold(name, ".gitignore")
+}
+
 // rootGitignore returns the effective ignore's spelling in the snapshot, or
 // reports an index-only ignore that Git can still use without a working file.
 func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err error) {
@@ -157,7 +163,11 @@ func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
 		return strings.HasPrefix(entry, "GIT_CONFIG=")
 	}), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",
 		"GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
-	if args[0] == "check-ignore" {
+	command := args[0]
+	if command == "-c" {
+		command = args[2]
+	}
+	if command == "check-ignore" {
 		cmd.Stdin = strings.NewReader(agentsLockFile + "\x00")
 	}
 	var stderr bytes.Buffer
@@ -165,18 +175,18 @@ func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
 	output, err := cmd.Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 {
-		if args[0] == "config" && len(output) == 0 {
+		if command == "config" && len(output) == 0 {
 			return nil, nil // No configured value.
 		}
-		if args[0] == "check-ignore" {
+		if command == "check-ignore" {
 			return output, nil // No positive match.
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("inspect Git %s for .gitignore (check the checkout's configuration and index): %w", args[0], err)
+		return nil, fmt.Errorf("inspect Git %s for .gitignore (check the checkout's configuration and index): %w", command, err)
 	}
 	if stderr.Len() != 0 {
-		return nil, fmt.Errorf("Git %s reported a diagnostic while checking .gitignore; check the checkout's configuration and index", args[0])
+		return nil, fmt.Errorf("Git %s reported a diagnostic while checking .gitignore; check the checkout's configuration and index", command)
 	}
 	return output, nil
 }

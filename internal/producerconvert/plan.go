@@ -176,9 +176,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		if state.Directory || retired[name] || consumerFile(name) {
 			continue
 		}
-		if name == plan.rootIgnore {
-			if err := plan.planGitignore(root, name, state); err != nil {
-				return plan, err
+		if name == plan.rootIgnore || rootIgnoreMetadata(name, state) {
+			if name == plan.rootIgnore {
+				if err := plan.planGitignore(root, name, state); err != nil {
+					return plan, err
+				}
 			}
 			continue
 		}
@@ -398,7 +400,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
-		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || !within(selected, name) || strings.HasPrefix(name, ".github/") {
+		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || rootIgnoreMetadata(name, state) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
 			continue
 		}
 		next, e := packageref.RewriteFiles(state.Content, files, roots)

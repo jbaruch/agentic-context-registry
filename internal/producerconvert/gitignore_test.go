@@ -638,6 +638,7 @@ func expectManagedIgnoreConversion(t *testing.T, root string, opts Options) {
 func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathname, reason string) {
 	t.Helper()
 	before := treeAt(t, root)
+	var preview Report
 	for _, dry := range []bool{true, false} {
 		opts.DryRun = dry
 		report, err := Convert(opts)
@@ -647,6 +648,12 @@ func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathnam
 		}
 		if len(report.Blockers) != 1 || report.Blockers[0].Path != pathname || !strings.Contains(report.Blockers[0].Reason, reason) {
 			t.Fatalf("wanted diagnostic for %s mentioning %q, got %v", pathname, reason, report.Blockers)
+		}
+		if dry {
+			preview = report
+		} else if !reflect.DeepEqual(preview.Blockers, report.Blockers) ||
+			!reflect.DeepEqual(preview.Changes, report.Changes) {
+			t.Fatal("apply did not match the blocked preview")
 		}
 		if !matches(before, treeAt(t, root)) {
 			t.Fatal("refusal changed source")
