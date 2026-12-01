@@ -2,7 +2,9 @@ package producerconvert
 
 import (
 	"bytes"
+	"math"
 	"regexp"
+	"slices"
 )
 
 type sourceSpan struct{ start, end int }
@@ -12,126 +14,158 @@ type shellSpan struct {
 	complete bool
 }
 
+type markdownLeaf uint8
+
+const (
+	markdownNone markdownLeaf = iota
+	markdownParagraph
+	markdownIndented
+	markdownFence
+	markdownHTML
+)
+
+type markdownPrefix struct {
+	indent int  // relative continuation width, or zero for a block quote
+	empty  bool // a list marker with no child yet
+}
+
 // scanMarkdown locates code in source bytes. Only an explicit root instruction
 // paired with a standalone inline command or a closed, single-command shell
 // fence supplies enough context to replace an invocation.
 func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode func(shellSpan)) {
-	var fence []byte
+	var prefixes []markdownPrefix
+	leaf := markdownNone
+	var delimiter []byte // fence run or raw HTML end delimiter
 	fenceStart := 0
 	rootFence, shellFence := false, false
-	var htmlEnd []byte
-	html := false
-	quoted := false
+	finishFence := func(end int, complete bool) {
+		if shellFence {
+			shellCode(shellSpan{sourceSpan{fenceStart, end}, complete})
+		}
+		if complete && rootFence {
+			rootInstruction(trimmedSpan(data[fenceStart:end], fenceStart))
+		}
+	}
 	frontmatter := bytes.HasPrefix(data, []byte("---\n")) || bytes.HasPrefix(data, []byte("---\r\n"))
-	var items []int // content columns of the open list items
-	indented, blockStart := false, true
-	paragraph := false // HTML paragraph state, separate from root-instruction eligibility
 	rootLead := false
 	offset := 0
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
-		continuingParagraph := paragraph
-		paragraph = false
 		start := offset
-		offset += len(raw) + 1
-		line := bytes.TrimRight(raw, "\r")
+		if start == len(data) {
+			break // SplitSeq also yields an empty segment after a final newline.
+		}
+		offset = min(start+len(raw)+1, len(data))
+		line := bytes.TrimSuffix(raw, []byte("\r"))
+		lineSpan := sourceSpan{start, start + len(line)}
 		if frontmatter && start > 0 && bytes.Equal(line, []byte("---")) {
 			frontmatter = false
 		}
-		content := bytes.TrimLeft(line, " \t")
-		indent := columns(line[:len(line)-len(content)])
-		if html {
-			// A raw block cannot lazily continue outside its list item.
-			leftItem := len(content) != 0 && indent < listColumn(items)
-			if leftItem || htmlEnd == nil && len(content) == 0 || htmlEnd != nil && bytes.Contains(bytes.ToLower(content), htmlEnd) {
-				html, blockStart = false, true
-			}
-			if !leftItem {
-				continue
-			}
+		lead := rootLead
+		if lead && len(bytes.TrimLeft(line, " \t")) != 0 {
+			rootLead = false
 		}
-		if fence != nil {
-			if indent-listColumn(items) <= 3 && closesFence(content, fence) {
-				if shellFence {
-					shellCode(shellSpan{sourceSpan{fenceStart, start}, true})
+
+		cursor, matched := matchMarkdownPrefixes(line, prefixes)
+		content := cursor.spaces(math.MaxInt)
+		indent := content.column - cursor.column
+		if matched == len(prefixes) {
+			switch leaf {
+			case markdownFence:
+				if indent < 4 && closesFence(content.rest, delimiter) {
+					finishFence(start, true)
+					leaf = markdownNone
+				} else if !quotedMarkdown(prefixes) {
+					code(lineSpan)
 				}
-				if rootFence {
-					rootInstruction(trimmedSpan(data[fenceStart:start], fenceStart))
+				continue
+			case markdownHTML:
+				if delimiter != nil || len(content.rest) != 0 {
+					if endsRawHTML(content.rest, delimiter) {
+						leaf = markdownNone
+					}
+					continue
 				}
-				fence, blockStart = nil, true
-				continue
+			case markdownIndented:
+				if len(content.rest) == 0 || indent >= 4 {
+					if !quotedMarkdown(prefixes) {
+						code(lineSpan)
+					}
+					continue
+				}
 			}
-			code(sourceSpan{start, start + len(line)})
-			continue
+		} else if leaf == markdownFence {
+			finishFence(start, false)
 		}
-		if indented {
-			if len(content) == 0 || indent >= listColumn(items)+4 {
-				code(sourceSpan{start, start + len(line)})
-				continue
+
+		// Classify in the surviving parent. Only prose may keep an unmatched
+		// prefix alive. A sibling item does not interrupt the old paragraph,
+		// and an accepted prefix starts a fresh child block.
+		paragraph := leaf == markdownParagraph && matched == len(prefixes)
+		lazy := leaf == markdownParagraph && matched < len(prefixes)
+		leaf = markdownNone
+		var inline []byte
+		rootProse := false
+		for len(content.rest) != 0 {
+			text := content.rest
+			if indent < 4 {
+				if paragraph && setextUnderline(text) || thematicBreak(text) {
+					break
+				}
+				next, quote := content.quote()
+				var prefix markdownPrefix
+				list := false
+				if !quote {
+					next, list = listItem(content, paragraph)
+					if list {
+						prefix = markdownPrefix{indent: next.column - cursor.column, empty: len(bytes.TrimLeft(next.rest, " \t")) == 0}
+					}
+				}
+				if quote || list {
+					prefixes = append(prefixes[:matched], prefix)
+					matched++
+					paragraph, lazy = false, false
+					cursor = next
+					content = cursor.spaces(math.MaxInt)
+					indent = content.column - cursor.column
+					continue
+				}
+				if opened := openFence(text); opened != nil {
+					leaf, delimiter, fenceStart = markdownFence, opened, offset
+					info := string(bytes.TrimSpace(text[len(opened):]))
+					shellFence = !quotedMarkdown(prefixes[:matched]) && !frontmatter && (info == "sh" || info == "shell" || info == "bash")
+					rootFence = lead && matched == 0 && shellFence
+					break
+				}
+				if end, ok := rawHTMLBlock(text, !paragraph); ok {
+					if !endsRawHTML(text, end) {
+						leaf, delimiter = markdownHTML, end
+					}
+					break
+				}
+				if heading(text) {
+					inline = text
+					break
+				}
+			} else if !paragraph && !lazy {
+				leaf = markdownIndented
+				if !quotedMarkdown(prefixes[:matched]) {
+					code(lineSpan)
+				}
+				break
 			}
-			indented = false
-		}
-		if len(content) == 0 {
-			blockStart, quoted = true, false
-			continue
-		}
-		sameItem := indent >= listColumn(items)
-		for len(items) > 0 && indent < items[len(items)-1] {
-			items = items[:len(items)-1]
-		}
-		base := listColumn(items)
-		if indent-base <= 3 {
-			if opened := openFence(content); opened != nil {
-				fence = opened
-				info := string(bytes.TrimSpace(content[len(opened):]))
-				shellFence = !quoted && !frontmatter && (info == "sh" || info == "shell" || info == "bash")
-				rootFence = rootLead && base == 0 && shellFence
-				fenceStart, rootLead = offset, false
-				continue
+
+			leaf, inline = markdownParagraph, text
+			if lazy {
+				matched = len(prefixes)
 			}
+			rootProse = !paragraph && !lazy && matched == 0 && indent == 0 && !frontmatter
+			break
 		}
-		rootLead = false
-		if blockStart && indent >= base+4 {
-			indented, blockStart = true, false
-			code(sourceSpan{start, start + len(line)})
-			continue
-		}
-		if thematicBreak(content) {
-			blockStart = true
-			continue
-		}
-		if width := listMarker(content); width > 0 {
-			items = append(items, indent+width)
-			content = content[min(width, len(content)):]
-			continuingParagraph = false
-		}
-		if bytes.HasPrefix(content, []byte(">")) {
-			quoted, blockStart = true, true
-			continue
-		}
-		if quoted && !heading(content) {
-			// A paragraph may lazily continue a quote without another marker.
-			continue
-		}
-		quoted = false
-		if indent-base <= 3 {
-			if end, ok := rawHTMLBlock(content, !continuingParagraph); ok {
-				htmlEnd = end
-				html = end == nil || !bytes.Contains(bytes.ToLower(content), end)
-				blockStart = true
-				continue
-			}
-		}
-		proseStart := blockStart && !frontmatter && len(items) == 0 && indent == 0
-		blockStart = heading(content)
-		paragraph = !blockStart && len(content) != 0
-		if paragraph && continuingParagraph && sameItem && indent-base <= 3 && (content[0] == '=' || content[0] == '-') {
-			// A Setext underline ends a paragraph for HTML block detection.
-			paragraph = len(bytes.TrimRight(bytes.TrimLeft(content, string(content[0])), " \t")) != 0
-		}
-		if proseStart {
-			prose := bytes.TrimRight(content, " \t")
+		prefixes = prefixes[:matched]
+		if rootProse {
+			prose := bytes.TrimRight(inline, " \t")
 			rootLead = rootFenceIntro.Match(prose)
-			following, _, _ := bytes.Cut(data[min(offset, len(data)):], []byte("\n"))
+			following, _, _ := bytes.Cut(data[offset:], []byte("\n"))
 			if len(bytes.TrimSpace(following)) == 0 || heading(following) {
 				if indexes := rootInlineInstruction.FindSubmatchIndex(prose); indexes != nil {
 					for i := 2; i < len(indexes); i += 2 {
@@ -142,11 +176,78 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 				}
 			}
 		}
-		inlineCommands(content, start+len(line)-len(content), code)
+		if inline != nil && !quotedMarkdown(prefixes) {
+			inlineCommands(inline, lineSpan.end-len(inline), code)
+		}
 	}
-	if fence != nil && shellFence {
-		shellCode(shellSpan{sourceSpan{min(fenceStart, len(data)), len(data)}, false})
+	if leaf == markdownFence {
+		finishFence(len(data), false)
 	}
+}
+
+func quotedMarkdown(prefixes []markdownPrefix) bool {
+	return slices.ContainsFunc(prefixes, func(p markdownPrefix) bool { return p.indent == 0 })
+}
+
+// Tabs count toward indentation at four-column stops. A prefix can consume
+// only part of a tab, but the projected spans always use the original bytes.
+type markdownCursor struct {
+	rest            []byte
+	column, padding int
+}
+
+func (c markdownCursor) spaces(width int) markdownCursor {
+	for width > 0 {
+		if c.padding == 0 {
+			if len(c.rest) == 0 {
+				break
+			}
+			switch c.rest[0] {
+			case ' ':
+				c.padding = 1
+			case '\t':
+				c.padding = 4 - c.column%4
+			default:
+				return c
+			}
+			c.rest = c.rest[1:]
+		}
+		n := min(width, c.padding)
+		width -= n
+		c.column += n
+		c.padding -= n
+	}
+	return c
+}
+
+func (c markdownCursor) quote() (markdownCursor, bool) {
+	if len(c.rest) == 0 || c.rest[0] != '>' || c.padding != 0 {
+		return c, false
+	}
+	c.rest, c.column = c.rest[1:], c.column+1
+	return c.spaces(1), true
+}
+
+func matchMarkdownPrefixes(line []byte, prefixes []markdownPrefix) (markdownCursor, int) {
+	cursor := markdownCursor{rest: line}
+	for i, p := range prefixes {
+		if p.indent == 0 {
+			if next, ok := cursor.spaces(3).quote(); ok {
+				cursor = next
+				continue
+			}
+			return cursor, i
+		}
+		next := cursor.spaces(p.indent)
+		if next.column-cursor.column < p.indent && (len(next.rest) != 0 || p.empty) {
+			return cursor, i
+		}
+		if p.empty && len(bytes.TrimLeft(next.rest, " \t")) != 0 {
+			prefixes[i].empty = false
+		}
+		cursor = next
+	}
+	return cursor, len(prefixes)
 }
 
 const checkoutRoot = "the root of the checkout containing this file"
@@ -202,23 +303,8 @@ func rawHTMLBlock(content []byte, allowStandaloneTag bool) ([]byte, bool) {
 	return nil, false
 }
 
-func columns(prefix []byte) int {
-	width := 0
-	for _, b := range prefix {
-		if b == '\t' {
-			width += 4 - width%4
-		} else {
-			width++
-		}
-	}
-	return width
-}
-
-func listColumn(items []int) int {
-	if len(items) == 0 {
-		return 0
-	}
-	return items[len(items)-1]
+func endsRawHTML(content, end []byte) bool {
+	return end != nil && bytes.Contains(bytes.ToLower(content), end)
 }
 
 func openFence(content []byte) []byte {
@@ -240,7 +326,7 @@ func closesFence(content, fence []byte) bool {
 	for n < len(content) && content[n] == fence[0] {
 		n++
 	}
-	return n >= len(fence) && len(bytes.TrimSpace(content[n:])) == 0
+	return n >= len(fence) && len(bytes.Trim(content[n:], " \t")) == 0
 }
 
 func thematicBreak(content []byte) bool {
@@ -269,33 +355,43 @@ func heading(content []byte) bool {
 	return n >= 1 && n <= 6 && (n == len(content) || content[n] == ' ' || content[n] == '\t')
 }
 
-// listMarker returns the width of a bullet or ordered marker with its
-// following spaces, or zero when the line does not open a list item.
-func listMarker(content []byte) int {
+func setextUnderline(content []byte) bool {
+	return (content[0] == '=' || content[0] == '-') &&
+		len(bytes.TrimRight(bytes.TrimLeft(content, string(content[0])), " \t")) == 0
+}
+
+func listItem(c markdownCursor, paragraph bool) (markdownCursor, bool) {
+	text := c.rest
 	n := 0
-	switch content[0] {
+	switch text[0] {
 	case '-', '+', '*':
 		n = 1
 	default:
-		for n < len(content) && n < 9 && content[n] >= '0' && content[n] <= '9' {
+		for n < len(text) && n < 9 && text[n] >= '0' && text[n] <= '9' {
 			n++
 		}
-		if n == 0 || n == len(content) || content[n] != '.' && content[n] != ')' {
-			return 0
+		if n == 0 || n == len(text) || text[n] != '.' && text[n] != ')' ||
+			paragraph && !bytes.Equal(bytes.TrimLeft(text[:n], "0"), []byte("1")) {
+			return c, false
 		}
 		n++
 	}
-	if n == len(content) {
-		return n + 1
+	if n < len(text) && text[n] != ' ' && text[n] != '\t' {
+		return c, false
 	}
-	if content[n] != ' ' && content[n] != '\t' {
-		return 0
+	c.rest, c.column = text[n:], c.column+n
+	blank := len(bytes.TrimLeft(c.rest, " \t")) == 0
+	if blank && paragraph {
+		return c, false
 	}
-	spaces := 0
-	for n+spaces < len(content) && spaces < 4 && content[n+spaces] == ' ' {
-		spaces++
+	next := c.spaces(5)
+	if blank || next.column-c.column == 5 {
+		// Empty items and items starting with indented code use one column
+		// of padding, regardless of the total whitespace after the marker.
+		next = c.spaces(1)
+		next.column = c.column + 1
 	}
-	return n + max(spaces, 1)
+	return next, true
 }
 
 // A code span is an operation when it holds more than one word. A lone path or

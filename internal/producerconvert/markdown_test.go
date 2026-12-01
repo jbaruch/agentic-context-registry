@@ -9,6 +9,8 @@ import (
 func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 	const fence = "~~~sh\nmarker\n~~~\n"
 	const nestedFence = "  ~~~sh\n  marker\n  ~~~\n"
+	const orderedFence = "   ~~~sh\n   marker\n   ~~~\n"
+	const tabbedFence = "\t~~~sh\n\tmarker\n\t~~~\n"
 	for _, tc := range []struct {
 		name, body string
 		visible    bool
@@ -37,14 +39,27 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"named block ends at list exit", "- <div>\n" + nestedFence + fence, true},
 		{"delimited block ends at list exit", "- <!--\n\n" + nestedFence + fence, true},
 		{"nested HTML ends at enclosing item", "- Note\n  - <div>\n    ~~~sh\n    marker\n    ~~~\n" + nestedFence, true},
+		{"four-column thematic text", "Note\n    ***\n<span>\n" + fence, true},
+		{"three-column thematic break", "Note\n   ***\n<span>\n" + fence, false},
+		{"tab-indented thematic text", "Note\n\t***\n<span>\n" + fence, true},
+		{"ordered start at 2 continues paragraph", "Note\n2. <span>\n" + orderedFence, true},
+		{"ordered start at 1 interrupts paragraph", "Note\n1. <span>\n" + orderedFence, false},
+		{"numeric start at 1 with leading zero", "Note\n01. <span>\n    ~~~sh\n    marker\n    ~~~\n", false},
+		{"ordered sibling at 2", "1. Note\n2. <span>\n" + orderedFence, false},
+		{"fresh ordered start at 2", "Note\n\n2. <span>\n" + orderedFence, false},
+		{"empty item does not interrupt paragraph", "Note\n+\t\n<span>\n" + fence, true},
+		{"Setext underline is not an item", "- Note\n  -\n  <span>\n" + nestedFence, false},
+		{"thematic break is not an item", "Note\n* * *\n<span>\n" + fence, false},
+		{"thematic first child is not a paragraph", "- ***\n  <span>\n" + nestedFence, false},
+		{"tab padding after item marker", "-\tNote\n\t<span>\n" + tabbedFence, true},
+		{"list continuation consumes part of tab", "- Note\n\t<span>\n" + tabbedFence, true},
+		{"quote HTML ends at quote exit", "> <!--\n> marker\n" + fence, true},
+		{"quote paragraph continues lazily until fence", "> Note\nIndented? `marker text`\n" + fence, true},
 		{"quoted code stays excluded", "> <span>\n> ~~~sh\n> marker\n> ~~~\n", false},
 		{"CRLF and multibyte prefix", "<span>Résumé</span>\r\n" + strings.ReplaceAll(fence, "\n", "\r\n"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var code, root []sourceSpan
-			var shell []shellSpan
-			scanMarkdown([]byte(tc.body), func(span sourceSpan) { code = append(code, span) },
-				func(span sourceSpan) { root = append(root, span) }, func(span shellSpan) { shell = append(shell, span) })
+			code, root, shell := markdownSpans(tc.body)
 			var wantCode []sourceSpan
 			var wantShell []shellSpan
 			if tc.visible {
@@ -66,10 +81,7 @@ func TestScanMarkdownHTMLPreservesInstructionSpans(t *testing.T) {
 	const fence = "~~~sh\r\nmarker\r\n~~~\r\n"
 	const body = "<span>Résumé `marker text`</span>\r\n" + intro + "\r\n" + fence +
 		"\r\n<!-- Note -->\r\n" + intro + "\r\n" + fence
-	var code, root []sourceSpan
-	var shell []shellSpan
-	scanMarkdown([]byte(body), func(span sourceSpan) { code = append(code, span) },
-		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan) { shell = append(shell, span) })
+	code, root, shell := markdownSpans(body)
 	inline := strings.Index(body, "marker text")
 	first := strings.Index(body, "marker\r\n")
 	last := strings.LastIndex(body, "marker\r\n")
@@ -79,4 +91,83 @@ func TestScanMarkdownHTMLPreservesInstructionSpans(t *testing.T) {
 	if !slices.Equal(code, wantCode) || !slices.Equal(shell, wantShell) || !slices.Equal(root, wantRoot) {
 		t.Fatalf("code spans %v, shell spans %v, root spans %v; want %v, %v, %v", code, shell, root, wantCode, wantShell, wantRoot)
 	}
+}
+
+func TestScanMarkdownFenceOwnership(t *testing.T) {
+	const intro = "From the root of the checkout containing this file:\r\n"
+	for _, tc := range []struct {
+		name, opener, body, next string
+		closed, root             bool
+	}{
+		{"root closes after blank lines", intro + "\r\n~~~sh\r\n", "  marqué  \r\n", "~~~~\t\r\n", true, true},
+		{"root fence reaches EOF", intro + "~~~sh\r\n", "marqué\r\n", "", false, false},
+		{"root opener ends at EOF", intro + "~~~sh", "", "", false, false},
+		{"closer must use the same marker and sufficient width", intro + "~~~~sh\n", "marqué\n```\n~~~\n", "", false, false},
+		{"closer must use Markdown whitespace", intro + "~~~sh\n", "marqué\n~~~\u00a0\n", "", false, false},
+		{"closer must fit child indentation", "- ~~~sh\n", "  marqué\n      ~~~\n", "", false, false},
+		{"nested tabs and an authored closer", "- - ~~~sh\r\n", "\tmarqué\r\n", "\t~~~\r\n", true, false},
+		{"quote exit opens a fence in the parent item", "- > ~~~sh\r\n  > marker\r\n  ~~~sh\r\n", "  marqué\r\n", "  ~~~", true, false},
+		{"list exit cannot close fence", "- ~~~sh\r\n", "  marqué\r\n", "~~~\r\n", false, false},
+		{"sibling reclassifies after implicit end", "- ~~~sh\n", "  marqué\n", "- Note `marker text`\n", false, false},
+		{"brief root prelude does not apply to a list fence", intro + "- ~~~sh\n", "  marqué\n", "  ~~~\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := tc.opener + tc.body + tc.next
+			code, root, shell := markdownSpans(body)
+			start := len(tc.opener)
+			wantShell := []shellSpan{{sourceSpan{start, start + len(tc.body)}, tc.closed}}
+			var wantCode, wantRoot []sourceSpan
+			for left := tc.body; len(left) != 0; {
+				raw, rest, _ := strings.Cut(left, "\n")
+				at := len(tc.opener) + len(tc.body) - len(left)
+				wantCode = append(wantCode, sourceSpan{at, at + len(strings.TrimSuffix(raw, "\r"))})
+				left = rest
+			}
+			if at := strings.Index(body, "marker text"); at >= 0 {
+				wantCode = append(wantCode, sourceSpan{at, at + len("marker text")})
+			}
+			if tc.root {
+				at := strings.Index(body, "marqué")
+				wantRoot = []sourceSpan{{at, at + len("marqué")}}
+			}
+			if !slices.Equal(code, wantCode) || !slices.Equal(shell, wantShell) || !slices.Equal(root, wantRoot) {
+				t.Fatalf("code spans %v, shell spans %v, root spans %v; want %v, %v, %v", code, shell, root, wantCode, wantShell, wantRoot)
+			}
+		})
+	}
+}
+
+func TestScanMarkdownRootAndQuoteExclusions(t *testing.T) {
+	const inline = "Run `marker text` from the root of the checkout containing this file.\n"
+	for _, tc := range []struct {
+		name, body string
+		code, root bool
+	}{
+		{"standalone before ATX heading", "Résumé\n\n" + inline + "# Notes\n", true, true},
+		{"not standalone before a new quote", inline + "> Note\n", true, false},
+		{"ordinary lazy continuation", "> - Note\n" + inline, false, false},
+		{"nested quote fence and indented code", "- > ~~~sh\n  > marker\n  > ~~~\n  >     marker\n", false, false},
+		{"blank line leaves a childless item", "2.\n\n     ~~~sh\n     marker\n     ~~~\n", true, false},
+		{"frontmatter inline and fence", "---\n" + inline + "\n~~~sh\nmarker\n~~~\n---\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, root, shell := markdownSpans(tc.body)
+			if (len(code) != 0) != tc.code || (len(root) != 0) != tc.root || len(shell) != 0 {
+				t.Fatalf("code spans %v, root spans %v, shell spans %v; want code=%v, root=%v, no shell", code, root, shell, tc.code, tc.root)
+			}
+			if tc.root {
+				at := strings.Index(tc.body, "marker text")
+				want := []sourceSpan{{at, at + len("marker text")}}
+				if !slices.Equal(root, want) || !slices.Equal(code, want) {
+					t.Fatalf("code spans %v, root spans %v; want %v", code, root, want)
+				}
+			}
+		})
+	}
+}
+
+func markdownSpans(body string) (code, root []sourceSpan, shell []shellSpan) {
+	scanMarkdown([]byte(body), func(span sourceSpan) { code = append(code, span) },
+		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan) { shell = append(shell, span) })
+	return code, root, shell
 }
