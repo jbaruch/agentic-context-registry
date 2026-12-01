@@ -15,6 +15,34 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
+func TestFinalizationPreservesStateChangedAfterPlanning(t *testing.T) {
+	project := t.TempDir()
+	initial := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.BaselineSchemaVersion},
+		Lock:    dependency.Lockfile{SchemaVersion: dependency.BaselineSchemaVersion},
+	}
+	if err := dependency.WriteState(project, initial); err != nil {
+		t.Fatal(err)
+	}
+	desired, before, err := dependency.LoadStateFiles(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired.Project.Freshness = "none"
+	lock := filepath.Join(project, dependency.LockFilename)
+	if err := os.Chmod(lock, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_, err = applyFinalization(t.Context(), project, before, &desired, migrate.FinalizePlan{})
+	if err == nil || !strings.Contains(err.Error(), "changed concurrently at "+dependency.LockFilename) {
+		t.Fatalf("finalization ignored a stale lock mode: %v", err)
+	}
+	live, current, err := dependency.LoadStateFiles(project)
+	if err != nil || live.Project.Freshness != "" || current[1].BeforeMode != 0o640 {
+		t.Fatalf("finalization changed state on refusal: %#v, %v", current, err)
+	}
+}
+
 func TestTrackedMigrationKeepsExistingExclusion(t *testing.T) {
 	const exclude = ".git/info/exclude"
 	root := writeCodexRuleConsumerWithGit(t, "")
@@ -391,7 +419,11 @@ func TestLinkedWorktreeExclusionOwnershipAcrossRealizeAndFinalize(t *testing.T) 
 				if got := readProjectFile(t, repository, exclude); got != phase.before {
 					t.Fatalf("finalization preview wrote exclusions: %q", got)
 				}
-				if _, err := applyFinalization(t.Context(), beta, &state, migrate.FinalizePlan{}); err != nil {
+				_, before, err := dependency.LoadStateFiles(beta)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := applyFinalization(t.Context(), beta, before, &state, migrate.FinalizePlan{}); err != nil {
 					t.Fatal(err)
 				}
 				if got := readProjectFile(t, repository, exclude); got != phase.after {

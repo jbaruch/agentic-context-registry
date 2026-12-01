@@ -35,32 +35,17 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	var release func() error
 	if len(selection.Agents) != 0 && !invocation.DryRun {
 		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, selection.Track); err != nil {
 			return cli.Result{}, setupError(err)
 		}
-		invocation.Agents = selection.Agents
-		invocation.Freshness = cli.FreshnessPolicy(selection.Freshness)
-		// A refused selection must not create or retire transaction paths.
-		// Hold the claim through the combined state write after resolution succeeds.
-		invocation.ClaimSelectedInstallWrite = func() error {
-			claimRelease, err := realize.ClaimSetupMutation(invocation.ProjectDirectory, selection.Track)
-			if err != nil {
-				return setupError(err)
-			}
-			release = claimRelease
-			return nil
+		invocation.SelectedInstallSetup = &cli.InstallSetup{
+			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
 		}
 	}
 	result, err := application.inner.Execute(ctx, invocation)
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
-	}
-	if release != nil {
-		if releaseErr := release(); releaseErr != nil {
-			return result, errors.Join(err, setupError(releaseErr))
-		}
 	}
 	return result, err
 }

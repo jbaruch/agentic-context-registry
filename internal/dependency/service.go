@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -134,11 +135,16 @@ func validateInstallSource(source, requested string) error {
 	return nil
 }
 
-func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, selectedSetup *cli.Invocation) (ChangeResult, error) {
+func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, selectedSetup *cli.InstallSetup) (ChangeResult, error) {
 	if err := validateInstallSource(source, requested); err != nil {
 		return ChangeResult{}, err
 	}
-	state, beforeFiles, err := LoadStateFiles(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -174,21 +180,36 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if selectedSetup != nil && !dryRun {
-		if err := writeSelectedInstall(root, beforeFiles, state, selectedSetup, writeStateFile); err != nil {
+		state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
+		state.Project.Freshness = selectedSetup.Freshness
+		if selectedSetup.Track {
+			state.Project.EnableTrackedRealization()
+		}
+		edits, err := stateFileEdits(beforeFiles, state)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		if err := realize.CommitSelectedInstall(ctx, project, selectedSetup.Track, edits); err != nil {
+			var conflict *realize.FileTransactionConflictError
+			if errors.As(err, &conflict) {
+				err = errors.Join(stateChanged(conflict.Path), err)
+			}
 			return ChangeResult{}, err
 		}
 	} else if changed && !dryRun {
-		if hasLocalDeclarations(before) || hasLocalDeclarations(state) {
+		local := hasLocalDeclarations(before) || hasLocalDeclarations(state)
+		if local {
 			// Check before removal stages its own inactive authorization record.
-			if err := authorizeLocalRecovery(root, true); err != nil {
+			if err := authorizeRootRecovery(project, true); err != nil {
 				return ChangeResult{}, err
 			}
 		}
 		operation := func() error {
-			if hasLocalDeclarations(before) || hasLocalDeclarations(state) {
-				return writeExpectedState(root, before, state)
+			if local {
+				return writeExpectedLocalState(ctx, project, beforeFiles, state)
 			}
-			return WriteState(root, state)
+			_, err := WriteRootStateFrom(project, beforeFiles, state)
+			return err
 		}
 		previousIndex, previouslyDeclared := findDeclaration(before.Project.Dependencies, source)
 		if previouslyDeclared && before.Project.Dependencies[previousIndex].Requested == RequestedLocal && declaration.Requested != RequestedLocal {
@@ -199,34 +220,24 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		if err != nil {
 			return ChangeResult{}, err
 		}
+	} else if !dryRun {
+		// An unchanged install still acknowledges the lock. Do not acknowledge
+		// an image from a pending transaction that could roll it back.
+		if err := checkClaimedState(project, beforeFiles); err != nil {
+			return ChangeResult{}, err
+		}
 	}
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
 }
 
-func writeSelectedInstall(root string, beforeFiles []realize.StateFile, state State, setup *cli.Invocation, writer stateFileWriter) error {
-	if err := setup.ClaimSelectedInstallWrite(); err != nil {
-		return err
-	}
-	// The package was resolved without the claim. Do not overwrite changes
-	// made while it was being fetched.
-	_, liveFiles, err := LoadStateFiles(root)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(beforeFiles, liveFiles) {
-		return fmt.Errorf("project dependency state changed concurrently; retry against current state")
-	}
-	state.Project.Agents = append([]string(nil), setup.Agents...)
-	state.Project.Freshness = string(setup.Freshness)
-	if setup.Track {
-		state.Project.EnableTrackedRealization()
-	}
-	return writeStateWith(root, state, writer)
-}
-
 // Reconcile refreshes every latest declaration and preserves immutable pins.
 func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool) (ChangeResult, error) {
-	state, err := LoadState(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -244,12 +255,12 @@ func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool)
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
 		if hasLocalDeclarations(state) {
-			if err := authorizeLocalRecovery(root, true); err != nil {
+			if err := authorizeRootRecovery(project, true); err != nil {
 				return ChangeResult{}, err
 			}
-			err = writeExpectedState(root, before, state)
+			err = writeExpectedLocalState(ctx, project, beforeFiles, state)
 		} else {
-			err = WriteState(root, state)
+			_, err = WriteRootStateFrom(project, beforeFiles, state)
 		}
 		if err != nil {
 			return ChangeResult{}, err
@@ -270,7 +281,12 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	state, err := LoadState(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -297,7 +313,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if err := WriteState(root, state); err != nil {
+		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -333,7 +349,12 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	if _, _, err := parseGitHubSource(source); err != nil {
 		return ChangeResult{}, err
 	}
-	state, err := LoadState(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -355,7 +376,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if err := WriteState(root, state); err != nil {
+		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}

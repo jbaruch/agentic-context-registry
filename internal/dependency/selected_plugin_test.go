@@ -2,100 +2,14 @@ package dependency
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"go.yaml.in/yaml/v4"
 )
-
-func TestSelectedFirstInstallRestoresStateAfterLockWriteFailure(t *testing.T) {
-	t.Parallel()
-	const source = "github:example/tools#review"
-	const tag = "v1.0.0"
-	resolved := State{
-		Project: Project{SchemaVersion: BaselineSchemaVersion, Dependencies: []Declaration{{Source: source, Requested: tag}}},
-		Lock: Lockfile{SchemaVersion: BaselineSchemaVersion, Dependencies: []LockedDependency{{
-			Source: source, Requested: tag, Kind: ResolutionRelease, ReleaseID: 1, Tag: tag,
-			Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("b", 64),
-		}}},
-	}
-	for _, name := range []string{"empty project", "existing lock"} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			if name == "existing lock" {
-				if err := os.Mkdir(filepath.Join(root, ".agents"), 0o750); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(root, LockFilename), []byte("schemaVersion: 2\n# Keep this exact before-image.\n"), 0o640); err != nil {
-					t.Fatal(err)
-				}
-			}
-			_, before, err := LoadStateFiles(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var release func() error
-			setup := &cli.Invocation{
-				Agents: []string{"cursor", "codex"}, Freshness: cli.FreshnessNone, Track: true,
-				ClaimSelectedInstallWrite: func() error {
-					var err error
-					release, err = realize.ClaimSetupMutation(root, true)
-					return err
-				},
-			}
-			injected := errors.New("injected lock write failure")
-			var written State
-			var readErr error
-			err = writeSelectedInstall(root, before, resolved, setup, func(projectRoot *os.Root, filename string, contents []byte, mode os.FileMode) (bool, error) {
-				replaced, err := writeStateFile(projectRoot, filename, contents, mode)
-				if err != nil || filename != LockFilename {
-					return replaced, err
-				}
-				written, _, readErr = LoadRootStateFiles(projectRoot)
-				return true, injected
-			})
-			if release == nil {
-				t.Fatal("write did not claim the setup mutation")
-			}
-			if releaseErr := release(); releaseErr != nil {
-				t.Fatal(releaseErr)
-			}
-			if !errors.Is(err, injected) || !strings.Contains(err.Error(), "both state files were restored") {
-				t.Fatalf("want the write failure and successful rollback, got %v", err)
-			}
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			if !reflect.DeepEqual(written.Project.Agents, []string{"codex", "cursor"}) ||
-				written.Project.Freshness != "none" || !written.Project.TrackRealized ||
-				!reflect.DeepEqual(written.Project.Dependencies, resolved.Project.Dependencies) ||
-				!reflect.DeepEqual(written.Lock.Dependencies, resolved.Lock.Dependencies) {
-				t.Fatalf("the first write did not contain both setup and dependency state: %#v", written)
-			}
-			_, after, err := LoadStateFiles(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(after, before) {
-				t.Fatalf("state after rollback = %#v, want exact before-images %#v", after, before)
-			}
-			scratch := filepath.Join(root, ".agents")
-			if name == "existing lock" {
-				scratch = filepath.Join(scratch, ".acr-transactions")
-			}
-			if _, err := os.Lstat(scratch); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("claim left a new directory at %s: %v", scratch, err)
-			}
-		})
-	}
-}
 
 func TestSelectedPluginReleaseMetadataAndLockedHash(t *testing.T) {
 	t.Parallel()

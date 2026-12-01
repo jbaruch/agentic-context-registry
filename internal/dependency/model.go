@@ -191,12 +191,20 @@ func LoadState(root string) (State, error) {
 // LoadStateFiles returns decoded state and the exact before-images it decoded.
 // Callers attach desired bytes while retaining these transaction preconditions.
 func LoadStateFiles(root string) (State, []realize.StateFile, error) {
-	projectRoot, err := os.OpenRoot(root)
+	projectRoot, err := openStateRoot(root)
 	if err != nil {
-		return State{}, nil, realize.WrapProjectAccessError("open project directory to load dependency state", err)
+		return State{}, nil, err
 	}
 	defer projectRoot.Close()
 	return LoadRootStateFiles(projectRoot)
+}
+
+func openStateRoot(root string) (*os.Root, error) {
+	project, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, realize.WrapProjectAccessError("open project directory to load dependency state", err)
+	}
+	return project, nil
 }
 
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
@@ -283,6 +291,10 @@ func writeStateWith(root string, state State, writer stateFileWriter) error {
 		return realize.WrapProjectAccessError("open project directory to write dependency state", err)
 	}
 	defer projectRoot.Close()
+	return writeRootStateWith(projectRoot, projectData, lockData, nil, writer)
+}
+
+func writeRootStateWith(projectRoot *os.Root, projectData, lockData []byte, expected []realize.StateFile, writer stateFileWriter) error {
 	agentsDirectoryExisted, err := validateStateDirectory(projectRoot)
 	if err != nil {
 		return err
@@ -294,6 +306,13 @@ func writeStateWith(root string, state State, writer stateFileWriter) error {
 	lockBefore, err := snapshotFile(projectRoot, LockFilename)
 	if err != nil {
 		return fmt.Errorf("snapshot %s: %w; keep the project state stable and retry", LockFilename, err)
+	}
+	if expected != nil {
+		for i, current := range []fileSnapshot{projectBefore, lockBefore} {
+			if !matchesStateFile(expected[i], current) {
+				return stateChanged(expected[i].Path)
+			}
+		}
 	}
 	projectReplaced, err := writer(projectRoot, ProjectFilename, projectData, 0o644)
 	if err != nil {

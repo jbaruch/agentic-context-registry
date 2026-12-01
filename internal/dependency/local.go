@@ -228,7 +228,12 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 				return err
 			}
 		}
-		state, err := LoadState(project)
+		opened, err := openStateRoot(project)
+		if err != nil {
+			return err
+		}
+		defer opened.Close()
+		state, beforeFiles, err := LoadRootStateFiles(opened)
 		if err != nil {
 			return err
 		}
@@ -266,9 +271,9 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 			return nil
 		}
 		if !result.Changed {
-			return checkExpectedState(project, before)
+			return checkClaimedState(opened, beforeFiles)
 		}
-		return writeExpectedState(project, before, state)
+		return writeExpectedLocalState(ctx, opened, beforeFiles, state)
 	}
 	if dryRun {
 		err = apply()

@@ -90,9 +90,16 @@ type Invocation struct {
 	AcceptReviewedChanges string
 	ExclusionFenceHash    string
 
-	// Set by selected first-install setup, not the parser. Install calls it
-	// after resolution and writes Agents, Freshness and Track with the dependency.
-	ClaimSelectedInstallWrite func() error
+	// Set by setup, not the parser. Install publishes this selection with the
+	// dependency only after resolution succeeds.
+	SelectedInstallSetup *InstallSetup
+}
+
+// InstallSetup is the selection for an unconfigured project's first install.
+type InstallSetup struct {
+	Agents    []string
+	Freshness string
+	Track     bool
 }
 
 // Result is returned by the application layer for rendering by the CLI.

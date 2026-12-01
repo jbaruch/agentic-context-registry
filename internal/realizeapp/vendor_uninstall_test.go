@@ -218,6 +218,61 @@ func TestVendorUninstallRemovalFailureRestoresStateAndOutputs(t *testing.T) {
 	}
 }
 
+func TestVendorUninstallCompensationPreservesRivalPublication(t *testing.T) {
+	for _, withAgents := range []bool{false, true} {
+		name := "no agents"
+		if withAgents {
+			name = "realized agents"
+		}
+		t.Run(name, func(t *testing.T) {
+			project, application := vendorUninstallFixture(t)
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if !withAgents {
+				state, before, err := dependency.LoadRootStateFiles(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Project.Agents, state.Lock.Realization = nil, nil
+				if _, err := dependency.WriteRootStateFrom(root, before, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			injected := errors.New("injected vendor removal failure after a rival publication")
+			var published []realize.StateFile
+			application.service.removeVendorTree = func(string, realize.VendorTreeRemovalPlan) error {
+				rival, before, err := dependency.LoadRootStateFiles(root)
+				if err != nil || len(rival.Project.Dependencies) != 0 || len(rival.Lock.Dependencies) != 0 {
+					t.Fatalf("vendor removal ran before state settled: %#v, %v", rival, err)
+				}
+				rival.Project.Freshness = "install"
+				if _, err := dependency.WriteRootStateFrom(root, before, rival); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Chmod(dependency.LockFilename, 0o640); err != nil {
+					t.Fatal(err)
+				}
+				_, published, err = dependency.LoadRootStateFiles(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return injected
+			}
+			_, err = application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
+			if !errors.Is(err, injected) || !strings.Contains(err.Error(), "restore dependency state") || !strings.Contains(err.Error(), "changed") {
+				t.Fatalf("compensation did not report why it was refused: %v", err)
+			}
+			_, after, err := dependency.LoadRootStateFiles(root)
+			if err != nil || !reflect.DeepEqual(published, after) {
+				t.Fatalf("compensation changed the rival publication: %#v, %v", after, err)
+			}
+		})
+	}
+}
+
 func TestVendorUninstallFailureBeforeAppliedWriteDoesNotCompensate(t *testing.T) {
 	project, application := vendorUninstallFixture(t)
 	injected := errors.New("injected state preparation failure")
@@ -255,16 +310,12 @@ func TestRestoreStateLeavesForwardEvidenceAndPreservesGeneratedEdits(t *testing.
 	}
 	before := productTreeWithoutApplied(t, project)
 	pull()
-	if _, err := serviceB.Run(context.Background(), project, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	forward := snapshotAuxiliaries(t, project)
-	live, err := dependency.LoadState(project)
+	applied, err := serviceB.Run(context.Background(), project, nil, realize.ModeApply)
 	if err != nil {
 		t.Fatal(err)
 	}
-	original.Lock.Realization = live.Lock.Realization
-	if _, err := serviceA.RestoreStateFrom(context.Background(), project, live, original, nil); err != nil {
+	forward := snapshotAuxiliaries(t, project)
+	if _, err := serviceA.RestoreStateFrom(context.Background(), project, applied, original, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(before, productTreeWithoutApplied(t, project)) {

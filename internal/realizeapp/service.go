@@ -29,10 +29,8 @@ type packageLoader interface {
 	MaterializeLocked(context.Context, dependency.LockedDependency) (dependency.MaterializedPackage, func() error, error)
 }
 
-// stateWriter persists dependency state through one transaction. It is a
-// field so a test can inject a failing writer and observe that the engine
-// rolls every file operation back.
-type stateWriter func(string, dependency.State) error
+// stateWriter settles a no-agent uninstall under the project claim.
+type stateWriter func(*os.Root, []realize.StateFile, dependency.State) ([]realize.StateFile, error)
 
 // stateMarshaler prepares both dependency state files before the journal is
 // staged. It is a field so tests can prove a preparation failure writes no
@@ -56,7 +54,7 @@ type Service struct {
 func NewService(loader packageLoader) *Service {
 	return &Service{
 		loader: loader, engine: realize.NewEngine(),
-		writeState: dependency.WriteState, marshalState: dependency.MarshalState,
+		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
 		removeVendorTree: realize.ApplyVendorTreeRemoval,
 	}
 }
@@ -96,6 +94,9 @@ type Result struct {
 	Plan       realize.Plan     `json:"plan"`
 	Notices    []adapter.Notice `json:"notices,omitempty"`
 	RolledBack bool             `json:"rolledBack,omitempty"`
+
+	publishedState  []realize.StateFile
+	publishedLedger map[string]any
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -164,15 +165,13 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err := service.runRootStateFrom(ctx, root, state, desired, selected, mode, true, nil)
+	result, err := service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, true, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
 
 // RunState renders and executes one realization mode against a caller-supplied
-// dependency state, which need not be the state on disk: acr uninstall hands
-// in the pruned state so the ordinary realization pass removes what the prune
-// no longer wants. In apply mode the supplied state is what the transactional
+// dependency state. In apply mode the supplied state is what the transactional
 // finalizer persists, alongside the next ownership ledger.
 func (service *Service) RunState(ctx context.Context, projectDirectory string, state dependency.State, selected []string, mode realize.Mode) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
@@ -184,39 +183,41 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, true, nil)
-}
-
-// RunStateFrom realizes desired state derived from expected project state. In
-// apply mode expected is re-read under the mutation claim before the journal
-// accepts current state files as its before-image.
-func (service *Service) RunStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode) (Result, error) {
-	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, mode, true, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, true, nil)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, realize.ModeApply, true, planVendors)
-}
-
-// RestoreStateFrom restores native outputs and dependency state after a prior
-// successful realization. Checkout-local evidence is left untouched.
-func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string) (Result, error) {
-	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, realize.ModeApply, false, nil)
-}
-
-func (service *Service) runStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
 	}
 	defer root.Close()
-	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, maintainApplied, planVendors)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, realize.ModeApply, true, planVendors)
 }
 
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+// RestoreStateFrom restores native outputs and dependency state after a prior
+// successful realization. Checkout-local evidence is left untouched.
+func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory string, forward Result, state dependency.State, selected []string) (Result, error) {
+	root, err := realize.OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return Result{}, err
+	}
+	defer root.Close()
+	return service.restoreRootStateFrom(ctx, root, forward, state, selected)
+}
+
+func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (Result, error) {
+	if len(forward.publishedState) == 0 {
+		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")
+	}
+	state.Lock.Realization = forward.publishedLedger
+	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, nil)
+}
+
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -498,6 +499,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &realize.ConflictError{Operations: conflicts}
 		}
 	}
+	var publishedState []realize.StateFile
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
 		live, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
@@ -519,7 +521,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					return nil, fmt.Errorf("last-applied file metadata changed while realization was preparing; retry against current checkout state")
 				}
 			}
-			if !reflect.DeepEqual(expected, live) {
+			if expectedFiles != nil && !reflect.DeepEqual(expectedFiles, files) ||
+				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
 			if maintainApplied {
@@ -557,6 +560,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		files[0].Content, files[0].Mode = projectData, 0o644
 		files[1].Content, files[1].Mode = lockData, 0o644
+		publishedState = dependency.PublishedStateFiles(files)
 		if mode != realize.ModeApply || !maintainApplied || tracked {
 			return files, nil
 		}
@@ -592,18 +596,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
-}
-
-// persistState writes state with the resolved freshness policy applied. It is
-// the path for a realization pass that plans no change and therefore returns
-// before the engine's transactional finalizer ever runs, leaving a
-// caller-supplied state that must still land.
-func (service *Service) persistState(projectDirectory string, state dependency.State) error {
-	if policy, persist := freshness.Resolve(state.Project.Freshness, "", false); persist {
-		state.Project.Freshness = string(policy)
+	result = Result{Agents: agentIDs, Plan: plan, Notices: notices}
+	if mode == realize.ModeApply && runErr == nil {
+		result.publishedState = publishedState
+		result.publishedLedger = state.Lock.Realization
 	}
-	return service.writeState(projectDirectory, state)
+	return result, runErr
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes

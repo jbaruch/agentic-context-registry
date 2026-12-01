@@ -9,6 +9,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Application wires issue #5 dependency commands to the CLI boundary.
@@ -44,10 +45,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandInstall:
 		var result ChangeResult
 		var err error
-		var selectedSetup *cli.Invocation
-		if invocation.ClaimSelectedInstallWrite != nil {
-			selectedSetup = &invocation
-		}
+		selectedSetup := invocation.SelectedInstallSetup
 		if invocation.LocalPath != "" {
 			var freshnessChoice []string
 			if invocation.FreshnessExplicit {
@@ -126,7 +124,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 }
 
 func persistFreshness(invocation cli.Invocation) error {
-	state, err := LoadState(invocation.ProjectDirectory)
+	project, err := openStateRoot(invocation.ProjectDirectory)
+	if err != nil {
+		return err
+	}
+	defer project.Close()
+	state, before, err := LoadRootStateFiles(project)
 	if err != nil {
 		return err
 	}
@@ -139,7 +142,8 @@ func persistFreshness(invocation cli.Invocation) error {
 		return nil
 	}
 	state.Project.Freshness = string(policy)
-	return WriteState(invocation.ProjectDirectory, state)
+	_, err = WriteRootStateFrom(project, before, state)
+	return err
 }
 
 func dependencyNotices(notices []string) []cli.Notice {
@@ -170,6 +174,9 @@ func dependencyError(err error) error {
 	if local := LocalCLIError(err); local != nil {
 		return local
 	}
+	if transaction := StateTransactionCLIError(err); transaction != nil {
+		return transaction
+	}
 	message := diagnostic.Escape(err.Error())
 	var vendorUsage *VendorUsageError
 	if errors.As(err, &vendorUsage) {
@@ -192,6 +199,32 @@ func dependencyError(err error) error {
 		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
 	}
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", Message: message, Cause: err}
+}
+
+// StateTransactionCLIError preserves typed refusals shared by setup and
+// dependency state writers.
+func StateTransactionCLIError(err error) *cli.Error {
+	var pending *realize.PendingTransactionError
+	var recovery *realize.RecoveryConflictError
+	var unsupported *realize.UnsupportedJournalVersionError
+	var busy *realize.TransactionBusyError
+	var unavailable *realize.TransactionLockUnavailableError
+	var code string
+	switch {
+	case errors.As(err, &pending):
+		code = cli.CodePendingTransaction
+	case errors.As(err, &recovery):
+		code = cli.CodeRecoveryConflict
+	case errors.As(err, &unsupported):
+		code = cli.CodeUnsupportedJournalVersion
+	case errors.As(err, &busy):
+		code = cli.CodeTransactionBusy
+	case errors.As(err, &unavailable):
+		code = cli.CodeTransactionLockUnavailable
+	default:
+		return nil
+	}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err}
 }
 
 // NotDeclaredCLIError maps an undeclared SOURCE argument to the shared usage

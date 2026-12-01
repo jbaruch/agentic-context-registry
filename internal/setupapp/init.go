@@ -11,7 +11,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -204,22 +203,10 @@ func setupError(err error) error {
 	if errors.As(err, &commandErr) {
 		return err
 	}
-	var recovery *realize.RecoveryConflictError
-	var unsupported *realize.UnsupportedJournalVersionError
-	var busy *realize.TransactionBusyError
-	var unavailable *realize.TransactionLockUnavailableError
-	code := "setup_failed"
-	switch {
-	case errors.As(err, &recovery):
-		code = cli.CodeRecoveryConflict
-	case errors.As(err, &unsupported):
-		code = cli.CodeUnsupportedJournalVersion
-	case errors.As(err, &busy):
-		code = cli.CodeTransactionBusy
-	case errors.As(err, &unavailable):
-		code = cli.CodeTransactionLockUnavailable
+	if transaction := dependency.StateTransactionCLIError(err); transaction != nil {
+		return transaction
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "setup_failed", Message: err.Error(), Cause: err}
 }
 
 func initMessage(result setup.Result, dryRun bool) string {

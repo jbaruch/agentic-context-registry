@@ -58,9 +58,13 @@ var (
 type PendingTransactionError struct {
 	ID            string
 	SchemaVersion int
+	detail        string
 }
 
 func (err *PendingTransactionError) Error() string {
+	if err.detail != "" {
+		return err.detail
+	}
 	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover", err.ID, err.SchemaVersion)
 }
 
@@ -286,21 +290,59 @@ func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *tra
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
+	if _, err := setupMutationPending(claim.project, requestsTracking); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
+	return claim.Close, nil
+}
+
+// ClaimRootStateMutation fences an ordinary dependency state write in the
+// opened checkout. It admits disjoint journals without recovering them.
+func ClaimRootStateMutation(project *os.Root) (func() error, error) {
+	claim, err := claimRootTransactions(project, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := setupMutationPending(claim.project, false); err != nil {
 		return nil, errors.Join(err, claim.Close())
 	}
 	return claim.Close, nil
 }
 
 func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
-	_, err := inspectTransactions(projectDirectory)
+	project, err := os.OpenRoot(projectDirectory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return WrapProjectAccessError("inspect transaction parent .agents", err)
+	}
+	defer project.Close()
+	_, err = setupMutationPending(project, requestsTracking)
+	return err
+}
+
+// setupMutationPending distinguishes a disjoint supported journal from one
+// whose targets block setup even when no new journal is needed.
+func setupMutationPending(project *os.Root, requestsTracking bool) (*PendingTransactionError, error) {
+	_, err := inspectRootTransactions(project)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) {
-		return err
+		return nil, err
 	}
-	manifest, err := loadJournal(projectDirectory, pending.ID)
+	directory, err := project.OpenRoot(transactionDirectory)
 	if err != nil {
-		return err
+		return nil, WrapProjectAccessError("open "+transactionDirectory, err)
+	}
+	defer directory.Close()
+	journal, err := openTransactionJournal(directory, pending.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer journal.Close()
+	manifest, err := loadRootJournal(journal, pending.ID)
+	if err != nil {
+		return nil, err
 	}
 	exclusion, receiptIgnore := manifest.exclusionRecoveryTargets()
 	var target string
@@ -321,13 +363,17 @@ func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
 		}
 	}
 	if target == "" {
-		return nil
+		return pending, nil
 	}
 	var policy string
 	if exclusion || receiptIgnore {
 		policy = " with tracking disabled"
 	}
-	return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, projectDirectory, policy)}
+	owner, err := filepath.Abs(project.Name())
+	if err != nil {
+		return nil, fmt.Errorf("locate the owning project before writing setup state: %w", err)
+	}
+	return nil, &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, owner, policy)}
 }
 
 const transactionClaimAttempts = 8

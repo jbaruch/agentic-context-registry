@@ -52,7 +52,7 @@ func TestEmptyPlanStillWritesState(t *testing.T) {
 	}
 }
 
-func TestRunStateFromRejectsConcurrentDependencyStateChange(t *testing.T) {
+func TestRealizationRejectsConcurrentDependencyStateChange(t *testing.T) {
 	project := t.TempDir()
 	expected := dependency.State{
 		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
@@ -71,10 +71,10 @@ func TestRunStateFromRejectsConcurrentDependencyStateChange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = NewService(noPackageLoader{}).RunStateFrom(context.Background(), project, expected, expected, nil, realize.ModeApply)
+	_, err = NewService(noPackageLoader{}).ApplyStateFromWithVendorTrees(context.Background(), project, expected, expected, nil, nil)
 	var changed *ConcurrentStateChangeError
 	if !errors.As(err, &changed) {
-		t.Fatalf("RunStateFrom() error = %v, want ConcurrentStateChangeError", err)
+		t.Fatalf("state publication error = %v, want ConcurrentStateChangeError", err)
 	}
 	loaded, loadErr := dependency.LoadState(project)
 	if loadErr != nil {

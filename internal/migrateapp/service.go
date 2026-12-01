@@ -247,7 +247,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}
 		}
 	}
-	existing, err := dependency.LoadState(projectDirectory)
+	existing, beforeFiles, err := dependency.LoadStateFiles(projectDirectory)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
@@ -451,7 +451,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			migrate.SortMigrationReport(&report)
 			return report, nil
 		}
-		applied, err := applyFinalization(ctx, projectDirectory, &desired, finalizePlan)
+		applied, err := applyFinalization(ctx, projectDirectory, beforeFiles, &desired, finalizePlan)
 		if err != nil {
 			// Do not present planned removals or re-anchors as completed
 			// finalization when the transaction returned an error.
@@ -534,12 +534,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report.Wrote = len(installs) != 0 || len(retirements) != 0 || applied.Plan.HasChanges()
 		if len(superseded) != 0 && !options.VendorUnmapped {
 			if err := service.removeVendors(projectDirectory, superseded); err != nil {
-				live, restoreErr := dependency.LoadState(projectDirectory)
-				if restoreErr == nil {
-					restore := existing
-					restore.Lock.Realization = live.Lock.Realization
-					_, restoreErr = service.realizer.RestoreStateFrom(ctx, projectDirectory, live, restore, desired.Project.Agents)
-				}
+				_, restoreErr := service.realizer.RestoreStateFrom(ctx, projectDirectory, applied, existing, desired.Project.Agents)
 				if restoreErr != nil {
 					return migrate.MigrationReport{}, errors.Join(err, fmt.Errorf("restore dependency state and realized outputs after superseded vendor removal failed: %w", restoreErr))
 				}

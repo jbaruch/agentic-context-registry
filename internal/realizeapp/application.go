@@ -163,28 +163,11 @@ func realizationError(err error, command cli.Command) error {
 	if errors.As(err, &tesslTarget) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "tessl_owned_target", Message: err.Error(), Cause: err}
 	}
-	var pending *realize.PendingTransactionError
-	var recovery *realize.RecoveryConflictError
-	var unsupported *realize.UnsupportedJournalVersionError
-	var busy *realize.TransactionBusyError
-	var unavailable *realize.TransactionLockUnavailableError
-	code := ""
-	switch {
-	case errors.As(err, &pending):
-		code = cli.CodePendingTransaction
-	case errors.As(err, &recovery):
-		code = cli.CodeRecoveryConflict
-	case errors.As(err, &unsupported):
-		code = cli.CodeUnsupportedJournalVersion
-	case errors.As(err, &busy):
-		code = cli.CodeTransactionBusy
-	case errors.As(err, &unavailable):
-		code = cli.CodeTransactionLockUnavailable
-	}
 	var gitMetadata *realize.GitMetadataError
 	gitActionable := errors.As(err, &gitMetadata)
-	if code != "" {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err, Actionable: gitActionable}
+	if transaction := dependency.StateTransactionCLIError(err); transaction != nil {
+		transaction.Actionable = gitActionable
+		return transaction
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {

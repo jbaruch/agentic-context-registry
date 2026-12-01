@@ -13,7 +13,12 @@ func TestLocalStateRejectsConcurrentProjectChange(t *testing.T) {
 	if _, err := service.InstallLocal(context.Background(), project, source, false); err != nil {
 		t.Fatal(err)
 	}
-	expected, err := LoadState(project)
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	expected, before, err := LoadRootStateFiles(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +28,7 @@ func TestLocalStateRejectsConcurrentProjectChange(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ProjectFilename), []byte(concurrent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err = writeExpectedState(project, expected, desired)
+	err = writeExpectedLocalState(t.Context(), root, before, desired)
 	if err == nil || !strings.Contains(err.Error(), "concurrently") {
 		t.Fatalf("concurrent write accepted: %v", err)
 	}

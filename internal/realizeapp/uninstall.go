@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -63,7 +65,12 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 	if err != nil {
 		return UninstallResult{}, err
 	}
-	state, err := dependency.LoadState(projectDirectory)
+	root, err := realize.OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	defer root.Close()
+	state, before, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return UninstallResult{}, err
 	}
@@ -88,15 +95,15 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 		var result UninstallResult
 		err := dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
 			var runErr error
-			result, runErr = service.uninstallState(ctx, projectDirectory, source, dryRun, scheme, state, pruned, removed)
+			result, runErr = service.uninstallState(ctx, root, before, source, dryRun, scheme, state, pruned, removed)
 			return runErr
 		})
 		return result, err
 	}
-	return service.uninstallState(ctx, projectDirectory, source, dryRun, scheme, state, pruned, removed)
+	return service.uninstallState(ctx, root, before, source, dryRun, scheme, state, pruned, removed)
 }
 
-func (service *Service) uninstallState(ctx context.Context, projectDirectory, source string, dryRun bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency) (UninstallResult, error) {
+func (service *Service) uninstallState(ctx context.Context, root *os.Root, before []realize.StateFile, source string, dryRun bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency) (UninstallResult, error) {
 	var vendorRemoval *realize.VendorTreeRemovalPlan
 	if scheme == dependency.SchemeVendor {
 		identity, err := dependency.ParseVendorSource(source)
@@ -104,7 +111,7 @@ func (service *Service) uninstallState(ctx context.Context, projectDirectory, so
 			return UninstallResult{}, err
 		}
 		vendorPath := fmt.Sprintf(".agents/vendor/%s/%s", identity.Workspace, identity.Package)
-		plan, err := realize.PlanVendorTreeRemoval(projectDirectory, vendorPath)
+		plan, err := realize.PlanVendorTreeRemoval(root.Name(), vendorPath)
 		if err != nil {
 			return UninstallResult{}, err
 		}
@@ -118,17 +125,21 @@ func (service *Service) uninstallState(ctx context.Context, projectDirectory, so
 	if len(agents) == 0 {
 		// Nothing selects an adapter and nothing was ever realized, so the prune
 		// is the whole operation and it reaches no network at all.
-		if err := service.settle(projectDirectory, pruned, dryRun); err != nil {
+		if dryRun {
+			return result, nil
+		}
+		published, err := service.settle(root, before, pruned)
+		if err != nil {
 			return UninstallResult{}, err
 		}
-		return result, service.applyVendorRemoval(ctx, projectDirectory, state, agents, vendorRemoval, dryRun)
+		return result, service.applyVendorRemoval(ctx, root, state, agents, vendorRemoval, dryRun, Result{publishedState: published})
 	}
 
 	mode := realize.ModeApply
 	if dryRun {
 		mode = realize.ModeDryRun
 	}
-	realized, err := service.RunStateFrom(ctx, projectDirectory, state, pruned, agents, mode)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, true, nil)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
@@ -138,36 +149,23 @@ func (service *Service) uninstallState(ctx context.Context, projectDirectory, so
 	}
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()
-	if realized.Plan.HasChanges() {
-		// The engine's transactional finalizer already wrote the pruned state
-		// alongside the next ownership ledger.
-		return result, service.applyVendorRemoval(ctx, projectDirectory, state, agents, vendorRemoval, dryRun)
-	}
-	if err := service.settle(projectDirectory, pruned, dryRun); err != nil {
-		return UninstallResult{}, err
-	}
-	return result, service.applyVendorRemoval(ctx, projectDirectory, state, agents, vendorRemoval, dryRun)
+	// The engine's finalizer already settled the pruned state.
+	return result, service.applyVendorRemoval(ctx, root, state, agents, vendorRemoval, dryRun, realized)
 }
 
-func (service *Service) applyVendorRemoval(ctx context.Context, projectDirectory string, state dependency.State, agents []string, plan *realize.VendorTreeRemovalPlan, dryRun bool) error {
+func (service *Service) applyVendorRemoval(ctx context.Context, root *os.Root, state dependency.State, agents []string, plan *realize.VendorTreeRemovalPlan, dryRun bool, forward Result) error {
 	if plan == nil || dryRun {
 		return nil
 	}
-	removeErr := service.removeVendorTree(projectDirectory, *plan)
+	removeErr := service.removeVendorTree(root.Name(), *plan)
 	if removeErr == nil {
 		return nil
 	}
 	var restoreErr error
 	if len(agents) == 0 {
-		restoreErr = service.persistState(projectDirectory, state)
+		_, restoreErr = service.settle(root, forward.publishedState, state)
 	} else {
-		var live dependency.State
-		live, restoreErr = dependency.LoadState(projectDirectory)
-		if restoreErr == nil {
-			restore := state
-			restore.Lock.Realization = live.Lock.Realization
-			_, restoreErr = service.RestoreStateFrom(ctx, projectDirectory, live, restore, agents)
-		}
+		_, restoreErr = service.restoreRootStateFrom(ctx, root, forward, state, agents)
 	}
 	if restoreErr != nil {
 		restoreErr = fmt.Errorf("restore dependency state and realized outputs after vendor removal failed: %w", restoreErr)
@@ -175,14 +173,12 @@ func (service *Service) applyVendorRemoval(ctx context.Context, projectDirectory
 	return errors.Join(removeErr, restoreErr)
 }
 
-// settle persists the pruned state when the realization pass planned no change
-// and therefore never reached the engine's finalizer. A dry run writes nothing,
-// including no state write.
-func (service *Service) settle(projectDirectory string, pruned dependency.State, dryRun bool) error {
-	if dryRun {
-		return nil
+// settle persists dependency state when there are no agents to realize.
+func (service *Service) settle(root *os.Root, before []realize.StateFile, state dependency.State) ([]realize.StateFile, error) {
+	if policy, persist := freshness.Resolve(state.Project.Freshness, "", false); persist {
+		state.Project.Freshness = string(policy)
 	}
-	return service.persistState(projectDirectory, pruned)
+	return service.writeState(root, before, state)
 }
 
 // coveredAgents is the sorted union of the agents agents.yaml selects and every

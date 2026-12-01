@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Exercise the actual no-agent Uninstall caller. Its state writer is the
@@ -69,27 +70,28 @@ func TestLocalRemovalAbsentAuthorization(t *testing.T) {
 				}
 				service := NewService(resolver)
 				installed, pruned := false, false
-				service.writeState = func(root string, state dependency.State) error {
+				service.writeState = func(root *os.Root, expected []realize.StateFile, state dependency.State) ([]realize.StateFile, error) {
 					if interleave {
 						if _, err := installer.InstallLocal(ctx, project, source, false); err != nil {
-							return err
+							return nil, err
 						}
 						installed = true
 						// Prove the install finished before the stale prune, not afterward.
 						pkg, cleanup, err := resolver.MaterializeLockedAt(ctx, project, before.Lock.Dependencies[0])
 						_ = pkg
 						if err != nil {
-							return err
+							return nil, err
 						}
 						if err := cleanup(); err != nil {
-							return err
+							return nil, err
 						}
 					}
-					if err := dependency.WriteState(root, state); err != nil {
-						return err
+					published, err := dependency.WriteRootStateFrom(root, expected, state)
+					if err != nil {
+						return nil, err
 					}
 					pruned = true
-					return nil
+					return published, nil
 				}
 				_, removeErr := service.Uninstall(ctx, project, "github:owner/plugin", false)
 				after, err := dependency.LoadState(project)

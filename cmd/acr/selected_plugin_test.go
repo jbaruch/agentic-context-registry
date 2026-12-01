@@ -489,12 +489,169 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	}
 	late.assertUnchanged(interrupted, "selected first install when a journal appeared during resolution")
 
-	t.Run("project configured during resolution", func(t *testing.T) {
+	const native = "unrelated native output\n"
+	const journalPath = transactionDir + "/native-pending/manifest.json"
+	disjoint := fmt.Sprintf(`{"schemaVersion":1,"id":"native-pending","entries":[{"path":"native.txt","afterExists":true,"afterHash":"sha256:%x","afterMode":416}]}`,
+		sha256.Sum256([]byte(native)))
+	putDisjoint := func(t *testing.T, project *journeyProject) {
+		t.Helper()
+		reverify2Put(t, project.root, "native.txt", native, 0o640)
+		reverify2Put(t, project.root, journalPath, disjoint, 0o640)
+		reverify2Put(t, project.root, claimPath, "borrowed claim\n", 0o640)
+		reverify2Put(t, project.root, transactionDir+"/.staging-borrowed/marker", "borrowed staging\n", 0o640)
+	}
+	checkDisjointRefusal := func(t *testing.T, project *journeyProject, message string) {
+		t.Helper()
+		for _, part := range []string{transactionDir + "/native-pending", project.root, "wrote no project state", "'acr realize' without --track", "retry the same install"} {
+			if !strings.Contains(message, part) {
+				t.Fatalf("disjoint refusal missing %q: %s", part, message)
+			}
+		}
+	}
+	for _, duringFetch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disjoint journal during fetch=%t", duringFetch), func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			var snapshot map[string]string
+			var refused journeyRun
+			if duringFetch {
+				refused = runSelectedInstallWithObserver(t, project, source+"#alpha", cli.ExitOperational, func(request *http.Request) {
+					if request.URL.Host == journeyCodeloadHost {
+						putDisjoint(t, project)
+						snapshot = project.snapshot()
+					}
+				})
+			} else {
+				putDisjoint(t, project)
+				checkMissing(t, project)
+				snapshot = project.snapshot()
+				text := project.run(cli.ExitOperational, install[:len(install)-1]...)
+				checkDisjointRefusal(t, project, text.stderr)
+				refused = project.run(cli.ExitOperational, install...)
+			}
+			diagnostic := journeyError(t, refused.stderr)
+			if snapshot == nil || diagnostic["code"] != cli.CodePendingTransaction {
+				t.Fatalf("selected first install did not defer to the disjoint journal's owner: %s", refused.stderr)
+			}
+			checkDisjointRefusal(t, project, diagnostic["message"].(string))
+			project.assertUnchanged(snapshot, "selected install beside a disjoint journal")
+			github.ResetRequests()
+			recovered := project.run(cli.ExitOperational, "realize", "--json")
+			status, _ := journeyEnvelope(t, recovered.stderr)["result"].(map[string]any)
+			if status["rolledBack"] != true || len(github.Requests()) != 0 {
+				t.Fatalf("owner did not recover the journal offline: %s", recovered.stderr)
+			}
+			assertProjectAbsent(t, project, "native.txt")
+			assertProjectAbsent(t, project, journalPath)
+			project.run(0, install...)
+			project.run(0, "realize")
+			got := readProjectFile(t, project, "AGENTS.md")
+			if !strings.Contains(got, "alpha 1.0.0\n") || strings.Contains(got, "beta 1.0.0\n") || strings.Contains(got, "root 1.0.0\n") {
+				t.Fatalf("owner retry did not realize only alpha: %s", got)
+			}
+		})
+	}
+
+	t.Run("ordinary setup leaves a disjoint journal alone", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"init", "--agent", "codex", "--freshness", "none", "--non-interactive"},
+			{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive"},
+		} {
+			project := newJourneyProject(t, github)
+			putDisjoint(t, project)
+			project.run(0, args...)
+			assertProjectFile(t, project, "native.txt", native, 0o640)
+			assertProjectFile(t, project, journalPath, disjoint, 0o640)
+			assertProjectFile(t, project, claimPath, "borrowed claim\n", 0o640)
+			assertProjectFile(t, project, transactionDir+"/.staging-borrowed/marker", "borrowed staging\n", 0o640)
+		}
+	})
+
+	t.Run("idle claim and staging do not occupy the journal slot", func(t *testing.T) {
+		project := newJourneyProject(t, github)
+		reverify2Put(t, project.root, claimPath, "borrowed claim\n", 0o640)
+		reverify2Put(t, project.root, transactionDir+"/.staging-borrowed/marker", "borrowed staging\n", 0o640)
+		project.run(0, install...)
+		assertProjectFile(t, project, claimPath, "borrowed claim\n", 0o640)
+		assertProjectFile(t, project, transactionDir+"/.staging-borrowed/marker", "borrowed staging\n", 0o640)
+	})
+
+	t.Run("a configured install cannot acknowledge another writer's images", func(t *testing.T) {
+		project := newJourneyProject(t, github)
+		project.run(0, install...)
+		lockBody := readProjectFile(t, project, dependency.LockFilename)
+		root, err := os.OpenRoot(project.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		release, err := realize.ClaimRootStateMutation(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if release != nil {
+				if err := release(); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+		assertBusy := func(args ...string) {
+			t.Helper()
+			snapshot := project.snapshot()
+			refused := project.run(cli.ExitOperational, append(args, "--json")...)
+			if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy {
+				t.Fatalf("configured install ignored the publication claim: %s", refused.stderr)
+			}
+			project.assertUnchanged(snapshot, "configured install with a held claim")
+		}
+		assertBusy("install", source+"#alpha", "--if-missing")
+		if err := root.Remove(dependency.LockFilename); err != nil {
+			t.Fatal(err)
+		}
+		assertBusy("install", source+"#beta")
+		assertBusy("install", source+"#beta", "--if-missing")
+		if err := root.WriteFile(dependency.LockFilename, []byte(lockBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err = release()
+		release = nil
+		if err != nil {
+			t.Fatal(err)
+		}
+		project.run(0, "install", source+"#beta", "--if-missing")
+		if state := loadJourneyState(t, project); len(state.Project.Dependencies) != 2 || len(state.Lock.Dependencies) != 2 {
+			t.Fatalf("acknowledged retry did not retain both dependency rows: %#v", state)
+		}
+	})
+
+	t.Run("lock edit during first-install resolution", func(t *testing.T) {
+		project := newJourneyProject(t, github)
+		reverify2Put(t, project.root, dependency.LockFilename, "schemaVersion: 2\n# Existing lock.\n", 0o640)
+		var edited map[string]string
+		refused := runSelectedInstallWithObserver(t, project, source+"#alpha", cli.ExitOperational, func(request *http.Request) {
+			if request.URL.Host == journeyCodeloadHost {
+				if err := os.Chmod(project.path(dependency.LockFilename), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				edited = project.snapshot()
+			}
+		})
+		if edited == nil || !strings.Contains(refused.stderr, "state changed concurrently at "+dependency.LockFilename) {
+			t.Fatalf("selected commit ignored a changed lock mode: %s", refused.stderr)
+		}
+		project.assertUnchanged(edited, "first install with an edited lock")
+	})
+
+	t.Run("a competing install publishes during resolution", func(t *testing.T) {
 		project := newJourneyProject(t, github)
 		var configured map[string]string
 		refused := runSelectedInstallWithObserver(t, project, source+"#alpha", cli.ExitOperational, func(request *http.Request) {
 			if request.URL.Host == journeyCodeloadHost {
-				reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [cursor]\nfreshness: none\n", 0o640)
+				project.run(0, "install", source+"#beta", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+				reverify2Put(t, project.root, dependency.LockFilename, readProjectFile(t, project, dependency.LockFilename)+"# Keep this comment.\n", 0o640)
+				if err := os.Chmod(project.path(dependency.LockFilename), 0o640); err != nil {
+					t.Fatal(err)
+				}
 				configured = project.snapshot()
 			}
 		})
@@ -502,6 +659,16 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 			t.Fatalf("selected first install did not report the changed project: %s", refused.stderr)
 		}
 		project.assertUnchanged(configured, "selected first install after project state changed")
+		project.run(0, install...)
+		state := loadJourneyState(t, project)
+		if len(state.Project.Dependencies) != 2 || len(state.Lock.Dependencies) != 2 {
+			t.Fatalf("retry dropped a declaration or lock row: %#v", state)
+		}
+		for i, selector := range []string{"#alpha", "#beta"} {
+			if state.Project.Dependencies[i].Source != source+selector || state.Lock.Dependencies[i].Source != source+selector {
+				t.Fatalf("retry did not preserve the matching sibling rows: %#v", state)
+			}
+		}
 	})
 
 	recovered := project.run(cli.ExitOperational, "realize", "--json")

@@ -175,6 +175,8 @@ ACR leaves Git exclusions, any existing ignore blocks, and the Git index unchang
 
 A setup write from `acr init` or first install refuses if a pending transaction owns `agents.yaml` or `.agents/registry.lock`, even when tracking is already enabled. A setup write with `--track` also refuses if the transaction may restore the Git exclusion file or the local receipt ignore rule. Run `acr realize` without `--track` in the owning project, then retry setup. Keep tracking disabled during recovery only if the pending transaction may restore the exclusion file or ignore rule. Dry runs and unchanged selections write nothing and do not take the claim.
 
+A first install with an explicit plugin selector such as `github:owner/repo#plugin` journals the agent selection, dependency declaration, and lock together. If resolution succeeds but a disjoint journal already occupies the transaction slot, the install reports `pending_transaction` without writing project state. Run plain `acr realize` without `--track` in the owning checkout, then retry the same install. Ordinary init and an unqualified first install can still proceed beside a disjoint journal.
+
 When `acr realize` rolls back a pending transaction before planning, it reports the rollback separately from realization. In JSON, `result.rolledBack: true` means rollback completed, even if realization then fails. If rollback leaves no agents configured, realization exits `1` with `realization_failed`. Retry your original setup command without editing project state or supplying a temporary agent to `acr realize`.
 
 1. Review `agents.yaml`, `.agents/registry.lock`, all paths in the lock's `realization.targets` (also listed by `acr verify --json`), and any tracked changes outside the new inventory.
