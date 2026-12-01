@@ -162,8 +162,26 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 		t.Fatalf("child returned %v", e)
 	}
 	review6Binary := localCallerBinary(t)
-	for _, mode := range []string{"pending-bare", "pending-guard", "no-pending", "reconcile", "freshness", "github", "if-missing", "dry-run", "no-change", "explicit-repair"} {
-		t.Run(mode, func(t *testing.T) {
+	const journal = ".agents/.acr-transactions/review6-interrupted-removal"
+	for _, tc := range []struct {
+		name         string
+		interrupt    bool
+		editGuidance bool
+	}{
+		{name: "pending-bare", interrupt: true, editGuidance: true},
+		{name: "pending-guard", interrupt: true, editGuidance: true},
+		{name: "no-pending", editGuidance: true},
+		{name: "reconcile", interrupt: true, editGuidance: true},
+		{name: "freshness", interrupt: true, editGuidance: true},
+		{name: "github", interrupt: true, editGuidance: true},
+		{name: "if-missing", interrupt: true, editGuidance: true},
+		{name: "dry-run", interrupt: true, editGuidance: true},
+		{name: "settled-no-change"},
+		{name: "interrupted-no-change", interrupt: true},
+		{name: "interrupted-no-change-cli", interrupt: true},
+		{name: "explicit-repair", interrupt: true, editGuidance: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			p, s, svc, _ := localFixture(t)
 			ctx := context.Background()
 			if _, e := svc.InstallLocal(ctx, p, s, false); e != nil {
@@ -184,7 +202,7 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 			if _, e = svc.InstallLocal(ctx, p, other, false); e != nil {
 				t.Fatal(e)
 			}
-			if mode != "no-pending" {
+			if tc.interrupt {
 				child := exec.Command(os.Args[0], "-test.run=^TestLocalImplicitRecoveryCallers$")
 				child.Env = append(os.Environ(), "REVIEW6_CRASH=1", "REVIEW6_PROJECT="+p)
 				out, e := child.CombinedOutput()
@@ -193,7 +211,7 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 					t.Fatalf("child: %s %v", out, e)
 				}
 			}
-			if mode != "no-change" {
+			if tc.editGuidance {
 				if e = os.WriteFile(filepath.Join(other, "guidance.md"), []byte("changed B\n"), 0644); e != nil {
 					t.Fatal(e)
 				}
@@ -201,12 +219,31 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 			before := localRecoveryTree(t, p)
 			sourceBefore := localRecoveryTree(t, s)
 			otherBefore := localRecoveryTree(t, other)
+			if _, present := before[filepath.FromSlash(journal)]; present != tc.interrupt {
+				t.Fatalf("removal journal present = %v, want %v", present, tc.interrupt)
+			}
+			var committed []LockedDependency
+			if tc.name == "settled-no-change" {
+				state, err := LoadState(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				committed = state.Lock.Dependencies
+				_, hasPlugin := findLock(committed, "github:owner/plugin")
+				_, hasOther := findLock(committed, "github:owner/other")
+				if len(committed) != 2 || !hasPlugin || !hasOther {
+					t.Fatalf("expected both installed sources in the committed lock, got %+v", committed)
+				}
+			}
+			var result ChangeResult
 			var out []byte
-			switch mode {
+			switch tc.name {
 			case "pending-guard":
 				e = AuthorizeLocalRecovery(p)
-			case "reconcile", "dry-run", "no-change":
-				_, e = svc.Reconcile(ctx, p, mode == "dry-run")
+			case "reconcile", "dry-run", "settled-no-change", "interrupted-no-change":
+				result, e = svc.Reconcile(ctx, p, tc.name == "dry-run")
+			case "interrupted-no-change-cli":
+				out, e = exec.Command(review6Binary, "install", "--json", "--project", p).Output()
 			case "explicit-repair":
 				_, e = svc.InstallLocal(ctx, p, other, false)
 			case "freshness":
@@ -215,50 +252,69 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 				commit := strings.Repeat("a", 40)
 				remote := &fakeGitHub{latest: Release{ID: 7, Tag: "v1.0.0"}, commits: map[string]string{"v1.0.0": commit}, archives: map[string][]byte{commit: packageArchiveFor(t, "owner/release", "1.0.0", "release\n")}}
 				remoteService := NewService(NewResolver(remote))
-				if mode == "github" {
+				if tc.name == "github" {
 					_, e = remoteService.Install(ctx, p, "github:owner/release", "latest", DowngradeUnset, false)
 				} else {
 					_, e = remoteService.InstallIfMissing(ctx, p, "github:owner/release", "latest", false)
 				}
-			default:
+			case "pending-bare", "no-pending":
 				out, e = exec.Command(review6Binary, "install", "--project", p).CombinedOutput()
 			}
 			after := localRecoveryTree(t, p)
 			changed := !reflect.DeepEqual(before, after)
-			t.Logf("mode=%s err=%v out=%s changed=%v", mode, e, out, changed)
 			if !reflect.DeepEqual(sourceBefore, localRecoveryTree(t, s)) || !reflect.DeepEqual(otherBefore, localRecoveryTree(t, other)) {
 				t.Fatal("source changed")
 			}
-			if mode == "no-pending" || mode == "explicit-repair" {
+			if tc.name == "no-pending" || tc.name == "explicit-repair" {
 				if e != nil || !changed {
-					t.Fatal("ordinary refresh control failed")
-				}
-				return
-			}
-			if mode == "dry-run" || mode == "no-change" {
-				if e != nil || changed {
-					t.Fatalf("read-only/no-op changed=%v err=%v", changed, e)
-				}
-				return
-			}
-			if e == nil {
-				t.Fatal("pending unauthorized control unexpectedly succeeded")
-			}
-			code := "local_source_unauthorized"
-			if mode == "freshness" {
-				code = "freshness_update_failed"
-			}
-			if !strings.Contains(e.Error()+string(out), code) {
-				t.Fatalf("wrong refusal: %v %s", e, out)
-			}
-			if mode == "pending-guard" {
-				if changed || !strings.Contains(e.Error(), "local_source_unauthorized") {
-					t.Fatal("guard control failed")
+					t.Fatalf("refresh changed project = %v, err = %v, output = %s", changed, e, out)
 				}
 				return
 			}
 			if changed {
-				t.Error("bare install changed project/journal before refusing unauthorized recovered state")
+				t.Error("caller changed project or journal")
+			}
+			switch tc.name {
+			case "dry-run":
+				if e != nil {
+					t.Fatalf("dry-run: %v", e)
+				}
+			case "settled-no-change":
+				if e != nil || result.Changed || !reflect.DeepEqual(result.Dependencies, committed) {
+					t.Fatalf("settled reconcile = %+v, %v; want unchanged with committed rows %+v", result, e, committed)
+				}
+			case "interrupted-no-change":
+				var conflict *realize.RecoveryConflictError
+				if !errors.As(e, &conflict) || !strings.Contains(e.Error(), ProjectFilename) || !strings.Contains(e.Error(), journal) {
+					t.Fatalf("expected recovery conflict naming %s and %s, got %v", ProjectFilename, journal, e)
+				}
+				if !reflect.DeepEqual(result, ChangeResult{}) {
+					t.Fatalf("interrupted reconcile returned %+v, want zero ChangeResult", result)
+				}
+			case "interrupted-no-change-cli":
+				var exit *exec.ExitError
+				if !errors.As(e, &exit) || exit.ExitCode() != 1 || len(out) != 0 {
+					t.Fatalf("bare install --json: err = %v, stdout = %q; want exit 1 and empty stdout", e, out)
+				}
+				var refusal struct {
+					Error  struct{ Code, Message string }
+					Result any
+				}
+				if err := json.Unmarshal(exit.Stderr, &refusal); err != nil {
+					t.Fatalf("invalid JSON on stderr: %v: %s", err, exit.Stderr)
+				}
+				if refusal.Result != nil || refusal.Error.Code != "recovery_conflict" ||
+					!strings.Contains(refusal.Error.Message, ProjectFilename) || !strings.Contains(refusal.Error.Message, journal) {
+					t.Fatalf("unexpected bare install refusal: %s", exit.Stderr)
+				}
+			default:
+				code := "local_source_unauthorized"
+				if tc.name == "freshness" {
+					code = "freshness_update_failed"
+				}
+				if e == nil || !strings.Contains(e.Error()+string(out), code) {
+					t.Fatalf("expected %s refusal, got %v %s", code, e, out)
+				}
 			}
 		})
 	}
