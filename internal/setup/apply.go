@@ -8,19 +8,22 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Selection is the answered init selection.
 type Selection struct {
 	Agents    []string
 	Freshness string
+	Track     bool
 }
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed   bool     `json:"changed"`
-	Agents    []string `json:"agents"`
-	Freshness string   `json:"freshness"`
+	Changed       bool     `json:"changed"`
+	Agents        []string `json:"agents"`
+	Freshness     string   `json:"freshness"`
+	TrackRealized bool     `json:"track_realized,omitempty"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -52,23 +55,44 @@ func Stored(root string) (Selection, error) {
 // every other field — dependencies, holds, and unknown top-level keys other
 // owners add — is preserved. Re-applying the same selection reports no change
 // and writes nothing, and a dry run never writes.
-func Apply(root string, selection Selection, dryRun bool) (Result, error) {
+func Apply(root string, selection Selection, dryRun bool) (result Result, err error) {
 	state, err := dependency.LoadState(root)
 	if err != nil {
 		return Result{}, err
 	}
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
-	result := Result{
-		Changed:   !reflect.DeepEqual(state.Project.Agents, agents) || state.Project.Freshness != selection.Freshness,
-		Agents:    agents,
-		Freshness: selection.Freshness,
+	selectionResult := func(project dependency.Project) Result {
+		return Result{
+			Changed:       !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Agents:        agents,
+			Freshness:     selection.Freshness,
+			TrackRealized: selection.Track || project.TrackRealized,
+		}
 	}
+	result = selectionResult(state.Project)
 	if !result.Changed || dryRun {
+		return result, nil
+	}
+	release, err := realize.ClaimSetupMutation(root, selection.Track)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	// Realization may have changed the stored state before we claimed it.
+	state, err = dependency.LoadState(root)
+	if err != nil {
+		return Result{}, err
+	}
+	result = selectionResult(state.Project)
+	if !result.Changed {
 		return result, nil
 	}
 	state.Project.Agents = agents
 	state.Project.Freshness = selection.Freshness
+	if selection.Track {
+		state.Project.EnableTrackedRealization()
+	}
 	if err := dependency.WriteState(root, state); err != nil {
 		return Result{}, err
 	}

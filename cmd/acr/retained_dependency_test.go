@@ -56,6 +56,9 @@ func TestJourneyMigrationRetainsUnrelatedACRDependency(t *testing.T) {
 
 	project.run(0, mapping...)
 	migrated := loadJourneyState(t, project)
+	if lock := readProjectText(t, project.root, dependency.LockFilename); !strings.HasPrefix(lock, "schemaVersion: 3\n") || strings.Contains(lock, "realizationHash:") {
+		t.Fatal("ordinary vendor migration did not keep a version 3 lock without a digest")
+	}
 	if got := journeyDeclaration(t, migrated, unrelated.source); !reflect.DeepEqual(got, declaredBefore) {
 		t.Fatalf("declaration for %s = %#v, want %#v", unrelated.source, got, declaredBefore)
 	}

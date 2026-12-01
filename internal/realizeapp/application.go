@@ -36,6 +36,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
+	case cli.CommandVerify:
+		return verify(invocation.ProjectDirectory)
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandPrepareExclusion:
@@ -52,11 +54,26 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
-	result, err := application.service.Run(ctx, invocation.ProjectDirectory, invocation.Agents, mode)
+	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track)
+	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
-		return cli.Result{}, realizationError(err, invocation.Command)
+		var output cli.Result
+		if result.RolledBack {
+			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}
+			if errors.Is(err, errNoAgentsSelected) {
+				return output, cli.NewActionableError(cli.Error{
+					ExitCode: cli.ExitOperational, Code: "realization_failed", Cause: err,
+					Message: "Realization did not run because no agents are configured. Retry your original setup command.",
+				})
+			}
+		}
+		return output, realizationError(err, invocation.Command)
 	}
-	return cli.Result{Message: realizationMessage(mode, result), Value: result, Notices: realizationNotices(result.Notices)}, nil
+	message := realizationMessage(mode, result)
+	if result.RolledBack {
+		message = rollbackMessage + "\n" + message
+	}
+	return cli.Result{Message: message, Value: result, Notices: realizationNotices(result.Notices)}, nil
 }
 
 // uninstall refuses a malformed SOURCE at the command boundary, where an

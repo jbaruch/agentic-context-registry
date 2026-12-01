@@ -38,10 +38,16 @@ const (
 	SharedSkillsSchemaVersion = 4
 	// LocalSchemaVersion records machine-authorized local directories.
 	LocalSchemaVersion = 5
+	// RealizationHashLockSchemaVersion is the first lock version that stores
+	// the digest for offline verification of a complete tracked realization.
+	RealizationHashLockSchemaVersion = 6
 	// Project-only adapter versions: the lock does not store adapter selections.
 	antigravitySchemaVersion = 6
 	grokSchemaVersion        = 7
-	RequestedLocal           = "local"
+	// TrackedRealizationSchemaVersion makes older clients refuse the opt-in
+	// instead of treating it as an unknown key and writing exclusions.
+	TrackedRealizationSchemaVersion = 8
+	RequestedLocal                  = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -54,8 +60,15 @@ type Project struct {
 	Agents        []string       `yaml:"agents,omitempty" json:"agents,omitempty"`
 	Freshness     string         `yaml:"freshness,omitempty" json:"freshness,omitempty"`
 	SharedSkills  bool           `yaml:"sharedSkills,omitempty" json:"sharedSkills,omitempty"`
+	TrackRealized bool           `yaml:"track_realized,omitempty" json:"track_realized,omitempty"`
 	Dependencies  []Declaration  `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 	Extra         map[string]any `yaml:",inline" json:"-"`
+}
+
+// EnableTrackedRealization records the opt-in and stamps its project format.
+func (project *Project) EnableTrackedRealization() {
+	project.TrackRealized = true
+	project.SchemaVersion = TrackedRealizationSchemaVersion
 }
 
 // Declaration records one requested GitHub dependency policy. A non-nil Hold
@@ -71,10 +84,38 @@ type Declaration struct {
 // Lockfile records immutable resolutions separately from requested policy.
 // Extra top-level fields are preserved for realization ownership metadata.
 type Lockfile struct {
-	SchemaVersion int                `yaml:"schemaVersion" json:"schemaVersion"`
-	Dependencies  []LockedDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
-	Realization   map[string]any     `yaml:"realization,omitempty" json:"realization,omitempty"`
-	Extra         map[string]any     `yaml:",inline" json:"-"`
+	SchemaVersion   int                `yaml:"schemaVersion" json:"schemaVersion"`
+	Dependencies    []LockedDependency `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
+	Realization     map[string]any     `yaml:"realization,omitempty" json:"realization,omitempty"`
+	RealizationHash string             `yaml:"realizationHash,omitempty" json:"realizationHash,omitempty"`
+	Extra           map[string]any     `yaml:",inline" json:"-"`
+}
+
+// UnmarshalYAML rejects a digest under an older on-disk stamp before migration
+// can normalize the version. An explicit blank or null is not an omitted key.
+func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
+	type wireLock Lockfile
+	if err := node.Decode((*wireLock)(lock)); err != nil {
+		return err
+	}
+	if lock.RealizationHash == "" {
+		var fields struct {
+			RealizationHash yaml.Node `yaml:"realizationHash"`
+		}
+		if err := node.Decode(&fields); err != nil {
+			return err
+		}
+		if fields.RealizationHash.IsZero() {
+			return nil
+		}
+	}
+	if lock.SchemaVersion < RealizationHashLockSchemaVersion {
+		return fmt.Errorf("%s records realizationHash under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the lock", LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion)
+	}
+	if lock.RealizationHash == "" {
+		return fmt.Errorf("invalid %s realizationHash; remove the empty field and run a full 'acr realize' to record it again", LockFilename)
+	}
+	return nil
 }
 
 // LockedDependency is one reproducible package resolution.
@@ -423,11 +464,19 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, grokSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, CurrentSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion); err != nil {
 		return err
+	}
+	if lock.RealizationHash != "" {
+		if !contentHashPattern.MatchString(lock.RealizationHash) {
+			return fmt.Errorf("invalid %s realizationHash; remove the invalid field and run a full 'acr realize' to record it again", LockFilename)
+		}
+		if len(lock.Realization) == 0 {
+			return fmt.Errorf("%s realizationHash requires realization; restore the reviewed lock or remove the hash and run a full 'acr realize'", LockFilename)
+		}
 	}
 	if _, err := realize.DecodeLedger(lock.Realization); err != nil {
 		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)

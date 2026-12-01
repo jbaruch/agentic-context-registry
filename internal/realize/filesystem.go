@@ -120,7 +120,7 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return fileSnapshot{}, fmt.Errorf("target %q must be a regular file, not a symlink or special file", filename)
 	}
-	file, err := root.Open(filename)
+	file, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fileSnapshot{}, fmt.Errorf("open %q: %w", filename, err)
 	}
@@ -161,6 +161,40 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 		return fileSnapshot{}, fmt.Errorf("target %q changed while being read; keep it stable and retry", filename)
 	}
 	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation}, nil
+}
+
+// VerifyLedgerFiles checks all committed inventory entries using the same
+// bounded, rooted snapshots as the planner. Git carries the owner executable
+// bit, not the other permission bits.
+func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
+	if err := ValidateLedger(ledger); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(projectDirectory)
+	if err != nil {
+		return WrapProjectAccessError(projectDirectory, "open project directory for verification", err)
+	}
+	defer root.Close()
+	for _, target := range ledger.Targets {
+		if target.Owner != OwnerCoordinator {
+			if err := ValidateTargetLocation(root, target.Path); err != nil {
+				return err
+			}
+		}
+		snapshot, err := snapshotFile(root, target.Path)
+		if err != nil {
+			return err
+		}
+		switch {
+		case !snapshot.exists:
+			return fmt.Errorf("realized file %q is missing", target.Path)
+		case snapshot.hash != target.OutputHash:
+			return fmt.Errorf("realized file %q differs from its recorded SHA-256", target.Path)
+		case uint32(snapshot.mode)&0o100 != target.Mode&0o100:
+			return fmt.Errorf("realized file %q differs from its recorded executable mode", target.Path)
+		}
+	}
+	return nil
 }
 
 // Sync only the regular file that supplied the verified bytes and mode.

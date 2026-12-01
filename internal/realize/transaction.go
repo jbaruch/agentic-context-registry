@@ -138,7 +138,7 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 		return Plan{}, err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
+	if _, err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
 		return Plan{}, err
 	}
 	if err := cleanStagingTransactions(projectDirectory); err != nil {

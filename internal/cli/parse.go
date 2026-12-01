@@ -14,6 +14,7 @@ type commandSpec struct {
 	minimumArguments    int
 	maximumArguments    int
 	allowDryRun         bool
+	allowTrack          bool
 	allowNonInteractive bool
 	allowAgents         bool
 	allowFreshness      bool
@@ -32,6 +33,7 @@ var commandOrder = []Command{
 	CommandInit,
 	CommandInstall,
 	CommandRealize,
+	CommandVerify,
 	CommandList,
 	CommandOutdated,
 	CommandFreshness,
@@ -61,9 +63,10 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandInit: {
 		command:             CommandInit,
-		usage:               "acr init [--agent NAME] [--freshness POLICY] [--non-interactive] [--dry-run]",
+		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]",
 		summary:             "Initialize project agent configuration",
 		allowDryRun:         true,
+		allowTrack:          true,
 		allowNonInteractive: true,
 		allowAgents:         true,
 		allowFreshness:      true,
@@ -81,10 +84,16 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandRealize: {
 		command:     CommandRealize,
-		usage:       "acr realize [--agent NAME] [--dry-run]",
+		usage:       "acr realize [--agent NAME | --track] [--dry-run]",
 		summary:     "Realize locked packages into native agent layouts",
 		allowDryRun: true,
+		allowTrack:  true,
 		allowAgents: true,
+	},
+	CommandVerify: {
+		command: CommandVerify,
+		usage:   "acr verify",
+		summary: "Verify tracked realization files offline",
 	},
 	CommandList: {
 		command: CommandList,
@@ -167,6 +176,7 @@ type parsedFlags struct {
 	output            OutputFormat
 	projectDirectory  string
 	dryRun            bool
+	track             bool
 	nonInteractive    bool
 	agents            []string
 	freshness         FreshnessPolicy
@@ -196,12 +206,16 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	if len(positionals) < spec.minimumArguments || len(positionals) > spec.maximumArguments {
 		return Invocation{}, false, usageError("usage: %s", spec.usage)
 	}
+	if command == CommandRealize && flags.track && len(flags.agents) != 0 {
+		return Invocation{}, false, usageError("--track requires a full realization; remove --agent")
+	}
 
 	invocation := Invocation{
 		Command:           command,
 		ProjectDirectory:  flags.projectDirectory,
 		Output:            flags.output,
 		DryRun:            flags.dryRun,
+		Track:             flags.track,
 		NonInteractive:    flags.nonInteractive,
 		IfMissing:         flags.ifMissing,
 		Agents:            flags.agents,
@@ -512,6 +526,14 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--dry-run does not accept a value; remove the value")
 			}
 			flags.dryRun = true
+		case "--track":
+			if !spec.allowTrack {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			if hasInlineValue {
+				return parsedFlags{}, nil, usageError("--track does not accept a value; remove the value")
+			}
+			flags.track = true
 		case "--non-interactive":
 			if !spec.allowNonInteractive {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -742,6 +764,9 @@ func helpFor(command Command) string {
 	builder.WriteString("  --project PATH      Use PATH as the project directory (default .)\n")
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
+	}
+	if spec.allowTrack {
+		builder.WriteString("  --track             Opt into committing realized files; never stage files automatically\n")
 	}
 	if spec.allowNonInteractive {
 		builder.WriteString("  --non-interactive   Never prompt for input\n")

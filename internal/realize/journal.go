@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -161,19 +162,27 @@ type transactionClaim struct {
 // pending journal. Application services call it before loading dependency
 // state so a half-written registry.lock never becomes planning input.
 func RecoverTransactions(ctx context.Context, projectDirectory string) error {
+	_, err := RecoverTransactionsWithStatus(ctx, projectDirectory)
+	return err
+}
+
+// RecoverTransactionsWithStatus also reports whether a pending journal was
+// rolled back, independently of subsequent cleanup errors.
+func RecoverTransactionsWithStatus(ctx context.Context, projectDirectory string) (rolledBack bool, err error) {
 	return recoverTransactionsWithOps(ctx, projectDirectory, nil)
 }
 
-func recoverTransactionsWithOps(ctx context.Context, projectDirectory string, ops *transactionClaimOps) (err error) {
+func recoverTransactionsWithOps(ctx context.Context, projectDirectory string, ops *transactionClaimOps) (_ bool, err error) {
 	claim, err := claimTransactionsWithOps(projectDirectory, ops)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
-		return err
+	rolledBack, err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion)
+	if err != nil {
+		return false, err
 	}
-	return cleanStagingTransactions(projectDirectory)
+	return rolledBack, cleanStagingTransactions(projectDirectory)
 }
 
 // Close ends mutation authority before retiring the pathname. Another caller
@@ -209,6 +218,71 @@ func (claim *transactionClaim) Close() error {
 
 func claimTransactions(projectDirectory string) (*transactionClaim, error) {
 	return claimTransactionsWithOps(projectDirectory, nil)
+}
+
+// ClaimSetupMutation admits a setup write only when it cannot strand journal
+// recovery. The caller holds the returned claim through the state write. This
+// never recovers or cleans a pending transaction.
+func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (func() error, error) {
+	return claimSetupMutation(projectDirectory, requestsTracking, nil)
+}
+
+func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (func() error, error) {
+	projectDirectory, err := filepath.Abs(projectDirectory)
+	if err != nil {
+		return nil, fmt.Errorf("locate the project before writing setup state: %w", err)
+	}
+	// Refuse an existing incompatible journal without even retiring its stale
+	// lock. Recheck under the claim in case a transaction started in between.
+	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
+		return nil, err
+	}
+	claim, err := claimTransactionsWithOps(projectDirectory, ops)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
+	return claim.Close, nil
+}
+
+func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
+	_, err := inspectTransactions(projectDirectory)
+	var pending *PendingTransactionError
+	if !errors.As(err, &pending) {
+		return err
+	}
+	manifest, err := loadJournal(projectDirectory, pending.ID)
+	if err != nil {
+		return err
+	}
+	exclusion, receiptIgnore := manifest.exclusionRecoveryTargets()
+	var target string
+	// Setup serializes and writes both dependency state files, regardless of
+	// which selection changed or whether tracking was requested.
+	for _, entry := range manifest.Entries {
+		if entry.Path == "agents.yaml" || entry.Path == ".agents/registry.lock" {
+			target = entry.Path
+			break
+		}
+	}
+	if target == "" && requestsTracking {
+		switch {
+		case exclusion:
+			target = gitExcludePath
+		case receiptIgnore:
+			target = ".agents/.gitignore"
+		}
+	}
+	if target == "" {
+		return nil
+	}
+	var policy string
+	if exclusion || receiptIgnore {
+		policy = " with tracking disabled"
+	}
+	return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, projectDirectory, policy)}
 }
 
 const transactionClaimAttempts = 8
@@ -446,20 +520,23 @@ func cleanStagingTransactions(projectDirectory string) error {
 	return nil
 }
 
-func recoverPendingTransaction(ctx context.Context, projectDirectory string, claim *gitExclusionClaim) error {
+func recoverPendingTransaction(ctx context.Context, projectDirectory string, claim *gitExclusionClaim) (bool, error) {
 	_, err := inspectTransactions(projectDirectory)
 	var pending *PendingTransactionError
 	if err == nil {
-		return nil
+		return false, nil
 	}
 	if !errors.As(err, &pending) {
-		return err
+		return false, err
 	}
 	manifest, err := loadJournal(projectDirectory, pending.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return recoverJournal(ctx, projectDirectory, claim, pending.ID, manifest)
+	if err := recoverJournal(ctx, projectDirectory, claim, pending.ID, manifest); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExclusionClaim, id string, manifest journalManifest) error {
@@ -485,7 +562,7 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 		return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("open journal %s: %v", id, err)}
 	}
 	defer journalRoot.Close()
-	exclusionRoot, exclusionPath, err := recoveryGitExclusion(ctx, projectDirectory, manifest)
+	exclusionRoot, exclusionPath, err := recoveryGitExclusion(ctx, projectRoot, projectDirectory, manifest)
 	if err != nil {
 		return &RecoveryConflictError{ID: id, Detail: err.Error()}
 	}
@@ -894,7 +971,7 @@ func retireJournal(journalDir string, claim *gitExclusionClaim) error {
 func recoverApplyFailure(projectDirectory, journalDir string, claim *gitExclusionClaim, applyErr error) error {
 	// Rollback still needs to run after an interrupted apply. Git's own
 	// inspection deadline bounds the lookup during recovery.
-	if err := recoverPendingTransaction(context.Background(), projectDirectory, claim); err != nil {
+	if _, err := recoverPendingTransaction(context.Background(), projectDirectory, claim); err != nil {
 		return &IncompleteRecoveryError{ApplyErr: applyErr, RecoveryErr: err, JournalDir: journalDir}
 	}
 	return fmt.Errorf("%w; all filesystem changes were rolled back", applyErr)
@@ -1261,13 +1338,44 @@ func requireJSONEOF(decoder *json.Decoder) error {
 	return err
 }
 
-func recoveryGitExclusion(ctx context.Context, projectDirectory string, manifest journalManifest) (string, string, error) {
-	usesGitExclusion := false
+func (manifest journalManifest) exclusionRecoveryTargets() (usesGitExclusion, usesReceiptIgnore bool) {
 	for _, entry := range manifest.Entries {
 		usesGitExclusion = usesGitExclusion || entry.GitExclusion
+		usesReceiptIgnore = usesReceiptIgnore || entry.Path == ".agents/.gitignore"
 	}
 	for _, directory := range manifest.Directories {
 		usesGitExclusion = usesGitExclusion || directory.GitExclusion
+	}
+	return usesGitExclusion, usesReceiptIgnore
+}
+
+func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDirectory string, manifest journalManifest) (string, string, error) {
+	usesGitExclusion, usesReceiptIgnore := manifest.exclusionRecoveryTargets()
+	if !usesGitExclusion && !usesReceiptIgnore {
+		return "", "", nil
+	}
+	// Check the live opt-in even for recovery called before dependency state
+	// can be loaded, or from a command other than realize. A journal from a
+	// tracked realization never contains this edit.
+	tracked := skipsGitExclusion(ctx)
+	if !tracked {
+		project, err := snapshotFile(projectRoot, "agents.yaml")
+		if err != nil {
+			return "", "", fmt.Errorf("inspect agents.yaml before Git exclusion recovery: %w", err)
+		}
+		if project.exists {
+			var policy struct {
+				Track bool `yaml:"track_realized"`
+			}
+			// Malformed YAML has no effective opt-in. Preserve the ability
+			// to restore the valid before-image of a default transaction.
+			if err := yaml.Unmarshal(project.content, &policy); err == nil {
+				tracked = policy.Track
+			}
+		}
+	}
+	if tracked {
+		return "", "", errors.New("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; finish its recovery with tracked mode disabled before retrying tracked realization")
 	}
 	if !usesGitExclusion {
 		return "", "", nil

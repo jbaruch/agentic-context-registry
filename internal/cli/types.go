@@ -14,6 +14,7 @@ const (
 	CommandInit               Command = "init"
 	CommandInstall            Command = "install"
 	CommandRealize            Command = "realize"
+	CommandVerify             Command = "verify"
 	CommandList               Command = "list"
 	CommandOutdated           Command = "outdated"
 	CommandFreshness          Command = "freshness"
@@ -66,6 +67,7 @@ type Invocation struct {
 	ProjectDirectory      string
 	Output                OutputFormat
 	DryRun                bool
+	Track                 bool
 	NonInteractive        bool
 	Agents                []string
 	Freshness             FreshnessPolicy
