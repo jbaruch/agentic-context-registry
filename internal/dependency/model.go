@@ -243,10 +243,12 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 
 // WriteState writes stable YAML for both requested and locked dependency state.
 func WriteState(root string, state State) error {
-	return writeStateWith(root, state, func(root *os.Root, filename string, contents []byte, mode os.FileMode) (bool, error) {
-		err := writeFileAtomic(root, filename, contents, mode)
-		return err == nil, err
-	})
+	return writeStateWith(root, state, writeStateFile)
+}
+
+func writeStateFile(root *os.Root, filename string, contents []byte, mode os.FileMode) (bool, error) {
+	err := writeFileAtomic(root, filename, contents, mode)
+	return err == nil, err
 }
 
 // MarshalState validates, normalizes, sorts, and encodes both state files.

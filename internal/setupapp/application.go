@@ -40,8 +40,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, selection.Track); err != nil {
 			return cli.Result{}, setupError(err)
 		}
+		invocation.Agents = selection.Agents
+		invocation.Freshness = cli.FreshnessPolicy(selection.Freshness)
 		// A refused selection must not create or retire transaction paths.
-		// Hold the claim through dependency writes only after resolution succeeds.
+		// Hold the claim through the combined state write after resolution succeeds.
 		invocation.ClaimSelectedInstallWrite = func() error {
 			claimRelease, err := realize.ClaimSetupMutation(invocation.ProjectDirectory, selection.Track)
 			if err != nil {
@@ -58,11 +60,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if release != nil {
 		if releaseErr := release(); releaseErr != nil {
 			return result, errors.Join(err, setupError(releaseErr))
-		}
-	}
-	if err == nil && result.ExitCode == cli.ExitSuccess && len(selection.Agents) != 0 {
-		if _, applyErr := setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun); applyErr != nil {
-			return cli.Result{}, setupError(applyErr)
 		}
 	}
 	return result, err
@@ -89,7 +86,7 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 		return setup.Selection{}, err
 	}
 	if strings.Contains(invocation.Source, "#") {
-		// A missing selected plugin must not leave either setup file behind.
+		// Install persists this selection with the dependency only after resolution.
 		return selection, nil
 	}
 	_, err = setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun)

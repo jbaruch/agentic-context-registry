@@ -44,6 +44,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandInstall:
 		var result ChangeResult
 		var err error
+		var selectedSetup *cli.Invocation
+		if invocation.ClaimSelectedInstallWrite != nil {
+			selectedSetup = &invocation
+		}
 		if invocation.LocalPath != "" {
 			var freshnessChoice []string
 			if invocation.FreshnessExplicit {
@@ -61,7 +65,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 					return cli.Result{}, choiceErr
 				}
 			}
-			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, invocation.ClaimSelectedInstallWrite)
+			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, selectedSetup)
 		}
 		if err != nil {
 			if commandErr, ok := err.(*cli.Error); ok {
@@ -69,7 +73,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 			return cli.Result{}, dependencyError(err)
 		}
-		if !invocation.DryRun && invocation.LocalPath == "" {
+		// Local and selected first installs already persisted their freshness.
+		if !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
 			if err := persistFreshness(invocation); err != nil {
 				return cli.Result{}, dependencyError(err)
 			}

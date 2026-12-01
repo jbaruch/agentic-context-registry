@@ -90,8 +90,8 @@ type Invocation struct {
 	AcceptReviewedChanges string
 	ExclusionFenceHash    string
 
-	// Set by first-install setup, not the parser. Install calls it after
-	// validating the selected package and before writing dependency state.
+	// Set by selected first-install setup, not the parser. Install calls it
+	// after resolution and writes Agents, Freshness and Track with the dependency.
 	ClaimSelectedInstallWrite func() error
 }
 

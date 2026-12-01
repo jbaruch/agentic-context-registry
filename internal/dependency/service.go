@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Service owns project declaration and lockfile operations.
@@ -133,7 +134,7 @@ func validateInstallSource(source, requested string) error {
 	return nil
 }
 
-func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, claimSelectedWrite func() error) (ChangeResult, error) {
+func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, selectedSetup *cli.Invocation) (ChangeResult, error) {
 	if err := validateInstallSource(source, requested); err != nil {
 		return ChangeResult{}, err
 	}
@@ -141,7 +142,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	if claimSelectedWrite != nil && beforeFiles[0].BeforeExists {
+	if selectedSetup != nil && beforeFiles[0].BeforeExists {
 		return ChangeResult{}, fmt.Errorf("project was configured concurrently; retry against current state")
 	}
 	before := cloneState(state)
@@ -171,22 +172,12 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	if claimSelectedWrite != nil && !dryRun {
-		if err := claimSelectedWrite(); err != nil {
-			return ChangeResult{}, err
-		}
-		// Resolution no longer holds the claim. Do not overwrite state another
-		// command changed while the selected package was being fetched.
-		_, liveFiles, err := LoadStateFiles(root)
-		if err != nil {
-			return ChangeResult{}, err
-		}
-		if !reflect.DeepEqual(beforeFiles, liveFiles) {
-			return ChangeResult{}, fmt.Errorf("project dependency state changed concurrently; retry against current state")
-		}
-	}
 	changed := !reflect.DeepEqual(before, state)
-	if changed && !dryRun {
+	if selectedSetup != nil && !dryRun {
+		if err := writeSelectedInstall(root, beforeFiles, state, selectedSetup, writeStateFile); err != nil {
+			return ChangeResult{}, err
+		}
+	} else if changed && !dryRun {
 		if hasLocalDeclarations(before) || hasLocalDeclarations(state) {
 			// Check before removal stages its own inactive authorization record.
 			if err := authorizeLocalRecovery(root, true); err != nil {
@@ -210,6 +201,27 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		}
 	}
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
+}
+
+func writeSelectedInstall(root string, beforeFiles []realize.StateFile, state State, setup *cli.Invocation, writer stateFileWriter) error {
+	if err := setup.ClaimSelectedInstallWrite(); err != nil {
+		return err
+	}
+	// The package was resolved without the claim. Do not overwrite changes
+	// made while it was being fetched.
+	_, liveFiles, err := LoadStateFiles(root)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(beforeFiles, liveFiles) {
+		return fmt.Errorf("project dependency state changed concurrently; retry against current state")
+	}
+	state.Project.Agents = append([]string(nil), setup.Agents...)
+	state.Project.Freshness = string(setup.Freshness)
+	if setup.Track {
+		state.Project.EnableTrackedRealization()
+	}
+	return writeStateWith(root, state, writer)
 }
 
 // Reconcile refreshes every latest declaration and preserves immutable pins.

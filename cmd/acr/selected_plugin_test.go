@@ -412,6 +412,20 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	archive := journeyGitHubArchive(t, journeyArchiveRoot(repository, commit), commit, selectedPluginFiles(repository, "1.0.0"))
 	github.SeedRelease(repository, "v1.0.0", commit, archive)
 
+	t.Run("dry run and default setup", func(t *testing.T) {
+		project := newJourneyProject(t, github)
+		before := project.snapshot()
+		args := []string{"install", source + "#alpha", "--agent", "cursor", "--agent", "codex", "--non-interactive", "--json"}
+		project.run(0, append(args, "--dry-run")...)
+		project.assertUnchanged(before, "dry-run first selected install")
+		project.run(0, args...)
+		state := loadJourneyState(t, project)
+		if !slices.Equal(state.Project.Agents, []string{"codex", "cursor"}) || state.Project.Freshness != "outdated" ||
+			len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != source+"#alpha" {
+			t.Fatalf("first selected install did not persist default setup with the lock: %#v", state)
+		}
+	})
+
 	const transactionDir = ".agents/.acr-transactions"
 	const claimPath = transactionDir + "/.lock"
 	const missingDiagnostic = `downloaded archive is missing the selected plugin manifest "plugins/missing/agent-plugin.yaml"`
