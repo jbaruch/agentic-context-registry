@@ -111,28 +111,38 @@ func (outdated OutdatedDependency) Actionable() bool {
 // required, and only accepted, when the requested reference rolls a latest
 // declaration backwards.
 func (service *Service) Install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun bool) (ChangeResult, error) {
-	return service.install(ctx, root, source, requested, choice, dryRun, false)
+	return service.install(ctx, root, source, requested, choice, dryRun, false, nil)
 }
 
 // InstallIfMissing preserves a declared request and rollback hold. Existing
 // locks are reused; absent locks are resolved under the existing policy.
 func (service *Service) InstallIfMissing(ctx context.Context, root, source, requested string, dryRun bool) (ChangeResult, error) {
-	return service.install(ctx, root, source, requested, DowngradeUnset, dryRun, true)
+	return service.install(ctx, root, source, requested, DowngradeUnset, dryRun, true, nil)
 }
 
-func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool) (ChangeResult, error) {
+func validateInstallSource(source, requested string) error {
 	if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
-		return ChangeResult{}, vendorMutationError(source, "install")
+		return vendorMutationError(source, "install")
 	}
-	if _, err := ParseSource(source); err != nil {
-		return ChangeResult{}, err
+	if _, _, err := parseGitHubSource(source); err != nil {
+		return err
 	}
 	if err := validateRequested(requested); err != nil {
-		return ChangeResult{}, fmt.Errorf("invalid requested policy %q for %s: %w", requested, source, err)
+		return fmt.Errorf("invalid requested policy %q for %s: %w", requested, source, err)
 	}
-	state, err := LoadState(root)
+	return nil
+}
+
+func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, claimSelectedWrite func() error) (ChangeResult, error) {
+	if err := validateInstallSource(source, requested); err != nil {
+		return ChangeResult{}, err
+	}
+	state, beforeFiles, err := LoadStateFiles(root)
 	if err != nil {
 		return ChangeResult{}, err
+	}
+	if claimSelectedWrite != nil && beforeFiles[0].BeforeExists {
+		return ChangeResult{}, fmt.Errorf("project was configured concurrently; retry against current state")
 	}
 	before := cloneState(state)
 	declaration := Declaration{Source: source, Requested: requested}
@@ -160,6 +170,20 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, ifMissing)
 	if err != nil {
 		return ChangeResult{}, err
+	}
+	if claimSelectedWrite != nil && !dryRun {
+		if err := claimSelectedWrite(); err != nil {
+			return ChangeResult{}, err
+		}
+		// Resolution no longer holds the claim. Do not overwrite state another
+		// command changed while the selected package was being fetched.
+		_, liveFiles, err := LoadStateFiles(root)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		if !reflect.DeepEqual(beforeFiles, liveFiles) {
+			return ChangeResult{}, fmt.Errorf("project dependency state changed concurrently; retry against current state")
+		}
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
@@ -230,7 +254,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
 			return ChangeResult{}, vendorMutationError(source, "update")
 		}
-		if _, err := ParseSource(source); err != nil {
+		if _, _, err := parseGitHubSource(source); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -294,7 +318,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
 		return ChangeResult{}, vendorMutationError(source, "resume")
 	}
-	if _, err := ParseSource(source); err != nil {
+	if _, _, err := parseGitHubSource(source); err != nil {
 		return ChangeResult{}, err
 	}
 	state, err := LoadState(root)
@@ -567,8 +591,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		locks = append(locks, locked)
 	}
 	state.Lock.Dependencies = locks
-	required, _ := requiredLockSchema(state.Lock)
-	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, required)
+	// Preserve the grade of existing ownership while incorporating new rows.
+	projectRequired, _ := requiredProjectSchema(state.Project)
+	state.Project.SchemaVersion = max(state.Project.SchemaVersion, projectRequired)
+	lockRequired, _ := requiredLockRowSchema(state.Lock.Dependencies)
+	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, lockRequired)
 	sortState(&state.Project, &state.Lock)
 	sort.Strings(outcome.held)
 	return state, outcome, nil
@@ -579,8 +606,8 @@ func vendorMutationError(source, command string) error {
 }
 
 func validateHeldPin(declaration Declaration, locked LockedDependency) error {
-	project := Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{declaration}}
-	lock := Lockfile{SchemaVersion: CurrentSchemaVersion, Dependencies: []LockedDependency{locked}}
+	project := Project{SchemaVersion: SelectedSourceProjectSchemaVersion, Dependencies: []Declaration{declaration}}
+	lock := Lockfile{SchemaVersion: SelectedSourceLockSchemaVersion, Dependencies: []LockedDependency{locked}}
 	if err := validateState(project, lock); err != nil {
 		return fmt.Errorf("hold returned an invalid pinned lock: %w", err)
 	}

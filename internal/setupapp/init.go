@@ -22,34 +22,36 @@ type detector func(context.Context, string) ([]string, error)
 // initialize answers the setup questions, writes the selections, and renders
 // the result.
 func (application *Application) initialize(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
-	result, err := application.runSetup(ctx, invocation)
+	configured, err := setup.Configured(invocation.ProjectDirectory)
+	if err != nil {
+		return cli.Result{}, setupError(err)
+	}
+	selection, err := application.chooseSetup(ctx, invocation, configured)
+	if err != nil {
+		return cli.Result{}, setupError(err)
+	}
+	result, err := setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
 	return cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}, nil
 }
 
-// runSetup answers the agent and freshness questions and applies them. It is
-// shared by acr init and by the first acr install of a project that has no
-// agents.yaml yet.
-func (application *Application) runSetup(ctx context.Context, invocation cli.Invocation) (setup.Result, error) {
-	configured, err := setup.Configured(invocation.ProjectDirectory)
-	if err != nil {
-		return setup.Result{}, err
-	}
+// chooseSetup answers the agent and freshness questions without writing them.
+func (application *Application) chooseSetup(ctx context.Context, invocation cli.Invocation, configured bool) (setup.Selection, error) {
 	stored, err := setup.Stored(invocation.ProjectDirectory)
 	if err != nil {
-		return setup.Result{}, err
+		return setup.Selection{}, err
 	}
 	agents, err := application.chooseAgents(ctx, invocation, configured, stored)
 	if err != nil {
-		return setup.Result{}, err
+		return setup.Selection{}, err
 	}
 	policy, err := application.chooseFreshness(ctx, invocation, stored)
 	if err != nil {
-		return setup.Result{}, err
+		return setup.Selection{}, err
 	}
-	return setup.Apply(invocation.ProjectDirectory, setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, invocation.DryRun)
+	return setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}, nil
 }
 
 // chooseAgents resolves the agent selection. A repeated --agent wins outright

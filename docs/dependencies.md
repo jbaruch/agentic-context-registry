@@ -4,7 +4,7 @@ ACR separates requested policy from immutable resolution. Project authors declar
 
 ## Project declarations
 
-`agents.yaml` uses schema version 2. An omitted version on `acr install github:owner/plugin` and an explicit `@latest` both persist `requested: latest`:
+`agents.yaml` uses schema version 2 for ordinary GitHub dependencies. An omitted version on `acr install github:owner/plugin` and an explicit `@latest` both persist `requested: latest`:
 
 ```yaml
 schemaVersion: 2
@@ -30,9 +30,27 @@ dependencies:
 
 `vendored` is a scheme-bound constant, not a version or commit-like reference. Vendor declarations cannot carry rollback holds.
 
+## Selecting a GitHub plugin
+
+`acr install 'github:owner/repository#review@v1.2.3'` selects exactly
+`plugins/review/agent-plugin.yaml` at the commit resolved from the repository's
+`v1.2.3` release. The selector is a lowercase slug starting with a letter,
+with letters, digits, and single hyphens between segments. The manifest and
+its declared paths are relative to that plugin's directory. Bare
+`github:owner/repository` still looks only for a root manifest. Neither form
+searches for an alternative when its manifest is missing.
+
+The full source, including `#review`, is the identity in both files and in
+realized artifact ownership. Different plugins from the same repository can
+coexist and be updated, held, resumed, or removed independently. They use the
+same repository releases and commit history, but each lock pins and verifies
+its own package content. A selected declaration requires project schema version 9.
+An empty lock can stay at version 2. Older clients refuse the higher version
+before interpreting the source.
+
 ## Immutable lock
 
-`.agents/registry.lock` uses the minimum schema its contents require: version 2 for GitHub-only state, version 3 for a local vendor resolution, version 5 for a local path resolution, and version 6 whenever it records a tracked `realizationHash`. It is written deterministically:
+`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires version 7. ACR writes the lock deterministically.
 
 ```yaml
 schemaVersion: 2
@@ -118,13 +136,24 @@ Removing a hold is always explicit: `acr resume SOURCE` retires the barrier, and
 
 ## Schema versions
 
-Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 8 and lock versions 1 through 6. Each file is stamped with the minimum version its own content requires. Read-only commands leave on-disk versions untouched.
+Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 9 and lock versions 1 through 7. Read-only commands preserve the on-disk bytes.
+
+For `github:example/tools#review` in an otherwise baseline project, ACR writes the following versions.
+
+| Selected source present in | `agents.yaml` | `registry.lock` | Embedded ledger |
+| --- | --- | --- | --- |
+| Declaration only | 9 | 2 | Absent |
+| Declaration and locked resolution | 9 | 7 | Absent |
+| Declaration, resolution and ownership entry | 9 | 7 | 3 |
+| Retained ownership entry only | 2 | 7 | 3 |
+
+Each file returns to the minimum version for its remaining contents on the next write. ACR refuses a selected source stored below its required version. When repairing a reviewed draft by raising its stamps, run a full `acr realize` in a tracked project to refresh the digest of the corrected ledger.
 
 An `acr` predating holds refuses a version 2 file with an `unsupported schemaVersion` error rather than ignoring an unrecognized `hold` field and reinstalling the rejected release. A file that records a hold while still stamped version 1 is refused by both the runtime and the JSON Schemas: that stamp reads as understood to an older `acr`, which would then resolve `latest` straight over the barrier. Stamp `schemaVersion: 2` on such a file. `internal/dependency` owns both files and is their sole migrator.
 
 The same rule applies to vendor state: a `vendor:` declaration or lock under schema version 1 or 2 is refused, and a version above the supported range for either file tells the operator to upgrade ACR rather than downgrade a correct file. It applies to `sharedSkills` too: a project declaring the shared skill surface under version 1, 2 or 3 is refused, so an ACR predating the surface reports a loud `unsupported schemaVersion` rather than reading the file as understood and silently dropping the declaration.
 
-`acr init` stamps `agents.yaml` with version 6 when it adds Antigravity, and with version 7 when it adds Grok, whether the project is new or already configured. If `agents.yaml` already lists `antigravity` under a version from 1 through 5, ACR refuses to read it until you set `schemaVersion: 6` in that file. If it lists `grok` under a version from 1 through 6, ACR refuses to read it until you set `schemaVersion: 7`. Do not change the lockfile version when adding either adapter.
+`acr init` requires at least project version 6 when it adds Antigravity, and at least version 7 when it adds Grok, whether the project is new or already configured. If `agents.yaml` already lists `antigravity` under a version from 1 through 5, ACR requires version 6 or higher in that file. If it lists `grok` under a version from 1 through 6, ACR requires version 7 or higher. Do not change the lockfile version when adding either adapter.
 
 ```yaml
 schemaVersion: 4

@@ -31,33 +31,62 @@ type verifiedPackage struct {
 	ContentHash string
 }
 
-func verifyPackageArchive(contents []byte, repository Repository) (verifiedPackage, error) {
+func verifyPackageArchive(contents []byte, repository Repository, plugin string) (verifiedPackage, error) {
+	// Keep the canonical bare source unquoted in verification diagnostics.
+	source := repository.String()
+	if plugin != "" {
+		source = cli.DiagnosticToken(source + "#" + plugin)
+	}
+	pkg, hash, cleanup, err := materializePackageArchive(contents, repository, plugin, source, "verification")
+	if err != nil {
+		return verifiedPackage{}, err
+	}
+	if err := cleanup(); err != nil {
+		return verifiedPackage{}, err
+	}
+	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash}, nil
+}
+
+func materializePackageArchive(contents []byte, repository Repository, plugin, diagnosticSource, purpose string) (_ MaterializedPackage, _ string, _ func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
-		return verifiedPackage{}, fmt.Errorf("create package verification directory: %w; verify temporary storage is writable and retry", diagnostic.OpaqueError(err))
+		return MaterializedPackage{}, "", nil, fmt.Errorf("create package %s directory: %w; verify temporary storage is writable and retry", purpose, diagnostic.OpaqueError(err))
 	}
-	defer os.RemoveAll(root)
+	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, remove())
+		}
+	}()
 
-	if err := ExtractPackageArchive(contents, root); err != nil {
-		return verifiedPackage{}, err
+	selectedRoot := ""
+	if plugin != "" {
+		selectedRoot = "plugins/" + plugin
+	}
+	if err := extractPackageArchive(contents, root, selectedRoot); err != nil {
+		return MaterializedPackage{}, "", nil, err
 	}
 	value, err := manifest.Load(root)
 	if err != nil {
-		return verifiedPackage{}, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", repository.String(), manifest.ConsumerError(err))
+		return MaterializedPackage{}, "", nil, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", diagnosticSource, manifest.ConsumerError(err))
 	}
 	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
-		return verifiedPackage{}, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), repository.String())
+		return MaterializedPackage{}, "", nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource)
 	}
 	hash, err := HashPackageFiles(root, value)
 	if err != nil {
-		return verifiedPackage{}, err
+		return MaterializedPackage{}, "", nil, err
 	}
-	return verifiedPackage{Version: value.Version, ContentHash: hash}, nil
+	return MaterializedPackage{Root: root, Manifest: value}, hash, remove, nil
 }
 
 // ExtractPackageArchive extracts a single-root GitHub-compatible package
 // archive without materializing links or special files.
 func ExtractPackageArchive(contents []byte, destination string) error {
+	return extractPackageArchive(contents, destination, "")
+}
+
+func extractPackageArchive(contents []byte, destination, selectedRoot string) error {
 	gzipReader, err := gzip.NewReader(bytes.NewReader(contents))
 	if err != nil {
 		return fmt.Errorf("open downloaded archive: %w; verify the repository provides a valid GitHub tarball and retry", diagnostic.OpaqueError(err))
@@ -69,6 +98,7 @@ func ExtractPackageArchive(contents []byte, destination string) error {
 	var skippedTrees []string
 	var extractedBytes int64
 	entries := 0
+	selectedManifest := false
 
 	for {
 		header, err := tarReader.Next()
@@ -110,6 +140,46 @@ func ExtractPackageArchive(contents []byte, destination string) error {
 			return fmt.Errorf("downloaded archive repeats path %s; publish an archive with unique paths", cli.DiagnosticToken(relative))
 		}
 		seen[relative] = struct{}{}
+		regular := header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA
+		if regular {
+			if header.Size < 0 || header.Size > maxExtractedBytes-extractedBytes {
+				return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+			}
+			extractedBytes += header.Size
+		} else if header.Typeflag != tar.TypeDir {
+			// Never materialize links or special entries. Declared paths
+			// relying on them still fail manifest filesystem checks.
+			skippedTrees = append(skippedTrees, relative)
+		}
+		if selectedRoot != "" {
+			within, child := strings.CutPrefix(relative, selectedRoot+"/")
+			ancestor := relative == selectedRoot || relative == path.Dir(selectedRoot)
+			if !child && !ancestor {
+				continue
+			}
+			// Select by the archive spelling, before case folding by the
+			// filesystem or normalization by the archive path validator.
+			raw := strings.TrimPrefix(header.Name, "./")
+			if header.Typeflag == tar.TypeDir {
+				raw = strings.TrimSuffix(raw, "/")
+			}
+			if raw != rootName+"/"+relative {
+				return fmt.Errorf("downloaded archive must spell selected plugin paths exactly; normalize %s and retry", cli.DiagnosticToken(header.Name))
+			}
+			if ancestor {
+				if header.Typeflag != tar.TypeDir {
+					return fmt.Errorf("selected plugin path %s must be a directory in the archive; publish the plugin directory and retry", cli.DiagnosticToken(relative))
+				}
+				continue
+			}
+			if hasWindowsArchiveVolume(within) {
+				return fmt.Errorf("downloaded archive contains unsafe path %s; publish normalized package paths", cli.DiagnosticToken(header.Name))
+			}
+			if within == manifest.Filename && regular {
+				selectedManifest = true
+			}
+			relative = within
+		}
 		target := filepath.Join(destination, filepath.FromSlash(relative))
 		switch header.Typeflag {
 		case tar.TypeDir:
@@ -117,10 +187,6 @@ func ExtractPackageArchive(contents []byte, destination string) error {
 				return fmt.Errorf("create package directory %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if header.Size < 0 || extractedBytes+header.Size > maxExtractedBytes {
-				return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
-			}
-			extractedBytes += header.Size
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return fmt.Errorf("create parent for package file %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
 			}
@@ -140,20 +206,13 @@ func ExtractPackageArchive(contents []byte, destination string) error {
 			if closeErr != nil {
 				return fmt.Errorf("close package file %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr))
 			}
-		case tar.TypeSymlink, tar.TypeLink:
-			// GitHub repository archives can contain undeclared links. Do not
-			// materialize them; declared links fail manifest filesystem checks.
-			skippedTrees = append(skippedTrees, relative)
-			continue
-		default:
-			// Ignore undeclared metadata and special entries. A declared path
-			// still fails manifest validation because it was not materialized.
-			skippedTrees = append(skippedTrees, relative)
-			continue
 		}
 	}
 	if rootName == "" {
 		return errors.New("downloaded archive is empty; publish package content and retry")
+	}
+	if selectedRoot != "" && !selectedManifest {
+		return fmt.Errorf("downloaded archive is missing the selected plugin manifest %s. Retry with a commit or release that contains a regular file at plugins/<selector>/%s. Use the full selector from your install command in place of <selector>", cli.DiagnosticToken(selectedRoot+"/"+manifest.Filename), manifest.Filename)
 	}
 	return nil
 }

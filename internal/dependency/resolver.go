@@ -46,7 +46,7 @@ func (resolver *Resolver) Resolve(ctx context.Context, declaration Declaration) 
 // downloading or verifying package content. A commit request selects no
 // release and returns the zero Release, which ResolveAt ignores.
 func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration) (Release, error) {
-	repository, err := ParseSource(declaration.Source)
+	repository, _, err := parseGitHubSource(declaration.Source)
 	if err != nil {
 		return Release{}, err
 	}
@@ -67,7 +67,7 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 // candidate, so a caller that needed the candidate for its own decision pays
 // for it once.
 func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration, release Release) (LockedDependency, error) {
-	repository, err := ParseSource(declaration.Source)
+	repository, plugin, err := parseGitHubSource(declaration.Source)
 	if err != nil {
 		return LockedDependency{}, err
 	}
@@ -80,7 +80,7 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 			return LockedDependency{}, err
 		}
 		locked := LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionCommit, Commit: commit}
-		return resolver.finishResolution(ctx, repository, locked)
+		return resolver.finishResolution(ctx, repository, plugin, locked)
 	}
 	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
 		return LockedDependency{}, fmt.Errorf("release candidate for %s is not stable; publish a stable GitHub Release and retry", declaration.Source)
@@ -93,24 +93,31 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 		Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionRelease,
 		ReleaseID: release.ID, Tag: release.Tag, Commit: commit,
 	}
-	return resolver.finishReleaseResolution(ctx, repository, release, locked)
+	locked, err = resolver.finishResolution(ctx, repository, plugin, locked)
+	if err != nil {
+		return LockedDependency{}, err
+	}
+	if err := resolver.verifyReleaseMetadata(ctx, repository, plugin, release, locked); err != nil {
+		return LockedDependency{}, err
+	}
+	return locked, nil
 }
 
 // LatestRelease resolves only the mutable stable release candidate.
 func (resolver *Resolver) LatestRelease(ctx context.Context, source string) (Release, error) {
-	repository, err := ParseSource(source)
+	repository, _, err := parseGitHubSource(source)
 	if err != nil {
 		return Release{}, err
 	}
 	return resolver.github.LatestRelease(ctx, repository)
 }
 
-func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, locked LockedDependency) (LockedDependency, error) {
+func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, plugin string, locked LockedDependency) (LockedDependency, error) {
 	archive, err := resolver.github.DownloadArchive(ctx, repository, locked.Commit)
 	if err != nil {
 		return LockedDependency{}, err
 	}
-	verified, err := verifyPackageArchive(archive, repository)
+	verified, err := verifyPackageArchive(archive, repository, plugin)
 	if err != nil {
 		return LockedDependency{}, err
 	}
@@ -122,18 +129,7 @@ func (resolver *Resolver) finishResolution(ctx context.Context, repository Repos
 	return locked, nil
 }
 
-func (resolver *Resolver) finishReleaseResolution(ctx context.Context, repository Repository, release Release, locked LockedDependency) (LockedDependency, error) {
-	locked, err := resolver.finishResolution(ctx, repository, locked)
-	if err != nil {
-		return LockedDependency{}, err
-	}
-	if err := resolver.verifyReleaseMetadata(ctx, repository, release, locked.Commit, locked.ContentHash); err != nil {
-		return LockedDependency{}, err
-	}
-	return locked, nil
-}
-
-func (resolver *Resolver) verifyReleaseMetadata(ctx context.Context, repository Repository, release Release, commit, contentHash string) error {
+func (resolver *Resolver) verifyReleaseMetadata(ctx context.Context, repository Repository, plugin string, release Release, locked LockedDependency) error {
 	var metadataAsset *ReleaseAsset
 	for index := range release.Assets {
 		if release.Assets[index].Name == ReleaseMetadataAssetName {
@@ -163,11 +159,12 @@ func (resolver *Resolver) verifyReleaseMetadata(ctx context.Context, repository 
 	if metadata.MetadataVersion != 1 {
 		return resolver.warnIgnoredReleaseMetadata(release.Tag, fmt.Sprintf("unsupported metadataVersion %d", metadata.MetadataVersion))
 	}
-	if metadata.Commit != commit {
-		return fmt.Errorf("release metadata commit mismatch for %s tag %s: metadata records %s, resolved tag points to %s; do not use the package and restore the immutable tag", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.Commit), commit)
+	if metadata.Commit != locked.Commit {
+		return fmt.Errorf("release metadata commit mismatch for %s tag %s: metadata records %s, resolved tag points to %s; do not use the package and restore the immutable tag", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.Commit), locked.Commit)
 	}
-	if metadata.ContentHash != contentHash {
-		return fmt.Errorf("release metadata content hash mismatch for %s tag %s: metadata records %s, source tree verifies as %s; do not use the package and inspect the release", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.ContentHash), contentHash)
+	// The repository release asset describes the root package, not a selected plugin.
+	if plugin == "" && metadata.ContentHash != locked.ContentHash {
+		return fmt.Errorf("release metadata content hash mismatch for %s tag %s: metadata records %s, source tree verifies as %s; do not use the package and inspect the release", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.ContentHash), locked.ContentHash)
 	}
 	return nil
 }
@@ -198,14 +195,14 @@ type MaterializedPackage struct {
 
 // MaterializeLocked downloads and verifies one lock without consulting
 // mutable release metadata. The caller must invoke cleanup after rendering.
-func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (result MaterializedPackage, cleanup func() error, err error) {
+func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	if locked.Kind == ResolutionLocal {
 		return MaterializedPackage{}, nil, fmt.Errorf("local dependency %s requires its owning project root", locked.Source)
 	}
 	if locked.Kind == ResolutionVendor {
 		return MaterializedPackage{}, nil, fmt.Errorf("vendored dependency %s requires a project root; realize it from the owning project", locked.Source)
 	}
-	repository, err := ParseSource(locked.Source)
+	repository, plugin, err := parseGitHubSource(locked.Source)
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
@@ -216,37 +213,19 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
-	root, err := os.MkdirTemp("", "acr-package-*")
-	if err != nil {
-		return MaterializedPackage{}, nil, fmt.Errorf("create package materialization directory: %w; verify temporary storage is writable and retry", diagnostic.OpaqueError(err))
-	}
-	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, remove())
-		}
-	}()
-	if err = ExtractPackageArchive(archive, root); err != nil {
-		return MaterializedPackage{}, nil, err
-	}
-	value, err := manifest.Load(root)
-	if err != nil {
-		return MaterializedPackage{}, nil, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", cli.DiagnosticToken(repository.String()), manifest.ConsumerError(err))
-	}
-	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
-		return MaterializedPackage{}, nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), cli.DiagnosticToken(repository.String()))
-	}
-	contentHash, err := HashPackageFiles(root, value)
+	pkg, contentHash, remove, err := materializePackageArchive(archive, repository, plugin, cli.DiagnosticToken(locked.Source), "materialization")
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
-	if value.Version != locked.PackageVersion {
-		return MaterializedPackage{}, nil, fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s; remove %s and run 'acr install'", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(value.Version), LockFilename)
+	if pkg.Manifest.Version != locked.PackageVersion {
+		mismatch := fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s; remove %s and run 'acr install'", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version), LockFilename)
+		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	if contentHash != locked.ContentHash {
-		return MaterializedPackage{}, nil, fmt.Errorf("content hash mismatch for %s at %s: expected %s, downloaded %s; do not use the package and verify the repository contents", locked.Source, locked.Commit, cli.DiagnosticToken(locked.ContentHash), contentHash)
+		mismatch := fmt.Errorf("content hash mismatch for %s at %s: expected %s, downloaded %s; do not use the package and verify the repository contents", locked.Source, locked.Commit, cli.DiagnosticToken(locked.ContentHash), contentHash)
+		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
-	return MaterializedPackage{Root: root, Manifest: value}, remove, nil
+	return pkg, remove, nil
 }
 
 // MaterializeLockedAt materializes a lock in the context of its owning
@@ -293,11 +272,11 @@ func (resolver *Resolver) ClearVendorPreviews() {
 // LatestCommit resolves only release metadata and commit identity. It does not
 // download content or modify project state, which keeps outdated read-only.
 func (resolver *Resolver) LatestCommit(ctx context.Context, source string) (Release, string, error) {
-	repository, err := ParseSource(source)
+	repository, _, err := parseGitHubSource(source)
 	if err != nil {
 		return Release{}, "", err
 	}
-	release, err := resolver.LatestRelease(ctx, source)
+	release, err := resolver.github.LatestRelease(ctx, repository)
 	if err != nil {
 		return Release{}, "", err
 	}

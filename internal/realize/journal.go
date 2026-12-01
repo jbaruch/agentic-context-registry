@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -22,6 +23,9 @@ import (
 )
 
 const (
+	// MaxNativeComponentBytes bounds ACR-generated selected plugin names on disk.
+	MaxNativeComponentBytes = 255
+
 	transactionDirectory    = ".agents/.acr-transactions"
 	transactionLockPath     = transactionDirectory + "/.lock"
 	journalSchemaVersion    = 1
@@ -34,6 +38,10 @@ const (
 )
 
 var (
+	// Only the first component beneath the native surface is generated. A
+	// skill's descendants and script basenames come from the package.
+	selectedNativeComponent = regexp.MustCompile(`^\.[^/]+/(?:skills|scripts|hooks|rules)/(acr___[a-z0-9._-]+)(?:/|$)`)
+
 	transactionID                                     = randomTransactionID
 	transactionRenameHook                             = func(string) {}
 	journalDirectorySync                              = syncDirectory
@@ -252,6 +260,16 @@ func claimTransactions(projectDirectory string) (*transactionClaim, error) {
 // never recovers or cleans a pending transaction.
 func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (func() error, error) {
 	return claimSetupMutation(projectDirectory, requestsTracking, nil)
+}
+
+// CheckSetupMutation checks the journal without acquiring or retiring a claim.
+// A caller must still use ClaimSetupMutation when it is ready to write.
+func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
+	root, err := filepath.Abs(projectDirectory)
+	if err != nil {
+		return fmt.Errorf("locate the project before writing setup state: %w", err)
+	}
+	return checkSetupMutation(root, requestsTracking)
 }
 
 func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (func() error, error) {
@@ -1025,6 +1043,12 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 		if !operation.GitExclusion && !operation.stateFile {
 			if err := ValidateRealizationPath(operation.Path); err != nil {
 				return fmt.Errorf("planned operation path: %w", err)
+			}
+			if operation.OwnershipAfter == OwnershipGenerated {
+				match := selectedNativeComponent.FindStringSubmatch(operation.Path)
+				if match != nil && len(match[1]) > MaxNativeComponentBytes {
+					return fmt.Errorf("generated name in %q exceeds %d bytes; regenerate the target using its compact plugin name", operation.Path, MaxNativeComponentBytes)
+				}
 			}
 		}
 		if operation.GitExclusion && claim.root != nil {

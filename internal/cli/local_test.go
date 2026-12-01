@@ -32,6 +32,15 @@ func TestParseLocalInstallPaths(t *testing.T) {
 	}
 }
 
+func TestInstallSourceVersionCanContainHash(t *testing.T) {
+	for _, source := range []string{"github:owner/repo", "github:owner/repo#plugin"} {
+		invocation, _, err := parseInvocation(CommandInstall, []string{source + "@release#marker"})
+		if err != nil || invocation.Source != source || invocation.RequestedVersion != "release#marker" {
+			t.Fatalf("install parsing for %s = %+v, %v", source, invocation, err)
+		}
+	}
+}
+
 // This fixture models the source-validation cause, including wrapping by an app.
 type rejectedLocalHintSource string
 

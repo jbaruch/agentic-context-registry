@@ -114,7 +114,7 @@ func (policy projectHolds) resolveHeldPin(ctx context.Context, declaration Decla
 // resolution, because the barrier itself still stands on the tag.
 func (policy projectHolds) barrierRecord(ctx context.Context, source string, hold *Hold) *LockHold {
 	record := &LockHold{RejectedTag: hold.Rejected}
-	repository, err := ParseSource(source)
+	repository, _, err := parseGitHubSource(source)
 	if err != nil {
 		return record
 	}

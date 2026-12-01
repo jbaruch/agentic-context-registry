@@ -89,6 +89,10 @@ type Invocation struct {
 	VendorUnmapped        bool
 	AcceptReviewedChanges string
 	ExclusionFenceHash    string
+
+	// Set by first-install setup, not the parser. Install calls it after
+	// validating the selected package and before writing dependency state.
+	ClaimSelectedInstallWrite func() error
 }
 
 // Result is returned by the application layer for rendering by the CLI.

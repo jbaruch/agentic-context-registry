@@ -23,6 +23,21 @@ func NewApplication(github GitHub) *Application {
 	return &Application{service: NewService(NewResolver(github)), fallback: cli.UnavailableApplication{}}
 }
 
+// ValidateInstallSource checks explicit install notation before first-install
+// setup, using the same validation and CLI diagnostics as the dependency commands.
+func ValidateInstallSource(invocation cli.Invocation) error {
+	var err error
+	if invocation.LocalPath != "" {
+		err = validateLocalPath(RequestedLocal, invocation.LocalPath)
+	} else {
+		err = validateInstallSource(invocation.Source, invocation.RequestedVersion)
+	}
+	if err != nil {
+		return dependencyError(err)
+	}
+	return nil
+}
+
 // Execute dispatches dependency-state commands and preserves the shared CLI contract.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	switch invocation.Command {
@@ -37,16 +52,21 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
 		} else if invocation.Reconcile {
 			result, err = application.service.Reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun)
-		} else if invocation.IfMissing {
-			result, err = application.service.InstallIfMissing(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, invocation.DryRun)
 		} else {
-			choice, choiceErr := downgradeChoice(invocation.Downgrade)
-			if choiceErr != nil {
-				return cli.Result{}, choiceErr
+			choice := DowngradeUnset
+			if !invocation.IfMissing {
+				var choiceErr error
+				choice, choiceErr = downgradeChoice(invocation.Downgrade)
+				if choiceErr != nil {
+					return cli.Result{}, choiceErr
+				}
 			}
-			result, err = application.service.Install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun)
+			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, invocation.ClaimSelectedInstallWrite)
 		}
 		if err != nil {
+			if commandErr, ok := err.(*cli.Error); ok {
+				return cli.Result{}, commandErr
+			}
 			return cli.Result{}, dependencyError(err)
 		}
 		if !invocation.DryRun && invocation.LocalPath == "" {

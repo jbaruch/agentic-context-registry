@@ -120,8 +120,18 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		if err := dependency.AuthorizeRootRecovery(root); err != nil {
 			return Result{}, err
 		}
-		// Valid locked local content still has to match before any mutation.
-		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr == nil {
+		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
+			// Only a pending journal can repair unreadable state. Refuse before
+			// recovery claims the project or cleans abandoned staging.
+			journal, err := realize.RootRecoveryBeforeImages(root)
+			if err != nil {
+				return Result{}, err
+			}
+			if journal == nil {
+				return Result{}, loadErr
+			}
+		} else {
+			// Valid locked local content still has to match before any mutation.
 			for _, locked := range state.Lock.Dependencies {
 				if locked.Kind == dependency.ResolutionLocal {
 					loader, ok := service.loader.(projectPackageLoader)

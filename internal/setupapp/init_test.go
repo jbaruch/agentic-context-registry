@@ -445,6 +445,21 @@ func TestInitPreservesUnknownProjectFields(t *testing.T) {
 	}
 }
 
+func TestFirstInstallRejectsInvalidSourceBeforePrompting(t *testing.T) {
+	t.Parallel()
+
+	prompter := &recordingPrompter{interactive: true}
+	detected := &detectorCounter{}
+	application := setupApplicationFor(dependency.NewApplication(nil), prompter, detected)
+	_, stderr, exitCode := runSetupCLI(t, application, "install", "github:example/team-plugins#", "--project", t.TempDir())
+	if exitCode != cli.ExitUsage || !strings.Contains(stderr, "invalid source") {
+		t.Fatalf("install exit = %d, stderr = %q", exitCode, stderr)
+	}
+	if len(prompter.asked) != 0 || detected.calls != 0 {
+		t.Fatalf("invalid source reached setup: questions = %v, detection calls = %d", prompter.asked, detected.calls)
+	}
+}
+
 func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	t.Parallel()
 

@@ -95,8 +95,8 @@ func TestLedgerVersionIsGraded(t *testing.T) {
 	}
 
 	future := plain
-	future.SchemaVersion = SharedSurfaceLedgerSchemaVersion + 1
-	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion 3") {
+	future.SchemaVersion = CurrentLedgerSchemaVersion + 1
+	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion 4") {
 		t.Fatalf("ValidateLedger(future) = %v, want a loud refusal", err)
 	}
 }

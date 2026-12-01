@@ -128,13 +128,13 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, er
 	hookCount := 0
 	for _, pkg := range sortedPackages(packages) {
 		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
-			name, err := adapter.NativeArtifactName(pkg.Source, rule.ID)
+			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
 				return nil, 0, err
 			}
 			items = append(items, adapter.PlanItem{
 				Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule},
-				Target: path.Join(".cursor/rules", name+".mdc"), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
+				Target: path.Join(".cursor/rules", name), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
 			})
 		}
 		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)

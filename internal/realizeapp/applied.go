@@ -227,7 +227,7 @@ func statAppliedFile(root *os.Root, name string) (appliedFile, bool) {
 
 func encodeApplied(root *os.Root, ledger realize.Ledger) ([]byte, error) {
 	checkout, available := appliedCheckout(root)
-	receipt := appliedReceipt{SchemaVersion: 2, Checkout: checkout, Ledger: realize.Ledger{SchemaVersion: ledger.SchemaVersion}, Files: []appliedFile{}}
+	receipt := appliedReceipt{SchemaVersion: 2, Checkout: checkout, Files: []appliedFile{}}
 	if available {
 		for _, target := range ledger.Targets {
 			before, ok := statAppliedFile(root, target.Path)
@@ -246,6 +246,7 @@ func encodeApplied(root *os.Root, ledger realize.Ledger) ([]byte, error) {
 			receipt.Files = append(receipt.Files, after)
 		}
 	}
+	receipt.Ledger.SchemaVersion = receipt.Ledger.RequiredSchemaVersion()
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	return append(data, '\n'), err
 }

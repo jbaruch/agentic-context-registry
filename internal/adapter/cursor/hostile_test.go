@@ -3,7 +3,9 @@ package cursor_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -276,6 +278,27 @@ func TestNativePathIncludesOwnerRepo(t *testing.T) {
 	}
 	if _, ok := byPath[second]; !ok {
 		t.Fatalf("missing %s in %#v", second, byPath)
+	}
+}
+
+func TestSelectedRuleNameIncludesMDCSuffixInLimit(t *testing.T) {
+	t.Parallel()
+
+	pkg := cursorAlwaysRulePackage(t)
+	pkg.Source = "github:example/repo#alpha"
+	const prefix = "acr___example__repo__alpha__"
+	for _, stemLength := range []int{251, 252} {
+		id := strings.Repeat("r", stemLength-len(prefix))
+		pkg.Manifest.Artifacts.Rules[0].ID = id
+		intents := mustRealize(t, cursor.New(), t.TempDir(), []adapter.Package{pkg})
+		want := prefix + id + ".mdc"
+		if stemLength == 252 {
+			want = fmt.Sprintf("acr____%x.mdc", sha256.Sum256([]byte(pkg.Source+"\x00"+id)))
+		}
+		intent, ok := intentMap(intents)[".cursor/rules/"+want]
+		if !ok || len(intent.Entries) != 1 || intent.Entries[0].ArtifactID != id || intent.Entries[0].Source != pkg.Source {
+			t.Fatalf("missing projected rule or owner for %d-byte stem: %v", stemLength, intents)
+		}
 	}
 }
 

@@ -25,6 +25,7 @@ const maxArchiveBytes = 100 << 20
 var (
 	sourcePattern       = regexp.MustCompile(`^github:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$`)
 	vendorSourcePattern = regexp.MustCompile(`^vendor:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$`)
+	pluginSlugPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	commitPattern       = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 	fullCommitPattern   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	contentHashPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -54,13 +55,24 @@ func (repository Repository) FullName() string {
 	return repository.Owner + "/" + repository.Name
 }
 
-// ParseSource validates and parses a canonical GitHub dependency source.
+// ParseSource validates and parses an unqualified GitHub repository source.
 func ParseSource(source string) (Repository, error) {
 	matches := sourcePattern.FindStringSubmatch(source)
 	if matches == nil {
 		return Repository{}, &invalidSourceError{source: source}
 	}
 	return Repository{Owner: matches[1], Name: matches[2]}, nil
+}
+
+// parseGitHubSource separates the repository used by GitHub APIs from the
+// optional package selector used by dependency resolution.
+func parseGitHubSource(source string) (Repository, string, error) {
+	bare, plugin, selected := strings.Cut(source, "#")
+	repository, err := ParseSource(bare)
+	if err != nil || (selected && !pluginSlugPattern.MatchString(plugin)) {
+		return Repository{}, "", &invalidSourceError{source: source}
+	}
+	return repository, plugin, nil
 }
 
 // invalidSourceError lets the install CLI add path guidance without changing
@@ -109,7 +121,7 @@ func (err *SourceSchemeError) Error() string {
 // SourceScheme validates a dependency source and reports its scheme without
 // widening ParseSource beyond GitHub API callers.
 func SourceScheme(source string) (Scheme, error) {
-	if sourcePattern.MatchString(source) {
+	if _, _, err := parseGitHubSource(source); err == nil {
 		return SchemeGitHub, nil
 	}
 	if vendorSourcePattern.MatchString(source) {

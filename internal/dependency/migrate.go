@@ -3,6 +3,9 @@ package dependency
 import (
 	"fmt"
 	"slices"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // migrateState normalizes project and lock state to their content-based versions.
@@ -20,23 +23,27 @@ import (
 // and would resolve latest straight over the barrier.
 func migrateState(project *Project, lock *Lockfile) error {
 	projectRequired, projectFeature := requiredProjectSchema(*project)
-	if project.TrackRealized && project.SchemaVersion < TrackedRealizationSchemaVersion {
-		return fmt.Errorf("%s opts into track_realized under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion)
-	}
-	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, TrackedRealizationSchemaVersion, projectRequired, projectFeature); err != nil {
+	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, SelectedSourceProjectSchemaVersion, projectRequired, projectFeature); err != nil {
 		return err
 	}
 	if required, _ := requiredAdapterSchema(project.Agents); required > project.SchemaVersion {
 		project.SchemaVersion = required
 	}
 	if project.TrackRealized {
-		project.SchemaVersion = TrackedRealizationSchemaVersion
+		project.SchemaVersion = max(project.SchemaVersion, TrackedRealizationSchemaVersion)
 	}
-	lockRequired, lockFeature := requiredLockSchema(*lock)
-	if lock.RealizationHash != "" {
-		lockRequired = RealizationHashLockSchemaVersion
+	ledger, err := realize.DecodeLedger(lock.Realization)
+	if err != nil {
+		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
 	}
-	return migrateSchemaVersion(LockFilename, &lock.SchemaVersion, RealizationHashLockSchemaVersion, lockRequired, lockFeature)
+	lockRequired, lockFeature := requiredLockSchema(*lock, ledger.SchemaVersion)
+	if err := migrateSchemaVersion(LockFilename, &lock.SchemaVersion, SelectedSourceLockSchemaVersion, lockRequired, lockFeature); err != nil {
+		return err
+	}
+	if lock.Realization != nil {
+		lock.Realization, err = realize.EncodeLedger(ledger)
+	}
+	return err
 }
 
 func migrateSchemaVersion(filename string, version *int, maximum, required int, feature string) error {
@@ -83,6 +90,11 @@ func checkSchemaVersion(filename string, version, maximum int) error {
 
 func requiredProjectSchema(project Project) (int, string) {
 	for _, declaration := range project.Dependencies {
+		if strings.Contains(declaration.Source, "#") {
+			return SelectedSourceProjectSchemaVersion, "selected source"
+		}
+	}
+	for _, declaration := range project.Dependencies {
 		if declaration.Requested == RequestedLocal || declaration.Path != "" {
 			return LocalSchemaVersion, "local"
 		}
@@ -102,20 +114,38 @@ func requiredProjectSchema(project Project) (int, string) {
 	return BaselineSchemaVersion, ""
 }
 
-func requiredLockSchema(lock Lockfile) (int, string) {
-	for _, locked := range lock.Dependencies {
+func requiredLockSchema(lock Lockfile, ledgerVersion int) (int, string) {
+	if ledgerVersion == realize.SelectedSourceLedgerSchemaVersion {
+		return SelectedSourceLockSchemaVersion, "selected source"
+	}
+	required, feature := requiredLockRowSchema(lock.Dependencies)
+	if lock.RealizationHash != "" {
+		required = max(required, RealizationHashLockSchemaVersion)
+	}
+	return required, feature
+}
+
+func requiredLockRowSchema(rows []LockedDependency) (int, string) {
+	for _, locked := range rows {
+		if strings.Contains(locked.Source, "#") {
+			return SelectedSourceLockSchemaVersion, "selected source"
+		}
+	}
+	for _, locked := range rows {
 		if locked.Kind == ResolutionLocal || locked.Requested == RequestedLocal || locked.Path != "" {
 			return LocalSchemaVersion, "local"
 		}
 	}
-	for _, dependency := range lock.Dependencies {
+	for _, dependency := range rows {
 		scheme, err := SourceScheme(dependency.Source)
 		if (err == nil && scheme == SchemeVendor) || dependency.Requested == "vendored" || dependency.Kind == ResolutionVendor {
 			return VendorSchemaVersion, "vendor"
 		}
 	}
-	if lockRecordsHold(lock) {
-		return HoldSchemaVersion, "hold"
+	for _, row := range rows {
+		if row.Hold != nil {
+			return HoldSchemaVersion, "hold"
+		}
 	}
 	return BaselineSchemaVersion, ""
 }
@@ -123,15 +153,6 @@ func requiredLockSchema(lock Lockfile) (int, string) {
 func projectRecordsHold(project Project) bool {
 	for _, declaration := range project.Dependencies {
 		if declaration.Hold != nil {
-			return true
-		}
-	}
-	return false
-}
-
-func lockRecordsHold(lock Lockfile) bool {
-	for _, dependency := range lock.Dependencies {
-		if dependency.Hold != nil {
 			return true
 		}
 	}

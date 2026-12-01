@@ -18,14 +18,14 @@ import (
 const (
 	// CurrentLedgerSchemaVersion is the newest ownership-ledger format ACR
 	// writes. It is not the only version ACR reads: see SupportedLedgerSchemaVersions.
-	CurrentLedgerSchemaVersion = 2
-	// BaselineLedgerSchemaVersion is written when the ledger owns no
-	// coordinator target, so a project that never gains a shared surface
-	// stays readable by every older ACR.
+	CurrentLedgerSchemaVersion = SelectedSourceLedgerSchemaVersion
+	// BaselineLedgerSchemaVersion records ordinary per-adapter ownership.
 	BaselineLedgerSchemaVersion = 1
 	// SharedSurfaceLedgerSchemaVersion is the first ledger format that records
 	// the target-level owner discriminator the shared skill surface needs.
 	SharedSurfaceLedgerSchemaVersion = 2
+	// SelectedSourceLedgerSchemaVersion records ownership by a selected GitHub plugin.
+	SelectedSourceLedgerSchemaVersion = 3
 	// LedgerKey is the registry.lock property containing realization ownership.
 	LedgerKey = "realization"
 	// OwnerCoordinator marks a target the coordinator compiles directly rather
@@ -42,14 +42,16 @@ const (
 // unchanged; the target-level owner is absent and defaults to the per-adapter
 // meaning.
 func SupportedLedgerSchemaVersions() []int {
-	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion}
+	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion}
 }
 
 var (
-	ledgerSourcePattern = regexp.MustCompile(`^(?:github|vendor):[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$`)
+	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `)$`)
 	artifactIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	adapterIDPattern    = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 )
+
+const ledgerSourceIdentity = `[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?`
 
 // Ownership describes how ACR-managed and user-managed content compose a target.
 type Ownership string
@@ -326,10 +328,13 @@ func MergeLedgers(base, carried Ledger) (Ledger, error) {
 
 // ValidateLedger checks persisted ownership metadata before it can authorize writes.
 func ValidateLedger(ledger Ledger) error {
-	if ledger.SchemaVersion != BaselineLedgerSchemaVersion && ledger.SchemaVersion != SharedSurfaceLedgerSchemaVersion {
-		return fmt.Errorf("unsupported realization schemaVersion %d; use schemaVersion 1 or 2, or regenerate the lockfile — schemaVersion %d is written by ACR versions that own the shared skill surface", ledger.SchemaVersion, SharedSurfaceLedgerSchemaVersion)
+	if ledger.SchemaVersion < BaselineLedgerSchemaVersion || ledger.SchemaVersion > CurrentLedgerSchemaVersion {
+		return fmt.Errorf("unsupported realization schemaVersion %d; upgrade acr to a version that supports it or restore the reviewed ledger", ledger.SchemaVersion)
 	}
-	if required := requiredLedgerSchemaVersion(ledger); ledger.SchemaVersion < required {
+	if required := ledger.RequiredSchemaVersion(); ledger.SchemaVersion < required {
+		if required == SelectedSourceLedgerSchemaVersion {
+			return fmt.Errorf("realization records a selected plugin source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+		}
 		return fmt.Errorf("realization records a coordinator-owned target under schemaVersion %d, which has no target owner; use schemaVersion %d so an older ACR refuses the ledger instead of realizing the shared surface as an adapter target", ledger.SchemaVersion, required)
 	}
 	seenTargets := make(map[string]struct{}, len(ledger.Targets))
@@ -379,7 +384,7 @@ func validateEntry(entry Entry) error {
 		return errors.New("source, artifactId, sourcePath, adapter, and adapterVersion are required")
 	}
 	if !ledgerSourcePattern.MatchString(entry.Source) {
-		return fmt.Errorf("source %q must use canonical github:owner/repository or vendor:workspace/package syntax", entry.Source)
+		return fmt.Errorf("source %q must use canonical github:owner/repository, github:owner/repository#plugin, or vendor:workspace/package syntax", entry.Source)
 	}
 	if !artifactIDPattern.MatchString(entry.ArtifactID) {
 		return fmt.Errorf("artifactId %q must be lowercase kebab-case", entry.ArtifactID)
@@ -440,16 +445,20 @@ func validateTargetOwner(target Target) error {
 	}
 }
 
-// requiredLedgerSchemaVersion reports the oldest format that can express this
-// ledger's state, following the graded precedent in internal/dependency: a
-// project that never gains a shared surface never gains a version-2 ledger.
-func requiredLedgerSchemaVersion(ledger Ledger) int {
+// RequiredSchemaVersion reports the oldest format that can express these ownership entries.
+func (ledger Ledger) RequiredSchemaVersion() int {
+	version := BaselineLedgerSchemaVersion
 	for _, target := range ledger.Targets {
 		if target.Owner != "" {
-			return SharedSurfaceLedgerSchemaVersion
+			version = SharedSurfaceLedgerSchemaVersion
+		}
+		for _, entry := range target.Entries {
+			if strings.Contains(entry.Source, "#") {
+				return SelectedSourceLedgerSchemaVersion
+			}
 		}
 	}
-	return BaselineLedgerSchemaVersion
+	return version
 }
 
 // ValidateSharedSurfacePath accepts only an ACR-owned entry beneath the shared
@@ -521,13 +530,9 @@ func validHash(value string) bool {
 
 func canonicalLedger(ledger Ledger) Ledger {
 	ledger.Targets = append([]Target(nil), ledger.Targets...)
-	// The version is a property of the state, not of the caller: a ledger that
-	// owns no coordinator target is written at 1 whatever supported version it
-	// arrived under, so an older ACR keeps reading every project that never
-	// gains a shared surface. An unsupported version is left alone for
-	// ValidateLedger to refuse rather than normalized into acceptance.
-	if ledger.SchemaVersion == BaselineLedgerSchemaVersion || ledger.SchemaVersion == SharedSurfaceLedgerSchemaVersion {
-		ledger.SchemaVersion = requiredLedgerSchemaVersion(ledger)
+	// Grade supported state only. ValidateLedger diagnoses unknown versions.
+	if ledger.SchemaVersion >= BaselineLedgerSchemaVersion && ledger.SchemaVersion <= CurrentLedgerSchemaVersion {
+		ledger.SchemaVersion = ledger.RequiredSchemaVersion()
 	}
 	for index := range ledger.Targets {
 		ledger.Targets[index].Entries = append([]Entry(nil), ledger.Targets[index].Entries...)

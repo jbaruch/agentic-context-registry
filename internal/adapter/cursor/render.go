@@ -23,7 +23,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			return nil, err
 		}
 		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
-			name, err := adapter.NativeArtifactName(pkg.Source, rule.ID)
+			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
 				return nil, err
 			}
@@ -40,7 +40,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
-			outputs = append(outputs, generated(path.Join(".cursor/rules", name+".mdc"), 0o644, owner, content))
+			outputs = append(outputs, generated(path.Join(".cursor/rules", name), 0o644, owner, content))
 		}
 		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })

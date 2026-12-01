@@ -47,7 +47,11 @@ const (
 	// TrackedRealizationSchemaVersion makes older clients refuse the opt-in
 	// instead of treating it as an unknown key and writing exclusions.
 	TrackedRealizationSchemaVersion = 8
-	RequestedLocal                  = "local"
+	// SelectedSourceProjectSchemaVersion and SelectedSourceLockSchemaVersion
+	// introduce github:owner/repository#plugin in their respective formats.
+	SelectedSourceProjectSchemaVersion = 9
+	SelectedSourceLockSchemaVersion    = 7
+	RequestedLocal                     = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -68,7 +72,7 @@ type Project struct {
 // EnableTrackedRealization records the opt-in and stamps its project format.
 func (project *Project) EnableTrackedRealization() {
 	project.TrackRealized = true
-	project.SchemaVersion = TrackedRealizationSchemaVersion
+	project.SchemaVersion = max(project.SchemaVersion, TrackedRealizationSchemaVersion)
 }
 
 // Declaration records one requested GitHub dependency policy. A non-nil Hold
@@ -110,6 +114,10 @@ func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	if lock.SchemaVersion < RealizationHashLockSchemaVersion {
+		// A lock with a selector must name the higher floor in its recovery guidance.
+		if err := lock.checkSelectedSourceVersion(); err != nil {
+			return err
+		}
 		return fmt.Errorf("%s records realizationHash under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the lock", LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion)
 	}
 	if lock.RealizationHash == "" {
@@ -219,19 +227,15 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 		files = append(files, realize.StateFile{Path: item.path, BeforeExists: before.exists,
 			BeforeContent: before.contents, BeforeMode: uint32(before.mode.Perm())})
 	}
-	// On disk the selection must already carry the version that introduced it.
-	// In memory a caller such as init can add it before the owner stamps it.
-	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion >= MinimumSchemaVersion && project.SchemaVersion < required {
+	// Validate the persisted stamps before migration grades the in-memory state.
+	if err := validateState(project, lock); err != nil {
+		return State{}, nil, err
+	}
+	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
 		return State{}, nil, fmt.Errorf("%s selects %s under schemaVersion %d; set schemaVersion %d in %s", ProjectFilename, agentID, project.SchemaVersion, required, ProjectFilename)
 	}
 	if err := migrateState(&project, &lock); err != nil {
 		return State{}, nil, err
-	}
-	if err := validateState(project, lock); err != nil {
-		return State{}, nil, err
-	}
-	if err := normalizeRealization(&lock); err != nil {
-		return State{}, nil, fmt.Errorf("normalize %s realization ledger: %w", LockFilename, err)
 	}
 	sortState(&project, &lock)
 	return State{Project: project, Lock: lock}, files, nil
@@ -254,9 +258,6 @@ func MarshalState(state State) ([]byte, []byte, error) {
 	}
 	if err := validateState(state.Project, state.Lock); err != nil {
 		return nil, nil, err
-	}
-	if err := normalizeRealization(&state.Lock); err != nil {
-		return nil, nil, fmt.Errorf("normalize %s realization ledger: %w", LockFilename, err)
 	}
 	sortState(&state.Project, &state.Lock)
 	projectData, err := yaml.Marshal(state.Project)
@@ -468,11 +469,20 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, SelectedSourceProjectSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, SelectedSourceLockSchemaVersion); err != nil {
 		return err
+	}
+	if required, _ := requiredProjectSchema(project); required == SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
+		return selectedSourceVersionError(ProjectFilename, project.SchemaVersion, required)
+	}
+	if err := lock.checkSelectedSourceVersion(); err != nil {
+		return err
+	}
+	if project.TrackRealized && project.SchemaVersion < TrackedRealizationSchemaVersion {
+		return fmt.Errorf("%s opts into track_realized under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion)
 	}
 	if lock.RealizationHash != "" {
 		if !contentHashPattern.MatchString(lock.RealizationHash) {
@@ -481,9 +491,6 @@ func validateState(project Project, lock Lockfile) error {
 		if len(lock.Realization) == 0 {
 			return fmt.Errorf("%s realizationHash requires realization; restore the reviewed lock or remove the hash and run a full 'acr realize'", LockFilename)
 		}
-	}
-	if _, err := realize.DecodeLedger(lock.Realization); err != nil {
-		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
 	}
 	seenAgents := make(map[string]struct{}, len(project.Agents))
 	for index, agentID := range project.Agents {
@@ -510,6 +517,9 @@ func validateState(project Project, lock Lockfile) error {
 		}
 		if err := validateRequestedForScheme(scheme, declaration.Requested); err != nil {
 			return fmt.Errorf("dependencies[%d].requested: %w", index, err)
+		}
+		if declaration.Requested == RequestedLocal && strings.Contains(declaration.Source, "#") {
+			return fmt.Errorf("dependencies[%d].source: local dependencies cannot select a GitHub plugin; install the plugin's local directory instead", index)
 		}
 		if err := validateLocalPath(declaration.Requested, declaration.Path); err != nil {
 			return fmt.Errorf("dependencies[%d].path: %w", index, err)
@@ -598,20 +608,19 @@ func validateRequestedForScheme(scheme Scheme, requested string) error {
 	}
 }
 
-func normalizeRealization(lock *Lockfile) error {
-	if len(lock.Realization) == 0 {
-		return nil
-	}
+func (lock Lockfile) checkSelectedSourceVersion() error {
 	ledger, err := realize.DecodeLedger(lock.Realization)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
 	}
-	encoded, err := realize.EncodeLedger(ledger)
-	if err != nil {
-		return err
+	if required, _ := requiredLockSchema(lock, ledger.SchemaVersion); required == SelectedSourceLockSchemaVersion && lock.SchemaVersion < required {
+		return selectedSourceVersionError(LockFilename, lock.SchemaVersion, required)
 	}
-	lock.Realization = encoded
 	return nil
+}
+
+func selectedSourceVersionError(filename string, version, required int) error {
+	return fmt.Errorf("%s records a selected plugin source under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", filename, version, required)
 }
 
 func sortState(project *Project, lock *Lockfile) {
