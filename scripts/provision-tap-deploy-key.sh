@@ -6,9 +6,12 @@ readonly TAP_REPOSITORY="jbaruch/homebrew-agentic-context-registry"
 readonly TAP_SSH_URL="git@github.com:jbaruch/homebrew-agentic-context-registry.git"
 readonly DEPLOY_KEY_TITLE="acr-release-formula"
 readonly SECRET_NAME="HOMEBREW_TAP_DEPLOY_KEY"
+readonly POSITIVE_KEY_ID='^[123456789][0123456789]*$'
 
 temporary_directory=""
+phase=""
 staged_key_id=""
+existing_key_ids=()
 
 usage() {
   printf 'Usage: %s [--rotate]\n' "${0##*/}"
@@ -16,17 +19,41 @@ usage() {
   printf 'Without --rotate, complete provisioning is unchanged and a deploy key without %s is repaired by rotation.\n' \
     "${SECRET_NAME}"
   printf 'Each deploy key deletion is limited to five seconds. Inspect any reported key ID before retrying.\n'
+  printf 'If a secret upload outcome is unknown, keep the reported keys and coordinate recovery before retrying with --rotate.\n'
 }
 
 cleanup() {
-  if [[ -n "${staged_key_id}" ]]; then
-    printf 'Removing staged deploy key %s after provisioning was interrupted.\n' "${staged_key_id}" >&2
+  local cleanup_phase="${phase}" prior_ids=none IFS=,
+  # A signal during cleanup must not retry a possibly dispatched DELETE.
+  phase=""
+  if [[ "${#existing_key_ids[@]}" -gt 0 ]]; then
+    prior_ids="${existing_key_ids[*]}"
+  fi
+
+  case "${cleanup_phase}" in
+    registering)
+      if ! read_staged_key_id "${temporary_directory}/response"; then
+        printf 'Deploy key registration may have succeeded, but no safe new ID was returned.\n' >&2
+        printf 'Before retrying, inspect exact-title %s deploy keys in %s and compare with preflight IDs (%s).\n' \
+          "${DEPLOY_KEY_TITLE}" "${TAP_REPOSITORY}" "${prior_ids}" >&2
+      fi
+      ;;
+    uploading)
+      printf 'Outcome unknown for %s upload to %s. Preserving staged deploy key %s and prior deploy key IDs (%s) in %s.\n' \
+        "${SECRET_NAME}" "${SOURCE_REPOSITORY}" "${staged_key_id}" "${prior_ids}" "${TAP_REPOSITORY}" >&2
+      printf 'Do not delete these keys or retry without --rotate, which can report unchanged.\n' >&2
+      printf 'Coordinate with the release owner to avoid overlapping rotations and inspect the reported IDs. Once this attempt is settled, use --rotate if needed, verify tap authentication, and inspect any undeleted IDs. Secret presence does not identify the active key.\n' >&2
+      ;;
+  esac
+
+  if [[ ( "${cleanup_phase}" == registering || "${cleanup_phase}" == verifying ) && -n "${staged_key_id}" ]]; then
+    printf 'Removing staged deploy key %s after provisioning did not complete.\n' "${staged_key_id}" >&2
     if delete_deploy_key "${staged_key_id}"; then
       staged_key_id=""
     fi
   fi
-  if [[ -n "${temporary_directory:-}" && -d "${temporary_directory:-}" ]]; then
-    rm -rf -- "${temporary_directory}"
+  if [[ -n "${temporary_directory}" ]] && ! rm -rf -- "${temporary_directory}"; then
+    printf 'Could not remove local key material. Inspect and remove %s before retrying.\n' "${temporary_directory}" >&2
   fi
   return 0
 }
@@ -104,14 +131,24 @@ delete_deploy_key() {
   fi
 }
 
-rollback_staged_key() {
-  local key_id="$1"
-  printf 'Removing staged deploy key %s after provisioning failed.\n' "${key_id}" >&2
-  if delete_deploy_key "${key_id}"; then
-    staged_key_id=""
-    return 0
+read_staged_key_id() {
+  local record="" key_id prior_id LC_ALL=C
+  # Read through EOF, preserving newlines. A successful read found a NUL.
+  if IFS= read -r -d '' record < "$1"; then
+    return 1
   fi
-  return 1
+  key_id="${record%$'\n'}"
+  if [[ "${record}" == "${key_id}" || ! "${key_id}" =~ ${POSITIVE_KEY_ID} ]]; then
+    return 1
+  fi
+  if [[ "${#existing_key_ids[@]}" -gt 0 ]]; then
+    for prior_id in "${existing_key_ids[@]}"; do
+      if [[ "${key_id}" == "${prior_id}" ]]; then
+        return 1
+      fi
+    done
+  fi
+  staged_key_id="${key_id}"
 }
 
 main() {
@@ -140,7 +177,7 @@ main() {
   esac
 
   local command_name
-  for command_name in gh git mktemp ssh ssh-keygen; do
+  for command_name in gh git mkdir ssh ssh-keygen; do
     require_command "${command_name}"
   done
 
@@ -149,7 +186,12 @@ main() {
   trap 'handle_signal INT' INT
   trap 'handle_signal TERM' TERM
   trap 'handle_signal HUP' HUP
-  temporary_directory="$(mktemp -d)"
+  local directory_candidate="${TMPDIR:-/tmp}/acr-tap-deploy-key.$$.$RANDOM.$RANDOM"
+  if ! run_child 0 mkdir -m 700 -- "${directory_candidate}"; then
+    printf 'Could not create a private temporary directory. Check TMPDIR and retry.\n' >&2
+    return 1
+  fi
+  temporary_directory="${directory_candidate}"
   local response="${temporary_directory}/response"
 
   if ! run_child 0 gh auth status --hostname github.com >/dev/null; then
@@ -165,15 +207,14 @@ main() {
 
   local existing_output
   existing_output="$(<"${response}")"
-  local -a existing_key_ids=()
   local existing_key_id
   while IFS= read -r existing_key_id; do
     if [[ -z "${existing_key_id}" ]]; then
       continue
     fi
-    if [[ ! "${existing_key_id}" =~ ^[0-9]+$ ]]; then
-      printf 'GitHub returned invalid deploy key id %s; inspect %s deploy keys and retry.\n' \
-        "${existing_key_id}" "${TAP_REPOSITORY}" >&2
+    if [[ ! "${existing_key_id}" =~ ${POSITIVE_KEY_ID} ]]; then
+      printf 'GitHub returned an invalid preflight deploy key ID. Inspect %s deploy keys and retry.\n' \
+        "${TAP_REPOSITORY}" >&2
       return 1
     fi
     existing_key_ids+=("${existing_key_id}")
@@ -227,41 +268,36 @@ main() {
 
   local public_key_material
   public_key_material="$(<"${public_key}")"
+  : > "${response}"
+  phase=registering
   if ! run_child 0 gh api --method POST "repos/${TAP_REPOSITORY}/keys" \
     --raw-field title="${DEPLOY_KEY_TITLE}" \
     --raw-field key="${public_key_material}" \
     --field read_only=false \
     --jq '.id' > "${response}"; then
-    printf 'Could not register the write deploy key on %s; confirm deploy-key administration access and retry.\n' \
+    printf 'Could not confirm write deploy key registration on %s. Check deploy-key administration access.\n' \
       "${TAP_REPOSITORY}" >&2
     return 1
   fi
-  local new_key_id
-  new_key_id="$(<"${response}")"
-  if [[ ! "${new_key_id}" =~ ^[0-9]+$ ]]; then
-    printf 'GitHub returned invalid new deploy key id %s; inspect %s deploy keys before retrying.\n' \
-      "${new_key_id}" "${TAP_REPOSITORY}" >&2
+  if ! read_staged_key_id "${response}"; then
     return 1
   fi
-  staged_key_id="${new_key_id}"
+  phase=verifying
 
   printf 'Verifying the staged deploy key against %s.\n' "${TAP_REPOSITORY}" >&2
   if ! GIT_SSH_COMMAND="ssh -i ${private_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${known_hosts}" \
     run_child 0 git ls-remote "${TAP_SSH_URL}" > "${temporary_directory}/ls-remote.out"; then
     printf 'The staged deploy key could not authenticate to %s; removing it before retry.\n' \
       "${TAP_REPOSITORY}" >&2
-    rollback_staged_key "${new_key_id}"
     return 1
   fi
 
   printf 'Storing %s for %s.\n' "${SECRET_NAME}" "${SOURCE_REPOSITORY}" >&2
-  if ! run_child 0 gh secret set "${SECRET_NAME}" --repo "${SOURCE_REPOSITORY}" < "${private_key}"; then
-    printf 'Could not store %s; preserving the previous credential and removing the staged deploy key.\n' \
-      "${SECRET_NAME}" >&2
-    rollback_staged_key "${new_key_id}"
+  phase=uploading
+  if ! run_child 0 gh secret set "${SECRET_NAME}" --repo "${SOURCE_REPOSITORY}" < "${private_key}" >/dev/null; then
     return 1
   fi
-  staged_key_id=""
+  phase=""
 
   local -a undeleted_key_ids=()
   if [[ "${#existing_key_ids[@]}" -gt 0 ]]; then
