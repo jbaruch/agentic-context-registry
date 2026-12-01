@@ -2,252 +2,236 @@ package producerconvert
 
 import (
 	"bytes"
-	"math"
+	"cmp"
 	"regexp"
 	"slices"
+
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/extension"
+	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/text"
+	"github.com/yuin/goldmark/v2/util"
 )
 
 type sourceSpan struct{ start, end int }
-
 type shellSpan struct {
 	sourceSpan
 	complete bool
 }
 
-type markdownLeaf uint8
-
-const (
-	markdownNone markdownLeaf = iota
-	markdownParagraph
-	markdownIndented
-	markdownFence
-	markdownHTML
-)
-
-type markdownPrefix struct {
-	indent int  // relative continuation width, or zero for a block quote
-	empty  bool // a list marker with no child yet
+type markdownFence struct {
+	marker int
+	body   shellSpan
 }
 
-// scanMarkdown locates code in source bytes. Only an explicit root instruction
-// paired with a standalone inline command or a closed, single-command shell
-// fence supplies enough context to replace an invocation.
-func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode func(shellSpan)) {
-	var prefixes []markdownPrefix
-	leaf := markdownNone
-	var delimiter []byte // fence run or raw HTML end delimiter
-	fenceStart := 0
-	rootFence, shellFence := false, false
-	finishFence := func(end int, complete bool) {
-		if shellFence {
-			shellCode(shellSpan{sourceSpan{fenceStart, end}, complete})
-		}
-		if complete && rootFence {
-			rootInstruction(trimmedSpan(data[fenceStart:end], fenceStart))
-		}
+// A fenced AST node alone does not distinguish an authored closer from EOF
+// or a container exit. Observe the built-in parser without changing its decisions.
+type fenceObserver struct {
+	parser.BlockParser
+	fences map[ast.Node]markdownFence
+}
+
+func (o fenceObserver) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	_, seg := r.Position()
+	node, state := o.BlockParser.Open(parent, r, pc)
+	if node != nil {
+		marker := seg.Start + pc.BlockOffset() - seg.Padding
+		o.fences[node] = markdownFence{marker, shellSpan{sourceSpan{seg.Stop, seg.Stop}, false}}
 	}
-	frontmatter := bytes.HasPrefix(data, []byte("---\n")) || bytes.HasPrefix(data, []byte("---\r\n"))
-	rootLead := false
-	offset := 0
-	for raw := range bytes.SplitSeq(data, []byte("\n")) {
-		start := offset
-		if start == len(data) {
-			break // SplitSeq also yields an empty segment after a final newline.
-		}
-		offset = min(start+len(raw)+1, len(data))
-		line := bytes.TrimSuffix(raw, []byte("\r"))
-		lineSpan := sourceSpan{start, start + len(line)}
-		if frontmatter && start > 0 && bytes.Equal(line, []byte("---")) {
-			frontmatter = false
-		}
-		lead := rootLead
-		if lead && len(bytes.TrimLeft(line, " \t")) != 0 {
-			rootLead = false
-		}
+	return node, state
+}
 
-		cursor, matched := matchMarkdownPrefixes(line, prefixes)
-		content := cursor.spaces(math.MaxInt)
-		indent := content.column - cursor.column
-		if matched == len(prefixes) {
-			switch leaf {
-			case markdownFence:
-				if indent < 4 && closesFence(content.rest, delimiter) {
-					finishFence(start, true)
-					leaf = markdownNone
-				} else if !quotedMarkdown(prefixes) {
-					code(lineSpan)
-				}
+func (o fenceObserver) Continue(node ast.Node, r text.Reader, pc parser.Context) parser.State {
+	_, seg := r.Position()
+	state := o.BlockParser.Continue(node, r, pc)
+	f := o.fences[node]
+	if state&parser.Close != 0 {
+		f.body.complete = true
+	} else if state&parser.Continue != 0 {
+		f.body.end = seg.Stop
+	}
+	o.fences[node] = f
+	return state
+}
+
+type markdownHTML struct{ parser.BlockParser }
+
+func (p markdownHTML) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, _ := r.PeekLine()
+	// Goldmark v2.1.16 accepts an invalid space between </ and the tag name.
+	if bytes.HasPrefix(line[pc.BlockOffset():], []byte("</ ")) {
+		return nil, parser.NoChildren
+	}
+	return p.BlockParser.Open(parent, r, pc)
+}
+
+type paragraphObserver func(*ast.Paragraph)
+
+func (observe paragraphObserver) Transform(p *ast.Paragraph, _ text.Reader, _ parser.Context) {
+	observe(p)
+}
+
+// scanMarkdown projects parser-owned blocks back to the original bytes. Only
+// raw, explicit root instructions may grant authority to replace an invocation.
+func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode func(shellSpan)) {
+	var metadata, instructions []sourceSpan
+	frontmatterEnd := markdownFrontmatterEnd(data)
+	intros := make(map[int]bool)
+	emitCode := func(s sourceSpan) { metadata = append(metadata, s) }
+	observe := paragraphObserver(func(p *ast.Paragraph) {
+		if quotedMarkdown(p) {
+			return
+		}
+		for i, seg := range p.Source() {
+			line, next := markdownLine(data, seg.Start)
+			inlineCommands(data[line.start:line.end], line.start, emitCode)
+			if i != 0 || p.Parent().Kind() != ast.KindDocument || seg.Start != line.start || line.start < frontmatterEnd {
 				continue
-			case markdownHTML:
-				if delimiter != nil || len(content.rest) != 0 {
-					if endsRawHTML(content.rest, delimiter) {
-						leaf = markdownNone
-					}
-					continue
-				}
-			case markdownIndented:
-				if len(content.rest) == 0 || indent >= 4 {
-					if !quotedMarkdown(prefixes) {
-						code(lineSpan)
-					}
-					continue
-				}
 			}
-		} else if leaf == markdownFence {
-			finishFence(start, false)
-		}
-
-		// Classify in the surviving parent. Only prose may keep an unmatched
-		// prefix alive. A sibling item does not interrupt the old paragraph,
-		// and an accepted prefix starts a fresh child block.
-		paragraph := leaf == markdownParagraph && matched == len(prefixes)
-		lazy := leaf == markdownParagraph && matched < len(prefixes)
-		leaf = markdownNone
-		var inline []byte
-		rootProse := false
-		for len(content.rest) != 0 {
-			text := content.rest
-			if indent < 4 {
-				if paragraph && setextUnderline(text) || thematicBreak(text) {
-					break
-				}
-				next, quote := content.quote()
-				var prefix markdownPrefix
-				list := false
-				if !quote {
-					next, list = listItem(content, paragraph)
-					if list {
-						prefix = markdownPrefix{indent: next.column - cursor.column, empty: len(bytes.TrimLeft(next.rest, " \t")) == 0}
-					}
-				}
-				if quote || list {
-					prefixes = append(prefixes[:matched], prefix)
-					matched++
-					paragraph, lazy = false, false
-					cursor = next
-					content = cursor.spaces(math.MaxInt)
-					indent = content.column - cursor.column
-					continue
-				}
-				if opened := openFence(text); opened != nil {
-					leaf, delimiter, fenceStart = markdownFence, opened, offset
-					info := string(bytes.TrimSpace(text[len(opened):]))
-					shellFence = !quotedMarkdown(prefixes[:matched]) && !frontmatter && (info == "sh" || info == "shell" || info == "bash")
-					rootFence = lead && matched == 0 && shellFence
-					break
-				}
-				if end, ok := rawHTMLBlock(text, !paragraph); ok {
-					if !endsRawHTML(text, end) {
-						leaf, delimiter = markdownHTML, end
-					}
-					break
-				}
-				if heading(text) {
-					inline = text
-					break
-				}
-			} else if !paragraph && !lazy {
-				leaf = markdownIndented
-				if !quotedMarkdown(prefixes[:matched]) {
-					code(lineSpan)
-				}
-				break
+			prose := bytes.TrimRight(data[line.start:line.end], " \t")
+			if rootFenceIntro.Match(prose) {
+				intros[line.start] = true
 			}
-
-			leaf, inline = markdownParagraph, text
-			if lazy {
-				matched = len(prefixes)
-			}
-			rootProse = !paragraph && !lazy && matched == 0 && indent == 0 && !frontmatter
-			break
-		}
-		prefixes = prefixes[:matched]
-		if rootProse {
-			prose := bytes.TrimRight(inline, " \t")
-			rootLead = rootFenceIntro.Match(prose)
-			following, _, _ := bytes.Cut(data[offset:], []byte("\n"))
-			if len(bytes.TrimSpace(following)) == 0 || heading(following) {
-				if indexes := rootInlineInstruction.FindSubmatchIndex(prose); indexes != nil {
-					for i := 2; i < len(indexes); i += 2 {
-						if indexes[i] >= 0 {
-							rootInstruction(sourceSpan{start + indexes[i], start + indexes[i+1]})
+			following, _, _ := bytes.Cut(data[next:], []byte("\n"))
+			if len(bytes.TrimSpace(following)) == 0 || rawATXHeading(following) {
+				if match := rootInlineInstruction.FindSubmatchIndex(prose); match != nil {
+					for i := 2; i < len(match); i += 2 {
+						if match[i] >= 0 {
+							instructions = append(instructions, sourceSpan{line.start + match[i], line.start + match[i+1]})
 						}
 					}
 				}
 			}
 		}
-		if inline != nil && !quotedMarkdown(prefixes) {
-			inlineCommands(inline, lineSpan.end-len(inline), code)
+	})
+
+	fences := make(map[ast.Node]markdownFence)
+	// Use the pinned CommonMark parser order with exactly one fence parser
+	// and one HTML parser, so a declined invalid tag is not retried.
+	md := parser.New(parser.WithDefaultParsers(false), parser.WithExtensions(extension.NewGFMParser()),
+		parser.WithBlockParsers(
+			util.Prioritized(parser.NewSetextHeadingParser(), 100),
+			util.Prioritized(parser.NewThematicBreakParser(), 200),
+			util.Prioritized(parser.NewListParser(), 300),
+			util.Prioritized(parser.NewListItemParser(), 400),
+			util.Prioritized(parser.NewCodeBlockParser(), 500),
+			util.Prioritized(parser.NewATXHeadingParser(), 600),
+			util.Prioritized[parser.BlockParser](fenceObserver{parser.NewFencedCodeBlockParser(), fences}, 700),
+			util.Prioritized(parser.NewBlockquoteParser(), 800),
+			util.Prioritized[parser.BlockParser](markdownHTML{parser.NewHTMLBlockParser()}, 900),
+			util.Prioritized(parser.NewParagraphParser(), 1000),
+		),
+		parser.WithInlineParsers(
+			util.Prioritized(parser.NewCodeSpanParser(), 100),
+			util.Prioritized(parser.NewLinkParser(), 200),
+			util.Prioritized(parser.NewAutoLinkParser(), 300),
+			util.Prioritized(parser.NewRawHTMLParser(), 400),
+			util.Prioritized(parser.NewEmphasisParser(), 500),
+		),
+		// Capture raw lines before a link definition or GFM table consumes them.
+		parser.WithParagraphTransformers(
+			util.Prioritized[parser.ParagraphTransformer](observe, 50),
+			util.Prioritized(parser.LinkReferenceParagraphTransformer, 100),
+		))
+	doc := md.Parse(data)
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
 		}
-	}
-	if leaf == markdownFence {
-		finishFence(len(data), false)
-	}
-}
-
-func quotedMarkdown(prefixes []markdownPrefix) bool {
-	return slices.ContainsFunc(prefixes, func(p markdownPrefix) bool { return p.indent == 0 })
-}
-
-// Tabs count toward indentation at four-column stops. A prefix can consume
-// only part of a tab, but the projected spans always use the original bytes.
-type markdownCursor struct {
-	rest            []byte
-	column, padding int
-}
-
-func (c markdownCursor) spaces(width int) markdownCursor {
-	for width > 0 {
-		if c.padding == 0 {
-			if len(c.rest) == 0 {
-				break
+		switch n := n.(type) {
+		case *ast.Blockquote:
+			return ast.WalkSkipChildren, nil
+		case *ast.Heading:
+			if n.HeadingKind == ast.HeadingKindATX {
+				line, _ := markdownLine(data, n.Pos())
+				inlineCommands(data[line.start:line.end], line.start, emitCode)
 			}
-			switch c.rest[0] {
-			case ' ':
-				c.padding = 1
-			case '\t':
-				c.padding = 4 - c.column%4
-			default:
-				return c
+			// Setext heading lines were observed as a paragraph.
+		case *ast.CodeBlock:
+			if f, ok := fences[n]; ok {
+				for i := f.body.start; i < f.body.end; {
+					line, next := markdownLine(data, i)
+					emitCode(line)
+					i = next
+				}
+				if f.marker >= frontmatterEnd {
+					opener, _ := markdownLine(data, f.marker)
+					info := bytes.TrimSpace(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])))
+					switch string(info) {
+					case "sh", "shell", "bash":
+						shellCode(f.body)
+						if f.body.complete && n.Parent().Kind() == ast.KindDocument && followsRootIntro(data, opener.start, intros) {
+							instructions = append(instructions, trimmedSpan(data[f.body.start:f.body.end], f.body.start))
+						}
+					}
+				}
+			} else {
+				for _, seg := range n.Value.Segments() {
+					line, _ := markdownLine(data, seg.Stop-1)
+					emitCode(line)
+				}
 			}
-			c.rest = c.rest[1:]
 		}
-		n := min(width, c.padding)
-		width -= n
-		c.column += n
-		c.padding -= n
+		return ast.WalkContinue, nil
+	})
+	byStart := func(a, b sourceSpan) int { return cmp.Compare(a.start, b.start) }
+	slices.SortFunc(metadata, byStart)
+	for _, s := range metadata {
+		code(s)
 	}
-	return c
+	slices.SortFunc(instructions, byStart)
+	for _, s := range instructions {
+		rootInstruction(s)
+	}
 }
 
-func (c markdownCursor) quote() (markdownCursor, bool) {
-	if len(c.rest) == 0 || c.rest[0] != '>' || c.padding != 0 {
-		return c, false
+func quotedMarkdown(n ast.Node) bool {
+	for n = n.Parent(); n != nil; n = n.Parent() {
+		if n.Kind() == ast.KindBlockquote {
+			return true
+		}
 	}
-	c.rest, c.column = c.rest[1:], c.column+1
-	return c.spaces(1), true
+	return false
 }
 
-func matchMarkdownPrefixes(line []byte, prefixes []markdownPrefix) (markdownCursor, int) {
-	cursor := markdownCursor{rest: line}
-	for i, p := range prefixes {
-		if p.indent == 0 {
-			if next, ok := cursor.spaces(3).quote(); ok {
-				cursor = next
-				continue
-			}
-			return cursor, i
-		}
-		next := cursor.spaces(p.indent)
-		if next.column-cursor.column < p.indent && (len(next.rest) != 0 || p.empty) {
-			return cursor, i
-		}
-		if p.empty && len(bytes.TrimLeft(next.rest, " \t")) != 0 {
-			prefixes[i].empty = false
-		}
-		cursor = next
+// markdownLine returns the whole physical line, without its line ending, and
+// the next line's offset. Container prefixes and tabs stay in the source.
+func markdownLine(data []byte, at int) (sourceSpan, int) {
+	start := bytes.LastIndexByte(data[:at], '\n') + 1
+	end, next := len(data), len(data)
+	if lf := bytes.IndexByte(data[at:], '\n'); lf >= 0 {
+		end = at + lf
+		next = end + 1
 	}
-	return cursor, len(prefixes)
+	if end > start && data[end-1] == '\r' {
+		end--
+	}
+	return sourceSpan{start, end}, next
+}
+
+func markdownFrontmatterEnd(data []byte) int {
+	if !bytes.HasPrefix(data, []byte("---\n")) && !bytes.HasPrefix(data, []byte("---\r\n")) {
+		return 0
+	}
+	for at := bytes.IndexByte(data, '\n') + 1; at < len(data); {
+		line, next := markdownLine(data, at)
+		if bytes.Equal(data[line.start:line.end], []byte("---")) {
+			return next
+		}
+		at = next
+	}
+	return len(data)
+}
+
+func followsRootIntro(data []byte, opener int, intros map[int]bool) bool {
+	for at := opener; at > 0; {
+		line, _ := markdownLine(data, at-1)
+		if len(bytes.Trim(data[line.start:line.end], " \t")) != 0 {
+			return intros[line.start]
+		}
+		at = line.start
+	}
+	return false
 }
 
 const checkoutRoot = "the root of the checkout containing this file"
@@ -261,137 +245,14 @@ func trimmedSpan(body []byte, offset int) sourceSpan {
 	return sourceSpan{start, start + len(bytes.TrimRight(left, " \t\r\n"))}
 }
 
-const htmlTagName = `[A-Za-z][A-Za-z0-9-]*`
-
-var rawHTMLTag = regexp.MustCompile(`^</?(` + htmlTagName + `)([\t >]|/>|$)`)
-var standaloneHTMLTag = regexp.MustCompile(`^<(?:/` + htmlTagName + `[ \t]*|` + htmlTagName +
-	`(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^ \t"'=<>\x60]+))?)*[ \t]*/?)>[ \t]*$`)
-
-// Named and delimited blocks can interrupt a paragraph. Other tags must stand
-// alone outside a paragraph. A nil end delimiter means the block ends at a
-// blank line, not at a closing tag (GFM 4.6).
-func rawHTMLBlock(content []byte, allowStandaloneTag bool) ([]byte, bool) {
-	if len(content) == 0 || content[0] != '<' {
-		return nil, false
-	}
-	for _, delimiters := range [][2]string{{"<!--", "-->"}, {"<?", "?>"}, {"<![CDATA[", "]]>"}} {
-		if bytes.HasPrefix(content, []byte(delimiters[0])) {
-			return []byte(delimiters[1]), true
-		}
-	}
-	if len(content) > 2 && content[1] == '!' && (content[2] >= 'A' && content[2] <= 'Z' || content[2] >= 'a' && content[2] <= 'z') {
-		return []byte(">"), true
-	}
-	if match := rawHTMLTag.FindSubmatch(content); match != nil {
-		switch tag := string(bytes.ToLower(match[1])); tag {
-		case "pre", "script", "style", "textarea":
-			if content[1] != '/' {
-				if bytes.Equal(match[2], []byte("/>")) {
-					return nil, false
-				}
-				return []byte("</" + tag + ">"), true
-			}
-		case "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup",
-			"dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
-			"h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem",
-			"nav", "noframes", "ol", "optgroup", "option", "p", "param", "section", "source", "summary", "table", "tbody", "td", "tfoot", "th",
-			"thead", "title", "tr", "track", "ul":
-			return nil, true
-		}
-		return nil, allowStandaloneTag && standaloneHTMLTag.Match(content)
-	}
-	return nil, false
-}
-
-func endsRawHTML(content, end []byte) bool {
-	return end != nil && bytes.Contains(bytes.ToLower(content), end)
-}
-
-func openFence(content []byte) []byte {
-	if len(content) < 3 || content[0] != '`' && content[0] != '~' {
-		return nil
-	}
+// The adjacency check is intentionally about the raw next line, not whether
+// a nested or indented heading was recognized by the parser.
+func rawATXHeading(line []byte) bool {
 	n := 0
-	for n < len(content) && content[n] == content[0] {
+	for n < len(line) && line[n] == '#' {
 		n++
 	}
-	if n < 3 || content[0] == '`' && bytes.IndexByte(content[n:], '`') >= 0 {
-		return nil
-	}
-	return content[:n]
-}
-
-func closesFence(content, fence []byte) bool {
-	n := 0
-	for n < len(content) && content[n] == fence[0] {
-		n++
-	}
-	return n >= len(fence) && len(bytes.Trim(content[n:], " \t")) == 0
-}
-
-func thematicBreak(content []byte) bool {
-	marker := content[0]
-	if marker != '-' && marker != '*' && marker != '_' {
-		return false
-	}
-	count := 0
-	for _, b := range content {
-		switch b {
-		case marker:
-			count++
-		case ' ', '\t':
-		default:
-			return false
-		}
-	}
-	return count >= 3
-}
-
-func heading(content []byte) bool {
-	n := 0
-	for n < len(content) && content[n] == '#' {
-		n++
-	}
-	return n >= 1 && n <= 6 && (n == len(content) || content[n] == ' ' || content[n] == '\t')
-}
-
-func setextUnderline(content []byte) bool {
-	return (content[0] == '=' || content[0] == '-') &&
-		len(bytes.TrimRight(bytes.TrimLeft(content, string(content[0])), " \t")) == 0
-}
-
-func listItem(c markdownCursor, paragraph bool) (markdownCursor, bool) {
-	text := c.rest
-	n := 0
-	switch text[0] {
-	case '-', '+', '*':
-		n = 1
-	default:
-		for n < len(text) && n < 9 && text[n] >= '0' && text[n] <= '9' {
-			n++
-		}
-		if n == 0 || n == len(text) || text[n] != '.' && text[n] != ')' ||
-			paragraph && !bytes.Equal(bytes.TrimLeft(text[:n], "0"), []byte("1")) {
-			return c, false
-		}
-		n++
-	}
-	if n < len(text) && text[n] != ' ' && text[n] != '\t' {
-		return c, false
-	}
-	c.rest, c.column = text[n:], c.column+n
-	blank := len(bytes.TrimLeft(c.rest, " \t")) == 0
-	if blank && paragraph {
-		return c, false
-	}
-	next := c.spaces(5)
-	if blank || next.column-c.column == 5 {
-		// Empty items and items starting with indented code use one column
-		// of padding, regardless of the total whitespace after the marker.
-		next = c.spaces(1)
-		next.column = c.column + 1
-	}
-	return next, true
+	return n >= 1 && n <= 6 && (n == len(line) || line[n] == ' ' || line[n] == '\t')
 }
 
 // A code span is an operation when it holds more than one word. A lone path or

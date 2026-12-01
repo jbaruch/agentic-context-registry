@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -127,6 +128,71 @@ func TestExecutableInstructionBlockEdgesRefuseBeforeWrites(t *testing.T) {
 			report, err := Convert(opts)
 			refusedInstruction(t, root, name, before, report, err)
 		})
+	}
+}
+
+func TestLazyQuoteShellProofAcrossConversion(t *testing.T) {
+	const marker = "'tessl label'"
+	const direct = "printf '%s' " + marker
+	for _, context := range []struct{ name, prefix, indent string }{
+		{"document", "> Résumé\r\n<span>\r\n", ""},
+		{"list item", "- > Résumé\r\n  <span>\r\n", "  "},
+	} {
+		t.Run(context.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, command string
+				refuse        bool
+			}{
+				{"direct output", direct, false},
+				{"captured", "value=$(" + direct + ")", true},
+				{"redirected", direct + " >fixture-output", true},
+				{"assigned", "MODE=" + marker + " printf '%s' fixture", true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					root, opts := fixture(t)
+					const name = "plugins/orbit/skills/check/SKILL.md"
+					body := context.prefix + context.indent + "~~~sh\r\n" + context.indent + tc.command + "\r\n" + context.indent + "~~~"
+					put(t, root, name, body, 0o644)
+					before := treeAt(t, root)
+					opts.DryRun = true
+					preview, previewErr := Convert(opts)
+					if preview.Wrote || !matches(before, treeAt(t, root)) {
+						t.Fatal("preview changed source")
+					}
+					assertCorrection14NoResidue(t, root)
+					opts.DryRun = false
+					applied, applyErr := Convert(opts)
+					if tc.refuse {
+						refusedInstruction(t, root, name, before, preview, previewErr)
+						refusedInstruction(t, root, name, before, applied, applyErr)
+						want := []Blocker{{Path: name, Reason: "line 4: " + unresolvedShellContext}}
+						if !slices.Equal(preview.Blockers, want) || !slices.Equal(applied.Blockers, want) {
+							t.Fatalf("preview blockers %v, apply blockers %v; want %v", preview.Blockers, applied.Blockers, want)
+						}
+						return
+					}
+					if previewErr != nil || applyErr != nil || !applied.Wrote || !slices.Equal(preview.Changes, applied.Changes) {
+						t.Fatalf("preview and apply diverged: preview error %v, apply error %v, wrote %t", previewErr, applyErr, applied.Wrote)
+					}
+					if read(t, root, name) != body {
+						t.Fatal("proven direct output changed source bytes")
+					}
+					absent(t, root, transactionPath)
+				})
+			}
+		})
+	}
+}
+
+func TestKnownRootInstructionsRewriteOnlyCommandSpans(t *testing.T) {
+	const intro = "From the root of the checkout containing this file:"
+	const source = "Résumé\r\n\r\n" + intro + "\t\r\n\r\n~~~bash\r\n  tessl plugin lint .  \r\n~~~\r\n\r\n" +
+		"Run `tessl plugin lint` from the root of the checkout containing this file.\r\n# Fin"
+	const want = "Résumé\r\n\r\n" + intro + "\t\r\n\r\n~~~bash\r\n  acr validate .  \r\n~~~\r\n\r\n" +
+		"Run `acr validate .` from the root of the checkout containing this file.\r\n# Fin"
+	got, reason := producerInstructions("README.md", fileState{Content: []byte(source)}, false, true, false, sourceSpan{})
+	if reason != "" || string(got) != want {
+		t.Fatalf("got %q and reason %q; want %q with no refusal", got, reason, want)
 	}
 }
 

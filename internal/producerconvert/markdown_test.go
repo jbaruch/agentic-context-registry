@@ -20,11 +20,13 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"standalone tag outside paragraph", "Note\n\n<span>\n" + fence, false},
 		{"standalone tag after Setext heading", "Note\n====\n<span>\n" + fence, false},
 		{"standalone closing tag", "</span >\n" + fence, false},
+		{"malformed closing tag", "</ span>\n" + fence, true},
 		{"standalone tag with attributes", "<note-label data-name='a > b' hidden />\t\n" + fence, false},
 		{"incomplete generic tag", "<span role='note'\n" + fence, true},
 		{"malformed generic tag", "<span / >\n" + fence, true},
 		{"named block interrupts paragraph", "Note\n<DIV></DIV>\n" + fence, false},
 		{"named closing tag", "Note\n</div>\n" + fence, false},
+		{"malformed named closing tag", "Note\n</ div>\n" + fence, true},
 		{"named block ends at blank line", "<div></div>\n" + fence + "\n" + fence, true},
 		{"comment ignores blank line", "Note\n<!--\n\n" + fence, false},
 		{"comment ends at terminator", "<!--\n\n" + fence + "-->\n" + fence, true},
@@ -35,6 +37,8 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"list tag at start of item", "- Note\n- <span>\n" + nestedFence, false},
 		{"list tag after empty marker", "-\n  <span>\n" + nestedFence, false},
 		{"list tag in paragraph", "- Note\n  <span>\n" + nestedFence, true},
+		{"list item with malformed closing tag", "- </ span>\n" + nestedFence, true},
+		{"list item with malformed named closing tag", "- </ div>\n" + nestedFence, true},
 		{"too indented to open named block", "Note\n    <div>\n" + fence, true},
 		{"named block ends at list exit", "- <div>\n" + nestedFence + fence, true},
 		{"delimited block ends at list exit", "- <!--\n\n" + nestedFence + fence, true},
@@ -55,6 +59,12 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"list continuation consumes part of tab", "- Note\n\t<span>\n" + tabbedFence, true},
 		{"quote HTML ends at quote exit", "> <!--\n> marker\n" + fence, true},
 		{"quote paragraph continues lazily until fence", "> Note\nIndented? `marker text`\n" + fence, true},
+		{"lazy quote with standalone inline tag", "> Note\r\n<span>\r\n" + strings.ReplaceAll(fence, "\n", "\r\n"), true},
+		{"lazy list quote with standalone inline tag", "- > Résumé\n  <span>\n" + nestedFence, true},
+		{"named tag ends lazy quote", "> Note\n<div>\n" + fence, false},
+		{"blank line ends lazy quote", "> Note\n\n<span>\n" + fence, false},
+		{"named tag ends lazy list quote", "- > Note\n  <div>\n" + nestedFence, false},
+		{"blank line ends lazy list quote", "- > Note\n\n  <span>\n" + nestedFence, false},
 		{"quoted code stays excluded", "> <span>\n> ~~~sh\n> marker\n> ~~~\n", false},
 		{"CRLF and multibyte prefix", "<span>Résumé</span>\r\n" + strings.ReplaceAll(fence, "\n", "\r\n"), true},
 	} {
@@ -102,10 +112,14 @@ func TestScanMarkdownFenceOwnership(t *testing.T) {
 		{"root closes after blank lines", intro + "\r\n~~~sh\r\n", "  marqué  \r\n", "~~~~\t\r\n", true, true},
 		{"root fence reaches EOF", intro + "~~~sh\r\n", "marqué\r\n", "", false, false},
 		{"root opener ends at EOF", intro + "~~~sh", "", "", false, false},
+		{"empty fence without a closer", "~~~sh\r\n", "", "", false, false},
+		{"empty fence with an authored closer", "~~~sh\r\n", "", "~~~", true, false},
+		{"root content ends without a line terminator", intro + "~~~sh\r\n", "marqué", "", false, false},
 		{"closer must use the same marker and sufficient width", intro + "~~~~sh\n", "marqué\n```\n~~~\n", "", false, false},
 		{"closer must use Markdown whitespace", intro + "~~~sh\n", "marqué\n~~~\u00a0\n", "", false, false},
 		{"closer must fit child indentation", "- ~~~sh\n", "  marqué\n      ~~~\n", "", false, false},
 		{"nested tabs and an authored closer", "- - ~~~sh\r\n", "\tmarqué\r\n", "\t~~~\r\n", true, false},
+		{"nested blank content retains prefixes", "- ~~~sh\r\n", "  marqué\r\n \t\r\n", "  ~~~\r\n", true, false},
 		{"quote exit opens a fence in the parent item", "- > ~~~sh\r\n  > marker\r\n  ~~~sh\r\n", "  marqué\r\n", "  ~~~", true, false},
 		{"list exit cannot close fence", "- ~~~sh\r\n", "  marqué\r\n", "~~~\r\n", false, false},
 		{"sibling reclassifies after implicit end", "- ~~~sh\n", "  marqué\n", "- Note `marker text`\n", false, false},
@@ -144,6 +158,8 @@ func TestScanMarkdownRootAndQuoteExclusions(t *testing.T) {
 		code, root bool
 	}{
 		{"standalone before ATX heading", "Résumé\n\n" + inline + "# Notes\n", true, true},
+		{"not standalone before an indented ATX heading", inline + " # Notes\n", true, false},
+		{"indented intro lacks root authority", " " + inline, true, false},
 		{"not standalone before a new quote", inline + "> Note\n", true, false},
 		{"ordinary lazy continuation", "> - Note\n" + inline, false, false},
 		{"nested quote fence and indented code", "- > ~~~sh\n  > marker\n  > ~~~\n  >     marker\n", false, false},
@@ -163,6 +179,50 @@ func TestScanMarkdownRootAndQuoteExclusions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScanMarkdownRawFenceInfo(t *testing.T) {
+	const intro = "From the root of the checkout containing this file:\n"
+	for _, tc := range []struct {
+		info  string
+		shell bool
+	}{
+		{"sh", true}, {"  shell\t", true}, {"bash", true},
+		{"s&#104;", false}, {"sh title", false}, {"SH", false}, {"", false},
+	} {
+		t.Run(tc.info, func(t *testing.T) {
+			open := intro + "~~~" + tc.info + "\r\n"
+			marker := sourceSpan{len(open), len(open) + len("marqué")}
+			code, root, shell := markdownSpans(open + "marqué\r\n~~~")
+			var wantRoot []sourceSpan
+			var wantShell []shellSpan
+			if tc.shell {
+				wantRoot = []sourceSpan{marker}
+				wantShell = []shellSpan{{sourceSpan{marker.start, marker.end + 2}, true}}
+			}
+			if !slices.Equal(code, []sourceSpan{marker}) || !slices.Equal(root, wantRoot) || !slices.Equal(shell, wantShell) {
+				t.Fatalf("code %v, root %v, shell %v; want %v, %v, %v", code, root, shell, []sourceSpan{marker}, wantRoot, wantShell)
+			}
+		})
+	}
+}
+
+func TestScanMarkdownProjectsRawParagraphEvidence(t *testing.T) {
+	const body = "# Heading `heading command`\r\n" +
+		"Setext `setext command`\r\n====\r\n\r\n" +
+		"[ref]: /fixture \"Raw `reference command`\"\r\n\r\n" +
+		"| Heading |\r\n| --- |\r\n| Cell | `discarded cell` |\r\n\r\n" +
+		"    indented command\r\n" +
+		"~~~text\r\n  fenced command\r\n~~~"
+	code, root, shell := markdownSpans(body)
+	var wantCode []sourceSpan
+	for _, raw := range []string{"heading command", "setext command", "reference command", "discarded cell", "    indented command", "  fenced command"} {
+		at := strings.Index(body, raw)
+		wantCode = append(wantCode, sourceSpan{at, at + len(raw)})
+	}
+	if !slices.Equal(code, wantCode) || len(root) != 0 || len(shell) != 0 {
+		t.Fatalf("code %v, root %v, shell %v; want %v, no root or shell spans", code, root, shell, wantCode)
 	}
 }
 
