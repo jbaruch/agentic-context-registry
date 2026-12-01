@@ -24,6 +24,25 @@ type exits struct {
 	stop, advance, fall *step
 }
 
+type signatureShape struct {
+	params, results int
+	variadic        bool
+}
+
+func shapeOf(sig *types.Signature) signatureShape {
+	return signatureShape{sig.Params().Len(), sig.Results().Len(), sig.Variadic()}
+}
+
+type bodySignature struct {
+	sig        *types.Signature
+	firstParam int // method expressions take the receiver before the body's parameters
+}
+
+func (c *census) indexSignature(sig *types.Signature, firstParam int) {
+	shape := shapeOf(sig)
+	c.signatures[shape] = append(c.signatures[shape], bodySignature{sig, firstParam})
+}
+
 func (c *census) object(id *ast.Ident) types.Object {
 	if obj := c.info.Defs[id]; obj != nil {
 		return obj
@@ -90,7 +109,16 @@ func (c *census) record() {
 		fn.observeFormation = !direct[lit] && len(fn.free) != 0 && c.readOnlyConstructor(lit.Body)
 	}
 	for fn, block := range syntax {
-		c.bodies[fn.sig] = fn
+		sig := fn.sig
+		c.indexSignature(sig, 0)
+		if recv := sig.Recv(); recv != nil {
+			params := []*types.Var{recv}
+			for p := range sig.Params().Variables() {
+				params = append(params, p)
+			}
+			expr := types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), sig.Results(), sig.Variadic())
+			c.indexSignature(expr, 1)
+		}
 		b := recording{census: c, fn: fn, labels: map[string]*labelTarget{}}
 		ast.Inspect(block, func(n ast.Node) bool {
 			switch e := n.(type) {

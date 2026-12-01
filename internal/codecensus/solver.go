@@ -47,7 +47,7 @@ func newCensus(source *sourceImporter) *census {
 	return &census{
 		sourceImporter: source, fields: map[types.Object]*node{}, globals: map[types.Object]*node{},
 		params: map[types.Object]*node{}, constants: map[value]*node{},
-		bodies: map[*types.Signature]*body{}, funcs: map[*types.Func]*body{}, literals: map[*ast.FuncLit]*body{},
+		signatures: map[signatureShape][]bodySignature{}, funcs: map[*types.Func]*body{}, literals: map[*ast.FuncLit]*body{},
 		captured: map[types.Object]bool{}, applications: map[applicationKey]*application{}, pending: map[*workItem]bool{},
 		exports: map[*node]map[string]*flow{}, readers: map[*node]map[*workItem]bool{}, inputs: map[*node]bool{},
 		escapeSites: map[int]*node{}, waiting: map[*workItem]bool{},
@@ -141,8 +141,12 @@ func (c *census) reach(app *application, pc *step, state *flow) {
 }
 
 func (w *workItem) advance(s *flow) {
-	for _, pc := range w.pc.next {
-		w.reach(w.app, pc, s.fork())
+	for i, pc := range w.pc.next {
+		next := s
+		if i+1 < len(w.pc.next) {
+			next = s.fork()
+		}
+		w.reach(w.app, pc, next)
 	}
 }
 
@@ -586,31 +590,18 @@ func (c *census) unresolvedCall(call invocation, count int) {
 	if !hasString {
 		return
 	}
-	for candidate := range c.bodies {
-		offset := 0
-		if !types.Identical(sig, candidate) {
-			recv := candidate.Recv()
-			if recv == nil || sig.Params().Len() != candidate.Params().Len()+1 {
-				continue
-			}
-			params := []*types.Var{recv}
-			for i := 0; i < candidate.Params().Len(); i++ {
-				params = append(params, candidate.Params().At(i))
-			}
-			expression := types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), candidate.Results(), candidate.Variadic())
-			if !types.Identical(sig, expression) {
-				continue
-			}
-			offset = 1
+	for _, candidate := range c.signatures[shapeOf(sig)] {
+		if !types.Identical(sig, candidate.sig) {
+			continue
 		}
-		for i := 0; i < candidate.Params().Len() && i+offset < count; i++ {
-			p := candidate.Params().At(i)
+		for i := candidate.firstParam; i < candidate.sig.Params().Len() && i < count; i++ {
+			p := candidate.sig.Params().At(i)
 			if !isString(p.Type()) {
 				continue
 			}
 			pos := call.pos
-			if offset > 0 && i+offset < len(call.argPositions) {
-				pos = call.argPositions[i+offset]
+			if candidate.firstParam > 0 && i < len(call.argPositions) {
+				pos = call.argPositions[i]
 			}
 			marker := c.unknown(pos).facts[0]
 			c.link(c.shared(c.params, p), marker)

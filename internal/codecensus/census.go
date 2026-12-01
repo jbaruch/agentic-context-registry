@@ -51,14 +51,14 @@ type node struct {
 
 type census struct {
 	*sourceImporter
-	fields    map[types.Object]*node
-	params    map[types.Object]*node
-	globals   map[types.Object]*node
-	constants map[value]*node
-	bodies    map[*types.Signature]*body
-	funcs     map[*types.Func]*body
-	literals  map[*ast.FuncLit]*body
-	captured  map[types.Object]bool
+	fields     map[types.Object]*node
+	params     map[types.Object]*node
+	globals    map[types.Object]*node
+	constants  map[value]*node
+	signatures map[signatureShape][]bodySignature
+	funcs      map[*types.Func]*body
+	literals   map[*ast.FuncLit]*body
+	captured   map[types.Object]bool
 
 	nextID       int
 	applications map[applicationKey]*application
