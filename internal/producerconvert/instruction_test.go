@@ -195,6 +195,11 @@ func TestMarkdownBoundariesAcrossConversion(t *testing.T) {
 	const malformedGeneric = "</note-label>\r "
 	const recoveredRoot = malformedGeneric + "\r\n# Résumé\r\n"
 	const html = "<div>Résumé</div>\r\n"
+	const nestedHTML = "- <div>\r\n"
+	const nestedDirect = "  ~~~sh\r\n  printf '%s' 'München example: tessl plugin lint .'\r\n  ~~~\r\n"
+	const paragraph = "Example\r\n"
+	const payload = "\r \r\n"
+	const blank = " \r\n"
 	for _, tc := range []struct{ name, body, wantBody, refusal string }{
 		{name: "generic end tag", body: "</span/>" + direct, wantBody: "</span/>" + direct},
 		{name: "spaced generic end tag", body: "</span />" + direct, wantBody: "</span />" + direct},
@@ -205,6 +210,14 @@ func TestMarkdownBoundariesAcrossConversion(t *testing.T) {
 		{name: "recovered fence with captured output", body: malformedGeneric + "\r\n~~~sh\r\nvalue=$(printf '%s' 'tessl label')\r\n~~~", refusal: "line 3: " + unresolvedShellContext},
 		{name: "CR payload retains HTML", body: html + "\r \r\n" + lint + closeFence, refusal: htmlLintRefusal},
 		{name: "tab and CRLF end HTML", body: html + "\t\r\n" + lint + closeFence, wantBody: html + "\t\r\n" + valid + closeFence},
+		{name: "CR payload denies root authority", body: paragraph + payload + lint + "~~~", refusal: htmlLintRefusal},
+		{name: "real blank grants root authority", body: paragraph + blank + lint + "~~~", wantBody: paragraph + blank + valid + "~~~"},
+		{name: "CR payload keeps inline HTML inert", body: paragraph + payload + "<span>" + direct, wantBody: paragraph + payload + "<span>" + direct},
+		{name: "real blank opens HTML and denies shell proof", body: paragraph + blank + "<span>" + direct, refusal: "line 5: Tessl operation is selected at runtime and has no established ACR command contract"},
+		{name: "CR payload retains HTML in a list", body: nestedHTML + "  \r \t\r\n" + nestedDirect, refusal: "line 4: Tessl plugin lint has an unresolved validation target"},
+		{name: "real blank ends HTML in a list", body: nestedHTML + "  \t\r\n" + nestedDirect, wantBody: nestedHTML + "  \t\r\n" + nestedDirect},
+		{name: "root lint with CR in fence info", body: strings.Replace(lint, "~~~sh", "~~~sh\r", 1) + closeFence, refusal: lintRefusal},
+		{name: "root lint with CR at fence body edge", body: strings.Replace(lint, "lint .", "lint .\r", 1) + closeFence, refusal: lintRefusal},
 		{name: "embedded CR", body: lint + "~~~\r \r\n", refusal: lintRefusal},
 		{name: "double CR before real closer", body: lint + "~~~\r\r\n~~~\t\r\n", refusal: lintRefusal},
 		{name: "bare CR at EOF", body: lint + "~~~\r", refusal: lintRefusal},

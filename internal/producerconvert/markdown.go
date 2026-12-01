@@ -46,13 +46,7 @@ func (o fenceObserver) Continue(node ast.Node, r text.Reader, pc parser.Context)
 	state := o.BlockParser.Continue(node, r, pc)
 	f := o.fences[node]
 	if state&parser.Close != 0 {
-		if bytes.ContainsRune(fenceLineContent(r.Source()[seg.Start:seg.Stop]), '\r') {
-			// Goldmark treats CR as blank even outside a physical CRLF.
-			// Its reader is already at EOL, and the fence context is still open.
-			state = parser.Continue | parser.NoChildren
-		} else {
-			f.body.complete = true
-		}
+		f.body.complete = true
 	}
 	if state&parser.Continue != 0 {
 		f.body.end = seg.Stop
@@ -78,13 +72,14 @@ func (o fenceObserver) Close(node ast.Node, r text.Reader, pc parser.Context) {
 type markdownHTML struct{ parser.BlockParser }
 
 func (p markdownHTML) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
-	line, seg := r.PeekLine()
-	tag, endTag := bytes.CutPrefix(fenceLineContent(line[pc.BlockOffset():]), []byte("</"))
+	lineNumber, seg := r.Position()
+	line, _ := r.PeekLine()
+	// The parser view preserves the original bytes from the first '<'.
+	tag, endTag := bytes.CutPrefix(physicalLineContent(line[pc.BlockOffset():]), []byte("</"))
 	// Goldmark v2.1.16 accepts an invalid space between </ and the tag name.
 	if endTag && bytes.HasPrefix(tag, []byte(" ")) {
 		return nil, parser.NoChildren
 	}
-	lineNumber, _ := r.Position()
 	node, state := p.BlockParser.Open(parent, r, pc)
 	if html, ok := node.(*ast.HTMLBlock); ok && endTag {
 		var invalid bool
@@ -103,20 +98,6 @@ func (p markdownHTML) Open(parent ast.Node, r text.Reader, pc parser.Context) (a
 		}
 	}
 	return node, state
-}
-
-func (p markdownHTML) Continue(node ast.Node, r text.Reader, pc parser.Context) parser.State {
-	line, seg := r.PeekLine()
-	state := p.BlockParser.Continue(node, r, pc)
-	html := node.(*ast.HTMLBlock)
-	if state&parser.Close != 0 && (html.HTMLBlockKind == ast.HTMLBlockKind6 || html.HTMLBlockKind == ast.HTMLBlockKind7) &&
-		bytes.ContainsRune(fenceLineContent(line), '\r') {
-		// Goldmark's blank-line exit has not consumed this HTML payload.
-		html.Value.AppendSegment(seg)
-		r.AdvanceToEOL()
-		return parser.Continue | parser.NoChildren
-	}
-	return state
 }
 
 type paragraphObserver func(*ast.Paragraph)
@@ -146,8 +127,13 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			if rootFenceIntro.Match(prose) {
 				intros[line.start] = true
 			}
-			following, _, _ := bytes.Cut(data[next:], []byte("\n"))
-			if len(bytes.TrimSpace(following)) == 0 || rawATXHeading(following) {
+			standalone := next == len(data)
+			if !standalone {
+				following, _ := markdownLine(data, next)
+				raw := data[following.start:following.end]
+				standalone = len(bytes.Trim(raw, " \t")) == 0 || rawATXHeading(raw)
+			}
+			if standalone {
 				if match := rootInlineInstruction.FindSubmatchIndex(prose); match != nil {
 					for i := 2; i < len(match); i += 2 {
 						if match[i] >= 0 {
@@ -187,7 +173,7 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			util.Prioritized[parser.ParagraphTransformer](observe, 50),
 			util.Prioritized(parser.LinkReferenceParagraphTransformer, 100),
 		))
-	doc := md.Parse(data)
+	doc := md.Parse(markdownParserView(data))
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -203,16 +189,14 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			// Setext heading lines were observed as a paragraph.
 		case *ast.CodeBlock:
 			if f, ok := fences[n]; ok {
-				at := f.body.start
-				for raw := range bytes.SplitAfterSeq(data[at:f.body.end], []byte("\n")) {
-					if len(raw) != 0 {
-						emitCode(sourceSpan{at, at + len(fenceLineContent(raw))})
-						at += len(raw)
-					}
+				for at := f.body.start; at < f.body.end; {
+					line, next := markdownLine(data, at)
+					emitCode(line)
+					at = next
 				}
 				if f.marker >= frontmatterEnd {
 					opener, _ := markdownLine(data, f.marker)
-					info := bytes.TrimSpace(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])))
+					info := bytes.Trim(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])), " \t")
 					switch string(info) {
 					case "sh", "shell", "bash":
 						shellCode(f.body)
@@ -250,8 +234,8 @@ func quotedMarkdown(n ast.Node) bool {
 	return false
 }
 
-// A CR without a following LF is part of the fence payload.
-func fenceLineContent(line []byte) []byte {
+// A CR without a following LF is part of the payload.
+func physicalLineContent(line []byte) []byte {
 	if content, ok := bytes.CutSuffix(line, []byte("\n")); ok {
 		return bytes.TrimSuffix(content, []byte("\r"))
 	}
@@ -262,22 +246,41 @@ func fenceLineContent(line []byte) []byte {
 // the next line's offset. Container prefixes and tabs stay in the source.
 func markdownLine(data []byte, at int) (sourceSpan, int) {
 	start := bytes.LastIndexByte(data[:at], '\n') + 1
-	end, next := len(data), len(data)
+	next := len(data)
 	if lf := bytes.IndexByte(data[at:], '\n'); lf >= 0 {
-		end = at + lf
-		next = end + 1
+		next = at + lf + 1
 	}
-	if end > start && data[end-1] == '\r' {
-		end--
+	return sourceSpan{start, start + len(physicalLineContent(data[start:next]))}, next
+}
+
+// Goldmark treats CR as whitespace even when it is payload. Keep its tag
+// parsing unchanged: Markdown prefixes cannot consume '<', and a line with
+// '<' cannot be blank or a fence closer. Source spans still use the raw bytes.
+func markdownParserView(data []byte) []byte {
+	view := data
+	cloned := false
+	for at := 0; at < len(data); {
+		line, next := markdownLine(data, at)
+		for i := line.start; i < line.end && data[i] != '<'; i++ {
+			if data[i] == '\r' {
+				if !cloned {
+					view = bytes.Clone(data)
+					cloned = true
+				}
+				view[i] = '\x01'
+			}
+		}
+		at = next
 	}
-	return sourceSpan{start, end}, next
+	return view
 }
 
 func markdownFrontmatterEnd(data []byte) int {
-	if !bytes.HasPrefix(data, []byte("---\n")) && !bytes.HasPrefix(data, []byte("---\r\n")) {
+	first, at := markdownLine(data, 0)
+	if at == first.end || !bytes.Equal(data[first.start:first.end], []byte("---")) {
 		return 0
 	}
-	for at := bytes.IndexByte(data, '\n') + 1; at < len(data); {
+	for at < len(data) {
 		line, next := markdownLine(data, at)
 		if bytes.Equal(data[line.start:line.end], []byte("---")) {
 			return next
@@ -304,9 +307,25 @@ var rootFenceIntro = regexp.MustCompile(`(?i)^(?:(?:from|at) ` + checkoutRoot + 
 var rootInlineInstruction = regexp.MustCompile("(?i)^(?:(?:from|at) " + checkoutRoot + ", run `([^`]+)`|run `([^`]+)` from " + checkoutRoot + ")(?: to validate the (?:package|plugin))?\\.?$")
 
 func trimmedSpan(body []byte, offset int) sourceSpan {
-	left := bytes.TrimLeft(body, " \t\r\n")
-	start := offset + len(body) - len(left)
-	return sourceSpan{start, start + len(bytes.TrimRight(left, " \t\r\n"))}
+	start, end := 0, len(body)
+	for start < end {
+		line, next := markdownLine(body, start)
+		if left := bytes.TrimLeft(body[start:line.end], " \t"); len(left) != 0 {
+			start = line.end - len(left)
+			break
+		}
+		start = next
+	}
+	for end > start {
+		line, _ := markdownLine(body, end-1)
+		from := max(start, line.start)
+		if right := bytes.TrimRight(body[from:line.end], " \t"); len(right) != 0 {
+			end = from + len(right)
+			break
+		}
+		end = line.start
+	}
+	return sourceSpan{offset + start, offset + end}
 }
 
 // The adjacency check is intentionally about the raw next line, not whether

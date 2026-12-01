@@ -33,6 +33,8 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"incomplete generic tag", "<span role='note'\n" + fence, true},
 		{"malformed generic tag", "<span / >\n" + fence, true},
 		{"named block interrupts paragraph", "Note\n<DIV></DIV>\n" + fence, false},
+		{"named start tag keeps its CR delimiter", "<div\r>\r\n" + crlfFence, false},
+		{"generic start tag keeps its CR delimiter", "<span\r>\r\n" + crlfFence, false},
 		{"named closing tag", "Note\n</div>\n" + fence, false},
 		{"named block with self-closing end tag", "Note\n</div/>\n" + fence, false},
 		{"named block with spaced self-closing end tag", "Note\n</div />\n" + fence, false},
@@ -182,7 +184,8 @@ func TestScanMarkdownFencePhysicalSpans(t *testing.T) {
 		shell      shellSpan
 	}{
 		{"embedded CR does not close", rootFence + "~~~\r \r\n", []sourceSpan{{60, 66}, {68, 73}}, nil, shellSpan{sourceSpan{60, 75}, false}},
-		{"later tabbed CRLF closer", rootFence + "~~~\r\r\n~~~\t\r\n", []sourceSpan{{60, 66}, {68, 72}}, []sourceSpan{{60, 71}}, shellSpan{sourceSpan{60, 74}, true}},
+		{"later tabbed CRLF closer", rootFence + "~~~\r\r\n~~~\t\r\n", []sourceSpan{{60, 66}, {68, 72}}, []sourceSpan{{60, 72}}, shellSpan{sourceSpan{60, 74}, true}},
+		{"fence body retains CR at both edges", "From the root of the checkout containing this file:\r\n~~~sh\r\n \t\r\n \rmarker\r \r\n\t\r\n~~~", []sourceSpan{{60, 62}, {64, 74}, {76, 77}}, []sourceSpan{{65, 73}}, shellSpan{sourceSpan{60, 79}, true}},
 		{"bare CR at EOF is payload", "~~~sh\nmarker\n~~~\r", []sourceSpan{{6, 12}, {13, 17}}, nil, shellSpan{sourceSpan{6, 17}, false}},
 		{"malformed closer before list exit", "- ~~~sh\r\n  marker\r\n  ~~~\r \r\n- Note `marker text`\r\n", []sourceSpan{{9, 17}, {19, 26}, {36, 47}}, nil, shellSpan{sourceSpan{9, 28}, false}},
 		{"tab at list EOF", "- ~~~sh\r\n  printf marker\r\n\t", []sourceSpan{{9, 24}, {26, 27}}, nil, shellSpan{sourceSpan{9, 27}, false}},
@@ -199,6 +202,32 @@ func TestScanMarkdownFencePhysicalSpans(t *testing.T) {
 	}
 }
 
+func TestScanMarkdownPhysicalLineBoundaries(t *testing.T) {
+	const lint = "From the root of the checkout containing this file:\r\n~~~sh\r\ntessl plugin lint .\r\n~~~"
+	const direct = "<span>\r\n~~~sh\r\nprintf '%s' 'tessl label'\r\n~~~"
+	const nested = "  ~~~sh\r\n  printf '%s' 'München example: tessl plugin lint .'\r\n  ~~~\r\n"
+	for _, tc := range []struct {
+		name, body string
+		code, root []sourceSpan
+		shell      []shellSpan
+	}{
+		{"payload keeps root intro in paragraph", "Example\r\n\r \r\n" + lint, []sourceSpan{{73, 92}}, nil, []shellSpan{{sourceSpan{73, 94}, true}}},
+		{"blank makes root intro standalone", "Example\r\n \r\n" + lint, []sourceSpan{{72, 91}}, []sourceSpan{{72, 91}}, []shellSpan{{sourceSpan{72, 93}, true}}},
+		{"payload keeps generic tag in paragraph", "Example\r\n\r \r\n" + direct, []sourceSpan{{28, 53}}, nil, []shellSpan{{sourceSpan{28, 55}, true}}},
+		{"blank lets generic tag open HTML", "Example\r\n \r\n" + direct, nil, nil, nil},
+		{"payload retains list HTML", "- <div>\r\n  \r \t\r\n" + nested, nil, nil, nil},
+		{"blank ends list HTML", "- <div>\r\n  \t\r\n" + nested, []sourceSpan{{23, 76}}, nil, []shellSpan{{sourceSpan{23, 78}, true}}},
+		{"indented metadata retains bare CR at EOF", "    marker\r", []sourceSpan{{0, 11}}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, root, shell := markdownSpans(tc.body)
+			if !slices.Equal(code, tc.code) || !slices.Equal(root, tc.root) || !slices.Equal(shell, tc.shell) {
+				t.Fatalf("got code %v, root %v, shell %v; want %v, %v, %v", code, root, shell, tc.code, tc.root, tc.shell)
+			}
+		})
+	}
+}
+
 func TestScanMarkdownRootAndQuoteExclusions(t *testing.T) {
 	const inline = "Run `marker text` from the root of the checkout containing this file.\n"
 	for _, tc := range []struct {
@@ -207,6 +236,11 @@ func TestScanMarkdownRootAndQuoteExclusions(t *testing.T) {
 	}{
 		{"standalone before ATX heading", "Résumé\n\n" + inline + "# Notes\n", true, true},
 		{"not standalone before an indented ATX heading", inline + " # Notes\n", true, false},
+		{"not standalone before a payload CR line", inline + "\r \r\n", true, false},
+		{"not standalone before a hash with payload CR", inline + "#\r<span>\r\n", true, false},
+		{"payload before a tag does not create a heading", "#\r<span>\r\n" + inline, true, false},
+		{"space before a tag creates a heading", "# <span>\r\n" + inline, true, true},
+		{"not standalone with bare CR at EOF", strings.TrimSuffix(inline, "\n") + "\r", true, false},
 		{"indented intro lacks root authority", " " + inline, true, false},
 		{"not standalone before a new quote", inline + "> Note\n", true, false},
 		{"ordinary lazy continuation", "> - Note\n" + inline, false, false},
@@ -237,7 +271,7 @@ func TestScanMarkdownRawFenceInfo(t *testing.T) {
 		shell bool
 	}{
 		{"sh", true}, {"  shell\t", true}, {"bash", true},
-		{"s&#104;", false}, {"sh title", false}, {"SH", false}, {"", false},
+		{"s&#104;", false}, {"sh title", false}, {"SH", false}, {"", false}, {"sh\r", false}, {"\rsh", false},
 	} {
 		t.Run(tc.info, func(t *testing.T) {
 			open := intro + "~~~" + tc.info + "\r\n"
