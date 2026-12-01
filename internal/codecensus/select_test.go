@@ -396,6 +396,106 @@ func TestRuntime(t *testing.T) {
 	}
 }
 
+func TestSelectLogicalOperandAgainstRuntime(t *testing.T) {
+	const source = `package sample
+type Error struct{ Code string }
+type Notice struct{ Code string }
+var trace string
+func emit(flag bool) Error {
+ code := "initial"
+ writer := func() chan int { trace += "W"; code = "skipped_rebind_unregistered"; _ = Notice{Code: "writer_notice"}; return nil }
+ replace := func() bool { trace += "X"; writer = func() chan int { _ = Notice{Code: "replacement_notice"}; return nil }; return true }
+ %s
+ var disabled chan bool
+ select {
+ case disabled <- %s:
+ case <-writer():
+ %s
+ default: return Error{Code: code}
+ }
+ panic("unreachable")
+}
+`
+	const left = `left := func() bool {
+  trace += "L"
+  writer = func() chan int { trace += "I"; _ = Notice{Code: "intermediate_notice"}; return nil }
+  return true
+ }`
+	const later = `case <-func() chan int { trace += "T"; return nil }():`
+	const bad = "skipped_rebind_unregistered"
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module selectlogical\n\ngo 1.25\n")
+	for _, tc := range []struct {
+		name, expr            string
+		falseTrace, trueTrace string
+	}{
+		{"false_and", "false && replace()", "W", "W"},
+		{"true_or", "true || replace()", "W", "W"},
+		{"true_and", "true && replace()", "X", "X"},
+		{"false_or", "false || replace()", "X", "X"},
+		{"unknown_and", "flag && replace()", "W", "X"},
+		{"unknown_or", "flag || replace()", "X", "W"},
+		{"nested", "(!flag || (left() && false)) || replace()", "WT", "LXT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var decl, tail string
+			if tc.name == "nested" {
+				decl, tail = left, later
+			}
+			src := fmt.Sprintf(source, decl, tc.expr, tail)
+			dir := filepath.Join(root, tc.name)
+			writeAssignmentFixture(t, filepath.Join(dir, "source.go"), src)
+			codeFor := func(trace string) string {
+				if strings.Contains(trace, "W") {
+					return bad
+				}
+				return "initial"
+			}
+			writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), fmt.Sprintf(`package sample
+import "testing"
+func TestRuntime(t *testing.T) {
+ for _, tc := range []struct { flag bool; code, wantTrace string }{
+  {false, %q, %q}, {true, %q, %q},
+ } {
+  trace = ""
+  if got := emit(tc.flag).Code; got != tc.code || trace != tc.wantTrace {
+   t.Errorf("emit(%%t) = %%q trace %%q, want %%q trace %%q", tc.flag, got, trace, tc.code, tc.wantTrace)
+  }
+ }
+}
+`, codeFor(tc.falseTrace), tc.falseTrace, codeFor(tc.trueTrace), tc.trueTrace))
+			const filename = "logical.go"
+			got, err := Analyze([]Source{{Package: "sample", Filename: filename, Content: []byte(src)}}, nil, []Target{
+				{Package: "sample", Type: "Error", Field: "Code", Namespace: "refusal", Registered: []string{"initial"}},
+				{Package: "sample", Type: "Notice", Field: "Code", Namespace: "notice", Registered: []string{"intermediate_notice", "replacement_notice", "writer_notice"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string][]string{"refusal": {"initial"}}
+			paths := tc.falseTrace + tc.trueTrace
+			if strings.Contains(paths, "X") {
+				want["notice"] = append(want["notice"], "replacement_notice")
+			}
+			var diagnostics []string
+			if strings.Contains(paths, "W") {
+				want["refusal"] = append(want["refusal"], bad)
+				want["notice"] = append(want["notice"], "writer_notice")
+				line := 1 + strings.Count(src[:strings.Index(src, `code = "`+bad+`"`)], "\n")
+				diagnostics = []string{fmt.Sprintf(`%s:%d: refusal: unregistered code %q`, filename, line, bad)}
+			}
+			var actualDiagnostics []string
+			for _, d := range got.Diagnostics {
+				actualDiagnostics = append(actualDiagnostics, d.String())
+			}
+			if !reflect.DeepEqual(got.Codes, want) || !reflect.DeepEqual(actualDiagnostics, diagnostics) {
+				t.Errorf("codes = %v, want %v; diagnostics = %v, want %v", got.Codes, want, actualDiagnostics, diagnostics)
+			}
+		})
+	}
+	pendingWriteRuntime(t, root)
+}
+
 func TestSelectCallKeepsEarlierObservation(t *testing.T) {
 	const source = `package sample
 type Early struct{ Code string }

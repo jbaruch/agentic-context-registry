@@ -139,6 +139,12 @@ func (b *recording) expr(e ast.Expr) int {
 			return slot
 		}
 	case *ast.BinaryExpr:
+		if e.Op == token.LAND || e.Op == token.LOR {
+			join := &step{}
+			b.logical(e, join, join)
+			b.tail = join
+			return 0 // Boolean results aren't tracked as data.
+		}
 		b.expr(e.X)
 		b.expr(e.Y)
 	case *ast.IndexExpr:
@@ -181,6 +187,40 @@ func (b *recording) expr(e ast.Expr) int {
 		return b.put(b.unknown(e.Pos()))
 	}
 	return 0
+}
+
+// Keep the outcomes separate until no enclosing logical operator needs them.
+// Only the edge that needs the right operand enters its recorded steps.
+func (b *recording) logical(e ast.Expr, yes, no *step) {
+	if v := b.info.Types[e].Value; v != nil && v.Kind() == constant.Bool {
+		if !constant.BoolVal(v) {
+			yes = no
+		}
+		b.tail.next = append(b.tail.next, yes)
+		return
+	}
+	switch e := ast.Unparen(e).(type) {
+	case *ast.UnaryExpr:
+		if e.Op == token.NOT {
+			b.logical(e.X, no, yes)
+			return
+		}
+	case *ast.BinaryExpr:
+		if e.Op == token.LAND || e.Op == token.LOR {
+			rhs := b.segment(token.NoPos, nil, func() { b.logical(e.Y, yes, no) })
+			if e.Op == token.LAND {
+				b.logical(e.X, rhs, no)
+			} else {
+				b.logical(e.X, yes, rhs)
+			}
+			return
+		}
+	}
+	b.evaluate(e)
+	b.tail.next = append(b.tail.next, yes)
+	if no != yes {
+		b.tail.next = append(b.tail.next, no)
+	}
 }
 
 func (b *recording) compositeField(f *types.Var, slot int) {

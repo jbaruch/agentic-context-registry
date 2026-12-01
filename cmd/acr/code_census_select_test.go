@@ -69,6 +69,19 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
 		"change = func() chan int {", "write := func() chan int {",
 		"   return nil\n  }\n }", "   return nil\n  }\n  change = func() chan int { return write() }\n }",
 	).Replace(carried)
+	const shortCircuit = `change := func() chan int {
+  code = %s
+  return nil
+ }
+ replace := func() bool { change = func() chan int { return nil }; return true }
+ var disabled chan bool
+ select {
+ case disabled <- false && replace():
+ case <-change():
+ default: return &Error{Code: code, Message: message, Cause: cause}
+ }
+ panic("unreachable")`
+	shortCircuitMoved := strings.Replace(shortCircuit, "false && replace()", "true || replace()", 1)
 	index := slices.IndexFunc(sources, func(s codecensus.Source) bool { return s.Filename == filename })
 	if index < 0 || strings.Count(string(sources[index].Content), anchor) != 1 {
 		t.Fatal("production namedError return anchor moved")
@@ -78,11 +91,14 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
 		{"unregistered", `"select_unregistered"`, "select_unregistered", `unregistered code "select_unregistered"`},
 		{"computed", `fmt.Sprint("select", "_unregistered")`, "select_unregistered", "cannot prove code expression; use a constant or a supported assignment flow"},
 	} {
-		for _, layout := range []struct{ name, body string }{{"direct", direct}, {"loop", carried}, {"wrapped_moved", wrapped}} {
+		for _, layout := range []struct{ name, body string }{
+			{"direct", direct}, {"loop", carried}, {"wrapped_moved", wrapped},
+			{"short_circuit", shortCircuit}, {"short_circuit_moved", shortCircuitMoved},
+		} {
 			t.Run(tc.name+"/"+layout.name, func(t *testing.T) {
 				content := strings.Replace(string(sources[index].Content), anchor, fmt.Sprintf(layout.body, tc.expression), 1)
 				changed := slices.Clone(sources)
-				if layout.name == "wrapped_moved" {
+				if strings.HasSuffix(layout.name, "_moved") {
 					changed[index].Filename = "moved/renamed_service.go"
 					content = "// Shift the source position and filename without changing runtime behavior.\n\n" + content
 				}
