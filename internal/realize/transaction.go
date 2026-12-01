@@ -202,14 +202,20 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return Plan{}, err
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
-	} else if project.transactionsAbsent() {
+	} else if scaffold, idle := project.idleTransactions(); idle {
 		probe := gitExclusionClaim{probeOnly: true}
 		plan, vendors, err := prepare(nil, &probe)
 		guarded := errors.Is(err, errGitExclusionNeedsRecovery)
 		if guarded {
 			err = nil
 		} else if err == nil {
-			guarded = hasWork(plan, vendors) || !project.transactionsAbsent()
+			guarded = hasWork(plan, vendors)
+			if !guarded {
+				named, stillIdle := project.idleTransactions()
+				sameScaffold := scaffold == nil && named == nil ||
+					os.SameFile(scaffold, named) && scaffold.ModTime().Equal(named.ModTime())
+				guarded = !stillIdle || !sameScaffold
+			}
 			if !guarded {
 				err = project.check()
 				if err == nil && probe.root != nil {

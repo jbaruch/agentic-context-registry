@@ -2,6 +2,7 @@ package realize
 
 import (
 	"errors"
+	"io"
 	"os"
 	"syscall"
 )
@@ -79,19 +80,42 @@ func transactionLockError(filename string, err error) error {
 	return &TransactionLockUnavailableError{Path: filename, Err: err}
 }
 
-// A missing journal directory is the only state that needs no guarded
-// recovery or cleanup. Never interpret an unreadable path or a symlink as
-// absent. The project claim keeps other ACR writers out during this check.
-func (claim *ProjectClaim) transactionsAbsent() bool {
+// idleTransactions reports an absent or verified empty transaction directory.
+// The caller holds the project claim. A nil identity means absent; any entry
+// (including a borrowed lock) or uncertain inspection needs the journal claim.
+func (claim *ProjectClaim) idleTransactions() (os.FileInfo, bool) {
 	parent, err := claim.root.Lstat(".agents")
 	if errors.Is(err, os.ErrNotExist) {
-		return true
+		return nil, true
 	}
 	if err != nil || !parent.IsDir() {
-		return false
+		return nil, false
 	}
-	_, err = claim.root.Lstat(transactionDirectory)
-	return errors.Is(err, os.ErrNotExist)
+	info, err := claim.root.Lstat(transactionDirectory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, false
+	}
+	if info != nil {
+		if !info.IsDir() {
+			return nil, false
+		}
+		// Open only directories, even if a special file replaces the name.
+		directory, err := claim.root.OpenFile(transactionDirectory, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+		if err != nil {
+			return nil, false
+		}
+		held, statErr := directory.Stat()
+		_, readErr := directory.Readdirnames(1)
+		named, nameErr := claim.root.Lstat(transactionDirectory)
+		closeErr := directory.Close()
+		if statErr != nil || readErr != io.EOF || nameErr != nil || closeErr != nil ||
+			!os.SameFile(info, held) || !os.SameFile(held, named) || !held.ModTime().Equal(named.ModTime()) {
+			return nil, false
+		}
+		info = named
+	}
+	namedParent, err := claim.root.Lstat(".agents")
+	return info, err == nil && os.SameFile(parent, namedParent)
 }
 
 func (claim *ProjectClaim) claimJournal(ops *transactionClaimOps) (*transactionClaim, error) {

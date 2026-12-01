@@ -42,38 +42,76 @@ func TestConvergedApplyWithVerifiedArchive(t *testing.T) {
 					t.Fatal("no archive payload fetched on cold setup")
 				}
 				parent := project.path(".agents")
-				if err := os.Chmod(parent, 0o555); err != nil {
-					t.Fatal(err)
-				}
+				transactionDir := project.path(".agents/.acr-transactions")
 				t.Cleanup(func() {
 					if err := os.Chmod(parent, 0o755); err != nil {
 						t.Error(err)
 					}
+					if err := os.Chmod(transactionDir, 0o700); err != nil && !os.IsNotExist(err) {
+						t.Error(err)
+					}
 				})
-				// Fix the containing directory's mtime so even a short-lived
-				// claim file cannot escape detection on coarse filesystems.
+				// Fix directory mtimes to detect even a short-lived claim file
+				// on coarse filesystems.
 				stamp := time.Date(2002, 1, 2, 3, 4, 5, 0, time.UTC)
-				if err := os.Chtimes(parent, stamp, stamp); err != nil {
+				assertWarmApply := func(what string, directories ...string) {
+					for _, dir := range directories {
+						if err := os.Chtimes(dir, stamp, stamp); err != nil {
+							t.Fatal(err)
+						}
+					}
+					before, metadata := project.snapshot(), convergedApplyMetadata(t, project.root)
+					github.ResetRequests()
+					result := journeyResult(t, project.runSubprocess(0, args...).stdout)
+					if command == "migrate" && result["wrote"] != false {
+						t.Fatalf("%s reported a write: %v", what, result["wrote"])
+					}
+					requests := github.Requests()
+					if len(requests) != wantProbes {
+						t.Fatalf("%s requests = %v, want only %d archive access probes", what, requests, wantProbes)
+					}
+					for _, request := range requests {
+						if !strings.HasSuffix(request, "/repos/"+pkg.fullName+"/tarball/"+pkg.commit) {
+							t.Fatalf("%s made unexpected request %q", what, request)
+						}
+					}
+					project.assertUnchanged(before, what)
+					assertConvergedApplyMetadata(t, metadata, project.root)
+				}
+				if err := os.Chmod(parent, 0o555); err != nil {
 					t.Fatal(err)
 				}
-				before, metadata := project.snapshot(), convergedApplyMetadata(t, project.root)
-				github.ResetRequests()
-				result := journeyResult(t, project.runSubprocess(0, args...).stdout)
-				if command == "migrate" && result["wrote"] != false {
-					t.Fatalf("repeat migration reported a write: %v", result["wrote"])
-				}
-				requests := github.Requests()
-				if len(requests) != wantProbes {
-					t.Fatalf("warm requests = %v, want only %d archive access probes", requests, wantProbes)
-				}
-				for _, request := range requests {
-					if !strings.HasSuffix(request, "/repos/"+pkg.fullName+"/tarball/"+pkg.commit) {
-						t.Fatalf("unexpected warm request %q", request)
-					}
-				}
-				project.assertUnchanged(before, "a converged apply")
-				assertConvergedApplyMetadata(t, metadata, project.root)
+				assertWarmApply("a converged apply without transaction scaffolding", parent)
 
+				if err := os.Chmod(parent, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(transactionDir, ".staging-synthetic"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				scaffold, err := os.Lstat(transactionDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				project.runSubprocess(0, args...)
+				if after, err := os.Lstat(transactionDir); err != nil || !os.SameFile(scaffold, after) {
+					t.Fatalf("staging cleanup did not preserve the scaffold: %v", err)
+				}
+				if entries, err := os.ReadDir(transactionDir); err != nil || len(entries) != 0 {
+					t.Fatalf("staging cleanup left entries %v: %v", entries, err)
+				}
+				if err := os.Chmod(parent, 0o555); err != nil {
+					t.Fatal(err)
+				}
+				assertWarmApply("a converged apply with a writable empty scaffold", parent, transactionDir)
+				for _, mode := range []fs.FileMode{0o500, 0o555} {
+					if err := os.Chmod(transactionDir, mode); err != nil {
+						t.Fatal(err)
+					}
+					assertWarmApply("a converged apply with a read-only empty scaffold", parent, transactionDir)
+				}
+
+				before, metadata := project.snapshot(), convergedApplyMetadata(t, project.root)
 				claim, err := realize.ClaimProject(project.root)
 				if err != nil {
 					t.Fatal(err)

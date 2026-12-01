@@ -206,8 +206,8 @@ func recoverTransactionsWithOps(ctx context.Context, root *os.Root, ops *transac
 }
 
 // Recover restores project journals before planning. Callers authorize any
-// recovery of local dependencies under this claim first. With no transaction
-// directory, recovery can return without writing while the claim stays held.
+// recovery of local dependencies under this claim first. An absent or empty
+// transaction directory needs no journal claim while the project claim is held.
 // The returned status records a rollback independently of cleanup errors.
 func (project *ProjectClaim) Recover(ctx context.Context) (bool, error) {
 	return project.recover(ctx, nil)
@@ -217,8 +217,8 @@ func (project *ProjectClaim) recover(ctx context.Context, ops *transactionClaimO
 	if err := project.check(); err != nil {
 		return false, err
 	}
-	if project.transactionsAbsent() {
-		return false, nil
+	if _, idle := project.idleTransactions(); idle {
+		return false, project.check()
 	}
 	claim, err := project.claimJournal(ops)
 	if err != nil {

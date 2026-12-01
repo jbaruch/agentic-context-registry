@@ -103,15 +103,95 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := claim.Recover(t.Context()); err != nil {
-		t.Fatal(err)
+	directory := filepath.Join(project, transactionDirectory)
+	for _, scaffold := range []string{"absent", "empty"} {
+		if scaffold == "empty" {
+			if err := os.MkdirAll(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(directory, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(directory, 0o700); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		if _, err := claim.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := NewEngine().ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, nil, nil)
+		var busy *TransactionBusyError
+		if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
+			t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", scaffold, err)
+		}
+		if scaffold == "absent" {
+			if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("refused project created a journal claim: %v", err)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(project, transactionLockPath)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s scaffold: refused apply left a journal lock: %v", scaffold, err)
+		}
 	}
-	_, err = NewEngine().ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, nil, nil)
-	var busy *TransactionBusyError
-	if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
-		t.Fatalf("converged apply accepted a competing Git exclusion lock: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("refused project created a journal claim: %v", err)
+}
+
+func TestConvergedApplyRechecksIdleScaffold(t *testing.T) {
+	for _, change := range []string{"staging", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			project := t.TempDir()
+			scaffold := filepath.Join(project, transactionDirectory)
+			if err := os.MkdirAll(scaffold, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			claim, err := ClaimProject(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := claim.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			engine := newEngine(newPlanner(fakeGitInspector{}))
+			if change == "replacement" {
+				// Model refusal to lock the replacement without depending on test privileges.
+				ops := defaultTransactionClaimOps()
+				ops.open = func(*os.Root, string, int, os.FileMode) (*os.File, error) { return nil, os.ErrPermission }
+				engine.claimOps = &ops
+			}
+			staging := filepath.Join(scaffold, ".staging-test")
+			changed := false
+			finalize := func(Ledger) ([]StateFile, error) {
+				if changed {
+					return nil, nil
+				}
+				changed = true
+				if change == "staging" {
+					return nil, os.Mkdir(staging, 0o700)
+				}
+				if err := os.Rename(scaffold, scaffold+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				return nil, os.Mkdir(scaffold, 0o700)
+			}
+			plan, err := engine.ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, finalize, nil)
+			if !changed {
+				t.Fatalf("apply did not reach planning before the scaffold change: %v", err)
+			}
+			if change == "replacement" {
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("want journal lock refusal after scaffold replacement, got %v", err)
+				}
+				return
+			}
+			if err != nil || plan.HasChanges() {
+				t.Fatalf("want converged apply after staging cleanup, got %v, %v", plan, err)
+			}
+			if _, err := os.Lstat(staging); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("apply did not clean staging that appeared during planning: %v", err)
+			}
+		})
 	}
 }
