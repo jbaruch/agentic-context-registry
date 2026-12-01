@@ -25,9 +25,12 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 	frontmatter := bytes.HasPrefix(data, []byte("---\n")) || bytes.HasPrefix(data, []byte("---\r\n"))
 	var items []int // content columns of the open list items
 	indented, blockStart := false, true
+	paragraph := false // HTML paragraph state, separate from root-instruction eligibility
 	rootLead := false
 	offset := 0
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
+		continuingParagraph := paragraph
+		paragraph = false
 		start := offset
 		offset += len(raw) + 1
 		line := bytes.TrimRight(raw, "\r")
@@ -37,10 +40,14 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 		content := bytes.TrimLeft(line, " \t")
 		indent := columns(line[:len(line)-len(content)])
 		if html {
-			if htmlEnd == nil && len(content) == 0 || htmlEnd != nil && bytes.Contains(bytes.ToLower(content), htmlEnd) {
+			// A raw block cannot lazily continue outside its list item.
+			leftItem := len(content) != 0 && indent < listColumn(items)
+			if leftItem || htmlEnd == nil && len(content) == 0 || htmlEnd != nil && bytes.Contains(bytes.ToLower(content), htmlEnd) {
 				html, blockStart = false, true
 			}
-			continue
+			if !leftItem {
+				continue
+			}
 		}
 		if fence != nil {
 			if indent-listColumn(items) <= 3 && closesFence(content, fence) {
@@ -67,6 +74,7 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			blockStart, quoted = true, false
 			continue
 		}
+		sameItem := indent >= listColumn(items)
 		for len(items) > 0 && indent < items[len(items)-1] {
 			items = items[:len(items)-1]
 		}
@@ -94,6 +102,7 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 		if width := listMarker(content); width > 0 {
 			items = append(items, indent+width)
 			content = content[min(width, len(content)):]
+			continuingParagraph = false
 		}
 		if bytes.HasPrefix(content, []byte(">")) {
 			quoted, blockStart = true, true
@@ -104,14 +113,21 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			continue
 		}
 		quoted = false
-		if end, ok := rawHTMLBlock(content); ok {
-			htmlEnd = end
-			html = end == nil || !bytes.Contains(bytes.ToLower(content), end)
-			blockStart = true
-			continue
+		if indent-base <= 3 {
+			if end, ok := rawHTMLBlock(content, !continuingParagraph); ok {
+				htmlEnd = end
+				html = end == nil || !bytes.Contains(bytes.ToLower(content), end)
+				blockStart = true
+				continue
+			}
 		}
 		proseStart := blockStart && !frontmatter && len(items) == 0 && indent == 0
 		blockStart = heading(content)
+		paragraph = !blockStart && len(content) != 0
+		if paragraph && continuingParagraph && sameItem && indent-base <= 3 && (content[0] == '=' || content[0] == '-') {
+			// A Setext underline ends a paragraph for HTML block detection.
+			paragraph = len(bytes.TrimRight(bytes.TrimLeft(content, string(content[0])), " \t")) != 0
+		}
 		if proseStart {
 			prose := bytes.TrimRight(content, " \t")
 			rootLead = rootFenceIntro.Match(prose)
@@ -144,23 +160,44 @@ func trimmedSpan(body []byte, offset int) sourceSpan {
 	return sourceSpan{start, start + len(bytes.TrimRight(left, " \t\r\n"))}
 }
 
-var rawHTMLTag = regexp.MustCompile(`^</?([A-Za-z][A-Za-z0-9-]*)(?:[\t />]|$)`)
+const htmlTagName = `[A-Za-z][A-Za-z0-9-]*`
 
-// Ordinary tag blocks end at a blank line, not at their closing tag (GFM 4.6).
-func rawHTMLBlock(content []byte) ([]byte, bool) {
-	for _, delimiters := range [][2]string{{"<!--", "-->"}, {"<?", "?>"}, {"<![CDATA[", "]]>"}, {"<!", ">"}} {
+var rawHTMLTag = regexp.MustCompile(`^</?(` + htmlTagName + `)([\t >]|/>|$)`)
+var standaloneHTMLTag = regexp.MustCompile(`^<(?:/` + htmlTagName + `[ \t]*|` + htmlTagName +
+	`(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^ \t"'=<>\x60]+))?)*[ \t]*/?)>[ \t]*$`)
+
+// Named and delimited blocks can interrupt a paragraph. Other tags must stand
+// alone outside a paragraph. A nil end delimiter means the block ends at a
+// blank line, not at a closing tag (GFM 4.6).
+func rawHTMLBlock(content []byte, allowStandaloneTag bool) ([]byte, bool) {
+	if len(content) == 0 || content[0] != '<' {
+		return nil, false
+	}
+	for _, delimiters := range [][2]string{{"<!--", "-->"}, {"<?", "?>"}, {"<![CDATA[", "]]>"}} {
 		if bytes.HasPrefix(content, []byte(delimiters[0])) {
 			return []byte(delimiters[1]), true
 		}
 	}
+	if len(content) > 2 && content[1] == '!' && (content[2] >= 'A' && content[2] <= 'Z' || content[2] >= 'a' && content[2] <= 'z') {
+		return []byte(">"), true
+	}
 	if match := rawHTMLTag.FindSubmatch(content); match != nil {
-		if !bytes.HasPrefix(content, []byte("</")) {
-			switch tag := string(bytes.ToLower(match[1])); tag {
-			case "pre", "script", "style", "textarea":
+		switch tag := string(bytes.ToLower(match[1])); tag {
+		case "pre", "script", "style", "textarea":
+			if content[1] != '/' {
+				if bytes.Equal(match[2], []byte("/>")) {
+					return nil, false
+				}
 				return []byte("</" + tag + ">"), true
 			}
+		case "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup",
+			"dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
+			"h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem",
+			"nav", "noframes", "ol", "optgroup", "option", "p", "param", "section", "source", "summary", "table", "tbody", "td", "tfoot", "th",
+			"thead", "title", "tr", "track", "ul":
+			return nil, true
 		}
-		return nil, true
+		return nil, allowStandaloneTag && standaloneHTMLTag.Match(content)
 	}
 	return nil, false
 }
