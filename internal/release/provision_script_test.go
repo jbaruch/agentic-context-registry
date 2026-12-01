@@ -1,14 +1,18 @@
 package release
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 type provisionResult struct {
@@ -132,6 +136,7 @@ func TestProvisionTapDeployKeyRotatesCredentialSafely(t *testing.T) {
 		"git ls-remote",
 		"gh secret set",
 		"gh api delete 41",
+		"gh api delete 43",
 	}
 	position := 0
 	for _, line := range strings.Split(log, "\n") {
@@ -141,6 +146,9 @@ func TestProvisionTapDeployKeyRotatesCredentialSafely(t *testing.T) {
 	}
 	if position != len(sequence) {
 		t.Fatalf("rotation order =\n%s\nwant sequence %q", log, sequence)
+	}
+	if strings.Count(log, "gh api delete ") != 2 {
+		t.Fatalf("rotation did not delete exactly the two matching keys:\n%s", log)
 	}
 	if strings.Contains(stderr, "private-material") || strings.Contains(log, "private-material") {
 		t.Fatal("private key appeared in diagnostics")
@@ -233,10 +241,44 @@ func TestProvisionTapDeployKeyCleansUpStagedKeyWhenInterrupted(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
 
-	_, _, log, _, err := invokeProvisionScript(t, "interrupt-after-registration")
-	if err == nil {
-		t.Fatal("interrupted run succeeded")
+	for _, scenario := range []string{"interrupt-after-registration", "interrupt-delete-stalls"} {
+		t.Run(scenario, func(t *testing.T) {
+			stdout, stderr, log, secret, err := invokeProvisionScript(t, scenario, "--rotate")
+			requireProvisionSIGTERM(t, err)
+			for _, message := range []string{"git received TERM", "gh api delete 42"} {
+				if !strings.Contains(log, message) {
+					t.Fatalf("missing %q after interruption:\n%s", message, log)
+				}
+			}
+			if strings.Contains(log, "gh api delete 41") || strings.Contains(log, "gh api delete 43") ||
+				strings.Contains(log, "gh secret set") || secret != "" || stdout != "" {
+				t.Fatalf("interruption changed prior provisioning or reported success:\n%s\nstdout = %q", log, stdout)
+			}
+			if scenario == "interrupt-delete-stalls" {
+				if !strings.Contains(log, "delete stalled") || !strings.Contains(stderr, "Could not remove deploy key 42") {
+					t.Fatalf("stalled rollback was not attempted and reported:\n%s\n%s", log, stderr)
+				}
+			}
+			if path, ok := provisionLogValue(log, "ssh-keygen path="); !ok {
+				t.Fatalf("generated private-key path was not recorded:\n%s", log)
+			} else if _, statErr := os.Stat(filepath.Dir(path)); !os.IsNotExist(statErr) {
+				t.Fatalf("temporary credential directory remains after interruption: %v", statErr)
+			}
+		})
 	}
+}
+
+func TestProvisionTapDeployKeyInterruptsPreflightRequest(t *testing.T) {
+	_, _, log, _, err := invokeProvisionScript(t, "interrupt-list")
+	requireProvisionSIGTERM(t, err)
+	if !strings.Contains(log, "key listing received TERM") || strings.Contains(log, "gh secret") ||
+		strings.Contains(log, "ssh-keygen") || strings.Contains(log, "gh api delete") {
+		t.Fatalf("interrupted preflight did not stop before changing state:\n%s", log)
+	}
+}
+
+func requireProvisionSIGTERM(t *testing.T, err error) {
+	t.Helper()
 	var exitError *exec.ExitError
 	if !errors.As(err, &exitError) {
 		t.Fatalf("interrupted run error = %T %v, want process exit error", err, err)
@@ -245,22 +287,15 @@ func TestProvisionTapDeployKeyCleansUpStagedKeyWhenInterrupted(t *testing.T) {
 	if !ok || !waitStatus.Signaled() || waitStatus.Signal() != syscall.SIGTERM {
 		t.Fatalf("interrupted run status = %v, want SIGTERM termination", exitError.ProcessState)
 	}
-	if !strings.Contains(log, "gh api delete 42") {
-		t.Fatalf("staged deploy key was not removed after interruption:\n%s", log)
-	}
-	var keyPath string
+}
+
+func provisionLogValue(log, prefix string) (string, bool) {
 	for _, line := range strings.Split(log, "\n") {
-		if strings.HasPrefix(line, "ssh-keygen path=") {
-			keyPath = strings.TrimPrefix(line, "ssh-keygen path=")
-			break
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			return value, true
 		}
 	}
-	if keyPath == "" {
-		t.Fatalf("generated private-key path was not recorded:\n%s", log)
-	}
-	if _, statErr := os.Stat(filepath.Dir(keyPath)); !os.IsNotExist(statErr) {
-		t.Fatalf("temporary credential directory remains after interruption: %v", statErr)
-	}
+	return "", false
 }
 
 func TestProvisionTapDeployKeyRefusesMismatchedGitHubHostKey(t *testing.T) {
@@ -277,7 +312,9 @@ func TestProvisionTapDeployKeyRefusesMismatchedGitHubHostKey(t *testing.T) {
 	if !strings.Contains(log, "StrictHostKeyChecking=yes") || strings.Contains(log, "StrictHostKeyChecking=accept-new") {
 		t.Fatalf("SSH host-key verification was not strict:\n%s", log)
 	}
-	if !strings.Contains(log, "known-hosts github.com ssh-ed25519 github-host-key") {
+	const wantHostKeys = "known-hosts github.com ssh-ed25519 sample-ed25519-material\n" +
+		"known-hosts github.com ecdsa-sha2-nistp256 sample-ecdsa-material\n"
+	if !strings.Contains(log, wantHostKeys) || strings.Count(log, "known-hosts ") != 2 {
 		t.Fatalf("GitHub published host keys were not supplied to SSH:\n%s", log)
 	}
 	if strings.Contains(log, "gh secret set") || secret != "" {
@@ -315,6 +352,7 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	}
 	logPath := filepath.Join(temporaryDirectory, "calls.log")
 	secretPath := filepath.Join(temporaryDirectory, "secret-input")
+	readyPath := filepath.Join(temporaryDirectory, "ready")
 	writeExecutable(t, filepath.Join(binDirectory, "gh"), fakeGH)
 	writeExecutable(t, filepath.Join(binDirectory, "git"), fakeGit)
 	writeExecutable(t, filepath.Join(binDirectory, "ssh-keygen"), fakeSSHKeygen)
@@ -325,18 +363,42 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	if shell == "" {
 		shell = "bash"
 	}
-	command := exec.Command(shell, append([]string{scriptPath}, args...)...)
+	// The stalled fakes never finish on their own within this deadline. A run
+	// must exit by the requested signal, not by the test's safety timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, shell, append([]string{scriptPath}, args...)...)
+	command.WaitDelay = time.Second
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error {
+		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	}
 	command.Env = append(os.Environ(),
 		"PATH="+binDirectory+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"TMPDIR="+temporaryDirectory,
 		"FAKE_GH_SCENARIO="+scenario,
 		"PROVISION_TEST_LOG="+logPath,
 		"PROVISION_TEST_SECRET="+secretPath,
+		"PROVISION_TEST_READY="+readyPath,
 	)
 	var stdout strings.Builder
 	var stderr strings.Builder
 	command.Stdout = &stdout
 	command.Stderr = &stderr
-	err := command.Run()
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var childPID int
+	var signalErr error
+	if strings.HasPrefix(scenario, "interrupt-") {
+		childPID, signalErr = waitForProvisionChild(ctx, readyPath)
+		if signalErr == nil {
+			// Signal only the provisioner, never its process group.
+			signalErr = command.Process.Signal(syscall.SIGTERM)
+		}
+	}
+	err := command.Wait()
+	deadlineErr := ctx.Err()
 	logContents, readErr := os.ReadFile(logPath)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		t.Fatal(readErr)
@@ -345,7 +407,47 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	if readErr != nil && !os.IsNotExist(readErr) {
 		t.Fatal(readErr)
 	}
+	stalledPID := 0
+	if value, ok := provisionLogValue(string(logContents), "delete stalled pid="); ok {
+		stalledPID, readErr = strconv.Atoi(value)
+		if readErr != nil {
+			t.Fatalf("invalid stalled DELETE pid %q: %v", value, readErr)
+		}
+	}
+	for _, pid := range []int{childPID, stalledPID} {
+		if pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			// Reap any stalled fake group on regressions, including descendants.
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("fake subprocess %d remained after provisioner exit", pid)
+		}
+	}
+	if signalErr != nil {
+		t.Fatalf("could not signal the provisioner after child startup: %v\nstderr:\n%s\nlog:\n%s", signalErr, stderr.String(), logContents)
+	}
+	if deadlineErr != nil {
+		t.Fatalf("provisioner did not exit before test deadline: %v\nstderr:\n%s\nlog:\n%s", deadlineErr, stderr.String(), logContents)
+	}
 	return stdout.String(), stderr.String(), string(logContents), string(secretContents), err
+}
+
+func waitForProvisionChild(ctx context.Context, readyPath string) (int, error) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		data, err := os.ReadFile(readyPath)
+		if err == nil && len(data) > 0 {
+			return strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return 0, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("waiting for fake child: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func writeExecutable(t *testing.T, path, contents string) {
@@ -357,6 +459,19 @@ func writeExecutable(t *testing.T, path, contents string) {
 
 const fakeGH = `#!/usr/bin/env bash
 set -euo pipefail
+
+# Apply the expression supplied by the provisioner to local GitHub-shaped JSON.
+project_json() {
+  while [[ "$#" -ge 2 ]]; do
+    if [[ "$1" == "--jq" ]]; then
+      exec jq -r -- "$2"
+    fi
+    shift
+  done
+  printf 'fake gh expected a --jq expression\n' >&2
+  exit 64
+}
+
 printf 'gh %s\n' "$*" >> "${PROVISION_TEST_LOG}"
 case "$1" in
   auth)
@@ -367,23 +482,44 @@ case "$1" in
   api)
     if [[ "$*" == *"--method POST"* ]]; then
       printf 'gh api post\n' >> "${PROVISION_TEST_LOG}"
-      printf '42\n'
+      project_json "$@" <<< '{"id":42,"title":"acr-release-formula","read_only":false}'
     elif [[ "$*" == *"--method DELETE"* ]]; then
       printf 'gh api delete %s\n' "${4##*/}" >> "${PROVISION_TEST_LOG}"
       if [[ "${FAKE_GH_SCENARIO}" == "delete-failure" && "${4##*/}" == "41" ]]; then
         exit 1
       fi
+      if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" && "${4##*/}" == "42" ]]; then
+        trap '' TERM
+        printf 'delete stalled pid=%s\n' "$$" >> "${PROVISION_TEST_LOG}"
+        exec sleep 60
+      fi
     elif [[ "$*" == *"https://api.github.com/meta"* ]]; then
-      printf 'github.com ssh-ed25519 github-host-key\n'
-    elif [[ "${FAKE_GH_SCENARIO}" == "existing" || "${FAKE_GH_SCENARIO}" == "secret-failure" || "${FAKE_GH_SCENARIO}" == "key-without-secret" || "${FAKE_GH_SCENARIO}" == "delete-failure" ]]; then
-      printf '41\n'
+      project_json "$@" <<< '{"verifiable_password_authentication":true,"ssh_keys":["ssh-ed25519 sample-ed25519-material","ecdsa-sha2-nistp256 sample-ecdsa-material"],"git":["192.0.2.0/24"]}'
+    elif [[ "${FAKE_GH_SCENARIO}" == "interrupt-list" ]]; then
+      trap 'printf "key listing received TERM\n" >> "${PROVISION_TEST_LOG}"; exit 143' TERM
+      printf '%s\n' "$$" > "${PROVISION_TEST_READY}"
+      sleep 60
+    else
+      case "${FAKE_GH_SCENARIO}" in
+        existing|secret-failure|key-without-secret|delete-failure|interrupt-after-registration|interrupt-delete-stalls)
+          # Paginated responses arrive as separate arrays, with lookalike titles.
+          project_json "$@" <<'JSON'
+[{"id":17,"title":"unrelated","read_only":true},{"id":41,"title":"acr-release-formula","read_only":false}]
+[{"id":91,"title":"acr-release-formula-old","read_only":false},{"id":43,"title":"acr-release-formula","read_only":false}]
+JSON
+          ;;
+        *)
+          project_json "$@" <<< '[{"id":17,"title":"unrelated","read_only":true}]'
+          ;;
+      esac
     fi
     ;;
   secret)
     if [[ "$2" == "list" ]]; then
       if [[ "${FAKE_GH_SCENARIO}" == "existing" || "${FAKE_GH_SCENARIO}" == "secret-failure" || "${FAKE_GH_SCENARIO}" == "delete-failure" ]]; then
-        printf 'HOMEBREW_TAP_DEPLOY_KEY\n'
+        project_json "$@" <<< '[{"name":"UNRELATED_SETTING"},{"name":"HOMEBREW_TAP_DEPLOY_KEY"}]'
       fi
+      project_json "$@" <<< '[{"name":"UNRELATED_SETTING"}]'
     else
       printf 'gh secret set\n' >> "${PROVISION_TEST_LOG}"
       command cat > "${PROVISION_TEST_SECRET}"
@@ -402,9 +538,14 @@ const fakeGit = `#!/usr/bin/env bash
 set -euo pipefail
 printf 'git %s ssh=%s\n' "$*" "${GIT_SSH_COMMAND:-}" >> "${PROVISION_TEST_LOG}"
 known_hosts_path="${GIT_SSH_COMMAND##*UserKnownHostsFile=}"
-printf 'known-hosts %s\n' "$(<"${known_hosts_path}")" >> "${PROVISION_TEST_LOG}"
-if [[ "${FAKE_GH_SCENARIO}" == "interrupt-after-registration" ]]; then
-  kill -TERM "${PPID}"
+while IFS= read -r host_key; do
+  printf 'known-hosts %s\n' "${host_key}" >> "${PROVISION_TEST_LOG}"
+done < "${known_hosts_path}"
+if [[ "${FAKE_GH_SCENARIO}" == "interrupt-after-registration" || "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
+  trap 'printf "git received TERM\n" >> "${PROVISION_TEST_LOG}"; exit 143' TERM
+  # Write readiness from a descendant. The parent Git fake is blocked in a
+  # foreground wait, like Git waiting on SSH.
+  bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec sleep 60' bash "$$"
 fi
 if [[ "${FAKE_GH_SCENARIO}" == "host-key-mismatch" || "${FAKE_GH_SCENARIO}" == "verify-failure" ]]; then
   exit 1
