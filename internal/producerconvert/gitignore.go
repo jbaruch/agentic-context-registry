@@ -103,24 +103,15 @@ const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the 
 // rootGitignore returns the effective ignore's spelling in the snapshot, or
 // reports an index-only ignore that Git can still use without a working file.
 func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err error) {
-	if _, err := root.Lstat(".gitignore"); err == nil {
-		if _, ok := files[".gitignore"]; ok {
-			return ".gitignore", false, nil
+	name, err = ignorePathSpelling(root, ".gitignore")
+	if err != nil {
+		return "", false, err
+	}
+	if name != "" {
+		if _, ok := files[name]; ok {
+			return name, false, nil
 		}
-		metadata, err := gitIgnoreMetadata(root)
-		if err != nil || metadata == nil {
-			return "", false, err
-		}
-		// Git opens the lowercase path. If that succeeds but the snapshot
-		// lists a different spelling, retain the actual directory entry.
-		for name := range files {
-			if ignoreEqualFold(name, ".gitignore") {
-				return name, false, nil
-			}
-		}
-		return "", false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", false, fmt.Errorf("inspect root .gitignore: %w", err)
+		return "", false, nil // The native file is outside the selected snapshot.
 	}
 	metadata, err := gitIgnoreMetadata(root)
 	if err != nil || metadata == nil {
@@ -135,13 +126,11 @@ func rootGitignore(root *os.Root, files tree) (name string, indexOnly bool, err 
 			return "", false, fmt.Errorf("inspect .git/index for an index-only .gitignore: %w", err)
 		}
 	}
-	index, err := runGitIgnoreQuery(root, "ls-files", "--cached", "-t", "-z", "--", ":(top,literal).gitignore")
+	index, err := readIgnoreIndex(root, ":(top,literal).gitignore")
 	if err != nil {
 		return "", false, err
 	}
-	// S marks skip-worktree. A normal unstaged deletion does not activate
-	// the index copy of .gitignore.
-	return "", slices.Contains(strings.Split(string(index), "\x00"), "S .gitignore"), nil
+	return "", indexIgnoreSource(index, ".gitignore").name != "", nil
 }
 
 func gitIgnoreMetadata(root *os.Root) (fs.FileInfo, error) {

@@ -487,6 +487,8 @@ func TestCleanConversionChecksEffectiveGitCase(t *testing.T) {
 					t.Fatal(err)
 				}
 				expectManagedIgnoreRefusal(t, root, opts, pathname, reason)
+			} else if nativeIgnorePathExists(t, root, agentsDir) {
+				expectManagedIgnoreRefusal(t, root, opts, ".AGENTS/registry.lock", "restore the canonical path spelling")
 			} else if report, err := Convert(opts); err != nil || !report.Wrote {
 				t.Fatalf("case-sensitive conversion: wrote=%t err=%v", report.Wrote, err)
 			}
@@ -509,7 +511,11 @@ func TestCleanConversionRefusesGitLockCaseAlias(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			expectManagedIgnoreRefusal(t, root, opts, alias, "case-insensitive ignore rules")
+			reason := "case-insensitive ignore rules"
+			if indexed || nativeIgnorePathExists(t, root, agentsLockFile) {
+				reason = "restore the canonical path spelling"
+			}
+			expectManagedIgnoreRefusal(t, root, opts, alias, reason)
 		})
 	}
 }
@@ -521,7 +527,6 @@ func TestCleanConversionRefusesIndexOnlyGitignore(t *testing.T) {
 	}{
 		{"skip-worktree generated output", ".agents/.gitignore", "!cache/\n", ".agents/cache/generated.txt", false, false},
 		{"sparse checkout lock", ".agents/.gitignore", "/registry.lock\n", ".agents/registry.lock", true, false},
-		{"case-folded index entry", ".AGENTS/.gitignore", "!cache/\n", ".AGENTS/cache/generated.txt", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
@@ -717,7 +722,11 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 	for _, phase := range []string{"validate", "commit"} {
 		for _, changeCase := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/case change=%t", phase, changeCase), func(t *testing.T) {
-				root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+				original := fixtureManagedGitignore + "\n"
+				if changeCase {
+					original += "!/.agents/\n!/.agents/registry.lock\n" // No tail needed in either mode.
+				}
+				root, opts := gitignoreProducer(t, original)
 				producerGit(t, root, "config", "core.ignoreCase", "false")
 				ignore := ".agents/.gitignore"
 				if changeCase {
@@ -733,6 +742,9 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 				}
 				if changeCase {
 					addIndexIgnore() // The uppercase index path is distinct when Git is case-sensitive.
+					if err := os.Remove(filepath.Join(root, ".AGENTS")); err != nil {
+						t.Fatal(err)
+					}
 				}
 				plan, err := Prepare(opts)
 				if err != nil {
@@ -750,8 +762,12 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 					return nil
 				}})
 				var refusal *Error
-				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ignore || report.Wrote {
-					t.Fatalf("wanted refusal for newly effective index ignore file, got wrote=%t err=%v", report.Wrote, err)
+				blocker := ignore
+				if changeCase {
+					blocker = ".AGENTS/registry.lock" // A retained index parent, not an ignore source.
+				}
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != blocker || report.Wrote {
+					t.Fatalf("wanted refusal for changed index facts, got wrote=%t err=%v", report.Wrote, err)
 				}
 				if !matches(before, treeAt(t, root)) {
 					t.Fatal("refusal did not preserve source")
@@ -959,7 +975,11 @@ func TestStandaloneManagedGitignoreGuardsSharedLockException(t *testing.T) {
 			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
 				t.Fatal(err)
 			}
-			expectManagedIgnoreRefusal(t, root, opts, tc.blocker, "case-insensitive ignore rules")
+			reason := "case-insensitive ignore rules"
+			if nativeIgnorePathExists(t, root, agentsLockFile) {
+				reason = "restore the canonical path spelling"
+			}
+			expectManagedIgnoreRefusal(t, root, opts, tc.blocker, reason)
 		})
 	}
 }
