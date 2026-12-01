@@ -25,10 +25,21 @@ type Source struct {
 	Content           []byte
 }
 
-// Repository reads the build-selected production sources of the complete module.
+// Repository reads the build-selected production sources of the complete module
+// and supplies a single importer.
+func Repository(root string) ([]Source, types.Importer, error) {
+	sources, newImporter, err := RepositoryInputs(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sources, newImporter(), nil
+}
+
+// RepositoryInputs reads the build-selected production sources of the complete
+// module and provides independent importers over the same export data.
 // Go supplies export data only for external imports; local bodies are checked
 // from source. No tests, generated test mains, or dependency source are scanned.
-func Repository(root string) ([]Source, types.Importer, error) {
+func RepositoryInputs(root string) ([]Source, func() types.Importer, error) {
 	cmd := exec.Command("go", "list", "-deps", "-export", "-json", "./...")
 	cmd.Dir = root
 	data, err := cmd.Output()
@@ -69,14 +80,16 @@ func Repository(root string) ([]Source, types.Importer, error) {
 			sources = append(sources, Source{p.ImportPath, filepath.ToSlash(relative), content})
 		}
 	}
-	fallback := importer.ForCompiler(token.NewFileSet(), "gc", func(path string) (io.ReadCloser, error) {
+	lookup := func(path string) (io.ReadCloser, error) {
 		filename := exports[path]
 		if filename == "" {
 			return nil, fmt.Errorf("missing export data for %s", path)
 		}
 		return os.Open(filename)
-	})
-	return sources, fallback, nil
+	}
+	return sources, func() types.Importer {
+		return importer.ForCompiler(token.NewFileSet(), "gc", lookup)
+	}, nil
 }
 
 type sourceImporter struct {
