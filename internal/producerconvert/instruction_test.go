@@ -184,6 +184,55 @@ func TestLazyQuoteShellProofAcrossConversion(t *testing.T) {
 	}
 }
 
+func TestMarkdownBoundariesAcrossConversion(t *testing.T) {
+	const direct = "\r\n~~~sh\r\nprintf '%s' 'tessl label'\r\n~~~"
+	const intro = "From the root of the checkout containing this file:\r\n~~~sh\r\n"
+	const lint = intro + "tessl plugin lint .\r\n"
+	const lintRefusal = "line 3: Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
+	for _, tc := range []struct{ name, body, wantBody, refusal string }{
+		{name: "generic end tag", body: "</span/>" + direct, wantBody: "</span/>" + direct},
+		{name: "spaced generic end tag", body: "</span />" + direct, wantBody: "</span />" + direct},
+		{name: "hyphenated generic end tag", body: "</note-label/>" + direct, wantBody: "</note-label/>" + direct},
+		{name: "embedded CR", body: lint + "~~~\r \r\n", refusal: lintRefusal},
+		{name: "double CR before real closer", body: lint + "~~~\r\r\n~~~\t\r\n", refusal: lintRefusal},
+		{name: "bare CR at EOF", body: lint + "~~~\r", refusal: lintRefusal},
+		{name: "real CRLF closer", body: lint + "~~~\t\r\n", wantBody: intro + "acr validate .\r\n~~~\t\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit","skills":["skills/check"]}`+"\n", 0o644)
+			put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
+			const name = "README.md"
+			put(t, root, name, tc.body, 0o644)
+			before := treeAt(t, root)
+			opts := Options{PackageRoot: root, Repository: "https://github.com/destination/nebula", DryRun: true}
+			preview, previewErr := Convert(opts)
+			if preview.Wrote || !matches(before, treeAt(t, root)) {
+				t.Fatal("preview changed source")
+			}
+			assertCorrection14NoResidue(t, root)
+			opts.DryRun = false
+			applied, applyErr := Convert(opts)
+			if tc.refusal != "" {
+				refusedInstruction(t, root, name, before, preview, previewErr)
+				refusedInstruction(t, root, name, before, applied, applyErr)
+				want := []Blocker{{Path: name, Reason: tc.refusal}}
+				if !slices.Equal(preview.Blockers, want) || !slices.Equal(applied.Blockers, want) {
+					t.Fatalf("preview blockers %v, apply blockers %v; want %v", preview.Blockers, applied.Blockers, want)
+				}
+				return
+			}
+			if previewErr != nil || applyErr != nil || !applied.Wrote || !slices.Equal(preview.Changes, applied.Changes) {
+				t.Fatalf("preview error %v, apply error %v, wrote %t, plan agreement %t", previewErr, applyErr, applied.Wrote, slices.Equal(preview.Changes, applied.Changes))
+			}
+			if got := read(t, root, name); got != tc.wantBody {
+				t.Fatalf("got README %q; want %q", got, tc.wantBody)
+			}
+			absent(t, root, transactionPath)
+		})
+	}
+}
+
 func TestKnownRootInstructionsRewriteOnlyCommandSpans(t *testing.T) {
 	const intro = "From the root of the checkout containing this file:"
 	const source = "Résumé\r\n\r\n" + intro + "\t\r\n\r\n~~~bash\r\n  tessl plugin lint .  \r\n~~~\r\n\r\n" +

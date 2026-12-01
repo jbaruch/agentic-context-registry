@@ -20,12 +20,18 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"standalone tag outside paragraph", "Note\n\n<span>\n" + fence, false},
 		{"standalone tag after Setext heading", "Note\n====\n<span>\n" + fence, false},
 		{"standalone closing tag", "</span >\n" + fence, false},
+		{"standalone self-closing start tag", "<span/>\n" + fence, false},
 		{"malformed closing tag", "</ span>\n" + fence, true},
+		{"self-closing generic end tag", "</span/>\n" + fence, true},
+		{"spaced self-closing generic end tag", "</span />\t\r\n" + fence, true},
+		{"hyphenated self-closing generic end tag", "</note-label/>\n" + fence, true},
 		{"standalone tag with attributes", "<note-label data-name='a > b' hidden />\t\n" + fence, false},
 		{"incomplete generic tag", "<span role='note'\n" + fence, true},
 		{"malformed generic tag", "<span / >\n" + fence, true},
 		{"named block interrupts paragraph", "Note\n<DIV></DIV>\n" + fence, false},
 		{"named closing tag", "Note\n</div>\n" + fence, false},
+		{"named block with self-closing end tag", "Note\n</div/>\n" + fence, false},
+		{"named block with spaced self-closing end tag", "Note\n</div />\n" + fence, false},
 		{"malformed named closing tag", "Note\n</ div>\n" + fence, true},
 		{"named block ends at blank line", "<div></div>\n" + fence + "\n" + fence, true},
 		{"comment ignores blank line", "Note\n<!--\n\n" + fence, false},
@@ -55,6 +61,7 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"Setext underline is not an item", "- Note\n  -\n  <span>\n" + nestedFence, false},
 		{"thematic break is not an item", "Note\n* * *\n<span>\n" + fence, false},
 		{"thematic first child is not a paragraph", "- ***\n  <span>\n" + nestedFence, false},
+		{"declined block restores partial tab", "- ***\n\t</span/>\n" + tabbedFence, true},
 		{"tab padding after item marker", "-\tNote\n\t<span>\n" + tabbedFence, true},
 		{"list continuation consumes part of tab", "- Note\n\t<span>\n" + tabbedFence, true},
 		{"quote HTML ends at quote exit", "> <!--\n> marker\n" + fence, true},
@@ -146,6 +153,31 @@ func TestScanMarkdownFenceOwnership(t *testing.T) {
 			}
 			if !slices.Equal(code, wantCode) || !slices.Equal(shell, wantShell) || !slices.Equal(root, wantRoot) {
 				t.Fatalf("code spans %v, shell spans %v, root spans %v; want %v, %v, %v", code, shell, root, wantCode, wantShell, wantRoot)
+			}
+		})
+	}
+}
+
+func TestScanMarkdownFencePhysicalSpans(t *testing.T) {
+	const rootFence = "From the root of the checkout containing this file:\r\n~~~sh\r\nmarker\r\n"
+	for _, tc := range []struct {
+		name, data string
+		code, root []sourceSpan
+		shell      shellSpan
+	}{
+		{"embedded CR does not close", rootFence + "~~~\r \r\n", []sourceSpan{{60, 66}, {68, 73}}, nil, shellSpan{sourceSpan{60, 75}, false}},
+		{"later tabbed CRLF closer", rootFence + "~~~\r\r\n~~~\t\r\n", []sourceSpan{{60, 66}, {68, 72}}, []sourceSpan{{60, 71}}, shellSpan{sourceSpan{60, 74}, true}},
+		{"bare CR at EOF is payload", "~~~sh\nmarker\n~~~\r", []sourceSpan{{6, 12}, {13, 17}}, nil, shellSpan{sourceSpan{6, 17}, false}},
+		{"malformed closer before list exit", "- ~~~sh\r\n  marker\r\n  ~~~\r \r\n- Note `marker text`\r\n", []sourceSpan{{9, 17}, {19, 26}, {36, 47}}, nil, shellSpan{sourceSpan{9, 28}, false}},
+		{"tab at list EOF", "- ~~~sh\r\n  printf marker\r\n\t", []sourceSpan{{9, 24}, {26, 27}}, nil, shellSpan{sourceSpan{9, 27}, false}},
+		{"spaces at list EOF", "- ~~~sh\r\n  printf marker\r\n  ", []sourceSpan{{9, 24}, {26, 28}}, nil, shellSpan{sourceSpan{9, 28}, false}},
+		{"tab at nested list EOF", "- - ~~~sh\r\n\tmarqué\r\n\t", []sourceSpan{{11, 19}, {21, 22}}, nil, shellSpan{sourceSpan{11, 22}, false}},
+		{"blank suffix after real closer stays outside", "- ~~~sh\n  marker\n  ~~~\n\t", []sourceSpan{{8, 16}}, nil, shellSpan{sourceSpan{8, 17}, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, root, shell := markdownSpans(tc.data)
+			if !slices.Equal(code, tc.code) || !slices.Equal(root, tc.root) || !slices.Equal(shell, []shellSpan{tc.shell}) {
+				t.Fatalf("got code %v, root %v, shell %v; want %v, %v, %v", code, root, shell, tc.code, tc.root, tc.shell)
 			}
 		})
 	}

@@ -25,7 +25,7 @@ type markdownFence struct {
 }
 
 // A fenced AST node alone does not distinguish an authored closer from EOF
-// or a container exit. Observe the built-in parser without changing its decisions.
+// or a container exit. Track the original body bytes as Goldmark parses.
 type fenceObserver struct {
 	parser.BlockParser
 	fences map[ast.Node]markdownFence
@@ -46,23 +46,53 @@ func (o fenceObserver) Continue(node ast.Node, r text.Reader, pc parser.Context)
 	state := o.BlockParser.Continue(node, r, pc)
 	f := o.fences[node]
 	if state&parser.Close != 0 {
-		f.body.complete = true
-	} else if state&parser.Continue != 0 {
+		if bytes.ContainsRune(fenceLineContent(r.Source()[seg.Start:seg.Stop]), '\r') {
+			// Goldmark treats CR as blank even outside a physical CRLF.
+			// Its reader is already at EOL, and the fence context is still open.
+			state = parser.Continue | parser.NoChildren
+		} else {
+			f.body.complete = true
+		}
+	}
+	if state&parser.Continue != 0 {
 		f.body.end = seg.Stop
 	}
 	o.fences[node] = f
 	return state
 }
 
+func (o fenceObserver) Close(node ast.Node, r text.Reader, pc parser.Context) {
+	o.BlockParser.Close(node, r, pc)
+	f := o.fences[node]
+	_, seg := r.Position()
+	data := r.Source()
+	// A list item can consume the last unterminated blank line before the
+	// fence sees it. Recover that source suffix without granting completion.
+	if !f.body.complete && seg.Start == len(data) && seg.Stop == len(data) &&
+		f.body.end < len(data) && len(bytes.Trim(data[f.body.end:], " \t")) == 0 {
+		f.body.end = len(data)
+		o.fences[node] = f
+	}
+}
+
 type markdownHTML struct{ parser.BlockParser }
 
 func (p markdownHTML) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
-	line, _ := r.PeekLine()
+	line, seg := r.PeekLine()
+	line = line[pc.BlockOffset():]
 	// Goldmark v2.1.16 accepts an invalid space between </ and the tag name.
-	if bytes.HasPrefix(line[pc.BlockOffset():], []byte("</ ")) {
+	if bytes.HasPrefix(line, []byte("</ ")) {
 		return nil, parser.NoChildren
 	}
-	return p.BlockParser.Open(parent, r, pc)
+	lineNumber, _ := r.Position()
+	node, state := p.BlockParser.Open(parent, r, pc)
+	if html, ok := node.(*ast.HTMLBlock); ok && html.HTMLBlockKind == ast.HTMLBlockKind7 &&
+		bytes.HasPrefix(line, []byte("</")) && bytes.HasSuffix(util.TrimRightSpace(line), []byte("/>")) {
+		// A generic end tag cannot self-close. Retain named type-6 blocks.
+		r.SetPosition(lineNumber, seg)
+		return nil, parser.NoChildren
+	}
+	return node, state
 }
 
 type paragraphObserver func(*ast.Paragraph)
@@ -149,10 +179,12 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			// Setext heading lines were observed as a paragraph.
 		case *ast.CodeBlock:
 			if f, ok := fences[n]; ok {
-				for i := f.body.start; i < f.body.end; {
-					line, next := markdownLine(data, i)
-					emitCode(line)
-					i = next
+				at := f.body.start
+				for raw := range bytes.SplitAfterSeq(data[at:f.body.end], []byte("\n")) {
+					if len(raw) != 0 {
+						emitCode(sourceSpan{at, at + len(fenceLineContent(raw))})
+						at += len(raw)
+					}
 				}
 				if f.marker >= frontmatterEnd {
 					opener, _ := markdownLine(data, f.marker)
@@ -192,6 +224,14 @@ func quotedMarkdown(n ast.Node) bool {
 		}
 	}
 	return false
+}
+
+// A CR without a following LF is part of the fence payload.
+func fenceLineContent(line []byte) []byte {
+	if content, ok := bytes.CutSuffix(line, []byte("\n")); ok {
+		return bytes.TrimSuffix(content, []byte("\r"))
+	}
+	return line
 }
 
 // markdownLine returns the whole physical line, without its line ending, and
