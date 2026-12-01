@@ -279,9 +279,6 @@ func snapshotClaudeUpgrade(t *testing.T, root string) map[string]struct {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			return nil
-		}
 		relative, err := filepath.Rel(root, filename)
 		if err != nil {
 			return err
@@ -290,10 +287,19 @@ func snapshotClaudeUpgrade(t *testing.T, root string) map[string]struct {
 		if err != nil {
 			return err
 		}
+		var content string
+		if entry.Type()&os.ModeSymlink != 0 {
+			content, err = os.Readlink(filename)
+			if err != nil {
+				return err
+			}
+		} else if info.Mode().IsRegular() {
+			content = string(readFile(t, filename))
+		}
 		result[relative] = struct {
 			Content string
 			Mode    os.FileMode
-		}{string(readFile(t, filename)), info.Mode()}
+		}{content, info.Mode()}
 		return nil
 	}); err != nil {
 		t.Fatal(err)

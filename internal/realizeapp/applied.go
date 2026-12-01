@@ -174,25 +174,20 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 
 // Binding is comparison evidence only. An unavailable or changed binding
 // leaves the committed ledger's comparison in force for that target.
-func boundApplied(project string, data []byte) (realize.Ledger, error) {
+func boundApplied(root *os.Root, data []byte) (realize.Ledger, error) {
 	ledger, err := decodeApplied(data)
 	if err != nil {
 		return realize.Ledger{}, err
 	}
 	// Validate the entire receipt's canonical destinations before discarding
 	// stale bindings; invalid aliases must never be salvaged as partial evidence.
-	if _, _, err := realize.ComparisonLedger(project, realize.Ledger{SchemaVersion: ledger.SchemaVersion}, ledger); err != nil {
+	if _, _, err := realize.RootComparisonLedger(root, realize.Ledger{SchemaVersion: ledger.SchemaVersion}, ledger); err != nil {
 		return realize.Ledger{}, err
 	}
 	var receipt appliedReceipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return realize.Ledger{}, err
 	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		return realize.Ledger{}, realize.WrapProjectAccessError(project, "open project directory to bind applied receipt", err)
-	}
-	defer root.Close()
 	checkout, ok := appliedCheckout(root)
 	eligible := realize.Ledger{SchemaVersion: ledger.SchemaVersion}
 	if !ok || checkout != receipt.Checkout {
@@ -230,12 +225,7 @@ func statAppliedFile(root *os.Root, name string) (appliedFile, bool) {
 	return file, ok
 }
 
-func encodeApplied(project string, ledger realize.Ledger) ([]byte, error) {
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		return nil, realize.WrapProjectAccessError(project, "open project directory to encode applied receipt", err)
-	}
-	defer root.Close()
+func encodeApplied(root *os.Root, ledger realize.Ledger) ([]byte, error) {
 	checkout, available := appliedCheckout(root)
 	receipt := appliedReceipt{SchemaVersion: 2, Checkout: checkout, Ledger: realize.Ledger{SchemaVersion: ledger.SchemaVersion}, Files: []appliedFile{}}
 	if available {
@@ -244,7 +234,7 @@ func encodeApplied(project string, ledger realize.Ledger) ([]byte, error) {
 			if !ok {
 				continue
 			}
-			file, exists, err := realize.ReadStateFile(project, target.Path)
+			file, exists, err := realize.ReadRootStateFile(root, target.Path)
 			if err != nil {
 				return nil, err
 			}
@@ -270,19 +260,14 @@ func generatedLedger(ledger realize.Ledger) realize.Ledger {
 	return generated
 }
 
-func refuseTrackedApplied(ctx context.Context, projectDirectory string) error {
-	tracked, err := realize.TrackedPathAliases(ctx, projectDirectory, appliedPath)
+func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
+	tracked, err := realize.TrackedPathAliases(ctx, root, appliedPath)
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(projectDirectory)
-	if err != nil {
-		return realize.WrapProjectAccessError(projectDirectory, "open project directory to check tracked applied receipt", err)
-	}
-	defer root.Close()
 	receiptInfo, receiptErr := root.Stat(appliedPath)
 	if receiptErr != nil && !errors.Is(receiptErr, os.ErrNotExist) {
-		return realize.WrapProjectAccessError(projectDirectory, fmt.Sprintf("inspect applied receipt %q", appliedPath), receiptErr)
+		return realize.WrapProjectAccessError(fmt.Sprintf("inspect applied receipt %q", appliedPath), receiptErr)
 	}
 	for indexed := range tracked {
 		normalized := path.Clean(indexed)
@@ -291,7 +276,7 @@ func refuseTrackedApplied(ctx context.Context, projectDirectory string) error {
 		}
 		info, err := root.Stat(normalized)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return realize.WrapProjectAccessError(projectDirectory, fmt.Sprintf("inspect potential tracked receipt alias %q", indexed), err)
+			return realize.WrapProjectAccessError(fmt.Sprintf("inspect potential tracked receipt alias %q", indexed), err)
 		}
 		// Hardlink detection is best effort, limited to receipt-name candidates;
 		// unrelated tracked paths must not require a full-index metadata scan.

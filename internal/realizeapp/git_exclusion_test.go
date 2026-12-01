@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -14,16 +15,16 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
-	const child = "ACR_TEST_PREPARE_GRANT_OWNER"
-	const journalID = "prepare-grant-fixture"
-	const stateFile = "state.txt"
+const exclusionFixtureState = "state.txt"
+
+func exerciseExclusionInterruption(t *testing.T, child, journalID string) {
+	t.Helper()
 	if owner := os.Getenv(child); owner != "" {
 		desired := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{
 			{Path: "output.md", Ownership: realize.OwnershipGenerated},
 		}}
 		err := realize.ApplyFileTransactionWithGitExclusion(t.Context(), owner, desired, func(realize.Ledger) ([]realize.FileTransactionEdit, error) {
-			return []realize.FileTransactionEdit{{Path: stateFile, Operation: "splice",
+			return []realize.FileTransactionEdit{{Path: exclusionFixtureState, Operation: "splice",
 				Before: []byte("before\n"), BeforeMode: 0o644, After: []byte("after\n"), AfterMode: 0o644}}, nil
 		}, func() error {
 			os.Exit(85)
@@ -31,7 +32,23 @@ func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
 		}, realize.FileTransactionHooks{TransactionID: func() (string, error) { return journalID, nil }})
 		t.Fatalf("transaction did not reach interruption: %v", err)
 	}
+}
 
+func interruptExclusion(t *testing.T, child, owner string) {
+	t.Helper()
+	crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	crash.Env = append(crash.Environ(), child+"="+owner)
+	var exited *exec.ExitError
+	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
+		t.Fatalf("transaction did not interrupt: %v\n%s", err, out)
+	}
+}
+
+func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
+	const child = "ACR_TEST_PREPARE_GRANT_OWNER"
+	const journalID = "prepare-grant-fixture"
+	const stateFile = exclusionFixtureState
+	exerciseExclusionInterruption(t, child, journalID)
 	repo, source, worktrees := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	git := func(project string, args ...string) string {
@@ -51,12 +68,7 @@ func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
 	writeFixture(t, filepath.Join(owner, stateFile), []byte("before\n"), 0o644)
 	git(owner, "add", "-f", "agents.yaml", ".agents/registry.lock", stateFile)
 	git(owner, "commit", "-qm", "Record owner inputs")
-	crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPrepareExclusionClearanceAndLocalGrant$")
-	crash.Env = append(crash.Environ(), child+"="+owner)
-	var exited *exec.ExitError
-	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
-		t.Fatalf("transaction did not interrupt: %v\n%s", err, out)
-	}
+	interruptExclusion(t, child, owner)
 	read := func(filename string) string {
 		t.Helper()
 		data, err := os.ReadFile(filename)
@@ -130,5 +142,127 @@ func TestPrepareExclusionClearanceAndLocalGrant(t *testing.T) {
 	if read(fence) != proof || read(filepath.Join(owner, stateFile)) != "before\n" {
 		t.Fatal("cleanup retry changed the proof or restored state")
 	}
+	if err := os.Rename(filepath.Join(owner, txRoot, ".lock"), filepath.Join(t.TempDir(), "saved-lock")); err != nil {
+		t.Fatalf("back up the retained idle lock before worktree removal: %v", err)
+	}
 	git(repo, "worktree", "remove", owner)
+}
+
+func TestRealizeRefusesSiblingAfterGitWorktreeMove(t *testing.T) {
+	const child = "ACR_TEST_MOVED_EXCLUSION_OWNER"
+	const journalID = "moved-owner-fixture"
+	exerciseExclusionInterruption(t, child, journalID)
+	repo, worktrees := t.TempDir(), t.TempDir()
+	gitFixtureCommand(t, repo, "init", "-q")
+	gitFixtureCommand(t, repo, "-c", "user.name=Example", "-c", "user.email=example@example.org",
+		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Seed")
+	owner, moved := filepath.Join(worktrees, "original-owner"), filepath.Join(worktrees, "moved-owner")
+	sibling := filepath.Join(worktrees, "sibling")
+	_, packageRoot, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"codex"}
+	for _, path := range []string{owner, sibling} {
+		gitFixtureCommand(t, repo, "worktree", "add", "-q", "--detach", path)
+		if err := dependency.WriteState(path, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFixture(t, filepath.Join(owner, exclusionFixtureState), []byte("before\n"), 0o644)
+	interruptExclusion(t, child, owner)
+	app := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value})}
+	fence := filepath.Join(repo, ".git", "info", "acr-exclusion-journal")
+	readFence := func() string {
+		t.Helper()
+		data, err := os.ReadFile(fence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	fenceBefore := readFence()
+	ownerBefore := snapshotClaudeUpgrade(t, owner)
+	siblingBefore := snapshotClaudeUpgrade(t, sibling)
+	refuseSibling := func() {
+		t.Helper()
+		for _, format := range []string{"text", "json"} {
+			message := operationalFailure(t, app, "realize", sibling, format, cli.CodeTransactionBusy)
+			for _, want := range []string{"transaction_busy", "pending journal", "git worktree list", "only in the verified owning project"} {
+				if !strings.Contains(message, want) {
+					t.Errorf("%s: diagnostic %q lacks %q", format, message, want)
+				}
+			}
+			for _, hidden := range []string{filepath.Base(owner), filepath.Base(moved), worktrees, repo, "lstat", "openat"} {
+				if strings.Contains(message, hidden) {
+					t.Errorf("%s: diagnostic exposed a path or native cause: %q", format, message)
+				}
+			}
+		}
+		if readFence() != fenceBefore {
+			t.Fatal("sibling refusal changed the shared fence")
+		}
+		if !reflect.DeepEqual(siblingBefore, snapshotClaudeUpgrade(t, sibling)) {
+			t.Fatal("sibling refusal changed the sibling checkout")
+		}
+	}
+	refuseSibling()
+	if !reflect.DeepEqual(ownerBefore, snapshotClaudeUpgrade(t, owner)) {
+		t.Fatal("sibling refusal changed the original checkout and journal")
+	}
+	gitFixtureCommand(t, repo, "worktree", "move", owner, moved)
+	// Git can select the same common directory explicitly after a move.
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(repo, ".git"))
+	ownerBefore = snapshotClaudeUpgrade(t, moved)
+	refuseSibling()
+	if !reflect.DeepEqual(ownerBefore, snapshotClaudeUpgrade(t, moved)) {
+		t.Fatal("sibling refusal changed the moved checkout and journal")
+	}
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", moved); exit != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("verified owner retry: exit = %d, stderr = %q", exit, stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(moved, exclusionFixtureState)); err != nil || string(data) != "before\n" {
+		t.Fatalf("verified owner did not recover the journal before-image: %q, %v", data, err)
+	}
+	for _, path := range []string{fence, filepath.Join(moved, ".agents", ".acr-transactions", journalID)} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("verified owner did not retire %s: %v", path, err)
+		}
+	}
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", sibling); exit != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("sibling retry after owner recovery: exit = %d, stderr = %q", exit, stderr)
+	}
+}
+
+func TestRealizeWithExplicitCommonGitDirectory(t *testing.T) {
+	for _, mode := range []string{"ordinary", "tracked"} {
+		t.Run(mode, func(t *testing.T) {
+			project, _, app := twoAgentProject(t)
+			shared := t.TempDir()
+			initRepository(t, project)
+			initRepository(t, shared)
+			common := filepath.Join(shared, ".git")
+			t.Setenv("GIT_COMMON_DIR", common)
+			gitFixtureCommand(t, project, "add", "agents.yaml")
+			privateExclude := filepath.Join(project, ".git", "info", "exclude")
+			sharedExclude := filepath.Join(common, "info", "exclude")
+			privateBefore, sharedBefore := string(readFile(t, privateExclude)), string(readFile(t, sharedExclude))
+			index := filepath.Join(project, ".git", "index")
+			indexBefore := string(readFile(t, index))
+
+			args := []string{"realize", "--project", project}
+			if mode == "tracked" {
+				args = append(args, "--track")
+			}
+			for _, command := range [][]string{args, {"realize", "--project", project}, {"check", "--project", project}} {
+				if _, stderr, code := runCLI(t, app, command...); code != cli.ExitSuccess {
+					t.Fatalf("%v: exit %d, %s", command, code, stderr)
+				}
+			}
+			if string(readFile(t, index)) != indexBefore || string(readFile(t, privateExclude)) != privateBefore {
+				t.Fatal("realizing changed the private Git index or exclude file")
+			}
+			got := string(readFile(t, sharedExclude))
+			if mode == "tracked" && got != sharedBefore || mode == "ordinary" && !strings.Contains(got, "# BEGIN ACR WORKTREE OUTPUTS") {
+				t.Fatalf("shared exclude after %s realization = %q", mode, got)
+			}
+		})
+	}
 }

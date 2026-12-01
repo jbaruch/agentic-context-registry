@@ -2,7 +2,6 @@ package realize
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -115,8 +114,8 @@ func TestRecoveryBeforeImagesProjectErrors(t *testing.T) {
 				}
 			}
 			_, err := RecoveryBeforeImages(project, "agents.yaml")
-			prefix := fmt.Sprintf("inspect project transactions before recovery in project %q; restore directory access or verify --project, then retry: ", project)
-			if err == nil || !strings.HasPrefix(err.Error(), prefix) || errors.Unwrap(err) == nil {
+			const prefix = `inspect project transactions before recovery in project ".": `
+			if err == nil || !strings.HasPrefix(err.Error(), prefix) || strings.Contains(err.Error(), project) || errors.Unwrap(err) == nil {
 				t.Fatalf("error = %v, want wrapped inspection failure", err)
 			}
 			switch kind {

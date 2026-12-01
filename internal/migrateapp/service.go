@@ -453,9 +453,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		applied, err := applyFinalization(ctx, projectDirectory, &desired, finalizePlan)
 		if err != nil {
-			// The transaction rolled every edit back, so the planned removals
-			// and re-anchors describe nothing that happened. Reporting them as
-			// results would present a restored project as a finalized one.
+			// Do not present planned removals or re-anchors as completed
+			// finalization when the transaction returned an error.
 			report.Removed = []migrate.RemovalRecord{}
 			report.Reanchored = []migrate.ReanchoredTarget{}
 			report.StaleReferences = []migrate.StaleReference{}
@@ -469,21 +468,23 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			var migrationErr *Error
 			if !errors.As(err, &migrationErr) {
 				migrationErr = &Error{Code: cli.CodeFinalizationFailed, Message: err.Error(), Cause: err}
+			} else if migrationErr != err {
+				// Keep the original classification and the transaction's
+				// recovery result, if one was established.
+				classified := *migrationErr
+				classified.Message, classified.Cause = err.Error(), err
+				migrationErr = &classified
 			}
-			// Recovery either finished or it did not. Certifying a complete
-			// restore because apply returned an error sends an operator
-			// looking for a problem that is sitting on disk, next to a
-			// preserved journal.
 			var incomplete *realize.IncompleteRecoveryError
 			if errors.As(err, &incomplete) {
 				return refuse(migrate.Blocker{
 					Code: blockerRecoveryConflict, Detail: migrationErr.Message,
-					Remedy: fmt.Sprintf("automatic recovery could not finish and the journal is preserved at %s; reconcile the reported target against that journal, then re-run 'acr migrate tessl --finalize'", migrate.DiagnosticToken(incomplete.JournalDir)),
+					Remedy: fmt.Sprintf("rollback was not confirmed; inspect the reported failure and any journal at %s, then re-run 'acr migrate tessl --finalize' in the owning project", migrate.DiagnosticToken(incomplete.JournalDir)),
 				}, migrationErr)
 			}
 			return refuse(migrate.Blocker{
 				Code: blockerFinalizationFailed, Detail: migrationErr.Message,
-				Remedy: "the transaction restored every file it had changed; resolve the reported failure, then re-run 'acr migrate tessl --finalize'",
+				Remedy: "resolve the reported failure, then re-run 'acr migrate tessl --finalize' in the owning project",
 			}, migrationErr)
 		}
 		report.Lock = desired.Lock

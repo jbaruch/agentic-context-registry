@@ -5,9 +5,47 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 )
+
+func TestFileTransactionMoveDoesNotClaimRollback(t *testing.T) {
+	parent := t.TempDir()
+	project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+	const filename = "tessl.json"
+	writeFile(t, project, filename, "{}\n")
+	injected := errors.New("finalization interrupted")
+	var replacement map[string]treeEntry
+	err := ApplyFileTransactionWithHooks(project, []FileTransactionEdit{{
+		Path: filename, Operation: "remove", Before: []byte("{}\n"), BeforeMode: 0o644,
+	}}, nil, FileTransactionHooks{AfterEdit: func(int, FileTransactionEdit) error {
+		if err := os.Rename(project, moved); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, project, filename, "replacement\n")
+		replacement = treeSnapshot(t, project)
+		return injected
+	}})
+	var incomplete *IncompleteRecoveryError
+	if !errors.Is(err, injected) || !errors.As(err, &incomplete) || !strings.Contains(err.Error(), "--project") ||
+		strings.Contains(err.Error(), "were rolled back") || strings.Contains(err.Error(), parent) {
+		t.Fatalf("file transaction should report unconfirmed recovery without host paths, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(moved, filename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file transaction unexpectedly restored removal in moved project: %v", err)
+	}
+	if err := RecoverTransactions(t.Context(), moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, moved, filename); got != "{}\n" {
+		t.Fatalf("owner retry didn't restore the removal: %q", got)
+	}
+	if !reflect.DeepEqual(replacement, treeSnapshot(t, project)) {
+		t.Fatal("transaction or retry changed the replacement")
+	}
+}
 
 func setFileTransactionID(t *testing.T, id string) {
 	t.Helper()
@@ -95,14 +133,14 @@ func TestRemovalRecoveryRestoresSymlinkFromRemovedArea(t *testing.T) {
 	}
 	setFileTransactionID(t, "tx-link")
 	edit := FileTransactionEdit{Path: ".agents/skills/tessl__review", Operation: "remove", BeforeMode: 0o777, LinkTarget: target}
-	id, journal, err := createFileTransactionJournal(t.Context(), project, []FileTransactionEdit{edit}, transactionID, &claim.exclusion)
+	id, err := createFileTransactionJournal(t.Context(), claim, []FileTransactionEdit{edit}, transactionID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if manifest, err := loadJournal(project, id); err != nil || manifest.SchemaVersion != 1 {
 		t.Fatalf("file-only writer must retain v1: version %d, error %v", manifest.SchemaVersion, err)
 	}
-	removed := filepath.Join(journal, "removed", "000000")
+	removed := filepath.Join(project, transactionDirectory, id, "removed", "000000")
 	if err := os.Rename(link, removed); err != nil {
 		t.Fatal(err)
 	}

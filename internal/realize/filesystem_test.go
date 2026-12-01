@@ -10,7 +10,7 @@ import (
 )
 
 func TestWrapProjectAccessError(t *testing.T) {
-	project := filepath.Join("workspace", "project")
+	project := filepath.Join(t.TempDir(), "project")
 	for _, test := range []struct {
 		name       string
 		operation  string
@@ -19,16 +19,16 @@ func TestWrapProjectAccessError(t *testing.T) {
 	}{
 		{name: "open-root", operation: "open project directory", cause: os.ErrNotExist, underlying: os.ErrNotExist},
 		{name: "inspect-state", operation: `inspect transactional state path ".agents/.acr-applied.json"`, cause: os.ErrPermission, underlying: os.ErrPermission},
-		{name: "read-state", operation: `read transactional state path ".agents/.acr-applied.json"`, cause: &os.PathError{Op: "open", Path: ".agents/.acr-applied.json", Err: os.ErrPermission}, underlying: os.ErrPermission},
+		{name: "read-state", operation: `read transactional state path ".agents/.acr-applied.json"`, cause: &os.PathError{Op: "open", Path: filepath.Join(project, ".agents/.acr-applied.json"), Err: os.ErrPermission}, underlying: os.ErrPermission},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := WrapProjectAccessError(project, test.operation, test.cause)
-			for _, want := range []string{project, test.operation, "restore directory access or verify --project, then retry"} {
+			err := WrapProjectAccessError(test.operation, test.cause)
+			for _, want := range []string{`project "."`, test.operation, "or verify --project, then retry"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("access error %q lacks %q", err, want)
 				}
 			}
-			if errors.Unwrap(err) != test.cause || !errors.Is(err, test.cause) || !errors.Is(err, test.underlying) {
+			if strings.Contains(err.Error(), project) || !errors.Is(err, test.cause) || !errors.Is(err, test.underlying) {
 				t.Fatalf("access error did not preserve its cause: %v", err)
 			}
 			var pathError *os.PathError
@@ -85,10 +85,10 @@ func TestComparisonLedgerRootOpenDiagnostic(t *testing.T) {
 			if !errors.As(err, &pathError) {
 				t.Fatalf("root-open error lost its path cause: %v", err)
 			}
-			if errors.Unwrap(err) != pathError || !errors.Is(err, pathError.Err) || pathError.Path != project || (test.causeText != "" && pathError.Err.Error() != test.causeText) {
+			if strings.Contains(err.Error(), project) || !errors.Is(err, pathError.Err) || pathError.Path != project || (test.causeText != "" && pathError.Err.Error() != test.causeText) {
 				t.Fatalf("root-open error did not preserve its cause: %v", err)
 			}
-			for _, want := range []string{project, "open project directory for ledger comparison", "restore directory access or verify --project, then retry"} {
+			for _, want := range []string{`project "."`, "open project directory for ledger comparison", "or verify --project, then retry"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("root-open error %q lacks %q", err, want)
 				}
@@ -144,10 +144,10 @@ func TestReadStateFileRootOpenDiagnostic(t *testing.T) {
 			if !errors.As(err, &pathError) {
 				t.Fatalf("root-open error lost its path cause: %v", err)
 			}
-			if errors.Unwrap(err) != pathError || !errors.Is(err, pathError.Err) || pathError.Path != project || (test.causeText != "" && pathError.Err.Error() != test.causeText) {
+			if strings.Contains(err.Error(), project) || !errors.Is(err, pathError.Err) || pathError.Path != project || (test.causeText != "" && pathError.Err.Error() != test.causeText) {
 				t.Fatalf("root-open error did not preserve its cause: %v", err)
 			}
-			for _, want := range []string{project, "open project directory for transactional state", "restore directory access or verify --project, then retry"} {
+			for _, want := range []string{`project "."`, "open project directory for transactional state", "or verify --project, then retry"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("root-open error %q lacks %q", err, want)
 				}

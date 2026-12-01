@@ -20,7 +20,12 @@ import (
 
 func writeApplied(t *testing.T, project string, ledger realize.Ledger) {
 	t.Helper()
-	data, err := encodeApplied(project, ledger)
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	data, err := encodeApplied(root, ledger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +42,12 @@ func assertAppliedEqualsCommitted(t *testing.T, project string) {
 	if got, want := readApplied(t, project), generatedLedger(loadLedger(t, project)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("receipt does not exactly record the applied generated ledger: got %#v, want %#v", got, want)
 	}
-	bound, err := boundApplied(project, readFile(t, filepath.Join(project, appliedPath)))
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	bound, err := boundApplied(root, readFile(t, filepath.Join(project, appliedPath)))
 	if err != nil || !reflect.DeepEqual(bound, readApplied(t, project)) {
 		t.Fatalf("receipt does not bind the final live files: %v", err)
 	}

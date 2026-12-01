@@ -90,15 +90,38 @@ func TestBuiltExclusionUnpreparedRemovalGuidance(t *testing.T) {
 	for _, args := range [][]string{{"realize"}, {"reconcile-exclusion", digest}} {
 		for _, format := range [][]string{nil, {"--json"}} {
 			result := project.runBinary(binary, 1, append(append([]string{}, args...), format...)...)
-			if len(format) != 0 && journeyError(t, result.stderr)["code"] != "transaction_busy" {
-				t.Fatalf("JSON lost the busy code: %s", result.stderr)
+			message := strings.TrimPrefix(result.stderr, "acr "+args[0]+": ")
+			remedy := ""
+			if len(format) != 0 {
+				failure := journeyError(t, result.stderr)
+				if failure["code"] != "transaction_busy" {
+					t.Fatalf("JSON lost the busy code: %s", result.stderr)
+				}
+				var ok bool
+				if message, ok = failure["message"].(string); !ok {
+					t.Fatalf("JSON lost the error message: %s", result.stderr)
+				}
+				remedy, _ = failure["remedy"].(string)
+			} else if !strings.Contains(message, "transaction_busy") {
+				t.Fatalf("text lost the busy reason: %s", result.stderr)
 			}
-			for _, fragment := range []string{"transaction_busy", digest, "locate or restore the matching owner", "Git metadata"} {
-				if !strings.Contains(result.stderr, fragment) {
+			for _, fragment := range []string{
+				"Git exclusion fence " + digest + ":",
+				"the recorded Git registration is absent and ACR has no terminal retirement proof",
+				"preserve the journal and fence",
+				"Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup",
+				"Retry the interrupted mutating command only in the verified owning project",
+			} {
+				if !strings.Contains(message, fragment) {
 					t.Fatalf("diagnostic omitted %q: %s", fragment, result.stderr)
 				}
 			}
-			if strings.Contains(result.stderr, "run 'acr reconcile-exclusion") {
+			for _, hidden := range []string{project.root, owner, os.TempDir(), "git worktree list"} {
+				if strings.Contains(result.output(), hidden) {
+					t.Fatalf("diagnostic exposed %q: %s", hidden, result.output())
+				}
+			}
+			if strings.Contains(message, "reconcile-exclusion") || strings.Contains(remedy, "reconcile-exclusion") {
 				t.Fatalf("diagnostic advertised impossible reconciliation: %s", result.stderr)
 			}
 		}
@@ -197,10 +220,8 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			t.Fatalf("live %s still names a local dependency: %q", name, got)
 		}
 	}
-	// Ignore the inert project claim left by the interrupted process. Its
-	// removal on close is not a journal or project output mutation.
+	// Refused preparation preserves the interrupted owner's borrowed claim too.
 	beforeOwner := owner.snapshot()
-	delete(beforeOwner, ".agents/.acr-transactions/.lock")
 	beforeRepo := project.snapshot()
 	gitInfo := project.path(".git/info")
 	beforeShared := snapshotProjectTree(t, gitInfo)
@@ -597,7 +618,10 @@ exec "$ACR_TEST_REAL_GIT" "$@"
 			} else {
 				output, err := command.CombinedOutput()
 				assertGitInspectionCLIError(t, err, string(output), inspection, "verify the Git worktree",
-					"exit status 23", "synthetic corrupt index: inspect index before retry")
+					"exit status 23", "inspect the index before retry")
+				if bytes.Contains(output, []byte("synthetic corrupt index")) {
+					t.Errorf("ordinary Git failure exposed raw stderr: %s", output)
+				}
 				if bytes.Contains(output, []byte("core.fsmonitor")) {
 					t.Errorf("ordinary Git failure reported as a pipe stall: %s", output)
 				}

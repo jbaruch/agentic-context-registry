@@ -31,18 +31,41 @@ func AuthorizePendingLocalRecovery(project string) error {
 // Without a journal, their ordinary resolution gates apply; in particular an
 // explicit GitHub replacement can remove an unavailable, unauthorized local row.
 func authorizeLocalRecovery(project string, pendingOnly bool) (err error) {
-	before, err := realize.RecoveryBeforeImages(project, ProjectFilename, LockFilename)
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if pendingOnly {
+				return nil
+			}
+			return realize.WrapProjectAccessError("open project directory for local recovery authorization", err)
+		}
+		return realize.WrapProjectAccessError("inspect project transactions before recovery", err)
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	return authorizeRootRecovery(root, pendingOnly)
+}
+
+// AuthorizeRootRecovery checks live and recoverable local rows in the same checkout.
+func AuthorizeRootRecovery(root *os.Root) error {
+	return authorizeRootRecovery(root, false)
+}
+
+func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
+	// Machine-local grants use the project's canonical name. Check the
+	// binding after reading them and before the caller can act on the result.
+	defer func() {
+		if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
+			err = bindingErr
+		}
+	}()
+	before, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
 	if err != nil {
 		return err
 	}
 	if pendingOnly && before == nil {
 		return nil
 	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		return realize.WrapProjectAccessError(project, "open project directory for local recovery authorization", err)
-	}
-	defer func() { err = errors.Join(err, root.Close()) }()
+	project := root.Name()
 	if _, err := validateStateDirectory(root); err != nil {
 		return err
 	}

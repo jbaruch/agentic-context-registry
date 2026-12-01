@@ -47,7 +47,7 @@ func PlanVendorTreeRetirement(projectDirectory, filename string) (VendorTreeReti
 	}
 	root, err := os.OpenRoot(projectDirectory)
 	if err != nil {
-		return VendorTreeRetirement{}, WrapProjectAccessError(projectDirectory, "open project directory for vendor retirement", err)
+		return VendorTreeRetirement{}, WrapProjectAccessError("open project directory for vendor retirement", err)
 	}
 	defer root.Close()
 	hash, err := fingerprintVendorTree(root, filename, false, nil)
@@ -64,12 +64,7 @@ type VendorTreeFile struct {
 // The staging slot is keyed by the promotion entry's journal ordinal.
 func vendorStageName(index int) string { return fmt.Sprintf("vendor-%06d", index) }
 
-func stageVendorTree(staging, name string, files []VendorTreeFile) (string, error) {
-	root, err := os.OpenRoot(staging)
-	if err != nil {
-		return "", diagnostic.OpaqueError(err)
-	}
-	defer root.Close()
+func stageVendorTree(root *os.Root, name string, files []VendorTreeFile) (string, error) {
 	if err := root.Mkdir(name, 0o700); err != nil {
 		return "", diagnostic.OpaqueError(err)
 	}
@@ -122,7 +117,7 @@ func fingerprintVendorTree(root *os.Root, filename string, sync bool, expected *
 		}
 		fmt.Fprintf(&signature, "directory %q %o\n", strings.TrimPrefix(directory, filename), current.Mode())
 		if sync {
-			if err := journalDirectorySync(filepath.Join(root.Name(), filepath.FromSlash(directory))); err != nil {
+			if err := syncRootDirectory(root, directory); err != nil {
 				return "", fmt.Errorf("sync staged vendor directory %q: %w", directory, err)
 			}
 		}
@@ -197,7 +192,7 @@ func preserveVendorTree(root *os.Root, from, to string) error {
 	if !isPrivateVendorDirectory(info.Mode()) {
 		return fmt.Errorf("vendor recovery directory %q must be a private directory with mode 0700", directory)
 	}
-	if err := journalDirectorySync(filepath.Join(root.Name(), ".agents")); err != nil {
+	if err := syncRootDirectory(root, ".agents"); err != nil {
 		return fmt.Errorf("sync vendor recovery directory parent: %w", err)
 	}
 	return moveVendorTree(root, from, to)
@@ -234,7 +229,7 @@ func moveVendorTree(root *os.Root, from, to string) error {
 		return diagnostic.OpaqueError(err)
 	}
 	for _, filename := range []string{to, from} {
-		if err := journalDirectorySync(filepath.Join(root.Name(), filepath.FromSlash(path.Dir(filename)))); err != nil {
+		if err := syncRootDirectory(root, path.Dir(filename)); err != nil {
 			return fmt.Errorf("sync vendor tree parent for %q: %w", filename, err)
 		}
 	}

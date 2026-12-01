@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"path"
 )
 
 const (
@@ -56,11 +56,11 @@ type gitExclusionReceiptEdit struct {
 func (state gitContext) planExcludeRewrite(root *os.Root, target string, targets []string) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
 	before, err := snapshotFile(root, target)
 	if err != nil {
-		return fileSnapshot{}, nil, nil, nil, err
+		return fileSnapshot{}, nil, nil, nil, gitMetadata("read the Git exclusion file", gitExclude, "", err)
 	}
 	receipt, notes, err := readGitSeparatorReceipt(root)
 	if err != nil {
-		return fileSnapshot{}, nil, nil, nil, err
+		return fileSnapshot{}, nil, nil, nil, gitMetadata("read the Git exclusion separator receipt", gitExclude, "", err)
 	}
 	var separator int
 	if receipt != nil {
@@ -161,7 +161,7 @@ func (change *gitExclusionChange) recheck(root *os.Root, target string) error {
 	return nil
 }
 
-func applyGitExclusion(journalDir string, claim *gitExclusionClaim, target string, content []byte, mode os.FileMode, change *gitExclusionChange) error {
+func applyGitExclusion(journalRoot *os.Root, id string, claim *gitExclusionClaim, target string, content []byte, mode os.FileMode, change *gitExclusionChange) error {
 	root := claim.root
 	edit := change.journalEdit()
 	if err := replaceFileAtomic(root, target, content, mode, func() error { return change.recheck(root, target) }, &edit.AfterGeneration); err != nil {
@@ -180,7 +180,7 @@ func applyGitExclusion(journalDir string, claim *gitExclusionClaim, target strin
 			edit.Receipt.AfterHash = contentHash(receipt)
 		}
 	}
-	if err := updateGitExclusionJournal(journalDir, edit); err != nil {
+	if err := updateGitExclusionJournal(journalRoot, id, edit); err != nil {
 		return err
 	}
 	if err := claim.sync(); err != nil {
@@ -224,23 +224,18 @@ func applyGitExclusion(journalDir string, claim *gitExclusionClaim, target strin
 	return nil
 }
 
-func updateGitExclusionJournal(journalDir string, edit *gitExclusionJournalEdit) error {
-	project := filepath.Clean(filepath.Join(journalDir, "..", "..", ".."))
-	manifest, err := loadJournal(project, filepath.Base(journalDir))
+func updateGitExclusionJournal(journalRoot *os.Root, id string, edit *gitExclusionJournalEdit) error {
+	manifest, err := loadRootJournal(journalRoot, id)
 	if err != nil {
 		return err
 	}
 	for i := range manifest.Entries {
 		if manifest.Entries[i].GitExclusion && manifest.Entries[i].ExclusionEdit != nil {
 			manifest.Entries[i].ExclusionEdit = edit
-			data, err := marshalJournal(manifest)
-			if err != nil {
-				return err
-			}
-			return journalFileWriter(filepath.Join(journalDir, journalManifestFilename), data, 0o600)
+			return writeRootJournal(journalRoot, manifest)
 		}
 	}
-	return fmt.Errorf("missing Git exclusion entry in transaction journal %q", journalDir)
+	return fmt.Errorf("missing Git exclusion entry in transaction journal %q", path.Join(transactionDirectory, id))
 }
 
 func gitExclusionRecoveryDetail(filename, journalDir, reason string) string {
@@ -277,7 +272,7 @@ func matchesReceiptHash(current fileSnapshot, hash string) bool {
 	return current.exists && current.hash == hash && current.mode == gitExcludeReceiptMode
 }
 
-func rollbackGitExclusion(journalDir string, root *os.Root, entry journalEntry, before []byte, current, currentReceipt fileSnapshot, restore, exactReceipt bool) error {
+func rollbackGitExclusion(journalRoot *os.Root, id string, root *os.Root, entry journalEntry, before []byte, current, currentReceipt fileSnapshot, restore, exactReceipt bool) error {
 	edit := entry.ExclusionEdit
 	check := func() error {
 		live, err := snapshotFile(root, entry.PhysicalPath)
@@ -285,7 +280,7 @@ func rollbackGitExclusion(journalDir string, root *os.Root, entry journalEntry, 
 			return err
 		}
 		if !matchesGitSnapshot(current, live) {
-			return errors.New(gitExclusionRecoveryDetail(filepath.Join(root.Name(), entry.PhysicalPath), journalDir, "changed during recovery"))
+			return errors.New(gitExclusionRecoveryDetail(gitExcludePath, path.Join(transactionDirectory, id), "changed during recovery"))
 		}
 		if edit.Receipt != nil {
 			liveReceipt, err := snapshotFile(root, gitExcludeReceipt)
@@ -331,7 +326,7 @@ func rollbackGitExclusion(journalDir string, root *os.Root, entry journalEntry, 
 			}
 			mode = gitExcludeReceiptMode
 			receipt.RollbackHash = contentHash(data)
-			if err := updateGitExclusionJournal(journalDir, edit); err != nil {
+			if err := updateGitExclusionJournal(journalRoot, id, edit); err != nil {
 				return err
 			}
 		}

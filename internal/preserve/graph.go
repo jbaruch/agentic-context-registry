@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 const (
@@ -78,9 +80,14 @@ type projectFile struct {
 
 type projectFileReader func(string) ([]byte, error)
 
+type scanFailure struct {
+	path string
+	err  error
+}
+
 // DiscoverIncludeGraph walks projectRoot without following symlinks and
 // builds its native instruction include graph. Structural findings are
-// returned on the graph; filesystem failures return immediately.
+// returned on the graph; filesystem failures return an error.
 func DiscoverIncludeGraph(projectRoot string) (*IncludeGraph, error) {
 	projectRoot, err := filepath.Abs(projectRoot)
 	if err != nil {
@@ -90,7 +97,7 @@ func DiscoverIncludeGraph(projectRoot string) (*IncludeGraph, error) {
 	if err != nil {
 		return nil, err
 	}
-	return discoverIncludeGraph(projectRoot, files, roots, nil, func(relative string) ([]byte, error) {
+	return discoverIncludeGraph(projectRoot, files, roots, nil, nil, func(relative string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(projectRoot, filepath.FromSlash(relative)))
 	})
 }
@@ -122,7 +129,7 @@ func DiscoverSelectedIncludeGraph(project adapter.Snapshot, selectedRoots []stri
 }
 
 func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]bool, additionalRoots ...string) (*IncludeGraph, error) {
-	files, roots, err := indexSnapshotFiles(project)
+	files, roots, failures, err := indexSnapshotFiles(project)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +138,7 @@ func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]b
 	if rooted, ok := project.(*adapter.RootSnapshot); ok {
 		projectRoot = rooted.RootPath()
 	}
-	return discoverIncludeGraph(projectRoot, files, roots, pending, func(relative string) ([]byte, error) {
+	return discoverIncludeGraph(projectRoot, files, roots, pending, failures, func(relative string) ([]byte, error) {
 		observed, err := project.ReadFile(relative)
 		return observed.Content, err
 	})
@@ -148,7 +155,15 @@ func sortedUniqueStrings(values []string) []string {
 	return result
 }
 
-func discoverIncludeGraph(projectRoot string, files map[string]projectFile, roots []string, pending map[string]bool, readFile projectFileReader) (*IncludeGraph, error) {
+func discoverIncludeGraph(projectRoot string, files map[string]projectFile, roots []string, pending map[string]bool, directoryFailures []scanFailure, readFile projectFileReader) (*IncludeGraph, error) {
+	realRoot := projectRoot
+	if projectRoot != "" {
+		var err error
+		realRoot, err = filepath.EvalSymlinks(projectRoot)
+		if err != nil {
+			return nil, realize.WrapProjectAccessError("resolve project root for instruction scanning", err)
+		}
+	}
 	graph := &IncludeGraph{
 		Roots:         roots,
 		adjacent:      make(map[string][]IncludeEdge),
@@ -162,10 +177,11 @@ func discoverIncludeGraph(projectRoot string, files map[string]projectFile, root
 		}
 	}
 	queue := append([]string(nil), roots...)
-	queued := make(map[string]bool, len(queue))
+	incoming := make(map[string]IncludeEdge, len(queue))
 	for _, root := range queue {
-		queued[root] = true
+		incoming[root] = IncludeEdge{}
 	}
+	var readFailure scanFailure
 	for len(queue) != 0 {
 		current := queue[0]
 		queue = queue[1:]
@@ -175,7 +191,10 @@ func discoverIncludeGraph(projectRoot string, files map[string]projectFile, root
 			var err error
 			content, err = readFile(current)
 			if err != nil {
-				return nil, fmt.Errorf("read project path %q: %w", current, err)
+				if readFailure.err == nil {
+					readFailure = scanFailure{current, err}
+				}
+				continue
 			}
 		}
 		if !utf8.Valid(content) {
@@ -192,7 +211,32 @@ func discoverIncludeGraph(projectRoot string, files map[string]projectFile, root
 		}
 		seenTargets := make(map[string]IncludeEdge)
 		for _, directive := range directives {
-			target, normalizeErr := normalizeIncludePath(projectRoot, current, directive.token, files)
+			target, normalizeErr := normalizeIncludePath(realRoot, current, directive.token, files)
+			if len(directoryFailures) != 0 || normalizeErr != nil {
+				written := path.Join(path.Dir(current), directive.token)
+				if filepath.IsAbs(directive.token) {
+					written = relativeInProject(projectRoot, directive.token)
+					if written == "" {
+						written = relativeInProject(realRoot, directive.token)
+					}
+				}
+				candidate := target
+				if candidate == "" {
+					candidate = written
+				}
+				if written == "" || written == ".." || strings.HasPrefix(written, "../") {
+					written = candidate
+				}
+				from := IncludeEdge{From: current, To: written, Line: directive.line}
+				for _, failure := range directoryFailures {
+					if candidate == failure.path || strings.HasPrefix(candidate, failure.path+"/") {
+						return nil, includeScanError("read project directory", failure, from)
+					}
+				}
+				if errors.Is(normalizeErr, fs.ErrPermission) || errors.Is(normalizeErr, fs.ErrNotExist) {
+					return nil, includeScanError("resolve include path", scanFailure{target, normalizeErr}, from)
+				}
+			}
 			if normalizeErr != nil {
 				code := CodeInvalidInclude
 				if errors.Is(normalizeErr, errUnresolvedInclude) {
@@ -227,12 +271,26 @@ func discoverIncludeGraph(projectRoot string, files map[string]projectFile, root
 				}
 				continue
 			}
-			if !queued[target] {
-				queued[target] = true
+			first, queued := incoming[target]
+			if first.Line == 0 {
+				incoming[target] = edge
+			}
+			if !queued {
 				queue = append(queue, target)
 				sort.Strings(queue)
 			}
 		}
+	}
+	if projectRoot != "" {
+		if _, err := os.Stat(projectRoot); err != nil {
+			return nil, realize.WrapProjectAccessError("inspect project root after instruction scanning", err)
+		}
+	}
+	if len(directoryFailures) != 0 {
+		return nil, includeScanError("read project directory", directoryFailures[0], IncludeEdge{})
+	}
+	if readFailure.err != nil {
+		return nil, includeScanError("read instruction file", readFailure, incoming[readFailure.path])
 	}
 	sort.Slice(graph.Edges, func(left, right int) bool {
 		if graph.Edges[left].From != graph.Edges[right].From {
@@ -256,6 +314,28 @@ func discoverIncludeGraph(projectRoot string, files map[string]projectFile, root
 	graph.attachChains()
 	graph.sortDiagnostics()
 	return graph, nil
+}
+
+func includeScanError(operation string, failure scanFailure, from IncludeEdge) error {
+	location := fmt.Sprintf("%s %s", operation, diagnostic.Token(failure.path))
+	if from.Line != 0 {
+		if from.To != failure.path {
+			location = fmt.Sprintf("include %s: %s", diagnostic.Token(from.To), location)
+		}
+		location = fmt.Sprintf("%s:%d: %s", diagnostic.Escape(from.From), from.Line, location)
+	}
+	guidance := "check the named path and retry"
+	switch {
+	case errors.Is(failure.err, fs.ErrPermission):
+		guidance = "grant the user running acr read permission and search (execute) permission on directories in the path, then retry"
+	case errors.Is(failure.err, fs.ErrNotExist):
+		if from.Line != 0 {
+			guidance = "restore the missing path or correct or remove the import, then retry"
+		} else {
+			guidance = "restore the missing path or verify --project, then retry"
+		}
+	}
+	return fmt.Errorf("%s: %w; %s", location, diagnostic.FilesystemCause(failure.err), guidance)
 }
 
 func tesslOwnedInstructionPath(filename string) bool {
@@ -295,6 +375,7 @@ func indexProjectFiles(projectRoot string) (map[string]projectFile, []string, er
 			if relative == ".git" || strings.HasPrefix(relative, ".git/") || relative == ".agents" || strings.HasPrefix(relative, ".agents/") {
 				return filepath.SkipDir
 			}
+			files[relative] = projectFile{mode: entry.Type()}
 			return nil
 		}
 		info, err := entry.Info()
@@ -318,20 +399,28 @@ func indexProjectFiles(projectRoot string) (map[string]projectFile, []string, er
 	return files, roots, nil
 }
 
-func indexSnapshotFiles(project adapter.Snapshot) (map[string]projectFile, []string, error) {
+func indexSnapshotFiles(project adapter.Snapshot) (map[string]projectFile, []string, []scanFailure, error) {
 	directories, ok := project.(adapter.DirectorySnapshot)
 	if !ok {
-		return nil, nil, fmt.Errorf("discover instruction includes: project snapshot does not support directory reads")
+		return nil, nil, nil, fmt.Errorf("discover instruction includes: project snapshot does not support directory reads")
 	}
 	files := make(map[string]projectFile)
 	var roots []string
+	var failures []scanFailure
 	queue := []string{"."}
 	for len(queue) != 0 {
 		directory := queue[0]
 		queue = queue[1:]
 		entries, err := directories.ReadDir(directory)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read project directory %q: %w", directory, err)
+			failure := scanFailure{directory, err}
+			if directory == "." || (!errors.Is(err, fs.ErrPermission) && !errors.Is(err, fs.ErrNotExist)) {
+				return nil, nil, nil, includeScanError("read project directory", failure, IncludeEdge{})
+			}
+			// Other directories can still expose the import that led here.
+			// A partial index is never returned as a successful graph.
+			failures = append(failures, failure)
+			continue
 		}
 		sort.Slice(entries, func(left, right int) bool { return entries[left].Path < entries[right].Path })
 		for _, entry := range entries {
@@ -342,6 +431,7 @@ func indexSnapshotFiles(project adapter.Snapshot) (map[string]projectFile, []str
 			}
 			if entry.Mode.IsDir() {
 				if relative != ".git" && !strings.HasPrefix(relative, ".git/") && relative != ".agents" && !strings.HasPrefix(relative, ".agents/") {
+					files[relative] = projectFile{mode: entry.Mode}
 					queue = append(queue, relative)
 				}
 				continue
@@ -358,7 +448,7 @@ func indexSnapshotFiles(project adapter.Snapshot) (map[string]projectFile, []str
 		sort.Strings(queue)
 	}
 	sort.Strings(roots)
-	return files, roots, nil
+	return files, roots, failures, nil
 }
 
 type includeDirective struct {
@@ -451,7 +541,19 @@ func fenceMarker(line []byte) (byte, int) {
 	return marker, width
 }
 
-func normalizeIncludePath(projectRoot, source, token string, files map[string]projectFile) (string, error) {
+func relativeInProject(root, filename string) string {
+	if root == "" {
+		return ""
+	}
+	relative, err := filepath.Rel(root, filename)
+	relative = filepath.ToSlash(relative)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+		return ""
+	}
+	return relative
+}
+
+func normalizeIncludePath(realRoot, source, token string, files map[string]projectFile) (string, error) {
 	if token == "" || strings.ContainsRune(token, '\x00') {
 		return "", errors.New("include path is empty or contains NUL")
 	}
@@ -459,8 +561,8 @@ func normalizeIncludePath(projectRoot, source, token string, files map[string]pr
 	if !filepath.IsAbs(resolved) {
 		// Join would erase symlink components before the filesystem resolves them.
 		resolved = filepath.FromSlash(path.Dir(source)) + string(filepath.Separator) + resolved
-		if projectRoot != "" {
-			resolved = projectRoot + string(filepath.Separator) + resolved
+		if realRoot != "" {
+			resolved = realRoot + string(filepath.Separator) + resolved
 		} else {
 			// An opaque snapshot cannot resolve symlinks. Refuse them before ..
 			// can erase a component, retaining the snapshot's no-follow contract.
@@ -474,14 +576,23 @@ func normalizeIncludePath(projectRoot, source, token string, files map[string]pr
 		}
 	}
 	if filepath.IsAbs(resolved) {
-		if projectRoot == "" {
+		if realRoot == "" {
 			return "", errors.New("absolute include path requires a filesystem project root")
 		}
-		realRoot, err := filepath.EvalSymlinks(projectRoot)
-		if err != nil {
-			return "", errors.New("cannot resolve project root for include; check that the project directory exists and is accessible")
-		}
 		realTarget, err := filepath.EvalSymlinks(resolved)
+		// Keep the component reported after link expansion. The ancestor
+		// walk can replace that error with one on the written path.
+		var failedComponent string
+		var refusal *fs.PathError
+		if errors.As(err, &refusal) {
+			failedComponent = relativeInProject(realRoot, refusal.Path)
+			if failedComponent != "" {
+				_, indexed := files[failedComponent]
+				if errors.Is(err, fs.ErrPermission) || (indexed && errors.Is(err, fs.ErrNotExist)) {
+					return failedComponent, diagnostic.FilesystemCause(err)
+				}
+			}
+		}
 		missingSuffix := ""
 		if os.IsNotExist(err) {
 			// A selected instruction host may not exist until realization creates it.
@@ -507,7 +618,9 @@ func normalizeIncludePath(projectRoot, source, token string, files map[string]pr
 			}
 		}
 		if err != nil {
-			return "", errors.New("cannot resolve include path; check path components, symlinks, and access permissions")
+			// EvalSymlinks reports the failing component after expanding links.
+			// Use it only to locate a failed in-project directory, not as an edge.
+			return failedComponent, errors.New("cannot resolve include path; check path components, symlinks, and access permissions")
 		}
 		resolved, err = filepath.Rel(realRoot, realTarget)
 		if err != nil {

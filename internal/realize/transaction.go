@@ -45,8 +45,9 @@ type StateFile struct {
 	BeforeMode    uint32
 	// AfterApply renders checkout evidence after native renames establish the
 	// final file metadata, or before journaling when the native plan has no
-	// changes. Only the local applied receipt may use it.
-	AfterApply func() ([]byte, error)
+	// changes. The root is borrowed for the duration of the callback. Only the
+	// local applied receipt may use it.
+	AfterApply func(*os.Root) ([]byte, error)
 }
 
 // StateFinalizer prepares project state from the planned ledger before apply.
@@ -96,19 +97,34 @@ func (engine *Engine) ApplyStateFilesWithVendorTrees(ctx context.Context, projec
 }
 
 func (engine *Engine) run(ctx context.Context, projectDirectory string, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
+	root, err := OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer root.Close()
+	return engine.runRoot(ctx, root, current, applied, intents, mode, legacy, stateFinalizer, planVendors, retained...)
+}
+
+// RunRootStateFiles keeps planning, recovery and publication in the checkout
+// whose state and native instructions supplied these intents.
+func (engine *Engine) RunRootStateFiles(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, mode Mode, finalize StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (Plan, error) {
+	return engine.runRoot(ctx, root, current, applied, intents, mode, nil, finalize, planVendors, retained...)
+}
+
+func (engine *Engine) runRoot(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
 	if mode != ModeDryRun && mode != ModeCheck && mode != ModeApply {
 		return Plan{}, fmt.Errorf("unsupported realization mode %q", mode)
 	}
-	tesslManifest, err := liveTesslManifest(projectDirectory)
+	tesslManifest, err := liveTesslManifest(root)
 	if err != nil {
 		return Plan{}, err
 	}
 	if mode != ModeApply {
-		notes, err := inspectTransactions(projectDirectory)
+		notes, err := inspectRootTransactions(root)
 		if err != nil {
 			return Plan{}, err
 		}
-		plan, err := engine.planner.plan(ctx, projectDirectory, current, applied, intents, nil, retained...)
+		plan, err := engine.planner.plan(ctx, root, current, applied, intents, nil, retained...)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -117,7 +133,7 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 			return plan, conflictError(plan)
 		}
 		if stateFinalizer != nil {
-			if err := appendStateOperations(projectDirectory, &plan, stateFinalizer); err != nil {
+			if err := appendStateOperations(root, &plan, stateFinalizer, nil); err != nil {
 				return plan, err
 			}
 		}
@@ -126,6 +142,9 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 				return plan, err
 			}
 		}
+		if err := VerifyProjectRoot(root); err != nil {
+			return plan, err
+		}
 		if mode == ModeCheck && plan.HasChanges() {
 			return plan, &ChangesError{Plan: plan}
 		}
@@ -133,15 +152,15 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 	}
 
 	beforeApplyClaim()
-	claim, err := claimTransactionsWithOps(projectDirectory, engine.claimOps)
+	claim, err := claimRootTransactions(root, engine.claimOps)
 	if err != nil {
 		return Plan{}, err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
+	if _, err := recoverPendingTransaction(ctx, claim); err != nil {
 		return Plan{}, err
 	}
-	if err := cleanStagingTransactions(projectDirectory); err != nil {
+	if err := cleanStagingTransactions(claim); err != nil {
 		return Plan{}, err
 	}
 	var vendors VendorTreeChanges
@@ -150,7 +169,7 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 			return Plan{}, err
 		}
 	}
-	plan, err := engine.planner.plan(ctx, projectDirectory, current, applied, intents, &claim.exclusion, retained...)
+	plan, err := engine.planner.plan(ctx, root, current, applied, intents, claim, retained...)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -158,7 +177,7 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 		return plan, conflictError(plan)
 	}
 	if stateFinalizer != nil {
-		if err := appendStateOperations(projectDirectory, &plan, stateFinalizer); err != nil {
+		if err := appendStateOperations(root, &plan, stateFinalizer, claim); err != nil {
 			return plan, err
 		}
 	}
@@ -168,28 +187,28 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 		}
 	}
 	if !plan.HasChanges() && len(vendors.Installs) == 0 && len(vendors.Retirements) == 0 {
-		return plan, nil
+		return plan, claim.verifyProject()
 	}
 	if legacy == nil && stateFinalizer == nil {
 		return plan, errors.New("apply mode requires a transactional ledger finalizer")
 	}
-	if err := applyPlanJournaled(ctx, projectDirectory, plan, legacy, vendors, &claim.exclusion); err != nil {
+	if err := applyPlanJournaled(ctx, plan, legacy, vendors, claim); err != nil {
 		return plan, err
 	}
 	return plan, nil
 }
 
-func appendStateOperations(projectDirectory string, plan *Plan, finalize StateFinalizer) error {
+func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, claim *transactionClaim) error {
 	nativeChanges := plan.HasChanges()
 	files, err := finalize(plan.NextLedger)
 	if err != nil {
 		return fmt.Errorf("prepare realization state: %w", err)
 	}
-	root, err := os.OpenRoot(projectDirectory)
-	if err != nil {
-		return WrapProjectAccessError(projectDirectory, "open project directory for transactional state", err)
+	if claim != nil {
+		if err := claim.verifyProject(); err != nil {
+			return err
+		}
 	}
-	defer root.Close()
 	seen := make(map[string]struct{}, len(files))
 	for _, state := range files {
 		if state.AfterApply != nil && state.Path != ".agents/.acr-applied.json" {
@@ -209,7 +228,7 @@ func appendStateOperations(projectDirectory string, plan *Plan, finalize StateFi
 		}
 		snapshot, err := snapshotFile(root, state.Path)
 		if err != nil {
-			return WrapProjectAccessError(projectDirectory, fmt.Sprintf("read transactional state path %q", state.Path), err)
+			return WrapProjectAccessError(fmt.Sprintf("read transactional state path %q", state.Path), err)
 		}
 		if snapshot.exists && snapshot.mode.Perm() == 0 {
 			return fmt.Errorf("transactional state path %q has mode 000; deliberately restore readable permissions and retry realization", state.Path)
@@ -221,9 +240,19 @@ func appendStateOperations(projectDirectory string, plan *Plan, finalize StateFi
 			return fmt.Errorf("transactional state path %q has invalid mode %04o", state.Path, state.Mode)
 		}
 		if !nativeChanges && state.AfterApply != nil {
-			state.Content, err = state.AfterApply()
+			if claim != nil {
+				if err := claim.verifyProject(); err != nil {
+					return err
+				}
+			}
+			state.Content, err = state.AfterApply(root)
 			if err != nil {
 				return fmt.Errorf("render realization state %q: %w", state.Path, err)
+			}
+			if claim != nil {
+				if err := claim.verifyProject(); err != nil {
+					return err
+				}
 			}
 			state.AfterApply = nil
 		}

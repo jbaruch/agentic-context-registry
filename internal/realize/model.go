@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -153,7 +154,7 @@ type Operation struct {
 	GitExclusion    bool          `json:"gitExclusion,omitempty"`
 	Mode            uint32        `json:"mode,omitempty"`
 	content         []byte
-	afterApply      func() ([]byte, error)
+	afterApply      func(*os.Root) ([]byte, error)
 	remove          bool
 	beforeExists    bool
 	beforeMode      uint32

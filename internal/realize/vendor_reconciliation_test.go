@@ -34,7 +34,7 @@ func TestVendorPlanIsValidatedAfterRecoveryUnderClaim(t *testing.T) {
 			if err != nil || !interrupted || !report.Wrote {
 				t.Fatalf("apply after interleaved crash wrote=%t, interrupted=%t, error=%v", report.Wrote, interrupted, err)
 			}
-			assertVendorMigrationConverged(t, root)
+			assertVendorMigrationConverged(t, root, true)
 		})
 	}
 }
@@ -69,7 +69,7 @@ func TestLegacyVendorRetirementIsReplannedUnderClaim(t *testing.T) {
 		t.Fatalf("interleaved apply wrote=%t notes=%+v error=%v", report.Wrote, report.Notes, err)
 	}
 	assertVendorPathExists(t, root, staged, false)
-	assertVendorMigrationConverged(t, root)
+	assertVendorMigrationConverged(t, root, false)
 }
 
 func TestVendorPromotionReconciliationConverges(t *testing.T) {
@@ -102,7 +102,8 @@ func TestVendorPromotionReconciliationConverges(t *testing.T) {
 			if err := realize.RecoverTransactions(t.Context(), root); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{transactionRoot, "agents.yaml", ".agents/registry.lock"} {
+			assertVendorClaimReleased(t, root, true)
+			for _, name := range []string{"agents.yaml", ".agents/registry.lock"} {
 				assertVendorPathExists(t, root, name, false)
 			}
 			retryVendorMigration(t, root)
@@ -207,7 +208,7 @@ func TestVendorRetirementEditConverges(t *testing.T) {
 			assertVendorContents(t, root, ".agents/registry.lock", string(before))
 			assertVendorPathExists(t, root, vendorRoot+"bravo", false)
 			assertVendorPathExists(t, root, transactionRoot, false)
-			assertEditedRetirementConverges(t, root)
+			assertEditedRetirementConverges(t, root, false)
 		})
 		t.Run("after SIGKILL at "+point, func(t *testing.T) {
 			root := supersededVendorFixture(t)
@@ -217,7 +218,7 @@ func TestVendorRetirementEditConverges(t *testing.T) {
 				name = preservedVendorTree(t, root, "vendor-000002") + "/rules/rule-alpha.md"
 			}
 			writeVendorFixture(t, root, name, operatorEdit, 0o644)
-			assertEditedRetirementConverges(t, root)
+			assertEditedRetirementConverges(t, root, true)
 		})
 	}
 	t.Run("edited tree moved aside before recovery", func(t *testing.T) {
@@ -232,7 +233,7 @@ func TestVendorRetirementEditConverges(t *testing.T) {
 		if err := os.Rename(filepath.Join(root, "aside"), filepath.Join(root, vendorRoot+"alpha")); err != nil {
 			t.Fatal(err)
 		}
-		assertEditedRetirementConverges(t, root)
+		assertEditedRetirementConverges(t, root, true)
 	})
 	t.Run("workspace deleted after retirement moved", func(t *testing.T) {
 		root := supersededVendorFixture(t)
@@ -247,20 +248,20 @@ func TestVendorRetirementEditConverges(t *testing.T) {
 		if report, err := runMixedVendorMigration(t, root); err != nil || !report.Wrote {
 			t.Fatalf("retry wrote=%t, error=%v", report.Wrote, err)
 		}
-		assertMixedVendorMigrationConverged(t, root)
+		assertMixedVendorMigrationConverged(t, root, true)
 	})
 }
 
 // A retry refuses to retire the edit. Moving it aside and restoring the locked
 // bytes, at any inode, then lets the migration finish.
-func assertEditedRetirementConverges(t *testing.T, root string) {
+func assertEditedRetirementConverges(t *testing.T, root string, borrowedClaim bool) {
 	t.Helper()
 	_, err := runMixedVendorMigration(t, root)
 	if err == nil || !strings.Contains(err.Error(), "content hash mismatch for vendor:zeta/alpha") {
 		t.Fatalf("retry over edited superseded tree: %v", err)
 	}
 	assertVendorContents(t, root, alphaRule, operatorEdit)
-	assertVendorPathExists(t, root, transactionRoot, false)
+	assertVendorClaimReleased(t, root, borrowedClaim)
 	if err := os.Rename(filepath.Join(root, vendorRoot+"alpha"), filepath.Join(root, "kept")); err != nil {
 		t.Fatal(err)
 	}
@@ -269,11 +270,11 @@ func assertEditedRetirementConverges(t *testing.T, root string) {
 	if report, err := runMixedVendorMigration(t, root); err != nil || !report.Wrote {
 		t.Fatalf("retry after reconciliation wrote=%t, error=%v", report.Wrote, err)
 	}
-	assertMixedVendorMigrationConverged(t, root)
+	assertMixedVendorMigrationConverged(t, root, borrowedClaim)
 	assertVendorContents(t, root, "kept/rules/rule-alpha.md", operatorEdit)
 }
 
-func assertMixedVendorMigrationConverged(t *testing.T, root string) {
+func assertMixedVendorMigrationConverged(t *testing.T, root string, borrowedClaim bool) {
 	t.Helper()
 	state, err := dependency.LoadState(root)
 	if err != nil || len(state.Lock.Dependencies) != len(vendorPackages) || state.Lock.Dependencies[0].Source != "github:zeta/alpha" {
@@ -290,7 +291,7 @@ func assertMixedVendorMigrationConverged(t *testing.T, root string) {
 	if report, err := runMixedVendorMigration(t, root); err != nil || report.Wrote {
 		t.Fatalf("converged retry wrote=%t, error=%v", report.Wrote, err)
 	}
-	assertVendorPathExists(t, root, transactionRoot, false)
+	assertVendorClaimReleased(t, root, borrowedClaim)
 }
 
 func retryVendorMigration(t *testing.T, root string) {
@@ -298,7 +299,7 @@ func retryVendorMigration(t *testing.T, root string) {
 	if report, err := runVendorMigration(root, false); err != nil || !report.Wrote {
 		t.Fatalf("retry wrote=%t, error=%v", report.Wrote, err)
 	}
-	assertVendorMigrationConverged(t, root)
+	assertVendorMigrationConverged(t, root, true)
 }
 
 func assertVendorRecoveryConflict(t *testing.T, root string) {

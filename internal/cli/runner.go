@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Build is the CLI-facing alias for the resolved executable identity.
@@ -60,7 +59,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		err = root.Close()
 	}
 	if err != nil {
-		wrapped := realize.WrapProjectAccessError(invocation.ProjectDirectory, "validate project directory", err)
+		wrapped := fmt.Errorf("validate project directory in project %q; restore directory access or verify --project, then retry: %w", invocation.ProjectDirectory, err)
 		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
 			ExitCode: ExitOperational, Code: "project_access_failed", Message: wrapped.Error(), Cause: wrapped, Actionable: true,
 		})

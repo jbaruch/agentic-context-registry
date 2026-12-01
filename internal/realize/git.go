@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -17,6 +15,7 @@ import (
 )
 
 const (
+	gitExcludeName               = "exclude"
 	gitExcludePath               = ".git/info/exclude"
 	excludeBegin                 = "# BEGIN ACR GENERATED OUTPUTS"
 	excludeEnd                   = "# END ACR GENERATED OUTPUTS"
@@ -29,16 +28,13 @@ const (
 )
 
 type gitContext struct {
-	enabled     bool
-	tracked     map[string]bool
-	prefix      string
-	worktreeID  string
-	excludeRoot string
-	excludePath string
+	enabled bool
+	tracked map[string]bool
+	layout  gitLayout
 }
 
 type gitInspector interface {
-	Inspect(ctx context.Context, root string, targets []string) (gitContext, error)
+	Inspect(ctx context.Context, project *os.Root, targets []string) (gitContext, error)
 }
 
 type commandGitInspector struct{}
@@ -55,57 +51,37 @@ func skipsGitExclusion(ctx context.Context) bool {
 	return ctx.Value(trackedRealizationKey{}) == true
 }
 
-func (commandGitInspector) Inspect(ctx context.Context, root string, targets []string) (gitContext, error) {
-	local, err := checkGitMetadata(root)
-	if err != nil {
-		return gitContext{}, err
-	}
-	output, err := runInspectionGit(ctx, root, "discover the worktree with git rev-parse --show-toplevel",
-		"rev-parse", "--show-toplevel", "--show-prefix", "--absolute-git-dir")
-	if err != nil {
-		if !local && outsideGitWorktree(err) {
-			return gitContext{}, nil
-		}
-		// Standalone realization has never needed Git on PATH. If Git is
-		// missing, check for enclosing metadata before proceeding without it.
-		if !local && errors.Is(err, exec.ErrNotFound) {
-			return inspectionWithoutGit(root, err)
-		}
-		return gitContext{}, err
-	}
-	worktree, rest, _ := strings.Cut(strings.TrimSuffix(string(output), "\n"), "\n")
-	prefix, gitDir, ok := strings.Cut(rest, "\n")
-	if !ok || !filepath.IsAbs(worktree) || strings.ContainsAny(prefix, "\x00\r\n") ||
-		!filepath.IsAbs(gitDir) || strings.ContainsAny(gitDir, "\x00\r\n") ||
-		(prefix != "" && !strings.HasSuffix(prefix, "/")) {
-		return gitContext{}, errors.New("git rev-parse returned invalid worktree paths; verify the worktree metadata and retry")
-	}
-	if _, err := checkGitMetadata(worktree); err != nil {
-		return gitContext{}, err
-	}
-	result := gitContext{
-		enabled: true, tracked: make(map[string]bool),
-		prefix: prefix,
-	}
-	if !skipsGitExclusion(ctx) {
-		result.worktreeID, err = gitWorktreeID(gitDir)
-		if err != nil {
-			return gitContext{}, err
-		}
-		result.excludeRoot, result.excludePath, err = resolveGitExclude(ctx, worktree)
-		if err != nil {
-			return gitContext{}, err
-		}
-	}
+func (commandGitInspector) Inspect(ctx context.Context, project *os.Root, targets []string) (gitContext, error) {
 	if len(targets) == 0 {
-		return result, nil
+		return inspectGit(ctx, project, gitIndexOperation)
 	}
-	args := []string{"--literal-pathspecs", "ls-files", "-z", "--"}
-	args = append(args, targets...)
-	output, err = runInspectionGit(ctx, root, "inspect tracked realization targets with git ls-files", args...)
-	if err != nil {
+	args := append([]string{"--literal-pathspecs", "ls-files", "-z", "--"}, targets...)
+	return inspectGit(ctx, project, gitIndexOperation, args...)
+}
+
+func inspectGit(ctx context.Context, project *os.Root, action string, args ...string) (gitContext, error) {
+	layout, err := discoverGitLayout(ctx, project)
+	if err != nil || layout.project.info == nil {
 		return gitContext{}, err
 	}
+	var output []byte
+	var indexErr error
+	if len(args) != 0 {
+		output, indexErr = runInspectionGit(ctx, project.Name(), action, args...)
+	}
+	if err := verifyGitProject(project); err != nil {
+		return gitContext{}, err
+	}
+	if errors.Is(indexErr, context.Canceled) || errors.Is(indexErr, context.DeadlineExceeded) || errors.Is(indexErr, exec.ErrWaitDelay) {
+		return gitContext{}, indexErr
+	}
+	if err := layout.resample(ctx, project); err != nil {
+		return gitContext{}, err
+	}
+	if indexErr != nil {
+		return gitContext{}, indexErr
+	}
+	result := gitContext{enabled: true, layout: layout, tracked: make(map[string]bool)}
 	for _, target := range bytes.Split(output, []byte{0}) {
 		if len(target) != 0 {
 			result.tracked[string(target)] = true
@@ -114,76 +90,29 @@ func (commandGitInspector) Inspect(ctx context.Context, root string, targets []s
 	return result, nil
 }
 
-func gitWorktreeID(gitDir string) (string, error) {
-	// A linked worktree's commondir file is created with its private Git
-	// directory. Git rewrites gitdir on move but does not rewrite commondir.
-	// Include the file's identity and creation-time write, not just the
-	// reusable administrative directory name. No ACR state needs enrollment.
-	path := filepath.Join(gitDir, "commondir")
-	info, err := os.Lstat(path)
-	linked := !errors.Is(err, os.ErrNotExist)
-	if !linked {
-		path = gitDir
-		info, err = os.Stat(path)
-	}
+const (
+	gitProjectAccessOperation = "could not verify directory access during Git inspection"
+	gitProjectAccessGuidance  = "restore access to the selected project directory or verify --project, then retry"
+)
+
+func verifyGitProject(project *os.Root) error {
+	held, err := project.Stat(".")
 	if err != nil {
-		return "", fmt.Errorf("inspect Git worktree identity at %q: %w", path, err)
+		return projectAccessError(gitProjectAccessOperation, err, gitProjectAccessGuidance)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || linked && !info.Mode().IsRegular() || !linked && !info.IsDir() {
-		return "", fmt.Errorf("invalid Git worktree identity at %q; inspect the worktree metadata and retry", path)
-	}
-	if linked {
-		return fmt.Sprintf("linked:%s:%d:%d:%d", filepath.Base(gitDir), stat.Dev, stat.Ino, info.ModTime().UnixNano()), nil
-	}
-	return fmt.Sprintf("primary:%d:%d", stat.Dev, stat.Ino), nil
+	return verifyGitProjectBinding(held, project.Name())
 }
 
-func checkGitMetadata(root string) (bool, error) {
-	metadata := root + string(os.PathSeparator) + ".git"
-	info, err := os.Lstat(metadata)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+func verifyGitProjectBinding(held os.FileInfo, name string) error {
+	named, err := os.Stat(name)
+	if err == nil && os.SameFile(held, named) {
+		return nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("inspect Git metadata at %q: %w", metadata, err)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return projectAccessError(gitProjectAccessOperation, err, gitProjectAccessGuidance)
 	}
-	if !info.IsDir() && !info.Mode().IsRegular() {
-		return false, fmt.Errorf("Git metadata at %q must be a directory or linked-worktree gitfile before ACR can manage local exclusions", metadata)
-	}
-	return true, nil
-}
-
-func outsideGitWorktree(err error) bool {
-	var exitErr *exec.ExitError
-	if errors.Is(err, exec.ErrWaitDelay) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		!errors.As(err, &exitErr) || exitErr.ExitCode() != 128 {
-		return false
-	}
-	return bytes.HasPrefix(exitErr.Stderr, []byte("fatal: not a git repository (or any ")) ||
-		bytes.HasPrefix(exitErr.Stderr, []byte("fatal: this operation must be run in a work tree"))
-}
-
-func inspectionWithoutGit(root string, commandErr error) (gitContext, error) {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return gitContext{}, fmt.Errorf("resolve project path while checking for Git metadata: %w", err)
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return gitContext{}, fmt.Errorf("resolve project path while checking for Git metadata: %w", err)
-	}
-	for parent := filepath.Dir(root); parent != root; parent = filepath.Dir(root) {
-		found, err := checkGitMetadata(parent)
-		if err != nil {
-			return gitContext{}, err
-		}
-		if found {
-			return gitContext{}, commandErr
-		}
-		root = parent
-	}
-	return gitContext{}, nil
+	return projectAccessError("verify selected directory during Git inspection", errors.New("the selected path no longer names the original directory"),
+		"restore the original project directory or select that same project at its current location with --project, then retry")
 }
 
 // TrackedPaths reports which of the project-relative paths Git tracks, using
@@ -192,7 +121,17 @@ func inspectionWithoutGit(root string, commandErr error) (gitContext, error) {
 // drops ownership; the application uses this to refuse upgrade omissions
 // while allowing explicit uninstall and surface retirement.
 func TrackedPaths(ctx context.Context, projectDirectory string, paths []string) (map[string]bool, error) {
-	state, err := (commandGitInspector{}).Inspect(ctx, projectDirectory, paths)
+	project, err := os.OpenRoot(projectDirectory)
+	if err != nil {
+		return nil, WrapProjectAccessError("open project directory for Git inspection", err)
+	}
+	defer project.Close()
+	return RootTrackedPaths(ctx, project, paths)
+}
+
+// RootTrackedPaths inspects the index for a checkout already open for realization.
+func RootTrackedPaths(ctx context.Context, project *os.Root, paths []string) (map[string]bool, error) {
+	state, err := (commandGitInspector{}).Inspect(ctx, project, paths)
 	if err == nil && state.tracked == nil {
 		return map[string]bool{}, nil
 	}
@@ -201,60 +140,10 @@ func TrackedPaths(ctx context.Context, projectDirectory string, paths []string) 
 
 // TrackedPathAliases queries only case-insensitive spellings of a reserved path.
 // Unrelated hardlinks are not discoverable without scanning the entire index.
-func TrackedPathAliases(ctx context.Context, projectDirectory, filename string) (map[string]bool, error) {
-	state, err := (commandGitInspector{}).Inspect(ctx, projectDirectory, nil)
-	if err != nil {
-		return nil, err
-	}
-	if !state.enabled {
-		return state.tracked, nil
-	}
-	output, err := runInspectionGit(ctx, projectDirectory, "inspect tracked receipt spellings with git ls-files",
+func TrackedPathAliases(ctx context.Context, project *os.Root, filename string) (map[string]bool, error) {
+	state, err := inspectGit(ctx, project, gitAliasIndexOperation,
 		"--no-literal-pathspecs", "--noglob-pathspecs", "ls-files", "-z", "--", ":(icase,literal)"+filename)
-	if err != nil {
-		return nil, err
-	}
-	for _, indexed := range bytes.Split(output, []byte{0}) {
-		if len(indexed) != 0 {
-			state.tracked[string(indexed)] = true
-		}
-	}
-	return state.tracked, nil
-}
-
-func resolveGitExclude(ctx context.Context, root string) (string, string, error) {
-	output, err := runInspectionGit(ctx, root, "resolve the exclusion path with git rev-parse --git-path", "rev-parse", "--git-path", "info/exclude")
-	if err != nil {
-		return "", "", err
-	}
-	resolved := strings.TrimSuffix(string(output), "\n")
-	resolved = strings.TrimSuffix(resolved, "\r")
-	if resolved == "" || strings.ContainsAny(resolved, "\x00\r\n") || filepath.Clean(resolved) != resolved {
-		return "", "", errors.New("Git returned an invalid exclusion path; verify the worktree metadata and retry")
-	}
-	if !filepath.IsAbs(resolved) {
-		absoluteRoot, err := filepath.Abs(root)
-		if err != nil {
-			return "", "", fmt.Errorf("resolve project directory %q while locating Git exclusions: %w", root, err)
-		}
-		// Git's relative path is based on its physical working directory.
-		physicalRoot, err := filepath.EvalSymlinks(absoluteRoot)
-		if err != nil {
-			return "", "", fmt.Errorf("resolve project symlinks at %q while locating Git exclusions: %w", root, err)
-		}
-		resolved = filepath.Join(physicalRoot, resolved)
-	}
-	if filepath.Base(resolved) != "exclude" || filepath.Base(filepath.Dir(resolved)) != "info" {
-		return "", "", fmt.Errorf("Git returned unexpected exclusion path %q; expected an info/exclude file", resolved)
-	}
-	rootPath, err := filepath.EvalSymlinks(filepath.Dir(resolved))
-	if err != nil {
-		return "", "", fmt.Errorf("resolve Git exclusion directory %q: %w", filepath.Dir(resolved), err)
-	}
-	if !filepath.IsAbs(rootPath) {
-		return "", "", fmt.Errorf("resolved Git exclusion directory %q is not absolute", rootPath)
-	}
-	return rootPath, filepath.Base(resolved), nil
+	return state.tracked, err
 }
 
 // PlanGitExclusionEdit brings the ledger's local Git-exclusion state in line
@@ -271,10 +160,15 @@ func resolveGitExclude(ctx context.Context, root string) (string, string, error)
 // not a Git repository. Notes describe retained legacy exclusions and
 // unsupported separator receipts even when no edit is needed.
 func PlanGitExclusionEdit(ctx context.Context, projectDirectory string, ledger Ledger) (Ledger, *FileTransactionEdit, []TransactionNote, error) {
-	return planGitExclusionEdit(ctx, projectDirectory, ledger, nil)
+	project, err := os.OpenRoot(projectDirectory)
+	if err != nil {
+		return Ledger{}, nil, nil, WrapProjectAccessError("open project directory for Git inspection", err)
+	}
+	defer project.Close()
+	return planGitExclusionEdit(ctx, project, ledger, nil)
 }
 
-func planGitExclusionEdit(ctx context.Context, projectDirectory string, ledger Ledger, claim *gitExclusionClaim) (Ledger, *FileTransactionEdit, []TransactionNote, error) {
+func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, claim *gitExclusionClaim) (Ledger, *FileTransactionEdit, []TransactionNote, error) {
 	ledger = canonicalLedger(ledger)
 	if skipsGitExclusion(ctx) {
 		for index := range ledger.Targets {
@@ -286,7 +180,7 @@ func planGitExclusionEdit(ctx context.Context, projectDirectory string, ledger L
 	for _, target := range ledger.Targets {
 		paths = append(paths, target.Path)
 	}
-	state, err := (commandGitInspector{}).Inspect(ctx, projectDirectory, paths)
+	state, err := (commandGitInspector{}).Inspect(ctx, project, paths)
 	if err != nil {
 		return Ledger{}, nil, nil, err
 	}
@@ -304,20 +198,14 @@ func planGitExclusionEdit(ctx context.Context, projectDirectory string, ledger L
 			excluded = append(excluded, target.Path)
 		}
 	}
-	var excludeRoot *os.Root
-	if claim != nil {
-		if err := claim.acquire(ctx, state.excludeRoot, projectDirectory, ""); err != nil {
-			return Ledger{}, nil, nil, err
-		}
-		excludeRoot = claim.root
-	} else {
-		excludeRoot, err = os.OpenRoot(state.excludeRoot)
-		if err != nil {
-			return Ledger{}, nil, nil, fmt.Errorf("open Git exclusion directory %q: %w", state.excludeRoot, err)
-		}
+	excludeRoot, err := openGitExclusion(ctx, project, state.layout, claim)
+	if err != nil {
+		return Ledger{}, nil, nil, err
+	}
+	if claim == nil {
 		defer excludeRoot.Close()
 	}
-	snapshot, updated, change, note, err := state.planExcludeRewrite(excludeRoot, state.excludePath, excluded)
+	snapshot, updated, change, note, err := state.planExcludeRewrite(excludeRoot, gitExcludeName, excluded)
 	if err != nil {
 		return Ledger{}, nil, nil, err
 	}
@@ -330,7 +218,7 @@ func planGitExclusionEdit(ctx context.Context, projectDirectory string, ledger L
 	}
 	edit := &FileTransactionEdit{
 		Path: gitExcludePath, Operation: "splice", After: updated, AfterMode: mode,
-		GitExclusion: true, PhysicalRoot: state.excludeRoot, PhysicalPath: state.excludePath,
+		GitExclusion: true, PhysicalRoot: state.layout.info.Path, PhysicalPath: gitExcludeName, layout: state.layout,
 		exclusionChange: change,
 	}
 	if snapshot.exists {
@@ -351,6 +239,10 @@ func newInspectionGitCommand(ctx context.Context, root string, args ...string) (
 func runInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
 	command, ctx, cancel := newInspectionGitCommand(ctx, root, args...)
 	defer cancel()
+	return runPreparedInspectionGit(ctx, command, action)
+}
+
+func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action string) ([]byte, error) {
 	return runInspectionGitCommand(ctx, command, action, func(stdout, stderr *os.File, _ <-chan struct{}) error {
 		deadline := time.Now().Add(time.Second)
 		return errors.Join(stdout.SetReadDeadline(deadline), stderr.SetReadDeadline(deadline))
@@ -372,17 +264,11 @@ func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action stri
 	if err == nil {
 		return output, nil
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && len(exitErr.Stderr) != 0 {
-		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+	component := gitWorktree
+	if action == gitIndexOperation || action == gitAliasIndexOperation {
+		component = gitIndex
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay) {
-		return nil, fmt.Errorf("%s: %w; check or disable Git core.fsmonitor in this worktree and retry", action, err)
-	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, fmt.Errorf("%s: %w; install Git or make it available on PATH and retry", action, err)
-	}
-	return nil, fmt.Errorf("%s: %w; verify the Git worktree and retry", action, err)
+	return nil, gitMetadata(action, component, "", err)
 }
 
 // Own the pipes so Wait reports the Git leader's status independently of
@@ -462,8 +348,8 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 	// Never attribute a prefix-only block to this checkout, even if only one
 	// worktree remains or its patterns happen to match this project's ledger.
 	legacyBegin, legacyEnd := excludeBegin, excludeEnd
-	if state.prefix != "" {
-		scope := "[" + url.PathEscape(state.prefix) + "]"
+	if state.layout.prefix != "" {
+		scope := "[" + url.PathEscape(state.layout.prefix) + "]"
 		legacyBegin, legacyEnd = nestedExcludeBegin+scope, nestedExcludeEnd+scope
 	}
 	legacyStart, _, err := gitExcludeBlock(content, []byte(legacyBegin), []byte(legacyEnd))
@@ -475,7 +361,7 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		note = &TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
 			Message: "ACR left legacy Git exclusions intact because their worktree owner is unknown. Re-realize affected worktrees before manually removing obsolete legacy patterns."}
 	}
-	scope := "[" + contentHash([]byte(state.worktreeID+"\x00"+state.prefix)) + "]"
+	scope := "[" + contentHash([]byte(state.layout.worktreeID+"\x00"+state.layout.prefix)) + "]"
 	begin, end := []byte(worktreeExcludeBegin+scope), []byte(worktreeExcludeEnd+scope)
 	blockStart, blockEnd, err := gitExcludeBlock(content, begin, end)
 	if err != nil {
@@ -492,7 +378,7 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		builder.Write(begin)
 		builder.WriteByte('\n')
 		for _, target := range targets {
-			builder.WriteString(gitExcludePattern(state.prefix + target))
+			builder.WriteString(gitExcludePattern(state.layout.prefix + target))
 			builder.WriteByte('\n')
 		}
 		builder.Write(end)

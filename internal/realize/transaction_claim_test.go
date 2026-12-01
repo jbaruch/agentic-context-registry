@@ -4,11 +4,348 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 )
+
+func TestApplyProjectRenamedBeforeClaim(t *testing.T) {
+	project := t.TempDir()
+	moved := filepath.Join(t.TempDir(), "renamed")
+	writeFile(t, project, "AGENTS.md", "# Before\n")
+	before := treeSnapshot(t, project)
+	engine := newEngine(newPlanner(fakeGitInspector{}))
+	current := testLedger()
+	intents := []Intent{testIntent("new.md", "# Generated\n", OwnershipGenerated)}
+	finalize := func(Ledger) error { return nil }
+	if _, err := engine.Run(project, current, intents, ModeDryRun, finalize); err != nil {
+		t.Fatal(err)
+	}
+	original := beforeApplyClaim
+	t.Cleanup(func() { beforeApplyClaim = original })
+	beforeApplyClaim = func() {
+		if err := os.Rename(project, moved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := engine.Run(project, current, intents, ModeApply, finalize)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("apply error = %v, want missing project", err)
+	}
+	for _, want := range []string{transactionLockPath, "retry in the owning project"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("diagnostic %q lacks %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), project) || strings.Contains(err.Error(), moved) {
+		t.Errorf("diagnostic exposed a host path: %v", err)
+	}
+	if !reflect.DeepEqual(before, treeSnapshot(t, moved)) {
+		t.Fatal("refusal changed the moved project tree")
+	}
+	_, err = engine.Run(project, current, intents, ModeCheck, finalize)
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), `open project directory for realization planning in project "."`) ||
+		strings.Contains(err.Error(), project) || strings.Contains(err.Error(), moved) {
+		t.Errorf("check after rename = %v, want project-relative planning failure", err)
+	}
+	if err := os.Rename(moved, project); err != nil {
+		t.Fatal(err)
+	}
+	beforeApplyClaim = original
+	if _, err := engine.Run(project, current, intents, ModeApply, finalize); err != nil {
+		t.Fatalf("apply after restoring project: %v", err)
+	}
+}
+
+func TestApplyClaimAfterProjectMoves(t *testing.T) {
+	parent := t.TempDir()
+	project, moved, other := filepath.Join(parent, "project"), filepath.Join(parent, "moved"), filepath.Join(parent, "other")
+	writeFile(t, project, "notes.md", "owner notes\n")
+	writeFile(t, other, "notes.md", "earlier notes\n")
+	writeFile(t, other, transactionLockPath, "borrowed lock\n")
+	seedInterruptedJournal(t, other, "notes.md", []byte("newer notes\n"))
+	otherBefore, ownerBefore := treeSnapshot(t, other), treeSnapshot(t, project)
+
+	original := beforeApplyClaim
+	t.Cleanup(func() { beforeApplyClaim = original })
+	beforeApplyClaim = func() {
+		if err := os.Rename(project, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(other, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := newEngine(newPlanner(fakeGitInspector{}))
+	intents := []Intent{testIntent("generated.md", "generated\n", OwnershipGenerated)}
+	finalize := func(Ledger) error { return nil }
+	_, err := engine.Run(project, testLedger(), intents, ModeApply, finalize)
+	if !errors.Is(err, errTransactionClaimChanged) || strings.Contains(err.Error(), parent) ||
+		!strings.Contains(err.Error(), "owning project") || strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("expected a path-free owner retry, got %v", err)
+	}
+	if !reflect.DeepEqual(otherBefore, treeSnapshot(t, project)) || !reflect.DeepEqual(ownerBefore, treeSnapshot(t, moved)) {
+		t.Fatal("claim refusal changed a checkout or its pending journal")
+	}
+	beforeApplyClaim = original
+	plan, err := engine.Run(moved, testLedger(), intents, ModeApply, finalize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Run(moved, plan.NextLedger, intents, ModeCheck, nil); err != nil {
+		t.Fatalf("check after retry in the owner: %v", err)
+	}
+}
+
+func TestApplyProjectRenameRetiresOnlyCurrentClaim(t *testing.T) {
+	for _, boundary := range []string{"after planning", "after flock"} {
+		for _, existing := range []string{"none", ".agents", transactionDirectory, transactionLockPath} {
+			t.Run(boundary+"/"+existing, func(t *testing.T) {
+				parent := t.TempDir()
+				project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+				writeFile(t, project, "AGENTS.md", "# Before\n")
+				if err := os.Symlink("AGENTS.md", filepath.Join(project, "alias")); err != nil {
+					t.Fatal(err)
+				}
+				switch existing {
+				case ".agents", transactionDirectory:
+					if err := os.MkdirAll(filepath.Join(project, existing), 0o750); err != nil {
+						t.Fatal(err)
+					}
+				case transactionLockPath:
+					writeFile(t, project, existing, "existing lock\n")
+				}
+				before := treeSnapshot(t, project)
+				engine := newEngine(newPlanner(fakeGitInspector{}))
+				current := testLedger()
+				intents := []Intent{testIntent("new.md", "# Generated\n", OwnershipGenerated)}
+				finalize := func(planned Ledger) ([]StateFile, error) {
+					if boundary == "after flock" {
+						t.Fatal("interrupted acquisition reached finalization")
+					}
+					if len(planned.Targets) != 1 || planned.Targets[0].Path != "new.md" {
+						t.Fatalf("expected already planned new.md, got %+v", planned.Targets)
+					}
+					if err := os.Rename(project, moved); err != nil {
+						t.Fatal(err)
+					}
+					return nil, nil
+				}
+				want := `verify directory for transaction claim ` + transactionLockPath + ` in project "."`
+				ops := defaultTransactionClaimOps()
+				ops.remove = func(root *os.Root, name string) error {
+					claimPath := name
+					if name == filepath.Base(transactionLockPath) {
+						claimPath = transactionLockPath
+					}
+					if _, existed := before[claimPath]; existed {
+						t.Errorf("attempted to remove pre-existing claim entry %s", claimPath)
+					}
+					return root.Remove(name)
+				}
+				engine.claimOps = &ops
+				if boundary == "after flock" {
+					ops.flock = func(fd, operation int) error {
+						if err := syscall.Flock(fd, operation); err != nil {
+							return err
+						}
+						if operation != syscall.LOCK_UN {
+							if err := os.Rename(project, moved); err != nil {
+								t.Fatal(err)
+							}
+						}
+						return nil
+					}
+				}
+				_, err := engine.RunStateFiles(t.Context(), project, current, current, intents, ModeApply, finalize)
+				if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), want) ||
+					!strings.Contains(err.Error(), "--project") || strings.Contains(err.Error(), parent) {
+					t.Fatalf("want path-free missing-project failure, got %v", err)
+				}
+				if after := treeSnapshot(t, moved); !reflect.DeepEqual(before, after) {
+					t.Fatalf("refusal changed the moved tree: before=%v, after=%v", before, after)
+				}
+				if err := os.Rename(moved, project); err != nil {
+					t.Fatal(err)
+				}
+				engine.claimOps = nil
+				if _, err := engine.RunStateFiles(t.Context(), project, current, current, intents, ModeApply, func(Ledger) ([]StateFile, error) { return nil, nil }); err != nil {
+					t.Fatalf("apply after restoring project name: %v", err)
+				}
+				if got := readFile(t, project, "new.md"); got != "# Generated\n" {
+					t.Errorf("retry generated %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestProjectRenameBeforeJournalRetirement(t *testing.T) {
+	parent := t.TempDir()
+	project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+	writeFile(t, project, "keep.md", "before\n")
+	writeFile(t, project, transactionDirectory+"/keep", "existing transaction directory\n")
+	var replacement map[string]treeEntry
+	originalHook := transactionRenameHook
+	t.Cleanup(func() { transactionRenameHook = originalHook })
+	transactionRenameHook = func(name string) {
+		if name == "new.md" {
+			if err := os.Rename(project, moved); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, project, "unrelated.md", "replacement\n")
+			replacement = treeSnapshot(t, project)
+		}
+	}
+	_, err := NewEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{},
+		[]Intent{testIntent("new.md", "generated\n", OwnershipGenerated)}, ModeApply,
+		func(Ledger) ([]StateFile, error) { return nil, nil })
+	if !errors.Is(err, errTransactionClaimChanged) {
+		t.Fatalf("apply returned %v, want changed project binding", err)
+	}
+	for _, want := range []string{"was not confirmed", transactionDirectory + "/", "retry the mutating command in the owning project", "--project"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("diagnostic %q lacks %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), parent) || strings.Contains(err.Error(), "rolled back") {
+		t.Errorf("diagnostic exposed the old path or claimed rollback: %v", err)
+	}
+	if got := readFile(t, moved, "new.md"); got != "generated\n" {
+		t.Fatalf("target after interrupted completion = %q", got)
+	}
+	var pending *PendingTransactionError
+	if _, err := inspectTransactions(moved); !errors.As(err, &pending) {
+		t.Fatalf("moved owner should have a pending journal, got %v", err)
+	}
+	if got := treeSnapshot(t, project); !reflect.DeepEqual(got, replacement) {
+		t.Fatalf("old pathname replacement changed: %v", got)
+	}
+	transactionRenameHook = originalHook
+	if err := RecoverTransactions(t.Context(), moved); err != nil {
+		t.Fatalf("retry in owner: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(moved, "new.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("owner retry didn't roll back the target: %v", err)
+	}
+	if got := readFile(t, moved, transactionDirectory+"/keep"); got != "existing transaction directory\n" {
+		t.Fatalf("retry changed pre-existing scaffolding: %q", got)
+	}
+}
+
+func TestClaimRetirementAfterProjectRename(t *testing.T) {
+	for _, name := range []string{"original lock", "replacement lock"} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+			writeFile(t, project, "AGENTS.md", "# Before\n")
+			before := treeSnapshot(t, project)
+			claim, err := claimTransactions(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { closeTestClaim(t, claim) })
+			if err := os.Rename(project, moved); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, project, transactionLockPath, "unrelated project\n")
+			unrelated := treeSnapshot(t, project)
+			replaceLock := name == "replacement lock"
+			if replaceLock {
+				if err := os.Remove(filepath.Join(moved, transactionLockPath)); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, moved, transactionLockPath, "replacement in moved project\n")
+				before = treeSnapshot(t, moved)
+			}
+			closeTestClaim(t, claim)
+			if !reflect.DeepEqual(unrelated, treeSnapshot(t, project)) {
+				t.Error("retirement changed the unrelated project tree")
+			}
+			if !reflect.DeepEqual(before, treeSnapshot(t, moved)) {
+				t.Error("retirement left claim state or changed the replacement lock in the moved tree")
+			}
+		})
+	}
+}
+
+func TestApplyProjectRenameDuringClaimRetirement(t *testing.T) {
+	for _, test := range []struct {
+		name, existing string
+	}{
+		{"new claim", ""},
+		{"fresh lock in existing directory", transactionDirectory},
+		{"borrowed lock", transactionLockPath},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parent := t.TempDir()
+			project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+			writeFile(t, project, "AGENTS.md", "# Before\n")
+			if err := os.Symlink("AGENTS.md", filepath.Join(project, "alias")); err != nil {
+				t.Fatal(err)
+			}
+			switch test.existing {
+			case transactionDirectory:
+				if err := os.MkdirAll(filepath.Join(project, transactionDirectory), 0o750); err != nil {
+					t.Fatal(err)
+				}
+			case transactionLockPath:
+				writeFile(t, project, transactionLockPath, "existing lock\n")
+			}
+			before := treeSnapshot(t, project)
+			finalized, renamed := false, false
+			rename := func() {
+				if finalized && !renamed {
+					if err := os.Rename(project, moved); err != nil {
+						t.Fatal(err)
+					}
+					renamed = true
+				}
+			}
+			ops := defaultTransactionClaimOps()
+			if test.existing == transactionLockPath {
+				ops.flock = func(fd, operation int) error {
+					if operation == syscall.LOCK_UN {
+						rename()
+					}
+					return syscall.Flock(fd, operation)
+				}
+			} else {
+				ops.lstat = func(root *os.Root, name string) (os.FileInfo, error) {
+					info, err := root.Lstat(name)
+					if err == nil && name == filepath.Base(transactionLockPath) {
+						rename()
+					}
+					return info, err
+				}
+			}
+			engine := newEngine(newPlanner(fakeGitInspector{}))
+			engine.claimOps = &ops
+			current := testLedger()
+			plan, err := engine.RunStateFiles(t.Context(), project, current, current, nil, ModeApply, func(Ledger) ([]StateFile, error) {
+				finalized = true
+				return nil, nil
+			})
+			if err != nil || plan.HasChanges() || !renamed {
+				t.Fatalf("converged apply: changes=%t, renamed=%t, error=%v", plan.HasChanges(), renamed, err)
+			}
+			if after := treeSnapshot(t, moved); !reflect.DeepEqual(before, after) {
+				t.Fatalf("retirement changed the moved tree: before=%v, after=%v", before, after)
+			}
+			if err := os.Rename(moved, project); err != nil {
+				t.Fatal(err)
+			}
+			if err := RecoverTransactions(t.Context(), project); err != nil {
+				t.Fatalf("retry after restoring project: %v", err)
+			}
+			if after := treeSnapshot(t, project); !reflect.DeepEqual(before, after) {
+				t.Fatalf("retry changed claim scaffolding: before=%v, after=%v", before, after)
+			}
+		})
+	}
+}
 
 func closeTestClaim(t *testing.T, claim *transactionClaim) {
 	t.Helper()
@@ -26,6 +363,14 @@ func requireBusyClaim(t *testing.T, project string) {
 	var busy *TransactionBusyError
 	if !errors.As(err, &busy) {
 		t.Fatalf("overlapping mutation claim accepted: error = %v", err)
+	}
+}
+
+func requireOnlyBorrowedTransactionLock(t *testing.T, project string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(project, transactionDirectory))
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(transactionLockPath) || !entries[0].Type().IsRegular() {
+		t.Fatalf("want only a borrowed transaction lock, got %v, %v", entries, err)
 	}
 }
 
@@ -109,7 +454,7 @@ func TestClaimOpenedBeforeRetirementCannotEnterMutation(t *testing.T) {
 	requireBusyClaim(t, project)
 }
 
-func TestConvergedEngineCleansClaimPreservesRegistry(t *testing.T) {
+func TestConvergedEnginePreservesAndReusesBorrowedClaim(t *testing.T) {
 	project := t.TempDir()
 	parent := filepath.Join(project, ".agents")
 	if err := os.Mkdir(parent, 0o755); err != nil {
@@ -124,18 +469,39 @@ func TestConvergedEngineCleansClaimPreservesRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(project, transactionDirectory), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(project, transactionDirectory), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(project, transactionLockPath), nil, 0o600); err != nil {
+	lockPath := filepath.Join(project, transactionLockPath)
+	if err := os.WriteFile(lockPath, []byte("existing lock\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	lockBefore, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeBefore := treeSnapshot(t, project)
 	engine := newEngine(newPlanner(fakeGitInspector{}))
-	plan, err := engine.RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, func(Ledger) ([]StateFile, error) {
+	ops := defaultTransactionClaimOps()
+	ops.remove = func(_ *os.Root, name string) error {
+		t.Errorf("attempted to remove pre-existing claim entry %s", name)
+		return nil
+	}
+	engine.claimOps = &ops
+	finalize := func(Ledger) ([]StateFile, error) {
+		requireBusyClaim(t, project)
 		return []StateFile{{Path: ".agents/registry.lock", Content: content, Mode: 0o640, BeforeExists: true, BeforeContent: content, BeforeMode: 0o640}}, nil
-	})
-	if err != nil || plan.HasChanges() {
-		t.Fatalf("converged run = %#v, %v", plan, err)
+	}
+	current := testLedger()
+	for _, mode := range []Mode{ModeCheck, ModeDryRun, ModeApply, ModeApply} {
+		var stateFinalizer StateFinalizer
+		if mode == ModeApply {
+			stateFinalizer = finalize
+		}
+		plan, err := engine.RunStateFiles(t.Context(), project, current, Ledger{}, nil, mode, stateFinalizer)
+		if err != nil || plan.HasChanges() || len(plan.TransactionNotes) != 0 {
+			t.Fatalf("converged %s = %#v, %v", mode, plan, err)
+		}
 	}
 	after, err := os.Stat(registry)
 	if err != nil {
@@ -145,11 +511,12 @@ func TestConvergedEngineCleansClaimPreservesRegistry(t *testing.T) {
 	if err != nil || string(got) != string(content) || !os.SameFile(before, after) || before.Mode() != after.Mode() || !before.ModTime().Equal(after.ModTime()) {
 		t.Fatalf("registry changed: before=%v after=%v bytes=%q err=%v", before, after, got, err)
 	}
-	if _, err := os.Stat(filepath.Join(project, transactionDirectory)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("empty transaction residue remains: %v", err)
+	lockAfter, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(lockBefore, lockAfter) {
+		t.Fatalf("borrowed lock was replaced: after=%v err=%v", lockAfter, err)
 	}
-	if _, err := os.Stat(parent); err != nil {
-		t.Fatalf("caller parent removed: %v", err)
+	if treeAfter := treeSnapshot(t, project); !reflect.DeepEqual(treeBefore, treeAfter) {
+		t.Fatalf("claim scaffolding changed: before=%v, after=%v", treeBefore, treeAfter)
 	}
 }
 
@@ -180,12 +547,12 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 				return err
 			}
 			opens := 0
-			ops.open = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			ops.open = func(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 				opens++
 				if opens > 1 && !disposed {
 					t.Error("retried before closing stale descriptor")
 				}
-				return os.OpenFile(name, flags, mode)
+				return root.OpenFile(name, flags, mode)
 			}
 			ops.close = func(f *os.File) error { disposed = true; return f.Close() }
 			claim, err := claimTransactionsWithOps(project, &ops)
@@ -218,31 +585,31 @@ func TestClaimDirectoryTurnover(t *testing.T) {
 			ops := defaultTransactionClaimOps()
 			var successor *transactionClaim
 			fired := false
-			ops.mkdir = func(name string, mode os.FileMode) error {
+			ops.mkdir = func(root *os.Root, name string, mode os.FileMode) error {
 				match := boundary == "parent-mkdir" && filepath.Base(name) == ".agents" || boundary == "transaction-mkdir" && filepath.Base(name) == ".acr-transactions"
 				if match && !fired {
 					fired = true
 					// The other creator wins mkdir; acquisition must revalidate EEXIST.
-					if err := os.Mkdir(name, mode); err != nil {
+					if err := root.Mkdir(name, mode); err != nil {
 						return err
 					}
 				}
-				return os.Mkdir(name, mode)
+				return root.Mkdir(name, mode)
 			}
-			ops.open = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			ops.open = func(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 				if boundary == "open" && !fired {
 					fired = true
-					if err := os.Remove(filepath.Dir(name)); err != nil {
+					if err := os.Remove(root.Name()); err != nil {
 						return nil, err
 					}
 				}
-				return os.OpenFile(name, flags, mode)
+				return root.OpenFile(name, flags, mode)
 			}
-			ops.rmdir = func(name string) error {
+			ops.remove = func(root *os.Root, name string) error {
 				if filepath.Base(name) == ".acr-transactions" && !fired && (boundary == "successor-before-rmdir" || boundary == "successor-after-rmdir") {
 					fired = true
 					if boundary == "successor-after-rmdir" {
-						if err := syscall.Rmdir(name); err != nil {
+						if err := root.Remove(name); err != nil {
 							return err
 						}
 					}
@@ -252,7 +619,7 @@ func TestClaimDirectoryTurnover(t *testing.T) {
 						return err
 					}
 				}
-				return syscall.Rmdir(name)
+				return root.Remove(name)
 			}
 			claim, err := claimTransactionsWithOps(project, &ops)
 			if err != nil {
@@ -422,24 +789,25 @@ func TestClaimErrorsRetainCausesAndDisposeDescriptors(t *testing.T) {
 			}
 			acquired, retiring := false, false
 			opened, closed, stats := 0, 0, 0
-			ops.lstat = func(name string) (os.FileInfo, error) {
+			lstat := ops.lstat
+			ops.lstat = func(root *os.Root, name string) (os.FileInfo, error) {
 				fail := phase == "parent-stat" && filepath.Base(name) == ".agents" || phase == "transaction-stat" && filepath.Base(name) == ".acr-transactions" || phase == "path-stat" && filepath.Base(name) == ".lock" || phase == "locked-path-stat" && acquired || phase == "retire-path-stat" && retiring || phase == "parent-retire-stat" && retiring && filepath.Base(name) == ".agents"
 				if fail {
 					return nil, injected
 				}
-				return os.Lstat(name)
+				return lstat(root, name)
 			}
-			ops.mkdir = func(name string, mode os.FileMode) error {
+			ops.mkdir = func(root *os.Root, name string, mode os.FileMode) error {
 				if phase == "mkdir" {
 					return injected
 				}
-				return os.Mkdir(name, mode)
+				return root.Mkdir(name, mode)
 			}
-			ops.open = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			ops.open = func(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 				if phase == "open" {
 					return nil, injected
 				}
-				f, err := os.OpenFile(name, flags, mode)
+				f, err := root.OpenFile(name, flags, mode)
 				if err == nil {
 					opened++
 				}
@@ -473,17 +841,11 @@ func TestClaimErrorsRetainCausesAndDisposeDescriptors(t *testing.T) {
 				}
 				return err
 			}
-			ops.remove = func(name string) error {
-				if phase == "unlink" {
+			ops.remove = func(root *os.Root, name string) error {
+				if phase == "unlink" && name == filepath.Base(transactionLockPath) || phase == "rmdir" && name == transactionDirectory {
 					return injected
 				}
-				return os.Remove(name)
-			}
-			ops.rmdir = func(name string) error {
-				if phase == "rmdir" {
-					return injected
-				}
-				return syscall.Rmdir(name)
+				return root.Remove(name)
 			}
 			claim, err := claimTransactionsWithOps(project, &ops)
 			if err == nil {
@@ -491,11 +853,14 @@ func TestClaimErrorsRetainCausesAndDisposeDescriptors(t *testing.T) {
 				err = claim.Close()
 				closeTestClaim(t, claim)
 			}
-			context := project
-			if phase == "flock" || phase == "eintr" {
-				context = transactionLockPath
+			location := transactionLockPath
+			switch phase {
+			case "parent-stat", "mkdir", "parent-retire-stat":
+				location = ".agents:"
+			case "transaction-stat", "rmdir":
+				location = transactionDirectory + ":"
 			}
-			if !errors.Is(err, injected) || !strings.Contains(err.Error(), context) {
+			if !errors.Is(err, injected) || strings.Contains(err.Error(), project) || !strings.Contains(err.Error(), location) {
 				t.Fatalf("lost contextual cause: %v", err)
 			}
 			if opened != closed {
@@ -514,12 +879,12 @@ func TestClaimRetryExhaustionAndDisposalFailures(t *testing.T) {
 			injectedClose := errors.New("close failure")
 			injectedStat := errors.New("stat failure")
 			opens, closes := 0, 0
-			ops.open = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			ops.open = func(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 				if phase == "directory-turnover" {
 					return nil, os.ErrNotExist
 				}
 				opens++
-				return os.OpenFile(name, flags, mode)
+				return root.OpenFile(name, flags, mode)
 			}
 			ops.flock = func(fd, operation int) error {
 				if phase == "flock-and-close" {
@@ -553,7 +918,8 @@ func TestClaimRetryExhaustionAndDisposalFailures(t *testing.T) {
 				closeTestClaim(t, claim)
 				t.Fatal("accepted unstable claim")
 			}
-			if err == nil || !strings.Contains(err.Error(), project) {
+			if err == nil || strings.Contains(err.Error(), project) || !strings.Contains(err.Error(), transactionLockPath) ||
+				!strings.Contains(err.Error(), "retry after other mutations finish") {
 				t.Fatalf("missing actionable failure: %v", err)
 			}
 			switch phase {
@@ -609,7 +975,12 @@ func TestClaimCallersJoinPrimaryAndRetirementErrors(t *testing.T) {
 				engine.claimOps = &ops
 				_, err = engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, nil)
 			case "recovery":
-				_, err = recoverTransactionsWithOps(t.Context(), project, &ops)
+				root, openErr := os.OpenRoot(project)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer root.Close()
+				_, err = recoverTransactionsWithOps(t.Context(), root, &ops)
 			case "file-transaction":
 				err = ApplyFileTransactionWithHooks(project, nil, nil, FileTransactionHooks{claimOps: &ops})
 			}

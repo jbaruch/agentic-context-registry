@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -34,10 +35,40 @@ type fileSnapshot struct {
 	generation fileGeneration
 }
 
-// WrapProjectAccessError adds project context and recovery guidance to a non-nil
-// access error while preserving its cause.
-func WrapProjectAccessError(projectDirectory, operation string, cause error) error {
-	return fmt.Errorf("%s in project %q; restore directory access or verify --project, then retry: %w", operation, projectDirectory, cause)
+// OpenProjectRoot binds realization to the checkout selected at entry.
+func OpenProjectRoot(directory string) (*os.Root, error) {
+	name, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, WrapProjectAccessError("resolve project root", err)
+	}
+	root, err := os.OpenRoot(name)
+	if err != nil {
+		return nil, WrapProjectAccessError("open project directory for realization planning", err)
+	}
+	return root, nil
+}
+
+// VerifyProjectRoot checks that path-based project consumers still name the held directory.
+func VerifyProjectRoot(root *os.Root) error {
+	held, err := root.Stat(".")
+	if err != nil {
+		return WrapProjectAccessError("inspect selected project directory", err)
+	}
+	return verifyProjectBinding(root, held, "verify selected project directory", projectMoveGuidance)
+}
+
+// WrapProjectAccessError uses project-relative context and recovery guidance
+// for an access failure after the command has located the project.
+func WrapProjectAccessError(operation string, cause error) error {
+	guidance := "restore directory access or verify --project, then retry"
+	if errors.Is(cause, os.ErrNotExist) {
+		guidance = "restore the missing path or verify --project, then retry"
+	}
+	return projectAccessError(operation, cause, guidance)
+}
+
+func projectAccessError(operation string, cause error, guidance string) error {
+	return fmt.Errorf("%s in project \".\": %w; %s", operation, diagnostic.FilesystemCause(cause), guidance)
 }
 
 // ReadStateFile reads a bounded regular file using the transaction's path and
@@ -46,21 +77,26 @@ func WrapProjectAccessError(projectDirectory, operation string, cause error) err
 func ReadStateFile(projectDirectory, filename string) (StateFile, bool, error) {
 	root, err := os.OpenRoot(projectDirectory)
 	if err != nil {
-		return StateFile{}, false, WrapProjectAccessError(projectDirectory, "open project directory for transactional state", err)
+		return StateFile{}, false, WrapProjectAccessError("open project directory for transactional state", err)
 	}
 	defer root.Close()
+	return ReadRootStateFile(root, filename)
+}
+
+// ReadRootStateFile reads state from an already opened, borrowed project root.
+func ReadRootStateFile(root *os.Root, filename string) (StateFile, bool, error) {
 	if err := ValidateParentDirectories(root, filename); err != nil {
-		return StateFile{}, false, WrapProjectAccessError(projectDirectory, fmt.Sprintf("inspect transactional state path %q", filename), err)
+		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), err)
 	}
 	if info, err := root.Lstat(filename); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o444 == 0 {
-		return StateFile{}, false, WrapProjectAccessError(projectDirectory, fmt.Sprintf("inspect transactional state path %q", filename), fmt.Errorf("transactional state path %q has mode %03o; deliberately restore readable permissions and retry realization", filename, info.Mode().Perm()))
+		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), fmt.Errorf("transactional state path %q has mode %03o; deliberately restore readable permissions and retry realization", filename, info.Mode().Perm()))
 	}
 	snapshot, err := snapshotFile(root, filename)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) {
-			return StateFile{}, false, WrapProjectAccessError(projectDirectory, fmt.Sprintf("read transactional state path %q", filename), fmt.Errorf("transactional state path %q is unreadable; deliberately restore readable permissions and retry realization: %w", filename, err))
+			return StateFile{}, false, fmt.Errorf("transactional state path %q is unreadable: %w; deliberately restore readable permissions and retry realization", filename, diagnostic.FilesystemCause(err))
 		}
-		return StateFile{}, false, WrapProjectAccessError(projectDirectory, fmt.Sprintf("read transactional state path %q", filename), err)
+		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("read transactional state path %q", filename), err)
 	}
 	return StateFile{
 		Path: filename, Content: snapshot.content, Mode: uint32(snapshot.mode),
@@ -172,7 +208,7 @@ func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
 	}
 	root, err := os.OpenRoot(projectDirectory)
 	if err != nil {
-		return WrapProjectAccessError(projectDirectory, "open project directory for verification", err)
+		return WrapProjectAccessError("open project directory for verification", err)
 	}
 	defer root.Close()
 	for _, target := range ledger.Targets {
@@ -276,23 +312,32 @@ func ComparisonLedger(projectDirectory string, committed, applied Ledger) (Ledge
 	}
 	root, err := os.OpenRoot(projectDirectory)
 	if err != nil {
-		return Ledger{}, Ledger{}, WrapProjectAccessError(projectDirectory, "open project directory for ledger comparison", err)
+		return Ledger{}, Ledger{}, WrapProjectAccessError("open project directory for ledger comparison", err)
 	}
 	defer root.Close()
+	return RootComparisonLedger(root, committed, applied)
+}
+
+// RootComparisonLedger compares the two ledgers against a borrowed checkout.
+func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Ledger, error) {
+	if len(applied.Targets) == 0 {
+		return committed, canonicalLedger(applied), nil
+	}
 	info := func(filename string) (os.FileInfo, error) {
 		if err := ValidateParentDirectories(root, filename); err != nil {
-			return nil, WrapProjectAccessError(projectDirectory, fmt.Sprintf("inspect comparison target %q", filename), err)
+			return nil, WrapProjectAccessError(fmt.Sprintf("inspect comparison target %q", filename), err)
 		}
 		value, err := root.Lstat(filename)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		if err != nil {
-			return nil, WrapProjectAccessError(projectDirectory, fmt.Sprintf("inspect comparison target %q", filename), err)
+			return nil, WrapProjectAccessError(fmt.Sprintf("inspect comparison target %q", filename), err)
 		}
 		return value, nil
 	}
 	committedInfo := make([]os.FileInfo, len(committed.Targets))
+	var err error
 	for i, target := range committed.Targets {
 		committedInfo[i], err = info(target.Path)
 		if err != nil {
@@ -354,7 +399,7 @@ func ComparisonLedger(projectDirectory string, committed, applied Ledger) (Ledge
 			eligible.Targets = append(eligible.Targets, evidence)
 			observed, err := snapshotFile(root, target.Path)
 			if err != nil {
-				return Ledger{}, Ledger{}, WrapProjectAccessError(projectDirectory, fmt.Sprintf("read comparison target %q", target.Path), err)
+				return Ledger{}, Ledger{}, WrapProjectAccessError(fmt.Sprintf("read comparison target %q", target.Path), err)
 			}
 			matches := func(candidate Target) bool {
 				return observed.exists && observed.hash == candidate.OutputHash && uint32(observed.mode.Perm()) == candidate.Mode

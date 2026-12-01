@@ -93,11 +93,19 @@ func TestFinalizeLinkedWorktreeExclusionRetirement(t *testing.T) {
 	if got := readProjectFile(t, repository, exclude); !strings.Contains(got, "/consumer/AGENTS.md") {
 		t.Fatalf("finalization did not change the live exclusion: %q", got)
 	}
+	interrupted := hashTreeWithModes(t, owner)
+	for _, name := range []string{".agents/.acr-transactions", ".agents/.acr-transactions/.lock"} {
+		entry, ok := interrupted[name]
+		if !ok {
+			t.Fatalf("interrupted finalization did not leave claim entry %s", name)
+		}
+		before[name] = entry
+	}
 	if err := realize.PrepareGitExclusion(t.Context(), owner, dependency.AuthorizePendingLocalRecovery); err != nil {
 		t.Fatal(err)
 	}
-	if !mapsEqual(before, hashTreeWithModes(t, owner)) {
-		t.Fatal("owner preparation did not restore the pre-finalization project")
+	if after := hashTreeWithModes(t, owner); !mapsEqual(before, after) {
+		t.Fatalf("owner preparation did not restore the project and preserve the borrowed claim: %v", treeDelta(before, after))
 	}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(readProjectFile(t, repository, fence))))
 	runGitFixture(t, repository, "worktree", "remove", "--force", worktree)

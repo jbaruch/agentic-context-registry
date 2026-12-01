@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +26,9 @@ func TestCanceledRealizationDoesNotPublishJournal(t *testing.T) {
 		cancel()
 		return testAppliedStateFinalizer(next)
 	})
-	originalWriter := journalFileWriter
-	t.Cleanup(func() { journalFileWriter = originalWriter })
-	journalFileWriter = func(string, []byte, os.FileMode) error {
+	originalWriter := rootedJournalFileWriter
+	t.Cleanup(func() { rootedJournalFileWriter = originalWriter })
+	rootedJournalFileWriter = func(*os.Root, string, []byte, os.FileMode) error {
 		t.Fatal("canceled realization attempted a durable write")
 		return nil
 	}
@@ -114,15 +114,15 @@ func assertJournalBarrierOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	originalHook := transactionRenameHook
-	originalWriter := journalFileWriter
-	originalSync := journalDirectorySync
-	originalRename := journalRename
+	originalWriter := rootedJournalFileWriter
+	originalSync := rootedJournalDirectorySync
+	originalRename := rootedJournalRename
 	originalID := transactionID
 	t.Cleanup(func() {
 		transactionRenameHook = originalHook
-		journalFileWriter = originalWriter
-		journalDirectorySync = originalSync
-		journalRename = originalRename
+		rootedJournalFileWriter = originalWriter
+		rootedJournalDirectorySync = originalSync
+		rootedJournalRename = originalRename
 		transactionID = originalID
 	})
 
@@ -136,58 +136,34 @@ func assertJournalBarrierOrder(t *testing.T) {
 	}
 	transactionID = func() (string, error) { return "order-test", nil }
 	transactionRenameHook = func(target string) { events = append(events, "target-rename:"+target) }
-	journalDirectorySync = func(directory string) error {
+	rootedJournalDirectorySync = func(directory *os.File) error {
 		if err := originalSync(directory); err != nil {
 			return err
 		}
-		events = append(events, "sync-dir:"+relative(directory))
+		events = append(events, "sync-dir:"+relative(filepath.Clean(directory.Name())))
 		return nil
 	}
-	journalRename = func(oldPath, newPath string) error {
-		if err := originalRename(oldPath, newPath); err != nil {
+	rootedJournalRename = func(root *os.Root, oldPath, newPath string) error {
+		if err := originalRename(root, oldPath, newPath); err != nil {
 			return err
 		}
-		events = append(events, "journal-rename:"+relative(oldPath)+"->"+relative(newPath))
+		events = append(events, "journal-rename:"+relative(filepath.Join(root.Name(), oldPath))+"->"+relative(filepath.Join(root.Name(), newPath)))
 		return nil
 	}
-	journalFileWriter = func(filename string, content []byte, mode os.FileMode) error {
-		temporary := filename + ".tmp"
-		file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-		if err != nil {
+	rootedJournalFileWriter = func(root *os.Root, filename string, content []byte, mode os.FileMode) error {
+		if err := originalWriter(root, filename, content, mode); err != nil {
 			return err
 		}
-		written, writeErr := file.Write(content)
-		if writeErr == nil && written != len(content) {
-			writeErr = io.ErrShortWrite
-		}
-		if writeErr != nil {
-			return errors.Join(writeErr, file.Close())
-		}
-		events = append(events, "temp:"+relative(temporary))
-		if err := file.Sync(); err != nil {
-			return errors.Join(err, file.Close())
-		}
-		events = append(events, "sync-file:"+relative(temporary))
-		if err := file.Close(); err != nil {
-			return err
-		}
-		if err := os.Rename(temporary, filename); err != nil {
-			return err
-		}
-		events = append(events, "file-rename:"+relative(temporary)+"->"+relative(filename))
-		return syncDirectory(filepath.Dir(filename))
+		events = append(events, "write-synced-file:"+relative(filepath.Join(root.Name(), filename)))
+		return nil
 	}
 
 	if _, err := NewEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, bindStateFinalizer(project, testStateFinalizer)); err != nil {
 		t.Fatal(err)
 	}
 	wantPrefix := []string{
-		"temp:.agents/.acr-transactions/.staging-order-test/before/000001.tmp",
-		"sync-file:.agents/.acr-transactions/.staging-order-test/before/000001.tmp",
-		"file-rename:.agents/.acr-transactions/.staging-order-test/before/000001.tmp->.agents/.acr-transactions/.staging-order-test/before/000001",
-		"temp:.agents/.acr-transactions/.staging-order-test/manifest.json.tmp",
-		"sync-file:.agents/.acr-transactions/.staging-order-test/manifest.json.tmp",
-		"file-rename:.agents/.acr-transactions/.staging-order-test/manifest.json.tmp->.agents/.acr-transactions/.staging-order-test/manifest.json",
+		"write-synced-file:.agents/.acr-transactions/.staging-order-test/before/000001",
+		"write-synced-file:.agents/.acr-transactions/.staging-order-test/manifest.json",
 		"sync-dir:.agents/.acr-transactions/.staging-order-test/before",
 		"sync-dir:.agents/.acr-transactions/.staging-order-test",
 		"journal-rename:.agents/.acr-transactions/.staging-order-test->.agents/.acr-transactions/order-test",
@@ -309,8 +285,13 @@ func TestRecoverApplyFailureRestoresJournaledWrites(t *testing.T) {
 
 	injected := errors.New("injected apply failure")
 	journalDir := filepath.Join(project, transactionDirectory, "test-transaction")
-	err := recoverApplyFailure(project, journalDir, &gitExclusionClaim{}, injected)
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "all filesystem changes were rolled back") {
+	claim, err := claimTransactions(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claim.Close()
+	err = recoverApplyFailure(claim, "test-transaction", injected)
+	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
 		t.Fatalf("recoverApplyFailure() error = %v", err)
 	}
 	if got := readFile(t, project, "owned.md"); got != "before\n" {
@@ -322,6 +303,115 @@ func TestRecoverApplyFailureRestoresJournaledWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(journalDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovered journal remains: %v", err)
+	}
+}
+
+func TestRecoverApplyFailureRequiresExactCanonicalJournal(t *testing.T) {
+	const id = "test-transaction"
+	for _, evidence := range []string{"missing", "staged", "missing manifest", "unreadable manifest", "wrong ID"} {
+		t.Run(evidence, func(t *testing.T) {
+			project := t.TempDir()
+			writeFile(t, project, "owned.md", "before\n")
+			seedInterruptedJournal(t, project, "owned.md", []byte("after\n"))
+			parent := filepath.Join(project, transactionDirectory)
+			canonical := filepath.Join(parent, id)
+			manifest := filepath.Join(canonical, journalManifestFilename)
+			replace := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch evidence {
+			case "missing":
+				replace(os.RemoveAll(canonical))
+			case "staged":
+				replace(os.Rename(canonical, filepath.Join(parent, ".staging-complete-"+id)))
+			case "missing manifest":
+				replace(os.Remove(manifest))
+			case "wrong ID":
+				encoded := readFile(t, canonical, journalManifestFilename)
+				replace(os.WriteFile(manifest, []byte(strings.Replace(encoded, id, "different-transaction", 1)), 0o600))
+			}
+			claim, err := claimTransactions(project)
+			replace(err)
+			defer claim.Close()
+			before := treeSnapshot(t, project)
+			if evidence == "unreadable manifest" {
+				replace(os.Chmod(manifest, 0))
+			}
+			injected := errors.New("apply interrupted")
+			err = recoverApplyFailure(claim, id, injected)
+			var incomplete *IncompleteRecoveryError
+			if !errors.Is(err, injected) || !errors.As(err, &incomplete) || incomplete.RecoveryErr == nil ||
+				incomplete.JournalDir != transactionDirectory+"/"+id {
+				t.Fatalf("expected unconfirmed rollback for exact journal, got %v", err)
+			}
+			if strings.Contains(err.Error(), "were rolled back") || strings.Contains(err.Error(), "preserved at") || strings.Contains(err.Error(), project) {
+				t.Fatalf("false recovery result or leaked path: %v", err)
+			}
+			if evidence == "unreadable manifest" {
+				info, err := os.Stat(manifest)
+				replace(err)
+				if info.Mode().Perm() != 0 {
+					t.Fatalf("recovery changed manifest permissions to %v", info.Mode())
+				}
+				replace(os.Chmod(manifest, 0o600))
+			}
+			if !reflect.DeepEqual(before, treeSnapshot(t, project)) {
+				t.Fatal("unproven rollback changed project state")
+			}
+		})
+	}
+}
+
+func TestJournalRetirementReportsUnconfirmedCompletionAtEachSync(t *testing.T) {
+	for _, failSync := range []int{1, 2} {
+		t.Run(fmt.Sprintf("sync-%d", failSync), func(t *testing.T) {
+			project := t.TempDir()
+			writeFile(t, project, ".agents/keep", "pre-existing project state\n")
+			sync, hook := rootedJournalDirectorySync, transactionRenameHook
+			t.Cleanup(func() { rootedJournalDirectorySync, transactionRenameHook = sync, hook })
+			applied := false
+			transactionRenameHook = func(target string) {
+				if target == "new.md" {
+					applied = true
+				}
+			}
+			syncs := 0
+			injected := &os.PathError{Op: "fsync", Path: filepath.Join(project, transactionDirectory), Err: syscall.EIO}
+			rootedJournalDirectorySync = func(directory *os.File) error {
+				if applied && filepath.Base(filepath.Clean(directory.Name())) == filepath.Base(transactionDirectory) {
+					syncs++
+					if syncs == failSync {
+						return injected
+					}
+				}
+				return sync(directory)
+			}
+			_, err := NewEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{},
+				[]Intent{testIntent("new.md", "generated\n", OwnershipGenerated)}, ModeApply,
+				func(Ledger) ([]StateFile, error) { return nil, nil })
+			if !errors.Is(err, injected) || !strings.Contains(err.Error(), "was not confirmed") ||
+				strings.Contains(err.Error(), project) || strings.Contains(err.Error(), "fsync") ||
+				strings.Contains(err.Error(), "were rolled back") || strings.Contains(err.Error(), "preserved at") {
+				t.Fatalf("retirement diagnostic = %v", err)
+			}
+			if got := readFile(t, project, "new.md"); got != "generated\n" {
+				t.Fatalf("retirement failure replayed rollback: %q", got)
+			}
+			notes, err := inspectTransactions(project)
+			if err != nil || len(notes) != 2-failSync {
+				t.Fatalf("inspection after sync failure = %v, %v", notes, err)
+			}
+			rootedJournalDirectorySync = sync
+			if err := RecoverTransactions(t.Context(), project); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, project, "new.md"); got != "generated\n" {
+				t.Fatalf("retry replayed rollback of a staged or retired journal: %q", got)
+			}
+		})
 	}
 }
 
@@ -585,13 +675,17 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 					t.Fatalf("error = %v, want TransactionLockUnavailableError", err)
 				}
 			}
-			// A failed claimant cannot prove pathname ownership. A later owner
-			// cleans the inert residue after acquiring and retiring safely.
+			// A failed claimant cannot retire its lock. A later mutator can
+			// reuse it but must preserve it as pre-existing state.
+			before := treeSnapshot(t, project)
+			if _, ok := before[transactionLockPath]; !ok {
+				t.Fatal("failed acquisition did not leave a lock to borrow")
+			}
 			if err := RecoverTransactions(t.Context(), project); err != nil {
 				t.Fatal(err)
 			}
-			if _, statErr := os.Stat(filepath.Join(project, transactionDirectory)); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("successful recovery left transaction directory: %v", statErr)
+			if after := treeSnapshot(t, project); !reflect.DeepEqual(before, after) {
+				t.Fatalf("successful recovery changed claim residue: before=%v, after=%v", before, after)
 			}
 		})
 	}
@@ -734,7 +828,7 @@ func seedInterruptedJournal(t *testing.T, project, target string, after []byte) 
 	originalID := transactionID
 	transactionID = func() (string, error) { return "test-transaction", nil }
 	operation := Operation{Kind: OperationUpdate, Path: target, BeforeHash: snapshot.hash, AfterHash: contentHash(after), Mode: 0o644, content: after, beforeExists: true, beforeMode: 0o644}
-	_, _, err = createJournal(t.Context(), project, []preparedOperation{{operation: operation, root: root, path: target, snapshot: snapshot}}, VendorTreeChanges{}, &claim.exclusion)
+	_, err = createJournal(t.Context(), claim, []preparedOperation{{operation: operation, root: root, path: target, snapshot: snapshot}}, VendorTreeChanges{})
 	transactionID = originalID
 	if err != nil {
 		t.Fatal(err)

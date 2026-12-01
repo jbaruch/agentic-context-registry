@@ -20,16 +20,16 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	}
 	defer func() { err = errors.Join(err, projectClaim.Close()) }()
 	claim := &projectClaim.exclusion
-	root, _, err := resolveGitExclude(ctx, projectDirectory)
+	layout, err := requireGitLayout(ctx, projectClaim.project)
 	if err != nil {
 		return err
 	}
-	if err := claim.lock(root); err != nil {
+	if err := claim.lock(projectClaim.project, layout); err != nil {
 		return err
 	}
 	fence, original, err := readGitExclusionFence(claim.root)
 	if err != nil {
-		return claim.fenceBusy(original, err.Error())
+		return claim.fenceRefused(original, "cannot read the claim", err)
 	}
 	if !original.exists {
 		return errors.New("no Git exclusion fence exists to prepare")
@@ -38,24 +38,20 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 		return claim.fenceBusy(original, "preparation requires the linked worktree that owns the fence")
 	}
 	verifyOwner := func() error {
-		repo, err := claim.repository(ctx, projectDirectory)
+		repo, err := claim.repository(projectClaim.project, layout)
 		if err != nil {
 			return err
 		}
 		if err := fence.checkRepository(repo); err != nil {
 			return err
 		}
-		info, err := os.Stat(projectDirectory)
-		if err != nil {
-			return err
-		}
-		if !fence.Project.matches(info) || repo.registration != fence.Registration {
-			return fmt.Errorf("preparation requires the matching owner recorded at %q and its original Git registration; locate or restore them before retrying", fence.Project.Path)
+		if !fence.Project.matches(layout.project.info) || repo.registration != fence.Registration {
+			return errors.New("preparation requires the matching owner and its original Git registration; locate or restore them before retrying")
 		}
 		return nil
 	}
 	if err := verifyOwner(); err != nil {
-		return claim.fenceBusy(original, err.Error())
+		return claim.fenceRefused(original, "cannot verify the original owner", err)
 	}
 	parent := filepath.Join(projectDirectory, transactionDirectory)
 	canonicalDir := filepath.Join(parent, fence.Journal)
@@ -64,15 +60,15 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	cleanupName := ".staging-complete-" + fence.Journal
 	cleanupDir := filepath.Join(parent, cleanupName)
 
-	canonical, err := fenceJournalExists(projectDirectory, fence.Journal)
+	canonical, err := fenceJournalExists(projectClaim.project, fence.Journal)
 	if err != nil {
 		return claim.fenceBusy(original, err.Error())
 	}
-	staged, err := fenceJournalExists(projectDirectory, stagedName)
+	staged, err := fenceJournalExists(projectClaim.project, stagedName)
 	if err != nil {
 		return claim.fenceBusy(original, err.Error())
 	}
-	cleanup, err := fenceJournalExists(projectDirectory, cleanupName)
+	cleanup, err := fenceJournalExists(projectClaim.project, cleanupName)
 	if err != nil {
 		return claim.fenceBusy(original, err.Error())
 	}
@@ -86,7 +82,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	if canonical && (fence.Retirement != "" || staged) {
 		return claim.fenceBusy(original, fmt.Sprintf("live journal %q contradicts retirement evidence at %q or in the fence; preserve the original records before retrying", canonicalDir, retiredDir))
 	}
-	_, err = inspectTransactions(projectDirectory)
+	_, err = inspectTransactionDirectory(projectClaim.directory)
 	var pending *PendingTransactionError
 	if err != nil && !(canonical && errors.As(err, &pending) && pending.ID == fence.Journal) {
 		return err
@@ -118,7 +114,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 				return err
 			}
 			claim.hasJournal, claim.preparing = true, &fence
-			if err := recoverJournal(ctx, projectDirectory, claim, fence.Journal, manifest); err != nil {
+			if err := recoverJournal(ctx, projectClaim, fence.Journal); err != nil {
 				return err
 			}
 			staged = true
@@ -127,7 +123,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 			// an interrupted attempt. Neither permits replaying writes.
 			projectRoot, err := os.OpenRoot(projectDirectory)
 			if err != nil {
-				return WrapProjectAccessError(projectDirectory, "open project directory to verify retired rollback", err)
+				return WrapProjectAccessError("open project directory to verify retired rollback", err)
 			}
 			verifyErr := verifyAndSyncOwnerRollback(projectRoot, stagedName, manifest)
 			if err := errors.Join(verifyErr, projectRoot.Close()); err != nil {
@@ -148,14 +144,17 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	}
 	sealing := fence.Retirement == "" || fence.draftRetirement
 	revalidate := func() error {
+		if err := layout.resample(ctx, projectClaim.project); err != nil {
+			return err
+		}
 		if err := verifyOwner(); err != nil {
 			return err
 		}
-		if _, err := inspectTransactions(projectDirectory); err != nil {
+		if _, err := inspectTransactionDirectory(projectClaim.directory); err != nil {
 			return err
 		}
 		if staged {
-			exists, err := fenceJournalExists(projectDirectory, stagedName)
+			exists, err := fenceJournalExists(projectClaim.project, stagedName)
 			if err != nil {
 				return err
 			}
@@ -195,7 +194,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 		// Proof is durable. Keep the evidence intact until the rename to
 		// disposable residue is durable too, so retries never need a
 		// manifest that recursive deletion may already have removed.
-		exists, err := fenceJournalExists(projectDirectory, cleanupName)
+		exists, err := fenceJournalExists(projectClaim.project, cleanupName)
 		if err != nil {
 			return claim.fenceBusy(original, err.Error())
 		}

@@ -105,6 +105,11 @@ func (service *Service) Run(ctx context.Context, projectDirectory string, select
 }
 
 func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track bool) (Result, error) {
+	root, err := realize.OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return Result{}, err
+	}
+	defer root.Close()
 	if track {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
@@ -112,19 +117,22 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if mode == realize.ModeApply {
 		// Check live and recovered local rows before recovery creates even its
 		// claim paths, including individually readable but inconsistent state.
-		if err := dependency.AuthorizeLocalRecovery(projectDirectory); err != nil {
+		if err := dependency.AuthorizeRootRecovery(root); err != nil {
 			return Result{}, err
 		}
 		// Valid locked local content still has to match before any mutation.
-		if state, loadErr := dependency.LoadState(projectDirectory); loadErr == nil {
+		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr == nil {
 			for _, locked := range state.Lock.Dependencies {
 				if locked.Kind == dependency.ResolutionLocal {
 					loader, ok := service.loader.(projectPackageLoader)
 					if !ok {
 						return Result{}, &MaterializationError{Source: locked.Source, Err: fmt.Errorf("local sources require a project-aware materializer")}
 					}
-					_, cleanup, err := loader.MaterializeLockedAt(ctx, projectDirectory, locked)
+					_, cleanup, err := loader.MaterializeLockedAt(ctx, root.Name(), locked)
 					if err != nil {
+						if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
+							return Result{}, bindingErr
+						}
 						return Result{}, &MaterializationError{Source: locked.Source, Err: err}
 					}
 					if err := cleanup(); err != nil {
@@ -133,13 +141,12 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				}
 			}
 		}
-		var err error
-		rolledBack, err = realize.RecoverTransactionsWithStatus(ctx, projectDirectory)
+		rolledBack, err = realize.RecoverRootTransactions(ctx, root)
 		if err != nil {
 			return Result{RolledBack: rolledBack}, err
 		}
 	}
-	state, err := dependency.LoadState(projectDirectory)
+	state, _, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
@@ -147,7 +154,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err := service.RunStateFrom(ctx, projectDirectory, state, desired, selected, mode)
+	result, err := service.runRootStateFrom(ctx, root, state, desired, selected, mode, true, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -158,11 +165,16 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 // no longer wants. In apply mode the supplied state is what the transactional
 // finalizer persists, alongside the next ownership ledger.
 func (service *Service) RunState(ctx context.Context, projectDirectory string, state dependency.State, selected []string, mode realize.Mode) (result Result, err error) {
-	expected, err := dependency.LoadState(projectDirectory)
+	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
 	}
-	return service.RunStateFrom(ctx, projectDirectory, expected, state, selected, mode)
+	defer root.Close()
+	expected, _, err := dependency.LoadRootStateFiles(root)
+	if err != nil {
+		return Result{}, err
+	}
+	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, true, nil)
 }
 
 // RunStateFrom realizes desired state derived from expected project state. In
@@ -186,6 +198,16 @@ func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory s
 }
 
 func (service *Service) runStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+	root, err := realize.OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return Result{}, err
+	}
+	defer root.Close()
+	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, maintainApplied, planVendors)
+}
+
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
 		ctx = realize.WithoutGitExclusion(ctx)
@@ -237,10 +259,10 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	var appliedExists, ignoreExists bool
 	var receiptProblem string
 	if maintainApplied {
-		if err := refuseTrackedApplied(ctx, projectDirectory); err != nil {
+		if err := refuseTrackedApplied(ctx, root); err != nil {
 			return Result{}, err
 		}
-		appliedBefore, appliedExists, err = realize.ReadStateFile(projectDirectory, appliedPath)
+		appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
 		if err != nil {
 			var oversized *realize.FileTooLargeError
 			if !errors.As(err, &oversized) {
@@ -252,7 +274,7 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
 		}
 		if !tracked {
-			ignoreBefore, ignoreExists, err = realize.ReadStateFile(projectDirectory, appliedIgnorePath)
+			ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
 			if err != nil {
 				return Result{}, err
 			}
@@ -260,8 +282,8 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	if appliedExists {
-		if decoded, decodeErr := boundApplied(projectDirectory, appliedBefore.Content); decodeErr == nil {
-			_, eligible, evidenceErr := realize.ComparisonLedger(projectDirectory, committed, decoded)
+		if decoded, decodeErr := boundApplied(root, appliedBefore.Content); decodeErr == nil {
+			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
 			if evidenceErr == nil {
 				applied = eligible
 			} else {
@@ -312,6 +334,9 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 			materialized, cleanup, loadErr = service.loader.MaterializeLocked(ctx, locked)
 		}
 		if loadErr != nil {
+			if err := realize.VerifyProjectRoot(root); err != nil {
+				return Result{}, err
+			}
 			return Result{}, &MaterializationError{Source: locked.Source, Err: loadErr}
 		}
 		cleanups = append(cleanups, cleanup)
@@ -326,21 +351,23 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		packages = append(packages, hookPackage)
 	}
 
-	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
-	if err != nil {
+	if err := realize.VerifyProjectRoot(root); err != nil {
 		return Result{}, err
 	}
-	defer func() { err = errors.Join(err, snapshot.Close()) }()
+	snapshot := adapter.SnapshotFromRoot(root)
 	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
 	if err != nil {
 		return Result{}, err
 	}
 	coordinator.SeeAgents(projectAgents)
-	comparison, _, err := realize.ComparisonLedger(projectDirectory, scoped, applied)
+	comparison, _, err := realize.RootComparisonLedger(root, scoped, applied)
 	if err != nil {
 		return Result{}, err
 	}
 	intents, notices, err := coordinator.RealizeWithNotices(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
+		return Result{}, bindingErr
+	}
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == dependency.RequestedLocal {
 			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: dependency.LocalNotice(projectDirectory, declaration)})
@@ -444,7 +471,7 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		paths = append(paths, target.Path)
 	}
 	if len(paths) != 0 {
-		tracked, err := realize.TrackedPaths(ctx, projectDirectory, paths)
+		tracked, err := realize.RootTrackedPaths(ctx, root, paths)
 		if err != nil {
 			return Result{}, fmt.Errorf("inspect Git-tracked omitted files: %w", err)
 		}
@@ -462,7 +489,7 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		}
 	}
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
-		live, files, err := dependency.LoadStateFiles(projectDirectory)
+		live, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
 			return nil, err
 		}
@@ -470,11 +497,11 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 			// Recheck file-incarnation evidence under the mutation claim. A
 			// change during compilation requires a fresh committed comparison.
 			if len(applied.Targets) != 0 {
-				liveApplied, err := boundApplied(projectDirectory, appliedBefore.Content)
+				liveApplied, err := boundApplied(root, appliedBefore.Content)
 				if err != nil {
 					return nil, err
 				}
-				_, eligible, err := realize.ComparisonLedger(projectDirectory, committed, liveApplied)
+				_, eligible, err := realize.RootComparisonLedger(root, committed, liveApplied)
 				if err != nil {
 					return nil, err
 				}
@@ -486,7 +513,7 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 				return nil, &ConcurrentStateChangeError{}
 			}
 			if maintainApplied {
-				if err := refuseTrackedApplied(ctx, projectDirectory); err != nil {
+				if err := refuseTrackedApplied(ctx, root); err != nil {
 					return nil, err
 				}
 			}
@@ -529,18 +556,12 @@ func (service *Service) runStateFrom(ctx context.Context, projectDirectory strin
 		}
 		return append(files,
 			appliedIgnore(ignoreBefore, ignoreExists),
-			realize.StateFile{Path: appliedPath, Mode: 0o644, BeforeExists: appliedBefore.BeforeExists, BeforeContent: appliedBefore.BeforeContent, BeforeMode: appliedBefore.BeforeMode, AfterApply: func() ([]byte, error) {
-				return encodeApplied(projectDirectory, nextApplied)
+			realize.StateFile{Path: appliedPath, Mode: 0o644, BeforeExists: appliedBefore.BeforeExists, BeforeContent: appliedBefore.BeforeContent, BeforeMode: appliedBefore.BeforeMode, AfterApply: func(root *os.Root) ([]byte, error) {
+				return encodeApplied(root, nextApplied)
 			}},
 		), nil
 	}
-	var plan realize.Plan
-	var runErr error
-	if planVendors != nil {
-		plan, runErr = service.engine.ApplyStateFilesWithVendorTrees(ctx, projectDirectory, scoped, applied, intents, finalize, planVendors, carried)
-	} else {
-		plan, runErr = service.engine.RunStateFiles(ctx, projectDirectory, scoped, applied, intents, mode, finalize, carried)
-	}
+	plan, runErr := service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, planVendors, carried)
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
 	operations := plan.Operations[:0]

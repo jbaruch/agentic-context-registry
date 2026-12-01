@@ -181,8 +181,10 @@ func realizationError(err error, command cli.Command) error {
 	case errors.As(err, &unavailable):
 		code = cli.CodeTransactionLockUnavailable
 	}
+	var gitMetadata *realize.GitMetadataError
+	gitActionable := errors.As(err, &gitMetadata)
 	if code != "" {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err, Actionable: gitActionable}
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
@@ -235,5 +237,5 @@ func realizationError(err error, command cli.Command) error {
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
 }
