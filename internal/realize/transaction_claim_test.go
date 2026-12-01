@@ -609,7 +609,7 @@ func TestClaimCallersJoinPrimaryAndRetirementErrors(t *testing.T) {
 				engine.claimOps = &ops
 				_, err = engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, nil)
 			case "recovery":
-				err = recoverTransactionsWithOps(t.Context(), project, &ops)
+				_, err = recoverTransactionsWithOps(t.Context(), project, &ops)
 			case "file-transaction":
 				err = ApplyFileTransactionWithHooks(project, nil, nil, FileTransactionHooks{claimOps: &ops})
 			}

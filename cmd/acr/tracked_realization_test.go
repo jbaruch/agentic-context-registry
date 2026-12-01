@@ -322,7 +322,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 		delete(before, ".agents/.acr-transactions/.lock")
 		result := owning.runBinary(binary, cli.ExitOperational, append(args, "--json")...)
 		if !strings.Contains(result.stderr, "finish its recovery with tracked mode disabled") ||
-			journeyError(t, result.stderr)["code"] != cli.CodeRecoveryConflict {
+			journeyError(t, result.stderr)["code"] != cli.CodeRecoveryConflict || journeyEnvelope(t, result.stderr)["result"] != nil {
 			t.Fatalf("pending exclusion recovery was not refused: %s", result.stderr)
 		}
 		after := owning.snapshot()
@@ -339,7 +339,10 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	assertRefusal("realize")
 	// Finish recovery in the synthetic owner with its original default policy.
 	writeProjectText(t, owner, dependency.ProjectFilename, config)
-	owning.runBinary(binary, 0, "realize")
+	recovered := owning.runBinary(binary, 0, "realize")
+	if !strings.Contains(recovered.stdout, "Rolled back the interrupted transaction.\n") || !strings.Contains(recovered.stdout, "for cursor.") {
+		t.Fatalf("configured exclusion recovery did not report rollback and realization separately: %s", recovered.stdout)
+	}
 	owning.runBinary(binary, 0, "init", "--track", "--non-interactive")
 	if !loadJourneyState(t, &owning).Project.TrackRealized {
 		t.Fatal("init did not enable tracking after explicit recovery")
@@ -457,13 +460,104 @@ func TestInitRefusesPendingStateRecovery(t *testing.T) {
 				project.runBinary(binary, 0, "init", "--track", "--non-interactive")
 			}
 			project.assertUnchanged(before, "unchanged selection with pending state")
-			project.runBinary(binary, 0, "realize")
+			recovered := project.runBinary(binary, 0, "realize", "--json")
+			result := journeyResult(t, recovered.stdout)
+			if result["rolledBack"] != true || !reflect.DeepEqual(result["agents"], []any{"cursor"}) || result["plan"] == nil {
+				t.Fatalf("configured recovery did not report rollback and realization separately: %s", recovered.stdout)
+			}
 			if state := loadJourneyState(t, project); state.Project.TrackRealized != beforeTracked || state.Project.Freshness != "none" {
 				t.Fatalf("ordinary recovery did not recover the original selection: %#v", state.Project)
 			}
 			project.runBinary(binary, 0, "init", "--freshness", "install", "--non-interactive")
 			project.runBinary(binary, 0, "realize", "--track")
 			project.runBinary(binary, 0, "verify")
+		})
+	}
+}
+
+func TestFirstInstallRecoveryAndRetry(t *testing.T) {
+	const childRoot = "ACR_TEST_FIRST_INSTALL_RECOVERY_ROOT"
+	const lock = "schemaVersion: 2\n# Interrupted lock write\n"
+	if root := os.Getenv(childRoot); root != "" {
+		err := realize.ApplyFileTransactionWithHooks(root, []realize.FileTransactionEdit{{
+			Path: dependency.LockFilename, Operation: "splice", BeforeAbsent: true, After: []byte(lock), AfterMode: 0o640,
+		}}, nil, realize.FileTransactionHooks{AfterEdit: func(int, realize.FileTransactionEdit) error {
+			os.Exit(85)
+			return nil
+		}})
+		t.Fatalf("state writer returned instead of crashing: %v", err)
+	}
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			binary := journeyBuiltBinary(t)
+			project := newGitJourneyProject(t)
+			source := t.TempDir()
+			pkg := newJourneyPackage(t, "local/first-install", "1.0.0")
+			if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(project.path(".agents"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			pristine := project.snapshot()
+			crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFirstInstallRecoveryAndRetry$")
+			crash.Env = append(crash.Environ(), childRoot+"="+project.root)
+			var exited *exec.ExitError
+			if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
+				t.Fatalf("fixture did not crash after writing the lock: %v\n%s", err, out)
+			}
+			if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
+				t.Fatalf("interrupted lock = %q, want %q", got, lock)
+			}
+			pending := project.snapshot()
+			install := []string{"install", "file:" + source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--json"}
+			refused := project.runBinary(binary, cli.ExitOperational, install...)
+			if journeyError(t, refused.stderr)["code"] != cli.CodeRecoveryConflict || !strings.Contains(refused.stderr, dependency.LockFilename) {
+				t.Fatalf("first install did not report the pending lock recovery: %s", refused.stderr)
+			}
+			dryRun := project.runBinary(binary, cli.ExitOperational, "realize", "--dry-run", "--json")
+			if journeyError(t, dryRun.stderr)["code"] != "realization_failed" || !strings.Contains(dryRun.stderr, "no agent adapters selected") ||
+				journeyEnvelope(t, dryRun.stderr)["result"] != nil {
+				t.Fatalf("dry run did not preserve ordinary no-agent handling: %s", dryRun.stderr)
+			}
+			project.assertUnchanged(pending, "refused first install and read-only realization")
+
+			args := []string{"realize"}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+			recovered := project.runBinary(binary, cli.ExitOperational, args...)
+			if format == "json" {
+				failure := journeyError(t, recovered.stderr)
+				status, _ := journeyEnvelope(t, recovered.stderr)["result"].(map[string]any)
+				if failure["code"] != "realization_failed" || status["rolledBack"] != true || status["plan"] != nil {
+					t.Fatalf("recovery did not distinguish rollback from realization: %s", recovered.stderr)
+				}
+			} else if !strings.Contains(recovered.stderr, "Rolled back the interrupted transaction.") {
+				t.Fatalf("recovery did not report the completed rollback: %s", recovered.stderr)
+			}
+			if !strings.Contains(recovered.stderr, "Retry your original setup command") || strings.Contains(recovered.stderr, "--agent") {
+				t.Fatalf("recovery did not direct the user back to setup: %s", recovered.stderr)
+			}
+			project.assertUnchanged(pristine, "rollback without realization")
+
+			ordinary := project.runBinary(binary, cli.ExitOperational, "realize", "--json")
+			if journeyError(t, ordinary.stderr)["code"] != "realization_failed" || !strings.Contains(ordinary.stderr, "no agent adapters selected") ||
+				!strings.Contains(ordinary.stderr, "pass --agent") || journeyEnvelope(t, ordinary.stderr)["result"] != nil {
+				t.Fatalf("journal-free realization changed the ordinary no-agent diagnostic: %s", ordinary.stderr)
+			}
+			project.assertUnchanged(pristine, "journal-free realization without agents")
+
+			project.runBinary(binary, 0, install...)
+			state := loadJourneyState(t, project)
+			if !reflect.DeepEqual(state.Project.Agents, []string{"cursor"}) || len(state.Lock.Dependencies) != 1 {
+				t.Fatalf("retried first install did not persist the selection and dependency: %#v", state)
+			}
+			applied := project.runBinary(binary, 0, "realize", "--json")
+			if result := journeyResult(t, applied.stdout); result["rolledBack"] != nil || !reflect.DeepEqual(result["agents"], []any{"cursor"}) {
+				t.Fatalf("realization after setup did not use the saved selection: %s", applied.stdout)
+			}
+			project.runBinary(binary, 0, "check")
 		})
 	}
 }

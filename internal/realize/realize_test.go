@@ -90,7 +90,7 @@ func applyJournaledTestPlan(projectDirectory string, plan Plan, finalize Finaliz
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if err := recoverPendingTransaction(context.Background(), projectDirectory, &claim.exclusion); err != nil {
+	if _, err := recoverPendingTransaction(context.Background(), projectDirectory, &claim.exclusion); err != nil {
 		return err
 	}
 	if err := cleanStagingTransactions(projectDirectory); err != nil {

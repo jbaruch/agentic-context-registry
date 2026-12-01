@@ -162,19 +162,27 @@ type transactionClaim struct {
 // pending journal. Application services call it before loading dependency
 // state so a half-written registry.lock never becomes planning input.
 func RecoverTransactions(ctx context.Context, projectDirectory string) error {
+	_, err := RecoverTransactionsWithStatus(ctx, projectDirectory)
+	return err
+}
+
+// RecoverTransactionsWithStatus also reports whether a pending journal was
+// rolled back, independently of subsequent cleanup errors.
+func RecoverTransactionsWithStatus(ctx context.Context, projectDirectory string) (rolledBack bool, err error) {
 	return recoverTransactionsWithOps(ctx, projectDirectory, nil)
 }
 
-func recoverTransactionsWithOps(ctx context.Context, projectDirectory string, ops *transactionClaimOps) (err error) {
+func recoverTransactionsWithOps(ctx context.Context, projectDirectory string, ops *transactionClaimOps) (_ bool, err error) {
 	claim, err := claimTransactionsWithOps(projectDirectory, ops)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
-		return err
+	rolledBack, err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion)
+	if err != nil {
+		return false, err
 	}
-	return cleanStagingTransactions(projectDirectory)
+	return rolledBack, cleanStagingTransactions(projectDirectory)
 }
 
 // Close ends mutation authority before retiring the pathname. Another caller
@@ -512,20 +520,23 @@ func cleanStagingTransactions(projectDirectory string) error {
 	return nil
 }
 
-func recoverPendingTransaction(ctx context.Context, projectDirectory string, claim *gitExclusionClaim) error {
+func recoverPendingTransaction(ctx context.Context, projectDirectory string, claim *gitExclusionClaim) (bool, error) {
 	_, err := inspectTransactions(projectDirectory)
 	var pending *PendingTransactionError
 	if err == nil {
-		return nil
+		return false, nil
 	}
 	if !errors.As(err, &pending) {
-		return err
+		return false, err
 	}
 	manifest, err := loadJournal(projectDirectory, pending.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return recoverJournal(ctx, projectDirectory, claim, pending.ID, manifest)
+	if err := recoverJournal(ctx, projectDirectory, claim, pending.ID, manifest); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExclusionClaim, id string, manifest journalManifest) error {
@@ -960,7 +971,7 @@ func retireJournal(journalDir string, claim *gitExclusionClaim) error {
 func recoverApplyFailure(projectDirectory, journalDir string, claim *gitExclusionClaim, applyErr error) error {
 	// Rollback still needs to run after an interrupted apply. Git's own
 	// inspection deadline bounds the lookup during recovery.
-	if err := recoverPendingTransaction(context.Background(), projectDirectory, claim); err != nil {
+	if _, err := recoverPendingTransaction(context.Background(), projectDirectory, claim); err != nil {
 		return &IncompleteRecoveryError{ApplyErr: applyErr, RecoveryErr: err, JournalDir: journalDir}
 	}
 	return fmt.Errorf("%w; all filesystem changes were rolled back", applyErr)

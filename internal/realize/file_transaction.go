@@ -92,7 +92,7 @@ func applyFileTransaction(ctx context.Context, projectDirectory string, prepare 
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
+	if _, err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion); err != nil {
 		return err
 	}
 	if err := cleanStagingTransactions(projectDirectory); err != nil {

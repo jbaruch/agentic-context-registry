@@ -92,9 +92,10 @@ func (err *MaterializationError) Unwrap() error {
 
 // Result describes a realization plan without exposing rendered file bodies.
 type Result struct {
-	Agents  []string         `json:"agents"`
-	Plan    realize.Plan     `json:"plan"`
-	Notices []adapter.Notice `json:"notices,omitempty"`
+	Agents     []string         `json:"agents"`
+	Plan       realize.Plan     `json:"plan"`
+	Notices    []adapter.Notice `json:"notices,omitempty"`
+	RolledBack bool             `json:"rolledBack,omitempty"`
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -107,6 +108,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
+	var rolledBack bool
 	if mode == realize.ModeApply {
 		// Check live and recovered local rows before recovery creates even its
 		// claim paths, including individually readable but inconsistent state.
@@ -131,19 +133,23 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				}
 			}
 		}
-		if err := realize.RecoverTransactions(ctx, projectDirectory); err != nil {
-			return Result{}, err
+		var err error
+		rolledBack, err = realize.RecoverTransactionsWithStatus(ctx, projectDirectory)
+		if err != nil {
+			return Result{RolledBack: rolledBack}, err
 		}
 	}
 	state, err := dependency.LoadState(projectDirectory)
 	if err != nil {
-		return Result{}, err
+		return Result{RolledBack: rolledBack}, err
 	}
 	desired := state
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	return service.RunStateFrom(ctx, projectDirectory, state, desired, selected, mode)
+	result, err := service.RunStateFrom(ctx, projectDirectory, state, desired, selected, mode)
+	result.RolledBack = rolledBack
+	return result, err
 }
 
 // RunState renders and executes one realization mode against a caller-supplied
@@ -703,9 +709,11 @@ func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) 
 	return nil
 }
 
+var errNoAgentsSelected = fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
+
 func selectAdapters(agentIDs []string, sharedSkills bool, grokTrees []string) ([]adapter.Adapter, []string, error) {
 	if len(agentIDs) == 0 {
-		return nil, nil, fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
+		return nil, nil, errNoAgentsSelected
 	}
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
