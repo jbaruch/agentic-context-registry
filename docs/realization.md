@@ -177,7 +177,11 @@ A setup write from `acr init` or first install refuses if a pending transaction 
 
 A first install with an explicit plugin selector such as `github:owner/repo#plugin` journals the agent selection, dependency declaration, and lock together. If resolution succeeds but a disjoint journal already occupies the transaction slot, the install reports `pending_transaction` without writing project state. Run plain `acr realize` without `--track` in the owning checkout, then retry the same install. Ordinary init and an unqualified first install can still proceed beside a disjoint journal.
 
+Bare `acr install` checks that the dependency state is settled even when resolution produces no changes. While another writer holds the claim it reports `transaction_busy`. If an interrupted transaction still owns either state file, run plain `acr realize` in the owning checkout before retrying.
+
 When `acr realize` rolls back a pending transaction before planning, it reports the rollback separately from realization. In JSON, `result.rolledBack: true` means rollback completed, even if realization then fails. If rollback leaves no agents configured, realization exits `1` with `realization_failed`. Retry your original setup command without editing project state or supplying a temporary agent to `acr realize`.
+
+For a first selected install, ACR verifies and syncs the original state before retiring the recovery journal. If verification or sync fails, keep the journal, address the reported error, and retry plain `acr realize` in the owning checkout.
 
 1. Review `agents.yaml`, `.agents/registry.lock`, all paths in the lock's `realization.targets` (also listed by `acr verify --json`), and any tracked changes outside the new inventory.
 2. Stage the state and each intended path. If an existing repository, global, sibling-worktree, or legacy rule ignores a path, adjust your own ignore rules or use `git --literal-pathspecs add -f -- PATH` for each exact reviewed path. Do not force-add a directory or the local receipt.

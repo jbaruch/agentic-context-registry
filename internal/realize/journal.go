@@ -1058,9 +1058,15 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	if err := removeEmptyVendorRecoveryDirectory(projectRoot, id); err != nil {
 		return err
 	}
-	if manifest.SchemaVersion == exclusionJournalSchemaVersion {
+	// First selected install records these two splices in state-file order,
+	// using schema 1. Its before-images need the barrier even on retry.
+	entries := manifest.Entries
+	firstInstall := manifest.SchemaVersion == journalSchemaVersion && len(entries) == 2 &&
+		entries[0].Path == "agents.yaml" && entries[0].Operation == "splice" && !entries[0].BeforeExists &&
+		entries[1].Path == ".agents/registry.lock" && entries[1].Operation == "splice"
+	if firstInstall || manifest.SchemaVersion == exclusionJournalSchemaVersion {
 		if err := verifyAndSyncOwnerRollback(projectRoot, id, manifest); err != nil {
-			return fmt.Errorf("verify and sync owner rollback before retiring journal %q: %w", journalDir, err)
+			return fmt.Errorf("rollback was not confirmed for journal %q: verify and sync restored state: %w", journalDir, err)
 		}
 	}
 	if claim.preparing != nil {

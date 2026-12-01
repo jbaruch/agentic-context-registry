@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -696,6 +697,85 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	project.assertUnchanged(installed, "missing plugin in existing project")
 }
 
+func TestBareInstallChecksUnchangedSelectedState(t *testing.T) {
+	const repository = "example/team-plugins"
+	const source = "github:" + repository + "#alpha"
+	github := newJourneyGitHub(t)
+	commit := journeyCommit(repository, "1.0.0")
+	github.SeedRelease(repository, "v1.0.0", commit, journeyGitHubArchive(t, journeyArchiveRoot(repository, commit), commit, selectedPluginFiles(repository, "1.0.0")))
+	install := []string{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive"}
+	seed := newJourneyProject(t, github)
+	seed.run(0, install...)
+	var edits []realize.FileTransactionEdit
+	for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+		edits = append(edits, realize.FileTransactionEdit{Path: path, Operation: "splice", BeforeAbsent: true,
+			After: []byte(readProjectFile(t, seed, path)), AfterMode: 0o644})
+	}
+	assertAcknowledged := func(t *testing.T, run journeyRun) {
+		t.Helper()
+		result := journeyResult(t, run.stdout)
+		locks, _ := result["dependencies"].([]any)
+		if result["changed"] != false || len(locks) != 1 || locks[0].(map[string]any)["source"] != source {
+			t.Fatalf("bare install did not acknowledge the unchanged selector: %s", run.stdout)
+		}
+	}
+	interrupted := errors.New("stop before selected journal retirement")
+	for _, outcome := range []struct {
+		name string
+		err  error
+	}{{name: "commit"}, {name: "rollback", err: interrupted}} {
+		t.Run(outcome.name, func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			before := project.snapshot()
+			err := realize.ApplyFileTransactionWithHooks(project.root, edits, func() error {
+				published := project.snapshot()
+				refused := project.run(cli.ExitOperational, "install", "--json")
+				if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy || refused.stdout != "" {
+					t.Fatalf("bare install acknowledged state under the writer's claim: %s", refused.output())
+				}
+				assertAcknowledged(t, project.run(0, "install", "--dry-run", "--json"))
+				project.assertUnchanged(published, "bare installs before selected journal retirement")
+				return outcome.err
+			}, realize.FileTransactionHooks{})
+			if !errors.Is(err, outcome.err) {
+				t.Fatalf("selected publication = %v, want %v", err, outcome.err)
+			}
+			if outcome.err != nil {
+				project.assertUnchanged(before, "rolled-back selected publication")
+				project.run(0, install...)
+			}
+			committed := project.snapshot()
+			assertAcknowledged(t, project.run(0, "install", "--json"))
+			project.assertUnchanged(committed, "quiescent bare reconcile")
+			state := loadJourneyState(t, project)
+			if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != source ||
+				len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != source {
+				t.Fatalf("acknowledged selector is missing its declaration or lock: %#v", state)
+			}
+		})
+	}
+
+	for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+		t.Run("edited during resolution: "+path, func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			project.run(0, install...)
+			var edited map[string]string
+			refused := runSelectedInstallWithObserver(t, project, "", cli.ExitOperational, func(*http.Request) {
+				if edited == nil {
+					if err := os.Chmod(project.path(path), 0o640); err != nil {
+						t.Fatal(err)
+					}
+					edited = project.snapshot()
+				}
+			})
+			if edited == nil || refused.stdout != "" || !strings.Contains(refused.stderr, "state changed concurrently at "+path) {
+				t.Fatalf("bare install did not reject a changed snapshot: %s", refused.output())
+			}
+			project.assertUnchanged(edited, "bare install with a stale before-image")
+		})
+	}
+}
+
 type selectedInstallTransport func(*http.Request) (*http.Response, error)
 
 func (transport selectedInstallTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -710,7 +790,10 @@ func runSelectedInstallWithObserver(t *testing.T, project *journeyProject, sourc
 		return transport.RoundTrip(request)
 	})}))
 	var stdout, stderr bytes.Buffer
-	args := []string{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive", "--json", "--project", project.root}
+	args := []string{"install", "--non-interactive", "--json", "--project", project.root}
+	if source != "" {
+		args = append([]string{"install", source, "--agent", "codex", "--freshness", "none"}, args[1:]...)
+	}
 	exit := runWith(client, strings.NewReader(""), &stdout, &stderr, args)
 	if exit != want {
 		t.Fatalf("acr install %s exit = %d, want %d\nstdout: %s\nstderr: %s", source, exit, want, &stdout, &stderr)

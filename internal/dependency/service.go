@@ -265,6 +265,11 @@ func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool)
 		if err != nil {
 			return ChangeResult{}, err
 		}
+	} else if !dryRun {
+		// Unchanged results also acknowledge the pair observed before resolution.
+		if err := checkClaimedState(project, beforeFiles); err != nil {
+			return ChangeResult{}, err
+		}
 	}
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
 }

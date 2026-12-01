@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -53,13 +54,17 @@ func TestSelectedInstallTransactionRecoversAfterSIGKILL(t *testing.T) {
 		t.Fatalf("selected install returned before SIGKILL at %s: %v", point, CommitSelectedInstall(t.Context(), project, false, selectedInstallTestEdits(t, project)))
 	}
 	for _, test := range []struct {
-		name, point       string
-		priorLock, edited bool
+		name, point, failParent string
+		priorLock, edited       bool
 	}{
-		{name: "blank between replacements", point: selectedInstallManifest},
-		{name: "blank before retirement", point: selectedInstallLock},
-		{name: "prior lock between replacements", point: selectedInstallManifest, priorLock: true},
-		{name: "prior lock before retirement", point: selectedInstallLock, priorLock: true},
+		{name: "blank between replacements, root sync fails", point: selectedInstallManifest, failParent: "."},
+		{name: "blank between replacements, lock parent sync fails", point: selectedInstallManifest, failParent: ".agents"},
+		{name: "blank before retirement, root sync fails", point: selectedInstallLock, failParent: "."},
+		{name: "blank before retirement, lock parent sync fails", point: selectedInstallLock, failParent: ".agents"},
+		{name: "prior lock between replacements, root sync fails", point: selectedInstallManifest, failParent: ".", priorLock: true},
+		{name: "prior lock between replacements, lock parent sync fails", point: selectedInstallManifest, failParent: ".agents", priorLock: true},
+		{name: "prior lock before retirement, root sync fails", point: selectedInstallLock, failParent: ".", priorLock: true},
+		{name: "prior lock before retirement, lock parent sync fails", point: selectedInstallLock, failParent: ".agents", priorLock: true},
 		{name: "third image before recovery", point: selectedInstallLock, priorLock: true, edited: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -82,7 +87,7 @@ func TestSelectedInstallTransactionRecoversAfterSIGKILL(t *testing.T) {
 				t.Fatalf("child did not receive SIGKILL at %s: %v\n%s", test.point, err, output)
 			}
 			journal, err := loadJournal(dir, selectedInstallID)
-			if err != nil || len(journal.Entries) != 2 ||
+			if err != nil || journal.SchemaVersion != 1 || len(journal.Entries) != 2 ||
 				journal.Entries[0].Path != selectedInstallManifest || journal.Entries[0].BeforeExists ||
 				journal.Entries[1].Path != selectedInstallLock || journal.Entries[1].BeforeExists != test.priorLock {
 				t.Fatalf("canonical pair journal = %#v, %v", journal, err)
@@ -105,17 +110,66 @@ func TestSelectedInstallTransactionRecoversAfterSIGKILL(t *testing.T) {
 				}
 				return
 			}
-			for _, want := range []bool{true, false} {
-				rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir)
-				if err != nil || rolledBack != want {
-					t.Fatalf("recovery = %t, %v, want %t", rolledBack, err, want)
-				}
-				restored := treeSnapshot(t, dir)
-				for _, path := range []string{selectedInstallManifest, selectedInstallLock, filepath.ToSlash(filepath.Join(transactionDirectory, selectedInstallID))} {
+			journalPath := transactionDirectory + "/" + selectedInstallID
+			assertImages := func(restored, journalFrom map[string]treeEntry) {
+				t.Helper()
+				for _, path := range []string{selectedInstallManifest, selectedInstallLock} {
 					if restored[path] != before[path] {
 						t.Fatalf("restored %s = %#v, want %#v", path, restored[path], before[path])
 					}
 				}
+				for _, path := range []string{journalPath, journalPath + "/" + journalManifestFilename, journalPath + "/before/000001"} {
+					if restored[path] != journalFrom[path] {
+						t.Fatalf("journal image %s = %#v, want %#v", path, restored[path], journalFrom[path])
+					}
+				}
+			}
+			injected := errors.New("injected rollback directory sync failure")
+			failDir := filepath.Join(dir, test.failParent)
+			var synced []string
+			var retired int
+			sync, rename := rootedJournalDirectorySync, rootedJournalRename
+			t.Cleanup(func() { rootedJournalDirectorySync, rootedJournalRename = sync, rename })
+			rootedJournalDirectorySync = func(directory *os.File) error {
+				name := filepath.Clean(directory.Name())
+				if name == failDir {
+					return injected
+				}
+				if err := sync(directory); err != nil {
+					return err
+				}
+				synced = append(synced, name)
+				return nil
+			}
+			rootedJournalRename = func(root *os.Root, from, to string) error {
+				if from == selectedInstallID && to == ".staging-complete-"+selectedInstallID {
+					retired++
+					if !slices.Contains(synced, dir) || !slices.Contains(synced, filepath.Join(dir, ".agents")) {
+						t.Errorf("journal retirement preceded state parent syncs: %v", synced)
+					}
+				}
+				return rename(root, from, to)
+			}
+			// The second failure must still be reported when the before-images
+			// from the first attempt already look restored.
+			for range 2 {
+				rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir)
+				if rolledBack || !errors.Is(err, injected) || !strings.Contains(err.Error(), "rollback was not confirmed") {
+					t.Fatalf("recovery with failed sync of %s = %t, %v", failDir, rolledBack, err)
+				}
+				assertImages(treeSnapshot(t, dir), live)
+			}
+			failDir = ""
+			for _, want := range []bool{true, false} {
+				synced = nil
+				rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir)
+				if err != nil || rolledBack != want {
+					t.Fatalf("recovery = %t, %v, want %t", rolledBack, err, want)
+				}
+				assertImages(treeSnapshot(t, dir), before)
+			}
+			if retired != 1 {
+				t.Fatalf("journal retired %d times, want once", retired)
 			}
 		})
 	}
