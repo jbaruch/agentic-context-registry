@@ -127,3 +127,21 @@ func TestStaticShellFenceSourceProof(t *testing.T) {
 		})
 	}
 }
+
+func TestShellProofRequiresOriginalOccurrence(t *testing.T) {
+	const lint = "Tessl lint has no established whole-package validation contract"
+	for _, tc := range []struct{ name, path, body, reason string }{
+		{"CR separates command name", "fixture.sh", "printf\r '%s' 'tessl' 'lint'\n", "line 1: " + lint},
+		{"CR is outside function grammar", "fixture.sh", "fixture()\r{ :; }\nprintf '%s' 'tessl install fixture'\n", "line 2: Tessl install leaves source identity, version selection and materialization unresolved"},
+		{"word split across original commands", "fixture.sh", "printf '%s' te\\\r\nssl\n", "line 1: " + unresolvedShellContext},
+		{"removed indentation changes utility", "guide.md", "- ~~~sh\n  printf\\\n  handler '%s' 'tessl' 'lint'\n  ~~~\n", "line 3: " + lint},
+		{"removed indentation reveals executable", "guide.md", "- ~~~sh\n  te\\\n  ssl frobnicate\n  ~~~\n", "line 2: " + customInvocation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reason := producerInstructions(tc.path, fileState{Content: []byte(tc.body)}, false, true, false, sourceSpan{})
+			if string(got) != tc.body || reason != tc.reason {
+				t.Fatalf("reason %q, want %q; bytes changed %t", reason, tc.reason, string(got) != tc.body)
+			}
+		})
+	}
+}

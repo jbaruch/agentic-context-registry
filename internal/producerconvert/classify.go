@@ -92,6 +92,9 @@ func commandReason(tail []byte) string {
 		end++
 		continued = true
 	}
+	if end < len(tail) && end > 0 && tail[end-1] == '\r' {
+		end-- // the CR of a physical CRLF in this diagnostic view
+	}
 	tail = tail[:end]
 	if continued {
 		tail = []byte(continuations.Replace(string(tail)))
@@ -175,7 +178,7 @@ func textCommandRefusals(data []byte, start int, findings map[int]string) {
 	for _, pattern := range []*regexp.Regexp{textCommandPosition, knownCommand, otherCommand} {
 		for _, match := range pattern.FindAllSubmatchIndex(data, -1) {
 			for i := 2; i < len(match); i += 2 {
-				if at := match[i]; at >= 0 {
+				if at := match[i]; at >= 0 && (findings[start+at] == "" || findings[start+at] == unresolvedShellContext) {
 					findings[start+at] = commandReason(data[at:])
 				}
 			}
@@ -184,30 +187,16 @@ func textCommandRefusals(data []byte, start int, findings map[int]string) {
 }
 
 // Match on a masked copy, retaining original offsets for source locations.
-func semanticRefusal(data []byte, metadata []sourceSpan, shells []shellSpan) string {
-	findings := map[int]string{}
+func semanticRefusal(data []byte, metadata []sourceSpan, shells []shellSpan, findings map[int]string) string {
 	prose := data
 	if len(shells) != 0 {
 		prose = bytes.Clone(data)
 		for _, s := range shells {
-			shellCommandRefusals(data, s, findings)
 			mask(prose[s.start:s.end])
 		}
 	}
 	textCommandRefusals(prose, 0, findings)
-	for _, rule := range statePatterns {
-		for _, match := range rule.pattern.FindAllIndex(data, -1) {
-			findings[match[0]] = rule.reason
-		}
-	}
-	for _, span := range metadata {
-		for _, offset := range metadataOffsets(data[span.start:span.end]) {
-			at := span.start + offset
-			if _, exists := findings[at]; !exists {
-				findings[at] = retiredMetadataDependency
-			}
-		}
-	}
+	literalStateRefusals(data, metadata, findings)
 	var offsets []int
 	for at := range findings {
 		offsets = append(offsets, at)
@@ -221,6 +210,22 @@ func semanticRefusal(data []byte, metadata []sourceSpan, shells []shellSpan) str
 		reasons = append(reasons, fmt.Sprintf("line %d: %s", line, findings[at]))
 	}
 	return strings.Join(reasons, "; ")
+}
+
+func literalStateRefusals(data []byte, metadata []sourceSpan, findings map[int]string) {
+	for _, rule := range statePatterns {
+		for _, match := range rule.pattern.FindAllIndex(data, -1) {
+			findings[match[0]] = rule.reason
+		}
+	}
+	for _, span := range metadata {
+		for _, offset := range metadataOffsets(data[span.start:span.end]) {
+			at := span.start + offset
+			if _, exists := findings[at]; !exists {
+				findings[at] = retiredMetadataDependency
+			}
+		}
+	}
 }
 
 // Recognize decoded operations and complete action identities, including JSON

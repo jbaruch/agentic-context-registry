@@ -65,11 +65,41 @@ type shellLexer struct {
 	i int
 }
 
-func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) {
-	l := shellLexer{shellSource: shellSource{data: data[span.start:span.end]}}
+func (s shellSource) scan(complete bool, preserve shellPreserve, report func(int, string)) {
+	l := shellLexer{shellSource: s}
 	region, _ := l.region(0, 0, false)
-	if !span.complete {
+	if !complete {
 		region.opaque = append(region.opaque, l.rawEvidence(0)...)
+	}
+	region.refusals(0, shellBindings{}, !complete, complete, preserve, report)
+}
+
+func discoverOnly(sourceSpan, bool) {}
+
+func shellCommandRefusals(original, check []byte, span shellSpan, findings map[int]string) {
+	body := original[span.start:span.end]
+	report := func(at int, reason string) {
+		at += span.start
+		if reason != unresolvedShellContext || findings[at] == "" {
+			findings[at] = reason
+		}
+	}
+	// CRLF is common in copied instructions. Its LF projection may find
+	// additional commands, but only the original bytes can prove data roles.
+	var projectedFindings map[int]string
+	if bytes.Contains(body, []byte("\r\n")) {
+		var projected shellSource
+		for i, b := range body {
+			if b == '\r' && i+1 < len(body) && body[i+1] == '\n' {
+				continue
+			}
+			projected.data = append(projected.data, b)
+			projected.offsets = append(projected.offsets, i)
+		}
+		projectedFindings = make(map[int]string)
+		projected.scan(span.complete, discoverOnly, func(at int, reason string) {
+			projectedFindings[span.start+at] = reason
+		})
 	}
 	type proof struct {
 		sourceSpan
@@ -77,12 +107,7 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 	}
 	var preserved []proof
 	preserve := func(span sourceSpan, commandsOnly bool) { preserved = append(preserved, proof{span, commandsOnly}) }
-	region.refusals(0, shellBindings{}, !span.complete, span.complete, preserve, func(at int, reason string) {
-		at += span.start
-		if reason != unresolvedShellContext || findings[at] == "" {
-			findings[at] = reason
-		}
-	})
+	shellSource{data: body}.scan(span.complete, preserve, report)
 	stateReasons := map[string]bool{retiredMetadataDependency: true}
 	for _, rule := range statePatterns {
 		stateReasons[rule.reason] = true
@@ -92,12 +117,22 @@ func shellCommandRefusals(data []byte, span shellSpan, findings map[int]string) 
 	for _, proof := range preserved {
 		start, end := span.start+proof.start, span.start+proof.end
 		if !proof.commandsOnly {
-			mask(data[start:end])
+			mask(check[start:end])
 		}
 		for at := start; at < end; at++ {
-			if !proof.commandsOnly || !stateReasons[findings[at]] {
+			if actual := findings[at]; actual != "" && (!proof.commandsOnly || !stateReasons[actual]) {
+				// A projection can assemble an occurrence across two original
+				// words. Proving a role for its first byte cannot clear it.
+				if projected := projectedFindings[at]; projected == actual || !stateReasons[projected] && !stateReasons[actual] {
+					delete(projectedFindings, at)
+				}
 				delete(findings, at)
 			}
+		}
+	}
+	for at, reason := range projectedFindings {
+		if findings[at] == "" || findings[at] == unresolvedShellContext {
+			findings[at] = reason
 		}
 	}
 }
@@ -130,8 +165,8 @@ func (l *shellLexer) region(stop byte, depth int, block bool) (*shellRegion, boo
 		return r, false
 	}
 	for l.i < len(l.data) {
-		if n := shellContinuation(l.data[l.i:]); n > 0 {
-			l.i += n
+		if bytes.HasPrefix(l.data[l.i:], []byte("\\\n")) {
+			l.i += 2
 			continue
 		}
 		b := l.data[l.i]
@@ -146,11 +181,6 @@ func (l *shellLexer) region(stop byte, depth int, block bool) (*shellRegion, boo
 		switch b {
 		case 0:
 			return fail(start)
-		case '\r':
-			if l.i+1 == len(l.data) || l.data[l.i+1] != '\n' {
-				return fail(start)
-			}
-			l.i++
 		case ' ', '\t':
 			l.i++
 		case '#':
@@ -174,13 +204,13 @@ func (l *shellLexer) region(stop byte, depth int, block bool) (*shellRegion, boo
 				len(tail) == 0 || tail[0] != ')' {
 				return fail(start)
 			}
-			tail = bytes.TrimLeft(tail[1:], " \t\r\n")
+			tail = bytes.TrimLeft(tail[1:], " \t\n")
 			if len(tail) == 0 || tail[0] != '{' || !shellWordEnd(tail[1:]) {
 				return fail(start)
 			}
 			l.i = len(l.data) - len(tail) + 1
 			body, ok := l.region('}', depth+1, true)
-			tail = bytes.TrimLeft(l.data[l.i:], " \t\r")
+			tail = bytes.TrimLeft(l.data[l.i:], " \t")
 			if !ok || len(body.commands) == 0 || len(tail) != 0 && tail[0] != '\n' && tail[0] != ';' {
 				return fail(start)
 			}
@@ -193,7 +223,7 @@ func (l *shellLexer) region(stop byte, depth int, block bool) (*shellRegion, boo
 			}
 			if n := len(cmd.words); n != 0 {
 				w := &cmd.words[n-1]
-				w.descriptor = !w.redirect && decimal(w.raw) && l.i > 0 && !strings.ContainsRune(" \t\r\n", rune(l.data[l.i-1]))
+				w.descriptor = !w.redirect && decimal(w.raw) && l.i > 0 && !strings.ContainsRune(" \t\n", rune(l.data[l.i-1]))
 			}
 			l.i++
 			if l.i < len(l.data) && (l.data[l.i] == '&' || l.data[l.i] == b && b == '>' ||
@@ -236,7 +266,7 @@ func (l *shellLexer) region(stop byte, depth int, block bool) (*shellRegion, boo
 }
 
 func shellWordEnd(tail []byte) bool {
-	return len(tail) == 0 || strings.ContainsRune(" \t\r\n;&|()<>", rune(tail[0]))
+	return len(tail) == 0 || strings.ContainsRune(" \t\n;&|()<>", rune(tail[0]))
 }
 
 func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
@@ -251,7 +281,7 @@ func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
 	var valid = true
 	for l.i < len(l.data) {
 		i, b := l.i, l.data[l.i]
-		if quote == 0 && (stop != 0 && b == stop || strings.ContainsRune(" \t\r\n;&|()<>", rune(b))) {
+		if quote == 0 && (stop != 0 && b == stop || shellWordEnd(l.data[i:])) {
 			break
 		}
 		l.i++
@@ -265,8 +295,8 @@ func (l *shellLexer) word(depth int, stop byte) (shellWordValue, bool) {
 			quote = b
 			continue
 		case b == '\\' && quote != '\'':
-			if n := shellContinuation(l.data[i:]); n > 0 {
-				l.i = i + n
+			if bytes.HasPrefix(l.data[i:], []byte("\\\n")) {
+				l.i = i + 2
 				continue
 			}
 			if l.i == len(l.data) {
@@ -372,13 +402,3 @@ func literalShellReason(reason string) string {
 }
 
 func shellBasename(word string) string { return word[strings.LastIndexByte(word, '/')+1:] }
-
-func shellContinuation(data []byte) int {
-	if bytes.HasPrefix(data, []byte("\\\n")) {
-		return 2
-	}
-	if bytes.HasPrefix(data, []byte("\\\r\n")) {
-		return 3
-	}
-	return 0
-}

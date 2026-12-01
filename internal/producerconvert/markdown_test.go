@@ -309,7 +309,63 @@ func TestScanMarkdownProjectsRawParagraphEvidence(t *testing.T) {
 }
 
 func markdownSpans(body string) (code, root []sourceSpan, shell []shellSpan) {
-	scanMarkdown([]byte(body), func(span sourceSpan) { code = append(code, span) },
-		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan) { shell = append(shell, span) })
+	scanMarkdown([]byte(body), func(markdownInline, shellSource, bool) {}, func(span sourceSpan) { code = append(code, span) },
+		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan, _ shellSource) { shell = append(shell, span) })
 	return code, root, shell
+}
+
+func TestMarkdownInlineSourceMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, span, logical string
+		content, mapped           []string
+		quoted, runnable          bool
+	}{
+		{"visible link label", "See [`` mémo path ``](</`hidden path`>).", "`` mémo path ``", "mémo path",
+			[]string{" mémo path "}, []string{"mémo path"}, false, true},
+		{"closer on separate quoted line", "> `cat\n> operand\n> `\n", "`cat\n> operand\n> `", "cat operand ",
+			[]string{"cat\n", "operand\n"}, []string{"cat\n", "operand\n"}, true, false},
+		{"CRLF inside list", "- Try `cat\r\n  operand`.", "`cat\r\n  operand`", "cat\r operand",
+			[]string{"cat\r\n", "operand"}, []string{"cat\r\n", "operand"}, false, true},
+		{"escaped pipe in table", "| Tool |\n| --- |\n| ` read a\\|b ` |", "` read a\\|b `", "read a|b",
+			[]string{" read a\\|b "}, []string{"read a", "|b"}, false, true},
+		{"payload CR", "Run `cat a\rb`.", "`cat a\rb`", "cat a\rb",
+			[]string{"cat a\rb"}, []string{"cat a\rb"}, false, true},
+		{"single name", "The `name`.", "`name`", "name", []string{"name"}, []string{"name"}, false, false},
+		{"unmatched opener", "Use `cat operand", "", "", nil, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var count int
+			scanMarkdown([]byte(tc.body), func(span markdownInline, logical shellSource, runnable bool) {
+				count++
+				start := strings.Index(tc.body, tc.span)
+				want := sourceSpan{start, start + len(tc.span)}
+				var content []string
+				for _, part := range span.content.Indices() {
+					content = append(content, tc.body[part.Start:part.Stop])
+				}
+				if span.sourceSpan != want || !slices.Equal(content, tc.content) || string(logical.data) != tc.logical ||
+					runnable != tc.runnable || quotedMarkdown(span.node) != tc.quoted {
+					t.Fatalf("span %v content %q logical %q runnable %v quoted %v", span.sourceSpan, content, logical.data, runnable, quotedMarkdown(span.node))
+				}
+				var offsets []int
+				for _, raw := range tc.mapped {
+					i := strings.Index(tc.body[start:want.end], raw)
+					if i < 0 {
+						t.Fatalf("missing source slice %q", raw)
+					}
+					start += i
+					for range len(raw) {
+						offsets = append(offsets, start)
+						start++
+					}
+				}
+				if !slices.Equal(logical.offsets, offsets) {
+					t.Fatalf("logical byte offsets %v, want %v", logical.offsets, offsets)
+				}
+			}, func(sourceSpan) {}, func(sourceSpan) {}, func(shellSpan, shellSource) {})
+			if (tc.span == "" && count != 0) || (tc.span != "" && count != 1) {
+				t.Fatalf("visited %d spans", count)
+			}
+		})
+	}
 }

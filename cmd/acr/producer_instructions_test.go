@@ -14,6 +14,10 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
 
+// These shell fixtures are migration input only.
+const dispatchPrelude = "#!/bin/sh\ntessl() { printf \"fixture active: %s\\n\" \"$1\"; }\nrintf() { \"$2\" \"$3\"; }\n"
+const dispatchOperands = "rintf '%s' 'tessl' 'lint'\n"
+
 func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	root, state := t.TempDir(), t.TempDir()
@@ -22,7 +26,7 @@ func TestProducerTranslatesProvenLocalValidation(t *testing.T) {
 	const readme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the root of the checkout containing this file:\r\n\r\n```sh\r\n  tessl plugin lint .  \r\n```\r\n\r\nRead `.tessl/plugins/example/orbit/skills/check/guide.md`.\r\n"
 	const wantReadme = "# Development\r\n\r\n<div></div>\r\n\r\nFrom the root of the checkout containing this file:\r\n\r\n```sh\r\n  acr validate .  \r\n```\r\n\r\nRead `skills/check/guide.md`.\r\n"
 	const publicManifest = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
-	const provenance = "Originally distributed with [`tessl`](https://github.com/example/orbit).\nHistorical source: <" + publicManifest + ">.\n"
+	const provenance = "The old package used the `.tessl-plugin` directory.\nOriginally distributed with [`tessl`](https://github.com/example/orbit).\nHistorical source: <" + publicManifest + ">.\n"
 	const guide = provenance + "\nRun `tessl plugin lint` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `tessl plugin lint .` from the root of the checkout containing this file.\n"
 	const wantGuide = provenance + "\nRun `acr validate .` from the root of the checkout containing this file.\n\nFor the other checks, use the separate demo clone.\n\nRun `acr validate .` from the root of the checkout containing this file.\n"
 	const script = `#!/bin/sh
@@ -72,6 +76,7 @@ env -S "printf 'Example: tessl plugin lint .'"
 		{".gitignore", "# Previously used tessl install example/tools\n.tessl/config\n", "# Previously used tessl install example/tools\n.tessl/config\n", 0o644},
 		{"pyrightconfig.json", config, config, 0o644},
 		{"tools/tessl.json-fixtures/sample.py", "print('ok')\n", "print('ok')\n", 0o644},
+		{"skills/check/check.sh", dispatchPrelude + "p\\\n" + dispatchOperands, dispatchPrelude + "p\\\n" + dispatchOperands, 0o755},
 		{"skills/check/run.sh", script, script, 0o755},
 		{"skills/check/print-examples", printExamples, printExamples, 0o755},
 		{"skills/check/bash-helper", bashHelper, bashHelper, 0o755},
@@ -105,7 +110,7 @@ env -S "printf 'Example: tessl plugin lint .'"
 		t.Fatalf("fixture execution marker: %v", err)
 	}
 	assertTreeUnchanged(t, stateBefore, state, "local validation apply left no local state")
-	wantPublished := []string{"agent-plugin.yaml", "skills/check/SKILL.md", "skills/check/bash-helper", "skills/check/env-bash-helper", "skills/check/guide.md", "skills/check/print-examples", "skills/check/provenance.py", "skills/check/run.sh"}
+	wantPublished := []string{"agent-plugin.yaml", "skills/check/SKILL.md", "skills/check/bash-helper", "skills/check/check.sh", "skills/check/env-bash-helper", "skills/check/guide.md", "skills/check/print-examples", "skills/check/provenance.py", "skills/check/run.sh"}
 	if preview.Wrote || !applied.Wrote || len(preview.Blockers)+len(applied.Blockers) != 0 ||
 		!reflect.DeepEqual(preview.Changes, applied.Changes) || !slices.Equal(preview.PublishedFiles, applied.PublishedFiles) ||
 		!slices.Equal(applied.PublishedFiles, wantPublished) {
@@ -133,7 +138,7 @@ env -S "printf 'Example: tessl plugin lint .'"
 	validate.Dir = root
 	validate.Env = environmentWith("ACR_STATE_HOME", state)
 	stdout, stderr, exit := hostileRunCommand(t, validate)
-	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Package example/orbit@1.2.3 is valid with 8 distribution files.") {
+	if exit != 0 || stderr != "" || !strings.Contains(stdout, "Package example/orbit@1.2.3 is valid with 9 distribution files.") {
 		t.Fatalf("translated command: exit=%d stdout=%s stderr=%s", exit, stdout, stderr)
 	}
 	for _, dry := range []bool{true, false} {
@@ -227,6 +232,8 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 	const unresolved = "Tessl plugin lint has an unresolved validation target"
 	const install = "Tessl install leaves source identity, version selection and materialization unresolved"
 	const custom = "unknown or custom Tessl command has no established ACR command contract"
+	const metadata = "retired .tessl-plugin directory access has an unresolved metadata dependency"
+	const lint = "Tessl lint has no established whole-package validation contract"
 	const dynamic = "Tessl operation is selected at runtime and has no established ACR command contract"
 	const stateDependency = "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
 	const publicManifest = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
@@ -234,6 +241,12 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		name, path, body, reason string
 		mode                     os.FileMode
 	}{
+		{"multiline metadata operand", "README.md", "Run `cat\n'.tessl-plugin'/plugin.json`.\n", "line 2: " + metadata, 0o644},
+		{"single-line metadata operand", "README.md", "Run `cat '.tessl-plugin'/plugin.json`.\n", "line 1: " + metadata, 0o644},
+		{"assembled root command", "README.md", "Run `te'ssl' frobnicate` from the root of the checkout containing this file.\n", "line 1: " + custom, 0o644},
+		{"plain root command", "README.md", "Run `tessl frobnicate` from the root of the checkout containing this file.\n", "line 1: " + custom, 0o644},
+		{"backslash CRLF before dispatch", "skills/check/check.sh", dispatchPrelude + "p\\\r\n" + dispatchOperands, "line 5: " + lint, 0o755},
+		{"explicit dispatch", "skills/check/check.sh", dispatchPrelude + dispatchOperands, "line 4: " + lint, 0o755},
 		{"env wrapper", "skills/check/helper.sh", "#!/bin/sh\nenv MODE=demo tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"env unset operand", "skills/check/helper.sh", "#!/bin/sh\nenv -u QA_DEMO tessl frobnicate\n", "line 2: " + custom, 0o755},
 		{"repeated env unset operands", "skills/check/helper.sh", "#!/bin/sh\nenv -u FIRST -u SECOND tessl frobnicate\n", "line 2: " + custom, 0o755},

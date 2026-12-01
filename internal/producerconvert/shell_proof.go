@@ -420,13 +420,13 @@ func splitEnvWords(words []shellWordValue) ([]shellWordValue, int, bool) {
 	default:
 		return nil, 0, false
 	}
-	if !operand.literal || strings.ContainsAny(operand.value[prefix:], "\\$#`") {
+	if !operand.literal || strings.ContainsAny(operand.value[prefix:], "\\$#`\r\v\f") {
 		return nil, 0, false
 	}
 	l := shellLexer{shellSource: shellSource{data: []byte(operand.value[prefix:]), offsets: operand.offsets[prefix:]}}
 	var split []shellWordValue
 	for l.i < len(l.data) {
-		if strings.ContainsRune(" \t\r\n", rune(l.data[l.i])) {
+		if strings.ContainsRune(" \t\n", rune(l.data[l.i])) {
 			l.i++
 			continue
 		}

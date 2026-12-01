@@ -28,8 +28,25 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	check := bytes.Clone(data)
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
 	mask(check[include.start:include.end])
+	findings := make(map[int]string)
 	var metadata, edits []sourceSpan
 	var shells []shellSpan
+	inspectShell := func(span shellSpan, visible shellSource) {
+		shells = append(shells, span)
+		shellCommandRefusals(data, check, span, findings)
+		if len(visible.data) != 0 {
+			// An exemption on the physical lines cannot clear an operation
+			// found only after Markdown removed the container indentation.
+			extra := make(map[int]string)
+			checked := bytes.Clone(visible.data)
+			body := sourceSpan{0, len(checked)}
+			shellCommandRefusals(visible.data, checked, shellSpan{body, span.complete}, extra)
+			literalStateRefusals(checked, []sourceSpan{body}, extra)
+			for at, reason := range extra {
+				findings[visible.offset(at)] = reason
+			}
+		}
+	}
 	switch {
 	case notice:
 	case runtime:
@@ -39,7 +56,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		shell := path.Ext(name) == ".sh" || terminated &&
 			(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
 		if shell {
-			shells = []shellSpan{{sourceSpan{0, len(data)}, true}}
+			inspectShell(shellSpan{sourceSpan{0, len(data)}, true}, shellSource{})
 		} else if path.Ext(name) == ".py" {
 			// Before the first Python statement, a standalone # line
 			// cannot be part of a string or a continued expression.
@@ -60,7 +77,11 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		}
 	default:
 		translate := rootPackage && !strings.EqualFold(path.Base(name), "CHANGELOG.md") && utf8.Valid(data)
-		scanMarkdown(data, func(span sourceSpan) { metadata = append(metadata, span) }, func(span sourceSpan) {
+		scanMarkdown(data, func(_ markdownInline, logical shellSource, runnable bool) {
+			if runnable {
+				logical.scan(true, discoverOnly, func(at int, reason string) { findings[at] = reason })
+			}
+		}, func(span sourceSpan) { metadata = append(metadata, span) }, func(span sourceSpan) {
 			if !translate {
 				return
 			}
@@ -69,16 +90,22 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 				edits = append(edits, span)
 				mask(check[span.start:span.end])
 			}
-		}, func(span shellSpan) { shells = append(shells, span) })
+		}, inspectShell)
 	}
 	if notice || !runtime {
 		for _, match := range publicRepositoryURLs.FindAllIndex(check, -1) {
 			if !slices.ContainsFunc(shells, func(s shellSpan) bool { return match[0] < s.end && match[1] > s.start }) {
+				if len(findings) != 0 {
+					allowLiteralURL(data[match[0]:match[1]], match[0], findings)
+				}
 				mask(check[match[0]:match[1]])
 			}
 		}
 	}
-	if reason := semanticRefusal(check, metadata, shells); reason != "" {
+	for _, edit := range edits {
+		delete(findings, edit.start) // exactly one confirmed lint invocation
+	}
+	if reason := semanticRefusal(check, metadata, shells, findings); reason != "" {
 		return data, reason
 	}
 	if len(edits) == 0 {
@@ -93,6 +120,26 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	}
 	next.Write(data[last:])
 	return next.Bytes(), ""
+}
+
+// A provenance URL can cover an occurrence also found by the inline shell
+// decoder. A prefix of a decoded dependency is insufficient: match the
+// evidence itself on the original URL before discharging it.
+func allowLiteralURL(raw []byte, start int, findings map[int]string) {
+	offsets := make([]int, len(raw))
+	for i := range offsets {
+		offsets[i] = start + i
+	}
+	clear := func(at int, reason string) {
+		if findings[at] == reason {
+			delete(findings, at)
+		}
+	}
+	word := shellWordValue{value: string(raw), offsets: offsets}
+	word.stateEvidence(clear)
+	for _, e := range shellWordEvidence(word.value, offsets) {
+		clear(e.at, literalShellReason(e.reason))
+	}
 }
 
 // A uniquely located, decoded include array whose entries are existing

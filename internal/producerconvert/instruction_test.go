@@ -350,3 +350,27 @@ func TestCorrection14MarkdownExclusionBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestInlineDiscoveryUsesCompleteCommand(t *testing.T) {
+	const unsupported = "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
+	for _, tc := range []struct{ name, body, reason string }{
+		{"root command without arguments", "Run `te'ssl'` from the root of the checkout containing this file.", "line 1: " + unknownInvocation},
+		{"single name mention", "Originally called `te'ssl'`.", ""},
+		{"decoded lint spelling", "Run `te\\ssl plu'gin' lint .` from the root of the checkout containing this file.", "line 1: " + unsupported},
+		{"multiline operation", "Try `te'ssl'\n\"$OPERATION\"`.", "line 1: " + unresolvedOperation},
+		{"multiline target", "Try `tessl plugin\nlint \"$TARGET\"`.", "line 1: Tessl plugin lint has an unresolved validation target"},
+		{"visible label", "See [`te'ssl' frobnicate`](guide).", "line 1: " + customInvocation},
+		{"link destination", "See [guide](</`cat '.tessl-plugin'/plugin.json`>).", ""},
+		{"quoted example", "> Try `te'ssl'\n> frobnicate`.", ""},
+		{"whole public URL", "See `curl https://github.com/example/orbit/.tessl-plugin/plugin.json`.", ""},
+		{"partial URL evidence", "See `cat https://github.com/example/orbit/.'tessl-plugin'/plugin.json`.", "line 1: " + retiredMetadataDependency},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := []byte(tc.body)
+			got, reason := producerInstructions("README.md", fileState{Content: original}, false, true, false, sourceSpan{})
+			if reason != tc.reason || string(got) != tc.body || string(original) != tc.body {
+				t.Fatalf("got %q, reason %q; want original and %q", got, reason, tc.reason)
+			}
+		})
+	}
+}

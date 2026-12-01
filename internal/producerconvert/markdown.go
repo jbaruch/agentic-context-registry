@@ -8,6 +8,7 @@ import (
 
 	"github.com/yuin/goldmark/v2/ast"
 	"github.com/yuin/goldmark/v2/extension"
+	gfm "github.com/yuin/goldmark/v2/extension/ast"
 	"github.com/yuin/goldmark/v2/parser"
 	"github.com/yuin/goldmark/v2/text"
 	"github.com/yuin/goldmark/v2/util"
@@ -22,6 +23,83 @@ type shellSpan struct {
 type markdownFence struct {
 	marker int
 	body   shellSpan
+}
+
+// Goldmark's table transform can replace a span's source indices with an
+// owned string. Capture the delimiter range and content before that happens.
+type markdownInline struct {
+	sourceSpan
+	content text.Value
+	node    *ast.CodeSpan
+}
+
+type inlineObserver struct {
+	parser.InlineParser
+	spans map[*ast.CodeSpan]markdownInline
+}
+
+func (o inlineObserver) Parse(parent ast.Node, r text.Reader, pc parser.Context) ast.Node {
+	_, start := r.Position()
+	n := o.InlineParser.Parse(parent, r, pc)
+	if span, ok := n.(*ast.CodeSpan); ok {
+		_, end := r.Position()
+		o.spans[span] = markdownInline{sourceSpan{start.Start, end.Start}, span.Value, span}
+	}
+	return n
+}
+
+// The code-span decoder replaces LF with space, and can trim a matching
+// pair of outer spaces. Table cells additionally decode escaped pipes.
+func (s markdownInline) logical(source, view []byte) shellSource {
+	value := []byte(s.content.Value(view))
+	var offsets []int
+	for _, part := range s.content.Indices() {
+		for i := part.Start; i < part.Stop; i++ {
+			offsets = append(offsets, i)
+		}
+	}
+	if len(offsets) == len(value)+2 {
+		offsets = offsets[1 : len(offsets)-1]
+	}
+	for i, at := range offsets {
+		if source[at] == '\r' {
+			value[i] = '\r' // restore payload bytes projected for block parsing
+		}
+	}
+	if s.node.Value.IsOwned() {
+		n := 0
+		for i, b := range value {
+			if b == '\\' && i+1 < len(value) && value[i+1] == '|' {
+				continue
+			}
+			value[n], offsets[n] = b, offsets[i]
+			n++
+		}
+		value, offsets = value[:n], offsets[:n]
+	}
+	return shellSource{data: value, offsets: offsets}
+}
+
+// A Markdown container may remove indentation after a shell continuation.
+// Keep the copyable body as a second discovery view when its bytes differ.
+func fenceContent(source []byte, body sourceSpan, lines text.Lines) shellSource {
+	value := lines.Bytes(source)
+	if bytes.Equal(value, source[body.start:body.end]) {
+		return shellSource{}
+	}
+	offsets := make([]int, 0, len(value))
+	for _, line := range lines.Segments() {
+		for range line.Padding {
+			offsets = append(offsets, line.Start)
+		}
+		for i := line.Start; i < line.Stop; i++ {
+			offsets = append(offsets, i)
+		}
+		if line.ForceNewline && line.Len() > 0 && (line.Start == line.Stop || source[line.Stop-1] != '\n') {
+			offsets = append(offsets, line.Stop)
+		}
+	}
+	return shellSource{data: value, offsets: offsets}
 }
 
 // A fenced AST node alone does not distinguish an authored closer from EOF
@@ -108,37 +186,36 @@ func (observe paragraphObserver) Transform(p *ast.Paragraph, _ text.Reader, _ pa
 
 // scanMarkdown projects parser-owned blocks back to the original bytes. Only
 // raw, explicit root instructions may grant authority to replace an invocation.
-func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode func(shellSpan)) {
+func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), code, rootInstruction func(sourceSpan), shellCode func(shellSpan, shellSource)) {
 	var metadata, instructions []sourceSpan
+	inlineRoots := make(map[sourceSpan]bool)
 	frontmatterEnd := markdownFrontmatterEnd(data)
 	intros := make(map[int]bool)
 	emitCode := func(s sourceSpan) { metadata = append(metadata, s) }
 	observe := paragraphObserver(func(p *ast.Paragraph) {
-		if quotedMarkdown(p) {
+		if p.Parent().Kind() != ast.KindDocument || len(p.Source()) == 0 {
 			return
 		}
-		for i, seg := range p.Source() {
-			line, next := markdownLine(data, seg.Start)
-			inlineCommands(data[line.start:line.end], line.start, emitCode)
-			if i != 0 || p.Parent().Kind() != ast.KindDocument || seg.Start != line.start || line.start < frontmatterEnd {
-				continue
-			}
-			prose := bytes.TrimRight(data[line.start:line.end], " \t")
-			if rootFenceIntro.Match(prose) {
-				intros[line.start] = true
-			}
-			standalone := next == len(data)
-			if !standalone {
-				following, _ := markdownLine(data, next)
-				raw := data[following.start:following.end]
-				standalone = len(bytes.Trim(raw, " \t")) == 0 || rawATXHeading(raw)
-			}
-			if standalone {
-				if match := rootInlineInstruction.FindSubmatchIndex(prose); match != nil {
-					for i := 2; i < len(match); i += 2 {
-						if match[i] >= 0 {
-							instructions = append(instructions, sourceSpan{line.start + match[i], line.start + match[i+1]})
-						}
+		start := p.Source()[0].Start
+		line, next := markdownLine(data, start)
+		if start != line.start || start < frontmatterEnd {
+			return
+		}
+		prose := bytes.TrimRight(data[line.start:line.end], " \t")
+		if rootFenceIntro.Match(prose) {
+			intros[line.start] = true
+		}
+		standalone := next == len(data)
+		if !standalone {
+			following, _ := markdownLine(data, next)
+			raw := data[following.start:following.end]
+			standalone = len(bytes.Trim(raw, " \t")) == 0 || rawATXHeading(raw)
+		}
+		if standalone {
+			if match := rootInlineInstruction.FindSubmatchIndex(prose); match != nil {
+				for i := 2; i < len(match); i += 2 {
+					if match[i] >= 0 {
+						inlineRoots[sourceSpan{line.start + match[i] - 1, line.start + match[i+1] + 1}] = true
 					}
 				}
 			}
@@ -146,6 +223,7 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 	})
 
 	fences := make(map[ast.Node]markdownFence)
+	spans := make(map[*ast.CodeSpan]markdownInline)
 	// Use the pinned CommonMark parser order with exactly one fence parser
 	// and one HTML parser, so a declined invalid tag is not retried.
 	md := parser.New(parser.WithDefaultParsers(false), parser.WithExtensions(extension.NewGFMParser()),
@@ -162,32 +240,61 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 			util.Prioritized(parser.NewParagraphParser(), 1000),
 		),
 		parser.WithInlineParsers(
-			util.Prioritized(parser.NewCodeSpanParser(), 100),
+			util.Prioritized[parser.InlineParser](inlineObserver{parser.NewCodeSpanParser(), spans}, 100),
 			util.Prioritized(parser.NewLinkParser(), 200),
 			util.Prioritized(parser.NewAutoLinkParser(), 300),
 			util.Prioritized(parser.NewRawHTMLParser(), 400),
 			util.Prioritized(parser.NewEmphasisParser(), 500),
 		),
-		// Capture raw lines before a link definition or GFM table consumes them.
+		// Capture standalone root wording before paragraph transformations.
 		parser.WithParagraphTransformers(
 			util.Prioritized[parser.ParagraphTransformer](observe, 50),
 			util.Prioritized(parser.LinkReferenceParagraphTransformer, 100),
 		))
-	doc := md.Parse(markdownParserView(data))
+	view := markdownParserView(data)
+	doc := md.Parse(view)
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
 		switch n := n.(type) {
-		case *ast.Blockquote:
-			return ast.WalkSkipChildren, nil
-		case *ast.Heading:
-			if n.HeadingKind == ast.HeadingKindATX {
-				line, _ := markdownLine(data, n.Pos())
-				inlineCommands(data[line.start:line.end], line.start, emitCode)
+		case *ast.CodeSpan:
+			span := spans[n]
+			root := inlineRoots[span.sourceSpan] && n.Parent().Kind() == ast.KindParagraph
+			logical := span.logical(data, view)
+			runnable := root || !quotedMarkdown(n) && bytes.ContainsAny(bytes.TrimSpace(logical.data), " \t")
+			inline(span, logical, runnable)
+			parts := span.content.Indices()
+			if runnable {
+				for _, part := range parts {
+					emitCode(sourceSpan{part.Start, part.Stop})
+				}
 			}
-			// Setext heading lines were observed as a paragraph.
+			if root && len(parts) == 1 && parts[0].Start == span.start+1 && parts[0].Stop == span.end-1 {
+				instructions = append(instructions, sourceSpan{parts[0].Start, parts[0].Stop})
+			}
+		case *ast.LinkReferenceDefinition:
+			// Reference titles and discarded table cells historically receive
+			// directory-component checks only. Neither is a runnable span.
+			if !quotedMarkdown(n) {
+				for _, part := range n.Title.Indices() {
+					inlineCommands(data[part.Start:part.Stop], part.Start, emitCode)
+				}
+			}
+		case *gfm.TableRow:
+			if cell := n.LastChild(); cell != nil && !quotedMarkdown(n) {
+				if parts := cell.(ast.BlockNode).Source(); len(parts) != 0 {
+					start := parts[len(parts)-1].Stop
+					line, _ := markdownLine(data, n.Pos())
+					if start < line.end {
+						inlineCommands(data[start:line.end], start, emitCode)
+					}
+				}
+			}
 		case *ast.CodeBlock:
+			if quotedMarkdown(n) {
+				break
+			}
 			if f, ok := fences[n]; ok {
 				for at := f.body.start; at < f.body.end; {
 					line, next := markdownLine(data, at)
@@ -199,7 +306,7 @@ func scanMarkdown(data []byte, code, rootInstruction func(sourceSpan), shellCode
 					info := bytes.Trim(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])), " \t")
 					switch string(info) {
 					case "sh", "shell", "bash":
-						shellCode(f.body)
+						shellCode(f.body, fenceContent(data, f.body.sourceSpan, n.Value))
 						if f.body.complete && n.Parent().Kind() == ast.KindDocument && followsRootIntro(data, opener.start, intros) {
 							instructions = append(instructions, trimmedSpan(data[f.body.start:f.body.end], f.body.start))
 						}
