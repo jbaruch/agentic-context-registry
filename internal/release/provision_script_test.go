@@ -591,10 +591,26 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	}
 	controlCleanupTimeout := scenario == "interrupt-delete-stalls" || scenario == "rm-stalls-after-upload"
 	if controlCleanupTimeout {
-		if err := syscall.Mkfifo(filepath.Join(temporaryDirectory, "cleanup-stalled"), 0o600); err != nil {
+		events := []string{"cleanup-stalled"}
+		if scenario == "interrupt-delete-stalls" {
+			events = append(events, "git-term-ack")
+		}
+		for _, event := range events {
+			path := filepath.Join(temporaryDirectory, event)
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Hold both ends open so an event can be sent or awaited before
+			// the other side starts, without blocking in open.
+			fifo, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fifo.Close()
+		}
+		if err := os.WriteFile(filepath.Join(temporaryDirectory, "cleanup-clock.bash"), []byte(fakeCleanupSleep), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		writeExecutable(t, filepath.Join(binDirectory, "sleep"), fakeCleanupSleep)
 	}
 
 	scriptPath := filepath.Join("..", "..", "scripts", "provision-tap-deploy-key.sh")
@@ -621,6 +637,11 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 		"PROVISION_TEST_SECRET=" + secretPath,
 		"PROVISION_TEST_BINDING=" + bindingPath,
 		"PROVISION_TEST_READY=" + readyPath,
+	}
+	if controlCleanupTimeout {
+		// Run the fake clock inside the timer shell so canceling and reaping
+		// that shell cannot leave a separate FIFO reader behind.
+		command.Env = append(command.Env, "BASH_ENV="+filepath.Join(temporaryDirectory, "cleanup-clock.bash"))
 	}
 	var stdout strings.Builder
 	var stderr strings.Builder
@@ -713,16 +734,16 @@ func writeExecutable(t *testing.T, path, contents string) {
 	}
 }
 
-const fakeCleanupSleep = `#!/usr/bin/env bash
-set -euo pipefail
-# Preserve the signal handler's grace period for the interrupted fake Git process.
-if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" && "$*" == 1 ]]; then
-  exec /bin/sleep "$@"
-fi
-# Only the timer for the stalled operation can read readiness. A timer for
-# ordinary cleanup is still canceled by the provisioner when its child exits.
-IFS= read -r _ < "${TMPDIR}/cleanup-stalled"
-printf 'cleanup sleep seconds=%s\n' "$*" >> "${PROVISION_TEST_LOG}"
+const fakeCleanupSleep = `sleep() {
+  # Let the signal handler advance once fake Git has recorded TERM.
+  if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" && "$*" == 1 ]]; then
+    IFS= read -r _ < "${TMPDIR}/git-term-ack"
+    return
+  fi
+  # A timer for ordinary cleanup is canceled when its child exits.
+  IFS= read -r _ < "${TMPDIR}/cleanup-stalled"
+  printf 'cleanup sleep seconds=%s\n' "$*" >> "${PROVISION_TEST_LOG}"
+}
 `
 
 const fakeGH = `#!/usr/bin/env bash
@@ -835,7 +856,11 @@ while IFS= read -r host_key; do
   printf 'known-hosts %s\n' "${host_key}" >> "${PROVISION_TEST_LOG}"
 done < "${known_hosts_path}"
 if [[ "${FAKE_GH_SCENARIO}" == "interrupt-after-registration" || "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
-  trap 'printf "git received TERM\n" >> "${PROVISION_TEST_LOG}"; exit 143' TERM
+  trap 'printf "git received TERM\n" >> "${PROVISION_TEST_LOG}"
+        if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
+          printf "TERM\n" > "${TMPDIR}/git-term-ack"
+        fi
+        exit 143' TERM
   # Write readiness from a descendant. The parent Git fake is blocked in a
   # foreground wait, like Git waiting on SSH.
   bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec /bin/sleep 60' bash "$$"
