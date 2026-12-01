@@ -379,17 +379,18 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 	reverify2Put(t, root, ".github/workflows/review.yml", "on: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tessl review run\n", 0o644)
 	before := snapshotProjectTree(t, root)
 	const first = "Tessl-dependent file outside the recognized standalone publisher requires manual migration"
-	const operation = "unknown or custom Tessl command requires manual migration; Tessl command/dependency operation has no deterministic semantic translation"
+	const login = "line 2: Tessl login has no established ACR authentication contract"
+	const install = "line 2: Tessl install leaves source identity, version selection and materialization unresolved"
 	const workflow = "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration"
-	const config = "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"
+	const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
 	const headline = "5 file(s) need manual migration; see the list below"
 	const want = "acr migrate: " + headline + "\n" +
 		"Clean conversion refused before writes:\n" +
 		"  .github/CODEOWNERS: " + first + "\n" +
 		"  .github/workflows/review.yml: " + workflow + "\n" +
-		"  skills/check/SKILL.md: " + operation + "\n" +
+		"  skills/check/SKILL.md: " + login + "\n" +
 		"  skills/check/config.py: " + config + "\n" +
-		"  skills/check/install.sh: " + operation + "\n" +
+		"  skills/check/install.sh: " + install + "\n" +
 		"Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
 	for _, dry := range []bool{false, true} {
 		args := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/example/manual"}
@@ -415,7 +416,7 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
 			t.Fatal(err)
 		}
-		const blockers = `[{"path":".github/CODEOWNERS","reason":"` + first + `"},{"path":".github/workflows/review.yml","reason":"` + workflow + `"},{"path":"skills/check/SKILL.md","reason":"` + operation + `"},{"path":"skills/check/config.py","reason":"` + config + `"},{"path":"skills/check/install.sh","reason":"` + operation + `"}]`
+		const blockers = `[{"path":".github/CODEOWNERS","reason":"` + first + `"},{"path":".github/workflows/review.yml","reason":"` + workflow + `"},{"path":"skills/check/SKILL.md","reason":"` + login + `"},{"path":"skills/check/config.py","reason":"` + config + `"},{"path":"skills/check/install.sh","reason":"` + install + `"}]`
 		if string(envelope.Result["blockers"]) != blockers || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline || string(envelope.Result["wrote"]) != "false" {
 			t.Fatalf("incomplete JSON refusal: %s", stderr)
 		}
@@ -454,7 +455,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 			reverify2Put(t, root, "skills/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
 			reverify2Put(t, root, "skills/check/paths.md", "Run `skills/check/missing.sh`.\n", 0o644)
 			before := snapshotProjectTree(t, root)
-			const config = "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"
+			const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
 			const reference = "owned reference \"skills/check/missing.sh`.\" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
 			findings := []map[string]string{{"path": tc.path, "reason": tc.reason}}
 			if tc.secondHook {
@@ -540,7 +541,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				reverify2Put(t, root, "é/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
 				findings = []map[string]string{
 					{"path": "é/check/SKILL.md", "reason": reason},
-					{"path": "é/check/config.py", "reason": "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"},
+					{"path": "é/check/config.py", "reason": "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"},
 				}
 			case "workflow-dependencies":
 				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
@@ -575,7 +576,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				findings = []map[string]string{
 					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`},
 					{"path": "plugins/orbit/skills/check/SKILL.md", "reason": `owned reference "skills/check/missing.sh**." is in an unsupported context; the file requires manual migration`},
-					{"path": "plugins/orbit/rules/scoped.md", "reason": "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"},
+					{"path": "plugins/orbit/rules/scoped.md", "reason": "line 3: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"},
 				}
 				for _, file := range []string{"one", "two"} {
 					reverify2Put(t, selected, "rules/"+file+".md", "# Rule\n", 0o644)

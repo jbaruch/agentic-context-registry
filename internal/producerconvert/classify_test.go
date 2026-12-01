@@ -7,22 +7,46 @@ import (
 
 func TestManualMigrationReasons(t *testing.T) {
 	for _, tc := range []struct{ source, want string }{
-		{"tessl custom", "unknown or custom Tessl command requires manual migration"},
-		{"tessl.json", "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"},
-		{"TESSL_PLUGIN_DIR", "custom Tessl environment or dynamic path operation requires manual migration"},
-		{".tessl/cache", "custom Tessl state or dynamic installed path requires manual migration"},
+		{"tessl custom", "unknown or custom Tessl command has no established ACR command contract"},
+		{"Run `tessl \"skill\" 'lint' skills/check`.", "Tessl skill lint checks a skill, not the whole package validated by acr validate"},
+		{"Run `tessl plugin lint 'fixture/$TARGET'`.", "Tessl plugin lint is not a proven standalone validation of the selected repository-root package"},
+		{"Run `tessl plugin lint \"fixture/$TARGET\"`.", "Tessl plugin lint has an unresolved validation target"},
+		{"tessl.json", "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"},
+		{"TESSL_PLUGIN_DIR", "Tessl environment access has no established ACR variable or path binding"},
+		{".tessl/cache", "Tessl state or installed path has no established ACR location or materialization contract"},
 	} {
-		if got := semanticOperation([]byte(tc.source)); got != tc.want {
+		_, got := producerInstructions("fixture.txt", fileState{Content: []byte(tc.source)}, false, true, false, sourceSpan{})
+		if got != "line 1: "+tc.want {
 			t.Fatalf("%q: reason=%q; want %q", tc.source, got, tc.want)
 		}
 	}
-	const runtime = "explicit retired .tessl-plugin directory reference requires manual migration; preserve metadata-dependent behavior before removing its manifest"
-	if got := runtimeSemanticOperation([]byte("Path('.tessl-plugin') / 'plugin.json'")); got != runtime {
-		t.Fatalf("runtime reason=%q; want %q", got, runtime)
+	const reason = "line 2: retired .tessl-plugin directory access has an unresolved metadata dependency"
+	for name, source := range map[string]string{
+		"run.py":   "from pathlib import Path\nPath('.tessl-plugin') / 'plugin.json'",
+		"guide.md": "# Guide\nRun `cat '.tessl-plugin'/'plugin.json'`.",
+	} {
+		_, got := producerInstructions(name, fileState{Content: []byte(source)}, false, true, false, sourceSpan{})
+		if got != reason {
+			t.Fatalf("%s: reason=%q; want %q", name, got, reason)
+		}
 	}
-	const instruction = "executable Markdown example references the retired .tessl-plugin directory and requires manual migration; preserve metadata-dependent behavior before removing its manifest"
-	if got := instructionSemanticOperation([]byte("Run `cat '.tessl-plugin'/'plugin.json'`.")); got != instruction {
-		t.Fatalf("instruction reason=%q; want %q", got, instruction)
+}
+
+func TestLeadingPythonAttributionProof(t *testing.T) {
+	const url = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
+	const label = "# Historical source: " + url
+	for _, tc := range []struct{ name, source, reason string }{
+		{"leading comment", label + "\r\nlabel = 'sample'\r\n", ""},
+		{"separate local reference", label + "\nlabel = 'tessl.json'\n", "line 2: " + statePatterns[0].reason},
+		{"local reference in leading comment", label + " and tessl.json\n", "line 1: " + statePatterns[0].reason},
+		{"url in a string", "label = '" + url + "'\n", "line 1: " + statePatterns[0].reason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, reason := producerInstructions("fixture.py", fileState{Content: []byte(tc.source)}, false, true, false, sourceSpan{})
+			if string(out) != tc.source || reason != tc.reason {
+				t.Fatalf("reason = %q, want %q; bytes changed = %t", reason, tc.reason, string(out) != tc.source)
+			}
+		})
 	}
 }
 

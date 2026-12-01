@@ -663,7 +663,7 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 	want := []Blocker{{Path: "plugins/orbit/.tessl-plugin/plugin.json", Reason: `private: true cannot be honored because visibility of "https://github.com/destination/nebula" could not be read; confirm the repository is private or internal on GitHub, then retry`}}
 	const noticeReason = "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion"
 	want = append(want, Blocker{Path: "NOTICE", Reason: noticeReason}, Blocker{Path: "plugins/orbit/LICENSE", Reason: noticeReason})
-	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "Tessl configuration/manifest reference requires manual migration; state, pins and rollback cannot be inferred"})
+	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "line 3: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"})
 	for _, name := range []string{"one", "two"} {
 		want = append(want, Blocker{Path: "plugins/orbit/hooks/" + name + ".sh", Reason: "nativeHooks for hooks/" + name + ".sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"})
 	}
