@@ -12,7 +12,12 @@ type recording struct {
 	tail   *step
 	group  *operands
 	jump   token.Pos // the existing fail-closed diagnostic for unsupported jumps
-	labels map[string]*step
+	labels map[string]*labelTarget
+}
+
+type labelTarget struct {
+	entry         step
+	stop, advance *step
 }
 
 type exits struct {
@@ -86,15 +91,17 @@ func (c *census) record() {
 	}
 	for fn, block := range syntax {
 		c.bodies[fn.sig] = fn
-		b := recording{census: c, fn: fn, labels: map[string]*step{}}
+		b := recording{census: c, fn: fn, labels: map[string]*labelTarget{}}
 		ast.Inspect(block, func(n ast.Node) bool {
 			switch e := n.(type) {
 			case *ast.FuncLit:
 				return false
 			case *ast.LabeledStmt:
-				b.labels[e.Label.Name] = &step{pos: e.Pos()}
+				if name := e.Label.Name; name != "_" {
+					b.labels[name] = &labelTarget{entry: step{pos: e.Pos()}}
+				}
 			case *ast.BranchStmt:
-				if e.Tok == token.GOTO || e.Label != nil {
+				if e.Tok == token.GOTO {
 					b.jump = e.Pos()
 				}
 			}
@@ -255,32 +262,40 @@ func (b *recording) assignment(lhs, rhs []ast.Expr, compound bool, receive token
 
 func (b *recording) block(stmts []ast.Stmt, next *step, targets exits) *step {
 	for i := len(stmts) - 1; i >= 0; i-- {
-		next = b.stmt(stmts[i], next, targets)
+		next = b.stmt(stmts[i], next, targets, nil)
 	}
 	return next
 }
 
-func (b *recording) stmt(stmt ast.Stmt, next *step, targets exits) *step {
+func (b *recording) stmt(stmt ast.Stmt, next *step, targets exits, label *labelTarget) *step {
 	switch s := stmt.(type) {
 	case nil:
 		return next
 	case *ast.BlockStmt:
 		return b.block(s.List, next, targets)
 	case *ast.IfStmt:
-		yes, no := b.stmt(s.Body, next, targets), b.stmt(s.Else, next, targets)
+		yes, no := b.stmt(s.Body, next, targets, nil), b.stmt(s.Else, next, targets, nil)
 		dispatch := &step{next: []*step{yes, no}}
 		cond := b.segment(s.Pos(), dispatch, func() { b.evaluate(s.Cond) })
-		return b.stmt(s.Init, cond, targets)
+		return b.stmt(s.Init, cond, targets, nil)
 	case *ast.BranchStmt:
 		switch s.Tok {
 		case token.BREAK:
-			return &step{pos: s.Pos(), next: []*step{targets.stop}}
+			target := targets.stop
+			if s.Label != nil {
+				target = b.labels[s.Label.Name].stop
+			}
+			return &step{pos: s.Pos(), next: []*step{target}}
 		case token.CONTINUE:
-			return &step{pos: s.Pos(), next: []*step{targets.advance}}
+			target := targets.advance
+			if s.Label != nil {
+				target = b.labels[s.Label.Name].advance
+			}
+			return &step{pos: s.Pos(), next: []*step{target}}
 		case token.FALLTHROUGH:
 			return &step{pos: s.Pos(), next: []*step{targets.fall}}
 		case token.GOTO:
-			target := b.labels[s.Label.Name]
+			target := &b.labels[s.Label.Name].entry
 			pos := b.jump
 			return &step{pos: s.Pos(), run: func(w *workItem, f *flow) {
 				w.reach(w.app, next, f.fork())
@@ -297,12 +312,16 @@ func (b *recording) stmt(stmt ast.Stmt, next *step, targets exits) *step {
 			}}
 		}
 	case *ast.LabeledStmt:
+		if s.Label.Name == "_" {
+			return b.stmt(s.Stmt, next, targets, nil)
+		}
 		label := b.labels[s.Label.Name]
-		label.next = []*step{b.stmt(s.Stmt, next, targets)}
-		return label
+		label.stop = next
+		label.entry.next = []*step{b.stmt(s.Stmt, next, targets, label)}
+		return &label.entry
 	case *ast.ForStmt:
 		head := &step{pos: s.For}
-		post := b.stmt(s.Post, head, targets)
+		post := b.stmt(s.Post, head, targets, nil)
 		iteration := b.segment(token.NoPos, post, func() {
 			if init, ok := s.Init.(*ast.AssignStmt); ok && init.Tok == token.DEFINE {
 				for _, lhs := range init.Lhs {
@@ -315,16 +334,22 @@ func (b *recording) stmt(stmt ast.Stmt, next *step, targets exits) *step {
 				}
 			}
 		})
-		loop := b.stmt(s.Body, iteration, exits{stop: next, advance: iteration})
+		if label != nil {
+			label.advance = iteration
+		}
+		loop := b.stmt(s.Body, iteration, exits{stop: next, advance: iteration}, nil)
 		dispatch := &step{next: []*step{loop}}
 		if s.Cond != nil {
 			dispatch.next = append(dispatch.next, next)
 		}
 		head.next = []*step{b.segment(token.NoPos, dispatch, func() { b.evaluate(s.Cond) })}
-		return b.stmt(s.Init, head, targets)
+		return b.stmt(s.Init, head, targets, nil)
 	case *ast.RangeStmt:
 		head := &step{pos: s.For}
-		loop := b.stmt(s.Body, head, exits{stop: next, advance: head})
+		if label != nil {
+			label.advance = head
+		}
+		loop := b.stmt(s.Body, head, exits{stop: next, advance: head}, nil)
 		iteration := b.segment(token.NoPos, loop, func() {
 			var lhs []ast.Expr
 			if s.Key != nil {
@@ -373,10 +398,10 @@ func (b *recording) stmt(stmt ast.Stmt, next *step, targets exits) *step {
 	case *ast.SwitchStmt:
 		branch := b.switchCases(s.Body.List, next, targets, false)
 		tag := b.segment(s.Pos(), branch, func() { b.evaluate(s.Tag) })
-		return b.stmt(s.Init, tag, targets)
+		return b.stmt(s.Init, tag, targets, nil)
 	case *ast.TypeSwitchStmt:
 		branch := b.switchCases(s.Body.List, next, targets, true)
-		return b.stmt(s.Init, b.stmt(s.Assign, branch, targets), targets)
+		return b.stmt(s.Init, b.stmt(s.Assign, branch, targets, nil), targets, nil)
 	case *ast.ReturnStmt:
 		return b.segment(s.Pos(), nil, func() {
 			g := b.beginOperands()
