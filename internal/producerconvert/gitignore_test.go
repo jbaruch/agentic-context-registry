@@ -1,6 +1,7 @@
 package producerconvert
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,11 +165,10 @@ func TestCleanConversionManagedGitignore(t *testing.T) {
 
 func TestManagedGitignoreJSONPreviewMatchesAppliedBytes(t *testing.T) {
 	for _, tc := range []struct {
-		name, prefix string
-		nonUTF8      bool
+		name, prefix, legacyPrefix string
 	}{
-		{"UTF-8", "/legacy-\uFFFD*\n", false},
-		{"non-UTF-8", "/legacy-\xe9*\n", true},
+		{"UTF-8", "/legacy-\uFFFD*\n", "/legacy-\uFFFD*\n"},
+		{"non-UTF-8", "/legacy-\xe9*\n", "/legacy-\uFFFD*\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := tc.prefix + fixtureManagedGitignore + "\n"
@@ -179,23 +179,6 @@ func TestManagedGitignoreJSONPreviewMatchesAppliedBytes(t *testing.T) {
 				t.Fatalf("preview: wrote=%t dryRun=%t err=%v", preview.Wrote, preview.DryRun, err)
 			}
 			absent(t, root, transactionPath)
-			blob, err := json.Marshal(preview)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var wire struct {
-				Changes []struct {
-					Path         string  `json:"path"`
-					Before       *string `json:"before"`
-					After        *string `json:"after"`
-					BeforeBase64 []byte  `json:"beforeBase64"`
-					AfterBase64  []byte  `json:"afterBase64"`
-					Diff         string  `json:"diff"`
-				} `json:"changes"`
-			}
-			if err := json.Unmarshal(blob, &wire); err != nil {
-				t.Fatal(err)
-			}
 			opts.DryRun = false
 			applied, err := Convert(opts)
 			if err != nil || !applied.Wrote {
@@ -205,22 +188,117 @@ func TestManagedGitignoreJSONPreviewMatchesAppliedBytes(t *testing.T) {
 			if !strings.HasPrefix(after, tc.prefix) {
 				t.Fatal("apply changed the unrelated byte pattern")
 			}
-			for _, c := range wire.Changes {
-				if c.Path != ".gitignore" {
-					continue
-				}
-				if tc.nonUTF8 {
-					if c.Before != nil || c.After != nil || string(c.BeforeBase64) != original || string(c.AfterBase64) != after {
-						t.Fatal("decoded base64 preview did not contain exact preimage and applied bytes")
+			for _, run := range []struct {
+				name   string
+				report Report
+			}{{"preview", preview}, {"apply", applied}} {
+				t.Run(run.name, func(t *testing.T) {
+					blob, err := json.Marshal(run.report)
+					if err != nil {
+						t.Fatal(err)
 					}
-				} else if c.Before == nil || *c.Before != original || c.After == nil || *c.After != after ||
-					c.BeforeBase64 != nil || c.AfterBase64 != nil || !strings.Contains(c.Diff, tc.prefix) {
-					t.Fatal("UTF-8 preview did not retain its readable exact text fields")
-				}
-				return
+					var wire struct {
+						ReportVersion int               `json:"reportVersion"`
+						Changes       []json.RawMessage `json:"changes"`
+					}
+					if err := json.Unmarshal(blob, &wire); err != nil {
+						t.Fatal(err)
+					}
+					if wire.ReportVersion != 1 {
+						t.Fatalf("reportVersion = %d, want 1", wire.ReportVersion)
+					}
+					for _, raw := range wire.Changes {
+						var legacy legacyChangeJSON
+						if err := json.Unmarshal(raw, &legacy); err != nil {
+							t.Fatal(err)
+						}
+						if legacy.Path != ".gitignore" {
+							continue
+						}
+						if !strings.Contains(legacy.Diff, tc.legacyPrefix) {
+							t.Fatalf("diff does not display the unrelated pattern %q", tc.legacyPrefix)
+						}
+						checkChangeJSONImages(t, raw, legacy, original, after,
+							tc.legacyPrefix+strings.TrimPrefix(original, tc.prefix),
+							tc.legacyPrefix+strings.TrimPrefix(after, tc.prefix))
+						return
+					}
+					t.Fatal("JSON report omitted the .gitignore change")
+				})
 			}
-			t.Fatal("JSON preview omitted the .gitignore change")
 		})
+	}
+}
+
+func TestChangeJSONCreateAndRemove(t *testing.T) {
+	const invalid = "/legacy-\xe9*\n"
+	const legacyText = "/legacy-\uFFFD*\n"
+	for _, tc := range []struct {
+		operation, before, after, beforeText, afterText string
+	}{
+		{"create", "", invalid, "", legacyText},
+		{"remove", invalid, "", legacyText, ""},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			change := Change{Path: ".gitignore", Operation: tc.operation, Before: tc.before, After: tc.after}
+			raw, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var legacy legacyChangeJSON
+			if err := json.Unmarshal(raw, &legacy); err != nil {
+				t.Fatal(err)
+			}
+			checkChangeJSONImages(t, raw, legacy, tc.before, tc.after, tc.beforeText, tc.afterText)
+		})
+	}
+}
+
+// legacyChangeJSON sees only v1 fields. Pointers distinguish non-null strings
+// (including empty strings) from absent or null images.
+type legacyChangeJSON struct {
+	Path   string  `json:"path"`
+	Before *string `json:"before"`
+	After  *string `json:"after"`
+	Diff   string  `json:"diff"`
+}
+
+func checkChangeJSONImages(t *testing.T, raw json.RawMessage, legacy legacyChangeJSON, before, after, beforeText, afterText string) {
+	t.Helper()
+	var exact map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &exact); err != nil {
+		t.Fatal(err)
+	}
+	for _, image := range []struct {
+		field     string
+		text      *string
+		wantBytes string
+		wantText  string
+	}{
+		{"before", legacy.Before, before, beforeText},
+		{"after", legacy.After, after, afterText},
+	} {
+		if image.text == nil {
+			t.Fatalf("%s is missing or null", image.field)
+		}
+		if *image.text != image.wantText {
+			t.Fatalf("%s = %q, want %q", image.field, *image.text, image.wantText)
+		}
+		field := image.field + "Base64"
+		if image.wantText == image.wantBytes {
+			if _, ok := exact[field]; ok {
+				t.Fatalf("%s should be absent for exact UTF-8 text", field)
+			}
+			continue
+		}
+		var encoded string
+		if err := json.Unmarshal(exact[field], &encoded); err != nil {
+			t.Fatalf("%s must be a base64 string: %v", field, err)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || string(decoded) != image.wantBytes {
+			t.Fatalf("%s decoded to %q, want %q (err: %v)", field, decoded, image.wantBytes, err)
+		}
 	}
 }
 

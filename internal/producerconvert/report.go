@@ -33,22 +33,20 @@ type Change struct {
 	Diff       string `json:"diff"`
 }
 
-// MarshalJSON keeps UTF-8 images readable and encodes invalid UTF-8 without
-// JSON's replacement rune changing the reported bytes.
+// MarshalJSON retains the v1 text fields and adds exact bytes for each image
+// that JSON renders with replacement characters.
 func (c Change) MarshalJSON() ([]byte, error) {
 	type change Change
 	wire := struct {
 		change
-		Before       *string `json:"before,omitempty"`
-		After        *string `json:"after,omitempty"`
-		BeforeBase64 []byte  `json:"beforeBase64,omitempty"`
-		AfterBase64  []byte  `json:"afterBase64,omitempty"`
-	}{change: change(c), Before: &c.Before, After: &c.After}
+		BeforeBase64 []byte `json:"beforeBase64,omitempty"`
+		AfterBase64  []byte `json:"afterBase64,omitempty"`
+	}{change: change(c)}
 	if !utf8.ValidString(c.Before) {
-		wire.Before, wire.BeforeBase64 = nil, []byte(c.Before)
+		wire.BeforeBase64 = []byte(c.Before)
 	}
 	if !utf8.ValidString(c.After) {
-		wire.After, wire.AfterBase64 = nil, []byte(c.After)
+		wire.AfterBase64 = []byte(c.After)
 	}
 	return json.Marshal(wire)
 }
