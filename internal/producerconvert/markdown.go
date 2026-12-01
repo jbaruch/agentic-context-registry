@@ -48,45 +48,37 @@ func (o inlineObserver) Parse(parent ast.Node, r text.Reader, pc parser.Context)
 	return n
 }
 
-// The code-span decoder replaces LF with space, and can trim a matching
-// pair of outer spaces. Table cells additionally decode escaped pipes.
-func (s markdownInline) logical(source, view []byte) shellSource {
-	value := []byte(s.content.Value(view))
-	var offsets []int
+// Decode the copyable text and its source locations together. A folded
+// line ending maps to its LF, even when a container prefix follows it.
+func (s markdownInline) logical(source []byte) shellSource {
+	var logical shellSource
 	for _, part := range s.content.Indices() {
 		for i := part.Start; i < part.Stop; i++ {
-			offsets = append(offsets, i)
-		}
-	}
-	if len(offsets) == len(value)+2 {
-		offsets = offsets[1 : len(offsets)-1]
-	}
-	for i, at := range offsets {
-		if source[at] == '\r' {
-			value[i] = '\r' // restore payload bytes projected for block parsing
-		}
-	}
-	if s.node.Value.IsOwned() {
-		n := 0
-		for i, b := range value {
-			if b == '\\' && i+1 < len(value) && value[i+1] == '|' {
+			b := source[i]
+			switch {
+			case b == '\r' && i+1 < part.Stop && source[i+1] == '\n':
+				continue
+			case b == '\n':
+				b = ' '
+			case b == '\\' && s.node.Value.IsOwned() && i+1 < part.Stop && source[i+1] == '|':
+				// GFM removed this escape when it replaced the cell value.
 				continue
 			}
-			value[n], offsets[n] = b, offsets[i]
-			n++
+			logical.data = append(logical.data, b)
+			logical.offsets = append(logical.offsets, i)
 		}
-		value, offsets = value[:n], offsets[:n]
 	}
-	return shellSource{data: value, offsets: offsets}
+	if v := logical.data; len(v) > 1 && v[0] == ' ' && v[len(v)-1] == ' ' && len(bytes.Trim(v, " ")) != 0 {
+		logical.data = v[1 : len(v)-1]
+		logical.offsets = logical.offsets[1 : len(v)-1]
+	}
+	return logical
 }
 
-// A Markdown container may remove indentation after a shell continuation.
-// Keep the copyable body as a second discovery view when its bytes differ.
-func fenceContent(source []byte, body sourceSpan, lines text.Lines) shellSource {
+// Keep the complete copyable fence body, including parser padding and the
+// virtual final newline, with the source location of each byte.
+func fenceContent(source []byte, lines text.Lines) shellSource {
 	value := lines.Bytes(source)
-	if bytes.Equal(value, source[body.start:body.end]) {
-		return shellSource{}
-	}
 	offsets := make([]int, 0, len(value))
 	for _, line := range lines.Segments() {
 		for range line.Padding {
@@ -261,11 +253,11 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 		case *ast.CodeSpan:
 			span := spans[n]
 			root := inlineRoots[span.sourceSpan] && n.Parent().Kind() == ast.KindParagraph
-			logical := span.logical(data, view)
-			runnable := root || !quotedMarkdown(n) && bytes.ContainsAny(bytes.TrimSpace(logical.data), " \t")
-			inline(span, logical, runnable)
+			logical := span.logical(data)
+			checkMetadata := root || !quotedMarkdown(n) && bytes.ContainsAny(bytes.TrimSpace(logical.data), " \t")
+			inline(span, logical, checkMetadata && !hasMarkdownAncestor(n, ast.KindImage))
 			parts := span.content.Indices()
-			if runnable {
+			if checkMetadata {
 				for _, part := range parts {
 					emitCode(sourceSpan{part.Start, part.Stop})
 				}
@@ -306,7 +298,7 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 					info := bytes.Trim(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])), " \t")
 					switch string(info) {
 					case "sh", "shell", "bash":
-						shellCode(f.body, fenceContent(data, f.body.sourceSpan, n.Value))
+						shellCode(f.body, fenceContent(data, n.Value))
 						if f.body.complete && n.Parent().Kind() == ast.KindDocument && followsRootIntro(data, opener.start, intros) {
 							instructions = append(instructions, trimmedSpan(data[f.body.start:f.body.end], f.body.start))
 						}
@@ -333,8 +325,12 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 }
 
 func quotedMarkdown(n ast.Node) bool {
+	return hasMarkdownAncestor(n, ast.KindBlockquote)
+}
+
+func hasMarkdownAncestor(n ast.Node, kind ast.NodeKind) bool {
 	for n = n.Parent(); n != nil; n = n.Parent() {
-		if n.Kind() == ast.KindBlockquote {
+		if n.Kind() == kind {
 			return true
 		}
 	}

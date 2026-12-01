@@ -15,7 +15,8 @@ func TestManualMigrationReasons(t *testing.T) {
 		{"TESSL_PLUGIN_DIR", "Tessl environment access has no established ACR variable or path binding"},
 		{".tessl/cache", "Tessl state or installed path has no established ACR location or materialization contract"},
 	} {
-		if got := semanticRefusal([]byte(tc.source), nil, nil, map[int]string{}); got != "line 1: "+tc.want {
+		_, got := producerInstructions("fixture.txt", fileState{Content: []byte(tc.source)}, false, true, false, sourceSpan{})
+		if got != "line 1: "+tc.want {
 			t.Fatalf("%q: reason=%q; want %q", tc.source, got, tc.want)
 		}
 	}

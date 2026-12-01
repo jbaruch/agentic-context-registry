@@ -136,6 +136,8 @@ func TestShellProofRequiresOriginalOccurrence(t *testing.T) {
 		{"word split across original commands", "fixture.sh", "printf '%s' te\\\r\nssl\n", "line 1: " + unresolvedShellContext},
 		{"removed indentation changes utility", "guide.md", "- ~~~sh\n  printf\\\n  handler '%s' 'tessl' 'lint'\n  ~~~\n", "line 3: " + lint},
 		{"removed indentation reveals executable", "guide.md", "- ~~~sh\n  te\\\n  ssl frobnicate\n  ~~~\n", "line 2: " + customInvocation},
+		{"deindented format retains decoded state", "guide.md", "   ~~~sh\n   p\\\n   rintf 'Example: tessl plugin lint .\n   Reference: te'ssl.json\n   ~~~\n", "line 4: " + statePatterns[0].reason},
+		{"deindented unclosed fence", "guide.md", "- ~~~sh\n  p\\\n  rintf 'tessl install sample'\n", "line 3: Tessl install leaves source identity, version selection and materialization unresolved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, reason := producerInstructions(tc.path, fileState{Content: []byte(tc.body)}, false, true, false, sourceSpan{})

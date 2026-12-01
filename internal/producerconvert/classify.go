@@ -186,17 +186,7 @@ func textCommandRefusals(data []byte, start int, findings map[int]string) {
 	}
 }
 
-// Match on a masked copy, retaining original offsets for source locations.
-func semanticRefusal(data []byte, metadata []sourceSpan, shells []shellSpan, findings map[int]string) string {
-	prose := data
-	if len(shells) != 0 {
-		prose = bytes.Clone(data)
-		for _, s := range shells {
-			mask(prose[s.start:s.end])
-		}
-	}
-	textCommandRefusals(prose, 0, findings)
-	literalStateRefusals(data, metadata, findings)
+func formatRefusals(data []byte, findings map[int]string) string {
 	var offsets []int
 	for at := range findings {
 		offsets = append(offsets, at)

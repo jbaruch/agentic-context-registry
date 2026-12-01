@@ -6,7 +6,6 @@ import (
 	json "encoding/json/v2"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,22 +29,25 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	mask(check[include.start:include.end])
 	findings := make(map[int]string)
 	var metadata, edits []sourceSpan
-	var shells []shellSpan
-	inspectShell := func(span shellSpan, visible shellSource) {
-		shells = append(shells, span)
-		shellCommandRefusals(data, check, span, findings)
-		if len(visible.data) != 0 {
-			// An exemption on the physical lines cannot clear an operation
-			// found only after Markdown removed the container indentation.
-			extra := make(map[int]string)
-			checked := bytes.Clone(visible.data)
-			body := sourceSpan{0, len(checked)}
-			shellCommandRefusals(visible.data, checked, shellSpan{body, span.complete}, extra)
-			literalStateRefusals(checked, []sourceSpan{body}, extra)
-			for at, reason := range extra {
-				findings[visible.offset(at)] = reason
+	allowURLs := func(span sourceSpan) {
+		for _, match := range publicRepositoryURLs.FindAllIndex(check[span.start:span.end], -1) {
+			start, end := span.start+match[0], span.start+match[1]
+			if len(findings) != 0 {
+				allowLiteralURL(data[start:end], start, findings)
 			}
+			mask(check[start:end])
 		}
+	}
+	// Inline and fence callbacks visit disjoint occurrences in document order.
+	// Check each intervening prose fragment separately so an operation cannot
+	// be assembled across a command the Markdown parser already classified.
+	proseStart := 0
+	checkBefore := func(span sourceSpan) {
+		if notice || !runtime {
+			allowURLs(sourceSpan{proseStart, span.start})
+		}
+		textCommandRefusals(check[proseStart:span.start], proseStart, findings)
+		proseStart = span.end
 	}
 	switch {
 	case notice:
@@ -56,7 +58,8 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		shell := path.Ext(name) == ".sh" || terminated &&
 			(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
 		if shell {
-			inspectShell(shellSpan{sourceSpan{0, len(data)}, true}, shellSource{})
+			shellCommandRefusals(data, check, true, findings)
+			proseStart = len(data)
 		} else if path.Ext(name) == ".py" {
 			// Before the first Python statement, a standalone # line
 			// cannot be part of a string or a continued expression.
@@ -77,10 +80,18 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		}
 	default:
 		translate := rootPackage && !strings.EqualFold(path.Base(name), "CHANGELOG.md") && utf8.Valid(data)
-		scanMarkdown(data, func(_ markdownInline, logical shellSource, runnable bool) {
-			if runnable {
-				logical.scan(true, discoverOnly, func(at int, reason string) { findings[at] = reason })
+		scanMarkdown(data, func(span markdownInline, logical shellSource, runnable bool) {
+			if !runnable {
+				return
 			}
+			checkBefore(span.sourceSpan)
+			local := make(map[int]string)
+			shellSource{data: logical.data}.scan(true, discoverOnly, func(at int, reason string) { local[at] = reason })
+			textCommandRefusals(logical.data, 0, local)
+			for at, reason := range local {
+				findings[logical.offset(at)] = reason
+			}
+			allowURLs(span.sourceSpan)
 		}, func(span sourceSpan) { metadata = append(metadata, span) }, func(span sourceSpan) {
 			if !translate {
 				return
@@ -88,24 +99,31 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 			switch string(data[span.start:span.end]) {
 			case "tessl plugin lint", "tessl plugin lint .":
 				edits = append(edits, span)
-				mask(check[span.start:span.end])
 			}
-		}, inspectShell)
-	}
-	if notice || !runtime {
-		for _, match := range publicRepositoryURLs.FindAllIndex(check, -1) {
-			if !slices.ContainsFunc(shells, func(s shellSpan) bool { return match[0] < s.end && match[1] > s.start }) {
-				if len(findings) != 0 {
-					allowLiteralURL(data[match[0]:match[1]], match[0], findings)
+		}, func(span shellSpan, body shellSource) {
+			checkBefore(span.sourceSpan)
+			local := make(map[int]string)
+			checked := bytes.Clone(body.data)
+			shellCommandRefusals(body.data, checked, span.complete, local)
+			literalStateRefusals(checked, []sourceSpan{{0, len(checked)}}, local)
+			for at, reason := range local {
+				findings[body.offset(at)] = reason
+			}
+			// Carry a proof into the independent raw checks only for the
+			// contributing bytes it actually masked in the copyable body.
+			for i, b := range checked {
+				if b != body.data[i] {
+					check[body.offset(i)] = b
 				}
-				mask(check[match[0]:match[1]])
 			}
-		}
+		})
 	}
+	checkBefore(sourceSpan{len(data), len(data)})
 	for _, edit := range edits {
 		delete(findings, edit.start) // exactly one confirmed lint invocation
 	}
-	if reason := semanticRefusal(check, metadata, shells, findings); reason != "" {
+	literalStateRefusals(check, metadata, findings)
+	if reason := formatRefusals(data, findings); reason != "" {
 		return data, reason
 	}
 	if len(edits) == 0 {

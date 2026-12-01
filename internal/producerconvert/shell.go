@@ -76,10 +76,8 @@ func (s shellSource) scan(complete bool, preserve shellPreserve, report func(int
 
 func discoverOnly(sourceSpan, bool) {}
 
-func shellCommandRefusals(original, check []byte, span shellSpan, findings map[int]string) {
-	body := original[span.start:span.end]
+func shellCommandRefusals(body, check []byte, complete bool, findings map[int]string) {
 	report := func(at int, reason string) {
-		at += span.start
 		if reason != unresolvedShellContext || findings[at] == "" {
 			findings[at] = reason
 		}
@@ -97,8 +95,8 @@ func shellCommandRefusals(original, check []byte, span shellSpan, findings map[i
 			projected.offsets = append(projected.offsets, i)
 		}
 		projectedFindings = make(map[int]string)
-		projected.scan(span.complete, discoverOnly, func(at int, reason string) {
-			projectedFindings[span.start+at] = reason
+		projected.scan(complete, discoverOnly, func(at int, reason string) {
+			projectedFindings[at] = reason
 		})
 	}
 	type proof struct {
@@ -107,7 +105,7 @@ func shellCommandRefusals(original, check []byte, span shellSpan, findings map[i
 	}
 	var preserved []proof
 	preserve := func(span sourceSpan, commandsOnly bool) { preserved = append(preserved, proof{span, commandsOnly}) }
-	shellSource{data: body}.scan(span.complete, preserve, report)
+	shellSource{data: body}.scan(complete, preserve, report)
 	stateReasons := map[string]bool{retiredMetadataDependency: true}
 	for _, rule := range statePatterns {
 		stateReasons[rule.reason] = true
@@ -115,11 +113,10 @@ func shellCommandRefusals(original, check []byte, span shellSpan, findings map[i
 	// A format proof clears command findings only. Keep decoded state and
 	// metadata findings, and leave the format visible to the later raw scan.
 	for _, proof := range preserved {
-		start, end := span.start+proof.start, span.start+proof.end
 		if !proof.commandsOnly {
-			mask(check[start:end])
+			mask(check[proof.start:proof.end])
 		}
-		for at := start; at < end; at++ {
+		for at := proof.start; at < proof.end; at++ {
 			if actual := findings[at]; actual != "" && (!proof.commandsOnly || !stateReasons[actual]) {
 				// A projection can assemble an occurrence across two original
 				// words. Proving a role for its first byte cannot clear it.
