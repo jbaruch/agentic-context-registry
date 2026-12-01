@@ -589,18 +589,25 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	if strings.HasPrefix(scenario, "interrupt-rm-") || strings.HasPrefix(scenario, "rm-") || scenario == "interrupt-rollback-delete" {
 		writeExecutable(t, filepath.Join(binDirectory, "rm"), fakeRm)
 	}
+	controlCleanupTimeout := scenario == "interrupt-delete-stalls" || scenario == "rm-stalls-after-upload"
+	if controlCleanupTimeout {
+		if err := syscall.Mkfifo(filepath.Join(temporaryDirectory, "cleanup-stalled"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeExecutable(t, filepath.Join(binDirectory, "sleep"), fakeCleanupSleep)
+	}
 
 	scriptPath := filepath.Join("..", "..", "scripts", "provision-tap-deploy-key.sh")
 	shell := os.Getenv("PROVISION_TEST_BASH")
 	if shell == "" {
 		shell = "bash"
 	}
-	// The stalled fakes never finish on their own within this deadline. A run
-	// must exit by the requested signal, not by the test's safety timeout.
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	// The fake clock drives stalled cleanup. Wall time only guards deadlocks.
+	const deadlockGuard = 30 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), deadlockGuard)
 	defer cancel()
 	command := exec.CommandContext(ctx, shell, append([]string{scriptPath}, args...)...)
-	command.WaitDelay = time.Second
+	command.WaitDelay = deadlockGuard
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
 		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
@@ -671,7 +678,13 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	if deadlineErr != nil {
 		t.Fatalf("provisioner did not exit before test deadline: %v\nstderr:\n%s\nlog:\n%s", deadlineErr, stderr.String(), logContents)
 	}
-	return stdout.String(), stderr.String(), string(logContents), string(secretContents), strings.TrimSpace(string(bindingContents)), err
+	log := string(logContents)
+	if controlCleanupTimeout {
+		if timeout, _ := provisionLogValue(log, "cleanup sleep seconds="); timeout != "5" {
+			t.Fatalf("stalled cleanup requested sleep %q, want 5 seconds:\n%s", timeout, log)
+		}
+	}
+	return stdout.String(), stderr.String(), log, string(secretContents), strings.TrimSpace(string(bindingContents)), err
 }
 
 func waitForProvisionChild(ctx context.Context, readyPath string) (int, error) {
@@ -699,6 +712,18 @@ func writeExecutable(t *testing.T, path, contents string) {
 		t.Fatal(err)
 	}
 }
+
+const fakeCleanupSleep = `#!/usr/bin/env bash
+set -euo pipefail
+# Preserve the signal handler's grace period for the interrupted fake Git process.
+if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" && "$*" == 1 ]]; then
+  exec /bin/sleep "$@"
+fi
+# Only the timer for the stalled operation can read readiness. A timer for
+# ordinary cleanup is still canceled by the provisioner when its child exits.
+IFS= read -r _ < "${TMPDIR}/cleanup-stalled"
+printf 'cleanup sleep seconds=%s\n' "$*" >> "${PROVISION_TEST_LOG}"
+`
 
 const fakeGH = `#!/usr/bin/env bash
 set -euo pipefail
@@ -756,7 +781,8 @@ case "$1" in
         interrupt-delete-stalls:42)
           trap '' TERM
           printf 'delete stalled pid=%s\n' "$$" >> "${PROVISION_TEST_LOG}"
-          exec sleep 60
+          printf 'ready\n' > "${TMPDIR}/cleanup-stalled"
+          exec /bin/sleep 60
           ;;
       esac
     elif [[ "$*" == *"https://api.github.com/meta"* ]]; then
@@ -812,7 +838,7 @@ if [[ "${FAKE_GH_SCENARIO}" == "interrupt-after-registration" || "${FAKE_GH_SCEN
   trap 'printf "git received TERM\n" >> "${PROVISION_TEST_LOG}"; exit 143' TERM
   # Write readiness from a descendant. The parent Git fake is blocked in a
   # foreground wait, like Git waiting on SSH.
-  bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec sleep 60' bash "$$"
+  bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec /bin/sleep 60' bash "$$"
 fi
 if [[ "${FAKE_GH_SCENARIO}" == "host-key-mismatch" || "${FAKE_GH_SCENARIO}" == verify-failure* ||
       "${FAKE_GH_SCENARIO}" == "interrupt-rm-after-rollback" || "${FAKE_GH_SCENARIO}" == "interrupt-rollback-delete" ]]; then
@@ -852,7 +878,8 @@ case "${FAKE_GH_SCENARIO}" in
     ;;
   rm-stalls-after-upload)
     printf 'rm stalled pid=%s\n' "$$" >> "${PROVISION_TEST_LOG}"
-    exec sleep 60
+    printf 'ready\n' > "${TMPDIR}/cleanup-stalled"
+    exec /bin/sleep 60
     ;;
   rm-fails) exit 1 ;;
   interrupt-rollback-delete) exec /bin/rm "$@" ;;
