@@ -87,6 +87,9 @@ func TestProvisionTapDeployKeyHelpDescribesIncompleteProvisioningRepair(t *testi
 	if !strings.Contains(stdout, "jbaruch/homebrew-agentic-context-registry") {
 		t.Fatalf("help omits the tap repository: %q", stdout)
 	}
+	if !strings.Contains(stdout, "Local temporary-directory removal is limited to five seconds") {
+		t.Fatalf("help omits the local removal limit: %q", stdout)
+	}
 }
 
 func TestProvisionTapDeployKeyRepairsKeyWithoutSecret(t *testing.T) {
@@ -373,11 +376,86 @@ func TestProvisionTapDeployKeyKeepsAcknowledgedKeyWhenOldKeyCleanupIsInterrupted
 	requireProvisionTemporaryDirectoryRemoved(t, log)
 }
 
+func TestProvisionTapDeployKeyReportsUnconfirmedLocalRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		scenario    string
+		exitCode    int
+		binding     string
+		deleteCount int
+	}{
+		{"interrupt-rm-after-upload", -1, "42", 0},
+		{"interrupt-rm-after-rollback", -1, "", 1},
+		{"rm-stalls-after-upload", 1, "42", 0},
+		{"rm-fails", 0, "42", 0},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			stdout, stderr, log, _, binding, err := invokeProvisionScript(t, tc.scenario, "--rotate")
+			switch tc.exitCode {
+			case -1:
+				requireProvisionSIGTERM(t, err)
+				if strings.Count(log, "rm received TERM\n") != 1 {
+					t.Fatalf("local removal did not receive TERM exactly once:\n%s", log)
+				}
+			case 0:
+				var result provisionResult
+				if err != nil || json.Unmarshal([]byte(stdout), &result) != nil || result.Action != "rotated" {
+					t.Fatalf("local removal failure changed the successful result: %v, %q", err, stdout)
+				}
+			default:
+				requireProvisionExitCode(t, err, tc.exitCode)
+			}
+			if tc.exitCode != 0 && stdout != "" {
+				t.Fatalf("unconfirmed provisioning reported success: %q", stdout)
+			}
+			if binding != tc.binding || strings.Count(log, "gh api delete ") != tc.deleteCount ||
+				(tc.deleteCount != 0 && !strings.Contains(log, "gh api delete 42\n")) {
+				t.Fatalf("local removal changed remote recovery: binding = %q\n%s", binding, log)
+			}
+			if strings.HasSuffix(tc.scenario, "-after-upload") && !strings.Contains(stderr, "Outcome unknown for HOMEBREW_TAP_DEPLOY_KEY upload") {
+				t.Fatalf("missing unknown-upload recovery guidance:\n%s", stderr)
+			}
+			keyPath, ok := provisionLogValue(log, "ssh-keygen path=")
+			if !ok {
+				t.Fatalf("generated fixture path was not recorded:\n%s", log)
+			}
+			directory := filepath.Dir(keyPath)
+			if strings.Count(log, "rm path=") != 1 || !strings.Contains(log, "rm path="+directory+"\n") {
+				t.Fatalf("cleanup must attempt local removal once on its own directory:\n%s", log)
+			}
+			warning := "Could not remove local key material. Inspect and remove " + directory + " before retrying.\n"
+			if strings.Count(stderr, warning) != 1 || strings.Contains(stdout+stderr+log, "private-material") {
+				t.Fatal("local cleanup diagnostics must report the directory once without disclosing material")
+			}
+			if _, err := os.Stat(keyPath); err != nil {
+				t.Fatalf("inert fixture did not retain the interrupted or failed removal target: %v", err)
+			}
+		})
+	}
+}
+
+func TestProvisionTapDeployKeyInterruptsRollbackDuringCleanup(t *testing.T) {
+	stdout, stderr, log, _, _, err := invokeProvisionScript(t, "interrupt-rollback-delete", "--rotate")
+	requireProvisionSIGTERM(t, err)
+	if stdout != "" || !strings.Contains(log, "rollback delete received TERM\n") ||
+		strings.Count(log, "gh api delete ") != 1 || !strings.Contains(log, "gh api delete 42\n") ||
+		!strings.Contains(stderr, "Could not remove deploy key 42") || strings.Contains(log, "gh secret set") {
+		t.Fatalf("interrupted rollback should report the unconfirmed staged DELETE without retrying:\n%s\n%s", log, stderr)
+	}
+	if strings.Count(log, "rm path=") != 1 || strings.Contains(stderr, "Could not remove local key material") {
+		t.Fatalf("interrupted rollback should continue to one successful local removal:\n%s\n%s", log, stderr)
+	}
+	requireProvisionTemporaryDirectoryRemoved(t, log)
+}
+
 func TestProvisionTapDeployKeyInterruptsTemporaryDirectoryCreation(t *testing.T) {
 	stdout, _, log, _, _, err := invokeProvisionScript(t, "interrupt-mkdir")
 	requireProvisionSIGTERM(t, err)
-	if log != "mkdir received TERM\n" || stdout != "" {
+	path, ok := provisionLogValue(log, "mkdir unconfirmed path=")
+	if !ok || log != "mkdir unconfirmed path="+path+"\nmkdir received TERM\n" || stdout != "" {
 		t.Fatalf("interrupted mkdir did not stop before preflight:\n%s\nstdout = %q", log, stdout)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("cleanup touched a directory whose creation was not confirmed: %v", err)
 	}
 }
 
@@ -495,6 +573,7 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	readyPath := filepath.Join(temporaryDirectory, "ready")
 	switch {
 	case scenario == "existing", scenario == "secret-failure", scenario == "delete-failure", scenario == "interrupt-after-upload",
+		scenario == "interrupt-rm-after-upload", scenario == "rm-stalls-after-upload",
 		strings.HasPrefix(scenario, "interrupt-upload-"), strings.HasPrefix(scenario, "interrupt-register-"), strings.HasPrefix(scenario, "register-"):
 		if err := os.WriteFile(bindingPath, []byte("41\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -506,6 +585,9 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	writeExecutable(t, filepath.Join(binDirectory, "ssh"), "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n")
 	if scenario == "interrupt-mkdir" || scenario == "mkdir-collision" {
 		writeExecutable(t, filepath.Join(binDirectory, "mkdir"), fakeMkdir)
+	}
+	if strings.HasPrefix(scenario, "interrupt-rm-") || strings.HasPrefix(scenario, "rm-") || scenario == "interrupt-rollback-delete" {
+		writeExecutable(t, filepath.Join(binDirectory, "rm"), fakeRm)
 	}
 
 	scriptPath := filepath.Join("..", "..", "scripts", "provision-tap-deploy-key.sh")
@@ -563,14 +645,19 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	if readErr != nil && !os.IsNotExist(readErr) {
 		t.Fatal(readErr)
 	}
-	stalledPID := 0
-	if value, ok := provisionLogValue(string(logContents), "delete stalled pid="); ok {
-		stalledPID, readErr = strconv.Atoi(value)
-		if readErr != nil {
-			t.Fatalf("invalid stalled DELETE pid %q: %v", value, readErr)
+	pids := map[int]bool{childPID: true}
+	for _, line := range strings.Split(string(logContents), "\n") {
+		for _, prefix := range []string{"delete stalled pid=", "rm stalled pid="} {
+			if value, ok := strings.CutPrefix(line, prefix); ok {
+				pid, err := strconv.Atoi(value)
+				if err != nil {
+					t.Fatalf("invalid stalled fake pid %q: %v", value, err)
+				}
+				pids[pid] = true
+			}
 		}
 	}
-	for _, pid := range []int{childPID, stalledPID} {
+	for pid := range pids {
 		if pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 			// Reap any stalled fake group on regressions, including descendants.
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
@@ -665,6 +752,7 @@ case "$1" in
       case "${FAKE_GH_SCENARIO}:${4##*/}" in
         delete-failure:41|verify-failure-delete-failure:42) exit 1 ;;
         interrupt-after-upload:41) stall_for_term 'old key cleanup' ;;
+        interrupt-rollback-delete:42) stall_for_term 'rollback delete' ;;
         interrupt-delete-stalls:42)
           trap '' TERM
           printf 'delete stalled pid=%s\n' "$$" >> "${PROVISION_TEST_LOG}"
@@ -703,7 +791,7 @@ JSON
       printf '42\n' > "${PROVISION_TEST_BINDING}"
       case "${FAKE_GH_SCENARIO}" in
         interrupt-upload-after-write) stall_for_term 'secret upload' ;;
-        secret-failure*) printf 'simulated CLI output\n'; exit 1 ;;
+        secret-failure*|interrupt-rm-after-upload|rm-stalls-after-upload) printf 'simulated CLI output\n'; exit 1 ;;
       esac
     fi
     ;;
@@ -726,7 +814,8 @@ if [[ "${FAKE_GH_SCENARIO}" == "interrupt-after-registration" || "${FAKE_GH_SCEN
   # foreground wait, like Git waiting on SSH.
   bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec sleep 60' bash "$$"
 fi
-if [[ "${FAKE_GH_SCENARIO}" == "host-key-mismatch" || "${FAKE_GH_SCENARIO}" == verify-failure* ]]; then
+if [[ "${FAKE_GH_SCENARIO}" == "host-key-mismatch" || "${FAKE_GH_SCENARIO}" == verify-failure* ||
+      "${FAKE_GH_SCENARIO}" == "interrupt-rm-after-rollback" || "${FAKE_GH_SCENARIO}" == "interrupt-rollback-delete" ]]; then
   exit 1
 fi
 printf 'deadbeef\tHEAD\n'
@@ -734,16 +823,40 @@ printf 'deadbeef\tHEAD\n'
 
 const fakeMkdir = `#!/usr/bin/env bash
 set -euo pipefail
+candidate="${!#}"
 if [[ "${FAKE_GH_SCENARIO}" == "interrupt-mkdir" ]]; then
+  command -p mkdir "$@"
+  printf 'mkdir unconfirmed path=%s\n' "${candidate}" >> "${PROVISION_TEST_LOG}"
   trap 'printf "mkdir received TERM\n" >> "${PROVISION_TEST_LOG}"; exit 143' TERM
   bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec sleep 60' bash "$$"
 else
-  candidate="${!#}"
   command -p mkdir -- "${candidate}"
   printf 'occupied\n' > "${candidate}/owner-marker"
   printf 'mkdir collided path=%s\n' "${candidate}" >> "${PROVISION_TEST_LOG}"
   command -p mkdir "$@"
 fi
+`
+
+const fakeRm = `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" != 3 || "$1" != '-rf' || "$2" != '--' || "$3" != "${TMPDIR}"/acr-tap-deploy-key.* ]]; then
+  printf 'fake rm expected the provisioner directory\n' >&2
+  exit 64
+fi
+printf 'rm path=%s\n' "$3" >> "${PROVISION_TEST_LOG}"
+case "${FAKE_GH_SCENARIO}" in
+  interrupt-rm-*)
+    trap 'printf "rm received TERM\n" >> "${PROVISION_TEST_LOG}"; exit 0' TERM
+    printf 'rm stalled pid=%s\n' "$$" >> "${PROVISION_TEST_LOG}"
+    bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec sleep 60' bash "$$"
+    ;;
+  rm-stalls-after-upload)
+    printf 'rm stalled pid=%s\n' "$$" >> "${PROVISION_TEST_LOG}"
+    exec sleep 60
+    ;;
+  rm-fails) exit 1 ;;
+  interrupt-rollback-delete) exec /bin/rm "$@" ;;
+esac
 `
 
 const fakeSSHKeygen = `#!/usr/bin/env bash

@@ -12,6 +12,8 @@ temporary_directory=""
 phase=""
 staged_key_id=""
 existing_key_ids=()
+cleanup_started=false
+pending_signal=""
 
 usage() {
   printf 'Usage: %s [--rotate]\n' "${0##*/}"
@@ -19,18 +21,17 @@ usage() {
   printf 'Without --rotate, complete provisioning is unchanged and a deploy key without %s is repaired by rotation.\n' \
     "${SECRET_NAME}"
   printf 'Each deploy key deletion is limited to five seconds. Inspect any reported key ID before retrying.\n'
+  printf 'Local temporary-directory removal is limited to five seconds. Inspect any reported directory before retrying.\n'
   printf 'If a secret upload outcome is unknown, keep the reported keys and coordinate recovery before retrying with --rotate.\n'
 }
 
 cleanup() {
-  local cleanup_phase="${phase}" prior_ids=none IFS=,
-  # A signal during cleanup must not retry a possibly dispatched DELETE.
-  phase=""
+  local prior_ids=none IFS=,
   if [[ "${#existing_key_ids[@]}" -gt 0 ]]; then
     prior_ids="${existing_key_ids[*]}"
   fi
 
-  case "${cleanup_phase}" in
+  case "${phase}" in
     registering)
       if ! read_staged_key_id "${temporary_directory}/response"; then
         printf 'Deploy key registration may have succeeded, but no safe new ID was returned.\n' >&2
@@ -46,14 +47,19 @@ cleanup() {
       ;;
   esac
 
-  if [[ ( "${cleanup_phase}" == registering || "${cleanup_phase}" == verifying ) && -n "${staged_key_id}" ]]; then
+  if [[ ( "${phase}" == registering || "${phase}" == verifying ) && -n "${staged_key_id}" ]]; then
     printf 'Removing staged deploy key %s after provisioning did not complete.\n' "${staged_key_id}" >&2
-    if delete_deploy_key "${staged_key_id}"; then
-      staged_key_id=""
-    fi
+    # delete_deploy_key reports an unconfirmed DELETE. Proceed to local cleanup.
+    if delete_deploy_key "${staged_key_id}"; then :; fi
   fi
-  if [[ -n "${temporary_directory}" ]] && ! rm -rf -- "${temporary_directory}"; then
+  if [[ -n "${temporary_directory}" ]] && ! run_child 5 rm -rf -- "${temporary_directory}"; then
     printf 'Could not remove local key material. Inspect and remove %s before retrying.\n' "${temporary_directory}" >&2
+  fi
+  # No cleanup work remains. Preserve the first signal's native exit status.
+  trap '' INT TERM HUP
+  if [[ -n "${pending_signal}" ]]; then
+    trap - EXIT "${pending_signal}"
+    kill -s "${pending_signal}" "$$"
   fi
   return 0
 }
@@ -67,7 +73,7 @@ signal_group() {
 }
 
 run_child() {
-  local deadline="$1" status=0 pid timer=""
+  local deadline="$1" status=0 pid timer="" signal_at_start="${pending_signal}"
   shift
   # Job control gives the command its own group, including any Git SSH child.
   # Waiting on an asynchronous command lets Bash run the signal trap promptly.
@@ -88,19 +94,24 @@ run_child() {
     # Reap the timer whether it finished or was canceled.
     if wait "${timer}" 2>/dev/null; then :; fi
   fi
+  # The signal handler may have reaped this job before wait could confirm it.
+  if [[ "${pending_signal}" != "${signal_at_start}" ]]; then
+    return 1
+  fi
   return "${status}"
 }
 
 handle_signal() {
-  local signal="$1" pid
   trap '' INT TERM HUP
+  pending_signal="$1"
+  local pid
   # Bash already tracks the command and optional timer, even if the signal
   # arrived before run_child assigned $! to its local variable.
   while IFS= read -r pid; do
     if [[ -z "${pid}" ]]; then
       continue
     fi
-    signal_group "${signal}" "${pid}"
+    signal_group "${pending_signal}" "${pid}"
     if kill -0 -- "-${pid}" 2>/dev/null; then
       sleep 1
       signal_group KILL "${pid}"
@@ -108,9 +119,11 @@ handle_signal() {
     # Reap the interrupted command before removing any of its inputs.
     if wait "${pid}" 2>/dev/null; then :; fi
   done <<< "$(jobs -p)"
-  cleanup
-  trap - "${signal}" EXIT
-  kill -s "${signal}" "$$"
+  # EXIT alone owns cleanup. If it is already running, let it finish without
+  # retrying the interrupted operation.
+  if [[ "${cleanup_started}" == false ]]; then
+    exit 1
+  fi
   return 0
 }
 
@@ -182,7 +195,7 @@ main() {
   done
 
   set -m
-  trap cleanup EXIT
+  trap 'cleanup_started=true; cleanup' EXIT
   trap 'handle_signal INT' INT
   trap 'handle_signal TERM' TERM
   trap 'handle_signal HUP' HUP
