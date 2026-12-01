@@ -88,7 +88,12 @@ func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory 
 }
 
 func applyFileTransaction(ctx context.Context, projectDirectory string, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
-	claim, err := claimTransactionsWithOps(projectDirectory, hooks.claimOps)
+	project, err := ClaimProject(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	claim, err := project.claimJournal(hooks.claimOps)
 	if err != nil {
 		return err
 	}

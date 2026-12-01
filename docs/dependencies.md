@@ -49,7 +49,7 @@ dependencies:
 
 Release locks record the GitHub release database ID and exact tag. Every lock records the full commit, the validated package-manifest version, and a SHA-256 digest over the sorted published package files, including their paths, modes, sizes, and file digests. Commit locks omit `releaseId` and `tag`. See [`schemas/registry-lock.schema.json`](../schemas/registry-lock.schema.json).
 
-Realization consumes the full locked commit and verifies the downloaded content hash; it does not resolve tags or releases again. A hash mismatch is a hard failure.
+Realization consumes the full locked commit. It does not resolve tags or releases again. If it has to download an archive, a mismatch with the locked content hash is a hard failure.
 
 A vendor lock records the local identity, original Tessl version, and all-file hash without GitHub metadata:
 
@@ -66,6 +66,18 @@ dependencies:
 The package lives at `.agents/vendor/workspace/package`. Realization never downloads it or deletes it during cleanup; it recomputes the content hash and fails if local bytes or normalized executable modes differ.
 
 The lockfile also carries the versioned target and entry ownership ledger used by the [transactional realization engine](realization.md). Dependency resolution preserves this ledger when it refreshes immutable locks.
+
+## Verified package archive cache
+
+`acr realize` and `acr migrate tessl` can reuse compressed GitHub archives for existing locks. The key is the SHA-256 digest of the NUL-separated canonical GitHub source, lowercase full commit, and locked content hash. The cache neither resolves mutable tags or releases nor changes the project lock. Local and vendored packages do not use it.
+
+A hit still requires GitHub to authorize the commit-archive request with the current credentials. ACR checks the trusted redirect without fetching the archive payload. It checks the cached bytes' checksum, extracts them into temporary storage under the normal archive limits, and checks the package manifest, repository identity, locked version, and canonical content hash. A missing, unreadable, or invalid entry uses the normal download and verification path. This is not an offline cache.
+
+The dependency runtime owns `package-archives/v1` under `ACR_STATE_HOME`, or under `acr` in the OS user cache directory (for example `~/.cache/acr` on Linux or `~/Library/Caches/acr` on macOS). ACR bypasses locations inside the selected project. The cache directories are owned by the current user and have mode `0700`. Each mode-`0600` record is named for its hex key and contains the `ACR package archive schema_version=1` line, the raw 32-byte key, the raw 32-byte SHA-256 checksum of the compressed bytes, and the gzip archive. Readers only interpret this version.
+
+An apply can publish after verification. A nonblocking directory lock serializes cleanup and publication. ACR writes and syncs a staging file in that directory before atomically renaming it to the key. It reuses the 100 MiB compressed archive limit and bounds the version directory to 512 MiB and 128 files, including staging. To make space it removes the oldest recognized publications by modification time. It leaves unrecognized data and other versions alone and skips publishing when it cannot safely make space. Dry-run, check, and migration finalization previews can read verified hits but never create, update, or clean the persistent package cache.
+
+To recover or reclaim space, remove the `package-archives/v1` directory while ACR is idle. The next apply can rebuild it from verified downloads. There is no in-place conversion of old or unknown cache versions.
 
 ## Rollback holds
 

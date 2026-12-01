@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -689,92 +688,46 @@ func TestClaimRetirementPreservesReplacementAndJournal(t *testing.T) {
 	}
 }
 
-// Run real mutation callers across the old unlock/unlink window. The pipe-like
-// channels hold B in AfterEdit while A finishes Close and C attempts mutation.
+// The outer claim must cover acquisition through retirement of the transient
+// claim, including the point where .lock no longer exists.
 func TestClaimProductionCallersNeverOverlap(t *testing.T) {
-	for _, schedule := range []string{"release", "failed-creator"} {
+	for _, schedule := range []string{"acquire", "release"} {
 		t.Run(schedule, func(t *testing.T) { testClaimProductionSchedule(t, schedule) })
 	}
 }
 
 func testClaimProductionSchedule(t *testing.T, schedule string) {
 	project := t.TempDir()
-	edit := func(name string) FileTransactionEdit {
-		if err := os.WriteFile(filepath.Join(project, name), []byte("before\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return FileTransactionEdit{Path: name, Operation: "splice", Before: []byte("before\n"), After: []byte("after\n"), BeforeMode: 0o600, AfterMode: 0o600}
+	const name = "note.md"
+	if err := os.WriteFile(filepath.Join(project, name), []byte("before\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	bEdit, cEdit := edit("b.md"), edit("c.md")
-	entered := make(chan struct{})
-	resume := make(chan struct{})
-	finished := make(chan error, 1)
-	var active atomic.Int32
-	var overlap atomic.Bool
+	edits := []FileTransactionEdit{{Path: name, Operation: "splice", Before: []byte("before\n"), After: []byte("after\n"), BeforeMode: 0o600, AfterMode: 0o600}}
 	ops := defaultTransactionClaimOps()
-	startSuccessor := func() {
-		go func() {
-			signalled := false
-			err := ApplyFileTransactionWithHooks(project, []FileTransactionEdit{bEdit}, nil, FileTransactionHooks{
-				TransactionID: func() (string, error) { return "successor-b", nil },
-				AfterEdit: func(int, FileTransactionEdit) error {
-					if active.Add(1) != 1 {
-						overlap.Store(true)
-					}
-					close(entered)
-					signalled = true
-					<-resume
-					active.Add(-1)
-					return nil
-				},
-			})
-			if !signalled {
-				close(entered)
-			}
-			finished <- err
-		}()
-		<-entered
-	}
+	var contenderErr error
 	ops.flock = func(fd, operation int) error {
-		if schedule == "failed-creator" && operation != syscall.LOCK_UN {
-			startSuccessor()
-		}
 		if err := syscall.Flock(fd, operation); err != nil {
 			return err
 		}
-		if schedule == "release" && operation == syscall.LOCK_UN {
-			startSuccessor()
+		if (schedule == "release") == (operation == syscall.LOCK_UN) {
+			contenderErr = ApplyFileTransaction(project, edits)
 		}
 		return nil
 	}
 	engine := newEngine(newPlanner(fakeGitInspector{}))
 	engine.claimOps = &ops
-	_, holderErr := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, nil)
-	cErr := ApplyFileTransactionWithHooks(project, []FileTransactionEdit{cEdit}, nil, FileTransactionHooks{
-		TransactionID: func() (string, error) { return "contender-c", nil },
-		BeforeEdit: func(int, FileTransactionEdit) error {
-			if active.Add(1) != 1 {
-				overlap.Store(true)
-			}
-			active.Add(-1)
-			return nil
-		},
-	})
-	close(resume)
-	bErr := <-finished
+	if _, err := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, nil); err != nil {
+		t.Fatal(err)
+	}
 	var busy *TransactionBusyError
-	holderOK := holderErr == nil
-	if schedule == "failed-creator" {
-		holderOK = errors.As(holderErr, &busy)
+	if !errors.As(contenderErr, &busy) || readFile(t, project, name) != "before\n" {
+		t.Fatalf("competing transaction did not preserve the file: %v", contenderErr)
 	}
-	if !holderOK || bErr != nil || !errors.As(cErr, &busy) || overlap.Load() {
-		t.Fatalf("mutation overlap=%v holder=%v successor=%v contender=%v", overlap.Load(), holderErr, bErr, cErr)
+	if err := ApplyFileTransaction(project, edits); err != nil {
+		t.Fatal(err)
 	}
-	if got := readFile(t, project, "b.md"); got != "after\n" {
+	if got := readFile(t, project, name); got != "after\n" {
 		t.Fatalf("successor not applied: %q", got)
-	}
-	if got := readFile(t, project, "c.md"); got != "before\n" {
-		t.Fatalf("contender mutated: %q", got)
 	}
 }
 

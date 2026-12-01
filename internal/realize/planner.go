@@ -45,7 +45,7 @@ func (planner *Planner) Plan(projectDirectory string, current Ledger, intents []
 	return planner.plan(context.Background(), root, current, Ledger{}, intents, nil, retained...)
 }
 
-func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current, applied Ledger, intents []Intent, claim *transactionClaim, retained ...Ledger) (Plan, error) {
+func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current, applied Ledger, intents []Intent, exclusion *gitExclusionClaim, retained ...Ledger) (Plan, error) {
 	current = canonicalLedger(current)
 	if err := ValidateLedger(current); err != nil {
 		return Plan{}, err
@@ -53,10 +53,6 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	retainedLedger, err := resolveRetained(retained)
 	if err != nil {
 		return Plan{}, err
-	}
-	var exclusion *gitExclusionClaim
-	if claim != nil {
-		exclusion = &claim.exclusion
 	}
 	comparison, _, err := RootComparisonLedger(projectRoot, current, applied)
 	if err != nil {

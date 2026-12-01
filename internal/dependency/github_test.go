@@ -427,7 +427,16 @@ func TestGitHubClientForwardsAuthenticationToTrustedArchiveRedirect(t *testing.T
 	client.token = token
 	client.tokenOnce.Do(func() {})
 
-	contents, err := client.DownloadArchive(context.Background(), Repository{Owner: "owner", Name: "plugin"}, strings.Repeat("a", 40))
+	repository, commit := Repository{Owner: "owner", Name: "plugin"}, strings.Repeat("a", 40)
+	if !client.ArchiveAccessible(context.Background(), repository, commit) {
+		t.Fatal("archive access check did not accept a trusted redirect")
+	}
+	select {
+	case <-archiveAuthorization:
+		t.Fatal("archive access check fetched the payload")
+	default:
+	}
+	contents, err := client.DownloadArchive(context.Background(), repository, commit)
 	if err != nil {
 		t.Fatalf("DownloadArchive() error = %v", err)
 	}
@@ -457,7 +466,11 @@ func TestGitHubClientRejectsUntrustedArchiveRedirect(t *testing.T) {
 	client.token = "placeholder"
 	client.tokenOnce.Do(func() {})
 
-	_, err := client.DownloadArchive(context.Background(), Repository{Owner: "owner", Name: "plugin"}, strings.Repeat("a", 40))
+	repository, commit := Repository{Owner: "owner", Name: "plugin"}, strings.Repeat("a", 40)
+	if client.ArchiveAccessible(context.Background(), repository, commit) {
+		t.Fatal("archive access check accepted an untrusted redirect")
+	}
+	_, err := client.DownloadArchive(context.Background(), repository, commit)
 	if err == nil || !strings.Contains(err.Error(), "untrusted origin") {
 		t.Fatalf("DownloadArchive() error = %v, want untrusted-origin rejection", err)
 	}
@@ -465,6 +478,38 @@ func TestGitHubClientRejectsUntrustedArchiveRedirect(t *testing.T) {
 	case <-archiveRequest:
 		t.Fatal("untrusted archive server received redirected request")
 	default:
+	}
+}
+
+func TestGitHubArchiveAccessUsesCurrentCredential(t *testing.T) {
+	t.Parallel()
+	const commit, authorization = "aabbccddaabbccddaabbccddaabbccddaabbccdd", "Bearer placeholder"
+	archive := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("archive access check fetched the payload")
+	}))
+	defer archive.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/repos/owner/plugin/tarball/"+commit {
+			t.Errorf("unexpected archive request: %s %s", request.Method, request.URL.Path)
+		}
+		if request.Header.Get("Authorization") != authorization {
+			http.NotFound(writer, request)
+			return
+		}
+		http.Redirect(writer, request, archive.URL+"/owner/plugin/tar.gz/"+commit, http.StatusFound)
+	}))
+	defer server.Close()
+	repository := Repository{Owner: "owner", Name: "plugin"}
+	for _, test := range []struct {
+		token string
+		want  bool
+	}{{"placeholder", true}, {"unrecognized", false}} {
+		client := newGitHubClient(server.URL, server.Client())
+		client.trustedArchiveOrigins[archive.URL] = struct{}{}
+		client.tokenProvider = func(context.Context) string { return test.token }
+		if got := client.ArchiveAccessible(context.Background(), repository, commit); got != test.want {
+			t.Errorf("archive access check = %t, want %t", got, test.want)
+		}
 	}
 }
 

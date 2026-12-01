@@ -162,11 +162,26 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if service.github == nil || service.resolver == nil || service.realizer == nil {
 		return migrate.MigrationReport{}, errors.New("migration service requires a GitHub resolver")
 	}
+	ctx = dependency.WithPackageCache(ctx, projectDirectory, !options.DryRun && !options.Finalize)
+	var project *realize.ProjectClaim
 	if !options.DryRun {
-		if err := dependency.AuthorizePendingLocalRecovery(projectDirectory); err != nil {
-			return migrate.MigrationReport{}, err
+		if !options.Finalize {
+			project, err = realize.ClaimProject(projectDirectory)
+			if err != nil {
+				return migrate.MigrationReport{}, err
+			}
+			defer func() { err = errors.Join(err, project.Close()) }()
+			if err := dependency.AuthorizePendingRootRecovery(project.Root()); err != nil {
+				return migrate.MigrationReport{}, err
+			}
+			_, err = project.Recover(ctx)
+		} else {
+			if err := dependency.AuthorizePendingLocalRecovery(projectDirectory); err != nil {
+				return migrate.MigrationReport{}, err
+			}
+			err = realize.RecoverTransactions(ctx, projectDirectory)
 		}
-		if err := realize.RecoverTransactions(ctx, projectDirectory); err != nil {
+		if err != nil {
 			return migrate.MigrationReport{}, err
 		}
 	}
@@ -509,9 +524,9 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		var installs []realize.VendorTreeInstall
 		var retirements []realize.VendorTreeRetirement
 		var legacyNotes []migrate.CoexistenceNote
-		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, projectDirectory, existing, desired, desired.Project.Agents, func() (realize.VendorTreeChanges, error) {
-			// Recovery or a rival apply can install, retire or restore trees
-			// before this claim, so every tree change is planned here.
+		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, project, existing, desired, desired.Project.Agents, func() (realize.VendorTreeChanges, error) {
+			// Observe live installs and retirements after recovery, so even
+			// vendor-only work goes through a transaction.
 			var err error
 			if installs, err = planVendorInstalls(projectDirectory, vendorPlans); err != nil {
 				return realize.VendorTreeChanges{}, classifyVendorError(err)
@@ -533,6 +548,10 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report.DryRun = false
 		report.Wrote = len(installs) != 0 || len(retirements) != 0 || applied.Plan.HasChanges()
 		if len(superseded) != 0 && !options.VendorUnmapped {
+			// Legacy supersede and its compensating restore own separate claims.
+			if err := project.Close(); err != nil {
+				return migrate.MigrationReport{}, err
+			}
 			if err := service.removeVendors(projectDirectory, superseded); err != nil {
 				live, restoreErr := dependency.LoadState(projectDirectory)
 				if restoreErr == nil {

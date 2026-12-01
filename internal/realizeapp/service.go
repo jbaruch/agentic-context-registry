@@ -104,7 +104,7 @@ func (service *Service) Run(ctx context.Context, projectDirectory string, select
 	return service.run(ctx, projectDirectory, selected, mode, false)
 }
 
-func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track bool) (Result, error) {
+func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track bool) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
@@ -113,8 +113,15 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
+	ctx = dependency.WithPackageCache(ctx, root.Name(), mode == realize.ModeApply)
 	var rolledBack bool
+	var project *realize.ProjectClaim
 	if mode == realize.ModeApply {
+		project, err = realize.ClaimRootProject(root)
+		if err != nil {
+			return Result{}, err
+		}
+		defer func() { err = errors.Join(err, project.Close()) }()
 		// Check live and recovered local rows before recovery creates even its
 		// claim paths, including individually readable but inconsistent state.
 		if err := dependency.AuthorizeRootRecovery(root); err != nil {
@@ -141,7 +148,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 				}
 			}
 		}
-		rolledBack, err = realize.RecoverRootTransactions(ctx, root)
+		rolledBack, err = project.Recover(ctx)
 		if err != nil {
 			return Result{RolledBack: rolledBack}, err
 		}
@@ -154,7 +161,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err := service.runRootStateFrom(ctx, root, state, desired, selected, mode, true, nil)
+	result, err = service.runRootStateFrom(ctx, root, state, desired, selected, mode, true, project, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -174,39 +181,39 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, true, nil)
+	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, true, nil, nil)
 }
 
 // RunStateFrom realizes desired state derived from expected project state. In
 // apply mode expected is re-read under the mutation claim before the journal
 // accepts current state files as its before-image.
 func (service *Service) RunStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode) (Result, error) {
-	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, mode, true, nil)
+	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, mode, true)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
-// packages it declares in the same journal. planVendors observes the project
-// under the mutation claim, after recovery.
-func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, realize.ModeApply, true, planVendors)
+// packages it declares in the same journal. The claim has guarded preparation
+// since before recovery. planVendors observes the live project under it.
+func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
+	return service.runRootStateFrom(ctx, project.Root(), expected, state, selected, realize.ModeApply, true, project, planVendors)
 }
 
 // RestoreStateFrom restores native outputs and dependency state after a prior
 // successful realization. Checkout-local evidence is left untouched.
 func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string) (Result, error) {
-	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, realize.ModeApply, false, nil)
+	return service.runStateFrom(ctx, projectDirectory, expected, state, selected, realize.ModeApply, false)
 }
 
-func (service *Service) runStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+func (service *Service) runStateFrom(ctx context.Context, projectDirectory string, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
 	}
 	defer root.Close()
-	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, maintainApplied, planVendors)
+	return service.runRootStateFrom(ctx, root, expected, state, selected, mode, maintainApplied, nil, nil)
 }
 
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -522,26 +529,27 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err != nil {
 			return nil, err
 		}
+		nextState := state
 		completeTracked := tracked && len(selected) == 0 && maintainApplied
 		if completeTracked || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
 				return nil, err
 			}
-			state.Lock.Realization = encoded
+			nextState.Lock.Realization = encoded
 		}
 		if persistPolicy {
-			state.Project.Freshness = string(policy)
+			nextState.Project.Freshness = string(policy)
 		}
 		if completeTracked {
-			state.Lock.RealizationHash, err = realizationHash(state, merged)
+			nextState.Lock.RealizationHash, err = realizationHash(nextState, merged)
 			if err != nil {
 				return nil, err
 			}
 		} else if !tracked {
-			state.Lock.RealizationHash = ""
+			nextState.Lock.RealizationHash = ""
 		}
-		projectData, lockData, err := service.marshalState(state)
+		projectData, lockData, err := service.marshalState(nextState)
 		if err != nil {
 			return nil, err
 		}
@@ -561,7 +569,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}},
 		), nil
 	}
-	plan, runErr := service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, planVendors, carried)
+	var plan realize.Plan
+	var runErr error
+	if project != nil {
+		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
+	} else {
+		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
 	operations := plan.Operations[:0]

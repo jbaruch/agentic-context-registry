@@ -239,10 +239,17 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 
 // WriteState writes stable YAML for both requested and locked dependency state.
 func WriteState(root string, state State) error {
-	return writeStateWith(root, state, func(root *os.Root, filename string, contents []byte, mode os.FileMode) (bool, error) {
-		err := writeFileAtomic(root, filename, contents, mode)
-		return err == nil, err
-	})
+	return writeStateWith(root, state, replaceStateFile)
+}
+
+// WriteRootState writes both state files while the caller holds the project claim.
+func WriteRootState(root *os.Root, state State) error {
+	return writeRootStateWith(root, state, replaceStateFile)
+}
+
+func replaceStateFile(root *os.Root, filename string, contents []byte, mode os.FileMode) (bool, error) {
+	err := writeFileAtomic(root, filename, contents, mode)
+	return err == nil, err
 }
 
 // MarshalState validates, normalizes, sorts, and encodes both state files.
@@ -270,16 +277,23 @@ func MarshalState(state State) ([]byte, []byte, error) {
 	return projectData, lockData, nil
 }
 
-func writeStateWith(root string, state State, writer stateFileWriter) error {
+func writeStateWith(root string, state State, writer stateFileWriter) (err error) {
+	claim, err := realize.ClaimProject(root)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	return writeRootStateWith(claim.Root(), state, writer)
+}
+
+func writeRootStateWith(projectRoot *os.Root, state State, writer stateFileWriter) error {
 	projectData, lockData, err := MarshalState(state)
 	if err != nil {
 		return err
 	}
-	projectRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return realize.WrapProjectAccessError("open project directory to write dependency state", err)
+	if err := realize.VerifyProjectRoot(projectRoot); err != nil {
+		return err
 	}
-	defer projectRoot.Close()
 	agentsDirectoryExisted, err := validateStateDirectory(projectRoot)
 	if err != nil {
 		return err

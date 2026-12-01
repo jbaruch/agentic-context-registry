@@ -33,6 +33,12 @@ type integrationGitHub struct {
 	downloadCalls int
 }
 
+type cacheIntegrationGitHub struct{ *integrationGitHub }
+
+func (github cacheIntegrationGitHub) ArchiveAccessible(_ context.Context, _ dependency.Repository, commit string) bool {
+	return commit == github.commit
+}
+
 func (github *integrationGitHub) LatestRelease(context.Context, dependency.Repository) (dependency.Release, error) {
 	github.latestCalls++
 	return github.release, nil
@@ -261,6 +267,7 @@ func TestFinalizationRetainsUnsupportedConfiguration(t *testing.T) {
 }
 
 func TestCoexistenceKeepsTesslBytes(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", filepath.Join(t.TempDir(), "cache"))
 	project := seedConsumer(t)
 	before := tesslSurface(t, project)
 	commit := strings.Repeat("a", 40)
@@ -272,7 +279,7 @@ func TestCoexistenceKeepsTesslBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := newService(github)
+	service := newService(cacheIntegrationGitHub{github})
 	report, err := service.Migrate(context.Background(), project, Options{CLIMappings: mappings})
 	if err != nil {
 		t.Fatal(err)
@@ -302,15 +309,46 @@ func TestCoexistenceKeepsTesslBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	latestCalls, resolveCalls, downloadCalls := github.latestCalls, github.resolveCalls, github.downloadCalls
-	second, err := service.Migrate(context.Background(), project, Options{CLIMappings: mappings})
+	projectTree := hashTreeWithModes(t, project)
+	second, err := newService(cacheIntegrationGitHub{github}).Migrate(context.Background(), project, Options{CLIMappings: mappings})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Wrote || github.latestCalls != latestCalls || github.resolveCalls != resolveCalls || github.downloadCalls != downloadCalls+3 {
-		t.Fatalf("second apply = %#v, calls latest=%d resolve=%d download=%d; want no mutable resolution and three immutable materializations", second, github.latestCalls-latestCalls, github.resolveCalls-resolveCalls, github.downloadCalls-downloadCalls)
+	if second.Wrote || github.latestCalls != latestCalls || github.resolveCalls != resolveCalls || github.downloadCalls != downloadCalls {
+		t.Fatalf("second apply wrote=%t, calls latest=%d resolve=%d download=%d; want no writes, mutable resolution or downloads", second.Wrote, github.latestCalls-latestCalls, github.resolveCalls-resolveCalls, github.downloadCalls-downloadCalls)
+	}
+	if after := hashTreeWithModes(t, project); !mapsEqual(projectTree, after) {
+		t.Fatal("converged apply changed the project tree")
 	}
 	assertFileBytes(t, filepath.Join(project, dependency.ProjectFilename), projectBytes)
 	assertFileBytes(t, filepath.Join(project, dependency.LockFilename), lockBytes)
+
+	cacheTree := hashTreeWithModes(t, os.Getenv("ACR_STATE_HOME"))
+	readOnly := newService(cacheIntegrationGitHub{github})
+	if _, err := readOnly.Migrate(context.Background(), project, Options{CLIMappings: mappings, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeCheck} {
+		if _, err := readOnly.realizer.Run(context.Background(), project, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := hashTreeWithModes(t, os.Getenv("ACR_STATE_HOME")); !mapsEqual(cacheTree, after) || github.downloadCalls != downloadCalls {
+		t.Fatal("warm previews or check changed the cache or downloaded an archive")
+	}
+
+	t.Setenv("ACR_STATE_HOME", filepath.Join(t.TempDir(), "missing-cache"))
+	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeCheck} {
+		if _, err := readOnly.realizer.Run(context.Background(), project, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(os.Getenv("ACR_STATE_HOME")); !errors.Is(err, os.ErrNotExist) || github.downloadCalls != downloadCalls+2 {
+		t.Fatalf("cold realization previews: cache stat=%v, downloads=%d, want no cache and two downloads", err, github.downloadCalls-downloadCalls)
+	}
+	if after := hashTreeWithModes(t, project); !mapsEqual(projectTree, after) {
+		t.Fatal("previews or check changed the project tree")
+	}
 }
 
 func TestAcrCodexTableAppendsAfterTesslTrustIndices(t *testing.T) {
@@ -403,16 +441,21 @@ func ownershipNames(records []migrate.OwnershipRecord, path string) bool {
 }
 
 func TestMigrateDryRunWritesNothing(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "missing-cache")
+	t.Setenv("ACR_STATE_HOME", cacheRoot)
 	project := seedConsumer(t)
 	before := hashTree(t, project)
 	github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("c", 40), archive: migrationPackageArchive(t)}
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
+	application := &Application{service: newService(cacheIntegrationGitHub{github}), fallback: cli.UnavailableApplication{}}
 	stdout, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--dry-run", "--json", "--project", project, "--map", "example/alpha=github:example/alpha@latest")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"dryRun":true`) || !strings.Contains(stdout, `"wrote":false`) {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
 	if after := hashTree(t, project); !mapsEqual(before, after) {
 		t.Fatalf("dry-run changed tree\nbefore=%v\nafter=%v", before, after)
+	}
+	if _, err := os.Stat(cacheRoot); !errors.Is(err, os.ErrNotExist) || github.downloadCalls == 0 {
+		t.Fatalf("cold migration preview cache stat=%v downloads=%d, want no cache and a download", err, github.downloadCalls)
 	}
 }
 

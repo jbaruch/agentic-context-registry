@@ -35,7 +35,10 @@ type gitExclusionClaim struct {
 	layout     gitLayout
 	hasJournal bool
 	preparing  *gitExclusionFence
+	probeOnly  bool
 }
+
+var errGitExclusionNeedsRecovery = errors.New("Git exclusion fence needs guarded handling")
 
 type gitExclusionFence struct {
 	SchemaVersion int                  `json:"schema_version"`
@@ -105,11 +108,7 @@ func (claim *gitExclusionClaim) lock(project *os.Root, layout gitLayout) error {
 		return errors.Join(gitMetadata("open Git exclusion claim", gitExclude, "", err), root.Close())
 	}
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		var lockErr error = &TransactionLockUnavailableError{Path: gitExclusionMetadata, Err: err}
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			lockErr = &TransactionBusyError{Path: gitExclusionMetadata}
-		}
-		return errors.Join(lockErr, dir.Close(), root.Close())
+		return errors.Join(transactionLockError(gitExclusionMetadata, err), dir.Close(), root.Close())
 	}
 	if err := layout.verifyExclusion(project, root); err != nil {
 		return errors.Join(err, dir.Close(), root.Close())
@@ -193,6 +192,12 @@ func (claim *gitExclusionClaim) acquire(ctx context.Context, project *os.Root, l
 	alreadyHeld := claim.root != nil
 	if err := claim.lock(project, layout); err != nil || alreadyHeld {
 		return err
+	}
+	if claim.probeOnly {
+		if _, err := claim.root.Lstat(gitExclusionJournal); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return errGitExclusionNeedsRecovery
 	}
 	fence, snapshot, err := readGitExclusionFence(claim.root)
 	if err != nil {

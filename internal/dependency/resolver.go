@@ -179,7 +179,7 @@ func (resolver *Resolver) warnIgnoredReleaseMetadata(tag, reason string) error {
 	return nil
 }
 
-// VerifyLocked downloads an immutable locked commit without resolving a tag or
+// VerifyLocked materializes an immutable locked commit without resolving a tag or
 // release and verifies both its package version and canonical content hash.
 func (resolver *Resolver) VerifyLocked(ctx context.Context, locked LockedDependency) error {
 	_, cleanup, err := resolver.MaterializeLocked(ctx, locked)
@@ -196,9 +196,9 @@ type MaterializedPackage struct {
 	Manifest manifest.Manifest
 }
 
-// MaterializeLocked downloads and verifies one lock without consulting
+// MaterializeLocked retrieves and verifies one lock without consulting
 // mutable release metadata. The caller must invoke cleanup after rendering.
-func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (result MaterializedPackage, cleanup func() error, err error) {
+func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	if locked.Kind == ResolutionLocal {
 		return MaterializedPackage{}, nil, fmt.Errorf("local dependency %s requires its owning project root", locked.Source)
 	}
@@ -212,10 +212,32 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 	if len(locked.Commit) != 40 || !isCommitRequest(locked.Commit) {
 		return MaterializedPackage{}, nil, fmt.Errorf("locked commit %q for %s is invalid; run 'acr install' to regenerate %s", locked.Commit, locked.Source, LockFilename)
 	}
+	cache, enabled := ctx.Value(archiveCacheContextKey{}).(archiveCache)
+	access, canCheck := resolver.github.(interface {
+		ArchiveAccessible(context.Context, Repository, string) bool
+	})
+	useCache := enabled && canCheck && contentHashPattern.MatchString(locked.ContentHash)
+	var key archiveKey
+	if useCache {
+		key = lockedArchiveKey(repository, locked)
+		if archive := cache.read(key); archive != nil && access.ArchiveAccessible(ctx, repository, locked.Commit) {
+			if result, cleanup, err := materializeVerifiedLock(archive, repository, locked); err == nil {
+				return result, cleanup, nil
+			}
+		}
+	}
 	archive, err := resolver.github.DownloadArchive(ctx, repository, locked.Commit)
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
+	result, cleanup, err := materializeVerifiedLock(archive, repository, locked)
+	if err == nil && useCache && cache.populate {
+		cache.publish(key, archive)
+	}
+	return result, cleanup, err
+}
+
+func materializeVerifiedLock(archive []byte, repository Repository, locked LockedDependency) (result MaterializedPackage, cleanup func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
 		return MaterializedPackage{}, nil, fmt.Errorf("create package materialization directory: %w; verify temporary storage is writable and retry", diagnostic.OpaqueError(err))

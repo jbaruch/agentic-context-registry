@@ -16,6 +16,37 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestDirectStateWriterRespectsProjectClaim(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "project")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	state := State{Project: Project{SchemaVersion: CurrentSchemaVersion}, Lock: Lockfile{SchemaVersion: CurrentSchemaVersion}}
+	claim, err := realize.ClaimProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := claim.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var busy *realize.TransactionBusyError
+	if err := WriteState(alias, state); !errors.As(err, &busy) {
+		t.Fatalf("write through alias while project is claimed: %v", err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("refused writer left entries %v: %v", entries, err)
+	}
+	if err := claim.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteState(alias, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStateRoundTripIsDeterministicAndPreservesExtensions(t *testing.T) {
 	t.Parallel()
 

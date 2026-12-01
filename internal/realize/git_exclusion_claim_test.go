@@ -301,6 +301,24 @@ func testGitExclusionCrashRecovery(t *testing.T, move, boundary string) {
 		if err := apply(beta, &betaLedger); !errors.As(err, &busy) || !strings.Contains(err.Error(), "pending journal") {
 			t.Fatalf("sibling realize returned %v, want recoverable exclusion contention", err)
 		}
+		claim, err := ClaimProject(prior)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := claim.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		if _, err := claim.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, err = NewEngine().ApplyClaimed(t.Context(), claim, priorLedger, Ledger{}, []Intent{intent}, func(Ledger) ([]StateFile, error) {
+			return nil, nil
+		}, nil)
+		if !errors.As(err, &busy) || !strings.Contains(err.Error(), "pending journal") {
+			t.Fatalf("converged sibling returned %v, want recoverable exclusion contention", err)
+		}
 		if got := readFile(t, worktree, gitExcludePath); got != crashed || len(betaLedger.Targets) != 0 {
 			t.Fatalf("refused sibling changed the exclusion or ledger: %q, %+v", got, betaLedger)
 		}

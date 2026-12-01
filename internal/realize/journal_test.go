@@ -533,7 +533,7 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 				Path: test.target, AfterExists: true, AfterHash: contentHash([]byte(current)), AfterMode: 0o644,
 			}}}, nil)
 			before := treeSnapshot(t, root)
-			release, err := ClaimSetupMutation(root, test.track)
+			_, release, err := ClaimSetupMutation(root, test.track)
 			if test.refuse {
 				var conflict *RecoveryConflictError
 				if !errors.As(err, &conflict) || conflict.ID != "interrupted" || !strings.Contains(err.Error(), test.target) {
@@ -566,7 +566,7 @@ func TestClaimSetupMutationRechecksAfterClaim(t *testing.T) {
 		}
 		return syscall.Flock(fd, how)
 	}
-	release, err := claimSetupMutation(root, false, &ops)
+	_, release, err := claimSetupMutation(root, false, &ops)
 	if release != nil {
 		if err := release(); err != nil {
 			t.Fatal(err)
@@ -603,7 +603,7 @@ func TestUnsupportedJournalVersionFailsClosed(t *testing.T) {
 			if !errors.As(err, &unsupported) {
 				t.Fatalf("error = %v, want UnsupportedJournalVersionError", err)
 			}
-			if _, err := ClaimSetupMutation(project, false); !errors.As(err, &unsupported) {
+			if _, _, err := ClaimSetupMutation(project, false); !errors.As(err, &unsupported) {
 				t.Fatalf("setup error = %v, want UnsupportedJournalVersionError", err)
 			}
 			stored, readErr := os.ReadFile(filepath.Join(journal, journalManifestFilename))

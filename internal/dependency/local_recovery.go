@@ -50,6 +50,11 @@ func AuthorizeRootRecovery(root *os.Root) error {
 	return authorizeRootRecovery(root, false)
 }
 
+// AuthorizePendingRootRecovery checks pending recovery against an already opened checkout.
+func AuthorizePendingRootRecovery(root *os.Root) error {
+	return authorizeRootRecovery(root, true)
+}
+
 func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 	// Machine-local grants use the project's canonical name. Check the
 	// binding after reading them and before the caller can act on the result.
