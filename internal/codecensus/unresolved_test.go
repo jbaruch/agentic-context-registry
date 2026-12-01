@@ -239,3 +239,30 @@ package sample
 		}
 	}
 }
+
+func TestUnresolvedAlternativeReachesCapturedCallee(t *testing.T) {
+	const source = `package sample
+type Error struct{Code string}
+func emit(opaque bool) Error {
+ seed := "first"
+ chosen := func(arg string) Error {
+  _ = seed
+  return Error{Code:arg}
+ }
+ _ = chosen("first")
+ if opaque { chosen = []func(string) Error{chosen}[0] }
+ return chosen("second")
+}`
+	dir := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(dir, "go.mod"), "module unresolvedcapture\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(dir, "source.go"), source)
+	returnedResultsRuntime(t, dir, `if got:=emit(true).Code;got!="second"{t.Fatal(got)}`)
+	const path = "moved/unresolved_capture.go"
+	got, err := Analyze([]Source{{Package: "sample", Filename: path, Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Error", Field: "Code", Namespace: "refusal", Registered: []string{"first", "second"}},
+	})
+	want := fmt.Sprintf("%s:%d: refusal: cannot prove code expression; use a constant or a supported assignment flow", path, sourceLine(source, `chosen("second")`))
+	if err != nil || !reflect.DeepEqual(got.Codes["refusal"], []string{"first", "second"}) || !reflect.DeepEqual(diagnosticStrings(got), []string{want}) {
+		t.Fatalf("got %v (%v), want first and second with %s", got, err, want)
+	}
+}

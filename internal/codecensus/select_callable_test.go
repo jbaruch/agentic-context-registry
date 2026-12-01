@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func emit() Notice {
  %[1]s
  %[2]s {
   %[3]s
-  change = %[4]s
+  %[4]s
  }
  return Notice{Code: saved}
 }
@@ -62,11 +63,18 @@ func emit() Notice {
  return 0
  }`, "rsfrsw"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			input := fmt.Sprintf(source, tc.setup, tc.loop, tc.selection, tc.writer)
-			dir := filepath.Join(root, tc.name)
-			writeAssignmentFixture(t, filepath.Join(dir, "source.go"), input)
-			writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), fmt.Sprintf(`package sample
+		for _, wrapped := range []bool{false, true} {
+			name, write := tc.name, "change = "+tc.writer
+			if wrapped {
+				name += "_wrapped"
+				signature, _, _ := strings.Cut(tc.writer, " {")
+				write = fmt.Sprintf("write := %s\n  change = %s { return write() }", tc.writer, signature)
+			}
+			t.Run(name, func(t *testing.T) {
+				input := fmt.Sprintf(source, tc.setup, tc.loop, tc.selection, write)
+				dir := filepath.Join(root, name)
+				writeAssignmentFixture(t, filepath.Join(dir, "source.go"), input)
+				writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), fmt.Sprintf(`package sample
 import ("slices"; "testing")
 func TestRuntime(t *testing.T) {
  saved := emit()
@@ -75,20 +83,21 @@ func TestRuntime(t *testing.T) {
  }
 }
 `, tc.trace))
-			file := "moved/" + tc.name + ".go"
-			got, err := Analyze([]Source{{Package: "sample", Filename: file, Content: []byte(input)}}, nil, []Target{
-				{Package: "sample", Type: "Error", Field: "Code", Namespace: "refusal", Registered: []string{"entry"}},
-				{Package: "sample", Type: "Notice", Field: "Code", Namespace: "notice", Registered: []string{"entry"}},
+				file := "moved/" + name + ".go"
+				got, err := Analyze([]Source{{Package: "sample", Filename: file, Content: []byte(input)}}, nil, []Target{
+					{Package: "sample", Type: "Error", Field: "Code", Namespace: "refusal", Registered: []string{"entry"}},
+					{Package: "sample", Type: "Notice", Field: "Code", Namespace: "notice", Registered: []string{"entry"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := map[string][]string{"refusal": {"entry", "operand_unregistered"}, "notice": {"entry"}}
+				diagnostics := []string{fmt.Sprintf(`%s:%d: refusal: unregistered code "operand_unregistered"`, file, sourceLine(input, `code = "operand_unregistered"`))}
+				if !reflect.DeepEqual(got.Codes, want) || !reflect.DeepEqual(diagnosticStrings(got), diagnostics) {
+					t.Errorf("codes = %v, want %v, diagnostics = %v, want %v", got.Codes, want, got.Diagnostics, diagnostics)
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := map[string][]string{"refusal": {"entry", "operand_unregistered"}, "notice": {"entry"}}
-			diagnostics := []string{fmt.Sprintf(`%s:%d: refusal: unregistered code "operand_unregistered"`, file, sourceLine(input, `code = "operand_unregistered"`))}
-			if !reflect.DeepEqual(got.Codes, want) || !reflect.DeepEqual(diagnosticStrings(got), diagnostics) {
-				t.Errorf("codes = %v, want %v, diagnostics = %v, want %v", got.Codes, want, got.Diagnostics, diagnostics)
-			}
-		})
+		}
 	}
 	pendingWriteRuntime(t, root)
 }
@@ -266,4 +275,260 @@ func TestRuntime(t *testing.T) {
 		t.Errorf("codes = %v, want %v, diagnostics = %v, want %v", got.Codes["refusal"], want, got.Diagnostics, diagnostics)
 	}
 	pendingWriteRuntime(t, root)
+}
+
+func TestSelectDistinctCarriedBindingPairsAgainstRuntime(t *testing.T) {
+	const fixture = `package sample
+type Recent struct{ Code string }
+type Older struct{ Code string }
+func emit() (Recent, Older) {
+ read := func() Recent { return Recent{Code: "entry"} }
+ readOlder := func() Older { return Older{Code: "entry"} }
+ lastRecent := read
+ previousOlder, lastOlder := readOlder, readOlder
+ idle := func() chan int { return nil }
+ writeOlder, write, lastWrite := idle, idle, idle
+ %[3]s
+ %[4]s {
+  %[5]s
+  change := func() chan int { code = "changed"; return nil }
+  read, lastRecent = lastRecent, func() Recent { return Recent{Code: code} }
+  readOlder, previousOlder, lastOlder = previousOlder, lastOlder, func() Older { return Older{Code: code} }
+  writeOlder, write, lastWrite = write, lastWrite, %[1]s
+ }
+ // The older pair keeps the first iteration's cell, the recent pair keeps
+ // the second, and both survive the third allocation at the same declaration.
+ _, _ = writeOlder, write
+ select {
+ case <-%[2]s():
+ default:
+  return read(), readOlder()
+ }
+ panic("unreachable")
+}
+`
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module selectpairs\n\ngo 1.25\n")
+	for _, tc := range []struct {
+		name, writer, callee, changedNamespace string
+		outside, loop, inside                  string
+	}{
+		{"direct_recent", "change", "write", "recent", "", "for range 3", `code := "entry"`},
+		{"direct_older", "change", "writeOlder", "older", "", "for range 3", `code := "entry"`},
+		{"wrapped_recent", "func() chan int { return change() }", "write", "recent", "", "for range 3", `code := "entry"`},
+		{"wrapped_older", "func() chan int { return change() }", "writeOlder", "older", "", "for range 3", `code := "entry"`},
+		{"uninvoked_wrapper", "func() chan int { return change() }", "idle", "", "", "for range 3", `code := "entry"`},
+		{"shared", "func() chan int { return change() }", "write", "both", `code := "entry"`, "for range 3", `code = "entry"`},
+		{"range_define", "func() chan int { return change() }", "writeOlder", "older", "", "for _, code := range []string{\"\",\"\",\"\"}", `code = "entry"`},
+		{"range_assign", "change", "writeOlder", "both", "var code string", "for _, code = range []string{\"\",\"\",\"\"}", `code = "entry"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fmt.Sprintf(fixture, tc.writer, tc.callee, tc.outside, tc.loop, tc.inside)
+			wantRecent, wantOlder := "entry", "entry"
+			if tc.changedNamespace == "recent" || tc.changedNamespace == "both" {
+				wantRecent = "changed"
+			}
+			if tc.changedNamespace == "older" || tc.changedNamespace == "both" {
+				wantOlder = "changed"
+			}
+			dir := filepath.Join(root, tc.name)
+			writeAssignmentFixture(t, filepath.Join(dir, "source.go"), source)
+			writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), fmt.Sprintf(`package sample
+import "testing"
+func TestRuntime(t *testing.T) {
+ a, b := emit()
+ if a.Code != %q || b.Code != %q { t.Fatal(a, b) }
+}
+`, wantRecent, wantOlder))
+			file := "moved/" + tc.name + ".go"
+			got, err := Analyze([]Source{{Package: "sample", Filename: file, Content: []byte(source)}}, nil, []Target{
+				{Package: "sample", Type: "Recent", Field: "Code", Namespace: "recent", Registered: []string{"entry"}},
+				{Package: "sample", Type: "Older", Field: "Code", Namespace: "older", Registered: []string{"entry"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string][]string{"recent": {"entry"}, "older": {"entry"}}
+			var diagnostics []string
+			for _, ns := range []string{"older", "recent"} {
+				if tc.changedNamespace == ns || tc.changedNamespace == "both" {
+					want[ns] = []string{"changed", "entry"}
+					diagnostics = append(diagnostics, fmt.Sprintf(`%s:%d: %s: unregistered code "changed"`, file, sourceLine(source, `code = "changed"`), ns))
+				}
+			}
+			if !reflect.DeepEqual(got.Codes, want) || !reflect.DeepEqual(diagnosticStrings(got), diagnostics) {
+				t.Errorf("codes = %v, want %v, diagnostics = %v, want %v", got.Codes, want, got.Diagnostics, diagnostics)
+			}
+		})
+	}
+	pendingWriteRuntime(t, root)
+}
+
+func TestRangeDestinationTimingAgainstRuntime(t *testing.T) {
+	const source = `package sample
+type Before struct{ Code string }
+type Destination struct{ Code string }
+type Body struct{ Code string }
+var trace string
+func emit() {
+ code := "entry"
+ values := func() [2]int {
+  trace += "R"
+  _ = Before{Code:code}
+  code = "range_value"
+  return [2]int{}
+ }
+ index := func() int {
+  trace += "L"
+  _ = Destination{Code:code}
+  code = "destination_run"
+  return 0
+ }
+ var slots [1]int
+ for slots[index()] = range values() {
+  trace += "B"
+  _ = Body{Code:code}
+  code = "next_iteration"
+ }
+ // len is constant and there is no second iteration variable. The
+ // aggregate is not evaluated and must not emit a Before vocabulary fact.
+ for _ = range [1]Before{{Code:"not_evaluated"}} {}
+}`
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module rangetiming\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(root, "source.go"), source)
+	writeAssignmentFixture(t, filepath.Join(root, "source_test.go"), `package sample
+import "testing"
+func TestRuntime(t *testing.T) {
+ emit()
+ if trace!="RLBLB" {t.Fatal(trace)}
+}
+`)
+	pendingWriteRuntime(t, root)
+	got, err := Analyze([]Source{{Package: "sample", Filename: "moved/range_timing.go", Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Before", Field: "Code", Namespace: "before", Registered: []string{"entry"}},
+		{Package: "sample", Type: "Destination", Field: "Code", Namespace: "destination", Registered: []string{"entry", "next_iteration", "range_value"}},
+		{Package: "sample", Type: "Body", Field: "Code", Namespace: "body", Registered: []string{"destination_run", "entry", "next_iteration", "range_value"}},
+	})
+	want := map[string][]string{"before": {"entry"}, "destination": {"entry", "next_iteration", "range_value"}, "body": {"destination_run", "entry", "next_iteration", "range_value"}}
+	if err != nil || !reflect.DeepEqual(got.Codes, want) || len(got.Diagnostics) != 0 {
+		t.Fatalf("got %v (%v), want %v and no diagnostics", got, err, want)
+	}
+}
+
+func TestSelectRepeatedCaptureTailKeepsIndependentCell(t *testing.T) {
+	const source = `package sample
+type Deep struct{ Code string }
+type Isolated struct{ Code string }
+func emit() Isolated {
+ head := func() {}
+ isolated := func() Isolated { return Isolated{Code:"entry"} }
+ for i:=range 7 {
+  code := "entry"
+  if i==0 {
+   isolated=func() Isolated{return Isolated{Code:code}}
+   continue
+  }
+  prev:=head
+  head=func(){
+   prev()
+   code="tail_changed"
+   _=Deep{Code:code}
+  }
+ }
+ select {
+ case <-func() chan int { head(); return nil }():
+ default:
+ }
+ return isolated()
+}`
+	root := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(root, "go.mod"), "module capturetail\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(root, "source.go"), source)
+	writeAssignmentFixture(t, filepath.Join(root, "source_test.go"), `package sample
+import "testing"
+func TestRuntime(t *testing.T) {if got:=emit().Code;got!="entry"{t.Fatal(got)}}
+`)
+	pendingWriteRuntime(t, root)
+	const path = "moved/repeated_capture.go"
+	got, err := Analyze([]Source{{Package: "sample", Filename: path, Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Deep", Field: "Code", Namespace: "deep", Registered: []string{"entry"}},
+		{Package: "sample", Type: "Isolated", Field: "Code", Namespace: "isolated", Registered: []string{"entry"}},
+	})
+	want := map[string][]string{"deep": {"entry", "tail_changed"}, "isolated": {"entry"}}
+	diagnostic := fmt.Sprintf(`%s:%d: deep: unregistered code "tail_changed"`, path, sourceLine(source, `code="tail_changed"`))
+	if err != nil || !reflect.DeepEqual(got.Codes, want) || !reflect.DeepEqual(diagnosticStrings(got), []string{diagnostic}) {
+		t.Fatalf("got %v (%v), want %v with %s", got, err, want, diagnostic)
+	}
+}
+
+func TestUnresolvedCallbackRetainsEscapedCell(t *testing.T) {
+	const source = `package sample
+type Output struct{Code string}
+var observed Output
+type Saver interface{Save(func())}
+func setup(s Saver) {
+ code:="entry"
+ s.Save(func(){observed=Output{Code:code}})
+ code="after_escape"
+}`
+	dir := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(dir, "go.mod"), "module callbackescape\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(dir, "source.go"), source)
+	writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), `package sample
+import "testing"
+type SaveFunc func(func())
+func (f SaveFunc) Save(cb func()){f(cb)}
+func TestRuntime(t *testing.T){
+ var callback func()
+ setup(SaveFunc(func(f func()){callback=f}))
+ callback()
+ if observed.Code!="after_escape"{t.Fatal(observed)}
+}`)
+	pendingWriteRuntime(t, dir)
+	const path = "moved/callback_escape.go"
+	got, err := Analyze([]Source{{Package: "sample", Filename: path, Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Output", Field: "Code", Namespace: "output", Registered: []string{"entry"}},
+	})
+	want := fmt.Sprintf(`%s:%d: output: unregistered code "after_escape"`, path, sourceLine(source, `code="after_escape"`))
+	if err != nil || !reflect.DeepEqual(got.Codes["output"], []string{"after_escape", "entry"}) || !reflect.DeepEqual(diagnosticStrings(got), []string{want}) {
+		t.Fatalf("got %v (%v), want entry and after_escape with %s", got, err, want)
+	}
+}
+
+func TestDeferredCallKeepsArgumentCopyAndLiveCapture(t *testing.T) {
+	const source = `package sample
+type Early struct{Code string}
+type Live struct{Code string}
+type Copy struct{Code string}
+var live Live
+var copied Copy
+func emit() Early {
+ code:="entry"
+ defer func(arg string){
+  live=Live{Code:code}
+  copied=Copy{Code:arg}
+  code="deferred_write"
+ }(code)
+ code="after_schedule"
+ return Early{Code:code}
+}`
+	dir := t.TempDir()
+	writeAssignmentFixture(t, filepath.Join(dir, "go.mod"), "module deferredcapture\n\ngo 1.25\n")
+	writeAssignmentFixture(t, filepath.Join(dir, "source.go"), source)
+	writeAssignmentFixture(t, filepath.Join(dir, "source_test.go"), `package sample
+import "testing"
+func TestRuntime(t *testing.T){
+ if got:=emit().Code;got!="after_schedule" || live.Code!="after_schedule" || copied.Code!="entry" {t.Fatal(got,live,copied)}
+}`)
+	pendingWriteRuntime(t, dir)
+	got, err := Analyze([]Source{{Package: "sample", Filename: "moved/deferred_capture.go", Content: []byte(source)}}, nil, []Target{
+		{Package: "sample", Type: "Early", Field: "Code", Namespace: "early", Registered: []string{"after_schedule"}},
+		{Package: "sample", Type: "Live", Field: "Code", Namespace: "live", Registered: []string{"after_schedule", "entry"}},
+		{Package: "sample", Type: "Copy", Field: "Code", Namespace: "copy", Registered: []string{"entry"}},
+	})
+	want := map[string][]string{"early": {"after_schedule"}, "live": {"after_schedule", "entry"}, "copy": {"entry"}}
+	if err != nil || !reflect.DeepEqual(got.Codes, want) || len(got.Diagnostics) != 0 {
+		t.Fatalf("got %v (%v), want %v and no diagnostics", got, err, want)
+	}
 }

@@ -6,232 +6,215 @@ import (
 	"go/types"
 )
 
+// Operand groups retain ordinary reads that Go permits to float across
+// sibling calls. Closing a group removes those read references. A copy
+// committed later holds only the evaluated value, not a live cell.
 type operands struct {
-	reads   map[types.Object][]*node
-	effects map[types.Object][]*node
+	id     int
+	temps  []int
+	fields []fieldWrite
+	parent *operands
 }
 
-type localWrite struct {
-	live                  *capture
-	before, value, result *node
+type fieldWrite struct {
+	site, slot int
+	target     *node
 }
 
-type callEffect struct {
-	live  *capture
-	delta *node
+func (b *recording) beginOperands() *operands {
+	g := &operands{id: b.id(), parent: b.group}
+	b.group = g
+	return g
 }
 
-type effectEdge struct {
-	destination, source *node
-}
-
-func (state *capture) visit(enclosing bool, see func(*capture)) {
-	seen := map[*capture]bool{}
-	var walk func(*capture)
-	walk = func(next *capture) {
-		if next == nil || seen[next] {
-			return
+func (b *recording) endOperands(g *operands) {
+	b.group = g.parent
+	b.emit(func(w *workItem, s *flow) {
+		for _, d := range g.fields {
+			w.writeShared(s, d.site, d.target, s.temps[d.slot])
 		}
-		seen[next] = true
-		see(next)
-		for _, parent := range next.parents {
-			walk(parent)
-		}
-		if enclosing {
-			walk(next.enclosing)
-		}
-	}
-	walk(state)
-}
-
-// Resolve membership after walking the bodies, when each loop header has its
-// back edge. Call write deltas are linked by the known-callee fixed point.
-func (c *census) linkCaptures() []map[*types.Signature][]effectEdge {
-	for _, write := range c.localWrites {
-		weak := false
-		write.live.visit(false, func(live *capture) {
-			weak = weak || live.escaped || live.reader != nil
-			if live.reader != nil {
-				live.reader.edges = append(live.reader.edges, write.value)
-			}
-		})
-		if weak {
-			write.result.edges = append(write.result.edges, write.before)
-		}
-	}
-	effects := make([]map[*types.Signature][]effectEdge, len(c.calls))
-	for i, call := range c.calls {
-		for _, effect := range call.effects {
-			effect.live.visit(false, func(live *capture) {
-				if live.reader != nil {
-					live.reader.edges = append(live.reader.edges, effect.delta)
-				}
-			})
-			effect.live.visit(true, func(live *capture) {
-				if writes := live.delayed; writes.function != nil {
-					if effects[i] == nil {
-						effects[i] = map[*types.Signature][]effectEdge{}
-					}
-					effects[i][writes.function] = append(effects[i][writes.function], effectEdge{effect.delta, writes.value})
-				}
-			})
-		}
-	}
-	return effects
-}
-
-// Ordinary reads may float relative to sibling operand calls. Collect the
-// lexical versions those calls can produce, not the live capture summaries.
-func (c *census) beginOperands() func() {
-	outer := c.operands
-	group := &operands{reads: map[types.Object][]*node{}}
-	if outer != nil {
-		group.effects = outer.effects
-	} else {
-		group.effects = map[types.Object][]*node{}
-	}
-	c.operands = group
-	return func() {
-		for obj, reads := range group.reads {
-			for _, read := range reads {
-				read.edges = append(read.edges, group.effects[obj]...)
+		for k, r := range s.reads {
+			if r.group == g.id {
+				delete(s.reads, k)
 			}
 		}
-		c.operands = outer
+		for k := range s.effects {
+			if k[0] == g.id {
+				delete(s.effects, k)
+			}
+		}
+	})
+}
+
+func (s *flow) forget(slots []int) {
+	for _, i := range slots {
+		delete(s.temps, i)
+		delete(s.reads, i)
 	}
 }
 
-func (c *census) readOperand(obj types.Object, current *node) *node {
-	if c.operands == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
-		return current
+func (s *flow) operandEffect(groups []int, id int, v datum) {
+	for _, g := range groups {
+		key := [2]int{g, id}
+		s.effects[key] = joined(s.effects[key], v)
 	}
-	read := join(current)
-	c.operands.reads[obj] = append(c.operands.reads[obj], read)
-	return read
+	for slot, r := range s.reads {
+		if r.cell == id && r.cell != 0 {
+			s.temps[slot] = joined(s.temps[slot], v)
+		}
+	}
 }
 
-func (c *census) setLocal(env *scope, obj types.Object, v *node) {
-	if before := env.values[obj]; c.operands != nil && before != nil && before != v {
-		c.operands.effects[obj] = append(c.operands.effects[obj], before, v)
-	}
-	env.values[obj] = v
+func (b *recording) read(id int, obj types.Object, pos token.Pos) {
+	group := b.group.id
+	unknown := b.unknown(pos)
+	b.emit(func(_ *workItem, s *flow) {
+		v, ok := s.read(obj)
+		if !ok {
+			v = unknown
+		}
+		if cell := s.bindings[obj]; cell != 0 {
+			v = joined(v, s.effects[[2]int{group, cell}])
+			s.reads[id] = floatingRead{group, cell}
+		}
+		s.temps[id] = v
+	})
 }
 
-// assignmentTarget is an evaluated destination, not syntax to revisit. read is
-// the dependency observed while evaluating it; object/field identify supported
-// writes. The graph's shared field summaries keep their existing joins.
+// assignmentTarget represents a destination already evaluated on this edge.
 type assignmentTarget struct {
-	pos     token.Pos
-	object  types.Object
-	field   *node
-	read    *node
-	tracked bool
+	pos                   token.Pos
+	object                types.Object
+	field                 *node
+	read                  int
+	site                  int
+	boxed, fresh, tracked bool
 }
 
-func (c *census) assignmentTarget(lhs ast.Expr, env *scope) assignmentTarget {
+func (b *recording) destination(lhs ast.Expr) assignmentTarget {
 	lhs = ast.Unparen(lhs)
-	target := assignmentTarget{
-		pos:     lhs.Pos(),
-		tracked: isString(c.info.TypeOf(lhs)) || isFunction(c.info.TypeOf(lhs)),
-	}
-	// Even an aggregate target can evaluate code-emitting calls or conversions
-	// that connect tracked fields. Evaluate these before all assignment writes.
-	target.read = c.expr(lhs, env)
-	if !target.tracked {
-		return target
-	}
-	switch lhs := lhs.(type) {
-	case *ast.Ident:
-		target.object = c.object(lhs)
-	case *ast.SelectorExpr:
-		if sel := c.info.Selections[lhs]; sel != nil && sel.Kind() == types.FieldVal {
-			target.field = c.field(sel.Obj())
-		} else if obj := c.info.Uses[lhs.Sel]; isGlobalVariable(obj) && c.packages[obj.Pkg().Path()] != nil {
-			// A qualified package variable is a Uses entry, not a field
-			// Selection. Keep the identity its owning package's readers use.
-			target.object = obj
+	d := assignmentTarget{pos: lhs.Pos(), tracked: tracked(b.info.TypeOf(lhs))}
+	if id, ok := lhs.(*ast.Ident); ok {
+		// A simple destination has no evaluation effects.
+		if id.Name == "_" {
+			d.tracked = false
+			return d
+		}
+		d.object = b.object(id)
+		d.fresh = b.info.Defs[id] != nil
+	} else {
+		d.read = b.expr(lhs)
+		switch lhs := lhs.(type) {
+		case *ast.SelectorExpr:
+			if sel := b.info.Selections[lhs]; sel != nil && sel.Kind() == types.FieldVal && d.tracked {
+				d.field = b.field(sel.Obj())
+			} else if obj := b.info.Uses[lhs.Sel]; isGlobalVariable(obj) && b.packages[obj.Pkg().Path()] != nil {
+				d.object = obj
+			}
 		}
 	}
-	return target
-}
-
-func (c *census) assignmentTargets(lhs []ast.Expr, env *scope) []assignmentTarget {
-	targets := make([]assignmentTarget, len(lhs))
-	for i, expr := range lhs {
-		targets[i] = c.assignmentTarget(expr, env)
+	if !d.tracked {
+		return d
 	}
-	return targets
-}
-
-func (c *census) writeAssignments(targets []assignmentTarget, values []*node, env *scope, compound bool) {
-	values = unpackResults(values, len(targets))
-	for i, target := range targets {
-		v := unknown(target.pos)
-		if i < len(values) {
-			v = values[i]
-		}
-		c.writeAssignment(target, v, env, compound)
-	}
-}
-
-// No expression evaluation belongs here: writes run only after operand
-// evaluation. Shared graph joins do not erase an already evaluated dependency.
-func (c *census) writeAssignment(target assignmentTarget, v *node, env *scope, compound bool) {
-	if !target.tracked {
-		return
-	}
-	if compound {
-		v = unknown(target.pos)
-	}
-	if c.jump.IsValid() {
-		v = join(v, unknown(c.jump))
-	}
-	if obj := target.object; obj != nil {
+	if obj := d.object; obj != nil {
 		if isGlobalVariable(obj) {
-			n := c.globals[obj]
-			if n == nil {
-				n = &node{}
-				c.globals[obj] = n
-			}
-			n.edges = append(n.edges, v)
-			env.values[obj] = n
+			d.field = b.shared(b.globals, obj)
+			d.object = nil
 		} else {
-			if live := env.captures[obj]; live != nil {
-				result := join(v)
-				c.localWrites = append(c.localWrites, localWrite{live, env.values[obj], v, result})
-				v = result
-			}
-			c.setLocal(env, obj, v)
+			d.boxed = b.captured[obj]
 		}
-	} else if target.field != nil {
-		target.field.edges = append(target.field.edges, v)
-	} else if target.read != nil {
-		// Unsupported indirect string/function writes invalidate the dependency
-		// resolved during evaluation, rather than traversing in the changed env.
-		target.read.edges = append(target.read.edges, unknown(target.pos))
+	}
+	if d.field != nil {
+		d.site = b.escapeSite(d.field)
+	}
+	return d
+}
+
+func (b *recording) destinations(xs []ast.Expr) []assignmentTarget {
+	ds := make([]assignmentTarget, len(xs))
+	for i, e := range xs {
+		ds[i] = b.destination(e)
+	}
+	return ds
+}
+
+func (b *recording) escapeSite(n *node) int {
+	id := b.id()
+	b.escapeSites[id] = n
+	return id
+}
+
+func (w *workItem) writeShared(s *flow, site int, n *node, d datum) {
+	for _, v := range d.facts {
+		w.link(n, v)
+	}
+	for _, f := range d.links {
+		w.link(n, f)
+	}
+	if len(d.funcs) > 0 {
+		s.escapes[site] = d
+	} else {
+		delete(s.escapes, site)
 	}
 }
 
-func (c *census) assign(lhs ast.Expr, v *node, env *scope, compound bool) {
-	finish := c.beginOperands()
-	target := c.assignmentTarget(lhs, env)
-	finish()
-	c.writeAssignment(target, v, env, compound)
+func (b *recording) writes(ds []assignmentTarget, xs []int, defaults []datum, compound bool) {
+	jump := b.jump
+	b.emit(func(w *workItem, s *flow) {
+		values := make([]datum, len(xs))
+		for i, id := range xs {
+			values[i] = s.temps[id]
+		}
+		if len(ds) > 1 && len(values) == 1 && len(values[0].slots) == len(ds) {
+			values = values[0].slots
+		}
+		for i, d := range ds {
+			if !d.tracked {
+				continue
+			}
+			var v datum
+			switch {
+			case compound:
+				v = w.unknown(d.pos)
+			case i < len(values):
+				v = values[i]
+			case i < len(defaults):
+				v = defaults[i]
+			default:
+				v = w.unknown(d.pos)
+			}
+			if jump.IsValid() {
+				v = joined(v, w.unknown(jump))
+			}
+			switch {
+			case d.object != nil:
+				s.bind(d.object, v, d.boxed, d.fresh)
+			case d.field != nil:
+				w.writeShared(s, d.site, d.field, v)
+			default:
+				// Indirect writes can invalidate a modeled shared dependency, but do
+				// not evaluate the destination twice.
+				for _, n := range s.temps[d.read].facts {
+					if n.edges != nil {
+						w.link(n, w.unknown(d.pos).facts[0])
+					}
+				}
+			}
+		}
+		w.publish(s)
+	})
 }
 
-// Package variables have one shared destination across all supplied bodies.
-// They must never be split into a function's lexical capture cell.
+func (c *census) zero(t types.Type, pos token.Pos) datum {
+	if isString(t) {
+		return c.constant(value{pos: pos})
+	}
+	return c.unknown(pos)
+}
+
+func tracked(t types.Type) bool { return isString(t) || isFunction(t) }
+
 func isGlobalVariable(obj types.Object) bool {
 	_, ok := obj.(*types.Var)
 	return ok && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
-}
-
-// Statement operands close dependencies before any following body or write.
-// A nested call may add effects here, but its argument reads are consumed.
-func (c *census) statementOperands(env *scope, expressions ...ast.Expr) {
-	finish := c.beginOperands()
-	for _, expression := range expressions {
-		c.expr(expression, env)
-	}
-	finish()
 }

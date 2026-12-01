@@ -65,6 +65,10 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
   }
  }
  panic("unreachable")`
+	wrapped := strings.NewReplacer(
+		"change = func() chan int {", "write := func() chan int {",
+		"   return nil\n  }\n }", "   return nil\n  }\n  change = func() chan int { return write() }\n }",
+	).Replace(carried)
 	index := slices.IndexFunc(sources, func(s codecensus.Source) bool { return s.Filename == filename })
 	if index < 0 || strings.Count(string(sources[index].Content), anchor) != 1 {
 		t.Fatal("production namedError return anchor moved")
@@ -74,10 +78,14 @@ func TestCodeCensusSelectProductionBoundary(t *testing.T) {
 		{"unregistered", `"select_unregistered"`, "select_unregistered", `unregistered code "select_unregistered"`},
 		{"computed", `fmt.Sprint("select", "_unregistered")`, "select_unregistered", "cannot prove code expression; use a constant or a supported assignment flow"},
 	} {
-		for _, layout := range []struct{ name, body string }{{"direct", direct}, {"loop", carried}} {
+		for _, layout := range []struct{ name, body string }{{"direct", direct}, {"loop", carried}, {"wrapped_moved", wrapped}} {
 			t.Run(tc.name+"/"+layout.name, func(t *testing.T) {
 				content := strings.Replace(string(sources[index].Content), anchor, fmt.Sprintf(layout.body, tc.expression), 1)
 				changed := slices.Clone(sources)
+				if layout.name == "wrapped_moved" {
+					changed[index].Filename = "moved/renamed_service.go"
+					content = "// Shift the source position and filename without changing runtime behavior.\n\n" + content
+				}
 				changed[index].Content = []byte(content)
 				offset := strings.Index(content, "code = "+tc.expression)
 				if offset < 0 {
@@ -130,7 +138,7 @@ func TestSelectRuntime(t *testing.T) {
 				}
 				var want []string
 				if tc.diagnostic != "" {
-					want = []string{fmt.Sprintf("%s:%d: refusal: %s", filename, line, tc.diagnostic)}
+					want = []string{fmt.Sprintf("%s:%d: refusal: %s", changed[index].Filename, line, tc.diagnostic)}
 				}
 				var diagnostics []string
 				for _, d := range got.Diagnostics {
