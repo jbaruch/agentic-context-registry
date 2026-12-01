@@ -274,7 +274,7 @@ func TestManagedGitignorePendingLockGitlinkAdmission(t *testing.T) {
 				nested := filepath.Join(root, tc.path)
 				producerGit(t, root, "init", "-q", "--template=", nested)
 				producerGit(t, nested, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-					"commit", "-q", "--allow-empty", "-m", "Fixture root")
+					"-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "Fixture root")
 				pathBefore := os.Getenv("PATH")
 				reason := "reconcile the path spelling"
 				if mode == "standalone" {
