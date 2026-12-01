@@ -109,7 +109,7 @@ func TestVendoredMigrationRecoversFromSIGKILL(t *testing.T) {
 					t.Fatalf("retry kept interrupted vendor inode, committed=%t, stat error=%v", test.committed, err)
 				}
 			}
-			assertVendorMigrationConverged(t, root)
+			assertVendorMigrationConverged(t, root, true)
 		})
 	}
 }
@@ -136,7 +136,7 @@ func TestVendoredMigrationRecoversAfterSecondSIGKILL(t *testing.T) {
 	if err != nil || !os.SameFile(first, info) {
 		t.Fatalf("recovery changed the preserved first tree's identity: %v", err)
 	}
-	assertVendorMigrationConverged(t, root)
+	assertVendorMigrationConverged(t, root, true)
 }
 
 func TestLegacyVendorStagingConvergesAfterSIGKILL(t *testing.T) {
@@ -219,7 +219,7 @@ func TestLegacyVendorStagingConvergesAfterSIGKILL(t *testing.T) {
 		t.Fatalf("converged retry wrote=%t, error=%v", report.Wrote, err)
 	}
 	assertVendorContents(t, root, lookalike+"/rules/rule-bravo.md", "User for bravo.\n")
-	assertVendorPathExists(t, root, transactionRoot, false)
+	assertVendorClaimReleased(t, root, true)
 	assertVendorContents(t, root, ".agents/.acr-vendor-1234/notes.md", "Pre-existing staging contents.\n")
 	if link, err := os.Readlink(filepath.Join(root, ".agents/.acr-vendor-5678")); err != nil || link != "../CLAUDE.md" {
 		t.Fatalf("pre-existing staging link = %q, %v", link, err)
@@ -232,7 +232,7 @@ func TestLegacyVendorStagingConvergesAfterSIGKILL(t *testing.T) {
 		t.Fatalf("retirement-only apply wrote=%t, error=%v", report.Wrote, err)
 	}
 	assertVendorPathExists(t, root, staged, false)
-	assertVendorPathExists(t, root, transactionRoot, false)
+	assertVendorClaimReleased(t, root, true)
 }
 
 // macOS does not inherit setgid, so these tests set the modes Linux would create.
@@ -262,7 +262,7 @@ func TestVendorMigrationAcceptsInheritedSetgid(t *testing.T) {
 		if report, err := runMixedVendorMigration(t, root); err != nil || !report.Wrote {
 			t.Fatalf("mixed apply wrote=%t, error=%v", report.Wrote, err)
 		}
-		assertMixedVendorMigrationConverged(t, root)
+		assertMixedVendorMigrationConverged(t, root, false)
 		preservedVendorTree(t, root, "vendor-000002")
 	})
 	t.Run("legacy staging", func(t *testing.T) {
@@ -292,7 +292,7 @@ func TestVendorMigrationAcceptsInheritedSetgid(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		assertVendorMigrationConverged(t, root)
+		assertVendorMigrationConverged(t, root, false)
 	})
 }
 
@@ -327,7 +327,7 @@ func TestCombinedVendorMigrationRecoversSupersededTree(t *testing.T) {
 				t.Fatalf("combined retry wrote=%t, locks=%v, error=%v", report.Wrote, report.Lock.Dependencies, err)
 			}
 			assertVendorPathExists(t, root, vendorRoot+"alpha", false)
-			assertVendorPathExists(t, root, transactionRoot, false)
+			assertVendorClaimReleased(t, root, true)
 			for _, name := range []string{"bravo", "charlie"} {
 				assertVendorPathExists(t, root, vendorRoot+name, true)
 			}
@@ -410,7 +410,7 @@ func TestVendoredMigrationRecoveryPreservesUserContent(t *testing.T) {
 		if err != nil || !os.SameFile(before, after) {
 			t.Fatalf("pre-existing package replaced: %v", err)
 		}
-		assertVendorMigrationConverged(t, root)
+		assertVendorMigrationConverged(t, root, true)
 	})
 	t.Run("edited package blocks automatic rollback", func(t *testing.T) {
 		root := vendorMigrationFixture(t)
@@ -430,7 +430,7 @@ func TestVendoredMigrationRecoveryPreservesUserContent(t *testing.T) {
 		if report, err := runVendorMigration(root, false); err != nil || !report.Wrote {
 			t.Fatalf("retry after reconciliation wrote=%t, error=%v", report.Wrote, err)
 		}
-		assertVendorMigrationConverged(t, root)
+		assertVendorMigrationConverged(t, root, true)
 	})
 }
 
@@ -559,7 +559,7 @@ func setgidRecoveryDirectory(t *testing.T, root string) string {
 	return directory
 }
 
-func assertVendorMigrationConverged(t *testing.T, root string) {
+func assertVendorMigrationConverged(t *testing.T, root string, borrowedClaim bool) {
 	t.Helper()
 	state, err := dependency.LoadState(root)
 	if err != nil || len(state.Lock.Dependencies) != len(vendorPackages) {
@@ -592,7 +592,7 @@ func assertVendorMigrationConverged(t *testing.T, root string) {
 		t.Fatalf("user-owned CLAUDE.md content: %q, %v", claude, err)
 	}
 	assertVendorPathExists(t, root, ".agents/.acr-applied.json", true)
-	assertVendorPathExists(t, root, transactionRoot, false)
+	assertVendorClaimReleased(t, root, borrowedClaim)
 	assertVendorContents(t, root, vendorRoot+"operator/notes.md", "User vendor content.\n")
 	assertVendorContents(t, root, ".agents/.acr-vendor-1234/notes.md", "Pre-existing staging contents.\n")
 	if link, err := os.Readlink(filepath.Join(root, ".agents/.acr-vendor-5678")); err != nil || link != "../CLAUDE.md" {
@@ -605,7 +605,19 @@ func assertVendorMigrationConverged(t *testing.T, root string) {
 	if report, err := runVendorMigration(root, false); err != nil || report.Wrote {
 		t.Fatalf("converged retry wrote=%t, error=%v", report.Wrote, err)
 	}
-	assertVendorPathExists(t, root, transactionRoot, false)
+	assertVendorClaimReleased(t, root, borrowedClaim)
+}
+
+func assertVendorClaimReleased(t *testing.T, root string, borrowed bool) {
+	t.Helper()
+	if !borrowed {
+		assertVendorPathExists(t, root, transactionRoot, false)
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(root, transactionRoot))
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".lock" || !entries[0].Type().IsRegular() {
+		t.Fatalf("want only the borrowed transaction lock, got %v, %v", entries, err)
+	}
 }
 
 const legacyRetirementNote = "legacy_vendor_staging_retirement"

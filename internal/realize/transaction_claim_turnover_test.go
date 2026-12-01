@@ -2,6 +2,7 @@ package realize
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,31 +29,38 @@ func TestClaimCreationTurnoverRetries(t *testing.T) {
 					return nil
 				}
 				if site == "open" {
-					ops.open = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+					ops.open = func(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 						if err := failOnce(name); err != nil {
 							return nil, err
 						}
-						return os.OpenFile(name, flags, mode)
+						return root.OpenFile(name, flags, mode)
 					}
 				} else {
-					ops.mkdir = func(name string, mode os.FileMode) error {
+					ops.mkdir = func(root *os.Root, name string, mode os.FileMode) error {
 						if filepath.Base(name) == site {
 							if err := failOnce(name); err != nil {
 								return err
 							}
 						}
-						return os.Mkdir(name, mode)
+						return root.Mkdir(name, mode)
 					}
 				}
 				claim, err := claimTransactionsWithOps(project, &ops)
 				if err != nil {
 					t.Fatalf("one-shot retirement fault was terminal: attempts=%d err=%v", attempts, err)
 				}
-				defer closeTestClaim(t, claim)
+				t.Cleanup(func() { closeTestClaim(t, claim) })
 				if attempts != 2 {
 					t.Fatalf("creation attempts=%d, want one retry", attempts)
 				}
 				requireBusyClaim(t, project)
+				closeTestClaim(t, claim)
+				if site == "open" {
+					// The failed attempt made the directories. The retry owns only its lock.
+					if entries, err := os.ReadDir(filepath.Join(project, transactionDirectory)); err != nil || len(entries) != 0 {
+						t.Fatalf("want empty directory retained across retry, got %v, %v", entries, err)
+					}
+				}
 			})
 		}
 	}
@@ -67,13 +75,13 @@ func TestClaimCreationErrorsStayBounded(t *testing.T) {
 				attempts := 0
 				failure := func(name string) error { attempts++; return &os.PathError{Op: site, Path: name, Err: fault} }
 				if site == "open" {
-					ops.open = func(name string, _ int, _ os.FileMode) (*os.File, error) { return nil, failure(name) }
+					ops.open = func(root *os.Root, name string, _ int, _ os.FileMode) (*os.File, error) { return nil, failure(name) }
 				} else {
-					ops.mkdir = func(name string, mode os.FileMode) error {
+					ops.mkdir = func(root *os.Root, name string, mode os.FileMode) error {
 						if filepath.Base(name) == site {
 							return failure(name)
 						}
-						return os.Mkdir(name, mode)
+						return root.Mkdir(name, mode)
 					}
 				}
 				claim, err := claimTransactionsWithOps(project, &ops)
@@ -85,7 +93,15 @@ func TestClaimCreationErrorsStayBounded(t *testing.T) {
 				if fault == syscall.EINVAL {
 					want = transactionClaimAttempts
 				}
-				if attempts != want || !errors.Is(err, fault) || !strings.Contains(err.Error(), project) {
+				location := site
+				switch site {
+				case "open":
+					location = transactionLockPath
+				case ".acr-transactions":
+					location = transactionDirectory
+				}
+				if attempts != want || !errors.Is(err, fault) || strings.Contains(err.Error(), project) ||
+					!strings.Contains(err.Error(), location+":") {
 					t.Fatalf("attempts=%d want=%d, lost contextual cause: %v", attempts, want, err)
 				}
 				if fault == syscall.EINVAL && !strings.Contains(err.Error(), "8 attempts") {
@@ -105,9 +121,9 @@ func TestClaimInspectFailureDoesNotRetry(t *testing.T) {
 			ops := defaultTransactionClaimOps()
 			opens, closes, stats := 0, 0, 0
 			injected := false
-			ops.open = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			ops.open = func(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 				opens++
-				return os.OpenFile(name, flags, mode)
+				return root.OpenFile(name, flags, mode)
 			}
 			ops.close = func(f *os.File) error { closes++; return f.Close() }
 			ops.stat = func(f *os.File) (os.FileInfo, error) {
@@ -118,13 +134,14 @@ func TestClaimInspectFailureDoesNotRetry(t *testing.T) {
 				}
 				return f.Stat()
 			}
-			ops.lstat = func(name string) (os.FileInfo, error) {
+			lstat := ops.lstat
+			ops.lstat = func(root *os.Root, name string) (os.FileInfo, error) {
 				match := site == "parent-lstat" && filepath.Base(name) == ".agents" || site == "transaction-lstat" && filepath.Base(name) == ".acr-transactions" || site == "locked-lstat" && stats == 2
 				if match && !injected {
 					injected = true
 					return nil, &os.PathError{Op: "lstat", Path: name, Err: syscall.EINVAL}
 				}
-				return os.Lstat(name)
+				return lstat(root, name)
 			}
 			claim, err := claimTransactionsWithOps(project, &ops)
 			if claim != nil {
@@ -208,13 +225,14 @@ func TestClaimConcurrentRetirementControl(t *testing.T) {
 			if overlap.Load() || active.Load() != 0 {
 				t.Errorf("overlapping mutation authority: overlap=%v active=%d", overlap.Load(), active.Load())
 			}
-			// Once contention ends, production recovery must acquire and clean any
-			// harmless residue. No success quota or ordering is imposed on workers.
+			// Once contention ends, there may be inert scaffolding, but it cannot
+			// impede a subsequent mutator. No success quota is imposed on workers.
+			before := treeSnapshot(t, project)
 			if err := RecoverTransactions(t.Context(), project); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Join(project, transactionDirectory)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("transaction residue remains: %v", err)
+			if after := treeSnapshot(t, project); !maps.Equal(before, after) {
+				t.Fatalf("recovery changed idle claim entries: before=%v, after=%v", before, after)
 			}
 			t.Logf("accepted=%d busy=%d bounded-exhaustion=%d unexpected=%d", accepted.Load(), busyCount.Load(), exhausted.Load(), count)
 		})

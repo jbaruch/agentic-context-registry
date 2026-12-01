@@ -185,10 +185,14 @@ func LoadState(root string) (State, error) {
 func LoadStateFiles(root string) (State, []realize.StateFile, error) {
 	projectRoot, err := os.OpenRoot(root)
 	if err != nil {
-		return State{}, nil, realize.WrapProjectAccessError(root, "open project directory to load dependency state", err)
+		return State{}, nil, realize.WrapProjectAccessError("open project directory to load dependency state", err)
 	}
 	defer projectRoot.Close()
+	return LoadRootStateFiles(projectRoot)
+}
 
+// LoadRootStateFiles reads state and its before-images from the selected checkout.
+func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
 	var files []realize.StateFile
@@ -273,7 +277,7 @@ func writeStateWith(root string, state State, writer stateFileWriter) error {
 	}
 	projectRoot, err := os.OpenRoot(root)
 	if err != nil {
-		return realize.WrapProjectAccessError(root, "open project directory to write dependency state", err)
+		return realize.WrapProjectAccessError("open project directory to write dependency state", err)
 	}
 	defer projectRoot.Close()
 	agentsDirectoryExisted, err := validateStateDirectory(projectRoot)

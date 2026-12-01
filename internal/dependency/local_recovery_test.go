@@ -3,7 +3,6 @@ package dependency
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,9 +123,9 @@ func TestLocalInterruptedRefreshRecovery(t *testing.T) {
 func TestLocalRecoveryProjectAccessErrors(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "missing")
 	err := AuthorizeLocalRecovery(project)
-	want := fmt.Sprintf("open project directory for local recovery authorization in project %q; restore directory access or verify --project, then retry: ", project)
+	const want = `open project directory for local recovery authorization in project ".": path no longer exists; restore the missing path or verify --project, then retry`
 	var cause *os.PathError
-	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, os.ErrNotExist) || !errors.As(err, &cause) || cause.Path != project {
+	if err == nil || err.Error() != want || !errors.Is(err, os.ErrNotExist) || !errors.As(err, &cause) || cause.Path != project {
 		t.Fatalf("local recovery error = %v, want contextual missing-project cause", err)
 	}
 	if err := AuthorizePendingLocalRecovery(project); err != nil {

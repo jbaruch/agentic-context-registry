@@ -15,8 +15,8 @@ func deferredAppliedFinalizer(project string, fail bool) StateFinalizer {
 	return bindStateFinalizer(project, func(Ledger) ([]StateFile, error) {
 		return []StateFile{
 			{Path: ".agents/.gitignore", Content: []byte("/.acr-applied.json\n"), Mode: 0o644},
-			{Path: ".agents/.acr-applied.json", Content: []byte("placeholder\n"), Mode: 0o644, AfterApply: func() ([]byte, error) {
-				data, err := os.ReadFile(filepath.Join(project, "generated/rule.md"))
+			{Path: ".agents/.acr-applied.json", Content: []byte("placeholder\n"), Mode: 0o644, AfterApply: func(root *os.Root) ([]byte, error) {
+				data, err := root.ReadFile("generated/rule.md")
 				if err != nil {
 					return nil, err
 				}
@@ -37,13 +37,13 @@ func TestDeferredAppliedStateRollsBack(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			project := t.TempDir()
 			writeFile(t, project, ".agents/.acr-applied.json", "old receipt\n")
-			originalWriter := journalFileWriter
-			t.Cleanup(func() { journalFileWriter = originalWriter })
-			journalFileWriter = func(filename string, content []byte, mode os.FileMode) error {
-				if failure == "manifest" && filepath.Base(filename) == journalManifestFilename && filepath.Base(filepath.Dir(filename)) == "deferred-state" {
+			originalWriter := rootedJournalFileWriter
+			t.Cleanup(func() { rootedJournalFileWriter = originalWriter })
+			rootedJournalFileWriter = func(root *os.Root, filename string, content []byte, mode os.FileMode) error {
+				if failure == "manifest" && strings.Contains(string(content), contentHash([]byte("bound receipt\n"))) {
 					return fmt.Errorf("injected bound manifest failure")
 				}
-				return originalWriter(filename, content, mode)
+				return originalWriter(root, filename, content, mode)
 			}
 			originalID := transactionID
 			transactionID = func() (string, error) { return "deferred-state", nil }
@@ -58,8 +58,8 @@ func TestDeferredAppliedStateRollsBack(t *testing.T) {
 			_, err := NewEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{}, []Intent{
 				testIntent("generated/rule.md", "managed\n", OwnershipGenerated),
 			}, ModeApply, deferredAppliedFinalizer(project, failure == "capture"))
-			if err == nil {
-				t.Fatal("injected failure succeeded")
+			if err == nil || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
+				t.Fatalf("expected proven rollback, got %v", err)
 			}
 			if got := readFile(t, project, ".agents/.acr-applied.json"); got != "old receipt\n" {
 				t.Fatalf("failure changed receipt: %q", got)
@@ -68,6 +68,82 @@ func TestDeferredAppliedStateRollsBack(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(project, name)); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("rollback left %s: %v", name, err)
 				}
+			}
+		})
+	}
+}
+
+func TestDeferredAppliedStateRefusesMovedProject(t *testing.T) {
+	for _, duringCapture := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during-capture-%t", duringCapture), func(t *testing.T) {
+			parent := t.TempDir()
+			project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+			writeFile(t, project, ".agents/.acr-applied.json", "old receipt\n")
+			var replacement map[string]treeEntry
+			move := func() {
+				t.Helper()
+				if err := os.Rename(project, moved); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, project, "replacement.md", "unrelated\n")
+				replacement = treeSnapshot(t, project)
+			}
+			if !duringCapture {
+				original := transactionRenameHook
+				t.Cleanup(func() { transactionRenameHook = original })
+				transactionRenameHook = func(name string) {
+					if name == "generated/rule.md" {
+						move()
+					}
+				}
+			}
+			captured := false
+			finalizer := bindStateFinalizer(project, func(Ledger) ([]StateFile, error) {
+				return []StateFile{{Path: ".agents/.acr-applied.json", Mode: 0o644, AfterApply: func(root *os.Root) ([]byte, error) {
+					captured = true
+					if duringCapture {
+						move()
+					}
+					data, err := root.ReadFile("generated/rule.md")
+					if err != nil || string(data) != "managed\n" {
+						t.Fatalf("capture did not read via the owner's borrowed root: %q, %v", data, err)
+					}
+					return []byte("new receipt\n"), nil
+				}}}, nil
+			})
+			_, err := NewEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{},
+				[]Intent{testIntent("generated/rule.md", "managed\n", OwnershipGenerated)}, ModeApply, finalizer)
+			var incomplete *IncompleteRecoveryError
+			if !errors.As(err, &incomplete) || captured != duringCapture {
+				t.Fatalf("capture = %t, apply error = %v, want unconfirmed recovery", captured, err)
+			}
+			message := err.Error()
+			if !strings.Contains(message, "automatic rollback was not confirmed") || !strings.Contains(message, "--project") ||
+				strings.Contains(message, "were rolled back") || strings.Contains(message, "preserved at") || strings.Contains(message, parent) ||
+				!strings.HasPrefix(incomplete.JournalDir, transactionDirectory+"/") {
+				t.Fatalf("unexpected recovery diagnostic: %s", message)
+			}
+			if got := readFile(t, moved, "generated/rule.md"); got != "managed\n" {
+				t.Fatalf("moved target = %q, want applied bytes with recovery pending", got)
+			}
+			if got := readFile(t, moved, ".agents/.acr-applied.json"); got != "old receipt\n" {
+				t.Fatalf("moved receipt = %q, want unchanged bytes", got)
+			}
+			var pending *PendingTransactionError
+			if _, err := inspectTransactions(moved); !errors.As(err, &pending) {
+				t.Fatalf("moved owner should have a pending journal, got %v", err)
+			}
+			if got := treeSnapshot(t, project); !reflect.DeepEqual(got, replacement) {
+				t.Fatalf("replacement project changed: %v", got)
+			}
+			if err := RecoverTransactions(t.Context(), moved); err != nil {
+				t.Fatalf("retry in owner: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(moved, "generated/rule.md")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("owner retry didn't roll back the target: %v", err)
+			}
+			if entries, err := os.ReadDir(filepath.Join(moved, transactionDirectory)); err != nil || len(entries) != 0 {
+				t.Fatalf("owner retry should leave the now pre-existing directory empty: %v, %v", entries, err)
 			}
 		})
 	}
@@ -246,19 +322,19 @@ func TestConvergedAppliedStateAttemptsNoWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalID, originalWriter, originalRename, originalHook := transactionID, journalFileWriter, journalRename, transactionRenameHook
+	originalID, originalWriter, originalRename, originalHook := transactionID, rootedJournalFileWriter, rootedJournalRename, transactionRenameHook
 	t.Cleanup(func() {
-		transactionID, journalFileWriter, journalRename, transactionRenameHook = originalID, originalWriter, originalRename, originalHook
+		transactionID, rootedJournalFileWriter, rootedJournalRename, transactionRenameHook = originalID, originalWriter, originalRename, originalHook
 	})
 	transactionID = func() (string, error) {
 		t.Error("converged apply attempted journal creation")
 		return "", errors.New("unexpected journal creation")
 	}
-	journalFileWriter = func(string, []byte, os.FileMode) error {
+	rootedJournalFileWriter = func(*os.Root, string, []byte, os.FileMode) error {
 		t.Error("converged apply attempted journal write")
 		return errors.New("unexpected journal write")
 	}
-	journalRename = func(string, string) error {
+	rootedJournalRename = func(*os.Root, string, string) error {
 		t.Error("converged apply attempted journal rename")
 		return errors.New("unexpected journal rename")
 	}

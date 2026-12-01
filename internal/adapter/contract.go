@@ -269,13 +269,18 @@ type RootSnapshot struct {
 func NewRootSnapshot(dir string) (*RootSnapshot, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve project root: %w", diagnostic.OpaqueError(err))
+		return nil, realize.WrapProjectAccessError("resolve project root", err)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open project root %q: %w", dir, diagnostic.OpaqueError(err))
+		return nil, realize.WrapProjectAccessError("open project root for instruction scanning", err)
 	}
 	return &RootSnapshot{root: root}, nil
+}
+
+// SnapshotFromRoot borrows the invocation's directory for confined snapshot reads.
+func SnapshotFromRoot(root *os.Root) Snapshot {
+	return &RootSnapshot{root: root}
 }
 
 // RootPath returns the absolute project directory for resolving native includes.

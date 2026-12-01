@@ -136,7 +136,15 @@ func TestJournalVersionIdentifiesVendorEntries(t *testing.T) {
 		{name: "vendor promotion", vendors: install, version: vendorJournalSchemaVersion},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			id, journalDir, err := createJournal(t.Context(), project, nil, test.vendors, &gitExclusionClaim{})
+			claim, err := claimTransactions(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := createJournal(t.Context(), claim, nil, test.vendors)
+			if closeErr := claim.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			journalDir := filepath.Join(project, transactionDirectory, id)
 			if err != nil {
 				t.Fatal(err)
 			}

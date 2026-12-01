@@ -202,14 +202,30 @@ func TestGitExclusionRetirement(t *testing.T) {
 					t.Fatalf("error = %v, want %q", err, fragment)
 				}
 			}
-			checkSiblingBusy := func(fragment string) {
+			refuseWithoutRegistrationAdvice := func(err error, fragments ...string) {
 				t.Helper()
 				var busy *TransactionBusyError
-				if err := apply(sibling); !errors.As(err, &busy) || !strings.Contains(err.Error(), fragment) {
-					t.Fatalf("ordinary sibling realize = %v, want transaction_busy containing %q", err, fragment)
+				if !errors.As(err, &busy) {
+					t.Fatalf("expected transaction_busy, got %v", err)
 				}
-				if err := fileApply(sibling); !errors.As(err, &busy) || !strings.Contains(err.Error(), fragment) {
-					t.Fatalf("ordinary sibling file transaction = %v, want transaction_busy containing %q", err, fragment)
+				refuse(err, originalFence.hash)
+				for _, fragment := range fragments {
+					refuse(err, fragment)
+				}
+				for _, hidden := range []string{repository, worktrees, "git worktree list", "acr reconcile-exclusion"} {
+					if strings.Contains(err.Error(), hidden) {
+						t.Fatalf("refusal advertised unavailable recovery or exposed a path: %v", err)
+					}
+				}
+			}
+			checkSiblingBusy := func(fragment string) [2]error {
+				t.Helper()
+				errs := [2]error{apply(sibling), fileApply(sibling)}
+				for _, err := range errs {
+					var busy *TransactionBusyError
+					if !errors.As(err, &busy) || !strings.Contains(err.Error(), fragment) {
+						t.Fatalf("ordinary sibling mutation = %v, want transaction_busy containing %q", err, fragment)
+					}
 				}
 				if !matchesGitSnapshot(after, snapshot(gitExcludePath)) || !matchesGitSnapshot(afterReceipt, snapshot(gitExcludeReceiptPath)) ||
 					!matchesGitSnapshot(originalFence, snapshot(fenceName)) || !matchesGitSnapshot(index, snapshot(indexPath)) {
@@ -220,6 +236,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 						t.Fatalf("refused sibling changed %s: %v", name, err)
 					}
 				}
+				return errs
 			}
 			restore := func(path string, image fileSnapshot) {
 				t.Helper()
@@ -266,14 +283,19 @@ func TestGitExclusionRetirement(t *testing.T) {
 					}
 				}
 				after, afterReceipt = snapshot(gitExcludePath), snapshot(gitExcludeReceiptPath)
-				checkSiblingBusy("no terminal retirement proof")
-				err = reconcile(originalFence.hash)
-				refuse(err, originalFence.hash)
-				refuse(err, "locate or restore the matching owner")
-				if strings.Contains(err.Error(), "acr reconcile-exclusion") {
-					t.Fatalf("unwitnessed retirement advertised reconciliation: %v", err)
+				checkUnwitnessed := func(err error) {
+					t.Helper()
+					refuseWithoutRegistrationAdvice(err, "recorded Git registration is absent", "no terminal retirement proof",
+						"preserve the journal and fence", "Locate the matching checkout", "its Git metadata from a trustworthy backup",
+						"only in the verified owning project")
 				}
-				checkSiblingBusy("locate or restore the matching owner")
+				for _, err := range checkSiblingBusy("no terminal retirement proof") {
+					checkUnwitnessed(err)
+				}
+				checkUnwitnessed(reconcile(originalFence.hash))
+				for _, err := range checkSiblingBusy("no terminal retirement proof") {
+					checkUnwitnessed(err)
+				}
 				if strings.HasSuffix(fixture.unwitnessed, "-file") {
 					if got, err := os.ReadFile(owner); err != nil || string(got) != "unrelated file" {
 						t.Fatalf("regular replacement changed: %q, %v", got, err)
@@ -297,7 +319,8 @@ func TestGitExclusionRetirement(t *testing.T) {
 				}
 				writeFile(t, owner, recoveredVendorPath(pending.ID, 1)+"/rules/old.md", "edited after retirement\n")
 				sync := journalDirectorySync
-				t.Cleanup(func() { journalDirectorySync = sync })
+				rootSync := rootedJournalDirectorySync
+				t.Cleanup(func() { journalDirectorySync, rootedJournalDirectorySync = sync, rootSync })
 				fault := errors.New("injected vendor move parent sync failure")
 				liveParent, preservedParent := ".agents/vendor/local", recoveredVendorDirectory(pending.ID)
 				// First fail the move syncs, then fail them again after both
@@ -308,6 +331,12 @@ func TestGitExclusionRetirement(t *testing.T) {
 							return fault
 						}
 						return sync(dir)
+					}
+					rootedJournalDirectorySync = func(dir *os.File) error {
+						if filepath.Clean(dir.Name()) == filepath.Join(owner, parent) {
+							return fault
+						}
+						return rootSync(dir)
 					}
 					if err := PrepareGitExclusion(t.Context(), owner, authorize); !errors.Is(err, fault) {
 						t.Fatalf("vendor move parent %s was not synced: %v", parent, err)
@@ -320,7 +349,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 						t.Fatalf("vendor rollback fault lost the canonical journal: %v", err)
 					}
 				}
-				journalDirectorySync = sync
+				journalDirectorySync, rootedJournalDirectorySync = sync, rootSync
 			}
 			if fixture.preparationCrash != "" {
 				t.Setenv(prepareChild, fixture.preparationCrash)
@@ -364,7 +393,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 				if err := os.RemoveAll(cleanup); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Remove(filepath.Dir(cleanup)); err != nil {
+				if err := os.Rename(filepath.Join(owner, transactionLockPath), filepath.Join(t.TempDir(), "saved-lock")); err != nil {
 					t.Fatal(err)
 				}
 				checkSiblingBusy(diagnostic)
@@ -384,9 +413,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 					t.Fatal("preparation did not restore exact shared before-images")
 				}
 			}
-			if _, err := os.Stat(filepath.Join(owner, transactionDirectory)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("owner preparation left transaction residue: %v", err)
-			}
+			requireOnlyBorrowedTransactionLock(t, owner)
 			if fixture.move {
 				refuse(reconcile(originalFence.hash), "the recorded Git registration still exists")
 				if got := readFile(t, owner, recoveredVendorPath(pending.ID, 0)+"/rules/fixture.md"); got != "fixture rule\n" {
@@ -435,7 +462,8 @@ func TestGitExclusionRetirement(t *testing.T) {
 			if err := os.Rename(replacement, registration); err != nil {
 				t.Fatal(err)
 			}
-			refuse(reconcile(originalFence.hash), "no longer matches the recorded owner")
+			refuseWithoutRegistrationAdvice(reconcile(originalFence.hash),
+				"cannot verify whether the recorded Git registration is absent", "no longer matches the recorded owner")
 			if err := os.Remove(registration); err != nil {
 				t.Fatal(err)
 			}
@@ -482,12 +510,17 @@ func TestGitExclusionRetirement(t *testing.T) {
 			}
 			refuse(reconcile(originalFence.hash), "no Git exclusion fence matches")
 			restore(fencePath, originalFence)
-			claimRoot, _, err := resolveGitExclude(t.Context(), sibling)
+			selected, err := os.OpenRoot(sibling)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer selected.Close()
+			layout, err := requireGitLayout(t.Context(), selected)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var claim gitExclusionClaim
-			if err := claim.lock(claimRoot); err != nil {
+			if err := claim.lock(selected, layout); err != nil {
 				t.Fatal(err)
 			}
 			refuse(reconcile(originalFence.hash), "transaction_busy")

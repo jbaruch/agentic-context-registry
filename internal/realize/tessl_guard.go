@@ -32,13 +32,13 @@ func ValidateTesslOwnedTargets(plan Plan) error {
 	return nil
 }
 
-func liveTesslManifest(projectDirectory string) (bool, error) {
-	info, err := os.Lstat(filepath.Join(projectDirectory, "tessl.json"))
+func liveTesslManifest(root *os.Root) (bool, error) {
+	info, err := root.Lstat("tessl.json")
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect Tessl ownership manifest: %w", err)
+		return false, WrapProjectAccessError("inspect Tessl ownership manifest tessl.json", err)
 	}
 	return info.Mode().IsRegular(), nil
 }

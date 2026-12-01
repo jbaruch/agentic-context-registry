@@ -2,6 +2,7 @@
 package diagnostic
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -74,6 +75,19 @@ func PathCause(err error) error {
 		return OpaqueError(err)
 	}
 	return &opaqueError{display: OpaqueError(source).Error(), original: err}
+}
+
+// FilesystemCause renders ordinary access failures without syscall or host
+// path text, even when the native cause has already been wrapped.
+func FilesystemCause(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return boundOpaqueError(err, "permission denied")
+	case errors.Is(err, fs.ErrNotExist):
+		return boundOpaqueError(err, "path no longer exists")
+	default:
+		return PathCause(err)
+	}
 }
 
 // Escape makes a composed explanation safe to print without truncating it.

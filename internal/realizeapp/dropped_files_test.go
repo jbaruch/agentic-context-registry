@@ -317,7 +317,7 @@ func TestRealizeRollsBackDroppedFileRemovalOnLaterFailure(t *testing.T) {
 		}
 	})
 
-	if _, err := service.Run(context.Background(), project, nil, realize.ModeApply); !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), `apply update "agents.yaml"`) || !strings.Contains(err.Error(), "all filesystem changes were rolled back") {
+	if _, err := service.Run(context.Background(), project, nil, realize.ModeApply); !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), `apply update "agents.yaml"`) || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
 		t.Fatalf("realize error = %v, want a late agents.yaml write failure with rollback", err)
 	}
 	requireExists(t, project, true, dropped...)

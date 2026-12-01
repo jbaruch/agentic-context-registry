@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
@@ -20,6 +21,199 @@ type countingDirectorySnapshot struct {
 func (snapshot *countingDirectorySnapshot) ReadFile(path string) (adapter.ObservedFile, error) {
 	snapshot.reads[path]++
 	return snapshot.DirectorySnapshot.ReadFile(path)
+}
+
+type failingScanSnapshot struct {
+	adapter.DirectorySnapshot
+	file, directory string
+	failure         error
+	beforeReadDir   func(string)
+}
+
+func (snapshot failingScanSnapshot) ReadFile(name string) (adapter.ObservedFile, error) {
+	if name == snapshot.file {
+		return adapter.ObservedFile{}, snapshot.failure
+	}
+	return snapshot.DirectorySnapshot.ReadFile(name)
+}
+
+func (snapshot failingScanSnapshot) ReadDir(name string) ([]adapter.ObservedEntry, error) {
+	if snapshot.beforeReadDir != nil {
+		snapshot.beforeReadDir(name)
+	}
+	if name == snapshot.directory {
+		return nil, snapshot.failure
+	}
+	return snapshot.DirectorySnapshot.ReadDir(name)
+}
+
+func TestIncludeScanAttributesVanishedSymlinkTargetDirectory(t *testing.T) {
+	project := t.TempDir()
+	writeGraphFile(t, project, "AGENTS.md", "# Native\n@alias/style.md\n")
+	writeGraphFile(t, project, "notes/style.md", "# Notes\n")
+	if err := os.Symlink("notes", filepath.Join(project, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := adapter.NewRootSnapshot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	moved := filepath.Join(t.TempDir(), "moved notes")
+	files, roots, failures, err := indexSnapshotFiles(failingScanSnapshot{
+		DirectorySnapshot: root,
+		beforeReadDir: func(name string) {
+			if name == "notes" {
+				if err := os.Rename(filepath.Join(project, name), moved); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	})
+	if err != nil || len(failures) != 1 || !errors.Is(failures[0].err, fs.ErrNotExist) {
+		t.Fatalf("index returned failures %v, error %v", failures, err)
+	}
+	graph, err := discoverIncludeGraph(root.RootPath(), files, roots, nil, failures, func(name string) ([]byte, error) {
+		file, err := root.ReadFile(name)
+		return file.Content, err
+	})
+	var structural *GraphError
+	if graph != nil || !errors.Is(err, fs.ErrNotExist) || errors.As(err, &structural) {
+		t.Fatalf("graph = %v, error = %v, want an operational missing-directory error", graph, err)
+	}
+	for _, want := range []string{`AGENTS.md:2: include "alias/style.md": read project directory "notes"`, "restore the missing path or correct or remove the import"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("diagnostic %q lacks %q", err, want)
+		}
+	}
+	for _, forbidden := range []string{project, moved, "openat", "lstat"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("diagnostic exposed %q: %v", forbidden, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(moved, "style.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIncludeResolutionAfterIndex(t *testing.T) {
+	for _, test := range []struct {
+		name, include, moved, component, guidance string
+		cause                                     error
+	}{
+		{"directory lost search permission", "notes/style.md", "", "notes/style.md", "read permission and search (execute) permission", fs.ErrPermission},
+		{"symlink referent moved", "alias.md", "notes/style.md", "notes/style.md", "restore the missing path or correct or remove the import", fs.ErrNotExist},
+		{"symlink referent directory moved", "alias.md", "notes", "notes", "restore the missing path or correct or remove the import", fs.ErrNotExist},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.cause == fs.ErrPermission && os.Geteuid() == 0 {
+				t.Skip("chmod permission denial requires a nonprivileged process")
+			}
+			project := t.TempDir()
+			writeGraphFile(t, project, "AGENTS.md", "# Native\n@"+test.include+"\n")
+			writeGraphFile(t, project, "notes/style.md", "# Style\n")
+			if err := os.Symlink("notes/style.md", filepath.Join(project, "alias.md")); err != nil {
+				t.Fatal(err)
+			}
+			root, err := adapter.NewRootSnapshot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			files, roots, failures, err := indexSnapshotFiles(root)
+			if err != nil || len(failures) != 0 {
+				t.Fatalf("index failures = %v, error = %v", failures, err)
+			}
+			var restore func() error
+			if test.moved == "" {
+				dir := filepath.Join(project, "notes")
+				if err := os.Chmod(dir, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				restore = func() error { return os.Chmod(dir, 0o755) }
+			} else {
+				old, moved := filepath.Join(project, test.moved), filepath.Join(t.TempDir(), "moved")
+				if err := os.Rename(old, moved); err != nil {
+					t.Fatal(err)
+				}
+				restore = func() error { return os.Rename(moved, old) }
+			}
+			graph, err := discoverIncludeGraph(root.RootPath(), files, roots, nil, failures, func(name string) ([]byte, error) {
+				file, err := root.ReadFile(name)
+				return file.Content, err
+			})
+			if err := restore(); err != nil {
+				t.Fatal(err)
+			}
+			if graph != nil || !errors.Is(err, test.cause) {
+				t.Fatalf("graph = %v, error = %v, want operational %v", graph, err, test.cause)
+			}
+			for _, want := range []string{"AGENTS.md:2:", test.include, test.component, test.guidance} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("diagnostic %q lacks %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), project) || strings.Contains(err.Error(), "lstat") {
+				t.Errorf("diagnostic contains the native path or syscall: %v", err)
+			}
+			graph, err = DiscoverIncludeGraphSnapshot(root)
+			if err != nil || len(graph.Diagnostics) != 0 || !graph.Reachable("AGENTS.md", "notes/style.md") {
+				t.Fatalf("restored scan returned %v, %v", graph, err)
+			}
+		})
+	}
+}
+
+func TestIncludeScanFilesystemErrors(t *testing.T) {
+	const host = "/host/project"
+	for _, test := range []struct {
+		name, include, file, directory string
+		cause                          error
+		want                           []string
+	}{
+		{
+			name: "included file disappeared after indexing", include: "notes.md", file: "notes.md", cause: fs.ErrNotExist,
+			want: []string{`CLAUDE.md:2: read instruction file "notes.md"`, "restore the missing path or correct or remove the import"},
+		},
+		{
+			name: "imported native root was queued first", include: "AGENTS.md", file: "AGENTS.md", cause: fs.ErrPermission,
+			want: []string{`CLAUDE.md:2: read instruction file "AGENTS.md"`, "read permission and search (execute) permission"},
+		},
+		{
+			name: "included directory disappeared during indexing", include: "notes/style.md", directory: "notes", cause: fs.ErrNotExist,
+			want: []string{`CLAUDE.md:2: include "notes/style.md": read project directory "notes"`, "restore the missing path or correct or remove the import"},
+		},
+		{
+			name: "unrelated directory cannot be searched", include: "notes.md", directory: "notes", cause: fs.ErrPermission,
+			want: []string{`read project directory "notes"`, "read permission and search (execute) permission"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := adapter.NewFSSnapshot(fstest.MapFS{
+				"AGENTS.md":      {Data: []byte("# Native\n")},
+				"CLAUDE.md":      {Data: []byte("# Native\n@" + test.include + "\n")},
+				"notes.md":       {Data: []byte("# Notes\n")},
+				"notes/style.md": {Data: []byte("# Style\n")},
+			})
+			failedPath := test.file + test.directory
+			native := &fs.PathError{Op: "openat", Path: host + "/" + failedPath, Err: test.cause}
+			graph, err := DiscoverIncludeGraphSnapshot(failingScanSnapshot{
+				DirectorySnapshot: base, file: test.file, directory: test.directory, failure: native,
+			})
+			var structural *GraphError
+			if graph != nil || !errors.Is(err, native) || !errors.Is(err, test.cause) || errors.As(err, &structural) {
+				t.Fatalf("graph = %v, error = %v, want operational failure wrapping %v", graph, err, test.cause)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("diagnostic %q lacks %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), host) || strings.Contains(err.Error(), "openat") {
+				t.Errorf("diagnostic exposed native path or syscall: %v", err)
+			}
+		})
+	}
 }
 
 func TestDiscoverIncludeGraphReusesNestedInstructions(t *testing.T) {
@@ -455,7 +649,10 @@ func TestDiscoverIncludeGraphIncludeSpellings(t *testing.T) {
 
 func TestNormalizeIncludePathFailureReasons(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeGraphFile(t, root, "rules/style.md", "# Style\n")
 	for _, test := range []struct {
 		name, root, token, reason string
@@ -466,7 +663,6 @@ func TestNormalizeIncludePathFailureReasons(t *testing.T) {
 		{name: "NUL", root: root, token: root + "/rules/\x00style.md", reason: "include path is empty or contains NUL"},
 		{name: "rootless absolute", token: root + "/rules/style.md", reason: "absolute include path requires a filesystem project root"},
 		{name: "rootless symlink", token: "bridge/../rules/style.md", files: map[string]projectFile{"bridge": {mode: fs.ModeSymlink}}, reason: "include path traverses a symlink without a filesystem project root"},
-		{name: "unavailable root", root: filepath.Join(root, "absent-project"), token: "rules/style.md", reason: "cannot resolve project root for include; check that the project directory exists and is accessible"},
 		{name: "missing traversal", root: root, token: "new/../rules/style.md", reason: "include does not resolve to a regular file", unresolved: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

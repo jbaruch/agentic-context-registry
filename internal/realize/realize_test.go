@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,23 +91,27 @@ func applyJournaledTestPlan(projectDirectory string, plan Plan, finalize Finaliz
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := recoverPendingTransaction(context.Background(), projectDirectory, &claim.exclusion); err != nil {
+	if _, err := recoverPendingTransaction(context.Background(), claim); err != nil {
 		return err
 	}
-	if err := cleanStagingTransactions(projectDirectory); err != nil {
+	if err := cleanStagingTransactions(claim); err != nil {
 		return err
 	}
 	for _, operation := range plan.Operations {
 		if operation.GitExclusion && operation.physicalRoot != "" {
-			if err := claim.exclusion.acquire(context.Background(), operation.physicalRoot, projectDirectory, ""); err != nil {
+			layout, err := requireGitLayout(context.Background(), claim.project)
+			if err != nil {
+				return err
+			}
+			if err := claim.exclusion.acquire(context.Background(), claim.project, layout, ""); err != nil {
 				return err
 			}
 		}
 	}
-	return applyPlanJournaled(context.Background(), projectDirectory, plan, finalize, VendorTreeChanges{}, &claim.exclusion)
+	return applyPlanJournaled(context.Background(), plan, finalize, VendorTreeChanges{}, claim)
 }
 
-func (fake fakeGitInspector) Inspect(_ context.Context, _ string, _ []string) (gitContext, error) {
+func (fake fakeGitInspector) Inspect(_ context.Context, _ *os.Root, _ []string) (gitContext, error) {
 	return fake.state, fake.err
 }
 
@@ -288,7 +293,7 @@ func TestRollbackPreservesConcurrentChanges(t *testing.T) {
 		t.Fatal("finalizer called after write failure")
 		return nil
 	})
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "automatic recovery failed") || !strings.Contains(err.Error(), "recovery_conflict") {
+	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "automatic rollback was not confirmed") || !strings.Contains(err.Error(), "recovery_conflict") {
 		t.Fatalf("applyPlanJournaled() error = %v", err)
 	}
 	if got := readFile(t, root, "generated/a.txt"); got != "concurrent\n" {
@@ -325,7 +330,7 @@ func TestRollbackKeepsConcurrentlyCreatedEmptyParent(t *testing.T) {
 		})
 	})
 	err = applyJournaledTestPlan(root, plan, func(Ledger) error { return injected })
-	if !raced || !errors.Is(err, injected) || !strings.Contains(err.Error(), "all filesystem changes were rolled back") {
+	if !raced || !errors.Is(err, injected) || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
 		t.Fatalf("applyPlanJournaled() raced = %t, error = %v", raced, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "external"))
@@ -882,7 +887,7 @@ func TestCommandGitInspectorReadsTrackingWithoutChangingIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state, err := (commandGitInspector{}).Inspect(t.Context(), root, []string{"tracked.md", "untracked.md"})
+	state, err := inspectGitFixture(t, t.Context(), root, []string{"tracked.md", "untracked.md"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -929,7 +934,7 @@ func TestCommandGitInspectorReportsExpiredDeadline(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 0)
 	defer cancel()
-	_, err := (commandGitInspector{}).Inspect(ctx, t.TempDir(), nil)
+	_, err := inspectGitFixture(t, ctx, t.TempDir(), nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Inspect() error = %v, want context deadline exceeded", err)
 	}
@@ -952,12 +957,97 @@ func TestCommandGitInspectorWithoutGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", t.TempDir())
-	inspector := commandGitInspector{}
-	if state, err := inspector.Inspect(t.Context(), standalone, nil); err != nil || state.enabled {
+	if state, err := inspectGitFixture(t, t.Context(), standalone, nil); err != nil || state.enabled {
 		t.Fatalf("standalone inspection without Git: %#v, %v", state, err)
 	}
-	if _, err := inspector.Inspect(t.Context(), nested, nil); !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "install Git") {
+	if _, err := inspectGitFixture(t, t.Context(), nested, nil); !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "install Git") {
 		t.Fatalf("nested inspection without Git: %v, want a Git installation diagnostic", err)
+	}
+	t.Setenv("GIT_CEILING_DIRECTORIES", worktree)
+	if state, err := inspectGitFixture(t, t.Context(), nested, nil); err != nil || state.enabled {
+		t.Fatalf("ceiling-hidden repository without Git: %#v, %v", state, err)
+	}
+	t.Setenv("GIT_DIR", "")
+	if _, err := inspectGitFixture(t, t.Context(), standalone, nil); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("explicit Git selection without Git: %v, want a Git installation diagnostic", err)
+	}
+}
+
+func inspectGitFixture(t *testing.T, ctx context.Context, directory string, targets []string) (gitContext, error) {
+	t.Helper()
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	return (commandGitInspector{}).Inspect(ctx, root, targets)
+}
+
+func TestGitInspectionReportsUnverifiableProjectAccess(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("chmod permission denial requires a nonprivileged process")
+	}
+	parent := t.TempDir()
+	project := filepath.Join(parent, "project")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Chmod(parent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	_, err = (commandGitInspector{}).Inspect(t.Context(), root, nil)
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "could not verify directory access") ||
+		!strings.Contains(err.Error(), "permission denied") ||
+		strings.Contains(err.Error(), parent) || strings.Contains(err.Error(), "no longer names") {
+		t.Fatalf("expected path-free, unverifiable access without claiming a move, got %v", err)
+	}
+}
+
+func TestGitDiscoveryUsesPrimaryIdentityWithSeparateGitMetadata(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	for _, separate := range []bool{false, true} {
+		worktree := t.TempDir()
+		gitDir := filepath.Join(worktree, ".git")
+		subdir := "nested"
+		if separate {
+			subdir = "agents.yaml" // A Git prefix is not an adapter output path.
+			gitDir = filepath.Join(t.TempDir(), "metadata")
+			if output, err := exec.Command("git", "init", "-q", "--separate-git-dir", gitDir, worktree).CombinedOutput(); err != nil {
+				t.Fatalf("git init --separate-git-dir: %v: %s", err, output)
+			}
+		} else {
+			initGit(t, worktree)
+		}
+		writeFile(t, worktree, subdir+"/tracked.md", "tracked\n")
+		if output, err := exec.Command("git", "-C", worktree, "add", "--", subdir+"/tracked.md").CombinedOutput(); err != nil {
+			t.Fatalf("git add fixture: %v: %s", err, output)
+		}
+		alias := filepath.Join(t.TempDir(), "project-alias")
+		if err := os.Symlink(filepath.Join(worktree, subdir), alias); err != nil {
+			t.Fatal(err)
+		}
+		state, err := inspectGitFixture(t, t.Context(), alias, []string{"tracked.md"})
+		info, statErr := os.Stat(gitDir)
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		device, inode, ok := filesystemIdentity(info)
+		expected := fmt.Sprintf("primary:%d:%d", device, inode)
+		if err != nil || !ok || !state.enabled || state.layout.worktreeID != expected || state.layout.prefix != subdir+"/" || !state.tracked["tracked.md"] {
+			t.Fatalf("Inspect(nested project alias, separate Git directory = %v) = %#v, %v, want %s and nested tracked file", separate, state, err, expected)
+		}
 	}
 }
 
@@ -986,11 +1076,11 @@ func TestLinkedGitWorktreeUsesResolvedExclusionPath(t *testing.T) {
 		t.Fatalf("linked .git metadata = %v, %v; want regular gitfile", metadata, err)
 	}
 
-	state, err := (commandGitInspector{}).Inspect(t.Context(), linked, []string{"seed.md", ".agent/generated.md"})
+	state, err := inspectGitFixture(t, t.Context(), linked, []string{"seed.md", ".agent/generated.md"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !state.enabled || !state.tracked["seed.md"] || state.tracked[".agent/generated.md"] || state.excludeRoot == "" || state.excludePath != "exclude" {
+	if !state.enabled || !state.tracked["seed.md"] || state.tracked[".agent/generated.md"] || !state.layout.present() {
 		t.Fatalf("Inspect(linked worktree) = %#v", state)
 	}
 
@@ -1005,19 +1095,37 @@ func TestLinkedGitWorktreeUsesResolvedExclusionPath(t *testing.T) {
 	if err != nil || len(persisted.Targets) != 1 || !persisted.Targets[0].Excluded || !hasOperation(plan, OperationMerge, gitExcludePath) {
 		t.Fatalf("Run(linked worktree) = %#v, ledger = %#v, err = %v", plan, persisted, err)
 	}
-	exclude, err := os.ReadFile(filepath.Join(state.excludeRoot, state.excludePath))
+	exclude, err := os.ReadFile(filepath.Join(state.layout.info.Path, gitExcludeName))
 	if err != nil || !strings.Contains(string(exclude), "/.agent/generated.md") {
 		t.Fatalf("resolved exclude content = %q, %v", exclude, err)
 	}
 	runGit("-C", linked, "check-ignore", "-q", "--", ".agent/generated.md")
-	sharedExclude := filepath.Join(state.excludeRoot, state.excludePath)
+	sharedExclude := filepath.Join(state.layout.info.Path, gitExcludeName)
 
 	nested := filepath.Join(linked, "consumer")
 	writeFile(t, nested, "tracked.md", "nested tracked file\n")
 	runGit("-C", linked, "add", "--", "consumer/tracked.md")
-	state, err = (commandGitInspector{}).Inspect(t.Context(), nested, []string{"tracked.md"})
-	if err != nil || !state.tracked["tracked.md"] || filepath.Join(state.excludeRoot, state.excludePath) != sharedExclude {
+	state, err = inspectGitFixture(t, t.Context(), nested, []string{"tracked.md"})
+	if err != nil || !state.tracked["tracked.md"] || filepath.Join(state.layout.info.Path, gitExcludeName) != sharedExclude {
 		t.Fatalf("Inspect(nested linked worktree) = %#v, %v, want tracked file and exclude %q", state, err, sharedExclude)
+	}
+
+	if os.Geteuid() != 0 {
+		private := strings.TrimSpace(string(runGit("-C", linked, "rev-parse", "--absolute-git-dir")))
+		marker := filepath.Join(private, "commondir")
+		if err := os.Chmod(marker, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := os.Chmod(marker, 0o644); err != nil {
+				t.Error(err)
+			}
+		}()
+		_, err := inspectGitFixture(t, t.Context(), linked, nil)
+		if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "permission denied") ||
+			!strings.Contains(err.Error(), "restore read and directory search permissions") || strings.Contains(err.Error(), private) {
+			t.Fatalf("expected a path-free Git metadata permission failure, got %v", err)
+		}
 	}
 }
 
@@ -1082,7 +1190,7 @@ func TestGitExcludeBlockRoundTripPreservesMissingTrailingNewline(t *testing.T) {
 	t.Parallel()
 
 	original := []byte("user-pattern")
-	state := gitContext{worktreeID: "worktree"}
+	state := gitContext{layout: gitLayout{worktreeID: "worktree"}}
 	withBlock, separator, _, err := state.rewriteExclude(original, []string{"generated/rule.md"}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1120,13 +1228,13 @@ func TestGitExcludeNestedScopesPreserveAdjacentBlocks(t *testing.T) {
 	} {
 		before := content
 		var err error
-		state := gitContext{worktreeID: "worktree", prefix: rewrite.prefix}
+		state := gitContext{layout: gitLayout{worktreeID: "worktree", prefix: rewrite.prefix}}
 		content, separator, _, err = state.rewriteExclude(content, rewrite.targets, separator)
 		if err != nil {
 			t.Fatalf("rewrite for %q: %v", rewrite.prefix, err)
 		}
 		if rewrite.prefix == "consumer/" && len(rewrite.targets) == 0 {
-			scope := "[" + contentHash([]byte(state.worktreeID+"\x00"+state.prefix)) + "]"
+			scope := "[" + contentHash([]byte(state.layout.worktreeID+"\x00"+state.layout.prefix)) + "]"
 			_, end, err := gitExcludeBlock(before, []byte(worktreeExcludeBegin+scope), []byte(worktreeExcludeEnd+scope))
 			if err != nil || end <= 0 || end == len(before) || !bytes.HasSuffix(content, before[end:]) {
 				t.Fatalf("removing the first block changed the surviving blocks: %q, %v", content, err)
@@ -1140,7 +1248,7 @@ func TestGitExcludeNestedScopesPreserveAdjacentBlocks(t *testing.T) {
 
 func TestGitExcludePreservesUnprovenSeparators(t *testing.T) {
 	t.Parallel()
-	state := gitContext{worktreeID: "worktree"}
+	state := gitContext{layout: gitLayout{worktreeID: "worktree"}}
 	original := []byte("user-pattern")
 	withBlock, _, _, err := state.rewriteExclude(original, []string{"rule.md"}, 0)
 	if err != nil {
@@ -1186,7 +1294,7 @@ func TestGitExcludePreservesOwnerlessLegacyBlocks(t *testing.T) {
 		prefix string
 		output string
 	}{{"", "root.md"}, {"consumer/", "rule.md"}} {
-		state := gitContext{worktreeID: "worktree", prefix: test.prefix}
+		state := gitContext{layout: gitLayout{worktreeID: "worktree", prefix: test.prefix}}
 		original := []byte("user-bytes\n" + legacy)
 		withBlock, separator, note, err := state.rewriteExclude(original, []string{test.output}, 0)
 		if err != nil || note == nil || note.Code != "ambiguous_legacy_git_exclusion" ||
@@ -1537,31 +1645,42 @@ func assertReviewablePlan(t *testing.T, plan Plan, body string) {
 	}
 }
 
-func treeSnapshot(t *testing.T, root string) map[string]string {
+func treeSnapshot(t *testing.T, root string) map[string]treeEntry {
 	t.Helper()
-	snapshot := map[string]string{}
+	snapshot := map[string]treeEntry{}
 	err := filepath.WalkDir(root, func(filename string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
-		}
-		if entry.IsDir() {
-			return nil
 		}
 		relative, err := filepath.Rel(root, filename)
 		if err != nil {
 			return err
 		}
-		content, err := os.ReadFile(filename)
+		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		snapshot[filepath.ToSlash(relative)] = string(content)
-		return nil
+		value := treeEntry{mode: info.Mode()}
+		switch {
+		case entry.Type()&os.ModeSymlink != 0:
+			value.content, err = os.Readlink(filename)
+		case info.Mode().IsRegular():
+			var data []byte
+			data, err = os.ReadFile(filename)
+			value.content = string(data)
+		}
+		snapshot[filepath.ToSlash(relative)] = value
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return snapshot
+}
+
+type treeEntry struct {
+	content string
+	mode    os.FileMode
 }
 
 func testIntent(targetPath, content string, ownership Ownership) Intent {
@@ -1808,7 +1927,7 @@ func TestSkillRemovalPreservesBytecodeAcrossRollback(t *testing.T) {
 				assertCaches()
 				return failedFinalize
 			})
-			if !finalized || !errors.Is(err, failedFinalize) || !strings.Contains(err.Error(), "all filesystem changes were rolled back") {
+			if !finalized || !errors.Is(err, failedFinalize) || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
 				t.Fatalf("removal rollback = %v, finalized = %t", err, finalized)
 			}
 			for _, intent := range intents {

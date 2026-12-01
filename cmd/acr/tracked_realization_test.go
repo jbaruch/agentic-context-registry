@@ -317,19 +317,12 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	assertRefusal := func(args ...string) {
 		t.Helper()
 		before := owning.snapshot()
-		// The project claim may retire its stale lock. The pending journal
-		// and the files it would restore must stay unchanged.
-		delete(before, ".agents/.acr-transactions/.lock")
 		result := owning.runBinary(binary, cli.ExitOperational, append(args, "--json")...)
 		if !strings.Contains(result.stderr, "finish its recovery with tracked mode disabled") ||
 			journeyError(t, result.stderr)["code"] != cli.CodeRecoveryConflict || journeyEnvelope(t, result.stderr)["result"] != nil {
 			t.Fatalf("pending exclusion recovery was not refused: %s", result.stderr)
 		}
-		after := owning.snapshot()
-		delete(after, ".agents/.acr-transactions/.lock")
-		if !reflect.DeepEqual(before, after) {
-			t.Fatal("refused tracked exclusion recovery changed the pending journal or product files")
-		}
+		owning.assertUnchanged(before, "refused tracked exclusion recovery")
 		if readProjectText(t, project.root, gitExcludePath) != exclusion {
 			t.Fatal("refused recovery changed the shared exclusion file")
 		}
@@ -499,7 +492,7 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 			if err := os.Mkdir(project.path(".agents"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			pristine := project.snapshot()
+			wantRecovered := project.snapshot()
 			crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFirstInstallRecoveryAndRetry$")
 			crash.Env = append(crash.Environ(), childRoot+"="+project.root)
 			var exited *exec.ExitError
@@ -510,6 +503,13 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 				t.Fatalf("interrupted lock = %q, want %q", got, lock)
 			}
 			pending := project.snapshot()
+			// Recovery borrows the crashed writer's lock. The lock and its
+			// directory remain visible to Git after the journal is retired.
+			for _, key := range []string{".agents/.acr-transactions", ".agents/.acr-transactions/.lock", "git:status .agents/"} {
+				if value, ok := pending[key]; ok {
+					wantRecovered[key] = value
+				}
+			}
 			install := []string{"install", "file:" + source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--json"}
 			refused := project.runBinary(binary, cli.ExitOperational, install...)
 			if journeyError(t, refused.stderr)["code"] != cli.CodeRecoveryConflict || !strings.Contains(refused.stderr, dependency.LockFilename) {
@@ -539,14 +539,14 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 			if !strings.Contains(recovered.stderr, "Retry your original setup command") || strings.Contains(recovered.stderr, "--agent") {
 				t.Fatalf("recovery did not direct the user back to setup: %s", recovered.stderr)
 			}
-			project.assertUnchanged(pristine, "rollback without realization")
+			project.assertUnchanged(wantRecovered, "rollback without realization")
 
 			ordinary := project.runBinary(binary, cli.ExitOperational, "realize", "--json")
 			if journeyError(t, ordinary.stderr)["code"] != "realization_failed" || !strings.Contains(ordinary.stderr, "no agent adapters selected") ||
 				!strings.Contains(ordinary.stderr, "pass --agent") || journeyEnvelope(t, ordinary.stderr)["result"] != nil {
 				t.Fatalf("journal-free realization changed the ordinary no-agent diagnostic: %s", ordinary.stderr)
 			}
-			project.assertUnchanged(pristine, "journal-free realization without agents")
+			project.assertUnchanged(wantRecovered, "journal-free realization without agents")
 
 			project.runBinary(binary, 0, install...)
 			state := loadJourneyState(t, project)

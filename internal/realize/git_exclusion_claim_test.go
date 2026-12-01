@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -23,12 +24,12 @@ const beforeExclusionGeneration = "before-generation-is-journaled"
 
 func exitAtExclusionBoundary(boundary string) {
 	if boundary == beforeExclusionGeneration {
-		write := journalFileWriter
-		journalFileWriter = func(filename string, content []byte, mode os.FileMode) error {
+		write := rootedJournalFileWriter
+		rootedJournalFileWriter = func(root *os.Root, filename string, content []byte, mode os.FileMode) error {
 			if filepath.Base(filename) == journalManifestFilename && bytes.Contains(content, []byte(`"afterGeneration"`)) {
 				os.Exit(85)
 			}
-			return write(filename, content, mode)
+			return write(root, filename, content, mode)
 		}
 	}
 	transactionRenameHook = func(path string) {
@@ -56,13 +57,157 @@ func requireExclusionCrash(t *testing.T, env, project string) {
 func TestGitExclusionCrashBlocksSiblingUntilRecovery(t *testing.T) {
 	for _, boundary := range []string{beforeExclusionGeneration, gitExcludePath, gitExcludeReceiptPath} {
 		t.Run(filepath.Base(boundary), func(t *testing.T) {
-			t.Run("same worktree", func(t *testing.T) { testGitExclusionCrashRecovery(t, false, boundary) })
-			t.Run("moved linked worktree", func(t *testing.T) { testGitExclusionCrashRecovery(t, true, boundary) })
+			t.Run("same worktree", func(t *testing.T) { testGitExclusionCrashRecovery(t, "", boundary) })
+			t.Run("Git moved linked worktree", func(t *testing.T) { testGitExclusionCrashRecovery(t, "git", boundary) })
+			if boundary == gitExcludePath {
+				t.Run("renamed linked checkout", func(t *testing.T) { testGitExclusionCrashRecovery(t, "filesystem", boundary) })
+			}
 		})
 	}
 }
 
-func testGitExclusionCrashRecovery(t *testing.T, move bool, boundary string) {
+func TestPrimaryGitExclusionRecoveryRequiresOriginalLocation(t *testing.T) {
+	for _, boundary := range []string{"receipt capture", "journal retirement"} {
+		t.Run(boundary, func(t *testing.T) {
+			const target = "generated.md"
+			const applied = ".agents/.acr-applied.json"
+			const fence = ".git/info/" + gitExclusionJournal
+			parent := t.TempDir()
+			project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
+			initGit(t, project)
+			writeFile(t, project, gitExcludePath, "keep-*.local") // No final newline, so apply creates a separator receipt.
+			if err := os.Chmod(filepath.Join(project, gitExcludePath), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, project, applied, "prior applied evidence\n")
+			beforeExclude := exclusionRecoveryState(t, filepath.Join(project, gitExcludePath))
+			beforeApplied := exclusionRecoveryState(t, filepath.Join(project, applied))
+			intent := testIntent(target, "generated rule\n", OwnershipGenerated)
+			empty := testLedger()
+			intents := []Intent{intent}
+
+			moveOwner := func() {
+				if err := os.Rename(project, moved); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, project, "unrelated.md", "keep this replacement\n")
+			}
+			originalHook := transactionRenameHook
+			t.Cleanup(func() { transactionRenameHook = originalHook })
+			if boundary == "journal retirement" {
+				transactionRenameHook = func(name string) {
+					if name == applied {
+						moveOwner()
+					}
+				}
+			}
+			finalize := func(capture func()) StateFinalizer {
+				return func(Ledger) ([]StateFile, error) {
+					return []StateFile{{
+						Path: applied, Mode: uint32(beforeApplied.mode.Perm()), BeforeExists: true,
+						BeforeMode: uint32(beforeApplied.mode.Perm()), BeforeContent: []byte(beforeApplied.content),
+						AfterApply: func(*os.Root) ([]byte, error) {
+							if capture != nil {
+								capture()
+							}
+							return []byte("new applied evidence\n"), nil
+						},
+					}}, nil
+				}
+			}
+			var capture func()
+			if boundary == "receipt capture" {
+				capture = moveOwner
+			}
+			_, err := NewEngine().RunStateFiles(t.Context(), project, empty, Ledger{}, intents, ModeApply, finalize(capture))
+			assertGuidance := func(err error) {
+				t.Helper()
+				for _, want := range []string{
+					"acr check --project PATH", "only to diagnose", "Preserve any journal and fence",
+					"Return the same checkout and its Git metadata to the original location without overwriting a replacement",
+					"retry the interrupted mutating command there", "run 'acr check' afterward",
+					"preserve both trees and the records",
+				} {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("diagnostic %v lacks %q", err, want)
+					}
+				}
+				physicalParent, statErr := filepath.EvalSymlinks(parent)
+				if statErr != nil {
+					t.Fatal(statErr)
+				}
+				if strings.Contains(err.Error(), parent) || strings.Contains(err.Error(), physicalParent) {
+					t.Fatalf("diagnostic exposed host path: %v", err)
+				}
+			}
+			assertGuidance(err)
+			if !errors.Is(err, errTransactionClaimChanged) || !strings.Contains(err.Error(), "was not confirmed") || strings.Contains(err.Error(), "were rolled back") {
+				t.Fatalf("expected an interrupted transaction without confirmed rollback or completion, got %v", err)
+			}
+			transactionRenameHook = originalHook
+
+			movedBefore, replacementBefore := treeSnapshot(t, moved), treeSnapshot(t, project)
+			_, err = NewEngine().Run(moved, empty, intents, ModeCheck, nil)
+			var pending *PendingTransactionError
+			if !errors.As(err, &pending) {
+				t.Fatalf("read-only check at moved owner = %v, want pending_transaction", err)
+			}
+			for _, name := range []string{filepath.Join(transactionDirectory, pending.ID, journalManifestFilename), fence, gitExcludePath, gitExcludeReceiptPath, applied, target} {
+				if entry, ok := movedBefore[name]; !ok || !entry.mode.IsRegular() {
+					t.Fatalf("moved fixture lost %s before retry", name)
+				}
+			}
+			if movedBefore[gitExcludePath].content == beforeExclude.content {
+				t.Fatal("fixture did not reach the exclusion write")
+			}
+			if wantNew := boundary == "journal retirement"; (movedBefore[applied].content != beforeApplied.content) != wantNew {
+				t.Fatalf("unexpected applied receipt at %s: %q", boundary, movedBefore[applied].content)
+			}
+			_, err = NewEngine().RunStateFiles(t.Context(), moved, empty, Ledger{}, intents, ModeApply, finalize(nil))
+			var busy *TransactionBusyError
+			if !errors.As(err, &busy) || !strings.Contains(err.Error(), "persistent fence blocks mutations to Git exclusion metadata") {
+				t.Fatalf("mutating retry at moved owner = %v, want persistent transaction_busy", err)
+			}
+			assertGuidance(err)
+			if !reflect.DeepEqual(movedBefore, treeSnapshot(t, moved)) || !reflect.DeepEqual(replacementBefore, treeSnapshot(t, project)) {
+				t.Fatal("refused retry changed the moved owner or replacement")
+			}
+
+			preserved := filepath.Join(parent, "preserved-replacement")
+			if err := os.Rename(project, preserved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(moved, project); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := NewEngine().RunStateFiles(t.Context(), project, empty, Ledger{}, intents, ModeApply, func(ledger Ledger) ([]StateFile, error) {
+				for name, want := range map[string]exclusionRecoveryFixtureState{gitExcludePath: beforeExclude, applied: beforeApplied} {
+					got := exclusionRecoveryState(t, filepath.Join(project, name))
+					if !got.exists || got.mode != want.mode || got.content != want.content {
+						t.Fatalf("retry did not restore the %s before-image before planning state", name)
+					}
+				}
+				for _, name := range []string{filepath.Join(transactionDirectory, pending.ID), fence, gitExcludeReceiptPath, target} {
+					if _, err := os.Lstat(filepath.Join(project, name)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("retry did not recover %s before new writes: %v", name, err)
+					}
+				}
+				return finalize(nil)(ledger)
+			})
+			if err != nil {
+				t.Fatalf("retry at original location: %v", err)
+			}
+			if _, err := NewEngine().Run(project, plan.NextLedger, intents, ModeCheck, nil); err != nil {
+				t.Fatalf("check after retry at original location: %v", err)
+			}
+			if !reflect.DeepEqual(replacementBefore, treeSnapshot(t, preserved)) {
+				t.Fatal("original-location recovery changed the replacement")
+			}
+		})
+	}
+}
+
+func testGitExclusionCrashRecovery(t *testing.T, move, boundary string) {
 	t.Helper()
 	const childProject = "ACR_TEST_INTERRUPTED_EXCLUSION_PROJECT"
 	const target = ".cursor/rules/generated.mdc"
@@ -96,7 +241,7 @@ func testGitExclusionCrashRecovery(t *testing.T, move bool, boundary string) {
 			t.Fatalf("git %v: %v: %s", args, err, output)
 		}
 	}
-	if move {
+	if move != "" {
 		fixture := t.TempDir()
 		alphaRoot, betaRoot = filepath.Join(fixture, "owner"), filepath.Join(fixture, "sibling")
 		git("-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed")
@@ -169,26 +314,53 @@ func testGitExclusionCrashRecovery(t *testing.T, move bool, boundary string) {
 		}
 	}
 	assertSiblingRefused()
-	if move {
+	if move != "" {
 		moved := filepath.Join(filepath.Dir(alphaRoot), "moved owner")
-		if boundary == gitExcludeReceiptPath {
-			// Recent Git rewrites the backlink when converting to relative
-			// worktree paths. The administrative directory still identifies it.
-			git("-c", "worktree.useRelativePaths=true", "worktree", "move", alphaRoot, moved)
+		if move == "filesystem" {
+			// An ordinary directory rename does not update Git's backlink.
+			fencePath := filepath.ToSlash(filepath.Join(".git", "info", gitExclusionJournal))
+			beforeFence := readFile(t, worktree, fencePath)
+			if err := os.Rename(alphaRoot, moved); err != nil {
+				t.Fatal(err)
+			}
+			selected := filepath.Join(moved, "alpha")
+			beforeOwner := treeSnapshot(t, selected)
+			err := RecoverTransactions(t.Context(), selected)
+			var busy *TransactionBusyError
+			var metadata *GitMetadataError
+			if !errors.As(err, &busy) || !errors.As(err, &metadata) || metadata.reason != gitStale ||
+				!strings.Contains(err.Error(), "return the same checkout to its original location") ||
+				strings.Contains(err.Error(), alphaRoot) || strings.Contains(err.Error(), moved) {
+				t.Fatalf("recovery with stale registration = %v, want path-free transaction_busy", err)
+			}
+			if got := readFile(t, worktree, fencePath); got != beforeFence ||
+				readFile(t, worktree, gitExcludePath) != crashed ||
+				!reflect.DeepEqual(beforeOwner, treeSnapshot(t, selected)) {
+				t.Fatal("refused recovery changed the journal, exclusion, or fence")
+			}
+			if err := os.Rename(moved, alphaRoot); err != nil {
+				t.Fatal(err)
+			}
 		} else {
-			git("worktree", "move", alphaRoot, moved)
+			if boundary == gitExcludeReceiptPath {
+				// Recent Git rewrites the backlink when converting to relative
+				// worktree paths. The administrative directory still identifies it.
+				git("-c", "worktree.useRelativePaths=true", "worktree", "move", alphaRoot, moved)
+			} else {
+				git("worktree", "move", alphaRoot, moved)
+			}
+			assertSiblingRefused()
+			if err := os.MkdirAll(alpha, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			assertSiblingRefused()
+			alpha = filepath.Join(moved, "alpha")
+			alias := filepath.Join(filepath.Dir(moved), "owner-alias")
+			if err := os.Symlink(moved, alias); err != nil {
+				t.Fatal(err)
+			}
+			alpha = filepath.Join(alias, "alpha")
 		}
-		assertSiblingRefused()
-		if err := os.MkdirAll(alpha, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		assertSiblingRefused()
-		alpha = filepath.Join(moved, "alpha")
-		alias := filepath.Join(filepath.Dir(moved), "owner-alias")
-		if err := os.Symlink(moved, alias); err != nil {
-			t.Fatal(err)
-		}
-		alpha = filepath.Join(alias, "alpha")
 	}
 
 	if boundary == beforeExclusionGeneration {
@@ -222,9 +394,7 @@ func testGitExclusionCrashRecovery(t *testing.T, move bool, boundary string) {
 	if got := readFile(t, alpha, recoveredVendorPath(pending.ID, 0)+"/README.md"); got != vendorContent {
 		t.Fatalf("recovered vendor package = %q, want %q", got, vendorContent)
 	}
-	if _, err := os.Stat(filepath.Join(alpha, transactionDirectory)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("recovered project retained its journal: %v", err)
-	}
+	requireOnlyBorrowedTransactionLock(t, alpha)
 	var alphaLedger Ledger
 	if err := apply(beta, &betaLedger); err != nil {
 		t.Fatalf("retry sibling: %v", err)
@@ -365,7 +535,7 @@ func TestGitExclusionRecoveryPreservesUnprovenAfterState(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := writeSyncedFile(filepath.Join(journal, journalManifestFilename), encoded, 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(journal, journalManifestFilename), encoded, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -430,11 +600,11 @@ func TestGitExclusionRecoveryPreservesUnprovenAfterState(t *testing.T) {
 				t.Fatal("external edit did not reproduce exact after-state bytes and mode")
 			}
 			if scenario.change == "late replace" {
-				sync := journalDirectorySync
-				t.Cleanup(func() { journalDirectorySync = sync })
-				journalDirectorySync = func(directory string) error {
-					if directory == journal {
-						journalDirectorySync = sync
+				sync := rootedJournalDirectorySync
+				t.Cleanup(func() { rootedJournalDirectorySync = sync })
+				rootedJournalDirectorySync = func(directory *os.File) error {
+					if filepath.Clean(directory.Name()) == journal {
+						rootedJournalDirectorySync = sync
 						replace()
 						want[exclude] = exclusionRecoveryState(t, exclude)
 					}
@@ -455,7 +625,7 @@ func TestGitExclusionRecoveryPreservesUnprovenAfterState(t *testing.T) {
 				if !errors.As(err, &conflict) || !strings.Contains(err.Error(), reason) {
 					t.Fatalf("owner retry = %v, want recovery_conflict (%s)", err, reason)
 				}
-				for _, part := range []string{exclude, journal, "preserve the live file separately", "Recreating the after-state bytes will not unblock recovery"} {
+				for _, part := range []string{gitExcludePath, filepath.Join(transactionDirectory, filepath.Base(journal)), "preserve the live file separately", "Recreating the after-state bytes will not unblock recovery"} {
 					if !strings.Contains(err.Error(), part) {
 						t.Fatalf("recovery guidance %q does not include %q", err, part)
 					}
@@ -557,25 +727,27 @@ func TestGitExclusionRetirementSyncFailureKeepsFence(t *testing.T) {
 			}
 			journalParent = filepath.Join(journalParent, "alpha", transactionDirectory)
 			syncFailure := errors.New("injected retirement directory sync failure")
-			originalRename, originalSync := journalRename, journalDirectorySync
-			t.Cleanup(func() { journalRename, journalDirectorySync = originalRename, originalSync })
+			originalRename, originalRootSync := rootedJournalRename, rootedJournalDirectorySync
+			t.Cleanup(func() {
+				rootedJournalRename, rootedJournalDirectorySync = originalRename, originalRootSync
+			})
 			var canonical, retired string
 			failSync := true
-			journalRename = func(from, to string) error {
-				if err := originalRename(from, to); err != nil {
+			rootedJournalRename = func(directory *os.Root, from, to string) error {
+				if err := originalRename(directory, from, to); err != nil {
 					return err
 				}
 				if strings.HasPrefix(filepath.Base(to), ".staging-complete-") && retired == "" {
-					canonical, retired = from, to
+					canonical, retired = filepath.Join(directory.Name(), from), filepath.Join(directory.Name(), to)
 				}
 				return nil
 			}
-			journalDirectorySync = func(directory string) error {
-				if failSync && retired != "" &&
-					(directory == journalParent || directory == filepath.Dir(retired)) {
+			rootedJournalDirectorySync = func(directory *os.File) error {
+				name := filepath.Clean(directory.Name())
+				if failSync && retired != "" && (name == journalParent || name == filepath.Dir(retired)) {
 					return syncFailure
 				}
-				return originalSync(directory)
+				return originalRootSync(directory)
 			}
 			ledgers := map[string]Ledger{}
 			apply := func(project string) error {

@@ -2506,7 +2506,7 @@ func TestFailedRecoveryIsNotCertifiedComplete(t *testing.T) {
 	if !spliced {
 		t.Fatal("the transaction never spliced .mcp.json; the test proves nothing")
 	}
-	if !strings.Contains(err.Error(), "automatic recovery failed") {
+	if !strings.Contains(err.Error(), "automatic rollback was not confirmed") {
 		t.Fatalf("error = %v, want the incomplete recovery named", err)
 	}
 	if got := readProjectFile(t, root, ".mcp.json"); got != concurrent {
@@ -2533,7 +2533,7 @@ func TestFailedRecoveryIsNotCertifiedComplete(t *testing.T) {
 	if strings.Contains(blocker.Remedy, "restored every file") {
 		t.Fatalf("an incomplete recovery was certified complete: %q", blocker.Remedy)
 	}
-	if !strings.Contains(blocker.Remedy, "journal is preserved at") {
+	if !strings.Contains(blocker.Remedy, "any journal at") {
 		t.Fatalf("remedy names no journal to reconcile against: %q", blocker.Remedy)
 	}
 	if report.FinalizationReady || report.DryRun || report.Wrote {

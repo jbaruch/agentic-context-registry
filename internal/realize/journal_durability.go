@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // verifyAndSyncOwnerRollback derives its coverage from the journal rather
@@ -112,8 +113,8 @@ func verifyAndSyncOwnerRollback(root *os.Root, journalName string, manifest jour
 		if !info.IsDir() {
 			return fmt.Errorf("rollback directory %q is no longer a directory", dir)
 		}
-		if err := journalDirectorySync(filepath.Join(root.Name(), filepath.FromSlash(dir))); err != nil {
-			return fmt.Errorf("sync rollback directory %q: %w", dir, err)
+		if err := syncRootDirectory(root, dir); err != nil {
+			return fmt.Errorf("sync rollback directory %q: %w", dir, diagnostic.FilesystemCause(err))
 		}
 	}
 	return nil

@@ -148,6 +148,19 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 					}
 				}
 			}
+			refuseBusy := func(err error, fragments ...string) {
+				t.Helper()
+				var busy *TransactionBusyError
+				if !errors.As(err, &busy) {
+					t.Fatalf("expected transaction_busy, got %v", err)
+				}
+				refuse(err, fragments...)
+				for _, path := range []string{repo, owner} {
+					if strings.Contains(err.Error(), path) {
+						t.Fatalf("refusal exposed an absolute fixture path: %v", err)
+					}
+				}
+			}
 			requireOK := func(err error) {
 				t.Helper()
 				if err != nil {
@@ -156,20 +169,23 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			}
 			ownerSync, sharedSync, renameHook := journalDirectorySync, gitExclusionDirectorySync, transactionRenameHook
 			rename := journalRename
+			rootSync := rootedJournalDirectorySync
 			t.Cleanup(func() {
 				journalDirectorySync, gitExclusionDirectorySync, transactionRenameHook = ownerSync, sharedSync, renameHook
 				journalRename = rename
+				rootedJournalDirectorySync = rootSync
 			})
 			var synced []string
 			var failDir = filepath.Join(owner, ".agents")
 			var retirementRenamed, failRetirement, failShared bool
 			var proofPublications int
-			journalDirectorySync = func(dir string) error {
+			rootedJournalDirectorySync = func(directory *os.File) error {
+				dir := filepath.Clean(directory.Name())
 				if dir == failDir || (dir == txRoot && retirementRenamed && failRetirement) {
 					return fault
 				}
 				synced = append(synced, dir)
-				return ownerSync(dir)
+				return rootSync(directory)
 			}
 			gitExclusionDirectorySync = func(dir *os.File) error {
 				if failShared {
@@ -188,7 +204,7 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			}
 
 			requireOK(os.Symlink(canonical, cleanup))
-			refuse(prepare(), cleanup)
+			refuseBusy(prepare(), "expected a real Git exclusion journal directory")
 			if target, err := os.Readlink(cleanup); err != nil || target != canonical {
 				t.Fatalf("refused preparation changed the symlink: %q, %v", target, err)
 			}
@@ -274,7 +290,7 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			}
 			requireOK(os.WriteFile(manifest, []byte(originalManifest), 0o600))
 			requireOK(os.WriteFile(cleanup, []byte("keep"), 0o600))
-			refuse(prepare(), cleanup)
+			refuseBusy(prepare(), "expected a real Git exclusion journal directory")
 			if got := readFile(t, txRoot, filepath.Base(cleanup)); got != "keep" {
 				t.Fatal("refused preparation changed the non-directory")
 			}
@@ -323,7 +339,7 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			failShared = true
 			err = prepare()
 			expectFault(err)
-			refuse(err, filepath.Dir(filepath.Join(repo, fenceName)))
+			refuse(err, "sync Git exclusion metadata")
 			requireJournal(cleanup, proof)
 			failShared = false
 
@@ -355,7 +371,7 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			exclude := filepath.Join(repo, gitExcludePath)
 			beforeExclude := readFile(t, repo, gitExcludePath)
 			requireOK(os.WriteFile(exclude, []byte("changed before-state"), 0o600))
-			refuse(prepare(), exclude, "does not match the fence before-state")
+			refuseBusy(prepare(), "info/exclude", "does not match the fence before-state")
 			requireOK(os.WriteFile(exclude, []byte(beforeExclude), 0o600))
 
 			unrelated := filepath.Join(txRoot, ".staging-complete-unrelated")
@@ -382,13 +398,13 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 					}
 					requireOK(os.RemoveAll(unrelated))
 				} else {
-					requireAbsent(txRoot)
+					requireOnlyBorrowedTransactionLock(t, owner)
 				}
 			}
 			journalDirectorySync = ownerSync
 			for range 2 {
 				requireOK(prepare())
-				requireAbsent(txRoot)
+				requireOnlyBorrowedTransactionLock(t, owner)
 				if readFile(t, repo, fenceName) != proof || proofPublications != 1 || restored != beforeLock() || canonicalAuthorizations != authorizations {
 					t.Fatal("cleanup retry rewrote proof or replayed rollback")
 				}
@@ -407,6 +423,7 @@ func TestGitExclusionRollbackDurability(t *testing.T) {
 			if err := ReconcileGitExclusion(t.Context(), repo, digest); !errors.As(err, &busy) {
 				t.Fatal("preparation removed the fence for a still-registered owner")
 			}
+			requireOK(os.Rename(filepath.Join(owner, transactionLockPath), filepath.Join(t.TempDir(), "saved-lock")))
 			git("worktree", "remove", owner)
 			requireAbsent(filepath.Join(repo, ".git/worktrees/owner"))
 			survivor := []string{gitExcludePath, ".git/index", lock, "survivor.md"}

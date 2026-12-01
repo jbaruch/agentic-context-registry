@@ -37,10 +37,15 @@ func newPlanner(git gitInspector) *Planner {
 // one ledger is rejected before any planning, rather than silently discarding
 // every ledger after the first.
 func (planner *Planner) Plan(projectDirectory string, current Ledger, intents []Intent, retained ...Ledger) (Plan, error) {
-	return planner.plan(context.Background(), projectDirectory, current, Ledger{}, intents, nil, retained...)
+	root, err := OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer root.Close()
+	return planner.plan(context.Background(), root, current, Ledger{}, intents, nil, retained...)
 }
 
-func (planner *Planner) plan(ctx context.Context, projectDirectory string, current, applied Ledger, intents []Intent, claim *gitExclusionClaim, retained ...Ledger) (Plan, error) {
+func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current, applied Ledger, intents []Intent, claim *transactionClaim, retained ...Ledger) (Plan, error) {
 	current = canonicalLedger(current)
 	if err := ValidateLedger(current); err != nil {
 		return Plan{}, err
@@ -49,12 +54,11 @@ func (planner *Planner) plan(ctx context.Context, projectDirectory string, curre
 	if err != nil {
 		return Plan{}, err
 	}
-	projectRoot, err := os.OpenRoot(projectDirectory)
-	if err != nil {
-		return Plan{}, WrapProjectAccessError(projectDirectory, "open project directory for realization planning", err)
+	var exclusion *gitExclusionClaim
+	if claim != nil {
+		exclusion = &claim.exclusion
 	}
-	defer projectRoot.Close()
-	comparison, _, err := ComparisonLedger(projectDirectory, current, applied)
+	comparison, _, err := RootComparisonLedger(projectRoot, current, applied)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -113,7 +117,7 @@ func (planner *Planner) plan(ctx context.Context, projectDirectory string, curre
 		inspected = append(append([]string(nil), paths...), retainedPaths...)
 		sort.Strings(inspected)
 	}
-	gitState, err := planner.git.Inspect(ctx, projectDirectory, inspected)
+	gitState, err := planner.git.Inspect(ctx, projectRoot, inspected)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -175,7 +179,7 @@ func (planner *Planner) plan(ctx context.Context, projectDirectory string, curre
 	}
 
 	plan.NextLedger = canonicalLedger(plan.NextLedger)
-	if err := planner.planGitExclusions(ctx, projectRoot, gitState, &plan, retainedLedger, claim); err != nil {
+	if err := planner.planGitExclusions(ctx, projectRoot, gitState, &plan, retainedLedger, exclusion); err != nil {
 		return Plan{}, err
 	}
 	plan.NextLedger = canonicalLedger(plan.NextLedger)
@@ -474,24 +478,15 @@ func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gi
 	}
 	excludeRoot := root
 	excludePath := gitExcludePath
-	if gitState.excludeRoot != "" {
-		if gitState.excludePath == "" {
-			return fmt.Errorf("resolved Git exclusion root %q has no file path", gitState.excludeRoot)
+	if gitState.layout.present() {
+		opened, err := openGitExclusion(ctx, root, gitState.layout, claim)
+		if err != nil {
+			return err
 		}
-		if claim != nil {
-			if err := claim.acquire(ctx, gitState.excludeRoot, root.Name(), ""); err != nil {
-				return err
-			}
-			excludeRoot = claim.root
-		} else {
-			opened, err := os.OpenRoot(gitState.excludeRoot)
-			if err != nil {
-				return fmt.Errorf("open Git exclusion directory %q: %w", gitState.excludeRoot, err)
-			}
+		if claim == nil {
 			defer opened.Close()
-			excludeRoot = opened
 		}
-		excludePath = gitState.excludePath
+		excludeRoot, excludePath = opened, gitExcludeName
 	}
 	snapshot, updated, change, notes, err := gitState.planExcludeRewrite(excludeRoot, excludePath, excluded)
 	if err != nil {
@@ -506,7 +501,10 @@ func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gi
 	if bytes.Equal(snapshot.content, updated) {
 		return nil
 	}
-	if gitState.excludeRoot == "" {
+	physicalPath := ""
+	if gitState.layout.present() {
+		physicalPath = gitExcludeName
+	} else {
 		change = nil // A test inspector may use the project-local path.
 	}
 	mode := uint32(0o644)
@@ -518,7 +516,7 @@ func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gi
 		OwnershipAfter: OwnershipShared, BeforeHash: snapshot.hash, AfterHash: contentHash(updated),
 		Reason: "synchronize local Git exclusions with generated-only ownership", GitExclusion: true,
 		Mode: mode, content: updated, beforeExists: snapshot.exists, beforeMode: uint32(snapshot.mode.Perm()),
-		physicalRoot: gitState.excludeRoot, physicalPath: gitState.excludePath,
+		physicalRoot: gitState.layout.info.Path, physicalPath: physicalPath,
 		exclusionChange: change,
 	})
 	return nil

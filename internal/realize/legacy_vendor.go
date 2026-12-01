@@ -37,7 +37,7 @@ func PlanLegacyVendorRetirements(projectDirectory string, packages []VendorTreeI
 	}
 	root, err := os.OpenRoot(projectDirectory)
 	if err != nil {
-		return nil, nil, WrapProjectAccessError(projectDirectory, "open project directory for legacy vendor staging", err)
+		return nil, nil, WrapProjectAccessError("open project directory for legacy vendor staging", err)
 	}
 	defer root.Close()
 	entries, err := readVendorRemovalDirectory(root, ".agents", -1)

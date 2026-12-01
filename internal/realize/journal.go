@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,13 +34,15 @@ const (
 )
 
 var (
-	transactionID                                = randomTransactionID
-	transactionRenameHook                        = func(string) {}
-	journalFileWriter                            = writeSyncedFile
-	journalDirectorySync                         = syncDirectory
-	journalRename                                = os.Rename
-	transactionWriter     operationWriter        = writeOperation
-	transactionParents    parentDirectoryCreator = ensureParentDirectories
+	transactionID                                     = randomTransactionID
+	transactionRenameHook                             = func(string) {}
+	journalDirectorySync                              = syncDirectory
+	journalRename                                     = os.Rename
+	rootedJournalRename                               = (*os.Root).Rename
+	rootedJournalDirectorySync                        = (*os.File).Sync
+	rootedJournalFileWriter                           = writeFileAtomic
+	transactionWriter          operationWriter        = writeOperation
+	transactionParents         parentDirectoryCreator = ensureParentDirectories
 )
 
 // PendingTransactionError prevents read-only commands from planning against
@@ -58,6 +61,7 @@ func (err *PendingTransactionError) Error() string {
 type RecoveryConflictError struct {
 	ID     string
 	Detail string
+	cause  error
 }
 
 func (err *RecoveryConflictError) Error() string {
@@ -69,6 +73,8 @@ func (err *RecoveryConflictError) Error() string {
 	return fmt.Sprintf("recovery_conflict: %s; reconcile %s and affected targets to the journal before-state or a verifiable journal after-state, then retry", err.Detail, journal)
 }
 
+func (err *RecoveryConflictError) Unwrap() error { return err.cause }
+
 // UnsupportedJournalVersionError fails closed for in-flight formats this
 // binary cannot safely interpret.
 type UnsupportedJournalVersionError struct{ Version int }
@@ -77,10 +83,17 @@ func (err *UnsupportedJournalVersionError) Error() string {
 	return fmt.Sprintf("unsupported_journal_version: schemaVersion %d is not supported; run the matching ACR version", err.Version)
 }
 
-// TransactionBusyError reports a live mutating process holding the claim.
-type TransactionBusyError struct{ Path string }
+// TransactionBusyError reports a live mutating process or a persistent fence
+// blocking a transaction claim.
+type TransactionBusyError struct {
+	Path  string
+	fence bool
+}
 
 func (err *TransactionBusyError) Error() string {
+	if err.fence {
+		return fmt.Sprintf("transaction_busy: a persistent fence blocks mutations to %s", err.Path)
+	}
 	return fmt.Sprintf("transaction_busy: another ACR mutation holds %s", err.Path)
 }
 
@@ -134,28 +147,29 @@ type journalEntry struct {
 // transactionClaimOps is copied into each acquisition and its retirement.
 // Tests coordinate filesystem boundaries without changing other callers.
 type transactionClaimOps struct {
-	lstat  func(string) (os.FileInfo, error)
-	mkdir  func(string, os.FileMode) error
-	open   func(string, int, os.FileMode) (*os.File, error)
+	lstat  func(*os.Root, string) (os.FileInfo, error)
+	mkdir  func(*os.Root, string, os.FileMode) error
+	open   func(*os.Root, string, int, os.FileMode) (*os.File, error)
 	stat   func(*os.File) (os.FileInfo, error)
 	flock  func(int, int) error
 	close  func(*os.File) error
-	remove func(string) error
-	rmdir  func(string) error
+	remove func(*os.Root, string) error
 }
 
 func defaultTransactionClaimOps() transactionClaimOps {
-	return transactionClaimOps{os.Lstat, os.Mkdir, os.OpenFile, (*os.File).Stat, syscall.Flock, (*os.File).Close, os.Remove, syscall.Rmdir}
+	return transactionClaimOps{(*os.Root).Lstat, (*os.Root).Mkdir, (*os.Root).OpenFile, (*os.File).Stat, syscall.Flock, (*os.File).Close, (*os.Root).Remove}
 }
 
 type transactionClaim struct {
-	file          *os.File
-	ops           transactionClaimOps
-	lockName      string
-	txRoot        string
-	agentsRoot    string
-	createdParent os.FileInfo
-	exclusion     gitExclusionClaim
+	file             *os.File
+	ops              transactionClaimOps
+	project          *os.Root
+	projectInfo      os.FileInfo
+	directory        *os.Root
+	createdParent    os.FileInfo
+	createdDirectory os.FileInfo
+	createdLock      bool
+	exclusion        gitExclusionClaim
 }
 
 // RecoverTransactions acquires the project mutation claim and restores a
@@ -169,20 +183,30 @@ func RecoverTransactions(ctx context.Context, projectDirectory string) error {
 // RecoverTransactionsWithStatus also reports whether a pending journal was
 // rolled back, independently of subsequent cleanup errors.
 func RecoverTransactionsWithStatus(ctx context.Context, projectDirectory string) (rolledBack bool, err error) {
-	return recoverTransactionsWithOps(ctx, projectDirectory, nil)
+	project, err := os.OpenRoot(projectDirectory)
+	if err != nil {
+		return false, claimError("open project directory for", transactionLockPath, err)
+	}
+	defer project.Close()
+	return RecoverRootTransactions(ctx, project)
 }
 
-func recoverTransactionsWithOps(ctx context.Context, projectDirectory string, ops *transactionClaimOps) (_ bool, err error) {
-	claim, err := claimTransactionsWithOps(projectDirectory, ops)
+// RecoverRootTransactions recovers journals belonging to the invocation's checkout.
+func RecoverRootTransactions(ctx context.Context, project *os.Root) (bool, error) {
+	return recoverTransactionsWithOps(ctx, project, nil)
+}
+
+func recoverTransactionsWithOps(ctx context.Context, project *os.Root, ops *transactionClaimOps) (_ bool, err error) {
+	claim, err := claimRootTransactions(project, ops)
 	if err != nil {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	rolledBack, err := recoverPendingTransaction(ctx, projectDirectory, &claim.exclusion)
+	rolledBack, err := recoverPendingTransaction(ctx, claim)
 	if err != nil {
 		return false, err
 	}
-	return rolledBack, cleanStagingTransactions(projectDirectory)
+	return rolledBack, cleanStagingTransactions(claim)
 }
 
 // Close ends mutation authority before retiring the pathname. Another caller
@@ -195,25 +219,28 @@ func (claim *transactionClaim) Close() error {
 	exclusionErr := claim.exclusion.close()
 	file := claim.file
 	claim.file = nil
-	matched, inspectErr := claim.ops.matches(file, claim.lockName)
-	var retireErr, directoryErr error
-	if inspectErr == nil && matched {
-		if err := claim.ops.remove(claim.lockName); err != nil && !errors.Is(err, os.ErrNotExist) {
-			retireErr = claimError("retire", claim.lockName, err)
-		}
-		if retireErr == nil {
-			directoryErr = claim.ops.removeEmptyDirectory(claim.txRoot)
-			if claim.createdParent != nil {
-				info, err := claim.ops.lstat(claim.agentsRoot)
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					directoryErr = errors.Join(directoryErr, claimError("inspect created parent", claim.agentsRoot, err))
-				} else if err == nil && os.SameFile(info, claim.createdParent) {
-					directoryErr = errors.Join(directoryErr, claim.ops.removeEmptyDirectory(claim.agentsRoot))
-				}
-			}
-		}
+	retireErr := claim.retire(file)
+	return errors.Join(exclusionErr, retireErr, claim.ops.dispose(file, true),
+		claimError("close directory", transactionDirectory, claim.directory.Close()),
+		claimError("close project directory", transactionLockPath, claim.project.Close()))
+}
+
+func (claim *transactionClaim) retire(file *os.File) error {
+	// A borrowed lock is released by descriptor only. Its presence does not
+	// give this acquisition ownership of any claim scaffolding.
+	if !claim.createdLock {
+		return nil
 	}
-	return errors.Join(exclusionErr, inspectErr, retireErr, directoryErr, claim.ops.dispose(file, claim.lockName, true))
+	lockLeaf := path.Base(transactionLockPath)
+	matched, err := claim.ops.matches(file, claim.directory, lockLeaf)
+	if err != nil || !matched {
+		return err
+	}
+	if err := claim.ops.remove(claim.directory, lockLeaf); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return claimError("retire", transactionLockPath, err)
+	}
+	return errors.Join(claim.removeEmptyDirectory(transactionDirectory, claim.createdDirectory),
+		claim.removeEmptyDirectory(".agents", claim.createdParent))
 }
 
 func claimTransactions(projectDirectory string) (*transactionClaim, error) {
@@ -289,81 +316,194 @@ const transactionClaimAttempts = 8
 
 var errTransactionClaimChanged = errors.New("transaction claim changed during acquisition")
 
-func claimTransactionsWithOps(projectDirectory string, injected *transactionClaimOps) (*transactionClaim, error) {
+func claimTransactionsWithOps(projectDirectory string, injected *transactionClaimOps) (_ *transactionClaim, err error) {
+	project, err := os.OpenRoot(projectDirectory)
+	if err != nil {
+		return nil, claimError("open project directory for", transactionLockPath, err)
+	}
+	return acquireTransactions(project, injected)
+}
+
+func claimRootTransactions(root *os.Root, ops *transactionClaimOps) (*transactionClaim, error) {
+	project, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, claimError("open project directory for", transactionLockPath, err)
+	}
+	return acquireTransactions(project, ops)
+}
+
+// acquireTransactions takes ownership of project, including on failure.
+func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *transactionClaim, err error) {
 	ops := defaultTransactionClaimOps()
 	if injected != nil {
 		ops = *injected
 	}
-	txRoot := filepath.Join(projectDirectory, filepath.FromSlash(transactionDirectory))
-	agentsRoot := filepath.Join(projectDirectory, ".agents")
-	lockName := filepath.Join(projectDirectory, filepath.FromSlash(transactionLockPath))
-	var createdParent os.FileInfo
+	claim := &transactionClaim{ops: ops, project: project}
+	defer func() {
+		if claim.file == nil {
+			err = errors.Join(err, claimError("close project directory", transactionLockPath, project.Close()))
+		}
+	}()
+	claim.projectInfo, err = project.Stat(".")
+	if err != nil {
+		return nil, claimError("inspect project directory for", transactionLockPath, err)
+	}
+
 	var retryErr error
 	for attempt := 0; attempt < transactionClaimAttempts; attempt++ {
-		parent, created, err := ops.ensureDirectory(agentsRoot, 0o755)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errTransactionClaimChanged) {
-				retryErr = err
-				continue
-			}
+		if err := claim.verifyProject(); err != nil {
 			return nil, err
 		}
-		if created {
-			createdParent = parent
-		}
-		if _, _, err := ops.ensureDirectory(txRoot, 0o700); err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errTransactionClaimChanged) {
-				retryErr = err
-				continue
+		retry, err := claim.acquire()
+		if !retry {
+			if err != nil {
+				return nil, err
 			}
-			return nil, err
+			return claim, nil
 		}
-		current, err := ops.lstat(lockName)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, claimError("inspect", lockName, err)
-		}
-		if err == nil && !current.Mode().IsRegular() {
-			return nil, fmt.Errorf("transaction claim %s must be a regular file, not a symlink or special file", lockName)
-		}
-		// O_NOFOLLOW closes the lstat/open symlink gap; O_NONBLOCK avoids waiting
-		// on a FIFO substituted between those operations. Stat still requires a file.
-		file, err := ops.open(lockName, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
-		if err != nil {
-			err = claimCreationError("open", lockName, err)
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errTransactionClaimChanged) {
-				retryErr = err
-				continue
-			}
-			return nil, err
-		}
-		opened, err := ops.stat(file)
-		if err != nil {
-			return nil, errors.Join(claimError("stat descriptor", lockName, err), ops.dispose(file, lockName, false))
-		}
-		if !opened.Mode().IsRegular() {
-			return nil, errors.Join(fmt.Errorf("transaction claim %s must be a regular file", lockName), ops.dispose(file, lockName, false))
-		}
-		if err := ops.flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			var lockErr error = &TransactionLockUnavailableError{Path: transactionLockPath, Err: err}
-			if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-				lockErr = &TransactionBusyError{Path: transactionLockPath}
-			}
-			// Failed acquisition owns only its descriptor, never the pathname. Leave
-			// inert residue for a later successful owner instead of detaching a rival.
-			return nil, errors.Join(lockErr, ops.dispose(file, lockName, false))
-		}
-		matched, inspectErr := ops.matches(file, lockName)
-		if inspectErr != nil || !matched {
-			disposeErr := ops.dispose(file, lockName, true)
-			if inspectErr != nil || disposeErr != nil {
-				return nil, errors.Join(inspectErr, disposeErr)
-			}
-			retryErr = errTransactionClaimChanged
-			continue
-		}
-		return &transactionClaim{file: file, ops: ops, lockName: lockName, txRoot: txRoot, agentsRoot: agentsRoot, createdParent: createdParent}, nil
+		retryErr = err
 	}
-	return nil, claimError(fmt.Sprintf("retry acquisition after %d attempts", transactionClaimAttempts), lockName, retryErr)
+	return nil, claimError(fmt.Sprintf("retry acquisition after %d attempts", transactionClaimAttempts), transactionLockPath, retryErr)
+}
+
+func (claim *transactionClaim) acquire() (retry bool, err error) {
+	ops, project := claim.ops, claim.project
+	// An abandoned attempt may leave residue. A retry treats it as existing
+	// state rather than carrying creation evidence through turnover.
+	claim.createdParent, claim.createdDirectory, claim.createdLock = nil, nil, false
+	parent, created, err := ops.ensureDirectory(project, ".agents", 0o755)
+	if err != nil {
+		return claimTurnover(err), err
+	}
+	if created {
+		claim.createdParent = parent
+	}
+	info, created, err := ops.ensureDirectory(project, transactionDirectory, 0o700)
+	if err != nil {
+		return claimTurnover(err), err
+	}
+	// Use this directory for both opening and retiring the lock, even if
+	// the original project name no longer resolves after flock.
+	directory, err := project.OpenRoot(transactionDirectory)
+	if err != nil {
+		return claimTurnover(err), claimError("bind directory", transactionDirectory, err)
+	}
+	claim.directory = directory
+	defer func() {
+		if claim.file == nil {
+			if closeErr := directory.Close(); closeErr != nil {
+				retry = false
+				err = errors.Join(err, claimError("close directory", transactionDirectory, closeErr))
+			}
+		}
+	}()
+	pinned, err := directory.Stat(".")
+	if err != nil {
+		return claimTurnover(err), claimError("inspect bound directory", transactionDirectory, err)
+	}
+	if !os.SameFile(pinned, info) {
+		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
+	}
+	if created {
+		claim.createdDirectory = pinned
+	}
+
+	lockLeaf := path.Base(transactionLockPath)
+	current, err := ops.lstat(directory, lockLeaf)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, claimError("inspect", transactionLockPath, err)
+	}
+	if err == nil && !current.Mode().IsRegular() {
+		return false, fmt.Errorf("transaction claim %s must be a regular file, not a symlink or special file", transactionLockPath)
+	}
+	// O_NOFOLLOW and O_NONBLOCK refuse a symlink or FIFO substituted after
+	// lstat. Exclusive creation distinguishes our lock from a rival's.
+	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	create := errors.Is(err, os.ErrNotExist)
+	if create {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	file, err := ops.open(directory, lockLeaf, flags, 0o600)
+	if err != nil {
+		if create && errors.Is(err, os.ErrExist) {
+			return true, claimError("open", transactionLockPath, errTransactionClaimChanged)
+		}
+		if create {
+			err = claimCreationError("open", transactionLockPath, err)
+		} else {
+			err = claimError("open", transactionLockPath, err)
+		}
+		return claimTurnover(err), err
+	}
+	claim.createdLock = create
+	locked := false
+	defer func() {
+		if claim.file == nil {
+			if disposeErr := ops.dispose(file, locked); disposeErr != nil {
+				retry = false
+				err = errors.Join(err, disposeErr)
+			}
+		}
+	}()
+	opened, err := ops.stat(file)
+	if err != nil {
+		return false, claimError("stat descriptor", transactionLockPath, err)
+	}
+	if !opened.Mode().IsRegular() {
+		return false, fmt.Errorf("transaction claim %s must be a regular file, not a symlink or special file", transactionLockPath)
+	}
+	if err := ops.flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		// Failed flock gives no authority to retire the pathname. A later
+		// acquisition can borrow any lock left here.
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return false, &TransactionBusyError{Path: transactionLockPath}
+		}
+		return false, &TransactionLockUnavailableError{Path: transactionLockPath, Err: err}
+	}
+	locked = true
+	if err := claim.verifyProject(); err != nil {
+		return false, errors.Join(err, claim.retire(file))
+	}
+	matched, err := ops.matches(file, directory, lockLeaf)
+	if err != nil {
+		return false, err
+	}
+	named, err := project.Lstat(transactionDirectory)
+	if err != nil {
+		return claimTurnover(err), claimError("inspect bound directory", transactionDirectory, err)
+	}
+	if !matched || !os.SameFile(named, info) {
+		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
+	}
+	claim.file = file
+	return false, nil
+}
+
+const projectMoveGuidance = "preserve any transaction journal and Git fence. If Git metadata moved with the checkout, restore its original location. Otherwise retry in the owning project at its current location with --project"
+
+func (claim *transactionClaim) verifyProject() error {
+	guidance := projectMoveGuidance
+	if claim.exclusion.hasJournal {
+		guidance = movedGitRecoveryGuidance + " If Git metadata stayed at its recorded location, retry in the owning project at its current location with --project"
+	}
+	return verifyProjectBinding(claim.project, claim.projectInfo, "verify directory for transaction claim "+transactionLockPath, guidance)
+}
+
+func verifyProjectBinding(root *os.Root, held os.FileInfo, operation, guidance string) error {
+	info, err := os.Stat(root.Name())
+	if err == nil && os.SameFile(info, held) {
+		return nil
+	}
+	if err == nil {
+		err = errTransactionClaimChanged
+	} else {
+		err = fmt.Errorf("%w: %w", errTransactionClaimChanged, diagnostic.FilesystemCause(err))
+	}
+	return projectAccessError(operation, err, guidance)
+}
+
+func claimTurnover(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, errTransactionClaimChanged)
 }
 
 // Darwin/APFS can return EINVAL when open(O_CREAT) or mkdir races rmdir.
@@ -373,96 +513,133 @@ func claimTransactionsWithOps(projectDirectory string, injected *transactionClai
 // EINVAL from inspection, locking, or disposal remains a terminal error.
 func claimCreationError(operation, filename string, err error) error {
 	if errors.Is(err, syscall.EINVAL) {
-		err = fmt.Errorf("%w: %w", errTransactionClaimChanged, err)
+		err = fmt.Errorf("%w: %w", errTransactionClaimChanged, diagnostic.FilesystemCause(err))
 	}
 	return claimError(operation, filename, err)
 }
 
 func claimError(operation, filename string, err error) error {
-	return fmt.Errorf("%s transaction claim %s: %w; check filesystem permissions and retry after other mutations finish", operation, filename, err)
+	if err == nil {
+		return nil
+	}
+	guidance := "check filesystem permissions and retry after other mutations finish"
+	if errors.Is(err, os.ErrNotExist) {
+		guidance = "restore the project directory or verify --project, then retry after other mutations finish"
+	}
+	return fmt.Errorf("%s transaction claim %s: %w; %s", operation, filename, diagnostic.FilesystemCause(err), guidance)
 }
 
-func (ops transactionClaimOps) ensureDirectory(filename string, mode os.FileMode) (os.FileInfo, bool, error) {
-	info, err := ops.lstat(filename)
+func (ops transactionClaimOps) ensureDirectory(root *os.Root, relative string, mode os.FileMode) (os.FileInfo, bool, error) {
+	info, err := ops.lstat(root, relative)
 	created := false
 	if errors.Is(err, os.ErrNotExist) {
-		err = ops.mkdir(filename, mode)
+		err = ops.mkdir(root, relative, mode)
 		created = err == nil
 		if err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, false, claimCreationError("create directory", filename, err)
+			return nil, false, claimCreationError("create directory", relative, err)
 		}
-		info, err = ops.lstat(filename)
+		info, err = ops.lstat(root, relative)
 	}
 	if err != nil {
-		return nil, false, claimError("inspect directory", filename, err)
+		return nil, false, claimError("inspect directory", relative, err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, false, fmt.Errorf("transaction claim directory %s must be a directory, not a symlink or special file", filename)
+		return nil, false, fmt.Errorf("transaction claim directory %s must be a directory, not a symlink or special file", relative)
 	}
 	return info, created, nil
 }
 
-func (ops transactionClaimOps) matches(file *os.File, filename string) (bool, error) {
+func (ops transactionClaimOps) matches(file *os.File, root *os.Root, filename string) (bool, error) {
 	opened, err := ops.stat(file)
 	if err != nil {
-		return false, claimError("stat locked descriptor", filename, err)
+		return false, claimError("stat locked descriptor", transactionLockPath, err)
 	}
-	current, err := ops.lstat(filename)
+	current, err := ops.lstat(root, filename)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, claimError("inspect locked path", filename, err)
+		return false, claimError("inspect locked path", transactionLockPath, err)
 	}
 	return opened.Mode().IsRegular() && current.Mode().IsRegular() && os.SameFile(opened, current), nil
 }
 
-func (ops transactionClaimOps) dispose(file *os.File, filename string, locked bool) error {
+func (ops transactionClaimOps) dispose(file *os.File, locked bool) error {
 	var unlockErr, closeErr error
 	if locked {
 		if err := ops.flock(int(file.Fd()), syscall.LOCK_UN); err != nil {
-			unlockErr = claimError("unlock", filename, err)
+			unlockErr = claimError("unlock", transactionLockPath, err)
 		}
 	}
 	// Always close, including when unlock failed. Never retry an acquisition
 	// whose old descriptor could not be disposed of successfully.
 	if err := ops.close(file); err != nil {
-		closeErr = claimError("close", filename, err)
+		closeErr = claimError("close", transactionLockPath, err)
 	}
 	return errors.Join(unlockErr, closeErr)
 }
 
-func (ops transactionClaimOps) removeEmptyDirectory(filename string) error {
-	err := ops.rmdir(filename)
+func (claim *transactionClaim) removeEmptyDirectory(relative string, expected os.FileInfo) error {
+	if expected == nil {
+		return nil
+	}
+	info, err := claim.ops.lstat(claim.project, relative)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return claimError("inspect directory before removal", relative, err)
+	}
+	if !os.SameFile(info, expected) {
+		return nil
+	}
+	err = claim.ops.remove(claim.project, relative)
 	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
 		return nil
 	}
-	return claimError("remove empty directory", filename, err)
+	return claimError("remove empty directory", relative, err)
 }
 
 func inspectTransactions(projectDirectory string) ([]TransactionNote, error) {
-	agentsRoot := filepath.Join(projectDirectory, ".agents")
-	if info, err := os.Lstat(agentsRoot); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("inspect transaction parent .agents: %w", err)
-	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, errors.New("transaction parent .agents must be a directory, not a symlink or special file")
-	}
-	txRoot := filepath.Join(projectDirectory, filepath.FromSlash(transactionDirectory))
-	if info, err := os.Lstat(txRoot); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("inspect transaction directory: %w", err)
-	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, errors.New("transaction directory must be a directory, not a symlink or special file")
-	}
-	entries, err := os.ReadDir(txRoot)
-	if errors.Is(err, os.ErrNotExist) {
+	root, err := os.OpenRoot(projectDirectory)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("inspect transaction directory: %w", err)
+		return nil, WrapProjectAccessError("inspect transaction parent .agents", err)
+	}
+	defer root.Close()
+	return inspectRootTransactions(root)
+}
+
+func inspectRootTransactions(root *os.Root) ([]TransactionNote, error) {
+	for _, name := range []string{".agents", transactionDirectory} {
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, WrapProjectAccessError("inspect "+name, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("transaction path %s must be a directory, not a symlink or special file", name)
+		}
+	}
+	directory, err := root.OpenRoot(transactionDirectory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, WrapProjectAccessError("open "+transactionDirectory, err)
+	}
+	defer directory.Close()
+	return inspectTransactionDirectory(directory)
+}
+
+func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) {
+	entries, err := fs.ReadDir(directory.FS(), ".")
+	if err != nil {
+		return nil, WrapProjectAccessError("read "+transactionDirectory, err)
 	}
 	var notes []TransactionNote
 	var pending []string
@@ -484,7 +661,12 @@ func inspectTransactions(projectDirectory string) ([]TransactionNote, error) {
 		return nil, &RecoveryConflictError{Detail: "multiple canonical journals exist: " + strings.Join(pending, ", ")}
 	}
 	if len(pending) == 1 {
-		manifest, err := loadJournal(projectDirectory, pending[0])
+		journal, err := openTransactionJournal(directory, pending[0])
+		if err != nil {
+			return nil, err
+		}
+		defer journal.Close()
+		manifest, err := loadRootJournal(journal, pending[0])
 		if err != nil {
 			return nil, err
 		}
@@ -494,34 +676,37 @@ func inspectTransactions(projectDirectory string) ([]TransactionNote, error) {
 	return notes, nil
 }
 
-func cleanStagingTransactions(projectDirectory string) error {
-	root := filepath.Join(projectDirectory, filepath.FromSlash(transactionDirectory))
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+func cleanStagingTransactions(claim *transactionClaim) error {
+	if err := claim.verifyProject(); err != nil {
+		return err
 	}
+	root := claim.directory
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
-		return fmt.Errorf("inspect transaction staging: %w", err)
+		return WrapProjectAccessError("read transaction staging "+transactionDirectory, err)
 	}
 	for _, entry := range entries {
 		if entry.IsDir() && strings.HasPrefix(entry.Name(), ".staging-") {
 			if strings.HasPrefix(entry.Name(), ".staging-complete-") {
 				// Keep the retired journal until its rename is durable. The
 				// shared exclusion fence depends on this even during cleanup.
-				if err := journalDirectorySync(root); err != nil {
-					return fmt.Errorf("sync transaction directory %q before removing retired journal: %w", root, err)
+				if err := syncRootDirectory(root, "."); err != nil {
+					return WrapProjectAccessError("sync "+transactionDirectory+" before removing retired journal", err)
 				}
 			}
-			if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
-				return fmt.Errorf("remove stale transaction staging %q: %w", entry.Name(), err)
+			if err := root.RemoveAll(entry.Name()); err != nil {
+				return WrapProjectAccessError("remove stale transaction staging "+path.Join(transactionDirectory, entry.Name()), err)
 			}
 		}
 	}
 	return nil
 }
 
-func recoverPendingTransaction(ctx context.Context, projectDirectory string, claim *gitExclusionClaim) (bool, error) {
-	_, err := inspectTransactions(projectDirectory)
+func recoverPendingTransaction(ctx context.Context, claim *transactionClaim) (bool, error) {
+	if err := claim.verifyProject(); err != nil {
+		return false, err
+	}
+	_, err := inspectTransactionDirectory(claim.directory)
 	var pending *PendingTransactionError
 	if err == nil {
 		return false, nil
@@ -529,18 +714,48 @@ func recoverPendingTransaction(ctx context.Context, projectDirectory string, cla
 	if !errors.As(err, &pending) {
 		return false, err
 	}
-	manifest, err := loadJournal(projectDirectory, pending.ID)
-	if err != nil {
-		return false, err
-	}
-	if err := recoverJournal(ctx, projectDirectory, claim, pending.ID, manifest); err != nil {
-		return false, err
-	}
-	return true, nil
+	err = recoverJournal(ctx, claim, pending.ID)
+	return err == nil, err
 }
 
-func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExclusionClaim, id string, manifest journalManifest) error {
-	journalDir := filepath.Join(projectDirectory, filepath.FromSlash(path.Join(transactionDirectory, id)))
+func (claim *transactionClaim) openJournal(id string) (*os.Root, error) {
+	return openTransactionJournal(claim.directory, id)
+}
+
+func openTransactionJournal(directory *os.Root, id string) (*os.Root, error) {
+	relative := path.Join(transactionDirectory, id)
+	if !fenceBasename(id) || strings.HasPrefix(id, ".") {
+		return nil, &RecoveryConflictError{Detail: "expected a canonical transaction journal ID"}
+	}
+	info, err := directory.Lstat(id)
+	if err != nil {
+		return nil, WrapProjectAccessError("inspect canonical journal "+relative, err)
+	}
+	if !info.IsDir() {
+		return nil, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("expected a directory at %q; restore the original journal before retrying", relative)}
+	}
+	root, err := directory.OpenRoot(id)
+	if err != nil {
+		return nil, WrapProjectAccessError("open canonical journal "+relative, err)
+	}
+	return root, nil
+}
+
+func recoverJournal(ctx context.Context, owner *transactionClaim, id string) error {
+	if err := owner.verifyProject(); err != nil {
+		return err
+	}
+	journalRoot, err := owner.openJournal(id)
+	if err != nil {
+		return err
+	}
+	defer journalRoot.Close()
+	manifest, err := loadRootJournal(journalRoot, id)
+	if err != nil {
+		return err
+	}
+	journalDir := path.Join(transactionDirectory, id)
+	projectRoot, claim := owner.project, &owner.exclusion
 	type recovery struct {
 		entry     journalEntry
 		before    []byte
@@ -552,26 +767,36 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 		gitBefore fileSnapshot
 		receipt   fileSnapshot
 	}
-	projectRoot, err := os.OpenRoot(projectDirectory)
+	layout, err := recoveryGitExclusion(ctx, projectRoot, manifest)
 	if err != nil {
-		return WrapProjectAccessError(projectDirectory, "open project directory for transaction recovery", err)
+		return &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
 	}
-	defer projectRoot.Close()
-	journalRoot, err := os.OpenRoot(journalDir)
-	if err != nil {
-		return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("open journal %s: %v", id, err)}
-	}
-	defer journalRoot.Close()
-	exclusionRoot, exclusionPath, err := recoveryGitExclusion(ctx, projectRoot, projectDirectory, manifest)
-	if err != nil {
-		return &RecoveryConflictError{ID: id, Detail: err.Error()}
-	}
-	if exclusionRoot != "" {
-		if err := claim.acquire(ctx, exclusionRoot, projectDirectory, id); err != nil {
+	if layout.present() {
+		if err := owner.verifyProject(); err != nil {
 			return err
 		}
-		if manifest.SchemaVersion == exclusionJournalSchemaVersion && !claim.hasJournal {
-			return &RecoveryConflictError{ID: id, Detail: "Git exclusion journal has no matching shared fence; restore the original fence before retrying"}
+		if err := claim.acquire(ctx, projectRoot, layout, id); err != nil {
+			return err
+		}
+	}
+	if claim.hasJournal || manifest.SchemaVersion == exclusionJournalSchemaVersion {
+		if !claim.hasJournal || !layout.present() {
+			return &RecoveryConflictError{ID: id, Detail: "journal and shared Git exclusion fence disagree; restore the original records before retrying"}
+		}
+		fence, snapshot, err := readGitExclusionFence(claim.root)
+		if err != nil || !snapshot.exists || fence.Journal != id || !fence.Project.matches(owner.projectInfo) ||
+			manifest.SchemaVersion == exclusionJournalSchemaVersion && !fence.matchesJournal(manifest) {
+			return &RecoveryConflictError{ID: id, Detail: "journal has no matching shared Git exclusion fence; restore the original records before retrying"}
+		}
+		repo, err := claim.repository(projectRoot, layout)
+		if bindingErr := owner.verifyProject(); bindingErr != nil {
+			return bindingErr
+		}
+		if err != nil {
+			return &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
+		}
+		if fence.checkRepository(repo) != nil || repo.registration != fence.Registration {
+			return &RecoveryConflictError{ID: id, Detail: "cannot verify the owning project's Git exclusion metadata and worktree registration; restore the original metadata before retrying"}
 		}
 	}
 	var recoveries []recovery
@@ -613,7 +838,7 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 			recoveries = append(recoveries, recovery{entry: entry, root: projectRoot, restore: location == preserved, from: location, to: entry.Path})
 			continue
 		}
-		root, target, err := journalLocation(projectRoot, claim.root, exclusionPath, entry)
+		root, target, err := journalLocation(projectRoot, claim.root, entry)
 		if err != nil {
 			return &RecoveryConflictError{ID: id, Detail: err.Error()}
 		}
@@ -623,7 +848,7 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 		}
 		var before []byte
 		if entry.BeforeExists {
-			before, err = journalRoot.ReadFile(entry.BeforeImage)
+			before, err = readRootJournalFile(journalRoot, entry.BeforeImage)
 			if err != nil || int64(len(before)) != entry.BeforeSize || contentHash(before) != entry.BeforeHash {
 				return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("before-image for %s is missing or corrupt", entry.Path)}
 			}
@@ -643,7 +868,7 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 					reason = "has the journal after-state but a different file generation"
 				}
 				if reason != "" {
-					return &RecoveryConflictError{ID: id, Detail: gitExclusionRecoveryDetail(filepath.Join(root.Name(), target), journalDir, reason)}
+					return &RecoveryConflictError{ID: id, Detail: gitExclusionRecoveryDetail(gitExcludePath, journalDir, reason)}
 				}
 			}
 			if edit == nil {
@@ -668,20 +893,26 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 		if !item.entry.GitExclusion {
 			continue
 		}
+		if err := owner.verifyProject(); err != nil {
+			return err
+		}
 		if item.restore {
 			// The manifest rename may be visible even if its directory sync was
 			// interrupted. Make the recorded generation durable before using it.
-			if err := journalDirectorySync(journalDir); err != nil {
-				return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("sync Git exclusion installation proof in journal %q: %v", journalDir, err)}
+			if err := syncRootDirectory(journalRoot, "."); err != nil {
+				return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("sync Git exclusion installation proof in journal %q: %v", journalDir, diagnostic.FilesystemCause(err))}
 			}
 		}
-		if err := rollbackGitExclusion(journalDir, item.root, item.entry, item.before, item.gitBefore, item.receipt, item.restore, claim.preparing != nil); err != nil {
+		if err := rollbackGitExclusion(journalRoot, id, item.root, item.entry, item.before, item.gitBefore, item.receipt, item.restore, claim.preparing != nil); err != nil {
 			return &RecoveryConflictError{ID: id, Detail: err.Error()}
 		}
 	}
 	for _, item := range recoveries {
 		if item.entry.GitExclusion || !item.restore {
 			continue
+		}
+		if err := owner.verifyProject(); err != nil {
+			return err
 		}
 		if item.entry.Operation == vendorPromotion {
 			if err := preserveVendorTree(item.root, item.from, item.to); err != nil {
@@ -704,15 +935,11 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 				return fmt.Errorf("recreate parents for %q during transaction recovery: %w", item.entry.Path, err)
 			}
 			if isFileTransactionRemoval(item.entry.Operation) && item.entry.RemovedImage != "" {
-				removedRoot, openErr := os.OpenRoot(journalDir)
-				if openErr == nil {
-					removedState, inspectErr := snapshotJournalFile(removedRoot, item.entry.RemovedImage)
-					closeErr := removedRoot.Close()
-					if inspectErr == nil && closeErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget {
-						removedTarget := path.Join(transactionDirectory, id, item.entry.RemovedImage)
-						if renameErr := projectRoot.Rename(removedTarget, target); renameErr == nil {
-							continue
-						}
+				removedState, inspectErr := snapshotJournalFile(journalRoot, item.entry.RemovedImage)
+				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget {
+					removedTarget := path.Join(transactionDirectory, id, item.entry.RemovedImage)
+					if renameErr := projectRoot.Rename(removedTarget, target); renameErr == nil {
+						continue
 					}
 				}
 			}
@@ -736,7 +963,7 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 	})
 	for _, directory := range directories {
 		entry := journalEntry{Path: directory.Path, GitExclusion: directory.GitExclusion, PhysicalRoot: directory.PhysicalRoot, PhysicalPath: directory.PhysicalPath}
-		root, target, err := journalLocation(projectRoot, claim.root, exclusionPath, entry)
+		root, target, err := journalLocation(projectRoot, claim.root, entry)
 		if err != nil {
 			return &RecoveryConflictError{ID: id, Detail: err.Error()}
 		}
@@ -777,23 +1004,19 @@ func recoverJournal(ctx context.Context, projectDirectory string, claim *gitExcl
 			return err
 		}
 	}
-	if exclusionRoot != "" {
+	if layout.present() {
 		if err := claim.sync(); err != nil {
 			return err
 		}
 	}
-	if err := retireJournal(journalDir, claim); err != nil {
-		return fmt.Errorf("remove recovered transaction journal: %w", err)
-	}
-	return nil
+	return retireJournal(owner, id)
 }
 
-func applyPlanJournaled(ctx context.Context, projectDirectory string, plan Plan, finalize Finalizer, vendors VendorTreeChanges, claim *gitExclusionClaim) error {
-	projectRoot, err := os.OpenRoot(projectDirectory)
-	if err != nil {
-		return WrapProjectAccessError(projectDirectory, "open project directory for journaled realization", err)
+func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
+	if err := owner.verifyProject(); err != nil {
+		return err
 	}
-	defer projectRoot.Close()
+	projectRoot, claim := owner.project, &owner.exclusion
 	var mutations []preparedOperation
 	for _, operation := range plan.Operations {
 		if operation.Kind == OperationPreserve {
@@ -802,6 +1025,11 @@ func applyPlanJournaled(ctx context.Context, projectDirectory string, plan Plan,
 		if !operation.GitExclusion && !operation.stateFile {
 			if err := ValidateRealizationPath(operation.Path); err != nil {
 				return fmt.Errorf("planned operation path: %w", err)
+			}
+		}
+		if operation.GitExclusion && claim.root != nil {
+			if err := claim.layout.verifyExclusion(projectRoot, claim.root); err != nil {
+				return err
 			}
 		}
 		root, target, err := resolveOperationLocation(projectRoot, claim.root, operation)
@@ -835,157 +1063,185 @@ func applyPlanJournaled(ctx context.Context, projectDirectory string, plan Plan,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	id, journalDir, err := createJournal(ctx, projectDirectory, mutations, vendors, claim)
+	id, err := createJournal(ctx, owner, mutations, vendors)
 	if err != nil {
 		return err
 	}
+	journalRoot, err := owner.openJournal(id)
+	if err != nil {
+		return recoverApplyFailure(owner, id, err)
+	}
+	defer journalRoot.Close()
 	for index, vendor := range vendors.Installs {
+		if err := owner.verifyProject(); err != nil {
+			return recoverApplyFailure(owner, id, err)
+		}
 		prepared := preparedOperation{operation: Operation{Path: vendor.Path}, root: projectRoot, path: vendor.Path}
 		created, err := transactionParents(projectRoot, vendor.Path)
 		if err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("create vendor parents for %q: %w", vendor.Path, err))
+			return recoverApplyFailure(owner, id, fmt.Errorf("create vendor parents for %q: %w", vendor.Path, err))
 		}
-		if err := recordCreatedDirectories(projectDirectory, journalDir, prepared, created); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, err)
+		if err := recordCreatedDirectories(journalRoot, id, prepared, created); err != nil {
+			return recoverApplyFailure(owner, id, err)
 		}
 		for _, directory := range created {
-			if err := journalDirectorySync(filepath.Join(projectDirectory, filepath.FromSlash(path.Dir(directory.path)))); err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("sync vendor parent of %q: %w", directory.path, err))
+			if err := syncRootDirectory(projectRoot, path.Dir(directory.path)); err != nil {
+				return recoverApplyFailure(owner, id, fmt.Errorf("sync vendor parent of %q: %w", directory.path, diagnostic.FilesystemCause(err)))
 			}
 		}
 		stage := path.Join(transactionDirectory, id, vendorStageName(index))
 		if err := moveVendorTree(projectRoot, stage, vendor.Path); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("promote vendor package %q: %w", vendor.Path, err))
+			return recoverApplyFailure(owner, id, fmt.Errorf("promote vendor package %q: %w", vendor.Path, err))
 		}
 		transactionRenameHook(vendor.Path)
 	}
 	for _, prepared := range mutations {
+		if err := owner.verifyProject(); err != nil {
+			return recoverApplyFailure(owner, id, err)
+		}
 		if prepared.operation.afterApply != nil {
-			content, err := prepared.operation.afterApply()
+			content, err := prepared.operation.afterApply(projectRoot)
 			if err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("capture applied evidence: %w", err))
+				return recoverApplyFailure(owner, id, fmt.Errorf("capture applied evidence: %w", err))
 			}
 			prepared.operation.content = content
 			prepared.operation.AfterHash = contentHash(content)
 			// Persist the actual after-hash before writing the receipt so crash
 			// recovery recognizes either its old or its fully bound new bytes.
-			manifest, err := loadJournal(projectDirectory, filepath.Base(journalDir))
+			if err := owner.verifyProject(); err != nil {
+				return recoverApplyFailure(owner, id, fmt.Errorf("persist applied evidence: %w", err))
+			}
+			manifest, err := loadRootJournal(journalRoot, id)
 			if err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, err)
+				return recoverApplyFailure(owner, id, err)
 			}
 			for i := range manifest.Entries {
 				if manifest.Entries[i].Path == prepared.operation.Path {
 					manifest.Entries[i].AfterHash = prepared.operation.AfterHash
 				}
 			}
-			encoded, err := marshalJournal(manifest)
-			if err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, err)
-			}
-			if err := journalFileWriter(filepath.Join(journalDir, journalManifestFilename), encoded, 0o600); err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, err)
+			if err := writeRootJournal(journalRoot, manifest); err != nil {
+				return recoverApplyFailure(owner, id, err)
 			}
 		}
 		if !prepared.operation.remove {
 			created, err := transactionParents(prepared.root, prepared.path)
 			if err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("create parents for %s: %w", diagnostic.Token(prepared.operation.Path), err))
+				return recoverApplyFailure(owner, id, fmt.Errorf("create parents for %s: %w", diagnostic.Token(prepared.operation.Path), err))
 			}
-			if err := recordCreatedDirectories(projectDirectory, journalDir, prepared, created); err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("record parents for %q: %w", prepared.operation.Path, err))
+			if err := recordCreatedDirectories(journalRoot, id, prepared, created); err != nil {
+				return recoverApplyFailure(owner, id, fmt.Errorf("record parents for %q: %w", prepared.operation.Path, err))
 			}
 		}
 		physical := prepared.operation
 		physical.Path = prepared.path
+		if physical.GitExclusion && claim.root != nil {
+			if err := claim.layout.verifyExclusion(projectRoot, claim.root); err != nil {
+				return recoverApplyFailure(owner, id, err)
+			}
+		}
 		if physical.exclusionChange != nil {
-			if err := applyGitExclusion(journalDir, claim, physical.Path, physical.content, os.FileMode(physical.Mode), physical.exclusionChange); err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("apply %s: %w", gitExcludePath, err))
+			if err := applyGitExclusion(journalRoot, id, claim, physical.Path, physical.content, os.FileMode(physical.Mode), physical.exclusionChange); err != nil {
+				return recoverApplyFailure(owner, id, fmt.Errorf("apply %s: %w", gitExcludePath, err))
 			}
 			continue
 		}
 		if _, err := transactionWriter(prepared.root, physical); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("apply %s %s: %w", prepared.operation.Kind, diagnostic.Token(prepared.operation.Path), err))
+			return recoverApplyFailure(owner, id, fmt.Errorf("apply %s %s: %w", prepared.operation.Kind, diagnostic.Token(prepared.operation.Path), err))
 		}
 		if physical.GitExclusion {
 			if err := claim.sync(); err != nil {
-				return recoverApplyFailure(projectDirectory, journalDir, claim, err)
+				return recoverApplyFailure(owner, id, err)
 			}
 		}
 		transactionRenameHook(prepared.operation.Path)
 	}
 	if finalize != nil {
+		if err := owner.verifyProject(); err != nil {
+			return recoverApplyFailure(owner, id, err)
+		}
 		if err := finalize(plan.NextLedger); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("persist realization ledger: %w", err))
+			return recoverApplyFailure(owner, id, fmt.Errorf("persist realization ledger: %w", err))
 		}
 	}
 	for index, vendor := range vendors.Retirements {
+		if err := owner.verifyProject(); err != nil {
+			return recoverApplyFailure(owner, id, err)
+		}
 		if err := requireVendorTree(projectRoot, vendor.path, vendor.hash); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, err)
+			return recoverApplyFailure(owner, id, err)
 		}
 		preserved := recoveredVendorPath(id, len(vendors.Installs)+index)
 		if err := preserveVendorTree(projectRoot, vendor.path, preserved); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, fmt.Errorf("retire vendor tree %q: %w", vendor.path, err))
+			return recoverApplyFailure(owner, id, fmt.Errorf("retire vendor tree %q: %w", vendor.path, err))
 		}
 		transactionRenameHook(vendor.path)
 		if err := requireVendorTree(projectRoot, preserved, vendor.hash); err != nil {
-			return recoverApplyFailure(projectDirectory, journalDir, claim, err)
+			return recoverApplyFailure(owner, id, err)
 		}
 	}
-	if err := retireJournal(journalDir, claim); err != nil {
-		return fmt.Errorf("remove completed transaction journal: %w", err)
-	}
-	return nil
+	return retireJournal(owner, id)
 }
 
-func retireJournal(journalDir string, claim *gitExclusionClaim) error {
-	parent := filepath.Dir(journalDir)
+func retireJournal(owner *transactionClaim, id string) error {
+	journal := path.Join(transactionDirectory, id)
+	notConfirmed := func(err error) error {
+		return fmt.Errorf("completion of transaction journal %s was not confirmed: %w; retry the mutating command in the owning project",
+			diagnostic.Token(journal), err)
+	}
+	if err := owner.verifyProject(); err != nil {
+		return notConfirmed(err)
+	}
+	claim, directory := &owner.exclusion, owner.directory
+	retired := ".staging-complete-" + id
 	if claim.preparing != nil {
 		// Retain the exact rolled-back journal until the fence records proof.
 		// The separate name also keeps normal staging cleanup from deleting it.
-		retired := filepath.Join(parent, exclusionRetirementPrefix+filepath.Base(journalDir))
-		if err := journalRename(journalDir, retired); err != nil {
-			return err
-		}
+		retired = exclusionRetirementPrefix + id
+	}
+	if err := rootedJournalRename(directory, id, retired); err != nil {
+		return notConfirmed(fmt.Errorf("rename journal to %s: %w", diagnostic.Token(path.Join(transactionDirectory, retired)), diagnostic.FilesystemCause(err)))
+	}
+	if claim.preparing != nil {
 		transactionRenameHook(exclusionRetirementPrefix)
-		return journalDirectorySync(parent)
 	}
-	retired := filepath.Join(parent, ".staging-complete-"+filepath.Base(journalDir))
-	if err := journalRename(journalDir, retired); err != nil {
-		return err
+	if err := syncRootDirectory(directory, "."); err != nil {
+		return notConfirmed(fmt.Errorf("sync %s after journal rename: %w", transactionDirectory, diagnostic.FilesystemCause(err)))
 	}
-	if err := journalDirectorySync(parent); err != nil {
-		return err
+	if claim.preparing != nil {
+		return nil
 	}
-	if err := os.RemoveAll(retired); err != nil {
-		return err
+	if err := directory.RemoveAll(retired); err != nil {
+		return notConfirmed(fmt.Errorf("remove staged journal %s: %w", diagnostic.Token(path.Join(transactionDirectory, retired)), diagnostic.FilesystemCause(err)))
 	}
-	if err := journalDirectorySync(parent); err != nil {
-		return err
+	if err := syncRootDirectory(directory, "."); err != nil {
+		return notConfirmed(fmt.Errorf("sync %s after staged journal removal: %w", transactionDirectory, diagnostic.FilesystemCause(err)))
 	}
 	if claim.hasJournal {
-		return claim.clearJournal()
+		if err := claim.clearJournal(); err != nil {
+			return notConfirmed(err)
+		}
 	}
-	return nil
+	return owner.verifyProject()
 }
 
-func recoverApplyFailure(projectDirectory, journalDir string, claim *gitExclusionClaim, applyErr error) error {
+func recoverApplyFailure(claim *transactionClaim, id string, applyErr error) error {
+	incomplete := &IncompleteRecoveryError{ApplyErr: applyErr, JournalDir: path.Join(transactionDirectory, id)}
+	if errors.Is(applyErr, errTransactionClaimChanged) {
+		return incomplete
+	}
 	// Rollback still needs to run after an interrupted apply. Git's own
 	// inspection deadline bounds the lookup during recovery.
-	if _, err := recoverPendingTransaction(context.Background(), projectDirectory, claim); err != nil {
-		return &IncompleteRecoveryError{ApplyErr: applyErr, RecoveryErr: err, JournalDir: journalDir}
+	if err := recoverJournal(context.Background(), claim, id); err != nil {
+		incomplete.RecoveryErr = err
+		return incomplete
 	}
-	return fmt.Errorf("%w; all filesystem changes were rolled back", applyErr)
+	return fmt.Errorf("%w; the transaction's recorded changes were rolled back", applyErr)
 }
 
 // IncompleteRecoveryError reports an apply failure whose automatic recovery
-// did not finish — a target that matches neither the planned after-state nor
-// the recorded before-image, which is what a concurrent write looks like.
-//
-// It is typed so a caller can tell an incomplete recovery from a complete
-// rollback. Claiming every file was restored when the journal is still
-// pending sends an operator looking for a problem that is right there on disk.
-// The journal is preserved for reconciliation; recovery never overwrites the
-// conflicting content to make itself succeed.
+// could not be confirmed. JournalDir is the expected relative canonical
+// location, not a claim that the journal is still there.
 type IncompleteRecoveryError struct {
 	ApplyErr    error
 	RecoveryErr error
@@ -993,107 +1249,138 @@ type IncompleteRecoveryError struct {
 }
 
 func (err *IncompleteRecoveryError) Error() string {
-	return fmt.Sprintf("%v; automatic recovery failed: %v; journal preserved at %s", err.ApplyErr, err.RecoveryErr, err.JournalDir)
+	detail := fmt.Sprintf("automatic rollback was not confirmed for journal %s", diagnostic.Token(err.JournalDir))
+	if err.RecoveryErr != nil {
+		detail = fmt.Sprintf("%s: %v", detail, err.RecoveryErr)
+	}
+	return fmt.Sprintf("%v; %s; follow the recovery diagnostic and retry in the owning project", err.ApplyErr, detail)
 }
 
 // Unwrap exposes the original apply failure, so a caller inspecting for a
 // transaction conflict still finds it.
 func (err *IncompleteRecoveryError) Unwrap() error { return err.ApplyErr }
 
-func createJournal(ctx context.Context, projectDirectory string, mutations []preparedOperation, vendors VendorTreeChanges, claim *gitExclusionClaim) (string, string, error) {
-	id, err := transactionID()
+func createJournal(ctx context.Context, owner *transactionClaim, mutations []preparedOperation, vendors VendorTreeChanges) (string, error) {
+	return owner.publishJournal(ctx, transactionID, func(staging *os.Root, manifest *journalManifest) error {
+		if len(vendors.Installs)+len(vendors.Retirements) != 0 {
+			manifest.SchemaVersion = vendorJournalSchemaVersion
+		}
+		seenVendors := make(map[string]bool, len(vendors.Installs)+len(vendors.Retirements))
+		for index, vendor := range vendors.Installs {
+			if err := validateVendorTreeRoot(vendor.Path); err != nil {
+				return err
+			}
+			if seenVendors[vendor.Path] {
+				return fmt.Errorf("duplicate vendor promotion target %q", vendor.Path)
+			}
+			seenVendors[vendor.Path] = true
+			hash, err := stageVendorTree(staging, vendorStageName(index), vendor.Files)
+			if err != nil {
+				return fmt.Errorf("stage vendor package %q: %w", vendor.Path, err)
+			}
+			manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.Path, Operation: vendorPromotion, AfterExists: true, AfterHash: hash})
+		}
+		for _, vendor := range vendors.Retirements {
+			validPath := isLegacyVendorPath(vendor.path) || validateVendorTreeRoot(vendor.path) == nil
+			if !validPath || !validHash(vendor.hash) || seenVendors[vendor.path] {
+				return fmt.Errorf("invalid or duplicate vendor retirement target %q", vendor.path)
+			}
+			seenVendors[vendor.path] = true
+			manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.path, Operation: vendorRetirement, BeforeExists: true, BeforeHash: vendor.hash})
+		}
+		for index, mutation := range mutations {
+			entry := journalEntry{
+				Path: mutation.operation.Path, BeforeExists: mutation.snapshot.exists,
+				BeforeHash: mutation.snapshot.hash, BeforeSize: int64(len(mutation.snapshot.content)), BeforeMode: uint32(mutation.snapshot.mode.Perm()),
+				AfterExists: !mutation.operation.remove, AfterHash: mutation.operation.AfterHash, AfterMode: mutation.operation.Mode,
+				GitExclusion: mutation.operation.GitExclusion, PhysicalRoot: mutation.operation.physicalRoot, PhysicalPath: mutation.operation.physicalPath,
+				ExclusionEdit: mutation.operation.exclusionChange.journalEdit(),
+			}
+			if entry.ExclusionEdit != nil {
+				manifest.SchemaVersion = exclusionJournalSchemaVersion
+			}
+			if mutation.snapshot.exists {
+				entry.BeforeImage = fmt.Sprintf("before/%06d", index)
+				if err := rootedJournalFileWriter(staging, entry.BeforeImage, mutation.snapshot.content, 0o600); err != nil {
+					return WrapProjectAccessError("write transaction before-image "+path.Join(transactionDirectory, ".staging-"+manifest.ID, entry.BeforeImage), err)
+				}
+			}
+			manifest.Entries = append(manifest.Entries, entry)
+		}
+		return nil
+	})
+}
+
+// publishJournal binds both writers' staging, publication and cleanup to the
+// directory held by the claim. Before the fence is durable the stage is inert.
+// Afterward, publish and sync the canonical name even if the checkout moved:
+// the verified owner needs both records for recovery before touching targets.
+func (owner *transactionClaim) publishJournal(ctx context.Context, idGenerator func() (string, error), prepare func(*os.Root, *journalManifest) error) (_ string, err error) {
+	id, err := idGenerator()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	if id == "" || strings.Contains(id, "/") || strings.HasPrefix(id, ".") {
-		return "", "", fmt.Errorf("invalid generated transaction ID %q", id)
+	if !fenceBasename(id) || strings.HasPrefix(id, ".") {
+		return "", fmt.Errorf("invalid generated transaction ID %s", diagnostic.Token(id))
 	}
-	parent := filepath.Join(projectDirectory, filepath.FromSlash(transactionDirectory))
-	staging := filepath.Join(parent, ".staging-"+id)
-	canonical := filepath.Join(parent, id)
-	if err := os.Mkdir(staging, 0o700); err != nil {
-		return "", "", fmt.Errorf("create transaction staging: %w", err)
+	if err := owner.verifyProject(); err != nil {
+		return "", err
 	}
-	removeStaging := true
+	stage := ".staging-" + id
+	relative := path.Join(transactionDirectory, stage)
+	if err := owner.directory.Mkdir(stage, 0o700); err != nil {
+		return "", WrapProjectAccessError("create transaction staging "+relative, err)
+	}
+	published := false
 	defer func() {
-		if removeStaging {
-			// A failed removal leaves inert staging for the next mutating run and must not replace the journal error.
-			_ = os.RemoveAll(staging)
-		}
-	}()
-	if err := os.Mkdir(filepath.Join(staging, "before"), 0o700); err != nil {
-		return "", "", err
-	}
-	manifest := journalManifest{SchemaVersion: journalSchemaVersion, ID: id, Entries: make([]journalEntry, 0, len(vendors.Installs)+len(vendors.Retirements)+len(mutations))}
-	if len(vendors.Installs)+len(vendors.Retirements) != 0 {
-		manifest.SchemaVersion = vendorJournalSchemaVersion
-	}
-	seenVendors := make(map[string]bool, len(vendors.Installs)+len(vendors.Retirements))
-	for index, vendor := range vendors.Installs {
-		if err := validateVendorTreeRoot(vendor.Path); err != nil {
-			return "", "", err
-		}
-		if seenVendors[vendor.Path] {
-			return "", "", fmt.Errorf("duplicate vendor promotion target %q", vendor.Path)
-		}
-		seenVendors[vendor.Path] = true
-		hash, err := stageVendorTree(staging, vendorStageName(index), vendor.Files)
-		if err != nil {
-			return "", "", fmt.Errorf("stage vendor package %q: %w", vendor.Path, err)
-		}
-		manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.Path, Operation: vendorPromotion, AfterExists: true, AfterHash: hash})
-	}
-	for _, vendor := range vendors.Retirements {
-		validPath := isLegacyVendorPath(vendor.path) || validateVendorTreeRoot(vendor.path) == nil
-		if !validPath || !validHash(vendor.hash) || seenVendors[vendor.path] {
-			return "", "", fmt.Errorf("invalid or duplicate vendor retirement target %q", vendor.path)
-		}
-		seenVendors[vendor.path] = true
-		manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.path, Operation: vendorRetirement, BeforeExists: true, BeforeHash: vendor.hash})
-	}
-	for index, mutation := range mutations {
-		entry := journalEntry{
-			Path: mutation.operation.Path, BeforeExists: mutation.snapshot.exists,
-			BeforeHash: mutation.snapshot.hash, BeforeSize: int64(len(mutation.snapshot.content)), BeforeMode: uint32(mutation.snapshot.mode.Perm()),
-			AfterExists: !mutation.operation.remove, AfterHash: mutation.operation.AfterHash, AfterMode: mutation.operation.Mode,
-			GitExclusion: mutation.operation.GitExclusion, PhysicalRoot: mutation.operation.physicalRoot, PhysicalPath: mutation.operation.physicalPath,
-			ExclusionEdit: mutation.operation.exclusionChange.journalEdit(),
-		}
-		if entry.ExclusionEdit != nil {
-			manifest.SchemaVersion = exclusionJournalSchemaVersion
-		}
-		if mutation.snapshot.exists {
-			entry.BeforeImage = fmt.Sprintf("before/%06d", index)
-			if err := journalFileWriter(filepath.Join(staging, filepath.FromSlash(entry.BeforeImage)), mutation.snapshot.content, 0o600); err != nil {
-				return "", "", err
+		if !published {
+			// A later apply can retire staging if this cleanup fails.
+			if removeErr := owner.directory.RemoveAll(stage); removeErr != nil {
+				err = errors.Join(err, WrapProjectAccessError("remove transaction staging "+relative, removeErr))
 			}
 		}
-		manifest.Entries = append(manifest.Entries, entry)
+	}()
+	staging, err := owner.directory.OpenRoot(stage)
+	if err != nil {
+		return "", WrapProjectAccessError("open transaction staging "+relative, err)
+	}
+	defer staging.Close()
+	if err := staging.Mkdir("before", 0o700); err != nil {
+		return "", WrapProjectAccessError("create transaction before-image directory "+path.Join(relative, "before"), err)
+	}
+	manifest := journalManifest{SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{}}
+	if err := prepare(staging, &manifest); err != nil {
+		return "", err
 	}
 	encoded, err := marshalJournal(manifest)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	if err := journalFileWriter(filepath.Join(staging, journalManifestFilename), encoded, 0o600); err != nil {
-		return "", "", err
+	if err := rootedJournalFileWriter(staging, journalManifestFilename, encoded, 0o600); err != nil {
+		return "", WrapProjectAccessError("write transaction manifest "+path.Join(relative, journalManifestFilename), err)
 	}
-	if err := journalDirectorySync(filepath.Join(staging, "before")); err != nil {
-		return "", "", err
+	for _, dir := range []string{"before", "."} {
+		if err := syncRootDirectory(staging, dir); err != nil {
+			return "", WrapProjectAccessError("sync transaction staging "+path.Join(relative, dir), err)
+		}
 	}
-	if err := journalDirectorySync(staging); err != nil {
-		return "", "", err
+	if err := owner.verifyProject(); err != nil {
+		return "", err
 	}
-	if err := claim.publishJournal(ctx, manifest.Entries, projectDirectory, canonical); err != nil {
-		return "", "", err
+	if err := owner.exclusion.publishJournal(ctx, manifest.Entries, owner.project, id); err != nil {
+		return "", err
 	}
-	if err := journalRename(staging, canonical); err != nil {
-		return "", "", fmt.Errorf("commit transaction journal: %w", err)
+	if err := rootedJournalRename(owner.directory, stage, id); err != nil {
+		return "", WrapProjectAccessError("commit transaction journal "+path.Join(transactionDirectory, id), err)
 	}
-	removeStaging = false
-	if err := journalDirectorySync(parent); err != nil {
-		return "", "", err
+	published = true
+	if err := syncRootDirectory(owner.directory, "."); err != nil {
+		return "", WrapProjectAccessError("sync transaction directory "+transactionDirectory, err)
 	}
-	return id, canonical, nil
+	if err := owner.verifyProject(); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func marshalJournal(manifest journalManifest) ([]byte, error) {
@@ -1104,11 +1391,11 @@ func marshalJournal(manifest journalManifest) ([]byte, error) {
 	return append(encoded, '\n'), nil
 }
 
-func recordCreatedDirectories(projectDirectory, journalDir string, mutation preparedOperation, created []rootedDirectory) error {
+func recordCreatedDirectories(journalRoot *os.Root, id string, mutation preparedOperation, created []rootedDirectory) error {
 	if len(created) == 0 {
 		return nil
 	}
-	manifest, err := loadJournal(projectDirectory, filepath.Base(journalDir))
+	manifest, err := loadRootJournal(journalRoot, id)
 	if err != nil {
 		return err
 	}
@@ -1128,11 +1415,22 @@ func recordCreatedDirectories(projectDirectory, journalDir string, mutation prep
 		})
 	}
 	sort.Slice(manifest.Directories, func(i, j int) bool { return manifest.Directories[i].Path < manifest.Directories[j].Path })
+	return writeRootJournal(journalRoot, manifest)
+}
+
+func writeRootJournal(root *os.Root, manifest journalManifest) error {
 	encoded, err := marshalJournal(manifest)
 	if err != nil {
 		return err
 	}
-	return journalFileWriter(filepath.Join(journalDir, journalManifestFilename), encoded, 0o600)
+	filename := path.Join(transactionDirectory, manifest.ID, journalManifestFilename)
+	if err := rootedJournalFileWriter(root, journalManifestFilename, encoded, 0o600); err != nil {
+		return WrapProjectAccessError("write "+filename, err)
+	}
+	if err := syncRootDirectory(root, "."); err != nil {
+		return WrapProjectAccessError("sync parent of "+filename, err)
+	}
+	return nil
 }
 
 func filesystemIdentity(info os.FileInfo) (uint64, uint64, bool) {
@@ -1150,8 +1448,28 @@ func loadJournal(projectDirectory, id string) (journalManifest, error) {
 
 func loadJournalAt(filename, id string) (journalManifest, error) {
 	data, err := os.ReadFile(filename)
+	return decodeJournal(id, data, err)
+}
+
+func loadRootJournal(root *os.Root, id string) (journalManifest, error) {
+	data, err := readRootJournalFile(root, journalManifestFilename)
+	return decodeJournal(id, data, err)
+}
+
+func readRootJournalFile(root *os.Root, filename string) ([]byte, error) {
+	info, err := root.Lstat(filename)
 	if err != nil {
-		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("canonical journal %s has no readable manifest", id)}
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o444 == 0 {
+		return nil, fs.ErrPermission
+	}
+	return root.ReadFile(filename)
+}
+
+func decodeJournal(id string, data []byte, err error) (journalManifest, error) {
+	if err != nil {
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal lacks a readable manifest at %s; restore the original manifest and its readable permissions before retrying", diagnostic.Token(path.Join(transactionDirectory, id, journalManifestFilename)))}
 	}
 	// Dispatch before interpreting fields that a newer format may have added.
 	version, err := journalVersion(data)
@@ -1183,7 +1501,7 @@ func loadJournalAt(filename, id string) (journalManifest, error) {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal schemaVersion changed between dispatch and decoding"}
 	}
 	if manifest.ID != id {
-		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal directory %s disagrees with manifest ID %s", id, manifest.ID)}
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal directory disagrees with its manifest ID; restore the original journal before retrying"}
 	}
 	vendorJournal := manifest.SchemaVersion != journalSchemaVersion
 	exclusionJournal := manifest.SchemaVersion == exclusionJournalSchemaVersion
@@ -1349,10 +1667,10 @@ func (manifest journalManifest) exclusionRecoveryTargets() (usesGitExclusion, us
 	return usesGitExclusion, usesReceiptIgnore
 }
 
-func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDirectory string, manifest journalManifest) (string, string, error) {
+func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, manifest journalManifest) (gitLayout, error) {
 	usesGitExclusion, usesReceiptIgnore := manifest.exclusionRecoveryTargets()
 	if !usesGitExclusion && !usesReceiptIgnore {
-		return "", "", nil
+		return gitLayout{}, nil
 	}
 	// Check the live opt-in even for recovery called before dependency state
 	// can be loaded, or from a command other than realize. A journal from a
@@ -1361,7 +1679,7 @@ func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDire
 	if !tracked {
 		project, err := snapshotFile(projectRoot, "agents.yaml")
 		if err != nil {
-			return "", "", fmt.Errorf("inspect agents.yaml before Git exclusion recovery: %w", err)
+			return gitLayout{}, fmt.Errorf("inspect agents.yaml before Git exclusion recovery: %w", err)
 		}
 		if project.exists {
 			var policy struct {
@@ -1375,19 +1693,15 @@ func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, projectDire
 		}
 	}
 	if tracked {
-		return "", "", errors.New("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; finish its recovery with tracked mode disabled before retrying tracked realization")
+		return gitLayout{}, errors.New("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; finish its recovery with tracked mode disabled before retrying tracked realization")
 	}
 	if !usesGitExclusion {
-		return "", "", nil
+		return gitLayout{}, nil
 	}
-	root, target, err := resolveGitExclude(ctx, projectDirectory)
-	if err != nil {
-		return "", "", fmt.Errorf("recompute project Git exclusion location: %w", err)
-	}
-	return root, target, nil
+	return requireGitLayout(ctx, projectRoot)
 }
 
-func journalLocation(projectRoot, exclusionRoot *os.Root, exclusionPath string, entry journalEntry) (*os.Root, string, error) {
+func journalLocation(projectRoot, exclusionRoot *os.Root, entry journalEntry) (*os.Root, string, error) {
 	if !entry.GitExclusion {
 		return projectRoot, entry.Path, nil
 	}
@@ -1397,32 +1711,18 @@ func journalLocation(projectRoot, exclusionRoot *os.Root, exclusionPath string, 
 	if err := ValidateTargetPath(entry.PhysicalPath); err != nil {
 		return nil, "", fmt.Errorf("invalid Git exclusion path for %s", entry.Path)
 	}
-	if exclusionRoot == nil || entry.PhysicalRoot != exclusionRoot.Name() || entry.PhysicalPath != exclusionPath {
+	if exclusionRoot == nil || entry.PhysicalRoot != exclusionRoot.Name() || entry.PhysicalPath != gitExcludeName {
 		return nil, "", fmt.Errorf("journal Git exclusion location for %s does not match this project", entry.Path)
 	}
 	return exclusionRoot, entry.PhysicalPath, nil
 }
 
-func writeSyncedFile(filename string, content []byte, mode os.FileMode) error {
-	temporary := filename + ".tmp"
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+func syncRootDirectory(root *os.Root, name string) error {
+	file, err := root.Open(name)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary)
-	written, writeErr := file.Write(content)
-	if writeErr == nil && written != len(content) {
-		writeErr = io.ErrShortWrite
-	}
-	syncErr := file.Sync()
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, filename); err != nil {
-		return err
-	}
-	return syncDirectory(filepath.Dir(filename))
+	return errors.Join(diagnostic.FilesystemCause(rootedJournalDirectorySync(file)), diagnostic.FilesystemCause(file.Close()))
 }
 
 func syncDirectory(directory string) error {

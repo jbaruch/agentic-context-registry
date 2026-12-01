@@ -159,11 +159,7 @@ func TestHookAdapterRollbackBeforeRestoringLock(t *testing.T) {
 					t.Fatalf("historical %s: %v", mode, err)
 				}
 				if mode == realize.ModeApply {
-					receipt, err := encodeApplied(project, generatedLedger(loadLedger(t, project)))
-					if err != nil {
-						t.Fatal(err)
-					}
-					writeFixture(t, filepath.Join(project, appliedPath), receipt, 0o644)
+					writeApplied(t, project, generatedLedger(loadLedger(t, project)))
 				}
 				assertUser()
 			}
