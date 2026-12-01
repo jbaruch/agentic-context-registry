@@ -19,6 +19,21 @@ func (h transactionHooks) call(phase, name string) error {
 	return nil
 }
 
+// IncompleteRollbackError identifies outputs that could not be restored and
+// the directory retaining their recovery data. Cause is the apply failure.
+type IncompleteRollbackError struct {
+	Cause           error
+	AffectedOutputs []string
+	BackupDirectory string
+	failures        error
+}
+
+func (e *IncompleteRollbackError) Error() string {
+	return fmt.Sprintf("rollback incomplete for %q; inspect retained backups in %q: %v", e.AffectedOutputs, e.BackupDirectory, e.failures)
+}
+
+func (e *IncompleteRollbackError) Unwrap() error { return e.Cause }
+
 // Apply commits exactly the prepared delta after rechecking all source bytes
 // and modes. The private transaction directory is an exclusive claim and holds
 // before-images until commit. Recovery faults retain it and name the paths.
@@ -41,7 +56,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = hooks.call("validate", ""); err != nil {
 		return report, err
 	}
-	if err = verifyBefore(root, p.options.PackageRoot, p.before); err != nil {
+	if err = p.verifyBefore(root); err != nil {
 		return report, err
 	}
 	if err = validateOutputModes(p.changes); err != nil {
@@ -81,7 +96,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = hooks.call("write", ReceiptPath); err != nil {
 			return report, err
 		}
-		if err = verifyBefore(root, p.options.PackageRoot, p.before); err != nil {
+		if err = p.verifyBefore(root); err != nil {
 			return report, err
 		}
 		current, readErr := readState(root, ReceiptPath)
@@ -115,7 +130,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = writeExclusive(root, path.Join(transactionPath, "receipt.json"), p.receipt, 0o600); err != nil {
 		return report, err
 	}
-	if err = verifyBefore(root, p.options.PackageRoot, p.before); err != nil {
+	if err = p.verifyBefore(root); err != nil {
 		return report, err
 	}
 	type progress struct {
@@ -125,6 +140,11 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	applied := []progress{}
 	rollback := func(cause error) error {
 		var failures []error
+		var affected []string
+		recordFailure := func(name string, failure error) {
+			affected = append(affected, name)
+			failures = append(failures, failure)
+		}
 		for i := len(applied) - 1; i >= 0; i-- {
 			done := applied[i]
 			if !done.created && !done.moved {
@@ -132,21 +152,21 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			}
 			c := changes[done.index]
 			if e := hooks.call("rollback", c.Path); e != nil {
-				failures = append(failures, fmt.Errorf("rollback %s: %w", c.Path, e))
+				recordFailure(c.Path, fmt.Errorf("rollback %s: %w", c.Path, e))
 				continue
 			}
 			if e := checkParents(root, c.Path); e != nil {
-				failures = append(failures, e)
+				recordFailure(c.Path, fmt.Errorf("rollback %s: %w", c.Path, e))
 				continue
 			}
 			if done.created {
 				current, e := readState(root, c.Path)
 				if e != nil || current.Digest != digest([]byte(c.After)) || current.Mode != c.AfterMode {
-					failures = append(failures, fmt.Errorf("rollback %s: output changed; preserve it and restore its before-image manually (read error: %v)", c.Path, e))
+					recordFailure(c.Path, fmt.Errorf("rollback %s: output changed; preserve it and restore its before-image manually (read error: %v)", c.Path, e))
 					continue
 				}
 				if e := root.Remove(c.Path); e != nil {
-					failures = append(failures, fmt.Errorf("rollback remove %s: %w", c.Path, e))
+					recordFailure(c.Path, fmt.Errorf("rollback remove %s: %w", c.Path, e))
 					continue
 				}
 			}
@@ -154,14 +174,16 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 				// Link is an exclusive restore: a racing/user-created destination is never
 				// overwritten. The moved original retains its exact executable mode.
 				if e := root.Link(stageName("original", done.index), c.Path); e != nil {
-					failures = append(failures, fmt.Errorf("rollback restore %s: %w", c.Path, e))
+					recordFailure(c.Path, fmt.Errorf("rollback restore %s: %w", c.Path, e))
 				}
 			}
 		}
 		if len(failures) > 0 {
 			retain = true
-			failures = append([]error{cause, fmt.Errorf("rollback incomplete; inspect retained backups in %s", path.Join(p.root, transactionPath))}, failures...)
-			return errors.Join(failures...)
+			return &IncompleteRollbackError{
+				Cause: cause, AffectedOutputs: affected,
+				BackupDirectory: path.Join(p.root, transactionPath), failures: errors.Join(failures...),
+			}
 		}
 		return cause
 	}
@@ -217,17 +239,50 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if !matches(p.after, current) {
 		return report, rollback(refuse("source_changed", p.root, "source changed during application; retry from a stable checkout"))
 	}
+	if err = p.verifyGitignore(root, current); err != nil {
+		return report, rollback(err)
+	}
 	report.Wrote = true
 	return report, nil
 }
 
-func verifyBefore(root *os.Root, selected string, want tree) error {
-	current, err := snapshot(root, selected)
+func (p Plan) verifyBefore(root *os.Root) error {
+	current, err := snapshot(root, p.options.PackageRoot)
 	if err != nil {
 		return err
 	}
-	if !matches(want, current) {
+	if !matches(p.before, current) {
 		return refuse("source_changed", root.Name(), "source bytes, modes or paths changed since planning; rerun the dry-run")
+	}
+	return p.verifyGitignore(root, current)
+}
+
+func (p Plan) verifyGitignore(root *os.Root, current tree) error {
+	name, hidden, err := rootGitignore(root, current)
+	if err != nil {
+		return err
+	}
+	if hidden {
+		return refuse("source_changed", ".gitignore", indexOnlyRootIgnoreReason)
+	}
+	if name != p.rootIgnore {
+		return refuse("source_changed", ".gitignore", "effective root ignore file changed since planning; rerun the dry-run")
+	}
+	for _, change := range p.changes {
+		if change.Path == name {
+			// The commit check sees the installed file. Rebuild from its saved
+			// preimage with fresh checkout facts, not from the installed rules.
+			after, conflict, err := rewriteManagedGitignore(root, name, change.Before)
+			if err != nil {
+				return err
+			}
+			if conflict.Path != "" {
+				return refuse("source_changed", conflict.Path, conflict.Reason)
+			}
+			if after != change.After {
+				return refuse("source_changed", name, "effective Git ignore decisions changed since planning; rerun the dry-run")
+			}
+		}
 	}
 	return nil
 }

@@ -2,8 +2,10 @@
 package producerconvert
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
@@ -20,7 +22,7 @@ type Options struct {
 }
 
 // Change is an exact before/after diff, including deletions and permission bits.
-// Content is text, not a patch recipe; the transaction uses private before-images.
+// Before and After hold the original bytes, including non-UTF-8 content.
 type Change struct {
 	Path       string `json:"path"`
 	Operation  string `json:"operation"`
@@ -29,6 +31,24 @@ type Change struct {
 	BeforeMode uint32 `json:"beforeMode"`
 	AfterMode  uint32 `json:"afterMode"`
 	Diff       string `json:"diff"`
+}
+
+// MarshalJSON retains the v1 text fields and adds exact bytes for each image
+// that JSON renders with replacement characters.
+func (c Change) MarshalJSON() ([]byte, error) {
+	type change Change
+	wire := struct {
+		change
+		BeforeBase64 []byte `json:"beforeBase64,omitempty"`
+		AfterBase64  []byte `json:"afterBase64,omitempty"`
+	}{change: change(c)}
+	if !utf8.ValidString(c.Before) {
+		wire.BeforeBase64 = []byte(c.Before)
+	}
+	if !utf8.ValidString(c.After) {
+		wire.AfterBase64 = []byte(c.After)
+	}
+	return json.Marshal(wire)
 }
 
 type Blocker struct {
