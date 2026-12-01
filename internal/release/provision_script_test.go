@@ -616,11 +616,12 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 		writeExecutable(t, filepath.Join(binDirectory, "rm"), fakeRm)
 	}
 	expectCleanupTimeout := scenario == "interrupt-delete-stalls" || scenario == "rm-stalls-after-upload"
-	controlCleanupTimeout := expectCleanupTimeout || strings.HasPrefix(scenario, "interrupt-after-upload")
+	acknowledgeTerm := scenario == "interrupt-delete-stalls" || strings.HasPrefix(scenario, "interrupt-after-upload")
+	controlCleanupTimeout := expectCleanupTimeout || acknowledgeTerm
 	if controlCleanupTimeout {
 		events := []string{"cleanup-stalled"}
-		if scenario == "interrupt-delete-stalls" {
-			events = append(events, "git-term-ack")
+		if acknowledgeTerm {
+			events = append(events, "term-ack")
 		}
 		for _, event := range events {
 			path := filepath.Join(temporaryDirectory, event)
@@ -763,11 +764,9 @@ func writeExecutable(t *testing.T, path, contents string) {
 
 const fakeCleanupSleep = `sleep() {
   if [[ "$*" == 1 ]]; then
-    # Only the rollback deadline test needs fake Git's TERM acknowledgment.
-    if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
-      IFS= read -r _ < "${TMPDIR}/git-term-ack"
-    else
-      command sleep "$@"
+    # The interrupted command acknowledges TERM once. Its timer never does.
+    if [[ -z "${term_acknowledged:-}" ]]; then
+      IFS= read -r term_acknowledged < "${TMPDIR}/term-ack"
     fi
     return
   fi
@@ -794,7 +793,11 @@ project_json() {
 
 stall_for_term() {
   local operation="$1"
-  trap 'printf "%s received TERM\n" "${operation}" >> "${PROVISION_TEST_LOG}"; exit 143' TERM
+  trap 'printf "%s received TERM\n" "${operation}" >> "${PROVISION_TEST_LOG}"
+        if [[ -p "${TMPDIR}/term-ack" ]]; then
+          printf "TERM\n" > "${TMPDIR}/term-ack"
+        fi
+        exit 143' TERM
   # Publish readiness from inside the foreground child so TERM cannot arrive
   # just before it joins the fake CLI's process group.
   bash -c 'printf "%s\n" "$1" > "${PROVISION_TEST_READY}"; exec sleep 60' bash "$$"
@@ -890,7 +893,7 @@ done < "${known_hosts_path}"
 if [[ "${FAKE_GH_SCENARIO}" == "interrupt-after-registration" || "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
   trap 'printf "git received TERM\n" >> "${PROVISION_TEST_LOG}"
         if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
-          printf "TERM\n" > "${TMPDIR}/git-term-ack"
+          printf "TERM\n" > "${TMPDIR}/term-ack"
         fi
         exit 143' TERM
   # Write readiness from a descendant. The parent Git fake is blocked in a
