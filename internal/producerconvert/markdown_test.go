@@ -11,6 +11,7 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 	const nestedFence = "  ~~~sh\n  marker\n  ~~~\n"
 	const orderedFence = "   ~~~sh\n   marker\n   ~~~\n"
 	const tabbedFence = "\t~~~sh\n\tmarker\n\t~~~\n"
+	const crlfFence = "~~~sh\r\nmarqué marker\r\n~~~\r\n"
 	for _, tc := range []struct {
 		name, body string
 		visible    bool
@@ -25,6 +26,9 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"self-closing generic end tag", "</span/>\n" + fence, true},
 		{"spaced self-closing generic end tag", "</span />\t\r\n" + fence, true},
 		{"hyphenated self-closing generic end tag", "</note-label/>\n" + fence, true},
+		{"generic closing tag with CR before angle", "</span\r>\r\n" + crlfFence, true},
+		{"generic closing tag with trailing CR", "</note-label>\r \r\n" + crlfFence, true},
+		{"generic closing tag with physical CRLF", "</span \t>\t\r\n" + crlfFence, false},
 		{"standalone tag with attributes", "<note-label data-name='a > b' hidden />\t\n" + fence, false},
 		{"incomplete generic tag", "<span role='note'\n" + fence, true},
 		{"malformed generic tag", "<span / >\n" + fence, true},
@@ -33,7 +37,18 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"named block with self-closing end tag", "Note\n</div/>\n" + fence, false},
 		{"named block with spaced self-closing end tag", "Note\n</div />\n" + fence, false},
 		{"malformed named closing tag", "Note\n</ div>\n" + fence, true},
+		{"named closing tag with CR as delimiter", "</DiV\r>\r\n" + crlfFence, true},
+		{"named closing tag with CR before physical CRLF", "</div\r\r\n" + crlfFence, true},
+		{"named closing tag with physical CRLF as delimiter", "</div\r\n" + crlfFence, false},
+		{"named closing tag with CR after angle", "</div>\r \r\n" + crlfFence, false},
+		{"named closing tag with CR after self-closing delimiter", "</div/>\r \r\n" + crlfFence, false},
+		{"named closing tag with CR after space", "</div \r>\r\n" + crlfFence, false},
+		{"named closing tag with CR after tab", "</div\t\r>\r\n" + crlfFence, false},
 		{"named block ends at blank line", "<div></div>\n" + fence + "\n" + fence, true},
+		{"named block keeps CR payload", "<div>\r\n\r \r\n" + crlfFence, false},
+		{"generic block keeps CR payload", "<span>\r\n\r \r\n" + crlfFence, false},
+		{"named block ends at tab and CRLF", "<div>\r\n\t\r\n" + crlfFence, true},
+		{"generic block ends at tab and CRLF", "<span>\r\n\t\r\n" + crlfFence, true},
 		{"comment ignores blank line", "Note\n<!--\n\n" + fence, false},
 		{"comment ends at terminator", "<!--\n\n" + fence + "-->\n" + fence, true},
 		{"raw text closes on opener line", "<PRE>Note</pRe>\n" + fence, true},
@@ -62,6 +77,7 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 		{"thematic break is not an item", "Note\n* * *\n<span>\n" + fence, false},
 		{"thematic first child is not a paragraph", "- ***\n  <span>\n" + nestedFence, false},
 		{"declined block restores partial tab", "- ***\n\t</span/>\n" + tabbedFence, true},
+		{"declined CR closing tag restores partial tab", "- ***\r\n\t</span\r>\r\n" + strings.ReplaceAll(tabbedFence, "\n", "\r\n"), true},
 		{"tab padding after item marker", "-\tNote\n\t<span>\n" + tabbedFence, true},
 		{"list continuation consumes part of tab", "- Note\n\t<span>\n" + tabbedFence, true},
 		{"quote HTML ends at quote exit", "> <!--\n> marker\n" + fence, true},

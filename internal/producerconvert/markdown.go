@@ -79,20 +79,44 @@ type markdownHTML struct{ parser.BlockParser }
 
 func (p markdownHTML) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
 	line, seg := r.PeekLine()
-	line = line[pc.BlockOffset():]
+	tag, endTag := bytes.CutPrefix(fenceLineContent(line[pc.BlockOffset():]), []byte("</"))
 	// Goldmark v2.1.16 accepts an invalid space between </ and the tag name.
-	if bytes.HasPrefix(line, []byte("</ ")) {
+	if endTag && bytes.HasPrefix(tag, []byte(" ")) {
 		return nil, parser.NoChildren
 	}
 	lineNumber, _ := r.Position()
 	node, state := p.BlockParser.Open(parent, r, pc)
-	if html, ok := node.(*ast.HTMLBlock); ok && html.HTMLBlockKind == ast.HTMLBlockKind7 &&
-		bytes.HasPrefix(line, []byte("</")) && bytes.HasSuffix(util.TrimRightSpace(line), []byte("/>")) {
-		// A generic end tag cannot self-close. Retain named type-6 blocks.
-		r.SetPosition(lineNumber, seg)
-		return nil, parser.NoChildren
+	if html, ok := node.(*ast.HTMLBlock); ok && endTag {
+		var invalid bool
+		switch html.HTMLBlockKind {
+		case ast.HTMLBlockKind6:
+			// A CR later on the line does not undo a valid name boundary.
+			delimiter := bytes.IndexAny(tag, " \t>/\r")
+			invalid = delimiter >= 0 && tag[delimiter] == '\r'
+		case ast.HTMLBlockKind7:
+			// Generic end tags cannot self-close or rely on raw CR as space.
+			invalid = bytes.ContainsRune(tag, '\r') || bytes.HasSuffix(bytes.TrimRight(tag, " \t"), []byte("/>"))
+		}
+		if invalid {
+			r.SetPosition(lineNumber, seg)
+			return nil, parser.NoChildren
+		}
 	}
 	return node, state
+}
+
+func (p markdownHTML) Continue(node ast.Node, r text.Reader, pc parser.Context) parser.State {
+	line, seg := r.PeekLine()
+	state := p.BlockParser.Continue(node, r, pc)
+	html := node.(*ast.HTMLBlock)
+	if state&parser.Close != 0 && (html.HTMLBlockKind == ast.HTMLBlockKind6 || html.HTMLBlockKind == ast.HTMLBlockKind7) &&
+		bytes.ContainsRune(fenceLineContent(line), '\r') {
+		// Goldmark's blank-line exit has not consumed this HTML payload.
+		html.Value.AppendSegment(seg)
+		r.AdvanceToEOL()
+		return parser.Continue | parser.NoChildren
+	}
+	return state
 }
 
 type paragraphObserver func(*ast.Paragraph)

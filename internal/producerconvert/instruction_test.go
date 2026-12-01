@@ -188,15 +188,27 @@ func TestMarkdownBoundariesAcrossConversion(t *testing.T) {
 	const direct = "\r\n~~~sh\r\nprintf '%s' 'tessl label'\r\n~~~"
 	const intro = "From the root of the checkout containing this file:\r\n~~~sh\r\n"
 	const lint = intro + "tessl plugin lint .\r\n"
+	const valid = intro + "acr validate .\r\n"
+	const closeFence = "~~~\r\n"
 	const lintRefusal = "line 3: Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
+	const htmlLintRefusal = "line 5: Tessl plugin lint is not a proven standalone validation of the selected repository-root package"
+	const malformedGeneric = "</note-label>\r "
+	const recoveredRoot = malformedGeneric + "\r\n# Résumé\r\n"
+	const html = "<div>Résumé</div>\r\n"
 	for _, tc := range []struct{ name, body, wantBody, refusal string }{
 		{name: "generic end tag", body: "</span/>" + direct, wantBody: "</span/>" + direct},
 		{name: "spaced generic end tag", body: "</span />" + direct, wantBody: "</span />" + direct},
 		{name: "hyphenated generic end tag", body: "</note-label/>" + direct, wantBody: "</note-label/>" + direct},
+		{name: "generic end tag with raw CR", body: malformedGeneric + direct, wantBody: malformedGeneric + direct},
+		{name: "named end tag with raw CR", body: "</div\r>" + direct, wantBody: "</div\r>" + direct},
+		{name: "recovered root instruction", body: recoveredRoot + lint + closeFence, wantBody: recoveredRoot + valid + closeFence},
+		{name: "recovered fence with captured output", body: malformedGeneric + "\r\n~~~sh\r\nvalue=$(printf '%s' 'tessl label')\r\n~~~", refusal: "line 3: " + unresolvedShellContext},
+		{name: "CR payload retains HTML", body: html + "\r \r\n" + lint + closeFence, refusal: htmlLintRefusal},
+		{name: "tab and CRLF end HTML", body: html + "\t\r\n" + lint + closeFence, wantBody: html + "\t\r\n" + valid + closeFence},
 		{name: "embedded CR", body: lint + "~~~\r \r\n", refusal: lintRefusal},
 		{name: "double CR before real closer", body: lint + "~~~\r\r\n~~~\t\r\n", refusal: lintRefusal},
 		{name: "bare CR at EOF", body: lint + "~~~\r", refusal: lintRefusal},
-		{name: "real CRLF closer", body: lint + "~~~\t\r\n", wantBody: intro + "acr validate .\r\n~~~\t\r\n"},
+		{name: "real CRLF closer", body: lint + "~~~\t\r\n", wantBody: valid + "~~~\t\r\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
