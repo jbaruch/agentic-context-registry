@@ -20,6 +20,7 @@ type ignoreCheckout struct {
 	indexedLockAlias       string
 	indexedCanonicalLock   bool
 	indexedCanonicalParent bool
+	canonicalParentGitlink bool
 }
 
 type ignoreIndexEntry struct {
@@ -77,7 +78,10 @@ func (c *ignoreCheckout) inspectLockIndex(entries []ignoreIndexEntry) {
 		if entry.deleted {
 			continue
 		}
-		parent, _, _ := strings.Cut(entry.name, "/")
+		parent, _, descendant := strings.Cut(entry.name, "/")
+		if !descendant {
+			continue
+		}
 		if parent == agentsDir {
 			c.indexedCanonicalParent = true
 		} else if parentAlias == "" {
@@ -117,11 +121,19 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		if string(config) != "" && string(config) != "false\n" && string(config) != "true\n" {
 			return c, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
 		}
-		index, err = readIgnoreIndex(root, foldedAgentsPathspec)
+		index, err = readIgnoreIndex(root, ":(top,icase,glob)"+agentsDir)
 		if err != nil {
 			return c, err
 		}
 		c.git, c.folded = true, string(config) == "true\n"
+		for _, entry := range index {
+			// A gitlink at any stage prevents ordinary staging, even when
+			// its worktree directory is absent.
+			if entry.name == agentsDir && entry.mode == "160000" {
+				c.canonicalParentGitlink = true
+				return c, nil
+			}
+		}
 	}
 
 	parent := agentsDir
@@ -132,6 +144,12 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		}
 		if parent == "" {
 			return c, refuse("source_changed", agentsDir, "directory changed during ignore lookup; rerun the dry-run")
+		}
+		if parent == agentsDir {
+			c.canonicalParentGitlink, err = hasEmbeddedGitMetadata(root, parent)
+			if c.canonicalParentGitlink || err != nil {
+				return c, err
+			}
 		}
 		c.nestedSource, err = ignorePathSpelling(root, path.Join(parent, ".gitignore"))
 		if err != nil {

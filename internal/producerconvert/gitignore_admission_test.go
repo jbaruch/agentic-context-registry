@@ -323,6 +323,158 @@ func TestManagedGitignorePendingLockGitlinkAdmission(t *testing.T) {
 	}
 }
 
+func TestManagedGitignoreCanonicalEmbeddedGitlink(t *testing.T) {
+	for _, mode := range []string{"false", "true", "standalone"} {
+		for _, tail := range []string{"needs exception", "already admitted"} {
+			t.Run(mode+"/"+tail, func(t *testing.T) {
+				ignore := fixtureManagedGitignore + "\n"
+				if tail == "already admitted" {
+					ignore += admittedLockRules
+				}
+				root, opts := gitignoreProducer(t, ignore)
+				nested := filepath.Join(root, agentsDir)
+				producerGit(t, root, "init", "-q", "--template=", nested)
+				producerGit(t, nested, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+					"commit", "-q", "--allow-empty", "-m", "Fixture root")
+				put(t, root, "outside/keep.txt", "untouched data", 0o751)
+				head := read(t, nested, ".git/HEAD")
+				var index string
+				if mode == "standalone" {
+					if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("PATH", root)
+				} else {
+					producerGit(t, root, "config", "core.ignoreCase", mode)
+					producerGit(t, root, "add", "--", "outside/keep.txt")
+					index = read(t, root, ".git/index")
+				}
+
+				expectManagedIgnoreRefusal(t, root, opts, agentsDir, "ordinary project directory")
+				absent(t, root, agentsLockFile)
+				if read(t, nested, ".git/HEAD") != head || (mode != "standalone" && read(t, root, ".git/index") != index) {
+					t.Fatal("refusal changed Git metadata or the staged sentinel")
+				}
+			})
+		}
+	}
+}
+
+func indexCanonicalAgentsGitlink(t *testing.T, root, stage string) string {
+	t.Helper()
+	tree := strings.TrimSpace(producerGit(t, root, "write-tree"))
+	commit := strings.TrimSpace(producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"commit-tree", tree, "-m", "Fixture root"))
+	row := "160000 " + commit + " " + stage + "\t" + agentsDir + "\n"
+	cmd := exec.Command("git", "update-index", "--index-info")
+	cmd.Dir = root
+	cmd.Stdin = strings.NewReader(row)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("index fixture gitlink: %v\n%s", err, output)
+	}
+	return row
+}
+
+func TestManagedGitignoreCanonicalIndexedGitlink(t *testing.T) {
+	for _, mode := range []string{"false", "true"} {
+		for _, tc := range []struct {
+			name, stage string
+			onDisk      bool
+		}{
+			{"missing parent", "0", false},
+			{"ordinary directory over gitlink", "0", true},
+			{"unmerged gitlink", "2", false},
+			{"ordinary directory control", "", true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				ignore := fixtureManagedGitignore + "\n/scratch/*\n!/scratch/keep.txt\n"
+				if tc.onDisk && tc.stage != "" {
+					ignore += admittedLockRules
+				}
+				root, opts := gitignoreProducer(t, ignore)
+				producerGit(t, root, "config", "core.ignoreCase", mode)
+				put(t, root, "scratch/keep.txt", "staged data", 0o751)
+				put(t, root, "scratch/drop.txt", "ignored data", 0o640)
+				producerGit(t, root, "add", "--", "scratch/keep.txt")
+				if tc.onDisk {
+					if err := os.Mkdir(filepath.Join(root, agentsDir), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					absent(t, root, agentsDir)
+				}
+				var want string
+				if tc.stage != "" {
+					want = indexCanonicalAgentsGitlink(t, root, tc.stage)
+				}
+				index := read(t, root, ".git/index")
+				if tc.stage == "" {
+					expectManagedIgnoreApplyMatchesPreview(t, root, opts)
+				} else {
+					expectManagedIgnoreRefusal(t, root, opts, agentsDir, "reconcile its outer Git index entry")
+				}
+				if got := read(t, root, ".git/index"); got != index {
+					t.Fatal("conversion changed the index")
+				}
+				if tc.stage == "2" {
+					return
+				}
+				if tc.stage == "0" && !tc.onDisk {
+					// Simulate the proposed admitted lock without changing the
+					// converter refusal or using force-add.
+					put(t, root, ".gitignore", ignore+admittedLockRules, 0o640)
+				}
+				put(t, root, agentsLockFile, "synthetic lock\n", 0o644)
+				if tc.stage == "" {
+					blob := strings.TrimSpace(producerGit(t, root, "hash-object", agentsLockFile))
+					want = "100644 " + blob + " 0\t" + agentsLockFile + "\n"
+				}
+				producerGit(t, root, "add", "--all")
+				if got := producerGit(t, root, "ls-files", "--stage", "--", agentsDir); got != want {
+					t.Fatalf("ordinary staging: got %q, want %q", got, want)
+				}
+				if got := producerGit(t, root, "ls-files", "--", "scratch"); got != "scratch/keep.txt\n" {
+					t.Fatalf("unrelated staging changed: %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestManagedGitignoreRevalidatesCanonicalIndexedGitlink(t *testing.T) {
+	for _, phase := range []string{"validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			put(t, root, "outside/keep.txt", "staged data", 0o751)
+			producerGit(t, root, "add", "--", "outside/keep.txt")
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := treeAt(t, root)
+			var index string
+			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					indexCanonicalAgentsGitlink(t, root, "0")
+					index = read(t, root, ".git/index")
+				}
+				return nil
+			}})
+			var refusal *Error
+			if report.Wrote || !errors.As(err, &refusal) || refusal.Code != "source_changed" ||
+				refusal.Path != agentsDir || !strings.Contains(refusal.Reason, "ordinary project directory") {
+				t.Fatalf("wanted refusal for late gitlink: wrote=%t err=%v", report.Wrote, err)
+			}
+			if !matches(before, treeAt(t, root)) || read(t, root, ".git/index") != index {
+				t.Fatal("failed apply did not preserve source bytes, modes and the fixture's index")
+			}
+			absent(t, root, agentsDir)
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
+		})
+	}
+}
+
 func TestManagedGitignoreRevalidatesPendingLockAdmission(t *testing.T) {
 	const alias = ".agents/REGISTRY.LOCK"
 	for _, mode := range []string{"git", "standalone"} {

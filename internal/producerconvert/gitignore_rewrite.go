@@ -77,6 +77,9 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 	if err != nil {
 		return "", Blocker{}, err
 	}
+	if facts.canonicalParentGitlink {
+		return "", Blocker{Path: agentsDir, Reason: "Git cannot stage .agents/registry.lock through a gitlink. Make .agents an ordinary project directory, reconcile its outer Git index entry if it is a gitlink, and rerun the dry-run"}, nil
+	}
 	var modes []agentsIgnoreMode
 	for _, folded := range []bool{false, true} {
 		if facts.git && facts.folded != folded {
