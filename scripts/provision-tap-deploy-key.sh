@@ -45,6 +45,15 @@ cleanup() {
       printf 'Do not delete these keys or retry without --rotate, which can report unchanged.\n' >&2
       printf 'Coordinate with the release owner to avoid overlapping rotations and inspect the reported IDs. Once this attempt is settled, use --rotate if needed, verify tap authentication, and inspect any undeleted IDs. Secret presence does not identify the active key.\n' >&2
       ;;
+    cleaning_superseded)
+      if [[ -n "${pending_signal}" ]]; then
+        printf 'Deploy key %s is active (secret upload acknowledged). Superseded-key cleanup was interrupted.\n' "${staged_key_id}" >&2
+        if [[ "${prior_ids}" != none ]]; then
+          printf 'Superseded deploy key IDs not confirmed deleted (%s). Inspect those IDs in %s before retrying. A rerun without --rotate can report unchanged.\n' \
+            "${prior_ids}" "${TAP_REPOSITORY}" >&2
+        fi
+      fi
+      ;;
   esac
 
   if [[ ( "${phase}" == registering || "${phase}" == verifying ) && -n "${staged_key_id}" ]]; then
@@ -310,31 +319,34 @@ main() {
   if ! run_child 0 gh secret set "${SECRET_NAME}" --repo "${SOURCE_REPOSITORY}" < "${private_key}" >/dev/null; then
     return 1
   fi
-  phase=""
+  phase=cleaning_superseded
 
-  local -a undeleted_key_ids=()
+  # Keep failed and unattempted IDs visible to the EXIT trap on interruption.
+  local key_index
   if [[ "${#existing_key_ids[@]}" -gt 0 ]]; then
-    for existing_key_id in "${existing_key_ids[@]}"; do
+    for key_index in "${!existing_key_ids[@]}"; do
+      existing_key_id="${existing_key_ids[key_index]}"
       printf 'Removing superseded deploy key %s from %s.\n' "${existing_key_id}" "${TAP_REPOSITORY}" >&2
-      if ! delete_deploy_key "${existing_key_id}"; then
-        undeleted_key_ids+=("${existing_key_id}")
+      if delete_deploy_key "${existing_key_id}"; then
+        unset 'existing_key_ids[key_index]'
       fi
     done
   fi
-  if [[ "${#undeleted_key_ids[@]}" -gt 0 ]]; then
+  local undeleted_key_ids_json="[]"
+  if [[ "${#existing_key_ids[@]}" -gt 0 ]]; then
+    local undeleted_key_ids
+    undeleted_key_ids="$(IFS=,; printf '%s' "${existing_key_ids[*]}")"
     printf 'Warning: the new credential is active, but superseded deploy key IDs %s could not be removed; delete them from %s.\n' \
-      "$(IFS=,; printf '%s' "${undeleted_key_ids[*]}")" "${TAP_REPOSITORY}" >&2
+      "${undeleted_key_ids}" "${TAP_REPOSITORY}" >&2
+    undeleted_key_ids_json="[${undeleted_key_ids}]"
   fi
+  phase=""
 
   local action="created"
   if [[ "${repair_incomplete}" == true ]]; then
     action="repaired"
   elif [[ "${rotate}" == true ]]; then
     action="rotated"
-  fi
-  local undeleted_key_ids_json="[]"
-  if [[ "${#undeleted_key_ids[@]}" -gt 0 ]]; then
-    undeleted_key_ids_json="[$(IFS=,; printf '%s' "${undeleted_key_ids[*]}")]"
   fi
   printf '{"action":"%s","deployKeyTitle":"%s","secret":"%s","sourceRepository":"%s","tapRepository":"%s","undeletedDeployKeyIds":%s}\n' \
     "${action}" "${DEPLOY_KEY_TITLE}" "${SECRET_NAME}" "${SOURCE_REPOSITORY}" "${TAP_REPOSITORY}" \

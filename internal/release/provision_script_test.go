@@ -364,16 +364,42 @@ func TestProvisionTapDeployKeyReconcilesUnconfirmedRegistration(t *testing.T) {
 }
 
 func TestProvisionTapDeployKeyKeepsAcknowledgedKeyWhenOldKeyCleanupIsInterrupted(t *testing.T) {
-	stdout, stderr, log, _, binding, err := invokeProvisionScript(t, "interrupt-after-upload", "--rotate")
-	requireProvisionSIGTERM(t, err)
-	if binding != "42" || !strings.Contains(log, "old key cleanup received TERM") ||
-		strings.Count(log, "gh api delete ") != 1 || !strings.Contains(log, "gh api delete 41\n") {
-		t.Fatalf("interrupted old-key cleanup should only attempt DELETE of key 41 with 42 active:\n%s\nbinding = %q", log, binding)
+	for _, tc := range []struct {
+		scenario  string
+		attempted []string
+		remaining string
+	}{
+		{"interrupt-after-upload", []string{"41"}, "41,43"},
+		{"interrupt-after-upload-second-delete", []string{"41", "43"}, "43"},
+		{"interrupt-after-upload-after-failure", []string{"41", "43"}, "41,43"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			stdout, stderr, log, _, binding, err := invokeProvisionScript(t, tc.scenario, "--rotate")
+			requireProvisionSIGTERM(t, err)
+			if binding != "42" || !strings.Contains(log, "old key cleanup received TERM") ||
+				strings.Count(log, "gh api delete ") != len(tc.attempted) {
+				t.Fatalf("interrupted cleanup did not leave key 42 active or made unexpected DELETE attempts:\n%s\nbinding = %q", log, binding)
+			}
+			for _, id := range tc.attempted {
+				if !strings.Contains(log, "gh api delete "+id+"\n") {
+					t.Fatalf("missing DELETE attempt for key %s:\n%s", id, log)
+				}
+			}
+			if stdout != "" || strings.Contains(stderr, "Outcome unknown") {
+				t.Fatalf("interrupted cleanup misreported the outcome:\nstdout = %q\nstderr = %q", stdout, stderr)
+			}
+			for _, message := range []string{
+				"Deploy key 42 is active (secret upload acknowledged)",
+				"Superseded deploy key IDs not confirmed deleted (" + tc.remaining + ")",
+				"Inspect those IDs in jbaruch/homebrew-agentic-context-registry before retrying",
+			} {
+				if !strings.Contains(stderr, message) {
+					t.Fatalf("missing cleanup guidance %q in:\n%s", message, stderr)
+				}
+			}
+			requireProvisionTemporaryDirectoryRemoved(t, log)
+		})
 	}
-	if stdout != "" || strings.Contains(stderr, "Outcome unknown") {
-		t.Fatalf("interrupted cleanup misreported the outcome:\nstdout = %q\nstderr = %q", stdout, stderr)
-	}
-	requireProvisionTemporaryDirectoryRemoved(t, log)
 }
 
 func TestProvisionTapDeployKeyReportsUnconfirmedLocalRemoval(t *testing.T) {
@@ -572,7 +598,7 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	bindingPath := filepath.Join(temporaryDirectory, "remote-secret-binding")
 	readyPath := filepath.Join(temporaryDirectory, "ready")
 	switch {
-	case scenario == "existing", scenario == "secret-failure", scenario == "delete-failure", scenario == "interrupt-after-upload",
+	case scenario == "existing", scenario == "secret-failure", scenario == "delete-failure", strings.HasPrefix(scenario, "interrupt-after-upload"),
 		scenario == "interrupt-rm-after-upload", scenario == "rm-stalls-after-upload",
 		strings.HasPrefix(scenario, "interrupt-upload-"), strings.HasPrefix(scenario, "interrupt-register-"), strings.HasPrefix(scenario, "register-"):
 		if err := os.WriteFile(bindingPath, []byte("41\n"), 0o600); err != nil {
@@ -589,7 +615,8 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 	if strings.HasPrefix(scenario, "interrupt-rm-") || strings.HasPrefix(scenario, "rm-") || scenario == "interrupt-rollback-delete" {
 		writeExecutable(t, filepath.Join(binDirectory, "rm"), fakeRm)
 	}
-	controlCleanupTimeout := scenario == "interrupt-delete-stalls" || scenario == "rm-stalls-after-upload"
+	expectCleanupTimeout := scenario == "interrupt-delete-stalls" || scenario == "rm-stalls-after-upload"
+	controlCleanupTimeout := expectCleanupTimeout || strings.HasPrefix(scenario, "interrupt-after-upload")
 	if controlCleanupTimeout {
 		events := []string{"cleanup-stalled"}
 		if scenario == "interrupt-delete-stalls" {
@@ -700,7 +727,7 @@ func invokeProvisionScript(t *testing.T, scenario string, args ...string) (strin
 		t.Fatalf("provisioner did not exit before test deadline: %v\nstderr:\n%s\nlog:\n%s", deadlineErr, stderr.String(), logContents)
 	}
 	log := string(logContents)
-	if controlCleanupTimeout {
+	if expectCleanupTimeout {
 		if timeout, _ := provisionLogValue(log, "cleanup sleep seconds="); timeout != "5" {
 			t.Fatalf("stalled cleanup requested sleep %q, want 5 seconds:\n%s", timeout, log)
 		}
@@ -735,9 +762,13 @@ func writeExecutable(t *testing.T, path, contents string) {
 }
 
 const fakeCleanupSleep = `sleep() {
-  # Let the signal handler advance once fake Git has recorded TERM.
-  if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" && "$*" == 1 ]]; then
-    IFS= read -r _ < "${TMPDIR}/git-term-ack"
+  if [[ "$*" == 1 ]]; then
+    # Only the rollback deadline test needs fake Git's TERM acknowledgment.
+    if [[ "${FAKE_GH_SCENARIO}" == "interrupt-delete-stalls" ]]; then
+      IFS= read -r _ < "${TMPDIR}/git-term-ack"
+    else
+      command sleep "$@"
+    fi
     return
   fi
   # A timer for ordinary cleanup is canceled when its child exits.
@@ -796,8 +827,9 @@ case "$1" in
     elif [[ "$*" == *"--method DELETE"* ]]; then
       printf 'gh api delete %s\n' "${4##*/}" >> "${PROVISION_TEST_LOG}"
       case "${FAKE_GH_SCENARIO}:${4##*/}" in
-        delete-failure:41|verify-failure-delete-failure:42) exit 1 ;;
-        interrupt-after-upload:41) stall_for_term 'old key cleanup' ;;
+        delete-failure:41|verify-failure-delete-failure:42|interrupt-after-upload-after-failure:41) exit 1 ;;
+        interrupt-after-upload:41|interrupt-after-upload-second-delete:43|interrupt-after-upload-after-failure:43)
+          stall_for_term 'old key cleanup' ;;
         interrupt-rollback-delete:42) stall_for_term 'rollback delete' ;;
         interrupt-delete-stalls:42)
           trap '' TERM
