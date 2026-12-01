@@ -635,7 +635,7 @@ func expectManagedIgnoreConversion(t *testing.T, root string, opts Options) {
 	}
 }
 
-func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathname, reason string) {
+func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathname, reason string) Blocker {
 	t.Helper()
 	before := treeAt(t, root)
 	var preview Report
@@ -661,6 +661,7 @@ func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathnam
 		absent(t, root, ReceiptPath)
 		absent(t, root, transactionPath)
 	}
+	return preview.Blockers[0]
 }
 
 func TestCleanConversionRevalidatesIndexOnlyRootGitignore(t *testing.T) {
@@ -1061,13 +1062,12 @@ func TestManagedGitignoreNestedWinner(t *testing.T) {
 		pattern string
 		folded  bool
 		block   bool
-		remedy  bool
 	}{
-		{"/REGISTRY.LOCK", true, true, true},
-		{"/REGISTRY.LOCK", false, false, false},
-		{"/registry.lock", true, true, false},
-		{"/registry.lock", false, true, false},
-		{"!/registry.lock", true, false, false},
+		{"/REGISTRY.LOCK", true, true},
+		{"/REGISTRY.LOCK", false, false},
+		{"/registry.lock", true, true},
+		{"/registry.lock", false, true},
+		{"!/registry.lock", true, false},
 	} {
 		for _, standalone := range []bool{false, true} {
 			if standalone && !tc.folded {
@@ -1086,15 +1086,15 @@ func TestManagedGitignoreNestedWinner(t *testing.T) {
 					}
 				}
 				if tc.block {
-					reason := "line 1 excludes .agents/registry.lock with core.ignoreCase="
-					if tc.remedy {
-						expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "effective core.ignoreCase is false")
-					} else {
-						expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, reason)
-						_, err := Prepare(opts)
-						if strings.Contains(err.Error(), "retry from a Git checkout") {
-							t.Fatalf("block in both modes must not give a checkout remedy: %v", err)
-						}
+					mode := fmt.Sprintf("with effective core.ignoreCase=%t", tc.folded)
+					if standalone {
+						// An exact rule wins in both modes. Standalone reports the sensitive mode first.
+						mode = fmt.Sprintf("when tested with core.ignoreCase=%t", tc.pattern == "/REGISTRY.LOCK")
+					}
+					want := "line 1 excludes .agents/registry.lock " + mode + " and cannot be overridden from the root .gitignore. " +
+						"Reconcile the rule in this nested ignore source, preserve unrelated ignore decisions, and rerun the dry-run"
+					if blocker := expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "line 1 excludes .agents/registry.lock"); blocker.Reason != want {
+						t.Fatalf("nested recovery: got %q, want %q", blocker.Reason, want)
 					}
 				} else if report, err := Convert(opts); err != nil || !report.Wrote {
 					t.Fatalf("conversion: wrote=%t err=%v", report.Wrote, err)

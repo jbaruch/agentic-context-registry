@@ -577,22 +577,77 @@ func TestManagedGitignoreRevalidatesPendingLockAdmission(t *testing.T) {
 	}
 }
 
-func TestManagedGitignoreAlternateModeMustAdmitStaging(t *testing.T) {
-	for _, name := range []string{"available", "parent alias"} {
+func TestManagedGitignoreNestedRecoveryWithFoldedIndexedGitlink(t *testing.T) {
+	const nested = "# Nested fixture\n/registry.lock\n!/REGISTRY.LOCK\n/cache-output\n"
+	const lock = "synthetic lock\n"
+	const sentinelPath = "outside/keep.txt"
+	for _, name := range []string{"folded control", "indexed gitlink"} {
 		t.Run(name, func(t *testing.T) {
 			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+admittedLockRules)
-			requireDistinctIgnoreSpellings(t, root)
 			producerGit(t, root, "config", "core.ignoreCase", "false")
-			put(t, root, agentsIgnoreFile, "/registry.lock\n!/REGISTRY.LOCK\n", 0o644)
-			viable := name == "available"
-			if !viable {
-				put(t, root, ".Agents/report.txt", "synthetic report", 0o644)
+			put(t, root, agentsIgnoreFile, nested, 0o640)
+			checkNested := func(want string) {
+				t.Helper()
+				if got := read(t, root, agentsIgnoreFile); got != want {
+					t.Fatalf("nested ignore contents: got %q, want %q", got, want)
+				}
+				if info, err := os.Stat(filepath.Join(root, agentsIgnoreFile)); err != nil || info.Mode().Perm() != 0o640 {
+					t.Fatalf("nested ignore mode changed: %v, %v", info, err)
+				}
 			}
-			expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "line 1 excludes "+agentsLockFile)
-			opts.DryRun = true
-			report, _ := Convert(opts)
-			if got := strings.Contains(report.Blockers[0].Reason, "whose effective core.ignoreCase is true"); got != viable {
-				t.Fatalf("alternate-mode advice without matching staging admission: %v", report.Blockers)
+			put(t, root, ".agents/cache-output", "synthetic generated\n", 0o644)
+			put(t, root, sentinelPath, "staged data\n", 0o644)
+			producerGit(t, root, "add", "--", sentinelPath)
+			sentinel := producerGit(t, root, "ls-files", "--stage", "--", sentinelPath)
+			withGitlink := name == "indexed gitlink"
+			if withGitlink {
+				indexAgentsGitlink(t, root, ".Agents", "0")
+			}
+			index, sensitiveConfig := read(t, root, ".git/index"), read(t, root, ".git/config")
+			expectGitIgnore(t, root, agentsLockFile, true)
+			blocker := expectManagedIgnoreRefusal(t, root, opts, agentsIgnoreFile, "line 2 excludes .agents/registry.lock with effective core.ignoreCase=false")
+			if !strings.Contains(blocker.Reason, "rerun the dry-run") || strings.Contains(blocker.Reason, "core.ignoreCase=true") {
+				t.Fatalf("nested winner must direct recovery to the nested source: %v", blocker)
+			}
+			checkNested(nested)
+			if read(t, root, ".git/index") != index || read(t, root, ".git/config") != sensitiveConfig {
+				t.Fatal("nested refusal changed the fixture's index or config")
+			}
+
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+			wantNested := nested
+			if withGitlink {
+				foldedConfig := read(t, root, ".git/config")
+				expectManagedIgnoreRefusal(t, root, opts, agentsDir, "reconcile its outer Git index entry")
+				checkNested(nested)
+				if read(t, root, ".git/index") != index || read(t, root, ".git/config") != foldedConfig {
+					t.Fatal("gitlink refusal changed the fixture's index or config")
+				}
+				producerGit(t, root, "config", "core.ignoreCase", "false")
+				wantNested = strings.Replace(nested, "/registry.lock\n", "!/registry.lock\n", 1)
+				put(t, root, agentsIgnoreFile, wantNested, 0o640)
+			}
+			expectGitIgnore(t, root, agentsLockFile, false)
+			config := read(t, root, ".git/config")
+			expectManagedIgnoreApplyMatchesPreview(t, root, opts)
+			checkNested(wantNested)
+			if read(t, root, ".git/index") != index || read(t, root, ".git/config") != config {
+				t.Fatal("conversion changed the fixture's index or config")
+			}
+			absent(t, root, agentsLockFile)
+			put(t, root, agentsLockFile, lock, 0o644)
+			blob := strings.TrimSpace(producerGit(t, root, "hash-object", agentsLockFile))
+			producerGit(t, root, "add", "--all")
+			want := "100644 " + blob + " 0\t" + agentsLockFile + "\n"
+			if got := producerGit(t, root, "ls-files", "--stage", "--", agentsLockFile); got != want {
+				t.Fatalf("first ordinary staging of lock: got %q, want %q", got, want)
+			}
+			if got := producerGit(t, root, "cat-file", "blob", ":"+agentsLockFile); got != lock {
+				t.Fatalf("staged lock bytes: got %q, want %q", got, lock)
+			}
+			expectGitIgnore(t, root, ".agents/cache-output", true)
+			if got := producerGit(t, root, "ls-files", "--stage", "--", sentinelPath); got != sentinel {
+				t.Fatalf("unrelated staging: got %q, want %q", got, sentinel)
 			}
 		})
 	}

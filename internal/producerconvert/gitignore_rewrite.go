@@ -92,37 +92,18 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 		modes = append(modes, mode)
 	}
 
-	for i, mode := range modes {
+	for _, mode := range modes {
 		winner := mode.nestedLockBlocker()
 		if !winner.ignored() {
 			continue
 		}
-		reason := fmt.Sprintf("line %d excludes %s with core.ignoreCase=%t and cannot be overridden from the root .gitignore",
-			winner.line, agentsLockFile, mode.folded)
-		var other agentsIgnoreMode
-		var guard Blocker
+		condition := "when tested with"
 		if facts.git {
-			other, guard, err = facts.mode(root, rules, !mode.folded)
-			if err != nil {
-				return "", Blocker{}, err
-			}
-		} else {
-			other = modes[1-i]
+			condition = "with effective"
 		}
-		if guard.Path == "" && !other.nestedLockBlocker().ignored() {
-			guard, err = facts.lockSpellingBlocker(root, rules, other, other.lock(rules, false).ignored())
-			if err != nil {
-				return "", Blocker{}, err
-			}
-		}
-		// Only a concrete higher-priority winner with a viable alternate
-		// justifies a case-specific remedy, never a guard by itself.
-		if guard.Path == "" && !other.nestedLockBlocker().ignored() {
-			reason += fmt.Sprintf("; retry from a Git checkout whose effective core.ignoreCase is %t", other.folded)
-			if !other.folded {
-				reason += " (including Git's unset default)"
-			}
-		}
+		reason := fmt.Sprintf("line %d excludes %s %s core.ignoreCase=%t and cannot be overridden from the root .gitignore. "+
+			"Reconcile the rule in this nested ignore source, preserve unrelated ignore decisions, and rerun the dry-run",
+			winner.line, agentsLockFile, condition, mode.folded)
 		return "", Blocker{Path: winner.source, Reason: reason}, nil
 	}
 

@@ -311,11 +311,7 @@ func (c ignoreCheckout) lockSpellingBlocker(root *os.Root, rules []ignoreRule, m
 	if !c.git {
 		return standaloneLockAlias(root, rules, dirAdmitted)
 	}
-	args := []string{"ls-files", "--others", "--exclude-standard", "-z", "--", foldedAgentsPathspec}
-	if !c.folded { // Checking advice for the alternate mode.
-		args = append([]string{"-c", "core.ignoreCase=true"}, args...)
-	}
-	data, err := runGitIgnoreQuery(root, args...)
+	data, err := runGitIgnoreQuery(root, "ls-files", "--others", "--exclude-standard", "-z", "--", foldedAgentsPathspec)
 	if err != nil {
 		return Blocker{}, err
 	}

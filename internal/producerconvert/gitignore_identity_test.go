@@ -96,7 +96,7 @@ func TestManagedGitignoreNativeNestedLookup(t *testing.T) {
 	}{
 		{"pruned", "", "!generated.txt\n", "activate this nested ignore file"},
 		{"active winner", "!/.agents/\n", "# nested\n/registry.lock\n", "line 2 excludes .agents/registry.lock"},
-		{"one-mode winner", "!/.agents/\n", "/REGISTRY.LOCK\n", "effective core.ignoreCase is false"},
+		{"one-mode winner", "!/.agents/\n", "/REGISTRY.LOCK\n", "Reconcile the rule in this nested ignore source"},
 		{"safe active source", "!/.agents/\n/.agents/registry.lock\n", "/generated.txt\n!keep.txt\n", ""},
 	} {
 		for _, mode := range []string{"standalone", "false", "true"} {
