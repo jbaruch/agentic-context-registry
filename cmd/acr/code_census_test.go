@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,12 +16,24 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/codecensus"
 )
 
-// Analyze the complete production inventory with real registries, then execute
-// the exact changed source through namedError and migrateCLIError. Go overlays
-// keep production files untouched and put all fixtures in the test temp root.
-func TestCodeCensusAssignmentProductionBoundary(t *testing.T) {
-	root := commandDocsRoot(t)
-	sources, imports, err := codecensus.Repository(root)
+type codeCensusFixture struct {
+	sources     []codecensus.Source
+	newImporter func() types.Importer
+	targets     []codecensus.Target
+	baseline    codecensus.Result
+	err         error
+}
+
+// The four serial census suites share read-only inputs and baseline results.
+// Each suite creates its own importer and each mutation copies the sources.
+var sharedCodeCensusBaseline *codeCensusFixture
+
+func codeCensusBaseline(t *testing.T, root string) *codeCensusFixture {
+	t.Helper()
+	if sharedCodeCensusBaseline != nil {
+		return sharedCodeCensusBaseline
+	}
+	sources, newImporter, err := codecensus.RepositoryInputs(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +41,19 @@ func TestCodeCensusAssignmentProductionBoundary(t *testing.T) {
 		{Package: "github.com/jbaruch/agentic-context-registry/internal/cli", Type: "Error", Field: "Code", Namespace: "refusal", Registered: cli.RefusalCodes, AllowEmpty: true},
 		{Package: "github.com/jbaruch/agentic-context-registry/internal/cli", Type: "Notice", Field: "Code", Namespace: "notice", Registered: append(append([]string(nil), cli.NoticeCodes...), cli.RefusalCodes...)},
 	}
-	baseline, err := codecensus.Analyze(sources, imports, targets)
+	baseline, err := codecensus.Analyze(sources, newImporter(), targets)
+	sharedCodeCensusBaseline = &codeCensusFixture{sources: sources, newImporter: newImporter, targets: targets, baseline: baseline, err: err}
+	return sharedCodeCensusBaseline
+}
+
+// Analyze the complete production inventory with real registries, then execute
+// the exact changed source through namedError and migrateCLIError. Go overlays
+// keep production files untouched and put all fixtures in the test temp root.
+func TestCodeCensusAssignmentProductionBoundary(t *testing.T) {
+	root := commandDocsRoot(t)
+	fixture := codeCensusBaseline(t, root)
+	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	baseline, err := fixture.baseline, fixture.err
 	if err != nil || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline: %v %v", baseline, err)
 	}
@@ -129,16 +154,10 @@ func TestAssignmentBoundaryRuntime(t *testing.T){
 // migration error conversion. None of the probe globals are production source.
 func TestCodeCensusDependencyProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
-	sources, imports, err := codecensus.Repository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := codeCensusBaseline(t, root)
+	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	baseline, err := fixture.baseline, fixture.err
 	const prefix = "github.com/jbaruch/agentic-context-registry/"
-	targets := []codecensus.Target{
-		{Package: prefix + "internal/cli", Type: "Error", Field: "Code", Namespace: "refusal", Registered: cli.RefusalCodes, AllowEmpty: true},
-		{Package: prefix + "internal/cli", Type: "Notice", Field: "Code", Namespace: "notice", Registered: append(append([]string(nil), cli.NoticeCodes...), cli.RefusalCodes...)},
-	}
-	baseline, err := codecensus.Analyze(sources, imports, targets)
 	if err != nil || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline: %v %v", baseline, err)
 	}
@@ -286,16 +305,10 @@ func TestDependencyBoundaryRuntime(t *testing.T){
 // A registered direct seed cannot mask unregistered or computed emissions.
 func TestCodeCensusReturnedCallableProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
-	sources, imports, err := codecensus.Repository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := codeCensusBaseline(t, root)
+	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	baseline, err := fixture.baseline, fixture.err
 	const prefix = "github.com/jbaruch/agentic-context-registry/"
-	targets := []codecensus.Target{
-		{Package: prefix + "internal/cli", Type: "Error", Field: "Code", Namespace: "refusal", Registered: cli.RefusalCodes, AllowEmpty: true},
-		{Package: prefix + "internal/cli", Type: "Notice", Field: "Code", Namespace: "notice", Registered: append(append([]string(nil), cli.NoticeCodes...), cli.RefusalCodes...)},
-	}
-	baseline, err := codecensus.Analyze(sources, imports, targets)
 	if err != nil || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline=%v error=%v", baseline, err)
 	}
@@ -522,16 +535,9 @@ func TestReturnedProductionRuntime(t *testing.T){ got,ok:=migrateCLIError(namedE
 // substitute for the source-located refusal diagnostic.
 func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
-	sources, imports, err := codecensus.Repository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const prefix = "github.com/jbaruch/agentic-context-registry/internal/"
-	targets := []codecensus.Target{
-		{Package: prefix + "cli", Type: "Error", Field: "Code", Namespace: "refusal", Registered: cli.RefusalCodes, AllowEmpty: true},
-		{Package: prefix + "cli", Type: "Notice", Field: "Code", Namespace: "notice", Registered: append(append([]string(nil), cli.NoticeCodes...), cli.RefusalCodes...)},
-	}
-	baseline, err := codecensus.Analyze(sources, imports, targets)
+	fixture := codeCensusBaseline(t, root)
+	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	baseline, err := fixture.baseline, fixture.err
 	// The static census includes the legacy exclusion and unsupported receipt
 	// notices, stale_transaction_staging, and the tracked realization codes.
 	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 89 || len(baseline.Codes["notice"]) != 18 || len(baseline.Diagnostics) != 0 {
