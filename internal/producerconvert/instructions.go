@@ -58,7 +58,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		shell := path.Ext(name) == ".sh" || terminated &&
 			(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
 		if shell {
-			shellCommandRefusals(data, check, true, findings)
+			shellCommandRefusals(data, check, true, true, findings)
 			proseStart = len(data)
 		} else if path.Ext(name) == ".py" {
 			// Before the first Python statement, a standalone # line
@@ -104,7 +104,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 			checkBefore(span.sourceSpan)
 			local := make(map[int]string)
 			checked := bytes.Clone(body.data)
-			shellCommandRefusals(body.data, checked, span.complete, local)
+			shellCommandRefusals(body.data, checked, span.complete, false, local)
 			literalStateRefusals(checked, []sourceSpan{{0, len(checked)}}, local)
 			for at, reason := range local {
 				findings[body.offset(at)] = reason

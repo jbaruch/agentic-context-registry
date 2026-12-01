@@ -75,23 +75,29 @@ func (s markdownInline) logical(source []byte) shellSource {
 	return logical
 }
 
-// Keep the complete copyable fence body, including parser padding and the
-// virtual final newline, with the source location of each byte.
+// Map the copyable fence body to the source, folding only physical CRLF.
+// Parser padding and virtual newlines keep their source anchors.
 func fenceContent(source []byte, lines text.Lines) shellSource {
-	value := lines.Bytes(source)
-	offsets := make([]int, 0, len(value))
+	var body shellSource
 	for _, line := range lines.Segments() {
 		for range line.Padding {
-			offsets = append(offsets, line.Start)
+			body.data = append(body.data, ' ')
+			body.offsets = append(body.offsets, line.Start)
 		}
 		for i := line.Start; i < line.Stop; i++ {
-			offsets = append(offsets, i)
+			b := source[i]
+			if b == '\r' && i+1 < line.Stop && source[i+1] == '\n' {
+				continue
+			}
+			body.data = append(body.data, b)
+			body.offsets = append(body.offsets, i)
 		}
 		if line.ForceNewline && line.Len() > 0 && (line.Start == line.Stop || source[line.Stop-1] != '\n') {
-			offsets = append(offsets, line.Stop)
+			body.data = append(body.data, '\n')
+			body.offsets = append(body.offsets, line.Stop)
 		}
 	}
-	return shellSource{data: value, offsets: offsets}
+	return body
 }
 
 // A fenced AST node alone does not distinguish an authored closer from EOF

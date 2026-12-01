@@ -70,12 +70,16 @@ env -S "printf 'Example: tessl plugin lint .'"
 	const image = "![Screenshot of `te'ssl' frobnicate`](sample.png)"
 	examples := image + "\n\n" + fence + "\n\n   " + strings.ReplaceAll(fence, "\n", "\n   ") +
 		"\n\n- Example:\n\n  " + strings.ReplaceAll(fence, "\n", "\n  ") + "\n"
+	crlfExamples := strings.ReplaceAll(examples, "\n", "\r\n")
+	const payloadCR = "~~~sh\r\nte\\\r\r\nssl frobnicate\r\n~~~\r\n"
 	files := []struct {
 		name, before, after string
 		mode                os.FileMode
 	}{
 		{"README.md", readme, wantReadme, 0o640},
 		{"docs/examples.md", examples, examples, 0o640},
+		{"docs/examples-crlf.md", crlfExamples, crlfExamples, 0o640},
+		{"docs/payload-cr.md", payloadCR, payloadCR, 0o640},
 		{"skills/check/guide.md", guide, wantGuide, 0o644},
 		{"skills/check/SKILL.md", "# Check\n", "# Check\n", 0o644},
 		{".gitignore", "# Previously used tessl install example/tools\n.tessl/config\n", "# Previously used tessl install example/tools\n.tessl/config\n", 0o644},
@@ -244,6 +248,7 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 	const publicManifest = "https://github.com/example/orbit/blob/main/.tessl-plugin/plugin.json"
 	const inline = "Try `te'ssl'\nfrobnicate`.\nTry `te'ssl'\n\"$OPERATION\"`.\nTry `tessl plugin\nlint \"$TARGET\"`.\n"
 	const inlineReasons = "line 1: " + custom + "; line 3: " + dynamic + "; line 5: " + unresolved
+	const splitCustom = "- ~~~sh\n  te\\\n  ssl frobnicate\n  ~~~\n"
 	for _, tc := range []struct {
 		name, path, body, reason string
 		mode                     os.FileMode
@@ -251,8 +256,11 @@ func TestProducerRefusesAmbiguousLiteralInstructions(t *testing.T) {
 		{"LF inline commands", "README.md", inline, inlineReasons, 0o644},
 		{"CRLF inline commands", "README.md", strings.ReplaceAll(inline, "\n", "\r\n"), inlineReasons, 0o644},
 		{"visible link label", "README.md", "[Screenshot of `te'ssl' frobnicate`](sample.png)\n", "line 1: " + custom, 0o640},
-		{"list fence exposes custom command", "README.md", "- ~~~sh\n  te\\\n  ssl frobnicate\n  ~~~\n", "line 2: " + custom, 0o640},
+		{"LF list fence exposes custom command", "README.md", splitCustom, "line 2: " + custom, 0o640},
+		{"CRLF list fence exposes custom command", "README.md", strings.ReplaceAll(splitCustom, "\n", "\r\n"), "line 2: " + custom, 0o640},
 		{"indented fence changes utility", "README.md", "   ~~~sh\n   printf\\\n   handler '%s' 'tessl' 'lint'\n   ~~~\n", "line 3: " + lint, 0o640},
+		{"CRLF fence with retired metadata operand", "README.md", "~~~sh\r\ncat \\\r\n'.tessl-plugin'/plugin.json\r\n~~~\r\n", "line 3: " + metadata, 0o640},
+		{"incomplete CRLF fence cannot prove output", "README.md", "~~~sh\r\np\\\r\nrintf '%s' 'tessl' 'lint'\r\n", "line 3: " + lint, 0o640},
 		{"multiline metadata operand", "README.md", "Run `cat\n'.tessl-plugin'/plugin.json`.\n", "line 2: " + metadata, 0o644},
 		{"single-line metadata operand", "README.md", "Run `cat '.tessl-plugin'/plugin.json`.\n", "line 1: " + metadata, 0o644},
 		{"assembled root command", "README.md", "Run `te'ssl' frobnicate` from the root of the checkout containing this file.\n", "line 1: " + custom, 0o644},

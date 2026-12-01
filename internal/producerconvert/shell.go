@@ -76,16 +76,16 @@ func (s shellSource) scan(complete bool, preserve shellPreserve, report func(int
 
 func discoverOnly(sourceSpan, bool) {}
 
-func shellCommandRefusals(body, check []byte, complete bool, findings map[int]string) {
+func shellCommandRefusals(body, check []byte, complete, discoverCRLF bool, findings map[int]string) {
 	report := func(at int, reason string) {
 		if reason != unresolvedShellContext || findings[at] == "" {
 			findings[at] = reason
 		}
 	}
-	// CRLF is common in copied instructions. Its LF projection may find
-	// additional commands, but only the original bytes can prove data roles.
+	// For runtime input, the LF projection may find additional commands, but
+	// only the original bytes can prove data roles. Fences are already folded.
 	var projectedFindings map[int]string
-	if bytes.Contains(body, []byte("\r\n")) {
+	if discoverCRLF && bytes.Contains(body, []byte("\r\n")) {
 		var projected shellSource
 		for i, b := range body {
 			if b == '\r' && i+1 < len(body) && body[i+1] == '\n' {
