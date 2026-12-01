@@ -127,9 +127,9 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		}
 		c.git, c.folded = true, string(config) == "true\n"
 		for _, entry := range index {
-			// A gitlink at any stage prevents ordinary staging, even when
-			// its worktree directory is absent.
-			if entry.name == agentsDir && entry.mode == "160000" {
+			// A parent gitlink at any stage prevents ordinary staging even
+			// when absent from disk. Git may fold the parent's index spelling.
+			if entry.mode == "160000" && (entry.name == agentsDir || c.folded && ignoreEqualFold(entry.name, agentsDir)) {
 				c.canonicalParentGitlink = true
 				return c, nil
 			}

@@ -360,12 +360,14 @@ func TestManagedGitignoreCanonicalEmbeddedGitlink(t *testing.T) {
 	}
 }
 
-func indexCanonicalAgentsGitlink(t *testing.T, root, stage string) string {
+func indexAgentsGitlink(t *testing.T, root, parent, stage string) string {
 	t.Helper()
+	t.Setenv("GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
 	tree := strings.TrimSpace(producerGit(t, root, "write-tree"))
 	commit := strings.TrimSpace(producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
 		"commit-tree", tree, "-m", "Fixture root"))
-	row := "160000 " + commit + " " + stage + "\t" + agentsDir + "\n"
+	row := "160000 " + commit + " " + stage + "\t" + parent + "\n"
 	cmd := exec.Command("git", "update-index", "--index-info")
 	cmd.Dir = root
 	cmd.Stdin = strings.NewReader(row)
@@ -405,7 +407,7 @@ func TestManagedGitignoreCanonicalIndexedGitlink(t *testing.T) {
 				}
 				var want string
 				if tc.stage != "" {
-					want = indexCanonicalAgentsGitlink(t, root, tc.stage)
+					want = indexAgentsGitlink(t, root, agentsDir, tc.stage)
 				}
 				index := read(t, root, ".git/index")
 				if tc.stage == "" {
@@ -441,10 +443,61 @@ func TestManagedGitignoreCanonicalIndexedGitlink(t *testing.T) {
 	}
 }
 
-func TestManagedGitignoreRevalidatesCanonicalIndexedGitlink(t *testing.T) {
-	for _, phase := range []string{"validate", "commit"} {
-		t.Run(phase, func(t *testing.T) {
+func TestManagedGitignoreFoldedIndexedGitlink(t *testing.T) {
+	for _, mode := range []string{"false", "true"} {
+		for _, tc := range []struct{ name, rules string }{
+			{"needs exception", ""},
+			{"already admitted", admittedLockRules},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n"+tc.rules)
+				producerGit(t, root, "config", "core.ignoreCase", mode)
+				put(t, root, "outside/keep.txt", "staged data", 0o644)
+				producerGit(t, root, "add", "--", "outside/keep.txt")
+				indexAgentsGitlink(t, root, ".Agents", "0")
+				absent(t, root, agentsDir)
+				absent(t, root, ".Agents")
+				sentinel := producerGit(t, root, "ls-files", "--stage", "--", "outside/keep.txt")
+				index := read(t, root, ".git/index")
+				if mode == "true" {
+					expectManagedIgnoreRefusal(t, root, opts, agentsDir, "reconcile its outer Git index entry")
+					absent(t, root, agentsDir)
+					absent(t, root, ".Agents")
+				} else {
+					expectManagedIgnoreApplyMatchesPreview(t, root, opts)
+				}
+				if got := read(t, root, ".git/index"); got != index {
+					t.Fatal("conversion changed the index")
+				}
+				if mode == "true" {
+					return
+				}
+
+				put(t, root, agentsLockFile, "synthetic lock\n", 0o644)
+				blob := strings.TrimSpace(producerGit(t, root, "hash-object", agentsLockFile))
+				want := "100644 " + blob + " 0\t" + agentsLockFile + "\n"
+				producerGit(t, root, "add", "--all")
+				if got := producerGit(t, root, "ls-files", "--stage", "--", foldedAgentsPaths); got != want {
+					t.Fatalf("ordinary staging: got %q, want %q", got, want)
+				}
+				if got := producerGit(t, root, "ls-files", "--stage", "--", "outside/keep.txt"); got != sentinel {
+					t.Fatalf("unrelated staging: got %q, want %q", got, sentinel)
+				}
+			})
+		}
+	}
+}
+
+func TestManagedGitignoreRevalidatesIndexedGitlink(t *testing.T) {
+	for _, tc := range []struct{ parent, phase string }{
+		{agentsDir, "validate"},
+		{agentsDir, "commit"},
+		{".Agents", "validate"},
+		{".Agents", "commit"},
+	} {
+		t.Run(tc.parent+"/"+tc.phase, func(t *testing.T) {
 			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
+			producerGit(t, root, "config", "core.ignoreCase", "true")
 			put(t, root, "outside/keep.txt", "staged data", 0o751)
 			producerGit(t, root, "add", "--", "outside/keep.txt")
 			plan, err := Prepare(opts)
@@ -454,8 +507,8 @@ func TestManagedGitignoreRevalidatesCanonicalIndexedGitlink(t *testing.T) {
 			before := treeAt(t, root)
 			var index string
 			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
-				if at == phase {
-					indexCanonicalAgentsGitlink(t, root, "0")
+				if at == tc.phase {
+					indexAgentsGitlink(t, root, tc.parent, "0")
 					index = read(t, root, ".git/index")
 				}
 				return nil
@@ -469,6 +522,7 @@ func TestManagedGitignoreRevalidatesCanonicalIndexedGitlink(t *testing.T) {
 				t.Fatal("failed apply did not preserve source bytes, modes and the fixture's index")
 			}
 			absent(t, root, agentsDir)
+			absent(t, root, tc.parent)
 			absent(t, root, ReceiptPath)
 			absent(t, root, transactionPath)
 		})
