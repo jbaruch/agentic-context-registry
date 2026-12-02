@@ -158,6 +158,45 @@ func TestApplyWithoutDryRunDoesNotWrite(t *testing.T) {
 	}
 }
 
+// TestApplyWithoutDryRunDiagnosticNamesIssue2Once pins the recovery sentence the
+// nil-client apply returns: exactly one recovery action (rerun with --dry-run),
+// issue #2 named once, and no generic retry-then-report guidance for a command
+// that cannot succeed.
+func TestApplyWithoutDryRunDiagnosticNamesIssue2Once(t *testing.T) {
+	t.Parallel()
+
+	root := seedDualManifestConsumer(t)
+	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--project", root, "--json")
+	if exitCode != cli.ExitOperational {
+		t.Fatalf("exit = %d, want %d; stdout = %q stderr = %q", exitCode, cli.ExitOperational, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("apply stdout = %q, want empty", stdout)
+	}
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+		t.Fatalf("stderr is not valid JSON: %v: %q", err, stderr)
+	}
+	if envelope.Error.Code != "not_implemented" {
+		t.Fatalf("code = %q, want not_implemented", envelope.Error.Code)
+	}
+	msg := envelope.Error.Message
+	if strings.Count(msg, "issues/2") != 1 {
+		t.Fatalf("message names issues/2 %d time(s), want exactly 1: %q", strings.Count(msg, "issues/2"), msg)
+	}
+	if strings.Contains(msg, "retry the command") {
+		t.Fatalf("message advises retrying a command that cannot succeed: %q", msg)
+	}
+	if strings.Count(msg, "issues") != 1 {
+		t.Fatalf("message contains %d issue URL(s), want exactly 1: %q", strings.Count(msg, "issues"), msg)
+	}
+}
+
 func TestMigrateTesslInventoryErrorSurfaces(t *testing.T) {
 	t.Parallel()
 

@@ -266,6 +266,46 @@ func TestIsTesslCommandRecognizesDispatcherLiteral(t *testing.T) {
 	}
 }
 
+// TestTesslPluginPathHookInventoryClassifiedPreserved covers the inventory
+// classification of native hooks whose command references the installed plugin
+// tree via path rather than the "tessl hook run" dispatcher (advisory NEW-7).
+//
+// Inventory criterion (this test): ownership at the inventory stage requires
+// the dispatcher literal at the command head (design note §1 /
+// docs/migration.md). A path into .tessl/plugins/ does not satisfy that
+// criterion, so the config is preserved as unmanaged-hook rather than removed.
+//
+// Coexistence ownership (existing service_migration_test fixtures): #2 extends
+// ownership using executable path + live Tessl package declaration + existing
+// script, and leaves the hook in place during coexistence.
+//
+// Finalization retirement (separate from both): #8 owns the decision of when
+// these hooks are removed from the native config.
+func TestTesslPluginPathHookInventoryClassifiedPreserved(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
+	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
+	// Write a settings file whose hook command references the installed plugin
+	// tree via path, not through the "tessl hook run" dispatcher.
+	writeJSON(t, root, ".claude/settings.json", map[string]any{
+		"hooks": map[string]any{
+			"Stop": []any{map[string]any{"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": `${CLAUDE_PROJECT_DIR}/.tessl/plugins/example/alpha/hooks/stop-handoff-hygiene.sh`,
+			}}}},
+		},
+	})
+
+	report := inventoryProject(t, root)
+	// Path evidence: the command references .tessl/plugins/ but lacks the
+	// dispatcher literal, so the config is preserved rather than removed.
+	if !hasRecord(report.Preserved, ".claude/settings.json", reasonUnmanagedHook) {
+		t.Fatalf("plugin-path hook not preserved as unmanaged-hook: Preserved=%#v", report.Preserved)
+	}
+}
+
 func TestTesslManagedSpanWithExtraContent(t *testing.T) {
 	t.Parallel()
 
