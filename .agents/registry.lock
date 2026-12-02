@@ -24,12 +24,12 @@ realization:
               adapterVersion: 1.0.4
               artifactId: freshness-session-start
               artifactKind: file
-              managedHash: sha256:79edebd83de012820072aca29bf9a7773b28e3c3f5fe67c6e2330b349c539547
+              managedHash: sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6
               source: github:jbaruch/agentic-context-registry
               sourcePath: internal/freshness/session-start.sh
           excluded: true
           mode: 493
-          outputHash: sha256:79edebd83de012820072aca29bf9a7773b28e3c3f5fe67c6e2330b349c539547
+          outputHash: sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6
           ownership: generated-only
           path: .claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh
         - entries:
@@ -1767,12 +1767,12 @@ realization:
               adapterVersion: 1.1.0
               artifactId: freshness-session-start
               artifactKind: file
-              managedHash: sha256:79edebd83de012820072aca29bf9a7773b28e3c3f5fe67c6e2330b349c539547
+              managedHash: sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6
               source: github:jbaruch/agentic-context-registry
               sourcePath: internal/freshness/session-start.sh
           excluded: true
           mode: 493
-          outputHash: sha256:79edebd83de012820072aca29bf9a7773b28e3c3f5fe67c6e2330b349c539547
+          outputHash: sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6
           ownership: generated-only
           path: .codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh
         - entries:
@@ -3477,12 +3477,12 @@ realization:
               adapterVersion: 1.1.0
               artifactId: freshness-session-start
               artifactKind: file
-              managedHash: sha256:79edebd83de012820072aca29bf9a7773b28e3c3f5fe67c6e2330b349c539547
+              managedHash: sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6
               source: github:jbaruch/agentic-context-registry
               sourcePath: internal/freshness/session-start.sh
           excluded: true
           mode: 493
-          outputHash: sha256:79edebd83de012820072aca29bf9a7773b28e3c3f5fe67c6e2330b349c539547
+          outputHash: sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6
           ownership: generated-only
           path: .cursor/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh
         - entries:

@@ -171,13 +171,15 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		remote  *dependency.RemoteError
-		code    string
-		outcome freshness.Outcome
-		command string
+		name     string
+		remote   error
+		code     string
+		outcome  freshness.Outcome
+		command  string
+		registry string
 	}{
-		{name: "offline", remote: &dependency.RemoteError{Err: errors.New("network unreachable")}, code: CodeOffline, outcome: freshness.OutcomeOffline},
+		{name: "GitHub offline", remote: &dependency.RemoteError{Err: errors.New("network unreachable")}, code: CodeOffline, outcome: freshness.OutcomeOffline, registry: "GitHub"},
+		{name: "unknown registry offline", remote: context.DeadlineExceeded, code: CodeOffline, outcome: freshness.OutcomeOffline, registry: "the dependency registry"},
 		{name: "authentication", remote: &dependency.RemoteError{StatusCode: 401, Err: errors.New("access denied")}, code: CodeAuth, outcome: freshness.OutcomeAuth},
 		{name: "server error", remote: &dependency.RemoteError{StatusCode: 500, Err: errors.New("server unavailable")}, code: CodeUpdateFailed, outcome: freshness.OutcomeFailed, command: "acr outdated"},
 	}
@@ -196,6 +198,10 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 			}
 			if len(result.Notices) != 1 || result.Notices[0].Code != test.code {
 				t.Fatalf("notices = %#v", result.Notices)
+			}
+			if test.code == CodeOffline && (!strings.Contains(result.Notices[0].Message, "could not reach "+test.registry+".") ||
+				!strings.Contains(result.Notices[0].Message, "acr outdated --project "+project)) {
+				t.Fatalf("offline notice = %q, want registry %q and project retry", result.Notices[0].Message, test.registry)
 			}
 			if test.command != "" && (!strings.Contains(result.Notices[0].Message, test.command) || strings.Contains(result.Notices[0].Message, "acr install")) {
 				t.Fatalf("notice = %q, want %q guidance without acr install", result.Notices[0].Message, test.command)

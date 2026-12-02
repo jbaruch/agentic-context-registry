@@ -8,17 +8,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
 
 const (
@@ -134,6 +139,113 @@ func npmJourneyLock(t *testing.T, project *journeyProject, source string) depend
 	}
 	t.Fatalf("%s missing from lock", source)
 	return dependency.LockedDependency{}
+}
+
+func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	npm := newJourneyNPMRegistry(t)
+	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "fixture\n")))
+	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ACR_BIN", binary)
+	for _, tc := range []struct {
+		name, policy, requested, retry, lookup string
+		missingLock                            bool
+	}{
+		{"outdated latest", "outdated", "latest", "outdated", "look up stable versions", false},
+		{"install latest", "install", "latest", "outdated", "look up stable versions", false},
+		{"install exact", "install", "1.2.0", "check", "look up exact version", false},
+		{"install unresolved exact", "install", "1.2.0", "install --dry-run", "look up exact version", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := newJourneyProject(t, nil)
+			dir, err := filepath.EvalSymlinks(project.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			project.root = filepath.Join(dir, "project with spaces")
+			if err := os.Mkdir(project.root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			project.run(0, "init", "--agent", "codex", "--freshness", tc.policy, "--non-interactive")
+			project.run(0, "install", journeyNPMSource+"@"+tc.requested, "--non-interactive")
+			project.run(0, "realize")
+			hook := project.path(nativeHookExecutable(".codex", "jbaruch/agentic-context-registry", "freshness-session-start", "session-start.sh"))
+			if tc.missingLock {
+				state := loadJourneyState(t, project)
+				state.Lock.Dependencies = nil
+				if err := dependency.WriteState(project.root, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := project.snapshot()
+
+			// Only the seeded setup uses the in-process registry. The shipped
+			// binary and its realized hook encounter the same local outage.
+			var calls atomic.Int32
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodConnect || r.Host != journeyNPMHost+":443" {
+					t.Errorf("unexpected proxy request %s %s", r.Method, r.Host)
+				}
+				calls.Add(1)
+				http.Error(w, "fixture timeout", http.StatusGatewayTimeout)
+			}))
+			t.Cleanup(proxy.Close)
+			t.Setenv("HTTPS_PROXY", proxy.URL)
+			t.Setenv("NO_PROXY", "")
+			t.Setenv("no_proxy", "")
+			args := []string{"freshness", "run", "--project", project.root, "--json"}
+			if tc.requested != "latest" {
+				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), os.Environ())
+				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
+					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
+				}
+			}
+			stdout, stderr, status := runACR(t, binary, args, os.Environ())
+			message := strings.TrimSuffix(stderr, "\n")
+			if status != 1 || calls.Load() != 1 || !strings.HasPrefix(message, "freshness_offline: Freshness could not reach the public npm registry.") {
+				t.Fatalf("direct exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
+			}
+			envelope := journeyEnvelope(t, stdout)
+			notices := envelope["result"].(map[string]any)["notices"].([]any)
+			if envelope["ok"] != false || len(notices) != 1 || notices[0].(map[string]any)["code"] != "freshness_offline" {
+				t.Fatalf("direct failure envelope = %v", envelope)
+			}
+
+			// Give the hook its own first attempt, then keep its state intact
+			// through both the immediate manual retry and the automatic retry.
+			store := freshness.Store{BaseDirectory: t.TempDir()}
+			t.Setenv("ACR_STATE_HOME", store.BaseDirectory)
+			stdout, stderr, status = runACR(t, "bash", []string{hook, "--policy", tc.policy}, os.Environ())
+			var payload struct {
+				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
+			}
+			if status != 0 || stderr != "" || json.Unmarshal([]byte(stdout), &payload) != nil || calls.Load() != 2 ||
+				payload.HookSpecificOutput.HookEventName != "SessionStart" || payload.HookSpecificOutput.AdditionalContext != "Session-start status — freshness:\n"+message {
+				t.Fatalf("hook exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
+			}
+			record, usable, err := store.Read(project.root)
+			if err != nil || !usable || record.LastPolicy != freshness.Policy(tc.policy) || record.LastOutcome != freshness.OutcomeOffline {
+				t.Fatalf("offline state = %+v, usable %t, error %v", record, usable, err)
+			}
+			_, advice, _ := strings.Cut(message, "with `")
+			retry := strings.TrimSuffix(advice, "`.")
+			if retry != "acr "+tc.retry+" --project "+adapter.ShellQuote(project.root) {
+				t.Fatalf("unexpected recovery command %q", retry)
+			}
+			_, stderr, status = runACR(t, "sh", []string{"-c", retry}, os.Environ())
+			if status != 1 || calls.Load() != 3 || !strings.Contains(stderr, tc.lookup) {
+				t.Fatalf("manual retry exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
+			}
+			stdout, _, status = runACR(t, binary, args, os.Environ())
+			if status != 0 || calls.Load() != 3 || journeyResult(t, stdout)["throttled"] != true {
+				t.Fatalf("automatic retry exit %d, requests %d, stdout %q", status, calls.Load(), stdout)
+			}
+			if after, usable, err := store.Read(project.root); err != nil || !usable || after != record {
+				t.Fatalf("retry changed the offline record to %+v, usable %t, error %v", after, usable, err)
+			}
+			project.assertUnchanged(before, "offline freshness and immediate retry")
+		})
+	}
 }
 
 func TestCLINPMMixedSourceJourney(t *testing.T) {

@@ -17,6 +17,18 @@ type Service struct {
 	holds    HoldPolicy
 }
 
+// ResolutionError identifies the failed source and whether outdated can repeat
+// the lookup. The wrapped error retains the original diagnostic and status.
+type ResolutionError struct {
+	Source       string
+	LatestLookup bool
+	Err          error
+}
+
+func (err *ResolutionError) Error() string { return err.Err.Error() }
+
+func (err *ResolutionError) Unwrap() error { return err.Err }
+
 // VendorUsageError rejects lifecycle commands whose remote semantics do not
 // apply to a local migration source.
 type VendorUsageError struct {
@@ -471,7 +483,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		report.LatestTracked++
 		candidate, commit, err := service.resolver.latestIdentity(ctx, declaration.Source)
 		if err != nil {
-			return OutdatedReport{}, err
+			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, LatestLookup: true, Err: err}
 		}
 		existing := lockFor(state, declaration.Source)
 		if version := candidate.npm.Version; version != "" {
@@ -510,7 +522,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		}
 		decision, err := service.holds.Resolve(ctx, declaration, existing, release)
 		if err != nil {
-			return OutdatedReport{}, fmt.Errorf("resolve hold for %s: %w", declaration.Source, err)
+			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, Err: fmt.Errorf("resolve hold for %s: %w", declaration.Source, err)}
 		}
 		if decision.Skip && decision.Pin != nil {
 			return OutdatedReport{}, fmt.Errorf("resolve hold for %s: decision cannot both skip and pin", declaration.Source)
@@ -614,9 +626,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		}
 		var locked LockedDependency
 		var err error
+		var latestLookup bool
 		if declaration.Requested == "latest" {
 			var candidate resolutionCandidate
 			candidate, err = service.resolver.candidate(ctx, declaration)
+			latestLookup = err != nil
 			if err == nil {
 				var decision HoldDecision
 				if version := candidate.npm.Version; version != "" {
@@ -661,7 +675,10 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			locked, err = service.resolver.Resolve(ctx, declaration)
 		}
 		if err != nil {
-			return State{}, resolveOutcome{}, fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err)
+			return State{}, resolveOutcome{}, &ResolutionError{
+				Source: declaration.Source, LatestLookup: latestLookup,
+				Err: fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err),
+			}
 		}
 		if locked.Kind == ResolutionVersion && existing != nil && locked.PackageVersion == existing.PackageVersion && locked.ContentHash != existing.ContentHash {
 			return State{}, resolveOutcome{}, npmContentHashMismatch(locked.Source, locked.PackageVersion)
