@@ -1433,24 +1433,37 @@ func TestFinalizationConflictOutput(t *testing.T) {
 				target := filepath.Join(root, test.path)
 				confirmed := test.name == "confirmed rollback"
 				incomplete := test.name == "incomplete rollback"
+				preflight := !confirmed && !incomplete
 				var before map[string]string
-				if confirmed {
+				if !incomplete {
 					before = hashTree(t, root)
 				}
 				hooks := realize.FileTransactionHooks{TransactionID: func() (string, error) { return "finalize-remedy", nil }}
-				if !confirmed && !incomplete {
-					// The stale-reference scan runs after removal planning, but
-					// before finalization checks dependency state and edit fingerprints.
-					original := readFinalizationFile
-					t.Cleanup(func() { readFinalizationFile = original })
-					readFinalizationFile = func(filename string) ([]byte, error) {
-						if filename == filepath.Join(root, "notes.md") {
-							if err := os.WriteFile(target, []byte(changed), 0o644); err != nil {
-								return nil, err
-							}
-						}
-						return original(filename)
+				var injectionLog string
+				if preflight {
+					git, err := exec.LookPath("git")
+					if err != nil {
+						t.Fatal(err)
 					}
+					shim := t.TempDir()
+					injectionLog = filepath.Join(shim, "injection.log")
+					// The stale scan lists tracked files after planning and before
+					// both preflights. The earlier tracking query adds path arguments.
+					writeFile(t, shim, "git", []byte(`#!/bin/bash
+set -euo pipefail
+if [[ . -ef "$ACR_TEST_FINALIZE_ROOT" && $# -eq 2 && $1 == ls-files && $2 == -z ]]; then
+  printf '%s\n' started >> "$ACR_TEST_FINALIZE_LOG"
+  printf '%s' "$ACR_TEST_FINALIZE_CONTENT" > "$ACR_TEST_FINALIZE_TARGET"
+  printf '%s\n' completed >> "$ACR_TEST_FINALIZE_LOG"
+fi
+exec "$ACR_TEST_FINALIZE_GIT" "$@"
+`), 0o700)
+					t.Setenv("ACR_TEST_FINALIZE_GIT", git)
+					t.Setenv("ACR_TEST_FINALIZE_ROOT", root)
+					t.Setenv("ACR_TEST_FINALIZE_TARGET", target)
+					t.Setenv("ACR_TEST_FINALIZE_CONTENT", changed)
+					t.Setenv("ACR_TEST_FINALIZE_LOG", injectionLog)
+					t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 				} else {
 					hooks.BeforeEdit = func(_ int, edit realize.FileTransactionEdit) error {
 						if edit.Path == test.path {
@@ -1469,6 +1482,12 @@ func TestFinalizationConflictOutput(t *testing.T) {
 					args = append(args, "--json")
 				}
 				stdout, stderr, exit := runCLI(t, app, args...)
+				if preflight {
+					got, err := os.ReadFile(injectionLog)
+					if err != nil || string(got) != "started\ncompleted\n" {
+						t.Fatalf("expected one completed fixture edit at the stale scan, log=%q, error=%v, exit=%d, stderr=%q", got, err, exit, stderr)
+					}
+				}
 				if exit != cli.ExitConflict || stdout != "" {
 					t.Fatalf("exit=%d, stdout=%q, stderr=%q", exit, stdout, stderr)
 				}
@@ -1509,6 +1528,14 @@ func TestFinalizationConflictOutput(t *testing.T) {
 					}
 				} else if got, err := os.ReadFile(target); err != nil || string(got) != changed {
 					t.Fatalf("concurrent edit at %s = %q, %v", test.path, got, err)
+				}
+				if preflight {
+					after := hashTree(t, root)
+					delete(before, test.path)
+					delete(after, test.path)
+					if !mapsEqual(before, after) {
+						t.Fatal("preflight refusal changed fixture files beyond the injected edit")
+					}
 				}
 				_, err := os.Stat(filepath.Join(root, journal))
 				if (incomplete && err != nil) || (!incomplete && !errors.Is(err, fs.ErrNotExist)) {
