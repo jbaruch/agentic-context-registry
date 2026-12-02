@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -210,8 +211,16 @@ func inspectProjectRoot(root string) error {
 	if err != nil {
 		return fmt.Errorf("resolve project path %q: %w; check --project names an accessible directory", root, err)
 	}
-	if _, err := filepath.EvalSymlinks(absolute); err != nil {
+	canonical, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
 		return fmt.Errorf("canonicalize project path %q: %w; check --project names an accessible directory", root, err)
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return fmt.Errorf("stat project path %q: %w; check --project names an accessible directory", root, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("project path %q is not a directory; check --project names an accessible directory", root)
 	}
 	return nil
 }

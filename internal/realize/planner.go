@@ -418,7 +418,7 @@ func (planner *Planner) planSharedRemoval(plan *Plan, previous Target, intent In
 		conflict("final shared-target removal cannot change unmanaged file permissions")
 		return
 	}
-	if !intent.ManagedIntact || intent.ObservedHash != snapshot.hash || !preserves(intent.Content, intent.PreservedContent) || !preserves(snapshot.content, intent.PreservedContent) {
+	if !intent.ManagedIntact || intent.ObservedHash != snapshot.hash || !preserves(intent.Content, intent.PreservedContent) || !preserves(snapshot.content, intent.PreservedContent) || (len(intent.Content) != 0 && !hasNonEmptyFragment(intent.PreservedContent)) {
 		conflict("shared target removal must be bound to the exact observed file, intact managed entries, and preserved unmanaged content")
 		return
 	}
