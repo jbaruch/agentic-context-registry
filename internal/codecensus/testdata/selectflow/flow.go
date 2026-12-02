@@ -167,3 +167,114 @@ func SaveArgument() (out Argument) {
 	}
 	return
 }
+
+type AndTone struct{ Code string }
+type OrTone struct{ Code string }
+
+func Tones(enabled bool) (AndTone, OrTone) {
+	out := make(chan bool, 2)
+	tone := "quiet"
+	ring := func() bool {
+		tone = "ring"
+		return true
+	}
+	select {
+	case out <- enabled && ring():
+	}
+	and := AndTone{Code: tone}
+	tone = "quiet"
+	select {
+	case out <- enabled || ring():
+	}
+	return and, OrTone{Code: tone}
+}
+
+type Named struct{ Code string }
+
+func NamedExit(first, second chan int) (label string, observed Named) {
+	select {
+	case <-first:
+		label = "first"
+	case <-second:
+		label = "second"
+	}
+	return label, Named{Code: label}
+}
+
+type OperandRead struct{ Code string }
+type ReceiveRead struct{ Code string }
+type EarlierRead struct{ Code string }
+type SiblingRead struct{ Code string }
+
+func Captured(ch chan int) (before OperandRead, body ReceiveRead) {
+	state := "entry"
+	dispatch := func() { state = "dispatch" }
+	select {
+	case <-func() chan int {
+		before = OperandRead{Code: state}
+		dispatch()
+		return ch
+	}():
+		body = ReceiveRead{Code: state}
+	default:
+		state = "default"
+	}
+	return
+}
+
+func Siblings(first, second chan int) (early EarlierRead, sibling SiblingRead) {
+	state := "entry"
+	observe := func() { early = EarlierRead{Code: state} }
+	select {
+	case <-func() chan int {
+		observe()
+		return first
+	}():
+		state = "first"
+	case <-second:
+		sibling = SiblingRead{Code: state}
+	}
+	return
+}
+
+type PanicExit struct{ Code string }
+
+func Stop(ch chan int, finished chan struct{}) PanicExit {
+	state := "entry"
+	select {
+	case <-ch:
+		state = "stopped"
+		func() {
+			defer func() { close(finished) }()
+			panic("stop")
+		}()
+	default:
+		state = "continued"
+	}
+	return PanicExit{Code: state}
+}
+
+type Recovered struct{ Code string }
+
+func RecoverDuringSend(ch chan int) Recovered {
+	out := make(chan bool, 1)
+	state := "entry"
+	select {
+	case out <- func() (value bool) {
+		select {
+		case <-ch:
+			defer func() { recover() }()
+		default:
+			state = "stopped"
+			panic("no handler")
+		}
+		func() {
+			state = "ring"
+			panic("stop")
+		}()
+		state = "stopped"
+		return true
+	}():
+	}
+	return Recovered{Code: state}
+}

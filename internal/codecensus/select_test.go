@@ -58,13 +58,84 @@ func TestSelectTrace(t *testing.T) {
 	}
 }
 
+func TestSelectConditionalOperands(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		and, or := selectflow.Tones(enabled)
+		wantAnd, wantOr := "quiet", "ring"
+		if enabled {
+			wantAnd, wantOr = "ring", "quiet"
+		}
+		if and.Code != wantAnd || or.Code != wantOr {
+			t.Errorf("enabled=%v: got (%q, %q), want (%q, %q)", enabled, and.Code, or.Code, wantAnd, wantOr)
+		}
+	}
+}
+
+func TestSelectCaseBindings(t *testing.T) {
+	ready := make(chan int)
+	close(ready)
+	for i, want := range []string{"first", "second"} {
+		var ch [2]chan int
+		ch[i] = ready
+		label, observed := selectflow.NamedExit(ch[0], ch[1])
+		if label != want || observed.Code != want {
+			t.Errorf("arm %d: result %q, observed %q, want %q", i, label, observed.Code, want)
+		}
+		before, body := selectflow.Captured(ch[0])
+		wantBody, wantSibling := "", "entry"
+		if i == 0 {
+			wantBody, wantSibling = "dispatch", ""
+		}
+		if before.Code != "entry" || body.Code != wantBody {
+			t.Errorf("arm %d: operand %q, receive %q", i, before.Code, body.Code)
+		}
+		early, sibling := selectflow.Siblings(ch[0], ch[1])
+		if early.Code != "entry" || sibling.Code != wantSibling {
+			t.Errorf("arm %d: earlier %q, sibling %q", i, early.Code, sibling.Code)
+		}
+	}
+}
+
+func TestSelectPanicExit(t *testing.T) {
+	ready := make(chan int)
+	close(ready)
+	if got := selectflow.RecoverDuringSend(ready); got.Code != "ring" {
+		t.Errorf("recovered send: got %q, want ring", got.Code)
+	}
+	t.Run("sibling without a handler", func(t *testing.T) {
+		defer func() {
+			if got := recover(); got != "no handler" {
+				t.Errorf("panic = %v, want no handler", got)
+			}
+		}()
+		selectflow.RecoverDuringSend(nil)
+	})
+	if got := selectflow.Stop(nil, nil); got.Code != "continued" {
+		t.Errorf("default: got %q, want continued", got.Code)
+	}
+	finished := make(chan struct{})
+	defer func() {
+		if got := recover(); got != "stop" {
+			t.Errorf("receive: panic = %v, want stop", got)
+		}
+		select {
+		case <-finished:
+		default:
+			t.Error("panicking call did not run its deferred cleanup")
+		}
+	}()
+	selectflow.Stop(ready, finished)
+}
+
 func TestSelectCensus(t *testing.T) {
 	data, err := os.ReadFile("testdata/selectflow/flow.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels := []string{"channel", "entry", "sent", "dispatch", "assigned", "send exit", "stopped", "break", "fall", "return", "early", "notice", "next", "once", "twice"}
+	labels := []string{"channel", "entry", "sent", "dispatch", "assigned", "send exit", "stopped", "break", "fall", "return", "early", "notice", "next", "once", "twice", "first", "second", "quiet", "ring", "continued", "default"}
 	want := map[string][]string{
+		"AndTone": {"quiet", "ring"}, "OrTone": {"quiet", "ring"}, "Named": {"first", "second"},
+		"OperandRead": {"entry"}, "ReceiveRead": {"dispatch"}, "EarlierRead": {"entry"}, "SiblingRead": {"entry"}, "PanicExit": {"continued"}, "Recovered": {"ring"},
 		"Before": {"channel"}, "Sent": {"sent"}, "Body": {"assigned", "dispatch"}, "After": {"assigned", "dispatch", "send exit"},
 		"Continuation": {"break", "early", "fall"}, "Notice": {"notice"}, "OnExit": {"break", "entry", "next"}, "Sibling": {"dispatch"}, "Once": {"once"}, "Argument": {"entry"},
 	}

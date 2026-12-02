@@ -6,22 +6,27 @@ import (
 	"go/types"
 )
 
-func (c *census) selectStmt(s *ast.SelectStmt, env environment) bool {
+func (c *census) selectStmt(s *ast.SelectStmt, env *environment) bool {
 	// All communications evaluate their channel and send operands once, in
 	// source order, before dispatch. No receive destination is evaluated yet.
 	for _, item := range s.Body.List {
 		switch comm := item.(*ast.CommClause).Comm.(type) {
 		case *ast.SendStmt:
-			c.statementOperands(env, comm.Chan)
-			c.statementOperands(env, comm.Value)
+			if !c.statementOperands(env, comm.Chan) || !c.statementOperands(env, comm.Value) {
+				return false
+			}
 		case *ast.ExprStmt:
-			c.statementOperands(env, ast.Unparen(comm.X).(*ast.UnaryExpr).X)
+			if !c.statementOperands(env, ast.Unparen(comm.X).(*ast.UnaryExpr).X) {
+				return false
+			}
 		case *ast.AssignStmt:
-			c.statementOperands(env, ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X)
+			if !c.statementOperands(env, ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr).X) {
+				return false
+			}
 		}
 	}
 
-	var exits []environment
+	var exits paths
 	c.breakExits = append(c.breakExits, &exits)
 	for _, item := range s.Body.List {
 		cl := item.(*ast.CommClause)
@@ -30,6 +35,9 @@ func (c *census) selectStmt(s *ast.SelectStmt, env environment) bool {
 			finish := c.beginOperands()
 			targets := c.assignmentTargets(assign.Lhs, branch)
 			finish()
+			if targets == nil {
+				continue
+			}
 			c.writeAssignments(targets, []*node{unknown(ast.Unparen(assign.Rhs[0]).Pos())}, branch, false)
 		}
 		if c.block(&ast.BlockStmt{List: cl.Body}, branch) {
@@ -44,11 +52,12 @@ func (c *census) selectStmt(s *ast.SelectStmt, env environment) bool {
 // A closure used only in direct calls can read and write the bindings at each
 // call site. Find those calls in select-containing bodies, where a shared
 // capture summary would leak writes between mutually exclusive continuations.
-// A rebinding, escape, deferred call or use in another closure keeps the
-// existing conservative callback analysis.
+// A rebinding, escape or use outside synchronous calls keeps the existing
+// conservative callback analysis.
 func (c *census) indexSelectCalls(body *ast.BlockStmt) {
 	bindings := map[types.Object]*ast.FuncLit{}
 	calls := map[*ast.Ident]bool{}
+	immediate := map[*ast.FuncLit]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		var names, values []ast.Expr
 		switch decl := n.(type) {
@@ -61,11 +70,16 @@ func (c *census) indexSelectCalls(body *ast.BlockStmt) {
 				names = append(names, id)
 			}
 			values = decl.Values
-		case *ast.FuncLit, *ast.GoStmt, *ast.DeferStmt:
+		case *ast.FuncLit:
+			return immediate[decl]
+		case *ast.GoStmt, *ast.DeferStmt:
 			return false
 		case *ast.CallExpr:
-			if id, ok := ast.Unparen(decl.Fun).(*ast.Ident); ok {
-				calls[id] = true
+			switch fun := ast.Unparen(decl.Fun).(type) {
+			case *ast.Ident:
+				calls[fun] = true
+			case *ast.FuncLit:
+				immediate[fun] = true
 			}
 		}
 		if len(names) == len(values) {
