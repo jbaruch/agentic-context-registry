@@ -257,11 +257,11 @@ func ValidateDistributionPaths(paths []string) error {
 }
 
 type distributionEntry struct {
-	name      string
-	directory bool
+	name     string
+	children DistributionPaths // nil for a file
 }
 
-// DistributionPaths tracks the portable spelling and type of each path in a package.
+// DistributionPaths indexes the children of one directory by their portable names.
 type DistributionPaths map[string]distributionEntry
 
 // Add checks an entry and its implicit parent directories against earlier entries.
@@ -274,7 +274,9 @@ func (occupied DistributionPaths) Add(leaf string, directory bool) error {
 		return invalid(err.Error())
 	}
 	fold := cases.Fold()
-	for name := leaf; name != "."; name, directory = path.Dir(name), true {
+	for start := 0; start < len(leaf); {
+		name, _, hasChild := strings.Cut(leaf[start:], "/")
+		isDir := hasChild || directory
 		// Go's simple-fold tables cover case pairs newer than x/text's tables.
 		simple := strings.Map(func(r rune) rune {
 			representative := r
@@ -286,13 +288,19 @@ func (occupied DistributionPaths) Add(leaf string, directory bool) error {
 			return representative
 		}, norm.NFD.String(name))
 		key := norm.NFC.String(fold.String(simple))
-		if other, exists := occupied[key]; exists {
-			if other.name != name || other.directory != directory {
-				return invalid(fmt.Sprintf("occupies %q, which conflicts with %q under canonical normalization and Unicode full case folding (including file/directory occupancy)", name, other.name))
+		entry, exists := occupied[key]
+		if !exists {
+			// Retain only this component, even when the strings slice a longer path.
+			entry.name = strings.Clone(name)
+			if isDir {
+				entry.children = make(DistributionPaths)
 			}
-		} else {
-			occupied[key] = distributionEntry{name, directory}
+			occupied[strings.Clone(key)] = entry
+		} else if entry.name != name || (entry.children != nil) != isDir {
+			return invalid(fmt.Sprintf("occupies %q, which conflicts with %q under canonical normalization and Unicode full case folding (including file/directory occupancy)", leaf[:start+len(name)], leaf[:start]+entry.name))
 		}
+		occupied = entry.children
+		start += len(name) + 1
 	}
 	return nil
 }
