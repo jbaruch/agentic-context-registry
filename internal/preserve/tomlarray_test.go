@@ -90,23 +90,40 @@ func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 	}
 }
 
-// TestTOMLNativeHookGroupNoBodyRefused verifies that [[hooks.E]] with no
-// [[hooks.E.hooks]] sub-table returns CodeConfigConflict.
-func TestTOMLNativeHookGroupNoBodyRefused(t *testing.T) {
+// TestTOMLNativeHookGroupBareHeaderAccepted is a compilation/preservation regression
+// for the behaviour that was present before PR #303 (3f8849a): a bare [[hooks.E]]
+// entry with no nested [[hooks.E.hooks]] sub-table is valid TOML and must be
+// accepted.  The former line-based scanner accepted it; the parser scanner must too.
+func TestTOMLNativeHookGroupBareHeaderAccepted(t *testing.T) {
 	t.Parallel()
 
-	cases := map[string]string{
-		// A [[hooks.Stop]] with no nested [[hooks.Stop.hooks]] has no body.
-		"bare-hook-header-only": "[[hooks.Stop]]\n",
-		// Same but followed by an unrelated foreign table.
-		"bare-hook-header-then-foreign": "[[hooks.Stop]]\n[tools]\nweb_search = true\n",
+	cases := map[string]struct {
+		content   string
+		preserved string
+	}{
+		// A bare [[hooks.Stop]] with no body must compile; the managed hook is added.
+		"bare-hook-header-only": {
+			content:   "[[hooks.Stop]]\n",
+			preserved: "[[hooks.Stop]]",
+		},
+		// Bare header followed by an unrelated foreign table: foreign content preserved.
+		"bare-hook-header-then-foreign": {
+			content:   "[[hooks.Stop]]\n[tools]\nweb_search = true\n",
+			preserved: "web_search = true",
+		},
 	}
-	for name, content := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := compileObservedTOML([]byte(content))
-			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) {
-				t.Fatalf("expected CodeConfigConflict for no-body hook group, got: %v", err)
+			compiled, err := compileObservedTOML([]byte(tc.content))
+			if err != nil {
+				t.Fatalf("valid native hook group refused: %v", err)
+			}
+			if !bytes.Contains(compiled.Candidate.Content, []byte(tc.preserved)) {
+				t.Fatalf("preserved fragment %q missing from output:\n%s", tc.preserved, compiled.Candidate.Content)
+			}
+			if !bytes.Contains(compiled.Candidate.Content, []byte("command = \"echo ready\"")) {
+				t.Fatalf("managed hook missing from output:\n%s", compiled.Candidate.Content)
 			}
 		})
 	}

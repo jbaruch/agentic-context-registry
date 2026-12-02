@@ -103,10 +103,13 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 		case unstable.ArrayTable:
 			path := tomlNodeKey(expression)
 			if len(path) == 2 && path[0] == "hooks" {
-				// [[hooks.E]] — start a new native hook group.
+				// [[hooks.E]] — start a new native hook group.  The span is
+				// initialized to the header line so a bare [[hooks.E]] entry
+				// (no nested sub-table) is still accepted, matching the former
+				// line-based scanner's behaviour.
 				finish()
 				start := tomlLineStart(content, firstTOMLKeyOffset(expression))
-				current = &tomlNativeHookGroup{start: start, end: start}
+				current = &tomlNativeHookGroup{start: start, end: tomlLineEnd(content, start)}
 				current.location = &configLocation{
 					container: []string{"hooks", path[1]},
 					kind:      adapter.ConfigElement,
@@ -139,12 +142,6 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 		return nil, conflict(CodeConfigConflict, documentPath, fmt.Sprintf("invalid TOML: %v", err))
 	}
 	finish()
-
-	for _, group := range groups {
-		if group.end <= group.start {
-			return nil, conflict(CodeConfigConflict, documentPath, "native hook array table has no body")
-		}
-	}
 	return groups, nil
 }
 
