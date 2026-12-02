@@ -60,6 +60,9 @@ func translateWorkflow(data []byte, selected string) ([]byte, error) {
 		if !keysOnly(permissions, "contents", "pull-requests") {
 			return nil, fmt.Errorf("unknown publication permissions")
 		}
+		if scalar(permissions, "contents") != "write" {
+			return nil, fmt.Errorf("explicit publication permissions must include contents: write")
+		}
 		for i := 1; i < len(permissions.Content); i += 2 {
 			if permissions.Content[i].Value != "write" {
 				return nil, fmt.Errorf("unsupported publication permissions")
