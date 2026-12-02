@@ -964,34 +964,144 @@ func TestFinalizeScanErrorPreventsApply(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("skipping permission test when running as root")
 	}
-	root := writeUnmappedConsumer(t)
+	root := writeCodexRuleConsumerWithGit(t, "")
 	const relative = "notes.md"
-	writeProjectFile(t, root, relative, ".tessl/state\n")
+	writeFile(t, root, relative, []byte(".tessl/state\n"), 0o644)
+	ctx := context.Background()
 	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
+	if _, err := service.Migrate(ctx, root, Options{VendorUnmapped: true}); err != nil {
 		t.Fatal(err)
 	}
-	gitCommitFixture(t, root)
+	generated := readProjectFile(t, root, "AGENTS.md")
+	writeProjectFile(t, root, "AGENTS.md", generated+"## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md follow the [instructions](.tessl/RULES.md)\n")
+	if _, err := service.Migrate(ctx, root, Options{VendorUnmapped: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Leave the shared host untracked so demoting it also plans an exclusion edit.
+	runGitFixture(t, root, "add", "tessl.json", ".tessl", ".agents", "agents.yaml", relative)
+	runGitFixture(t, root, "commit", "-qm", "recovery inputs")
 
-	before := hashTree(t, root)
-	filename := filepath.Join(root, relative)
-	if err := os.Chmod(filename, 0); err != nil {
+	before := hashTreeWithModes(t, root)
+	const exclude = ".git/info/exclude"
+	excludePath := filepath.Join(root, exclude)
+	excludeBefore, err := os.ReadFile(excludePath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	applied := false
-	setFinalizationHooks(t, realize.FileTransactionHooks{AfterEdit: func(int, realize.FileTransactionEdit) error {
-		applied = true
-		return nil
-	}})
-	_, scanErr := service.Migrate(context.Background(), root, Options{Finalize: true})
-	if err := os.Chmod(filename, 0o644); err != nil {
+	excludeInfo, err := os.Stat(excludePath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(scanErr, fs.ErrPermission) || !strings.Contains(scanErr.Error(), `read tracked file "notes.md" for stale-reference report`) || applied {
-		t.Fatalf("finalization applied = %t, error = %v, want scan failure before apply", applied, scanErr)
+	staged, edited := false, false
+	setFinalizationHooks(t, realize.FileTransactionHooks{
+		TransactionID: func() (string, error) {
+			staged = true
+			return "finalize-scan-permission", nil
+		},
+		BeforeEdit: func(int, realize.FileTransactionEdit) error {
+			edited = true
+			return nil
+		},
+	})
+	preview, err := service.Migrate(ctx, root, Options{Finalize: true, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
+	if !preview.FinalizationReady || preview.Wrote || len(preview.Removed) == 0 ||
+		len(preview.Reanchored) != 1 || preview.Reanchored[0].Path != "AGENTS.md" ||
+		len(preview.StaleReferences) != 1 || preview.StaleReferences[0].Path != relative {
+		t.Fatalf("readable preview did not plan a removal and reanchor or report the reference: ready=%t, wrote=%t, removed=%d, reanchored=%v, references=%v", preview.FinalizationReady, preview.Wrote, len(preview.Removed), preview.Reanchored, preview.StaleReferences)
+	}
+	if !hasNote(preview.Notes, "git-exclusion") {
+		t.Fatalf("readable preview did not plan a Git exclusion edit: %v", preview.Notes)
+	}
+
+	t.Run("unreadable", func(t *testing.T) {
+		filename := filepath.Join(root, relative)
+		if err := os.Chmod(filename, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(filename, 0o644); err != nil {
+				t.Errorf("restore permissions on %s: %v", relative, err)
+			}
+		})
+		const diagnostic = `read tracked file "notes.md" for stale-reference report`
+		const blockerCode = "stale-reference-scan-failed"
+		const remedy = "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run' with the same options"
+		_, scanErr := service.Migrate(ctx, root, Options{Finalize: true})
+		if !errors.Is(scanErr, fs.ErrPermission) || !strings.Contains(scanErr.Error(), diagnostic) {
+			t.Errorf("finalization error = %v, want original scan permission failure", scanErr)
+		}
+		app := &Application{service: service}
+		for _, mode := range []string{"preview", "apply"} {
+			for _, format := range []string{"text", "json"} {
+				t.Run(mode+"/"+format, func(t *testing.T) {
+					args := []string{"migrate", "tessl", "--project", root, "--finalize", "--non-interactive"}
+					dryRun := mode == "preview"
+					if dryRun {
+						args = append(args, "--dry-run")
+					}
+					if format == "json" {
+						args = append(args, "--json")
+					}
+					stdout, stderr, exit := runCLI(t, app, args...)
+					if exit != cli.ExitOperational || stdout != "" {
+						t.Fatalf("exit=%d, stdout=%.300q, stderr=%.500q", exit, stdout, stderr)
+					}
+					if format == "text" {
+						message, report, _ := strings.Cut(stderr, "\n")
+						if !strings.Contains(message, diagnostic) ||
+							!strings.HasPrefix(report, "Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n") ||
+							!strings.Contains(report, blockerCode) || !strings.Contains(report, "remedy: "+remedy) ||
+							strings.Contains(report, "Removed:") || strings.Contains(report, "Removed (rollback)") ||
+							strings.Contains(report, "Stale tracked references") || strings.Contains(report, "finalization updates the local Git exclusion block") {
+							t.Fatalf("inaccurate text refusal report: %.1500s", stderr)
+						}
+						return
+					}
+					var failure struct {
+						OK     *bool                   `json:"ok"`
+						Error  cli.Error               `json:"error"`
+						Result migrate.MigrationReport `json:"result"`
+					}
+					if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
+						t.Fatalf("decode CLI error: %v: %.500q", err, stderr)
+					}
+					if failure.OK == nil || *failure.OK || failure.Error.Code != "migrate_failed" || !strings.Contains(failure.Error.Message, diagnostic) {
+						t.Fatalf("inaccurate JSON error: %.500s", stderr)
+					}
+					report := failure.Result
+					if report.SchemaVersion != migrate.MigrationReportSchemaVersion || report.Mode != "finalize" || report.DryRun != dryRun ||
+						report.FinalizationReady || report.Wrote ||
+						report.Removed == nil || len(report.Removed) != 0 || report.Reanchored == nil || len(report.Reanchored) != 0 ||
+						report.StaleReferences == nil || len(report.StaleReferences) != 0 ||
+						len(report.Blockers) != 1 || report.Blockers[0].Code != blockerCode || report.Blockers[0].Detail == "" || report.Blockers[0].Remedy != remedy {
+						t.Fatalf("inaccurate JSON refusal: ready=%t, wrote=%t, mode=%s, dryRun=%t, schema=%d, removals=%v, reanchors=%v, staleReferences=%v, blockers=%v", report.FinalizationReady, report.Wrote, report.Mode, report.DryRun, report.SchemaVersion, report.Removed, report.Reanchored, report.StaleReferences, report.Blockers)
+					}
+					if hasNote(report.Notes, "git-exclusion") {
+						t.Errorf("refusal published a planned Git exclusion edit: %v", report.Notes)
+					}
+				})
+			}
+		}
+	})
+	if staged || edited {
+		t.Errorf("finalization transaction staged=%t, edited=%t, want neither", staged, edited)
+	}
+	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
 		t.Fatal("failed stale-reference scan changed the project")
+	}
+	excludeAfter, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludeAfterInfo, err := os.Stat(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(excludeBefore, excludeAfter) || excludeInfo.Mode() != excludeAfterInfo.Mode() {
+		t.Fatal("failed stale-reference scan changed the Git exclusion file")
 	}
 }
 
