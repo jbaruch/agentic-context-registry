@@ -126,7 +126,13 @@ func (s *sourceImporter) Import(path string) (*types.Package, error) {
 
 func parse(sources []Source, fallback types.Importer) (*sourceImporter, error) {
 	s := &sourceImporter{files: map[string][]*ast.File{}, packages: map[string]*types.Package{}, fset: token.NewFileSet(), fallback: fallback,
-		info: &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}}
+		info: &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Instances:  map[*ast.Ident]types.Instance{},
+		}}
 	ordered := append([]Source(nil), sources...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Filename < ordered[j].Filename })
 	for _, source := range ordered {

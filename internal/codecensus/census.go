@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 )
 
@@ -35,9 +36,10 @@ type Result struct {
 }
 
 type value struct {
-	text    string
-	pos     token.Pos
-	unknown bool
+	text      string
+	pos       token.Pos
+	unknown   bool
+	selection *types.Selection // Unknown method value or expression, with checked receiver evidence.
 }
 
 // A method expression and a bound method value share a declaration, but only
@@ -61,9 +63,10 @@ type invocation struct {
 	function     *node
 	args         []*node
 	argPositions []token.Pos
-	results      []*node
-	funType      types.Type
+	results      []*node // Callable slots only, at their physical result ordinals.
+	signature    *types.Signature
 	pos          token.Pos
+	lparen       token.Pos // Distinguishes nested calls with the same start.
 }
 
 type census struct {
@@ -73,18 +76,22 @@ type census struct {
 	breakExits    []*[]environment
 	jump          token.Pos
 	*sourceImporter
-	captures map[types.Object]*node
-	fields   map[types.Object]*node
-	params   map[types.Object]*node
-	results  map[*types.Signature][]*node
-	bodies   map[*types.Signature]bool
-	current  *types.Signature
-	funcs    map[*types.Func]bool
-	globals  environment
+	captures         map[types.Object]*node
+	fields           map[types.Object]*node
+	params           map[types.Object]*node
+	results          map[*types.Signature][]*node
+	callShapes       map[callable][]*types.Signature
+	selectionEffects map[*types.Selection][]receiverEffect
+	interfaceEffects []receiverEffect
+	receiverCalls    map[token.Pos][]*types.Signature
+	current          *types.Signature
+	funcs            map[*types.Func]bool
+	globals          environment
 }
 
-// Analyze checks supplied source bodies. Constants, lexical local assignments,
-// branch joins, direct helper arguments and typed field forwarding are followed.
+// Analyze checks supplied source bodies. Constants, lexical and source-backed
+// package assignments, branch joins, known helper arguments and typed field
+// forwarding are followed.
 // Other string-producing expressions fail closed when they reach a target.
 // Field vocabularies and helper parameters are joined across the supplied
 // program; this is a closed-source census, not a proof about external embedders.
@@ -93,7 +100,7 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	c := &census{sourceImporter: parsed, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, bodies: map[*types.Signature]bool{}, funcs: map[*types.Func]bool{}, globals: environment{}}
+	c := &census{sourceImporter: parsed, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, callShapes: map[callable][]*types.Signature{}, funcs: map[*types.Func]bool{}, globals: environment{}}
 	for _, files := range c.files {
 		for _, file := range files {
 			for _, decl := range file.Decls {
@@ -146,6 +153,26 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 			}
 		}
 	}
+	// Register effective value shapes under their source declaration, whose
+	// parameters own the dependency nodes.
+	for id, instance := range c.info.Instances {
+		if fn, ok := c.info.Uses[id].(*types.Func); ok {
+			key := callable{signature: fn.Type().(*types.Signature)}
+			if shapes, source := c.callShapes[key]; source {
+				c.callShapes[key] = append(shapes, instance.Type.(*types.Signature))
+			}
+		}
+	}
+	for _, selection := range c.info.Selections {
+		if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
+			origin := callable{signature: fn.Origin().Type().(*types.Signature)}
+			if _, source := c.callShapes[origin]; source {
+				key := callable{signature: origin.signature, explicitReceiver: selection.Kind() == types.MethodExpr}
+				c.callShapes[key] = append(c.callShapes[key], selection.Type().(*types.Signature))
+			}
+		}
+	}
+	c.selectionEffects, c.interfaceEffects, c.receiverCalls = c.collectReceiverBindings()
 	// Connect calls after all bodies are read: a callback may be passed through
 	// several helpers before its code-producing closure is invoked.
 	connected := map[int]map[callable]bool{}
@@ -176,33 +203,58 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 				}
 				dests := c.results[sig]
 				for pos, slot := range call.results {
-					if slot == nil || pos >= len(dests) || dests[pos] == nil {
+					if slot == nil {
 						continue
 					}
-					slot.edges = append(slot.edges, dests[pos])
+					if pos < len(dests) && dests[pos] != nil && call.signature != nil && pos < call.signature.Results().Len() {
+						want := callableSignature(call.signature.Results().At(pos).Type())
+						have := callableSignature(sig.Results().At(pos).Type())
+						if want != nil && have != nil && possibleCallType(want, have) {
+							slot.edges = append(slot.edges, dests[pos])
+							continue
+						}
+					}
+					// Known identity doesn't prove coverage of the effective slot.
+					slot.edges = append(slot.edges, unknown(call.pos))
 				}
 			}
 		}
 	}
-	// Unknown alternatives are independent of the known-callee fixed point.
-	// Propagate them through returned callable slots before deciding that any
-	// downstream invocation is fully resolved. A known alternative cannot erase
-	// an unresolved alternative in the same position.
-	unresolved := map[int]bool{}
+	// Selector evidence is already carried by the exact graph. The only new
+	// leaves in this phase are opaque unknowns, so an invocation that already
+	// applied its constrained effects may still need opaque fallback later.
+	processed := make([]struct{ unresolved, opaque bool }, len(c.calls))
 	for changed := true; changed; {
 		changed = false
 		for i, call := range c.calls {
-			if unresolved[i] || len(connected[i]) != 0 && !c.hasUnknown(call.function) {
+			state := &processed[i]
+			if state.opaque {
 				continue
 			}
-			unresolved[i] = true
-			changed = true
-			for _, slot := range call.results {
-				if slot != nil {
-					slot.edges = append(slot.edges, unknown(call.pos))
+			leaves := c.resolve(call.function, map[*node]bool{})
+			var constrained, opaque bool
+			for _, v := range leaves {
+				constrained = constrained || v.selection != nil
+				opaque = opaque || v.unknown && v.selection == nil
+			}
+			opaque = opaque || !constrained && len(connected[i]) == 0
+			if !state.unresolved && (constrained || opaque) {
+				state.unresolved = true
+				changed = true
+				for _, slot := range call.results {
+					if slot != nil {
+						slot.edges = append(slot.edges, unknown(call.pos))
+					}
+				}
+				if constrained {
+					c.constrainedCall(call, leaves)
 				}
 			}
-			c.unresolvedCall(call)
+			if opaque {
+				state.opaque = true
+				changed = true
+				c.unresolvedCall(call)
+			}
 		}
 	}
 	for obj, n := range c.params {
@@ -356,12 +408,19 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 		return c.expr(e.X, env)
 	case *ast.SelectorExpr:
 		c.expr(e.X, env)
-		if sel := c.info.Selections[e]; sel != nil && sel.Kind() == types.FieldVal {
+		sel := c.info.Selections[e]
+		if sel != nil && sel.Kind() == types.FieldVal {
 			return c.field(sel.Obj())
 		}
-		if fn, ok := c.info.Uses[e.Sel].(*types.Func); ok && c.funcs[fn] {
-			sel := c.info.Selections[e]
-			return &node{functions: []callable{{signature: fn.Type().(*types.Signature), explicitReceiver: sel != nil && sel.Kind() == types.MethodExpr}}}
+		if isDynamicSelection(sel) {
+			return &node{values: []value{{pos: e.Pos(), unknown: true, selection: sel}}}
+		}
+		if fn, ok := c.info.Uses[e.Sel].(*types.Func); ok && c.funcs[fn.Origin()] {
+			return &node{functions: []callable{{signature: fn.Origin().Type().(*types.Signature), explicitReceiver: sel != nil && sel.Kind() == types.MethodExpr}}}
+		}
+		obj := c.qualifiedGlobal(e)
+		if n := c.globals[obj]; n != nil {
+			return c.readOperand(obj, n)
 		}
 		return unknown(e.Pos())
 	case *ast.CallExpr:
@@ -389,21 +448,15 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 		if len(e.Args) == 1 && e.Ellipsis == token.NoPos && args[0] != nil && len(args[0].slots) > 1 {
 			args = args[0].slots
 		}
-		pos := e.Pos()
-		for _, arg := range e.Args {
-			if isString(c.info.TypeOf(arg)) {
-				pos = arg.Pos()
-				break
-			}
-		}
 		argPositions := make([]token.Pos, len(args))
 		for i := range argPositions {
-			argPositions[i] = pos
 			if len(args) == len(e.Args) {
 				argPositions[i] = e.Args[i].Pos()
+			} else {
+				argPositions[i] = e.Args[0].Pos()
 			}
 		}
-		call := invocation{function: fun, args: args, argPositions: argPositions, funType: c.info.TypeOf(e.Fun), pos: pos}
+		call := invocation{function: fun, args: args, argPositions: argPositions, signature: callableSignature(c.info.TypeOf(e.Fun)), pos: e.Pos(), lparen: e.Lparen}
 		result, slots := callResults(e.Pos(), c.info.TypeOf(e))
 		call.results = slots
 		c.calls = append(c.calls, call)
@@ -442,9 +495,10 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 		}
 		return unknown(e.Pos())
 	case *ast.UnaryExpr:
-		if e.Op == token.AND && isString(c.info.TypeOf(e.X)) {
-			// Taking a string address permits unmodeled mutation. Evaluate the
-			// destination once, then attach uncertainty to that destination.
+		t := c.info.TypeOf(e.X)
+		if e.Op == token.AND && (isString(t) || isFunction(t)) {
+			// Taking the address of a tracked value permits unmodeled mutation.
+			// Evaluate the destination once and attach uncertainty to it.
 			target := c.assignmentTarget(e.X, env)
 			if obj := target.object; obj != nil && !isGlobalVariable(obj) {
 				// Escape uncertainty outlives ordinary replacement. Reuse the
@@ -462,8 +516,15 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 		c.expr(e.X, env)
 		c.expr(e.Y, env)
 	case *ast.IndexExpr:
-		c.expr(e.X, env)
+		base := c.expr(e.X, env)
+		if c.info.Types[e].IsValue() && isFunction(c.info.TypeOf(e.X)) {
+			// A function base is instantiated, not indexed.
+			return base
+		}
 		c.expr(e.Index, env)
+	case *ast.IndexListExpr:
+		// Multiple indices are only used for type arguments.
+		return c.expr(e.X, env)
 	case *ast.SliceExpr:
 		c.expr(e.X, env)
 		c.expr(e.Low, env)
@@ -767,68 +828,77 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 	}
 }
 
-func isFunction(t types.Type) bool {
-	if t == nil {
-		return false
+func (c *census) operandShapes(call invocation) []*types.Signature {
+	if shapes := c.receiverCalls[call.lparen]; len(shapes) != 0 {
+		return shapes
 	}
-	_, ok := t.Underlying().(*types.Signature)
-	return ok
+	return []*types.Signature{call.signature}
 }
 
-func (c *census) hasUnknown(n *node) bool {
-	for _, v := range c.resolve(n, map[*node]bool{}) {
-		if v.unknown {
-			return true
+// A selector bounds possible effects, even if no supplied method is found.
+// Its bound signature is never used to admit unrelated implementations.
+func (c *census) constrainedCall(call invocation, leaves []value) {
+	if call.signature == nil {
+		return
+	}
+	shapes := c.operandShapes(call)
+	seen := map[callable]bool{}
+	for _, leaf := range leaves {
+		for _, effect := range c.selectionEffects[leaf.selection] {
+			if slices.ContainsFunc(shapes, func(shape *types.Signature) bool { return possibleCallType(shape, effect.shape) }) {
+				for fn := range effect.methods {
+					if !seen[fn] {
+						seen[fn] = true
+						c.unknownArguments(call, fn)
+					}
+				}
+			}
 		}
 	}
-	return false
 }
 
 // unresolvedCall follows possible supplied callees' parameter dependencies,
 // independent of whether they return a struct, interface, container or nothing.
 // Signature compatibility bounds the candidates; it never establishes finite
-// callable identity or connects unrelated result positions. Only parameters
-// that can receive a string argument acquire uncertainty. Existing field edges
-// carry that uncertainty to the namespaces those parameters actually affect.
+// callable identity or connects unrelated result positions. Declaration
+// parameters acquire uncertainty, not the passed arguments, even if their
+// formal type is a type parameter. Only the existing graph carries effects.
 func (c *census) unresolvedCall(call invocation) {
-	if call.funType == nil {
+	if call.signature == nil {
 		return
 	}
-	sig, ok := call.funType.Underlying().(*types.Signature)
-	if !ok {
-		return
-	}
-	for candidate := range c.bodies {
-		offset := 0
-		if !types.Identical(sig, candidate) {
-			// An unresolved method expression has the receiver in its function
-			// type, whereas the method declaration keeps Recv separate.
-			recv := candidate.Recv()
-			if recv == nil || sig.Params().Len() != candidate.Params().Len()+1 {
-				continue
-			}
-			params := []*types.Var{recv}
-			for i := 0; i < candidate.Params().Len(); i++ {
-				params = append(params, candidate.Params().At(i))
-			}
-			expression := types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), candidate.Results(), candidate.Variadic())
-			if !types.Identical(sig, expression) {
-				continue
-			}
-			offset = 1
+	for fn, shapes := range c.callShapes {
+		if !slices.ContainsFunc(shapes, func(shape *types.Signature) bool { return possibleCallType(call.signature, shape) }) {
+			continue
 		}
-		for i := 0; i < candidate.Params().Len() && i+offset < len(call.args); i++ {
-			p := candidate.Params().At(i)
-			if isString(p.Type()) {
-				pos := call.pos
-				// An explicit receiver cannot be the location of a code argument,
-				// even when the receiver itself has an underlying string type.
-				if offset > 0 {
-					pos = call.argPositions[i+offset]
+		c.unknownArguments(call, fn)
+	}
+	if len(c.interfaceEffects) == 0 {
+		return
+	}
+	for _, shape := range c.operandShapes(call) {
+		open := hasFreeTypeParam(shape)
+		for _, effect := range c.interfaceEffects {
+			// A symbolic selection from an unbound body cannot reopen a
+			// closed call that failed the effective method-set check.
+			if types.Identical(shape, effect.shape) || open && possibleCallType(shape, effect.shape) {
+				for fn := range effect.methods {
+					c.unknownArguments(call, fn)
 				}
-				c.params[p].edges = append(c.params[p].edges, unknown(pos))
 			}
 		}
+	}
+}
+
+func (c *census) unknownArguments(call invocation, fn callable) {
+	offset := 0
+	if fn.explicitReceiver {
+		offset = 1
+	}
+	params := fn.signature.Params()
+	for i := 0; i < params.Len() && i+offset < len(call.args); i++ {
+		p := c.params[params.At(i)]
+		p.edges = append(p.edges, unknown(call.argPositions[i+offset]))
 	}
 }
 
@@ -861,26 +931,19 @@ func callResults(pos token.Pos, t types.Type) (*node, []*node) {
 		return unknown(pos), nil
 	}
 	slots := make([]*node, tup.Len())
+	var callables []*node
 	for i := 0; i < tup.Len(); i++ {
 		if isFunction(tup.At(i).Type()) {
+			if callables == nil {
+				callables = make([]*node, tup.Len())
+			}
 			slots[i] = &node{}
+			callables[i] = slots[i]
 		} else {
 			slots[i] = unknown(pos)
 		}
 	}
-	return &node{slots: slots}, slots
-}
-
-func functionResults(sig *types.Signature) bool {
-	if sig == nil {
-		return false
-	}
-	for i := 0; i < sig.Results().Len(); i++ {
-		if isFunction(sig.Results().At(i).Type()) {
-			return true
-		}
-	}
-	return false
+	return &node{slots: slots}, callables
 }
 
 func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env environment) {
@@ -888,35 +951,38 @@ func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env 
 		return
 	}
 	dests := c.results[c.current]
-	if dests == nil {
-		return
-	}
 	results := c.current.Results()
 	if len(ret.Results) == 0 {
+		values = make([]*node, results.Len())
 		for i := 0; i < results.Len(); i++ {
-			if dests[i] == nil {
-				continue
-			}
-			if value := env[results.At(i)]; value != nil {
-				dests[i].edges = append(dests[i].edges, value)
-			}
+			values[i] = env[results.At(i)]
 		}
-		return
 	}
 	positioned := unpackResults(values, results.Len())
 	if len(positioned) != results.Len() {
 		return
 	}
 	for i, value := range positioned {
-		if dests[i] == nil || value == nil {
+		if value == nil || !isFunction(results.At(i).Type()) {
 			continue
+		}
+		if dests == nil {
+			dests = make([]*node, results.Len())
+			c.results[c.current] = dests
+		}
+		if dests[i] == nil {
+			dests[i] = &node{}
 		}
 		dests[i].edges = append(dests[i].edges, value)
 	}
 }
 
 func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, outer environment) {
-	c.bodies[sig] = true
+	key := callable{signature: sig}
+	c.callShapes[key] = nil
+	if sig.TypeParams().Len() == 0 && sig.RecvTypeParams().Len() == 0 {
+		c.callShapes[key] = []*types.Signature{sig}
+	}
 	previousJump, previousLoops, previousExits, previousFn := c.jump, c.loopContinues, c.breakExits, c.current
 	defer func() {
 		c.jump = previousJump
@@ -928,15 +994,6 @@ func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, outer e
 	c.loopContinues = nil
 	c.breakExits = nil
 	c.current = sig
-	if functionResults(sig) && c.results[sig] == nil {
-		dests := make([]*node, sig.Results().Len())
-		for i := range dests {
-			if isFunction(sig.Results().At(i).Type()) {
-				dests[i] = &node{}
-			}
-		}
-		c.results[sig] = dests
-	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false

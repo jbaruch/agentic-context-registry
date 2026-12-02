@@ -52,7 +52,7 @@ func codeCensusBaseline(t *testing.T, root string) *codeCensusFixture {
 func TestCodeCensusAssignmentProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
 	fixture := codeCensusBaseline(t, root)
-	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	sources, targets := fixture.sources, fixture.targets
 	baseline, err := fixture.baseline, fixture.err
 	if err != nil || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline: %v %v", baseline, err)
@@ -71,6 +71,8 @@ func TestCodeCensusAssignmentProductionBoundary(t *testing.T) {
 			{"computed", `fmt.Sprint("assignment", "_unregistered")`, "assignment_unregistered", "cannot prove code expression; use a constant or a supported assignment flow"},
 		} {
 			t.Run(flow.name+"/"+value.name, func(t *testing.T) {
+				t.Parallel()
+				importer := fixture.newImporter()
 				changed := append([]codecensus.Source(nil), sources...)
 				var content string
 				line := 0
@@ -128,7 +130,7 @@ func TestAssignmentBoundaryRuntime(t *testing.T){
 				if err != nil {
 					t.Fatalf("runtime: %v", err)
 				}
-				got, err := codecensus.Analyze(changed, imports, targets)
+				got, err := codecensus.Analyze(changed, importer, targets)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -155,7 +157,7 @@ func TestAssignmentBoundaryRuntime(t *testing.T){
 func TestCodeCensusDependencyProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
 	fixture := codeCensusBaseline(t, root)
-	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	sources, targets := fixture.sources, fixture.targets
 	baseline, err := fixture.baseline, fixture.err
 	const prefix = "github.com/jbaruch/agentic-context-registry/"
 	if err != nil || len(baseline.Diagnostics) != 0 {
@@ -203,6 +205,8 @@ func censusKeep(p *string)*string{return p}
 	} {
 		for _, value := range []struct{ name, expression, actual string }{{"registered", `"usage"`, "usage"}, {"bad", `"dependency_unregistered"`, "dependency_unregistered"}, {"computed", `fmt.Sprint("dependency","_unregistered")`, "dependency_unregistered"}} {
 			t.Run(flow.name+"/"+value.name, func(t *testing.T) {
+				t.Parallel()
+				importer := fixture.newImporter()
 				changed := append([]codecensus.Source(nil), sources...)
 				var content string
 				for i, s := range changed {
@@ -263,7 +267,7 @@ func TestDependencyBoundaryRuntime(t *testing.T){
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := codecensus.Analyze(changed, imports, targets)
+				got, err := codecensus.Analyze(changed, importer, targets)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -306,7 +310,7 @@ func TestDependencyBoundaryRuntime(t *testing.T){
 func TestCodeCensusReturnedCallableProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
 	fixture := codeCensusBaseline(t, root)
-	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	sources, targets := fixture.sources, fixture.targets
 	baseline, err := fixture.baseline, fixture.err
 	const prefix = "github.com/jbaruch/agentic-context-registry/"
 	if err != nil || len(baseline.Diagnostics) != 0 {
@@ -322,6 +326,8 @@ func TestCodeCensusReturnedCallableProductionBoundary(t *testing.T) {
 			{"computed", `fmt.Sprint("returned", "_unregistered")`, "returned_unregistered"},
 		} {
 			t.Run(route+"/"+value.name, func(t *testing.T) {
+				t.Parallel()
+				importer := fixture.newImporter()
 				callee := "censusReturnedSupplier()"
 				seed := `_ = censusReturnedOutput("migrate_failed",message,cause)
  `
@@ -455,7 +461,7 @@ func TestReturnedProductionRuntime(t *testing.T){ got,ok:=migrateCLIError(namedE
 						Registered: []string{"usage"},
 					})
 				}
-				got, err := codecensus.Analyze(changed, imports, analyzeTargets)
+				got, err := codecensus.Analyze(changed, importer, analyzeTargets)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -536,7 +542,7 @@ func TestReturnedProductionRuntime(t *testing.T){ got,ok:=migrateCLIError(namedE
 func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	root := commandDocsRoot(t)
 	fixture := codeCensusBaseline(t, root)
-	sources, imports, targets := fixture.sources, fixture.newImporter(), fixture.targets
+	sources, targets := fixture.sources, fixture.targets
 	baseline, err := fixture.baseline, fixture.err
 	// The static census includes the legacy exclusion and unsupported receipt
 	// notices, stale_transaction_staging, and the tracked realization codes.
@@ -565,6 +571,8 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	} {
 		for _, val := range []struct{ name, expr, actual string }{{"registered", `"usage"`, "usage"}, {"bad", `"error_result_unregistered"`, "error_result_unregistered"}, {"computed", `fmt.Sprint("error_result","_unregistered")`, "error_result_unregistered"}} {
 			t.Run(route.name+"/"+val.name, func(t *testing.T) {
+				t.Parallel()
+				importer := fixture.newImporter()
 				const filename = "internal/migrateapp/service.go"
 				const anchor = `return &Error{Code: code, Message: message, Cause: cause}`
 				body := `_ = Error{Code:code,Message:message,Cause:cause}
@@ -622,7 +630,7 @@ func TestErrorResultRuntime(t *testing.T){got,ok:=migrateCLIError(namedError("mi
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := codecensus.Analyze(changed, imports, targets)
+				got, err := codecensus.Analyze(changed, importer, targets)
 				if err != nil {
 					t.Fatal(err)
 				}

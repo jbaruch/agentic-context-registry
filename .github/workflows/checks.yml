@@ -40,13 +40,9 @@ jobs:
         run: bash scripts/verify-pyright-probe.sh
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (ubuntu-latest)
     needs: quality
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +60,77 @@ jobs:
         run: go test -race -coverprofile=coverage.out -timeout=30m ./...
       - name: Build acr
         run: go build ./cmd/acr
+
+  test-census:
+    name: Test census (macos-latest)
+    needs: quality
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify Git prerequisite
+        run: git --version
+      - name: Install the pinned SBOM generator
+        # Pinned release; review monthly beside the GitHub Actions pins.
+        run: go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+      - name: Run tests
+        run: go test -race -coverprofile=coverage.out -timeout=45m ./cmd/acr ./internal/cli
+      - name: Build acr
+        run: go build ./cmd/acr
+
+  test-other:
+    name: Test other (macos-latest)
+    needs: quality
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify Git prerequisite
+        run: git --version
+      - name: Install the pinned SBOM generator
+        # Pinned release; review monthly beside the GitHub Actions pins.
+        run: go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
+      - name: Run tests
+        run: >
+          go test -race -coverprofile=coverage.out -timeout=20m
+          ./internal/adapter/...
+          ./internal/adaptertest
+          ./internal/buildinfo
+          ./internal/codecensus
+          ./internal/dependency
+          ./internal/dependencytest
+          ./internal/diagnostic
+          ./internal/docsharness
+          ./internal/freshness
+          ./internal/freshnessapp
+          ./internal/manifest
+          ./internal/migrate
+          ./internal/migrateapp
+          ./internal/packagemode
+          ./internal/packageref
+          ./internal/preserve
+          ./internal/producerconvert
+          ./internal/publish
+          ./internal/publishapp
+          ./internal/realize
+          ./internal/realizeapp
+          ./internal/release
+          ./internal/releasetool
+          ./internal/setup
+          ./internal/setupapp
+          ./internal/tarball
+          ./internal/tesslplugin
+          ./internal/versioncheck
 
   build:
     name: Build and run (${{ matrix.goos }}/${{ matrix.goarch }})
@@ -118,7 +185,7 @@ jobs:
     name: verify
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, build, secrets]
+    needs: [quality, test, test-census, test-other, build, secrets]
     steps:
       - name: Require every job to succeed
         env:
