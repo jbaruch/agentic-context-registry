@@ -16,11 +16,11 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 	}); err != nil {
 		return err
 	}
-	owners := plannedHookOwners(request.Plan, configPath)
+	owners := adapter.PlannedConfigMergeOwners(request.Plan, configPath)
 	if len(owners) == 0 {
 		return nil
 	}
-	file, ok := candidateByPath(request.Files, configPath)
+	file, ok := adapter.CandidateByPath(request.Files, configPath)
 	if !ok {
 		return adapter.NativeError(adapter.CodeInvalidNativeEvent, "%s is missing", configPath)
 	}
@@ -38,7 +38,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		target := strings.Join([]string{".codex/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
-		wantCommand := codexHookCommand(owner.Event, target, plannedHookArgs(request, owner))
+		wantCommand := codexHookCommand(owner.Event, target, adapter.PlannedHookArgs(request, owner))
 		matches := 0
 		for event, groups := range document.Hooks {
 			for _, group := range groups {
@@ -81,37 +81,4 @@ type codexCommandHook struct {
 	Type    string `toml:"type"`
 	Command string `toml:"command"`
 	Timeout int    `toml:"timeout"`
-}
-
-func plannedHookOwners(plan adapter.NativePlan, target string) []adapter.OwnerRef {
-	var result []adapter.OwnerRef
-	for _, item := range plan.Items {
-		if item.Target == target && item.Kind == adapter.OutputConfigMerge {
-			result = append(result, item.Owner)
-		}
-	}
-	return result
-}
-
-func candidateByPath(files []adapter.CandidateFile, target string) (adapter.CandidateFile, bool) {
-	for _, file := range files {
-		if file.Path == target {
-			return file, true
-		}
-	}
-	return adapter.CandidateFile{}, false
-}
-
-func plannedHookArgs(request adapter.ValidateRequest, owner adapter.OwnerRef) []string {
-	for _, pkg := range request.Packages {
-		if pkg.Source != owner.Source {
-			continue
-		}
-		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			if hook.ID == owner.ArtifactID {
-				return append([]string(nil), hook.Args...)
-			}
-		}
-	}
-	return nil
 }

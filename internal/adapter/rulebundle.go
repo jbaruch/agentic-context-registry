@@ -131,7 +131,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			// The host belongs to an agent this run leaves alone.
 			continue
 		}
-		for _, pkg := range sortedPackages(packages) {
+		for _, pkg := range SortedPackages(packages) {
 			if len(pkg.Manifest.Artifacts.Rules) == 0 {
 				continue
 			}
@@ -266,12 +266,6 @@ func grokInstructionFiles(project Snapshot) ([]string, error) {
 		}
 	}
 	return files, nil
-}
-
-func sortedPackages(packages []Package) []Package {
-	sorted := append([]Package(nil), packages...)
-	sort.SliceStable(sorted, func(left, right int) bool { return sorted[left].Source < sorted[right].Source })
-	return sorted
 }
 
 // nativeSkillsRoot is the installed skills tree of the adapter that owns one

@@ -19,11 +19,11 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 	}); err != nil {
 		return err
 	}
-	owners := plannedHookOwners(request.Plan, settingsPath)
+	owners := adapter.PlannedConfigMergeOwners(request.Plan, settingsPath)
 	if len(owners) == 0 {
 		return nil
 	}
-	file, ok := candidateByPath(request.Files, settingsPath)
+	file, ok := adapter.CandidateByPath(request.Files, settingsPath)
 	if !ok {
 		return adapter.NativeError(adapter.CodeInvalidNativeEvent, "%s is missing", settingsPath)
 	}
@@ -43,7 +43,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		want := claudeCommandHook{Type: "command", Command: claudeProjectCommand(strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"))}
-		want.Args = plannedHookArgs(request, owner)
+		want.Args = adapter.PlannedHookArgs(request, owner)
 		matches := 0
 		for event, groups := range document.Hooks {
 			for _, rawGroup := range groups {
@@ -70,39 +70,6 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 		}
 		if matches > 1 {
 			return adapter.NativeError(adapter.CodeDuplicateConfigEntry, "hook %q command handler occurs more than once", owner.ArtifactID)
-		}
-	}
-	return nil
-}
-
-func plannedHookOwners(plan adapter.NativePlan, target string) []adapter.OwnerRef {
-	var result []adapter.OwnerRef
-	for _, item := range plan.Items {
-		if item.Target == target && item.Kind == adapter.OutputConfigMerge {
-			result = append(result, item.Owner)
-		}
-	}
-	return result
-}
-
-func candidateByPath(files []adapter.CandidateFile, target string) (adapter.CandidateFile, bool) {
-	for _, file := range files {
-		if file.Path == target {
-			return file, true
-		}
-	}
-	return adapter.CandidateFile{}, false
-}
-
-func plannedHookArgs(request adapter.ValidateRequest, owner adapter.OwnerRef) []string {
-	for _, pkg := range request.Packages {
-		if pkg.Source != owner.Source {
-			continue
-		}
-		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			if hook.ID == owner.ArtifactID {
-				return append([]string(nil), hook.Args...)
-			}
 		}
 	}
 	return nil

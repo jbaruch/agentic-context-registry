@@ -82,7 +82,9 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 			items = append(items, adapter.PlanItem{Owner: versionOwner, Target: hooksPath, Kind: adapter.OutputConfigMerge, Mode: 0o644})
 		}
 	}
-	sort.SliceStable(items, func(left, right int) bool { return planItemKey(items[left]) < planItemKey(items[right]) })
+	sort.SliceStable(items, func(left, right int) bool {
+		return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right])
+	})
 	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
 }
 
@@ -126,7 +128,7 @@ func cursorVersionAbsent(project adapter.Snapshot) (bool, error) {
 func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {
 	var items []adapter.PlanItem
 	hookCount := 0
-	for _, pkg := range sortedPackages(packages) {
+	for _, pkg := range adapter.SortedPackages(packages) {
 		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
 			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
@@ -160,7 +162,7 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, er
 				})
 			}
 		}
-		for _, script := range sortedScripts(pkg.Manifest.Artifacts.Scripts) {
+		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)
 			if err != nil {
 				return nil, 0, err
@@ -170,7 +172,7 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, er
 				Target: path.Join(".cursor/scripts", name, adapter.SourceBasename(script.Path)), Kind: adapter.OutputGeneratedFile, Mode: 0o755,
 			})
 		}
-		for _, hook := range sortedHooks(pkg.Manifest.Artifacts.Hooks) {
+		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
 			name, err := adapter.NativeArtifactName(pkg.Source, hook.ID)
 			if err != nil {
 				return nil, 0, err
@@ -196,30 +198,8 @@ func nativeEvent(event manifest.HookEvent) (string, bool) {
 	return value, ok
 }
 
-func sortedPackages(packages []adapter.Package) []adapter.Package {
-	result := append([]adapter.Package(nil), packages...)
-	sort.SliceStable(result, func(left, right int) bool { return result[left].Source < result[right].Source })
-	return result
-}
-
 func sortedRules(values []manifest.RuleArtifact) []manifest.RuleArtifact {
 	result := append([]manifest.RuleArtifact(nil), values...)
 	sort.SliceStable(result, func(left, right int) bool { return result[left].ID < result[right].ID })
 	return result
-}
-
-func sortedScripts(values []manifest.ScriptArtifact) []manifest.ScriptArtifact {
-	result := append([]manifest.ScriptArtifact(nil), values...)
-	sort.SliceStable(result, func(left, right int) bool { return result[left].ID < result[right].ID })
-	return result
-}
-
-func sortedHooks(values []manifest.HookArtifact) []manifest.HookArtifact {
-	result := append([]manifest.HookArtifact(nil), values...)
-	sort.SliceStable(result, func(left, right int) bool { return result[left].ID < result[right].ID })
-	return result
-}
-
-func planItemKey(item adapter.PlanItem) string {
-	return strings.Join([]string{item.Target, string(item.Kind), item.Owner.Source, item.Owner.ArtifactID, item.Owner.SourcePath, string(item.Owner.Event)}, "\x00")
 }

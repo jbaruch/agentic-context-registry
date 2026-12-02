@@ -17,7 +17,7 @@ import (
 func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
-	for _, pkg := range sortedPackages(request.Packages) {
+	for _, pkg := range adapter.SortedPackages(request.Packages) {
 		references, err := adapter.PackageSkillReferences(pkg, ".cursor/skills")
 		if err != nil {
 			return nil, err
@@ -40,7 +40,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				return nil, fmt.Errorf("rule %q from %s: %w", rule.ID, pkg.Source, err)
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
-			outputs = append(outputs, generated(path.Join(".cursor/rules", name), 0o644, owner, content))
+			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/rules", name), 0o644, owner, content))
 		}
 		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
@@ -62,10 +62,10 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				}
 				owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill}
 				content := adapter.RebasePackageReferences(file.Content, references)
-				outputs = append(outputs, generated(path.Join(nativeRoot, relative), mode, owner, content))
+				outputs = append(outputs, adapter.GeneratedOutput(path.Join(nativeRoot, relative), mode, owner, content))
 			}
 		}
-		for _, script := range sortedScripts(pkg.Manifest.Artifacts.Scripts) {
+		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)
 			if err != nil {
 				return nil, err
@@ -75,9 +75,9 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				return nil, fmt.Errorf("read script %q from %s: %w", script.ID, pkg.Source, err)
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: script.ID, SourcePath: script.Path, Kind: adapter.ArtifactScript}
-			outputs = append(outputs, generated(path.Join(".cursor/scripts", name, adapter.SourceBasename(script.Path)), 0o755, owner, file.Content))
+			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/scripts", name, adapter.SourceBasename(script.Path)), 0o755, owner, file.Content))
 		}
-		for _, hook := range sortedHooks(pkg.Manifest.Artifacts.Hooks) {
+		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
 			name, err := adapter.NativeArtifactName(pkg.Source, hook.ID)
 			if err != nil {
 				return nil, err
@@ -92,7 +92,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".cursor/hooks", name, adapter.SourceBasename(hook.Path))
-			outputs = append(outputs, generated(target, 0o755, owner, file.Content))
+			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
 			encoded, err := json.Marshal(cursorCommandHook{Command: adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, hook.Event, target, hook.Args), Timeout: adapter.HookTimeoutSeconds(adapterID, hook.Event), FailClosed: hook.Event == manifest.HookPreToolUse || hook.Event == manifest.HookUserPromptSubmit})
 			if err != nil {
 				return nil, fmt.Errorf("encode hook %q: %w", hook.ID, err)
@@ -107,7 +107,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 		entries = append(entries, adapter.ConfigEntry{Owner: versionOwner, Kind: adapter.ConfigField, Key: "version", EncodedValue: []byte("1")})
 	}
 	if len(entries) != 0 {
-		outputs = append(outputs, generated(".cursor/hooks/"+adapter.HookTranslatorBasename, 0o755, adapter.HookTranslatorOwner, adapter.HookTranslator()))
+		outputs = append(outputs, adapter.GeneratedOutput(".cursor/hooks/"+adapter.HookTranslatorBasename, 0o755, adapter.HookTranslatorOwner, adapter.HookTranslator()))
 		sort.SliceStable(entries, func(left, right int) bool {
 			return adapter.CanonicalEntryKey(entries[left].Container, entries[left].Kind, entries[left].Key) <
 				adapter.CanonicalEntryKey(entries[right].Container, entries[right].Kind, entries[right].Key)
@@ -118,7 +118,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 		if outputs[left].Target != outputs[right].Target {
 			return outputs[left].Target < outputs[right].Target
 		}
-		return outputOwnerKey(outputs[left]) < outputOwnerKey(outputs[right])
+		return adapter.OutputOwnerKey(outputs[left]) < adapter.OutputOwnerKey(outputs[right])
 	})
 	return outputs, nil
 }
@@ -144,17 +144,6 @@ type cursorCommandHook struct {
 	Command    string `json:"command"`
 	Timeout    int    `json:"timeout"`
 	FailClosed bool   `json:"failClosed,omitempty"`
-}
-
-func generated(target string, mode fs.FileMode, owner adapter.OwnerRef, content []byte) adapter.Output {
-	return adapter.Output{Target: target, Mode: mode, Kind: adapter.OutputGeneratedFile, File: &adapter.GeneratedFile{Owner: owner, Content: content}}
-}
-
-func outputOwnerKey(output adapter.Output) string {
-	if output.File != nil {
-		return output.File.Owner.Source + "\x00" + output.File.Owner.ArtifactID + "\x00" + output.File.Owner.SourcePath
-	}
-	return output.Target
 }
 
 func planHasOwner(plan adapter.NativePlan, owner adapter.OwnerRef) bool {

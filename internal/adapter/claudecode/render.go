@@ -16,7 +16,7 @@ import (
 func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
-	for _, pkg := range sortedPackages(request.Packages) {
+	for _, pkg := range adapter.SortedPackages(request.Packages) {
 		references, err := adapter.PackageSkillReferences(pkg, ".claude/skills")
 		if err != nil {
 			return nil, err
@@ -41,10 +41,10 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				}
 				owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill}
 				content := adapter.RebasePackageReferences(file.Content, references)
-				outputs = append(outputs, generated(path.Join(nativeRoot, relative), mode, owner, content))
+				outputs = append(outputs, adapter.GeneratedOutput(path.Join(nativeRoot, relative), mode, owner, content))
 			}
 		}
-		for _, script := range sortedScripts(pkg.Manifest.Artifacts.Scripts) {
+		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)
 			if err != nil {
 				return nil, err
@@ -54,9 +54,9 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				return nil, fmt.Errorf("read script %q from %s: %w", script.ID, pkg.Source, err)
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: script.ID, SourcePath: script.Path, Kind: adapter.ArtifactScript}
-			outputs = append(outputs, generated(path.Join(".claude/scripts", name, adapter.SourceBasename(script.Path)), 0o755, owner, file.Content))
+			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".claude/scripts", name, adapter.SourceBasename(script.Path)), 0o755, owner, file.Content))
 		}
-		for _, hook := range sortedHooks(pkg.Manifest.Artifacts.Hooks) {
+		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
 			name, err := adapter.NativeArtifactName(pkg.Source, hook.ID)
 			if err != nil {
 				return nil, err
@@ -71,7 +71,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".claude/hooks", name, adapter.SourceBasename(hook.Path))
-			outputs = append(outputs, generated(target, 0o755, owner, file.Content))
+			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
 			// A present args array selects native exec form, even with no arguments.
 			// https://code.claude.com/docs/en/hooks#exec-form-and-shell-form
 			encoded, err := json.Marshal(claudeMatcherGroup{Hooks: []claudeCommandHook{{Type: "command", Command: claudeProjectCommand(target), Args: append([]string{}, hook.Args...)}}})
@@ -92,7 +92,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 		if outputs[left].Target != outputs[right].Target {
 			return outputs[left].Target < outputs[right].Target
 		}
-		return outputOwnerKey(outputs[left]) < outputOwnerKey(outputs[right])
+		return adapter.OutputOwnerKey(outputs[left]) < adapter.OutputOwnerKey(outputs[right])
 	})
 	return outputs, nil
 }
@@ -105,17 +105,6 @@ type claudeCommandHook struct {
 	Type    string   `json:"type"`
 	Command string   `json:"command"`
 	Args    []string `json:"args"`
-}
-
-func generated(target string, mode fs.FileMode, owner adapter.OwnerRef, content []byte) adapter.Output {
-	return adapter.Output{Target: target, Mode: mode, Kind: adapter.OutputGeneratedFile, File: &adapter.GeneratedFile{Owner: owner, Content: content}}
-}
-
-func outputOwnerKey(output adapter.Output) string {
-	if output.File != nil {
-		return output.File.Owner.Source + "\x00" + output.File.Owner.ArtifactID + "\x00" + output.File.Owner.SourcePath
-	}
-	return output.Target
 }
 
 // claudeProjectCommand names the executable for Claude's exec form. Claude
