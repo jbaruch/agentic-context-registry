@@ -917,6 +917,7 @@ func retainUnmappedDependencies(existing dependency.State, mappings []migrate.Ma
 }
 
 func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom map[string]string) error {
+	const retryWithRevisedMapping = ", then repeat the original migration invocation with the revised mapping and all other original options, including --project and --vendor-unmapped if supplied"
 	seen := make(map[string]string)
 	for _, declaration := range declarations {
 		_, identity, found := strings.Cut(declaration.Source, ":")
@@ -929,15 +930,15 @@ func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom 
 			var remedy string
 			switch {
 			case fromFirst != "" && fromSecond != "":
-				remedy = fmt.Sprintf("change the mapping for Tessl package %s or %s (for example with --map) so the targets have distinct package names, then rerun 'acr migrate tessl' with the revised mappings", migrate.DiagnosticToken(fromFirst), migrate.DiagnosticToken(fromSecond))
+				remedy = fmt.Sprintf("revise the mapping for Tessl package %s or %s (for example with --map or --mapping-file) so the targets have distinct package names", migrate.DiagnosticToken(fromFirst), migrate.DiagnosticToken(fromSecond)) + retryWithRevisedMapping
 			case fromFirst != "" || fromSecond != "":
-				from, retained := fromFirst, second
+				from := fromFirst
 				if from == "" {
-					from, retained = fromSecond, first
+					from = fromSecond
 				}
-				remedy = fmt.Sprintf("change the mapping for Tessl package %s to a different package name, or run acr uninstall %s only if you intend to remove that existing dependency, then rerun 'acr migrate tessl'", migrate.DiagnosticToken(from), retained)
+				remedy = fmt.Sprintf("revise the mapping for Tessl package %s to use a non-conflicting target (for example with --map or --mapping-file)", migrate.DiagnosticToken(from)) + retryWithRevisedMapping
 			default:
-				remedy = fmt.Sprintf("if you intend to remove one of the existing dependencies, run acr uninstall with the full source %s or %s, then rerun 'acr migrate tessl'", first, second)
+				remedy = fmt.Sprintf("if you intend to remove one of the existing dependencies, preview uninstalling the full source %s or %s by passing both --dry-run and --project for the migration project to acr uninstall. After removing the intended dependency from that project, repeat the original migration invocation with the same options", first, second)
 			}
 			return recoveryError(cli.CodeVendorCollision, fmt.Sprintf("%s and %s derive the same native package name", first, second), remedy, nil)
 		}
