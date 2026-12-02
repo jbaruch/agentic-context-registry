@@ -29,7 +29,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 	if len(owners) == 0 {
 		return nil
 	}
-	file, ok := candidateByPath(request.Files, hooksPath)
+	file, ok := adapter.CandidateByPath(request.Files, hooksPath)
 	if !ok {
 		return adapter.NativeError(adapter.CodeInvalidNativeEvent, "%s is missing", hooksPath)
 	}
@@ -54,7 +54,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		target := strings.Join([]string{".cursor/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
-		wantCommand := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, plannedHookArgs(request, owner))
+		wantCommand := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, adapter.PlannedHookArgs(request, owner))
 		matches := 0
 		for event, hooks := range document.Hooks {
 			for _, rawHook := range hooks {
@@ -100,7 +100,7 @@ func validateRuleFrontmatter(request adapter.ValidateRequest) error {
 		if item.Owner.Kind != adapter.ArtifactRule || item.Kind != adapter.OutputGeneratedFile || !strings.HasPrefix(item.Target, ".cursor/rules/") {
 			continue
 		}
-		candidate, ok := candidateByPath(request.Files, item.Target)
+		candidate, ok := adapter.CandidateByPath(request.Files, item.Target)
 		if !ok {
 			return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q is missing", item.Target)
 		}
@@ -181,25 +181,3 @@ func plannedHookOwners(plan adapter.NativePlan) []adapter.OwnerRef {
 	return result
 }
 
-func candidateByPath(files []adapter.CandidateFile, target string) (adapter.CandidateFile, bool) {
-	for _, file := range files {
-		if file.Path == target {
-			return file, true
-		}
-	}
-	return adapter.CandidateFile{}, false
-}
-
-func plannedHookArgs(request adapter.ValidateRequest, owner adapter.OwnerRef) []string {
-	for _, pkg := range request.Packages {
-		if pkg.Source != owner.Source {
-			continue
-		}
-		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			if hook.ID == owner.ArtifactID {
-				return append([]string(nil), hook.Args...)
-			}
-		}
-	}
-	return nil
-}
