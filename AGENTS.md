@@ -33,7 +33,7 @@ Use the [manifest contract](docs/package-manifest.md),
   generated native output.
 - Distinguish local validity, GitHub publish/install readiness, and adapter/runtime
   verification. A nested manifest alone does not enable subdirectory installation.
-  Check CLI availability before using `acr validate` (pending v0.2.0; absent in v0.1.6).
+  Check CLI availability before using `acr validate`.
 - Return the guide's [compliance report](docs/plugin-authoring.md#compliance-report)
   with passed, failed, and not-checked criteria. Every failure needs a concrete
   path or manifest field, the reason, and the smallest suggested fix.
