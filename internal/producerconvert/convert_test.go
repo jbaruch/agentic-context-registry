@@ -2036,6 +2036,100 @@ func TestSourcePackageRootLicenseBoundary(t *testing.T) {
 	}
 }
 
+func TestRuntimeScopedMarkdownPathRewriting(t *testing.T) {
+	const plugin = "plugins/orbit/"
+	const rule = "rules/context.md"
+	const ruleBody = "---\nalwaysApply: true\n---\n# Context\n"
+	const incomplete = ` is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`
+
+	addRule := func(t *testing.T, root string) {
+		t.Helper()
+		put(t, root, plugin+".tessl-plugin/plugin.json",
+			`{"name":"upstream/orbit","version":"2.3.4","skills":["skills/inspect","skills/check"],"rules":{"context":{"rules":"rules/context.md"}}}`, 0o644)
+		put(t, root, plugin+rule, ruleBody, 0o644)
+	}
+
+	// A runtime-scoped templates/ Markdown must rebase, preserve identity, and preserve padding.
+	t.Run("templates-rebase", func(t *testing.T) {
+		root, opts := fixture(t)
+		addRule(t, root)
+		const doc = plugin + "skills/check/templates/README.md"
+		const docBefore = "Read `" + rule + "`.\n\nIdentity: `" + plugin + rule + "`.\n\nPadded: `` " + rule + " ``.\n"
+		const docAfter = "Read `" + plugin + rule + "`.\n\nIdentity: `" + plugin + rule + "`.\n\nPadded: `` " + plugin + rule + " ``.\n"
+		put(t, root, doc, docBefore, 0o644)
+		treeBefore := treeAt(t, root)
+		opts.DryRun = true
+		preview, err := Convert(opts)
+		if err != nil || preview.Wrote || !matches(treeBefore, treeAt(t, root)) {
+			t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+		}
+		found := slices.ContainsFunc(preview.Changes, func(c Change) bool {
+			return c.Path == doc && c.Before == docBefore && c.After == docAfter
+		})
+		if !found {
+			t.Fatal("preview did not schedule the expected runtime Markdown rebase")
+		}
+		opts.DryRun = false
+		applied, err := Convert(opts)
+		if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+			t.Fatalf("apply did not match preview: %+v, %v", applied.Blockers, err)
+		}
+		if read(t, root, doc) != docAfter {
+			t.Fatal("applied file differs from expected bytes")
+		}
+	})
+
+	// A *_TEMPLATE.md suffix (distinct semanticScope branch) must also route through the Markdown resolver.
+	t.Run("template-suffix-rebase", func(t *testing.T) {
+		root, opts := fixture(t)
+		addRule(t, root)
+		const doc = plugin + "skills/check/INSTALL_TEMPLATE.md"
+		const docBefore = "Run `" + rule + "`.\n"
+		const docAfter = "Run `" + plugin + rule + "`.\n"
+		put(t, root, doc, docBefore, 0o644)
+		treeBefore := treeAt(t, root)
+		opts.DryRun = true
+		preview, err := Convert(opts)
+		if err != nil || preview.Wrote || !matches(treeBefore, treeAt(t, root)) {
+			t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+		}
+		if !slices.ContainsFunc(preview.Changes, func(c Change) bool {
+			return c.Path == doc && c.After == docAfter
+		}) {
+			t.Fatal("preview did not schedule the expected template-suffix rebase")
+		}
+		opts.DryRun = false
+		applied, err := Convert(opts)
+		if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+			t.Fatalf("apply did not match preview: %+v, %v", applied.Blockers, err)
+		}
+	})
+
+	// A missing owned path in runtime Markdown must refuse before any write in both preview and apply.
+	t.Run("missing-refuses", func(t *testing.T) {
+		root, opts := fixture(t)
+		addRule(t, root)
+		const doc = plugin + "skills/check/templates/README.md"
+		const missing = ".tessl/plugins/upstream/orbit/rules/missing.md"
+		put(t, root, doc, "Read `"+missing+"`.\n", 0o644)
+		treeBefore := treeAt(t, root)
+		want := []Blocker{{Path: doc, Reason: fmt.Sprintf("owned reference %q%s", missing, incomplete)}}
+		for _, dry := range []bool{true, false} {
+			opts.DryRun = dry
+			report, err := Convert(opts)
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(report.Blockers, want) {
+				t.Fatalf("dry=%t: expected exact path refusal, got %+v, %v", dry, report.Blockers, err)
+			}
+			if report.Wrote || !matches(treeBefore, treeAt(t, root)) {
+				t.Fatalf("dry=%t: refusal wrote state", dry)
+			}
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
+		}
+	})
+}
+
 func TestSourceRootPrefixFilesAreOrdinaryInputs(t *testing.T) {
 	for _, selected := range []string{".", "plugins/orbit"} {
 		root := t.TempDir()

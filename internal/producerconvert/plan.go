@@ -423,7 +423,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 		var next []byte
 		var e error
-		if state.Mode&0o111 == 0 && semanticScope(name) == "instructions" {
+		if state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md") {
 			// Instruction edits can change offsets. Parse the bytes we will rewrite.
 			next, e = packageref.RewriteMarkdownFiles(content, files, roots, markdownFileRanges(content), inlineFiles)
 		} else {
