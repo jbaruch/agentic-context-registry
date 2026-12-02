@@ -672,7 +672,14 @@ func TestUncheckedHashCacheRefusal(t *testing.T) {
 	}
 	defer projectRoot.Close()
 
-	writeErr := writeFileAtomic(projectRoot, "helper.py", []byte("VALUE = 'B'\n"), 0o644)
+	// The unchecked-hash refusal lives in writeOperation (forward create path),
+	// not in writeFileAtomic, so that journal recovery can still restore files.
+	_, writeErr := writeOperation(projectRoot, Operation{
+		Kind:    OperationCreate,
+		Path:    "helper.py",
+		content: []byte("VALUE = 'B'\n"),
+		Mode:    0o644,
+	})
 	if writeErr == nil {
 		t.Fatal("expected refusal for unchecked-hash cache, got nil error")
 	}
@@ -691,5 +698,46 @@ func TestUncheckedHashCacheRefusal(t *testing.T) {
 	// The unchecked-hash cache must not have been modified (preserved).
 	if _, statErr := os.Stat(filepath.Join(project, "__pycache__", pycName)); statErr != nil {
 		t.Fatalf("cache removed after refusal: %v", statErr)
+	}
+}
+
+// TestUncheckedHashCacheRecovery validates that journal recovery (writeFileAtomic)
+// can restore a retired .py file even when an adjacent unchecked-hash bytecode
+// cache is present. The cache pre-existed the failed transaction, so restoring
+// the original source does not introduce new staleness.
+func TestUncheckedHashCacheRecovery(t *testing.T) {
+	python3, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not in PATH:", err)
+	}
+
+	project := t.TempDir()
+	srcPath := filepath.Join(project, "helper.py")
+	if err := os.WriteFile(srcPath, []byte("VALUE = 'A'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Compile with unchecked-hash invalidation (PEP 552 bit-field 1).
+	compilePYC(t, python3, srcPath, "UNCHECKED_HASH")
+
+	// Retire the source, leaving __pycache__ intact.
+	if err := os.Remove(srcPath); err != nil {
+		t.Fatal(err)
+	}
+
+	projectRoot, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer projectRoot.Close()
+
+	// Recovery writes through writeFileAtomic directly (bypassing writeOperation).
+	// It must succeed even when an unchecked-hash cache is adjacent.
+	if err := writeFileAtomic(projectRoot, "helper.py", []byte("VALUE = 'A'\n"), 0o644); err != nil {
+		t.Fatalf("recovery blocked by unchecked-hash cache: %v", err)
+	}
+
+	if got, err := os.ReadFile(srcPath); err != nil || string(got) != "VALUE = 'A'\n" {
+		t.Fatalf("recovered content = %q, err = %v", got, err)
 	}
 }

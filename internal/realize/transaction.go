@@ -350,6 +350,20 @@ func writeOperation(root *os.Root, operation Operation) (bool, error) {
 		}
 		return true, nil
 	}
+	if !operation.beforeExists && path.Ext(operation.Path) == ".py" {
+		// Forward create path only: refuse when an adjacent unchecked-hash
+		// bytecode cache is present, because no source-mtime change can
+		// invalidate it. Recovery writes reach writeFileAtomic directly and
+		// must not be blocked (the cache pre-existed the failed transaction).
+		// Propagate unexpected inspection errors so the write fails closed.
+		_, uncheckedCache, inspectErr := pycacheMaxPredecessorMtime(root, operation.Path)
+		if inspectErr != nil {
+			return false, inspectErr
+		}
+		if uncheckedCache != "" {
+			return false, fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation; delete it and retry", uncheckedCache)
+		}
+	}
 	if err := writeFileAtomic(root, operation.Path, operation.content, os.FileMode(operation.Mode)); err != nil {
 		return false, err
 	}
@@ -397,11 +411,11 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect destination %s: %w", diagnostic.Token(filename), diagnostic.PathCause(err))
 	} else if path.Ext(filename) == ".py" {
-		// Create path: guard against stale bytecode from a retired predecessor.
-		cacheSecond, err := pycacheMaxPredecessorMtime(root, filename)
-		if err != nil {
-			return err
-		}
+		// Create path: advance timestamp past any predecessor timestamp-based
+		// cache so CPython does not reuse stale bytecode. Unchecked-hash caches
+		// are skipped here: writeOperation refuses them before reaching this
+		// function on the forward path, and recovery must not be blocked.
+		cacheSecond, _, _ := pycacheMaxPredecessorMtime(root, filename)
 		if cacheSecond > 0 {
 			predecessorSecond = cacheSecond
 		}
@@ -568,59 +582,74 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 }
 
 // pycacheMaxPredecessorMtime inspects the __pycache__ directory adjacent to a
-// new .py path to guard against stale bytecode running on recreation after
-// helper retirement. It returns an actionable error when any adjacent cache for
-// that stem uses unchecked-hash invalidation (PEP 552 bit-field value 1), which
-// no source-mtime change can invalidate. For timestamp-based caches (bit-field 0)
-// it returns the maximum recorded source mtime so the caller can ensure the new
-// file lands strictly past that second. Unsupported or unrecognised headers are
-// skipped rather than treated as authoritative.
-func pycacheMaxPredecessorMtime(root *os.Root, filename string) (int64, error) {
+// new .py path. It returns the maximum recorded source mtime across all
+// timestamp-based caches (bit-field 0) so the caller can advance the new file
+// past that second. If any adjacent cache uses unchecked-hash invalidation
+// (PEP 552 bit-field 1, which no source-mtime change can invalidate),
+// uncheckedHashCache is set to its path; the caller decides whether to refuse
+// or ignore. Unsupported or unrecognised headers are skipped. Unexpected I/O
+// failures (not os.ErrNotExist) are returned as actionable errors so the
+// caller can fail closed rather than silently permitting an unguarded write.
+// The directory is scanned in batches to handle caches of any size.
+func pycacheMaxPredecessorMtime(root *os.Root, filename string) (maxMtime int64, uncheckedHashCache string, err error) {
 	stem := strings.TrimSuffix(path.Base(filename), ".py")
 	parentDir := path.Dir(filename)
 	cacheDir := "__pycache__"
 	if parentDir != "." {
 		cacheDir = parentDir + "/__pycache__"
 	}
-	cacheInfo, err := root.Lstat(cacheDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+	cacheInfo, lstatErr := root.Lstat(cacheDir)
+	if errors.Is(lstatErr, os.ErrNotExist) {
+		return 0, "", nil
 	}
-	if err != nil || cacheInfo.Mode()&os.ModeSymlink != 0 || !cacheInfo.IsDir() {
-		return 0, nil
+	if lstatErr != nil {
+		return 0, "", fmt.Errorf("inspect bytecode cache directory %q: %w", cacheDir, lstatErr)
 	}
-	dir, err := root.Open(cacheDir)
-	if err != nil {
-		return 0, nil
+	if cacheInfo.Mode()&os.ModeSymlink != 0 || !cacheInfo.IsDir() {
+		// __pycache__ is a symlink or non-directory; treat as absent.
+		return 0, "", nil
 	}
-	entries, _ := dir.ReadDir(maxPYCacheEntries)
-	dir.Close()
-	var maxMtime int64
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, stem+".") || !strings.HasSuffix(name, ".pyc") || !entry.Type().IsRegular() {
-			continue
-		}
-		bitField, mtime, ok := readPYCHeader(root, cacheDir+"/"+name)
-		if !ok {
-			continue
-		}
-		switch bitField {
-		case pycUncheckedHash:
-			return 0, fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation; delete it and retry", cacheDir+"/"+name)
-		case pycTimestamp:
-			if int64(mtime) > maxMtime {
-				maxMtime = int64(mtime)
+	dir, openErr := root.Open(cacheDir)
+	if openErr != nil {
+		return 0, "", fmt.Errorf("open bytecode cache directory %q: %w", cacheDir, openErr)
+	}
+	defer dir.Close()
+	for {
+		entries, readErr := dir.ReadDir(pycacheBatchSize)
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasPrefix(name, stem+".") || !strings.HasSuffix(name, ".pyc") || !entry.Type().IsRegular() {
+				continue
+			}
+			bitField, mtime, ok := readPYCHeader(root, cacheDir+"/"+name)
+			if !ok {
+				continue
+			}
+			switch bitField {
+			case pycUncheckedHash:
+				if uncheckedHashCache == "" {
+					uncheckedHashCache = cacheDir + "/" + name
+				}
+			case pycTimestamp:
+				if int64(mtime) > maxMtime {
+					maxMtime = int64(mtime)
+				}
 			}
 		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return 0, "", fmt.Errorf("scan bytecode cache directory %q: %w", cacheDir, readErr)
+		}
 	}
-	return maxMtime, nil
+	return maxMtime, uncheckedHashCache, nil
 }
 
 const (
-	maxPYCacheEntries = 256
-	pycTimestamp      = 0 // PEP 552 bit-field 0: timestamp-based (default)
-	pycUncheckedHash  = 1 // PEP 552 bit-field 1: hash-based unchecked (dangerous)
+	pycacheBatchSize = 256             // ReadDir batch size for bounded iteration over __pycache__
+	pycTimestamp     = 0               // PEP 552 bit-field 0: timestamp-based (default)
+	pycUncheckedHash = 1               // PEP 552 bit-field 1: hash-based unchecked (dangerous)
 )
 
 // readPYCHeader reads the first 16 bytes of a CPython .pyc cache file and
