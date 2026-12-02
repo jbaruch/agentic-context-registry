@@ -3,8 +3,11 @@ package setupapp
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -28,14 +31,23 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
-	if err := application.setupFirstInstall(ctx, invocation); err != nil {
-		return cli.Result{}, err
+	selection, err := application.setupFirstInstall(ctx, invocation)
+	if err != nil {
+		return cli.Result{}, setupError(err)
+	}
+	if len(selection.Agents) != 0 && !invocation.DryRun {
+		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, selection.Track); err != nil {
+			return cli.Result{}, setupError(err)
+		}
+		invocation.SelectedInstallSetup = &cli.InstallSetup{
+			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
+		}
 	}
 	result, err := application.inner.Execute(ctx, invocation)
-	if invocation.Command != cli.CommandInstall || !downgradeChoiceRequired(err) || !application.interactive(invocation) {
-		return result, err
+	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
+		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	return application.chooseDowngrade(ctx, invocation)
+	return result, err
 }
 
 // setupFirstInstall answers the init questions before the first acr install
@@ -43,21 +55,27 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // list, is the trigger: a project that deliberately selected nothing must not
 // be asked again on every install. A bare acr install reconciles declarations
 // a project without an agents.yaml does not have, so it asks nothing.
-func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) error {
+func (application *Application) setupFirstInstall(ctx context.Context, invocation cli.Invocation) (setup.Selection, error) {
 	if invocation.Command != cli.CommandInstall || (invocation.Source == "" && invocation.LocalPath == "") {
-		return nil
+		return setup.Selection{}, nil
 	}
 	configured, err := setup.Configured(invocation.ProjectDirectory)
+	if err != nil || configured {
+		return setup.Selection{}, err
+	}
+	if err := dependency.ValidateInstallSource(invocation); err != nil {
+		return setup.Selection{}, err
+	}
+	selection, err := application.chooseSetup(ctx, invocation, configured)
 	if err != nil {
-		return setupError(err)
+		return setup.Selection{}, err
 	}
-	if configured {
-		return nil
+	if strings.Contains(invocation.Source, "#") {
+		// Install persists this selection with the dependency only after resolution.
+		return selection, nil
 	}
-	if _, err := application.runSetup(ctx, invocation); err != nil {
-		return setupError(err)
-	}
-	return nil
+	_, err = setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun)
+	return setup.Selection{}, err
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the

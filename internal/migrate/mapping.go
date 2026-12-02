@@ -230,10 +230,9 @@ func canonicalTier(mappings []Mapping, origin string) ([]Mapping, error) {
 		if _, _, err := parseMappingTarget(mapping.Source + requestedSuffix(mapping.Requested)); err != nil {
 			return nil, err
 		}
-		// The mapping syntax allows names SourceScheme refuses, such as an
-		// uppercase owner. That refusal is still the operator's input. A
-		// manifest candidate never passes through this tier.
-		if _, err := dependency.SourceScheme(mapping.Source); err != nil {
+		// Explicit migration mappings still name a bare repository. Refusals
+		// here are operator input errors, not manifest-candidate errors.
+		if _, err := dependency.ParseSource(mapping.Source); err != nil {
 			return nil, &OperatorSourceError{message: fmt.Sprintf("invalid source %s; use github:owner/repository with lowercase canonical names", DiagnosticToken(mapping.Source)), cause: err}
 		}
 		mapping.Origin = origin

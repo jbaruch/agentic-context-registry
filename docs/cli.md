@@ -56,6 +56,14 @@ $ acr install github:example/alpha --agent codex --freshness none --non-interact
 install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 ```
 
+To install one plugin from a multi-plugin repository, run
+`acr install 'github:owner/repository#review@v1.2.3'`. Omit `@v1.2.3` to track
+the repository's latest stable release. Use the full source
+`'github:owner/repository#review'` with `update`, `resume`, or `uninstall`.
+A missing selected plugin does not create `agents.yaml` or `.agents/registry.lock`.
+The bare source still selects only the repository root package. See
+[selected dependencies](dependencies.md#selecting-a-github-plugin).
+
 ```console
 $ acr list
 # fixture: bare
@@ -393,9 +401,9 @@ it. `realize`, `check`, bare `install`, and session-start install refuse a copie
 local row without this record. The directory is authorized, not its bytes:
 re-install to refresh edits; locked realization refuses edits until refresh.
 
-A nested package root installs locally, but GitHub installation still requires
-that manifest at its repository root. See [local dependencies](dependencies.md#local-path-declarations)
-for inventory, refresh, ownership, and switching to a release.
+A local path selects the package directory directly. At the pinned GitHub commit,
+`github:example/tools` reads `agent-plugin.yaml` and `github:example/tools#review`
+reads exactly `plugins/review/agent-plugin.yaml`. See [local dependencies](dependencies.md#local-path-declarations).
 
 Local authorization must remain outside both the project and the plugin.
 Implicit installs, `migrate tessl`, and `uninstall` check local authorization

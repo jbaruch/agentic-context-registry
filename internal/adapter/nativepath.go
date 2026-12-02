@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -47,15 +48,33 @@ func NativeError(code, format string, args ...any) error {
 	return &NativeValidationError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// NativeArtifactName returns the collision-resistant native directory or file
-// stem for one package artifact.
+// NativeArtifactName returns the native directory name for one package artifact.
 func NativeArtifactName(source, artifactID string) (string, error) {
+	return NativeArtifactFilename(source, artifactID, "")
+}
+
+// NativeArtifactFilename preserves the readable name unless a selected
+// artifact's name and suffix together exceed the filesystem component limit.
+func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 	scheme, identity, hasScheme := strings.Cut(source, ":")
 	owner, repository, found := strings.Cut(identity, "/")
 	if !hasScheme || scheme == "" || !found || owner == "" || repository == "" || strings.Contains(repository, "/") {
 		return "", fmt.Errorf("source %q must use scheme:owner/repository syntax", source)
 	}
-	return "acr__" + owner + "__" + repository + "__" + artifactID, nil
+	if bare, plugin, selected := strings.Cut(repository, "#"); selected {
+		if scheme != "github" || bare == "" || plugin == "" {
+			return "", fmt.Errorf("source %q must use github:owner/repository#plugin to select a plugin", source)
+		}
+		// A legacy stem starts with the alphanumeric owner after acr__.
+		name := "acr___" + owner + "__" + bare + "__" + plugin + "__" + artifactID + suffix
+		if len(name) > realize.MaxNativeComponentBytes {
+			// The fourth underscore separates compact names from both readable forms.
+			digest := sha256.Sum256([]byte(source + "\x00" + artifactID))
+			return fmt.Sprintf("acr____%x%s", digest, suffix), nil
+		}
+		return name, nil
+	}
+	return "acr__" + owner + "__" + repository + "__" + artifactID + suffix, nil
 }
 
 // PackageFile is one regular source file beneath an artifact tree.

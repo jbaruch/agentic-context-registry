@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -19,11 +21,11 @@ func TestVerifyPackageArchiveIsDeterministic(t *testing.T) {
 		"rules/guidance.md": "Use deterministic tests.\n",
 		"README.md":         "not published\n",
 	}
-	first, err := verifyPackageArchive(testArchive(t, "owner-plugin-a", files), repository)
+	first, err := verifyPackageArchive(testArchive(t, "owner-plugin-a", files), repository, "")
 	if err != nil {
 		t.Fatalf("verifyPackageArchive(first) error = %v", err)
 	}
-	second, err := verifyPackageArchive(testArchive(t, "different-root", files), repository)
+	second, err := verifyPackageArchive(testArchive(t, "different-root", files), repository, "")
 	if err != nil {
 		t.Fatalf("verifyPackageArchive(second) error = %v", err)
 	}
@@ -48,18 +50,47 @@ func TestVerifyPackageArchiveRejectsMalformedAndMismatchedContent(t *testing.T) 
 				"agent-plugin.yaml": "schemaVersion: 1\nname: other/plugin\nversion: 1.0.0\nsource:\n  repository: https://github.com/other/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: guidance.md\n      activation:\n        mode: always\n",
 				"guidance.md":       "content\n",
 			}),
-			want: "does not match",
+			want: `downloaded package identity "other/plugin" does not match github:owner/plugin; fix agent-plugin.yaml and publish a new release`,
 		},
 	}
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := verifyPackageArchive(test.archive, repository)
+			_, err := verifyPackageArchive(test.archive, repository, "")
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("verifyPackageArchive() error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestPackageTemporaryStorageDiagnostics(t *testing.T) {
+	const source = "github:owner/plugin"
+	ctx := context.Background()
+	commit := strings.Repeat("a", 40)
+	resolver := NewResolver(&fakeGitHub{
+		commits:  map[string]string{commit: commit},
+		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "Use deterministic tests.\n")},
+	})
+	locked, err := resolver.Resolve(ctx, Declaration{Source: source, Requested: commit})
+	if err != nil {
+		t.Fatalf("resolve ordinary package fixture: %v", err)
+	}
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	_, verifyErr := resolver.Resolve(ctx, Declaration{Source: source, Requested: commit})
+	_, _, materializeErr := resolver.MaterializeLocked(ctx, locked)
+	for _, check := range []struct {
+		purpose string
+		err     error
+	}{
+		{"verification", verifyErr},
+		{"materialization", materializeErr},
+	} {
+		want := "create package " + check.purpose + " directory: "
+		if check.err == nil || !strings.HasPrefix(check.err.Error(), want) || !strings.HasSuffix(check.err.Error(), "; verify temporary storage is writable and retry") {
+			t.Errorf("temporary storage diagnostic = %v, want prefix %q and retry guidance", check.err, want)
+		}
 	}
 }
 

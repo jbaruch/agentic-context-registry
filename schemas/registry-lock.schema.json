@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6]
+      "enum": [1, 2, 3, 4, 5, 6, 7]
     },
     "dependencies": {
       "type": "array",
@@ -24,10 +24,17 @@
   },
   "allOf": [
     {
+      "if": {"properties": {"schemaVersion": {"maximum": 6}}},
+      "then": {"properties": {
+        "dependencies": {"items": {"$ref": "#/$defs/unselectedSource"}},
+        "realization": {"$ref": "#/$defs/unselectedLedger"}
+      }}
+    },
+    {
       "if": {"required": ["realizationHash"]},
       "then": {
         "required": ["realization"],
-        "properties": {"schemaVersion": {"const": 6}}
+        "properties": {"schemaVersion": {"minimum": 6}}
       }
     },
     {
@@ -88,9 +95,17 @@
   ],
   "additionalProperties": true,
   "$defs": {
+    "unselectedSource": {
+      "properties": {"source": {"not": {"pattern": "#"}}}
+    },
+    "unselectedLedger": {
+      "properties": {"targets": {"items": {
+        "properties": {"entries": {"items": {"$ref": "#/$defs/unselectedSource"}}}
+      }}}
+    },
     "source": {
       "type": "string",
-      "pattern": "^(?:github|vendor):[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$"
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$"
     },
     "requested": {
       "type": "string",
@@ -175,13 +190,17 @@
       "type": "object",
       "required": ["schemaVersion"],
       "properties": {
-        "schemaVersion": {"enum": [1, 2]},
+        "schemaVersion": {"enum": [1, 2, 3]},
         "targets": {
           "type": "array",
           "items": {"$ref": "#/$defs/realizationTarget"}
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"schemaVersion": {"maximum": 2}}},
+          "then": {"$ref": "#/$defs/unselectedLedger"}
+        },
         {
           "if": {"properties": {"schemaVersion": {"const": 1}}},
           "then": {
@@ -240,7 +259,7 @@
           "if": {"properties": {"requested": {"const": "local"}}},
           "then": {
             "required": ["path"],
-            "properties": {"source": {"pattern": "^github:"}, "kind": {"const": "local"}},
+            "properties": {"source": {"pattern": "^github:[^#]+$"}, "kind": {"const": "local"}},
             "not": {"anyOf": [{"required": ["hold"]}, {"required": ["commit"]}, {"required": ["tag"]}, {"required": ["releaseId"]}]}
           },
           "else": {"not": {"required": ["path"]}}

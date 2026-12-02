@@ -41,25 +41,19 @@ For installation as `github:owner/repository`, put `agent-plugin.yaml` at the
 `docs/agent-guidance.md` or `automation/review`. The package identity must be
 `owner/repository`, matching its actual GitHub source.
 
-A nested package, for example `plugins/review/agent-plugin.yaml`, can be checked
-with `acr validate plugins/review` from the repository root. The publisher also
-accepts a local package `PATH` and reads declared files relative to it from the
-enclosing tagged Git tree. That local path selection does **not** make the
-nested package installable from the enclosing repository:
+For installation as `'github:owner/repository#review'`, put the manifest at
+exactly `plugins/review/agent-plugin.yaml` and keep `name: owner/repository`
+and `source.repository: https://github.com/owner/repository`. The directory
+slug selects the plugin. Paths declared in that manifest are relative to
+`plugins/review`. Check it from the repository root with
+`acr validate plugins/review`.
 
-- `acr install github:owner/repository[@TAG|@SHA]` downloads the GitHub repository
-  source archive and loads the manifest at its root. It does not search nested
-  directories or install the publisher's filtered release archive.
-- There is no source subdirectory selector or nested install flag.
-  `--project` selects a consumer project, not a remote package subdirectory.
-- To distribute content kept in a subdirectory, use one root manifest with paths
-  into that content. For an independently versioned plugin, arrange a separate
-  GitHub repository with the package at its root and matching identity. Exporting
-  or splitting such a repository is a separate workflow, not an ACR install feature.
-
-Report a valid nested package as locally valid with GitHub installation not ready
-when the enclosing repository has no root manifest. If a root manifest exists,
-installation uses that package, not the nested one.
+All release installs use the repository's tags. At a given release tag, each
+installable plugin's manifest version must match the tag, with or without its
+leading `v`. A commit pin does not need a release. Both source forms download
+the GitHub repository archive, so the archive limits apply to the whole
+repository. ACR does not discover plugins or install arbitrary nested paths.
+See [selected dependencies](dependencies.md#selecting-a-github-plugin).
 
 ## Existing-repository workflow
 
@@ -301,8 +295,11 @@ checks separately, using [manual conformance](manual-conformance.md) and the
 package's own deterministic tests. `acr check` checks a consumer's native-layout
 drift; it does not validate an arbitrary authored plugin directory.
 
-For installation readiness, verify the root manifest in the referenced GitHub
-commit. A commit pin can install without a GitHub Release; an unversioned request
+For GitHub installation readiness, verify the manifest that the requested source
+selects at the pinned commit. For `github:example/tools`, check `agent-plugin.yaml`.
+For `github:example/tools#review`, check exactly `plugins/review/agent-plugin.yaml`.
+
+A commit pin can install without a GitHub Release. An unversioned request
 requires a latest stable release. ACR release metadata is additive evidence, not
 a prerequisite for every existing package. See [publishing](publishing.md) and
 [installation policies](dependencies.md).
@@ -323,7 +320,7 @@ Field indexes are zero-based. Always include the selected package root in a repo
 | `agent-plugin.yaml:source.repository` | `invalid_source`; URL disagrees with `name` | Set both fields to the actual canonical GitHub identity |
 | `agent-plugin.yaml:artifacts.hooks[0].event` = `SessionStart` | `unsupported_hook_event` | Use `session-start` |
 | `automation/review/SKILL.md` links to undeclared `docs/checklist.md` | Distribution/reference audit failure; local validation can still pass | Bundle the needed document in the skill tree and update the reference |
-| `plugins/review/agent-plugin.yaml` with no root manifest | Local validation may pass; repository installation cannot find a root package | Add a root manifest referencing the content, or distribute a separate repository with matching root identity |
+| `github:example/tools` when only `plugins/review/agent-plugin.yaml` exists | The bare source requires `agent-plugin.yaml` at the pinned repository root | Use `github:example/tools#review` to install the nested plugin |
 | `agent-plugin.yaml:version` versus the tag at `HEAD` | Publisher `tag_version_mismatch` | Prepare a new matching version/tag under the release workflow; do not move a published tag |
 
 A valid custom path such as `guidance/project.md` or `automation/review` is a
@@ -371,4 +368,4 @@ Next action: <smallest step needed for the user's requested outcome>
 
 Field-test a valid package with `acr install file:../my-plugin` and `acr realize`;
 see [local plugin development](cli.md#local-plugin-development). Local installation
-of a nested root does not establish GitHub subdirectory install support.
+of a nested root does not verify its selected GitHub source or release.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -22,6 +23,9 @@ import (
 )
 
 const (
+	// MaxNativeComponentBytes bounds ACR-generated selected plugin names on disk.
+	MaxNativeComponentBytes = 255
+
 	transactionDirectory    = ".agents/.acr-transactions"
 	transactionLockPath     = transactionDirectory + "/.lock"
 	journalSchemaVersion    = 1
@@ -34,6 +38,10 @@ const (
 )
 
 var (
+	// Only the first component beneath the native surface is generated. A
+	// skill's descendants and script basenames come from the package.
+	selectedNativeComponent = regexp.MustCompile(`^\.[^/]+/(?:skills|scripts|hooks|rules)/(acr___[a-z0-9._-]+)(?:/|$)`)
+
 	transactionID                                     = randomTransactionID
 	transactionRenameHook                             = func(string) {}
 	journalDirectorySync                              = syncDirectory
@@ -50,9 +58,13 @@ var (
 type PendingTransactionError struct {
 	ID            string
 	SchemaVersion int
+	detail        string
 }
 
 func (err *PendingTransactionError) Error() string {
+	if err.detail != "" {
+		return err.detail
+	}
 	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover", err.ID, err.SchemaVersion)
 }
 
@@ -254,6 +266,16 @@ func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (func() 
 	return claimSetupMutation(projectDirectory, requestsTracking, nil)
 }
 
+// CheckSetupMutation checks the journal without acquiring or retiring a claim.
+// A caller must still use ClaimSetupMutation when it is ready to write.
+func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
+	root, err := filepath.Abs(projectDirectory)
+	if err != nil {
+		return fmt.Errorf("locate the project before writing setup state: %w", err)
+	}
+	return checkSetupMutation(root, requestsTracking)
+}
+
 func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (func() error, error) {
 	projectDirectory, err := filepath.Abs(projectDirectory)
 	if err != nil {
@@ -268,21 +290,59 @@ func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *tra
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
+	if _, err := setupMutationPending(claim.project, requestsTracking); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
+	return claim.Close, nil
+}
+
+// ClaimRootStateMutation fences an ordinary dependency state write in the
+// opened checkout. It admits disjoint journals without recovering them.
+func ClaimRootStateMutation(project *os.Root) (func() error, error) {
+	claim, err := claimRootTransactions(project, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := setupMutationPending(claim.project, false); err != nil {
 		return nil, errors.Join(err, claim.Close())
 	}
 	return claim.Close, nil
 }
 
 func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
-	_, err := inspectTransactions(projectDirectory)
+	project, err := os.OpenRoot(projectDirectory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return WrapProjectAccessError("inspect transaction parent .agents", err)
+	}
+	defer project.Close()
+	_, err = setupMutationPending(project, requestsTracking)
+	return err
+}
+
+// setupMutationPending distinguishes a disjoint supported journal from one
+// whose targets block setup even when no new journal is needed.
+func setupMutationPending(project *os.Root, requestsTracking bool) (*PendingTransactionError, error) {
+	_, err := inspectRootTransactions(project)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) {
-		return err
+		return nil, err
 	}
-	manifest, err := loadJournal(projectDirectory, pending.ID)
+	directory, err := project.OpenRoot(transactionDirectory)
 	if err != nil {
-		return err
+		return nil, WrapProjectAccessError("open "+transactionDirectory, err)
+	}
+	defer directory.Close()
+	journal, err := openTransactionJournal(directory, pending.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer journal.Close()
+	manifest, err := loadRootJournal(journal, pending.ID)
+	if err != nil {
+		return nil, err
 	}
 	exclusion, receiptIgnore := manifest.exclusionRecoveryTargets()
 	var target string
@@ -303,13 +363,17 @@ func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
 		}
 	}
 	if target == "" {
-		return nil
+		return pending, nil
 	}
 	var policy string
 	if exclusion || receiptIgnore {
 		policy = " with tracking disabled"
 	}
-	return &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, projectDirectory, policy)}
+	owner, err := filepath.Abs(project.Name())
+	if err != nil {
+		return nil, fmt.Errorf("locate the owning project before writing setup state: %w", err)
+	}
+	return nil, &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, owner, policy)}
 }
 
 const transactionClaimAttempts = 8
@@ -994,9 +1058,15 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	if err := removeEmptyVendorRecoveryDirectory(projectRoot, id); err != nil {
 		return err
 	}
-	if manifest.SchemaVersion == exclusionJournalSchemaVersion {
+	// First selected install records these two splices in state-file order,
+	// using schema 1. Its before-images need the barrier even on retry.
+	entries := manifest.Entries
+	firstInstall := manifest.SchemaVersion == journalSchemaVersion && len(entries) == 2 &&
+		entries[0].Path == "agents.yaml" && entries[0].Operation == "splice" && !entries[0].BeforeExists &&
+		entries[1].Path == ".agents/registry.lock" && entries[1].Operation == "splice"
+	if firstInstall || manifest.SchemaVersion == exclusionJournalSchemaVersion {
 		if err := verifyAndSyncOwnerRollback(projectRoot, id, manifest); err != nil {
-			return fmt.Errorf("verify and sync owner rollback before retiring journal %q: %w", journalDir, err)
+			return fmt.Errorf("rollback was not confirmed for journal %q: verify and sync restored state: %w", journalDir, err)
 		}
 	}
 	if claim.preparing != nil {
@@ -1025,6 +1095,12 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 		if !operation.GitExclusion && !operation.stateFile {
 			if err := ValidateRealizationPath(operation.Path); err != nil {
 				return fmt.Errorf("planned operation path: %w", err)
+			}
+			if operation.OwnershipAfter == OwnershipGenerated {
+				match := selectedNativeComponent.FindStringSubmatch(operation.Path)
+				if match != nil && len(match[1]) > MaxNativeComponentBytes {
+					return fmt.Errorf("generated name in %q exceeds %d bytes; regenerate the target using its compact plugin name", operation.Path, MaxNativeComponentBytes)
+				}
 			}
 		}
 		if operation.GitExclusion && claim.root != nil {

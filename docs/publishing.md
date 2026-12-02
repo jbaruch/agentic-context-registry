@@ -79,6 +79,11 @@ Every published release contains exactly three assets:
 
 The metadata contract is [`schemas/acr-package.schema.json`](../schemas/acr-package.schema.json). A release-based install checks supported metadata against the commit and content hash computed from the source tree; it does not verify supplementary notice bytes against metadata `files`. Metadata is additive: an older release without it remains installable, and a commit SHA install does not consult releases. Root notices are distribution content, not realized artifacts: they add no native output or ledger entry. Notices inside declared skills retain their existing support-file behavior.
 
+A [selected plugin](dependencies.md#selecting-a-github-plugin) still checks
+the metadata commit, but its lock hash comes from the selected directory, not
+the root package's metadata hash. Publishing does not produce per-selector
+release assets.
+
 ## Immutable failure handling
 
 A non-draft release owns its tag permanently. `acr publish` returns `release_already_exists` and uploads nothing when the version already exists. A create race reported by GitHub receives the same refusal.

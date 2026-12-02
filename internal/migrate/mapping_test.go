@@ -92,6 +92,16 @@ func TestDecodeMappingFileTypesOperatorSource(t *testing.T) {
 	}
 }
 
+func TestMigrationMappingStillRequiresBareRepository(t *testing.T) {
+	t.Parallel()
+
+	_, err := ParseInlineMappings([]string{"example/old=github:example/plugins#review@v1.0.0"})
+	var operator *OperatorSourceError
+	if !errors.As(err, &operator) {
+		t.Fatalf("selected migration mapping error = %v, want OperatorSourceError", err)
+	}
+}
+
 func TestDecodeMappingFileRejectsUnknownFieldAndVersion(t *testing.T) {
 	t.Parallel()
 

@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6, 7, 8]
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9]
     },
     "agents": {
       "type": "array",
@@ -33,6 +33,10 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"maximum": 8}}},
+      "then": {"properties": {"dependencies": {"items": {"properties": {"source": {"not": {"pattern": "#"}}}}}}}
+    },
     {
       "if": {"properties": {"schemaVersion": {"enum": [1, 2, 3, 4, 5, 6, 7]}}},
       "then": {"properties": {"track_realized": {"const": false}}}
@@ -119,7 +123,7 @@
   "$defs": {
     "source": {
       "type": "string",
-      "pattern": "^(?:github|vendor):[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$"
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$"
     },
     "requested": {
       "type": "string",
@@ -186,7 +190,7 @@
           "if": {"properties": {"requested": {"const": "local"}}},
           "then": {
             "required": ["path"],
-            "properties": {"source": {"pattern": "^github:"}},
+            "properties": {"source": {"pattern": "^github:[^#]+$"}},
             "not": {"anyOf": [{"required": ["hold"]}]}
           },
           "else": {"not": {"required": ["path"]}}

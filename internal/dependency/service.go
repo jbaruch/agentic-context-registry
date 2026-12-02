@@ -2,11 +2,13 @@ package dependency
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Service owns project declaration and lockfile operations.
@@ -111,28 +113,43 @@ func (outdated OutdatedDependency) Actionable() bool {
 // required, and only accepted, when the requested reference rolls a latest
 // declaration backwards.
 func (service *Service) Install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun bool) (ChangeResult, error) {
-	return service.install(ctx, root, source, requested, choice, dryRun, false)
+	return service.install(ctx, root, source, requested, choice, dryRun, false, nil)
 }
 
 // InstallIfMissing preserves a declared request and rollback hold. Existing
 // locks are reused; absent locks are resolved under the existing policy.
 func (service *Service) InstallIfMissing(ctx context.Context, root, source, requested string, dryRun bool) (ChangeResult, error) {
-	return service.install(ctx, root, source, requested, DowngradeUnset, dryRun, true)
+	return service.install(ctx, root, source, requested, DowngradeUnset, dryRun, true, nil)
 }
 
-func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool) (ChangeResult, error) {
+func validateInstallSource(source, requested string) error {
 	if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
-		return ChangeResult{}, vendorMutationError(source, "install")
+		return vendorMutationError(source, "install")
 	}
-	if _, err := ParseSource(source); err != nil {
-		return ChangeResult{}, err
+	if _, _, err := parseGitHubSource(source); err != nil {
+		return err
 	}
 	if err := validateRequested(requested); err != nil {
-		return ChangeResult{}, fmt.Errorf("invalid requested policy %q for %s: %w", requested, source, err)
+		return fmt.Errorf("invalid requested policy %q for %s: %w", requested, source, err)
 	}
-	state, err := LoadState(root)
+	return nil
+}
+
+func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, selectedSetup *cli.InstallSetup) (ChangeResult, error) {
+	if err := validateInstallSource(source, requested); err != nil {
+		return ChangeResult{}, err
+	}
+	project, err := openStateRoot(root)
 	if err != nil {
 		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	if selectedSetup != nil && beforeFiles[0].BeforeExists {
+		return ChangeResult{}, fmt.Errorf("project was configured concurrently; retry against current state")
 	}
 	before := cloneState(state)
 	declaration := Declaration{Source: source, Requested: requested}
@@ -162,18 +179,37 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
-	if changed && !dryRun {
-		if hasLocalDeclarations(before) || hasLocalDeclarations(state) {
+	if selectedSetup != nil && !dryRun {
+		state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
+		state.Project.Freshness = selectedSetup.Freshness
+		if selectedSetup.Track {
+			state.Project.EnableTrackedRealization()
+		}
+		edits, err := stateFileEdits(beforeFiles, state)
+		if err != nil {
+			return ChangeResult{}, err
+		}
+		if err := realize.CommitSelectedInstall(ctx, project, selectedSetup.Track, edits); err != nil {
+			var conflict *realize.FileTransactionConflictError
+			if errors.As(err, &conflict) {
+				err = errors.Join(stateChanged(conflict.Path), err)
+			}
+			return ChangeResult{}, err
+		}
+	} else if changed && !dryRun {
+		local := hasLocalDeclarations(before) || hasLocalDeclarations(state)
+		if local {
 			// Check before removal stages its own inactive authorization record.
-			if err := authorizeLocalRecovery(root, true); err != nil {
+			if err := authorizeRootRecovery(project, true); err != nil {
 				return ChangeResult{}, err
 			}
 		}
 		operation := func() error {
-			if hasLocalDeclarations(before) || hasLocalDeclarations(state) {
-				return writeExpectedState(root, before, state)
+			if local {
+				return writeExpectedLocalState(ctx, project, beforeFiles, state)
 			}
-			return WriteState(root, state)
+			_, err := WriteRootStateFrom(project, beforeFiles, state)
+			return err
 		}
 		previousIndex, previouslyDeclared := findDeclaration(before.Project.Dependencies, source)
 		if previouslyDeclared && before.Project.Dependencies[previousIndex].Requested == RequestedLocal && declaration.Requested != RequestedLocal {
@@ -184,13 +220,24 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		if err != nil {
 			return ChangeResult{}, err
 		}
+	} else if !dryRun {
+		// An unchanged install still acknowledges the lock. Do not acknowledge
+		// an image from a pending transaction that could roll it back.
+		if err := checkClaimedState(project, beforeFiles); err != nil {
+			return ChangeResult{}, err
+		}
 	}
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
 }
 
 // Reconcile refreshes every latest declaration and preserves immutable pins.
 func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool) (ChangeResult, error) {
-	state, err := LoadState(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -208,14 +255,19 @@ func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool)
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
 		if hasLocalDeclarations(state) {
-			if err := authorizeLocalRecovery(root, true); err != nil {
+			if err := authorizeRootRecovery(project, true); err != nil {
 				return ChangeResult{}, err
 			}
-			err = writeExpectedState(root, before, state)
+			err = writeExpectedLocalState(ctx, project, beforeFiles, state)
 		} else {
-			err = WriteState(root, state)
+			_, err = WriteRootStateFrom(project, beforeFiles, state)
 		}
 		if err != nil {
+			return ChangeResult{}, err
+		}
+	} else if !dryRun {
+		// Unchanged results also acknowledge the pair observed before resolution.
+		if err := checkClaimedState(project, beforeFiles); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -230,11 +282,16 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
 			return ChangeResult{}, vendorMutationError(source, "update")
 		}
-		if _, err := ParseSource(source); err != nil {
+		if _, _, err := parseGitHubSource(source); err != nil {
 			return ChangeResult{}, err
 		}
 	}
-	state, err := LoadState(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -261,7 +318,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if err := WriteState(root, state); err != nil {
+		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -294,10 +351,15 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
 		return ChangeResult{}, vendorMutationError(source, "resume")
 	}
-	if _, err := ParseSource(source); err != nil {
+	if _, _, err := parseGitHubSource(source); err != nil {
 		return ChangeResult{}, err
 	}
-	state, err := LoadState(root)
+	project, err := openStateRoot(root)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	defer project.Close()
+	state, beforeFiles, err := LoadRootStateFiles(project)
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -319,7 +381,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if err := WriteState(root, state); err != nil {
+		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -567,8 +629,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		locks = append(locks, locked)
 	}
 	state.Lock.Dependencies = locks
-	required, _ := requiredLockSchema(state.Lock)
-	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, required)
+	// Preserve the grade of existing ownership while incorporating new rows.
+	projectRequired, _ := requiredProjectSchema(state.Project)
+	state.Project.SchemaVersion = max(state.Project.SchemaVersion, projectRequired)
+	lockRequired, _ := requiredLockRowSchema(state.Lock.Dependencies)
+	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, lockRequired)
 	sortState(&state.Project, &state.Lock)
 	sort.Strings(outcome.held)
 	return state, outcome, nil
@@ -579,8 +644,8 @@ func vendorMutationError(source, command string) error {
 }
 
 func validateHeldPin(declaration Declaration, locked LockedDependency) error {
-	project := Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{declaration}}
-	lock := Lockfile{SchemaVersion: CurrentSchemaVersion, Dependencies: []LockedDependency{locked}}
+	project := Project{SchemaVersion: SelectedSourceProjectSchemaVersion, Dependencies: []Declaration{declaration}}
+	lock := Lockfile{SchemaVersion: SelectedSourceLockSchemaVersion, Dependencies: []LockedDependency{locked}}
 	if err := validateState(project, lock); err != nil {
 		return fmt.Errorf("hold returned an invalid pinned lock: %w", err)
 	}

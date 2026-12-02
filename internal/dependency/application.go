@@ -9,6 +9,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Application wires issue #5 dependency commands to the CLI boundary.
@@ -23,12 +24,28 @@ func NewApplication(github GitHub) *Application {
 	return &Application{service: NewService(NewResolver(github)), fallback: cli.UnavailableApplication{}}
 }
 
+// ValidateInstallSource checks explicit install notation before first-install
+// setup, using the same validation and CLI diagnostics as the dependency commands.
+func ValidateInstallSource(invocation cli.Invocation) error {
+	var err error
+	if invocation.LocalPath != "" {
+		err = validateLocalPath(RequestedLocal, invocation.LocalPath)
+	} else {
+		err = validateInstallSource(invocation.Source, invocation.RequestedVersion)
+	}
+	if err != nil {
+		return dependencyError(err)
+	}
+	return nil
+}
+
 // Execute dispatches dependency-state commands and preserves the shared CLI contract.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	switch invocation.Command {
 	case cli.CommandInstall:
 		var result ChangeResult
 		var err error
+		selectedSetup := invocation.SelectedInstallSetup
 		if invocation.LocalPath != "" {
 			var freshnessChoice []string
 			if invocation.FreshnessExplicit {
@@ -37,19 +54,25 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
 		} else if invocation.Reconcile {
 			result, err = application.service.Reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun)
-		} else if invocation.IfMissing {
-			result, err = application.service.InstallIfMissing(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, invocation.DryRun)
 		} else {
-			choice, choiceErr := downgradeChoice(invocation.Downgrade)
-			if choiceErr != nil {
-				return cli.Result{}, choiceErr
+			choice := DowngradeUnset
+			if !invocation.IfMissing {
+				var choiceErr error
+				choice, choiceErr = downgradeChoice(invocation.Downgrade)
+				if choiceErr != nil {
+					return cli.Result{}, choiceErr
+				}
 			}
-			result, err = application.service.Install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun)
+			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, selectedSetup)
 		}
 		if err != nil {
+			if commandErr, ok := err.(*cli.Error); ok {
+				return cli.Result{}, commandErr
+			}
 			return cli.Result{}, dependencyError(err)
 		}
-		if !invocation.DryRun && invocation.LocalPath == "" {
+		// Local and selected first installs already persisted their freshness.
+		if !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
 			if err := persistFreshness(invocation); err != nil {
 				return cli.Result{}, dependencyError(err)
 			}
@@ -101,7 +124,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 }
 
 func persistFreshness(invocation cli.Invocation) error {
-	state, err := LoadState(invocation.ProjectDirectory)
+	project, err := openStateRoot(invocation.ProjectDirectory)
+	if err != nil {
+		return err
+	}
+	defer project.Close()
+	state, before, err := LoadRootStateFiles(project)
 	if err != nil {
 		return err
 	}
@@ -114,7 +142,8 @@ func persistFreshness(invocation cli.Invocation) error {
 		return nil
 	}
 	state.Project.Freshness = string(policy)
-	return WriteState(invocation.ProjectDirectory, state)
+	_, err = WriteRootStateFrom(project, before, state)
+	return err
 }
 
 func dependencyNotices(notices []string) []cli.Notice {
@@ -145,6 +174,9 @@ func dependencyError(err error) error {
 	if local := LocalCLIError(err); local != nil {
 		return local
 	}
+	if transaction := StateTransactionCLIError(err); transaction != nil {
+		return transaction
+	}
 	message := diagnostic.Escape(err.Error())
 	var vendorUsage *VendorUsageError
 	if errors.As(err, &vendorUsage) {
@@ -167,6 +199,32 @@ func dependencyError(err error) error {
 		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
 	}
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", Message: message, Cause: err}
+}
+
+// StateTransactionCLIError preserves typed refusals shared by setup and
+// dependency state writers.
+func StateTransactionCLIError(err error) *cli.Error {
+	var pending *realize.PendingTransactionError
+	var recovery *realize.RecoveryConflictError
+	var unsupported *realize.UnsupportedJournalVersionError
+	var busy *realize.TransactionBusyError
+	var unavailable *realize.TransactionLockUnavailableError
+	var code string
+	switch {
+	case errors.As(err, &pending):
+		code = cli.CodePendingTransaction
+	case errors.As(err, &recovery):
+		code = cli.CodeRecoveryConflict
+	case errors.As(err, &unsupported):
+		code = cli.CodeUnsupportedJournalVersion
+	case errors.As(err, &busy):
+		code = cli.CodeTransactionBusy
+	case errors.As(err, &unavailable):
+		code = cli.CodeTransactionLockUnavailable
+	default:
+		return nil
+	}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err}
 }
 
 // NotDeclaredCLIError maps an undeclared SOURCE argument to the shared usage

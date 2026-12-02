@@ -1,7 +1,10 @@
 package adapter
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -28,6 +31,41 @@ func TestNativeNameCollidesAcrossSchemes(t *testing.T) {
 	}
 	if github != vendor || github != "acr__example__orphan__review-change" {
 		t.Fatalf("native names = %q and %q, want one cross-scheme identity", github, vendor)
+	}
+}
+
+func TestSelectedNativeNameDoesNotCollideWithBareRepository(t *testing.T) {
+	t.Parallel()
+
+	for source, want := range map[string]string{
+		"github:example/repo#alpha":  "acr___example__repo__alpha__guide",
+		"github:example/repo__alpha": "acr__example__repo__alpha__guide",
+	} {
+		if name, err := NativeArtifactName(source, "guide"); err != nil || name != want {
+			t.Errorf("NativeArtifactName(%q) = %q, %v; want %q", source, name, err, want)
+		}
+	}
+}
+
+func TestSelectedNativeDirectoryLengthLimit(t *testing.T) {
+	t.Parallel()
+
+	const source = "github:example/repo#alpha"
+	const stem = "acr___example__repo__alpha__"
+	for _, size := range []int{255, 256} {
+		id := strings.Repeat("x", size-len(stem))
+		want := stem + id
+		if size == 256 {
+			want = fmt.Sprintf("acr____%x", sha256.Sum256([]byte(source+"\x00"+id)))
+		}
+		name, err := NativeArtifactName(source, id)
+		if err != nil || name != want {
+			t.Errorf("%d-byte directory: got %q, %v; want %q", size, name, err, want)
+		}
+	}
+	id := strings.Repeat("x", 256)
+	if name, err := NativeArtifactName("github:example/repo", id); err != nil || name != "acr__example__repo__"+id {
+		t.Fatalf("bare repository mapping changed: %q, %v", name, err)
 	}
 }
 

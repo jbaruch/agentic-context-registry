@@ -1476,7 +1476,7 @@ func contentHashOf(t *testing.T, archive []byte, fullName string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, err := verifyPackageArchive(archive, repository)
+	verified, err := verifyPackageArchive(archive, repository, "")
 	if err != nil {
 		t.Fatal(err)
 	}

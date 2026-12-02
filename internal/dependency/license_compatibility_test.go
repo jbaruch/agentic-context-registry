@@ -36,7 +36,7 @@ func TestFrozenV1HashWithUndeclaredRootLicense(t *testing.T) {
 			case "additional-notice":
 				files["COPYING.txt"] = "Additional notice.\n"
 			}
-			verified, err := verifyPackageArchive(testArchive(t, "plugin-1.2.3", files), Repository{Owner: "owner", Name: "plugin"})
+			verified, err := verifyPackageArchive(testArchive(t, "plugin-1.2.3", files), Repository{Owner: "owner", Name: "plugin"}, "")
 			if err != nil || verified.ContentHash != legacyLicenseHash {
 				t.Fatalf("%s hash = %s, %v; want frozen %s", variant, verified.ContentHash, err, legacyLicenseHash)
 			}
@@ -94,13 +94,13 @@ func TestLegacyLicenseLockAndReleaseMetadataRemainUsable(t *testing.T) {
 func TestExplicitLicenseStillChangesContentHash(t *testing.T) {
 	files := legacyLicenseFiles()
 	files["agent-plugin.yaml"] = strings.ReplaceAll(files["agent-plugin.yaml"], "rules/guidance.md", "LICENSE")
-	before, err := verifyPackageArchive(testArchive(t, "root", files), Repository{Owner: "owner", Name: "plugin"})
+	before, err := verifyPackageArchive(testArchive(t, "root", files), Repository{Owner: "owner", Name: "plugin"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := maps.Clone(files)
 	changed["LICENSE"] = "Changed explicit notice.\n"
-	after, err := verifyPackageArchive(testArchive(t, "root", changed), Repository{Owner: "owner", Name: "plugin"})
+	after, err := verifyPackageArchive(testArchive(t, "root", changed), Repository{Owner: "owner", Name: "plugin"}, "")
 	if err != nil || before.ContentHash == after.ContentHash {
 		t.Fatalf("explicit license not hashed: %s, %s, %v", before.ContentHash, after.ContentHash, err)
 	}

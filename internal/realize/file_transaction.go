@@ -59,6 +59,19 @@ func ApplyFileTransaction(projectDirectory string, edits []FileTransactionEdit) 
 	return ApplyFileTransactionWithHooks(projectDirectory, edits, nil, FileTransactionHooks{})
 }
 
+// ApplyRootFileTransaction is ApplyFileTransaction for a checkout already
+// opened by the caller that prepared the edits.
+func ApplyRootFileTransaction(ctx context.Context, project *os.Root, edits []FileTransactionEdit) (err error) {
+	claim, err := claimRootTransactions(project, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	return recoverAndApplyFileTransaction(ctx, claim, func(*transactionClaim) ([]FileTransactionEdit, error) {
+		return edits, nil
+	}, nil, FileTransactionHooks{})
+}
+
 // ApplyFileTransactionWithHooks applies a transaction with deterministic
 // composition boundaries; returned errors use normal journal recovery.
 func ApplyFileTransactionWithHooks(projectDirectory string, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) error {
@@ -87,12 +100,51 @@ func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory 
 	}, finalize, hooks)
 }
 
+// CommitSelectedInstall publishes the first selection, declaration and lock
+// as one recoverable state transition without recovering another transaction.
+func CommitSelectedInstall(ctx context.Context, project *os.Root, requestsTracking bool, edits []FileTransactionEdit) error {
+	return commitSelectedInstall(ctx, project, requestsTracking, edits, FileTransactionHooks{})
+}
+
+func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracking bool, edits []FileTransactionEdit, hooks FileTransactionHooks) (err error) {
+	claim, err := claimRootTransactions(project, hooks.claimOps)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	pending, err := setupMutationPending(claim.project, requestsTracking)
+	if err != nil {
+		return err
+	}
+	if pending != nil {
+		owner, err := filepath.Abs(project.Name())
+		if err != nil {
+			return fmt.Errorf("locate the owning project before writing setup state: %w", err)
+		}
+		pending.detail = fmt.Sprintf("pending_transaction: journal %s occupies the transaction slot. This install wrote no project state. Run 'acr realize' without --track in the owning project %q, then retry the same install",
+			diagnostic.Token(path.Join(transactionDirectory, pending.ID)), owner)
+		return pending
+	}
+	// The canonical journal's own directory is synced by publication. Persist
+	// its ancestor entries too, since first install can start without .agents.
+	for _, directory := range []string{".agents", "."} {
+		if err := syncRootDirectory(claim.project, directory); err != nil {
+			return WrapProjectAccessError("sync transaction ancestor "+directory, err)
+		}
+	}
+	return applyClaimedFileTransaction(ctx, claim, edits, nil, hooks)
+}
+
 func applyFileTransaction(ctx context.Context, projectDirectory string, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
 	claim, err := claimTransactionsWithOps(projectDirectory, hooks.claimOps)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
+	return recoverAndApplyFileTransaction(ctx, claim, prepare, finalize, hooks)
+}
+
+func recoverAndApplyFileTransaction(ctx context.Context, claim *transactionClaim, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) error {
 	if _, err := recoverPendingTransaction(ctx, claim); err != nil {
 		return err
 	}
@@ -103,6 +155,10 @@ func applyFileTransaction(ctx context.Context, projectDirectory string, prepare 
 	if err != nil {
 		return err
 	}
+	return applyClaimedFileTransaction(ctx, claim, edits, finalize, hooks)
+}
+
+func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) error {
 	if err := claim.verifyProject(); err != nil {
 		return err
 	}

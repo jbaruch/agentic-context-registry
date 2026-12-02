@@ -47,6 +47,58 @@ func TestCanceledRealizationDoesNotPublishJournal(t *testing.T) {
 	}
 }
 
+func TestOverlongSelectedComponentRefusedBeforeJournal(t *testing.T) {
+	project := t.TempDir()
+	source := "github:example/plugins#" + strings.Repeat("p", 230)
+	name := "acr___example__plugins__" + strings.Repeat("p", 230) + "__artifact"
+	target := ".codex/hooks/" + name + "/run.sh"
+	intent := testIntent(target, "hook\n", OwnershipGenerated)
+	intent.Entries[0].Source = source
+	originalID := transactionID
+	t.Cleanup(func() { transactionID = originalID })
+	transactionID = func() (string, error) {
+		t.Fatal("attempted to create a journal for an impossible destination")
+		return "", nil
+	}
+	_, err := NewEngine().Run(project, testLedger(), []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "255 bytes") {
+		t.Fatalf("expected a component-length error for %s, got %v", target, err)
+	}
+	for _, path := range []string{".codex", transactionDirectory} {
+		if _, err := os.Stat(filepath.Join(project, path)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("refusal left %s: %v", path, err)
+		}
+	}
+}
+
+func TestRecoveryKeepsPublishedOverlongTargetLiteral(t *testing.T) {
+	project := t.TempDir()
+	name := "acr___example__plugins__" + strings.Repeat("p", 230) + "__artifact"
+	target := ".codex/hooks/" + name + "/run.sh"
+	manifest := journalManifest{
+		SchemaVersion: journalSchemaVersion, ID: "interrupted",
+		Entries: []journalEntry{{Path: target, AfterExists: true, AfterHash: contentHash([]byte("hook\n")), AfterMode: 0o755}},
+	}
+	writeJournalFixture(t, project, manifest, nil)
+	journal := filepath.Join(transactionDirectory, manifest.ID, journalManifestFilename)
+	pending := readFile(t, project, journal)
+	// The previous writer reached mkdir before it encountered the overlong name.
+	writeFile(t, project, ".codex/hooks/local", "preserve\n")
+	rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
+	var conflict *RecoveryConflictError
+	if rolledBack || !errors.As(err, &conflict) || readFile(t, project, journal) != pending {
+		t.Fatalf("recovery did not preserve the conflicting journal: %t, %v", rolledBack, err)
+	}
+	// Restore the known absent parent while preserving the operator's file.
+	if err := os.Rename(filepath.Join(project, ".codex/hooks"), filepath.Join(project, "saved-hooks")); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err = RecoverTransactionsWithStatus(t.Context(), project)
+	if err != nil || !rolledBack || readFile(t, project, "saved-hooks/local") != "preserve\n" {
+		t.Fatalf("recovery after restoring the before-state: %t, %v", rolledBack, err)
+	}
+}
+
 func TestInterruptedMigrationRecoversBeforeRetry(t *testing.T) {
 	if os.Getenv("ACR_TEST_JOURNAL_CHILD") == "1" {
 		transactionID = func() (string, error) { return os.Getenv("ACR_TEST_TRANSACTION_ID"), nil }
@@ -258,10 +310,9 @@ func TestAppliedStateRollsBackWithOutputs(t *testing.T) {
 
 func TestRealizeRecoversPendingMigrationJournalBeforePlan(t *testing.T) {
 	project := t.TempDir()
-	if err := os.WriteFile(filepath.Join(project, "owned.md"), []byte("before\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	seedInterruptedJournal(t, project, "owned.md", []byte("after\n"))
+	source, target := compactJournalRule()
+	writeFile(t, project, target, "before\n")
+	seedInterruptedJournal(t, project, target, []byte("after\n"))
 
 	plan, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
 	if err != nil {
@@ -270,9 +321,21 @@ func TestRealizeRecoversPendingMigrationJournalBeforePlan(t *testing.T) {
 	if plan.HasChanges() {
 		t.Fatalf("post-recovery plan has changes: %#v", plan)
 	}
-	content, err := os.ReadFile(filepath.Join(project, "owned.md"))
-	if err != nil || string(content) != "before\n" {
-		t.Fatalf("recovered target = %q, %v", content, err)
+	if got := readFile(t, project, target); got != "before\n" {
+		t.Fatalf("recovered target = %q", got)
+	}
+
+	before := testTarget(target, "before\n", OwnershipGenerated)
+	after := testIntent(target, "after\n", OwnershipGenerated)
+	before.Entries[0].Source = source
+	after.Entries[0].Source = source
+	plan, err = NewEngine().Run(project, testLedger(before), []Intent{after}, ModeApply, func(Ledger) error { return nil })
+	if err != nil || readFile(t, project, target) != "after\n" {
+		t.Fatalf("retry after rollback failed: %v", err)
+	}
+	plan, err = NewEngine().Run(project, plan.NextLedger, []Intent{after}, ModeDryRun, nil)
+	if err != nil || plan.HasChanges() {
+		t.Fatalf("retry did not converge: %#v, %v", plan, err)
 	}
 }
 
@@ -417,25 +480,30 @@ func TestJournalRetirementReportsUnconfirmedCompletionAtEachSync(t *testing.T) {
 
 func TestRecoveryConflictPreservesConcurrentEdit(t *testing.T) {
 	project := t.TempDir()
-	if err := os.WriteFile(filepath.Join(project, "owned.md"), []byte("before\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	seedInterruptedJournal(t, project, "owned.md", []byte("after\n"))
-	if err := os.WriteFile(filepath.Join(project, "owned.md"), []byte("operator\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	_, target := compactJournalRule()
+	writeFile(t, project, target, "before\n")
+	seedInterruptedJournal(t, project, target, []byte("after\n"))
+	writeFile(t, project, target, "operator\n")
+	journal := filepath.Join(transactionDirectory, "test-transaction", journalManifestFilename)
+	pending := readFile(t, project, journal)
 	_, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
 	var conflict *RecoveryConflictError
 	if !errors.As(err, &conflict) {
 		t.Fatalf("error = %v, want RecoveryConflictError", err)
 	}
-	content, readErr := os.ReadFile(filepath.Join(project, "owned.md"))
+	content, readErr := os.ReadFile(filepath.Join(project, target))
 	if readErr != nil || string(content) != "operator\n" {
 		t.Fatalf("concurrent edit = %q, %v", content, readErr)
 	}
-	if _, statErr := os.Stat(filepath.Join(project, transactionDirectory, "test-transaction", journalManifestFilename)); statErr != nil {
-		t.Fatalf("journal was not preserved: %v", statErr)
+	if got := readFile(t, project, journal); got != pending {
+		t.Fatal("recovery changed the conflicting journal")
 	}
+}
+
+func compactJournalRule() (source, target string) {
+	source = "github:example/plugins#" + strings.Repeat("p", 230)
+	digest := strings.TrimPrefix(contentHash([]byte(source+"\x00artifact")), "sha256:")
+	return source, ".cursor/rules/acr____" + digest + ".mdc"
 }
 
 func TestRecoveryRejectsJournalPathsOutsideProject(t *testing.T) {

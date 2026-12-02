@@ -422,7 +422,7 @@ func reanchorLedger(ledger realize.Ledger, plan migrate.FinalizePlan) (realize.L
 	return ledger, reanchored, nil
 }
 
-func applyFinalization(ctx context.Context, projectDirectory string, state *dependency.State, plan migrate.FinalizePlan) ([]migrate.ReanchoredTarget, error) {
+func applyFinalization(ctx context.Context, projectDirectory string, before []realize.StateFile, state *dependency.State, plan migrate.FinalizePlan) ([]migrate.ReanchoredTarget, error) {
 	if state.Project.TrackRealized {
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
@@ -438,6 +438,14 @@ func applyFinalization(ctx context.Context, projectDirectory string, state *depe
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
+		project, err := realize.OpenProjectRoot(projectDirectory)
+		if err != nil {
+			return nil, err
+		}
+		defer project.Close()
+		if err := dependency.CheckRootStateFiles(project, before); err != nil {
+			return nil, namedError(cli.CodeFinalizationConflict, err.Error(), err)
+		}
 		encoded, err := realize.EncodeLedger(ledger)
 		if err != nil {
 			return nil, err
@@ -462,16 +470,13 @@ func applyFinalization(ctx context.Context, projectDirectory string, state *depe
 				BeforeMode: beforeMode, AfterMode: uint32(edit.Mode.Perm()), LinkTarget: edit.LinkTarget,
 			})
 		}
-		for _, stateFile := range []struct {
-			path    string
-			content []byte
-		}{{path: dependency.ProjectFilename, content: projectData}, {path: dependency.LockFilename, content: lockData}} {
-			edit, changed, err := stateFileTransactionEdit(projectDirectory, stateFile.path, stateFile.content)
-			if err != nil {
-				return nil, err
-			}
-			if changed {
-				transactionEdits = append(transactionEdits, edit)
+		for i, after := range [][]byte{projectData, lockData} {
+			file := before[i]
+			if !file.BeforeExists || file.BeforeMode != 0o644 || !bytes.Equal(file.BeforeContent, after) {
+				transactionEdits = append(transactionEdits, realize.FileTransactionEdit{
+					Path: file.Path, Operation: "splice", Before: file.BeforeContent, After: after,
+					BeforeAbsent: !file.BeforeExists, BeforeMode: file.BeforeMode, AfterMode: 0o644,
+				})
 			}
 		}
 		return transactionEdits, nil
@@ -556,22 +561,6 @@ func finalizationConfigFormat(filename string) (adapter.ConfigFormat, bool) {
 		return config.Format, true
 	}
 	return "", false
-}
-
-func stateFileTransactionEdit(projectDirectory, relative string, after []byte) (realize.FileTransactionEdit, bool, error) {
-	snapshot, err := adapter.NewRootSnapshot(projectDirectory)
-	if err != nil {
-		return realize.FileTransactionEdit{}, false, err
-	}
-	observed, readErr := snapshot.ReadFile(relative)
-	closeErr := snapshot.Close()
-	if err := errors.Join(readErr, closeErr); err != nil {
-		return realize.FileTransactionEdit{}, false, err
-	}
-	if bytes.Equal(observed.Content, after) && observed.Mode.Perm() == 0o644 {
-		return realize.FileTransactionEdit{}, false, nil
-	}
-	return realize.FileTransactionEdit{Path: relative, Operation: "splice", Before: observed.Content, After: append([]byte(nil), after...), BeforeMode: uint32(observed.Mode.Perm()), AfterMode: 0o644}, true, nil
 }
 
 func removeEmptyTesslDirectories(projectDirectory string) error {
