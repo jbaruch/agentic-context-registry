@@ -68,6 +68,8 @@ type ArtifactReport struct {
 	Digest         string            `json:"digest,omitempty"`
 	Lossy          []string          `json:"lossy,omitempty"`
 	Natives        []string          `json:"natives,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	Remedy         string            `json:"remedy,omitempty"`
 }
 
 // ActivationReport is the #4 rule activation after Tessl frontmatter mapping.
@@ -208,6 +210,7 @@ type CoexistenceNote struct {
 	Tessl     string   `json:"tessl,omitempty"`
 	ACR       string   `json:"acr,omitempty"`
 	Detail    string   `json:"detail,omitempty"`
+	Remedy    string   `json:"remedy,omitempty"`
 	Paths     []string `json:"paths,omitempty"`
 }
 
@@ -392,6 +395,9 @@ func FormatCoexistenceText(report MigrationReport) string {
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
 		fmt.Fprintf(&builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
+		if note.Remedy != "" {
+			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
+		}
 	}
 	return builder.String()
 }
@@ -593,7 +599,13 @@ func FormatText(report Report) string {
 				if artifact.Digest != "" {
 					line += " " + artifact.Digest
 				}
+				if artifact.Reason != "" {
+					line += " reason=" + artifact.Reason
+				}
 				fmt.Fprintf(&builder, "    %s\n", line)
+				if artifact.Remedy != "" {
+					fmt.Fprintf(&builder, "      remedy: %s\n", artifact.Remedy)
+				}
 			}
 		}
 	}

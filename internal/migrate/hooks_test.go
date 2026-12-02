@@ -153,6 +153,28 @@ func TestUnsupportedHookEvent(t *testing.T) {
 	}
 }
 
+// TestCollapseUnsupportedReasonPreservation guards the order-sensitive contract:
+// when duplicate collapse upgrades the canonical hook from ambiguous to unsupported,
+// the unsupported reason (and therefore its remedy) must replace the prior ambiguous reason.
+func TestCollapseUnsupportedReasonPreservation(t *testing.T) {
+	t.Parallel()
+
+	ambiguous := NormalizedHook{ID: "start", Event: manifest.HookSessionStart, Ambiguous: true, Reason: reasonMissingHook}
+	unsupported := NormalizedHook{ID: "start", Event: manifest.HookSessionStart, Unsupported: true, Reason: reasonHookScriptType}
+
+	// Order 1: ambiguous (missing-hook-script) first, unsupported (hook-script-type) second.
+	got := collapseHooks([]NormalizedHook{ambiguous, unsupported})
+	if !got.Unsupported || got.Reason != reasonHookScriptType {
+		t.Errorf("ambiguous-first: want unsupported/%s, got Unsupported=%v Reason=%q", reasonHookScriptType, got.Unsupported, got.Reason)
+	}
+
+	// Order 2: unsupported (hook-script-type) first, ambiguous (missing-hook-script) second.
+	got = collapseHooks([]NormalizedHook{unsupported, ambiguous})
+	if !got.Unsupported || got.Reason != reasonHookScriptType {
+		t.Errorf("unsupported-first: want unsupported/%s, got Unsupported=%v Reason=%q", reasonHookScriptType, got.Unsupported, got.Reason)
+	}
+}
+
 func normalizeTestHooks(t *testing.T, root, identity string) []NormalizedHook {
 	t.Helper()
 	install := installByIdentity(t, loadTestInstalls(t, root), identity)

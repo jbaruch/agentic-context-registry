@@ -29,8 +29,9 @@ func TestEffectiveSetFieldCoverageIsExhaustive(t *testing.T) {
 		}
 	}
 	// ArtifactReport fields are either encoded into EffectiveItem or consumed
-	// by a sibling finalization conjunct (Classification).
-	assertFields("ArtifactReport", ArtifactReport{}, "ID", "Kind", "Classification", "Activation", "Event", "Digest", "Lossy", "Natives")
+	// by a sibling finalization conjunct (Classification). Reason and Remedy are
+	// diagnostic-only fields that surface unsupported hook causes to the caller.
+	assertFields("ArtifactReport", ArtifactReport{}, "ID", "Kind", "Classification", "Activation", "Event", "Digest", "Lossy", "Natives", "Reason", "Remedy")
 	assertFields("ActivationReport", ActivationReport{}, "Mode", "Paths")
 	assertFields("EffectiveItem", EffectiveItem{}, "EffectiveKey", "Digest", "Activation", "Event", "Lossy", "Natives")
 	// These are the complete declared ACR artifact surfaces. ID/path feed the

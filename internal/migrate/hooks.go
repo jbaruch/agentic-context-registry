@@ -129,8 +129,11 @@ func collapseHooks(hooks []NormalizedHook) NormalizedHook {
 	canonical := hooks[0]
 	for _, hook := range hooks[1:] {
 		if hook.Unsupported {
-			canonical.Unsupported = true
-			if canonical.Reason == "" {
+			if !canonical.Unsupported {
+				// Upgrade: the unsupported reason replaces any prior ambiguous reason.
+				canonical.Unsupported = true
+				canonical.Reason = hook.Reason
+			} else if canonical.Reason == "" {
 				canonical.Reason = hook.Reason
 			}
 			continue

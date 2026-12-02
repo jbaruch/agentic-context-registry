@@ -111,6 +111,8 @@ func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall) (Packag
 		switch {
 		case hook.Unsupported:
 			artifact.Classification = classUnsupported
+			artifact.Reason = hook.Reason
+			artifact.Remedy = hookUnsupportedRemedy(hook.Reason)
 		case hook.Ambiguous:
 			artifact.Classification = classAmbiguous
 		}
@@ -120,4 +122,19 @@ func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall) (Packag
 		pkg.Artifacts = append(pkg.Artifacts, artifact)
 	}
 	return pkg, extras, nil
+}
+
+// hookUnsupportedRemedy returns a brief corrective action for the given
+// normalization reason on an unsupported hook artifact.
+func hookUnsupportedRemedy(reason string) string {
+	switch reason {
+	case reasonBadEvent:
+		return "update the hook event name in plugin.json to a supported value (SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, Stop)"
+	case reasonBadGrammar:
+		return "fix the hook command in plugin.json to use the ${TESSL_PLUGIN_DIR}/path form"
+	case reasonHookScriptType:
+		return "replace the hook script target with a regular file"
+	default:
+		return ""
+	}
 }
