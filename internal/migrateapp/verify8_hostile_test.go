@@ -374,7 +374,7 @@ func TestVerify8FinalizeSplicesOnlyTheTesslGitignoreBlock(t *testing.T) {
 
 // TestVerify8LossyRuleProseBlocksFinalizationEndToEnd closes the one
 // equivalence sub-case the plan names that only the predicate unit test covers.
-// TestFinalizeRequiresEquivalence calls finalizationReady directly, so it proves
+// TestFinalizationReadyPredicate calls finalizationReady directly, so it proves
 // the conjunct but not the row's Expected column: exit 4 through the CLI, the
 // blocked code on stderr, and a project that did not move.
 //
