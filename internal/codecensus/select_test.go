@@ -71,6 +71,16 @@ func TestSelectConditionalOperands(t *testing.T) {
 	}
 }
 
+var selectVariants = []struct {
+	file     string
+	siblings func(chan int, chan int) (selectflow.EarlierRead, selectflow.SiblingRead)
+	stop     func(chan int, chan struct{}) selectflow.PanicExit
+}{
+	{"inline.go", selectflow.Siblings, selectflow.Stop},
+	{"wrapper.go", selectflow.WrappedObserver, selectflow.StopWithPackageCleanup},
+	{"named.go", selectflow.NamedChannel, selectflow.StopWithLocalCleanup},
+}
+
 func TestSelectCaseBindings(t *testing.T) {
 	ready := make(chan int)
 	close(ready)
@@ -89,9 +99,11 @@ func TestSelectCaseBindings(t *testing.T) {
 		if before.Code != "entry" || body.Code != wantBody {
 			t.Errorf("arm %d: operand %q, receive %q", i, before.Code, body.Code)
 		}
-		early, sibling := selectflow.Siblings(ch[0], ch[1])
-		if early.Code != "entry" || sibling.Code != wantSibling {
-			t.Errorf("arm %d: earlier %q, sibling %q", i, early.Code, sibling.Code)
+		for _, variant := range selectVariants {
+			early, sibling := variant.siblings(ch[0], ch[1])
+			if early.Code != "entry" || sibling.Code != wantSibling {
+				t.Errorf("%s arm %d: earlier %q, sibling %q", variant.file, i, early.Code, sibling.Code)
+			}
 		}
 	}
 }
@@ -110,21 +122,43 @@ func TestSelectPanicExit(t *testing.T) {
 		}()
 		selectflow.RecoverDuringSend(nil)
 	})
-	if got := selectflow.Stop(nil, nil); got.Code != "continued" {
-		t.Errorf("default: got %q, want continued", got.Code)
+	for _, variant := range selectVariants {
+		t.Run(variant.file, func(t *testing.T) {
+			if got := variant.stop(nil, nil); got.Code != "continued" {
+				t.Errorf("default: got %q, want continued", got.Code)
+			}
+			finished := make(chan struct{})
+			defer func() {
+				if got := recover(); got != "stop" {
+					t.Errorf("receive: panic = %v, want stop", got)
+				}
+				select {
+				case <-finished:
+				default:
+					t.Error("panicking call did not run its deferred cleanup")
+				}
+			}()
+			variant.stop(ready, finished)
+		})
 	}
-	finished := make(chan struct{})
-	defer func() {
-		if got := recover(); got != "stop" {
-			t.Errorf("receive: panic = %v, want stop", got)
-		}
-		select {
-		case <-finished:
-		default:
-			t.Error("panicking call did not run its deferred cleanup")
-		}
-	}()
-	selectflow.Stop(ready, finished)
+}
+
+func TestSelectCallbackBindings(t *testing.T) {
+	ready := make(chan int)
+	close(ready)
+	run := func(observe func()) { observe() }
+	if got := selectflow.PassObserver(ready, run); got.Code != "first" {
+		t.Errorf("passed observer read %q, want first", got.Code)
+	}
+	if got := selectflow.PassObserver(nil, run); got.Code != "entry" {
+		t.Errorf("local observer read %q, want entry", got.Code)
+	}
+	if got := selectflow.ChooseHandler(ready, func() { recover() }); got.Code != "stopped" {
+		t.Errorf("replacement handler returned %q, want stopped", got.Code)
+	}
+	if got := selectflow.ChooseHandler(nil, nil); got.Code != "continued" {
+		t.Errorf("default returned %q, want continued", got.Code)
+	}
 }
 
 func TestSelectCensus(t *testing.T) {
@@ -134,6 +168,7 @@ func TestSelectCensus(t *testing.T) {
 	}
 	labels := []string{"channel", "entry", "sent", "dispatch", "assigned", "send exit", "stopped", "break", "fall", "return", "early", "notice", "next", "once", "twice", "first", "second", "quiet", "ring", "continued", "default"}
 	want := map[string][]string{
+		"CallbackRead": {"entry", "first"}, "HandlerExit": {"continued", "stopped"},
 		"AndTone": {"quiet", "ring"}, "OrTone": {"quiet", "ring"}, "Named": {"first", "second"},
 		"OperandRead": {"entry"}, "ReceiveRead": {"dispatch"}, "EarlierRead": {"entry"}, "SiblingRead": {"entry"}, "PanicExit": {"continued"}, "Recovered": {"ring"},
 		"Before": {"channel"}, "Sent": {"sent"}, "Body": {"assigned", "dispatch"}, "After": {"assigned", "dispatch", "send exit"},
@@ -143,27 +178,37 @@ func TestSelectCensus(t *testing.T) {
 	for name := range want {
 		targets = append(targets, Target{Package: "selectflow", Type: name, Field: "Code", Namespace: name, Registered: labels})
 	}
-	sources := []Source{
-		{Package: "selectflow", Filename: "flow.go", Content: data},
-		{Package: "selectflow", Filename: "notice.go", Content: []byte("package selectflow\ntype Notice struct{Code string}; var n=Notice{Code:\"notice\"}")},
-	}
-	for _, layout := range []string{"original", "moved"} {
-		t.Run(layout, func(t *testing.T) {
-			if layout == "moved" {
-				sources[0].Filename = "moved/renamed.go"
-				sources[0].Content = []byte("// relocated\n" + strings.ReplaceAll(string(data), "state", "phase"))
-				slices.Reverse(sources)
-			}
-			got, err := Analyze(sources, nil, targets)
-			if err != nil || len(got.Diagnostics) != 0 {
-				t.Fatalf("analyze: %v, diagnostics %v", err, got.Diagnostics)
-			}
-			for name, codes := range want {
-				if !slices.Equal(got.Codes[name], codes) {
-					t.Errorf("%s = %q, want %q", name, got.Codes[name], codes)
+	for _, variant := range selectVariants {
+		variantData, err := os.ReadFile("testdata/selectflow/" + variant.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, layout := range []string{"original", "moved"} {
+			t.Run(variant.file+"/"+layout, func(t *testing.T) {
+				sources := []Source{
+					{Package: "selectflow", Filename: "flow.go", Content: data},
+					{Package: "selectflow", Filename: variant.file, Content: variantData},
+					{Package: "selectflow", Filename: "notice.go", Content: []byte("package selectflow\ntype Notice struct{Code string}; var n=Notice{Code:\"notice\"}")},
 				}
-			}
-		})
+				if layout == "moved" {
+					for i := range sources {
+						sources[i].Filename = "moved/renamed-" + sources[i].Filename
+						sources[i].Content = []byte("// relocated\n" + strings.ReplaceAll(string(sources[i].Content), "state", "phase"))
+					}
+					slices.Reverse(sources)
+				}
+				got, err := Analyze(sources, nil, targets)
+				if err != nil || len(got.Diagnostics) != 0 {
+					t.Fatalf("analyze: %v, diagnostics %v", err, got.Diagnostics)
+				}
+				for name, codes := range want {
+					if !slices.Equal(got.Codes[name], codes) {
+						t.Errorf("%s = %q, want %q", name, got.Codes[name], codes)
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -222,37 +222,7 @@ func Captured(ch chan int) (before OperandRead, body ReceiveRead) {
 	return
 }
 
-func Siblings(first, second chan int) (early EarlierRead, sibling SiblingRead) {
-	state := "entry"
-	observe := func() { early = EarlierRead{Code: state} }
-	select {
-	case <-func() chan int {
-		observe()
-		return first
-	}():
-		state = "first"
-	case <-second:
-		sibling = SiblingRead{Code: state}
-	}
-	return
-}
-
 type PanicExit struct{ Code string }
-
-func Stop(ch chan int, finished chan struct{}) PanicExit {
-	state := "entry"
-	select {
-	case <-ch:
-		state = "stopped"
-		func() {
-			defer func() { close(finished) }()
-			panic("stop")
-		}()
-	default:
-		state = "continued"
-	}
-	return PanicExit{Code: state}
-}
 
 type Recovered struct{ Code string }
 
@@ -277,4 +247,42 @@ func RecoverDuringSend(ch chan int) Recovered {
 	}():
 	}
 	return Recovered{Code: state}
+}
+
+type CallbackRead struct{ Code string }
+
+// The wrapper can be called after either branch writes state.
+func PassObserver(ch chan int, run func(func())) (read CallbackRead) {
+	state := "entry"
+	observe := func() { read = CallbackRead{Code: state} }
+	wrapper := func() { observe() }
+	select {
+	case <-ch:
+		state = "first"
+		run(wrapper)
+	default:
+		wrapper()
+	}
+	return
+}
+
+type HandlerExit struct{ Code string }
+
+func ChooseHandler(ch chan int, handle func()) HandlerExit {
+	state := "entry"
+	select {
+	case <-ch:
+		func() {
+			cleanup := func() {}
+			if handle != nil {
+				cleanup = handle
+			}
+			defer cleanup()
+			state = "stopped"
+			panic("stop")
+		}()
+	default:
+		state = "continued"
+	}
+	return HandlerExit{Code: state}
 }

@@ -55,12 +55,15 @@ func (c *census) selectStmt(s *ast.SelectStmt, env *environment) bool {
 // A rebinding, escape or use outside synchronous calls keeps the existing
 // conservative callback analysis.
 func (c *census) indexSelectCalls(body *ast.BlockStmt) {
+	// Count every use, including uses inside escaping functions. Only descend
+	// into a named helper once every use is a call from a synchronous body.
 	bindings := map[types.Object]*ast.FuncLit{}
-	calls := map[*ast.Ident]bool{}
-	immediate := map[*ast.FuncLit]bool{}
-	ast.Inspect(body, func(n ast.Node) bool {
+	remaining := map[types.Object]int{}
+	for n := range ast.Preorder(body) {
 		var names, values []ast.Expr
 		switch decl := n.(type) {
+		case *ast.Ident:
+			remaining[c.info.Uses[decl]]++
 		case *ast.AssignStmt:
 			if decl.Tok == token.DEFINE {
 				names, values = decl.Lhs, decl.Rhs
@@ -70,17 +73,6 @@ func (c *census) indexSelectCalls(body *ast.BlockStmt) {
 				names = append(names, id)
 			}
 			values = decl.Values
-		case *ast.FuncLit:
-			return immediate[decl]
-		case *ast.GoStmt, *ast.DeferStmt:
-			return false
-		case *ast.CallExpr:
-			switch fun := ast.Unparen(decl.Fun).(type) {
-			case *ast.Ident:
-				calls[fun] = true
-			case *ast.FuncLit:
-				immediate[fun] = true
-			}
 		}
 		if len(names) == len(values) {
 			for i, rhs := range values {
@@ -91,20 +83,53 @@ func (c *census) indexSelectCalls(body *ast.BlockStmt) {
 				}
 			}
 		}
-		return true
-	})
+	}
 	if len(bindings) == 0 {
 		return
 	}
-	for n := range ast.Preorder(body) {
-		if id, ok := n.(*ast.Ident); ok && !calls[id] {
-			delete(bindings, c.info.Uses[id])
-		}
-	}
-	for id := range calls {
-		if lit := bindings[c.info.Uses[id]]; lit != nil {
-			c.directLiterals[id] = lit
-			c.directLiterals[lit] = lit
-		}
+
+	hasDefer := map[types.Object]bool{}
+	bodies := []*ast.BlockStmt{body}
+	for len(bodies) > 0 {
+		body := bodies[len(bodies)-1]
+		bodies = bodies[:len(bodies)-1]
+		ast.Inspect(body, func(n ast.Node) bool {
+			var call *ast.CallExpr
+			deferred := false
+			switch n := n.(type) {
+			case *ast.FuncLit, *ast.GoStmt:
+				return false
+			case *ast.DeferStmt:
+				call, deferred = n.Call, true
+			case *ast.CallExpr:
+				call = n
+			default:
+				return true
+			}
+			switch fun := ast.Unparen(call.Fun).(type) {
+			case *ast.FuncLit:
+				if !deferred {
+					bodies = append(bodies, fun.Body)
+				}
+			case *ast.Ident:
+				obj := c.info.Uses[fun]
+				lit := bindings[obj]
+				if lit == nil {
+					return !deferred
+				}
+				hasDefer[obj] = hasDefer[obj] || deferred
+				remaining[obj]--
+				if remaining[obj] == 0 {
+					c.namedLiterals[obj] = lit
+					// Defers still capture their variables. Only synchronous
+					// helpers can use the bindings at each call site.
+					if !hasDefer[obj] {
+						c.inlineLiterals[lit] = true
+						bodies = append(bodies, lit.Body)
+					}
+				}
+			}
+			return !deferred
+		})
 	}
 }

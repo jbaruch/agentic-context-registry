@@ -77,7 +77,8 @@ type invocation struct {
 }
 
 type census struct {
-	directLiterals map[ast.Expr]*ast.FuncLit
+	namedLiterals  map[types.Object]*ast.FuncLit
+	inlineLiterals map[*ast.FuncLit]bool
 	operandEffects map[types.Object]*node
 	returnExits    *paths
 	calls          []invocation
@@ -94,7 +95,7 @@ type census struct {
 	interfaceEffects []receiverEffect
 	receiverCalls    map[token.Pos][]*types.Signature
 	current          *types.Signature
-	funcs            map[*types.Func]bool
+	funcs            map[*types.Func]*ast.FuncDecl
 	globals          *environment
 }
 
@@ -109,13 +110,13 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	c := &census{sourceImporter: parsed, directLiterals: map[ast.Expr]*ast.FuncLit{}, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, callShapes: map[callable][]*types.Signature{}, funcs: map[*types.Func]bool{}, globals: &environment{bindings: map[types.Object]*node{}}}
+	c := &census{sourceImporter: parsed, namedLiterals: map[types.Object]*ast.FuncLit{}, inlineLiterals: map[*ast.FuncLit]bool{}, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, callShapes: map[callable][]*types.Signature{}, funcs: map[*types.Func]*ast.FuncDecl{}, globals: &environment{bindings: map[types.Object]*node{}}}
 	for _, files := range c.files {
 		for _, file := range files {
 			for _, decl := range file.Decls {
 				if f, ok := decl.(*ast.FuncDecl); ok {
 					fn := c.info.Defs[f.Name].(*types.Func)
-					c.funcs[fn] = true
+					c.funcs[fn] = f
 					sig := fn.Type().(*types.Signature)
 					for i := 0; i < sig.Params().Len(); i++ {
 						p := sig.Params().At(i)
@@ -416,7 +417,7 @@ func (c *census) expr(e ast.Expr, env *environment) *node {
 		if p := c.params[obj]; p != nil {
 			return c.readOperand(obj, p)
 		}
-		if fn, ok := obj.(*types.Func); ok && c.funcs[fn] {
+		if fn, ok := obj.(*types.Func); ok && c.funcs[fn] != nil {
 			return &node{functions: []callable{{signature: fn.Type().(*types.Signature)}}}
 		}
 		return unknown(e.Pos())
@@ -433,7 +434,7 @@ func (c *census) expr(e ast.Expr, env *environment) *node {
 		if isDynamicSelection(sel) {
 			return &node{values: []value{{pos: e.Pos(), unknown: true, selection: sel}}}
 		}
-		if fn, ok := c.info.Uses[e.Sel].(*types.Func); ok && c.funcs[fn.Origin()] {
+		if fn, ok := c.info.Uses[e.Sel].(*types.Func); ok && c.funcs[fn.Origin()] != nil {
 			return &node{functions: []callable{{signature: fn.Origin().Type().(*types.Signature), explicitReceiver: sel != nil && sel.Kind() == types.MethodExpr}}}
 		}
 		obj := c.qualifiedGlobal(e)
@@ -548,7 +549,7 @@ func (c *census) expr(e ast.Expr, env *environment) *node {
 			return nil
 		}
 	case *ast.FuncLit:
-		if c.directLiterals[e] != nil {
+		if c.inlineLiterals[e] {
 			return &node{functions: []callable{{signature: c.info.TypeOf(e).(*types.Signature)}}}
 		}
 		// Closures capture variable cells, not the value at their declaration.
@@ -596,8 +597,11 @@ func (c *census) call(e *ast.CallExpr, env *environment, synchronous bool) *node
 	// Ordinary reads retain possible capture effects through this phase.
 	callee := ast.Unparen(e.Fun)
 	lit, _ := callee.(*ast.FuncLit)
-	if lit == nil {
-		lit = c.directLiterals[callee]
+	if id, ok := callee.(*ast.Ident); ok {
+		named := c.namedLiterals[c.info.Uses[id]]
+		if c.inlineLiterals[named] {
+			lit = named
+		}
 	}
 	inline := lit != nil && synchronous
 	var finish func()
@@ -676,6 +680,41 @@ func (c *census) call(e *ast.CallExpr, env *environment, synchronous bool) *node
 		return nil
 	}
 	return result
+}
+
+// A deferred call can recover only in its own body. Keep a possible
+// recovery exit when the deferred function cannot be resolved.
+func (c *census) mayRecover(callee ast.Expr) bool {
+	var body *ast.BlockStmt
+	switch fun := ast.Unparen(callee).(type) {
+	case *ast.FuncLit:
+		body = fun.Body
+	case *ast.Ident:
+		switch obj := c.info.Uses[fun].(type) {
+		case *types.Builtin:
+			return false
+		case *types.Func:
+			if decl := c.funcs[obj]; decl != nil {
+				body = decl.Body
+			}
+		default:
+			if lit := c.namedLiterals[obj]; lit != nil {
+				body = lit.Body
+			}
+		}
+	}
+	if body == nil {
+		return true
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && c.info.Uses[id] == types.Universe.Lookup("recover") {
+			found = true
+		}
+		_, nested := n.(*ast.FuncLit)
+		return !found && !nested
+	})
+	return found
 }
 
 // convertFields follows corresponding fields of a type-checked conversion.
@@ -963,23 +1002,8 @@ func (c *census) stmt(s ast.Stmt, env *environment) bool {
 		if c.returnExits == nil || slices.Contains(env.recoveryExits, c.returnExits) {
 			break
 		}
-		switch fun := ast.Unparen(s.Call.Fun).(type) {
-		case *ast.Ident:
-			if _, builtin := c.info.Uses[fun].(*types.Builtin); builtin {
-				return true
-			}
-		case *ast.FuncLit:
-			canRecover := false
-			ast.Inspect(fun.Body, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok && c.info.Uses[id] == types.Universe.Lookup("recover") {
-					canRecover = true
-				}
-				_, nested := n.(*ast.FuncLit)
-				return !nested && !canRecover
-			})
-			if !canRecover {
-				return true
-			}
+		if !c.mayRecover(s.Call.Fun) {
+			return true
 		}
 		env.recoveryExits = append(env.recoveryExits, c.returnExits)
 	case *ast.SendStmt:
