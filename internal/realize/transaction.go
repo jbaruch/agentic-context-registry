@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -385,16 +386,25 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 			return fmt.Errorf("parent %q must be a directory, not a symlink or special file", directory)
 		}
 	}
-	var replacedPython os.FileInfo
+	var predecessorSecond int64 = -1
 	if info, err := root.Lstat(filename); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return fmt.Errorf("destination %q must be a regular file, not a symlink or special file", filename)
 		}
 		if path.Ext(filename) == ".py" {
-			replacedPython = info
+			predecessorSecond = info.ModTime().Unix()
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect destination %s: %w", diagnostic.Token(filename), diagnostic.PathCause(err))
+	} else if path.Ext(filename) == ".py" {
+		// Create path: guard against stale bytecode from a retired predecessor.
+		cacheSecond, err := pycacheMaxPredecessorMtime(root, filename)
+		if err != nil {
+			return err
+		}
+		if cacheSecond > 0 {
+			predecessorSecond = cacheSecond
+		}
 	}
 	temporaryName, err := transactionTemporaryName(directory)
 	if err != nil {
@@ -418,7 +428,7 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 		temporary.Close()
 		return fmt.Errorf("write temporary file for %q: %w", filename, io.ErrShortWrite)
 	}
-	if replacedPython != nil {
+	if predecessorSecond >= 0 {
 		staged, err := temporary.Stat()
 		if err != nil {
 			temporary.Close()
@@ -427,7 +437,8 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 		// Timestamp bytecode caches compare whole seconds and size. Advance
 		// every replacement, including mode changes and journal restoration,
 		// so rapid updates cannot reuse an earlier generation's timestamp.
-		minimumSecond := max(transactionStagedModTime(staged).Unix(), replacedPython.ModTime().Unix()+1)
+		// For the create path, predecessorSecond comes from an adjacent cache.
+		minimumSecond := max(transactionStagedModTime(staged).Unix(), predecessorSecond+1)
 		mtime := time.Unix(minimumSecond, 0)
 		for attempt := 0; attempt < 4; attempt++ {
 			if err := transactionChtimes(root, temporaryName, mtime, mtime); err != nil {
@@ -440,12 +451,12 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 				return fmt.Errorf("verify temporary file timestamp for %q: %w", filename, err)
 			}
 			storedSecond := staged.ModTime().Unix()
-			if storedSecond >= minimumSecond && storedSecond > replacedPython.ModTime().Unix() {
+			if storedSecond >= minimumSecond && storedSecond > predecessorSecond {
 				break
 			}
 			if attempt == 3 {
 				temporary.Close()
-				return fmt.Errorf("temporary file timestamp for %q = %s after 4 attempts, want at least second %d and greater than predecessor %s (last requested %s); use a filesystem supporting advancing timestamps and retry", filename, staged.ModTime(), minimumSecond, replacedPython.ModTime(), mtime)
+				return fmt.Errorf("temporary file timestamp for %q = %s after 4 attempts, want at least second %d and greater than predecessor %d (last requested %s); use a filesystem supporting advancing timestamps and retry", filename, staged.ModTime(), minimumSecond, predecessorSecond, mtime)
 			}
 			// Coarse filesystems may round down. Advance by the observed
 			// deficit, then verify the stored second again before rename.
@@ -554,4 +565,85 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 		created[len(created)-1].info = info
 	}
 	return created, nil
+}
+
+// pycacheMaxPredecessorMtime inspects the __pycache__ directory adjacent to a
+// new .py path to guard against stale bytecode running on recreation after
+// helper retirement. It returns an actionable error when any adjacent cache for
+// that stem uses unchecked-hash invalidation (PEP 552 bit-field value 1), which
+// no source-mtime change can invalidate. For timestamp-based caches (bit-field 0)
+// it returns the maximum recorded source mtime so the caller can ensure the new
+// file lands strictly past that second. Unsupported or unrecognised headers are
+// skipped rather than treated as authoritative.
+func pycacheMaxPredecessorMtime(root *os.Root, filename string) (int64, error) {
+	stem := strings.TrimSuffix(path.Base(filename), ".py")
+	parentDir := path.Dir(filename)
+	cacheDir := "__pycache__"
+	if parentDir != "." {
+		cacheDir = parentDir + "/__pycache__"
+	}
+	cacheInfo, err := root.Lstat(cacheDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil || cacheInfo.Mode()&os.ModeSymlink != 0 || !cacheInfo.IsDir() {
+		return 0, nil
+	}
+	dir, err := root.Open(cacheDir)
+	if err != nil {
+		return 0, nil
+	}
+	entries, _ := dir.ReadDir(maxPYCacheEntries)
+	dir.Close()
+	var maxMtime int64
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, stem+".") || !strings.HasSuffix(name, ".pyc") || !entry.Type().IsRegular() {
+			continue
+		}
+		bitField, mtime, ok := readPYCHeader(root, cacheDir+"/"+name)
+		if !ok {
+			continue
+		}
+		switch bitField {
+		case pycUncheckedHash:
+			return 0, fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation; delete it and retry", cacheDir+"/"+name)
+		case pycTimestamp:
+			if int64(mtime) > maxMtime {
+				maxMtime = int64(mtime)
+			}
+		}
+	}
+	return maxMtime, nil
+}
+
+const (
+	maxPYCacheEntries = 256
+	pycTimestamp      = 0 // PEP 552 bit-field 0: timestamp-based (default)
+	pycUncheckedHash  = 1 // PEP 552 bit-field 1: hash-based unchecked (dangerous)
+)
+
+// readPYCHeader reads the first 16 bytes of a CPython .pyc cache file and
+// returns the PEP 552 bit-field and the recorded source mtime. ok is false
+// when the file is too small, its magic lacks the CPython \r\n signature
+// (bytes 2–3), or its bit-field value is not in the supported range 0–3.
+func readPYCHeader(root *os.Root, filename string) (bitField, mtime uint32, ok bool) {
+	f, err := root.OpenFile(filename, os.O_RDONLY, 0)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer f.Close()
+	var header [16]byte
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return 0, 0, false
+	}
+	// CPython magic: bytes 2–3 are always \r\n.
+	if header[2] != '\r' || header[3] != '\n' {
+		return 0, 0, false
+	}
+	bf := binary.LittleEndian.Uint32(header[4:8])
+	if bf > 3 {
+		return 0, 0, false // unsupported bit-field value, skip
+	}
+	return bf, binary.LittleEndian.Uint32(header[8:12]), true
 }
