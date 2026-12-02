@@ -124,6 +124,80 @@ func TestTOMLNativeHookGroupEmptyFinalHandlerSpan(t *testing.T) {
 	}
 }
 
+// TestTOMLNativeHookGroupTrailingCommentPreservedOnRemoval is the regression
+// for the PR #303 policy blocker: when a native hook group ends with an empty
+// [[hooks.E.hooks]] header that carries a trailing operator comment, the group
+// span must stop at the closing ]] (tomlHeaderTokenEnd convention) so the
+// comment survives a removal edit that covers only [group.start, group.end).
+//
+// Both LF and CRLF documents are exercised.  Removal is verified at the
+// primitive edit level: scanNativeTOMLHookGroups + applyConfigEdits, the same
+// path apply() uses when it emits configEdit{start: group.start, end: group.end}.
+func TestTOMLNativeHookGroupTrailingCommentPreservedOnRemoval(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		comment string
+	}{
+		{
+			name:    "LF empty-handler trailing comment",
+			content: "[[hooks.Stop]]\n[[hooks.Stop.hooks]] # trailing comment\n",
+			comment: "# trailing comment",
+		},
+		{
+			name:    "CRLF empty-handler trailing comment",
+			content: "[[hooks.Stop]]\r\n[[hooks.Stop.hooks]] # trailing comment\r\n",
+			comment: "# trailing comment",
+		},
+		{
+			// Populated handler before the empty last handler: key/value pairs
+			// extend current.end past the first nested header, so the second
+			// (empty) header is still the last span boundary.
+			name: "LF populated-then-empty with comment",
+			content: "[[hooks.Stop]]\n" +
+				"[[hooks.Stop.hooks]]\n" +
+				"type = \"command\"\n" +
+				"command = \"x\"\n" +
+				"[[hooks.Stop.hooks]] # end comment\n",
+			comment: "# end comment",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			content := []byte(tc.content)
+			groups, err := scanNativeTOMLHookGroups("config.toml", content)
+			if err != nil {
+				t.Fatalf("scanNativeTOMLHookGroups error: %v", err)
+			}
+			if len(groups) != 1 {
+				t.Fatalf("got %d groups, want 1", len(groups))
+			}
+			group := groups[0]
+			// The group span must NOT include the trailing comment.
+			span := content[group.start:group.end]
+			if bytes.Contains(span, []byte(tc.comment)) {
+				t.Errorf("group span includes trailing comment %q; span =\n%q", tc.comment, span)
+			}
+			// A removal edit [group.start, group.end) must leave the comment intact.
+			remaining, err := applyConfigEdits(content, []configEdit{{start: group.start, end: group.end}})
+			if err != nil {
+				t.Fatalf("applyConfigEdits error: %v", err)
+			}
+			if !bytes.Contains(remaining, []byte(tc.comment)) {
+				t.Errorf("trailing comment %q removed by edit; remaining =\n%q", tc.comment, remaining)
+			}
+			if bytes.Contains(remaining, []byte("[[hooks.Stop.hooks]]")) {
+				t.Errorf("hook sub-table still present after removal; remaining =\n%q", remaining)
+			}
+			if bytes.Contains(remaining, []byte("[[hooks.Stop]]")) {
+				t.Errorf("hook group header still present after removal; remaining =\n%q", remaining)
+			}
+		})
+	}
+}
+
 func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 	t.Parallel()
 
