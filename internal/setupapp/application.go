@@ -70,7 +70,7 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	if strings.Contains(invocation.Source, "#") {
+	if strings.Contains(invocation.Source, "#") || strings.HasPrefix(invocation.Source, "npm:") {
 		// Install persists this selection with the dependency only after resolution.
 		return selection, nil
 	}

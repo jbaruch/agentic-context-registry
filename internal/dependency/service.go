@@ -123,13 +123,18 @@ func (service *Service) InstallIfMissing(ctx context.Context, root, source, requ
 }
 
 func validateInstallSource(source, requested string) error {
-	if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
-		return vendorMutationError(source, "install")
-	}
-	if _, _, err := parseGitHubSource(source); err != nil {
+	scheme, err := remoteSourceScheme(source)
+	if err != nil {
 		return err
 	}
-	if err := validateRequested(requested); err != nil {
+	if scheme == SchemeVendor {
+		return vendorMutationError(source, "install")
+	}
+	if scheme == SchemeNPM {
+		if err := validateRequestedForScheme(scheme, requested); err != nil {
+			return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), Cause: err}
+		}
+	} else if err := validateRequested(requested); err != nil {
 		return fmt.Errorf("invalid requested policy %q for %s: %w", requested, source, err)
 	}
 	return nil
@@ -279,11 +284,12 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 	// Refuse a bad SOURCE before reading the project, as install and resume do.
 	// A missing directory must not hide a usage error behind an open failure.
 	if source != "" {
-		if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
-			return ChangeResult{}, vendorMutationError(source, "update")
-		}
-		if _, _, err := parseGitHubSource(source); err != nil {
+		scheme, err := remoteSourceScheme(source)
+		if err != nil {
 			return ChangeResult{}, err
+		}
+		if scheme == SchemeVendor {
+			return ChangeResult{}, vendorMutationError(source, "update")
 		}
 	}
 	project, err := openStateRoot(root)
@@ -348,11 +354,12 @@ func versionChanges(before, after State, source string) []VersionChange {
 // path back to latest, and it writes through the same two-file transaction as
 // install.
 func (service *Service) Resume(ctx context.Context, root, source string, dryRun bool) (ChangeResult, error) {
-	if scheme, err := SourceScheme(source); err == nil && scheme == SchemeVendor {
-		return ChangeResult{}, vendorMutationError(source, "resume")
-	}
-	if _, _, err := parseGitHubSource(source); err != nil {
+	scheme, err := remoteSourceScheme(source)
+	if err != nil {
 		return ChangeResult{}, err
+	}
+	if scheme == SchemeVendor {
+		return ChangeResult{}, vendorMutationError(source, "resume")
 	}
 	project, err := openStateRoot(root)
 	if err != nil {
@@ -462,19 +469,41 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			continue
 		}
 		report.LatestTracked++
-		release, commit, err := service.resolver.LatestCommit(ctx, declaration.Source)
+		candidate, commit, err := service.resolver.latestIdentity(ctx, declaration.Source)
 		if err != nil {
 			return OutdatedReport{}, err
 		}
+		existing := lockFor(state, declaration.Source)
+		if version := candidate.npm.Version; version != "" {
+			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: version}
+			if existing != nil {
+				item.CurrentTag = existing.PackageVersion
+			}
+			if hold := declaration.Hold; hold != nil {
+				item.Status, item.Hold = OutdatedHeld, cloneHold(hold)
+				if tagStrictlyNewer(version, hold.Rejected) {
+					item.Status = OutdatedBeyondBarrier
+					item.ResumeCommand = "acr resume " + declaration.Source
+					item.Notice = resumeSuggestion(declaration.Source, hold, version)
+				}
+			} else {
+				if err := checkNPMRegression(existing, version); err != nil {
+					return OutdatedReport{}, err
+				}
+				if item.CurrentTag == version {
+					continue
+				}
+			}
+			result = append(result, item)
+			continue
+		}
+		release := candidate.github
 		outdated := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: release.Tag, LatestCommit: commit}
-		var existing *LockedDependency
 		current := false
-		if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
-			locked := state.Lock.Dependencies[index]
-			existing = &locked
-			outdated.CurrentTag = locked.Tag
-			outdated.CurrentCommit = locked.Commit
-			current = outdated.CurrentCommit == outdated.LatestCommit && outdated.CurrentTag == outdated.LatestTag && locked.ReleaseID == release.ID
+		if existing != nil {
+			outdated.CurrentTag = existing.Tag
+			outdated.CurrentCommit = existing.Commit
+			current = outdated.CurrentCommit == outdated.LatestCommit && outdated.CurrentTag == outdated.LatestTag && existing.ReleaseID == release.ID
 		}
 		if current && declaration.Hold == nil {
 			continue
@@ -586,11 +615,19 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		var locked LockedDependency
 		var err error
 		if declaration.Requested == "latest" {
-			var release Release
-			release, err = service.resolver.LatestRelease(ctx, declaration.Source)
+			var candidate resolutionCandidate
+			candidate, err = service.resolver.candidate(ctx, declaration)
 			if err == nil {
 				var decision HoldDecision
-				decision, err = service.holds.Resolve(ctx, declaration, existing, release)
+				if version := candidate.npm.Version; version != "" {
+					if hold := declaration.Hold; hold != nil {
+						decision, err = (projectHolds{resolver: service.resolver}).resolve(ctx, declaration, existing, version, tagStrictlyNewer(version, hold.Rejected))
+					} else {
+						err = checkNPMRegression(existing, version)
+					}
+				} else {
+					decision, err = service.holds.Resolve(ctx, declaration, existing, candidate.github)
+				}
 				if decision.Notice != "" {
 					outcome.notices = append(outcome.notices, decision.Notice)
 				}
@@ -616,7 +653,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 						locked = *decision.Pin
 						err = validateHeldPin(declaration, locked)
 					default:
-						locked, err = service.resolver.ResolveAt(ctx, declaration, release)
+						locked, err = service.resolver.resolveAt(ctx, declaration, candidate)
 					}
 				}
 			}
@@ -625,6 +662,9 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		}
 		if err != nil {
 			return State{}, resolveOutcome{}, fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err)
+		}
+		if locked.Kind == ResolutionVersion && existing != nil && locked.PackageVersion == existing.PackageVersion && locked.ContentHash != existing.ContentHash {
+			return State{}, resolveOutcome{}, npmContentHashMismatch(locked.Source, locked.PackageVersion)
 		}
 		locks = append(locks, locked)
 	}

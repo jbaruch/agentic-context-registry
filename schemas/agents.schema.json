@@ -123,7 +123,13 @@
   "$defs": {
     "source": {
       "type": "string",
-      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$"
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
+      "if": {"pattern": "^npm:"},
+      "then": {"maxLength": 217}
+    },
+    "npmVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
     "requested": {
       "type": "string",
@@ -186,6 +192,16 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"source": {"pattern": "^npm:"}}},
+          "then": {
+            "properties": {
+              "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/npmVersion"}]},
+              "hold": {"properties": {"pin": {"$ref": "#/$defs/npmVersion"}, "rejected": {"$ref": "#/$defs/npmVersion"}}}
+            },
+            "not": {"anyOf": [{"required": ["artifacts"]}, {"required": ["replaces"]}]}
+          }
+        },
         {
           "if": {"properties": {"requested": {"const": "local"}}},
           "then": {

@@ -1,6 +1,6 @@
 # Agentic Context Registry [![CI](https://github.com/jbaruch/agentic-context-registry/actions/workflows/checks.yml/badge.svg)](https://github.com/jbaruch/agentic-context-registry/actions/workflows/checks.yml)
 
-ACR is a package manager for AI coding agent instructions. A package is a GitHub repository. Installing one writes the files that Claude Code, Codex, and Cursor each read, and leaves your own files alone. The command is `acr`.
+ACR is a package manager for AI coding agent instructions. It consumes packages from GitHub and Agent Skills bundled in public npm packages. Realizing a package writes files in your agents' native formats and leaves your own files alone. The command is `acr`.
 
 **Pre-alpha.** Everything below works today on macOS and Linux. Expect breaking changes before 1.0.
 
@@ -24,6 +24,8 @@ acr realize
 The first `acr install` asks which agents you use. `acr realize` then writes their files. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
 
 Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. The project's own test package, `github:jbaruch/ffa-acr-dogfood`, is one you can install right now.
+
+For skills distributed through npm, use `acr install npm:scope/package@VERSION`. See [Public npm Agent Skills](docs/dependencies.md#public-npm-agent-skills).
 
 ## Supported agents
 

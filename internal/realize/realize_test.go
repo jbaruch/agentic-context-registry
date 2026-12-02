@@ -1381,6 +1381,20 @@ func TestLedgerAcceptsVendorSource(t *testing.T) {
 	}
 }
 
+func TestLedgerNPMNameLimit(t *testing.T) {
+	t.Parallel()
+	ledger := testLedger(testTarget(".codex/skills/demo/SKILL.md", "notes", OwnershipGenerated))
+	entry := &ledger.Targets[0].Entries[0]
+	entry.Source = "npm:acme/" + strings.Repeat("a", 208)
+	if err := ValidateLedger(ledger); err != nil {
+		t.Fatalf("maximum-length npm source: %v", err)
+	}
+	entry.Source += "a"
+	if err := ValidateLedger(ledger); err == nil {
+		t.Fatal("ledger accepted a name longer than npm can publish")
+	}
+}
+
 func TestPlannerRejectsSymlinkedTargetParent(t *testing.T) {
 	t.Parallel()
 

@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 const (
@@ -46,7 +48,7 @@ func SupportedLedgerSchemaVersions() []int {
 }
 
 var (
-	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `)$`)
+	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `|` + packageref.NPMSourcePattern + `)$`)
 	artifactIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	adapterIDPattern    = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 )
@@ -383,8 +385,8 @@ func validateEntry(entry Entry) error {
 	if entry.Source == "" || entry.ArtifactID == "" || entry.SourcePath == "" || entry.Adapter == "" || entry.AdapterVersion == "" {
 		return errors.New("source, artifactId, sourcePath, adapter, and adapterVersion are required")
 	}
-	if !ledgerSourcePattern.MatchString(entry.Source) {
-		return fmt.Errorf("source %q must use canonical github:owner/repository, github:owner/repository#plugin, or vendor:workspace/package syntax", entry.Source)
+	if !ledgerSourcePattern.MatchString(entry.Source) || strings.HasPrefix(entry.Source, "npm:") && len(entry.Source) > packageref.MaxNPMSourceBytes {
+		return fmt.Errorf("source %q must use canonical github:owner/repository, github:owner/repository#plugin, vendor:workspace/package, or npm:scope/package syntax", entry.Source)
 	}
 	if !artifactIDPattern.MatchString(entry.ArtifactID) {
 		return fmt.Errorf("artifactId %q must be lowercase kebab-case", entry.ArtifactID)

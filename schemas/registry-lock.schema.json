@@ -105,7 +105,13 @@
     },
     "source": {
       "type": "string",
-      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$"
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
+      "if": {"pattern": "^npm:"},
+      "then": {"maxLength": 217}
+    },
+    "npmVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
     "requested": {
       "type": "string",
@@ -228,7 +234,7 @@
           "$ref": "#/$defs/requested"
         },
         "kind": {
-          "enum": ["release", "commit", "vendor", "local"]
+          "enum": ["release", "commit", "version", "vendor", "local"]
         },
         "releaseId": {
           "type": "integer",
@@ -255,6 +261,25 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"source": {"pattern": "^npm:"}}},
+          "then": {"properties": {"kind": {"const": "version"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "version"}}},
+          "then": {
+            "properties": {
+              "source": {"pattern": "^npm:"},
+              "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/npmVersion"}]},
+              "packageVersion": {"$ref": "#/$defs/npmVersion"},
+              "hold": {
+                "properties": {"rejectedTag": {"$ref": "#/$defs/npmVersion"}},
+                "not": {"anyOf": [{"required": ["rejectedReleaseId"]}, {"required": ["rejectedCommit"]}]}
+              }
+            },
+            "not": {"anyOf": [{"required": ["commit"]}, {"required": ["tag"]}, {"required": ["releaseId"]}]}
+          }
+        },
         {
           "if": {"properties": {"requested": {"const": "local"}}},
           "then": {

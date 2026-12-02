@@ -50,9 +50,14 @@ func (policy projectHolds) Resolve(ctx context.Context, declaration Declaration,
 	if hold == nil {
 		return HoldDecision{}, nil
 	}
+	return policy.resolve(ctx, declaration, existing, candidate.Tag, beyondBarrier(candidate, existing, hold))
+}
+
+func (policy projectHolds) resolve(ctx context.Context, declaration Declaration, existing *LockedDependency, reference string, newer bool) (HoldDecision, error) {
+	hold := declaration.Hold
 	decision := HoldDecision{}
-	if beyondBarrier(candidate, existing, hold) {
-		decision.Notice = resumeSuggestion(declaration.Source, hold, candidate.Tag)
+	if newer {
+		decision.Notice = resumeSuggestion(declaration.Source, hold, reference)
 	}
 	if existing != nil && lockMatchesReference(*existing, hold.Pin) {
 		repaired, needsRewrite := repairHeldLock(declaration, *existing)
@@ -89,6 +94,9 @@ func repairHeldLock(declaration Declaration, existing LockedDependency) (LockedD
 }
 
 func lockMatchesReference(locked LockedDependency, reference string) bool {
+	if locked.Kind == ResolutionVersion {
+		return locked.PackageVersion == reference
+	}
 	if isCommitRequest(reference) {
 		return locked.Kind == ResolutionCommit && strings.HasPrefix(locked.Commit, strings.ToLower(reference))
 	}

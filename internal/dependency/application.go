@@ -71,7 +71,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 			return cli.Result{}, dependencyError(err)
 		}
-		// Local and selected first installs already persisted their freshness.
+		// Local installs and transactional first installs already persisted their freshness.
 		if !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
 			if err := persistFreshness(invocation); err != nil {
 				return cli.Result{}, dependencyError(err)
@@ -177,6 +177,9 @@ func dependencyError(err error) error {
 	if transaction := StateTransactionCLIError(err); transaction != nil {
 		return transaction
 	}
+	if usage, ok := err.(*cli.Error); ok && usage.ExitCode == cli.ExitUsage {
+		return usage
+	}
 	message := diagnostic.Escape(err.Error())
 	var vendorUsage *VendorUsageError
 	if errors.As(err, &vendorUsage) {
@@ -249,12 +252,20 @@ func NotDeclaredCLIError(err error) *cli.Error {
 // confirmed.
 func outdatedMessage(report OutdatedReport) string {
 	actionable := 0
-	var held, barriers, vendored, local []string
+	var held, barriers, vendored, local, npmUpdates []string
 	for _, item := range report.Dependencies {
 		if item.Actionable() {
 			actionable++
 		}
 		switch item.Status {
+		case OutdatedUpdate:
+			if _, ok := npmPackageName(item.Source); ok {
+				current := item.CurrentTag
+				if current == "" {
+					current = "not locked"
+				}
+				npmUpdates = append(npmUpdates, fmt.Sprintf("%s %s -> %s", item.Source, current, item.LatestTag))
+			}
 		case OutdatedHeld:
 			held = append(held, fmt.Sprintf("%s (pin %s, barrier %s)", item.Source, item.Hold.Pin, item.Hold.Rejected))
 		case OutdatedBeyondBarrier:
@@ -277,6 +288,9 @@ func outdatedMessage(report OutdatedReport) string {
 		message = "No dependencies track 'latest'; local paths are not tracked upstream."
 	case report.LatestTracked == 0:
 		message = "No dependencies track 'latest'; every declaration is pinned or vendored."
+	}
+	if len(npmUpdates) != 0 {
+		message += "\n" + strings.Join(npmUpdates, "\n")
 	}
 	if len(held) != 0 {
 		message += "\nHeld behind a rollback barrier:\n" + strings.Join(held, "\n")
@@ -354,6 +368,8 @@ func listMessage(statuses []DependencyStatus) string {
 			fmt.Fprintf(&builder, "local %s %s %s", status.Locked.Path, status.Locked.PackageVersion, status.Locked.ContentHash)
 		} else if status.Locked.Kind == ResolutionVendor {
 			fmt.Fprintf(&builder, "vendored %s %s", status.Locked.PackageVersion, status.Locked.ContentHash)
+		} else if status.Locked.Kind == ResolutionVersion {
+			builder.WriteString(status.Locked.PackageVersion)
 		} else {
 			builder.WriteString(status.Locked.Commit)
 		}
