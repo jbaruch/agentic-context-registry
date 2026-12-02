@@ -475,17 +475,19 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				classified.Message, classified.Cause = err.Error(), err
 				migrationErr = &classified
 			}
-			var incomplete *realize.IncompleteRecoveryError
-			if errors.As(err, &incomplete) {
-				return refuse(migrate.Blocker{
-					Code: blockerRecoveryConflict, Detail: migrationErr.Message,
-					Remedy: fmt.Sprintf("rollback was not confirmed; inspect the reported failure and any journal at %s, then re-run 'acr migrate tessl --finalize' in the owning project", migrate.DiagnosticToken(incomplete.JournalDir)),
-				}, migrationErr)
-			}
-			return refuse(migrate.Blocker{
+			blocker := migrate.Blocker{
 				Code: blockerFinalizationFailed, Detail: migrationErr.Message,
 				Remedy: "resolve the reported failure, then re-run 'acr migrate tessl --finalize' in the owning project",
-			}, migrationErr)
+			}
+			var incomplete *realize.IncompleteRecoveryError
+			if errors.As(err, &incomplete) {
+				blocker.Code = blockerRecoveryConflict
+				blocker.Remedy = fmt.Sprintf("rollback was not confirmed; inspect the reported failure and any journal at %s, then re-run 'acr migrate tessl --finalize' in the owning project", migrate.DiagnosticToken(incomplete.JournalDir))
+			}
+			if migrationErr.Remedy != "" {
+				blocker.Remedy = migrationErr.Remedy
+			}
+			return refuse(blocker, migrationErr)
 		}
 		report.Lock = desired.Lock
 		report.Reanchored = applied
@@ -679,7 +681,8 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 			return nil, fmt.Errorf("verify %s before supersede removal: %w", oldSource, err)
 		}
 		if hash != oldLock.ContentHash {
-			return nil, namedError("vendor_collision", fmt.Sprintf("refuse to remove modified %s: expected %s, found %s", oldSource, oldLock.ContentHash, hash), nil)
+			remedy := fmt.Sprintf("save your edits to %s elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl' with the same options", migrate.DiagnosticToken(filepath.ToSlash(destination)))
+			return nil, recoveryError(cli.CodeVendorCollision, fmt.Sprintf("refuse to remove modified %s: expected %s, found %s", oldSource, oldLock.ContentHash, hash), remedy, nil)
 		}
 		if !journalVendorTrees {
 			supersede.removal, err = realize.PlanVendorTreeRemoval(projectDirectory, filepath.ToSlash(destination))
@@ -782,7 +785,8 @@ func classifyVendorError(err error) error {
 	}
 	var collision *vendorCollisionError
 	if errors.As(err, &collision) {
-		return namedError(cli.CodeVendorCollision, err.Error(), err)
+		remedy := "inspect the named vendor tree and move it aside to preserve its contents, then rerun 'acr migrate tessl' with the same options"
+		return recoveryError(cli.CodeVendorCollision, err.Error(), remedy, err)
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {
@@ -878,7 +882,7 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 		return state.Project.Dependencies[i].Source < state.Project.Dependencies[j].Source
 	})
 	sort.Slice(state.Lock.Dependencies, func(i, j int) bool { return state.Lock.Dependencies[i].Source < state.Lock.Dependencies[j].Source })
-	if err := validateSourceCollisions(state.Project.Dependencies); err != nil {
+	if err := validateSourceCollisions(state.Project.Dependencies, seenSources); err != nil {
 		return dependency.State{}, nil, err
 	}
 	return state, mappings, nil
@@ -912,7 +916,8 @@ func retainUnmappedDependencies(existing dependency.State, mappings []migrate.Ma
 	}
 }
 
-func validateSourceCollisions(declarations []dependency.Declaration) error {
+func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom map[string]string) error {
+	const retryWithRevisedMapping = ", then repeat the original migration invocation with the revised mapping and all other original options, including --project and --vendor-unmapped if supplied"
 	seen := make(map[string]string)
 	for _, declaration := range declarations {
 		_, identity, found := strings.Cut(declaration.Source, ":")
@@ -920,7 +925,22 @@ func validateSourceCollisions(declarations []dependency.Declaration) error {
 			continue
 		}
 		if previous, exists := seen[identity]; exists && previous != declaration.Source {
-			return namedError(cli.CodeVendorCollision, fmt.Sprintf("%s and %s derive the same native package name", migrate.DiagnosticToken(previous), migrate.DiagnosticToken(declaration.Source)), nil)
+			first, second := migrate.DiagnosticToken(previous), migrate.DiagnosticToken(declaration.Source)
+			fromFirst, fromSecond := mappedFrom[previous], mappedFrom[declaration.Source]
+			var remedy string
+			switch {
+			case fromFirst != "" && fromSecond != "":
+				remedy = fmt.Sprintf("revise the mapping for Tessl package %s or %s (for example with --map or --mapping-file) so the targets have distinct package names", migrate.DiagnosticToken(fromFirst), migrate.DiagnosticToken(fromSecond)) + retryWithRevisedMapping
+			case fromFirst != "" || fromSecond != "":
+				from := fromFirst
+				if from == "" {
+					from = fromSecond
+				}
+				remedy = fmt.Sprintf("revise the mapping for Tessl package %s to use a non-conflicting target (for example with --map or --mapping-file)", migrate.DiagnosticToken(from)) + retryWithRevisedMapping
+			default:
+				remedy = fmt.Sprintf("if you intend to remove one of the existing dependencies, preview uninstalling the full source %s or %s by passing both --dry-run and --project for the migration project to acr uninstall. After removing the intended dependency from that project, repeat the original migration invocation with the same options", first, second)
+			}
+			return recoveryError(cli.CodeVendorCollision, fmt.Sprintf("%s and %s derive the same native package name", first, second), remedy, nil)
 		}
 		seen[identity] = declaration.Source
 	}

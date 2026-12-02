@@ -76,11 +76,15 @@ The declaration is `source: vendor:<workspace>/<package>` with `requested: vendo
 
 A later `--map <workspace>/<package>=github:owner/repository[@REQUESTED]` may supersede the vendor source. ACR compares the normalized `(kind, id, activation, event, digest)` sets. It rewrites source ownership and removes the verified vendor tree only when those sets are equal; otherwise `effective_mismatch` exits `4` without writes.
 
+A `vendor_collision` names the conflicting destination or declarations. If the vendor destination contains different files, inspect it and move the existing tree aside before retrying. If a superseded tree changed before removal, save the edits elsewhere and restore the exact tree recorded in the lock before retrying. When a mapping would conflict with another incoming mapping or an existing dependency, revise the incoming mapping with `--map` or `--mapping-file` to use a non-conflicting target. Repeat the original migration invocation with the revised mapping and all other original options, including `--project` and `--vendor-unmapped` if supplied.
+
 Vendored dependencies remain visible in `acr list` and in a non-actionable section of `acr outdated`. `acr install`, targeted `acr update`, and `acr resume` refuse `vendor:` sources and direct the user back to migration. When a real upstream differs and `--map` cannot supersede the vendored package, `acr uninstall vendor:<workspace>/<package>` is the forward path: it prunes the dependency, realizes every covered agent, then removes the ACR-owned vendor tree through the recovery journal.
 
 ## Finalization and recovery
 
 Finalization removes only positive Tessl evidence: `.tessl/**`, `tessl.json`, declared `tessl__*` native artifacts, marked Markdown spans, exact Tessl structured hook elements, the canonical Tessl MCP server entry, and the Tessl-owned `.gitignore` block. Unrelated content is retained. `.agents/` is never removed because it contains the ACR lock and vendor tree.
+
+A `finalization_conflict` reports whether finalization stopped before applying edits, rolled back its recorded changes, or could not confirm rollback. After a refusal before edits or a confirmed rollback, review and reconcile the reported change, then preview the new plan with `acr migrate tessl --finalize --dry-run` and the original options. If rollback was not confirmed, preserve your edits and address the reported recovery issue in the owning project. Use any named journal as a reference only, then rerun finalization with the same options to retry recovery. A dry run does not recover a journal.
 
 ### Shared skill surface
 

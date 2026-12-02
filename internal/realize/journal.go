@@ -82,7 +82,7 @@ func (err *RecoveryConflictError) Error() string {
 		id = "<id>"
 	}
 	journal := path.Join(transactionDirectory, id)
-	return fmt.Sprintf("recovery_conflict: %s; reconcile %s and affected targets to the journal before-state or a verifiable journal after-state, then retry", err.Detail, journal)
+	return fmt.Sprintf("recovery_conflict: %s; use %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", err.Detail, journal)
 }
 
 func (err *RecoveryConflictError) Unwrap() error { return err.cause }

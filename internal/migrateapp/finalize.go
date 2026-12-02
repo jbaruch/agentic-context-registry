@@ -437,6 +437,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	// Build the registry.lock edit from the same exclusion snapshot that
 	// the transaction will apply, while holding the shared Git claim.
 	next := *state
+	const retryFinalization = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
 	err = realize.ApplyFileTransactionWithGitExclusion(ctx, projectDirectory, ledger, func(ledger realize.Ledger) ([]realize.FileTransactionEdit, error) {
 		project, err := realize.OpenProjectRoot(projectDirectory)
 		if err != nil {
@@ -444,7 +445,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 		}
 		defer project.Close()
 		if err := dependency.CheckRootStateFiles(project, before); err != nil {
-			return nil, namedError(cli.CodeFinalizationConflict, err.Error(), err)
+			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error()+"; finalization stopped before applying edits", retryFinalization, err)
 		}
 		encoded, err := realize.EncodeLedger(ledger)
 		if err != nil {
@@ -486,7 +487,12 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 	if err != nil {
 		var conflict *realize.FileTransactionConflictError
 		if errors.As(err, &conflict) {
-			return nil, namedError(cli.CodeFinalizationConflict, err.Error(), err)
+			remedy := retryFinalization
+			var incomplete *realize.IncompleteRecoveryError
+			if errors.As(err, &incomplete) {
+				remedy = fmt.Sprintf("preserve your edits and resolve the reported recovery issue in the owning project, using any journal at %s as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery", migrate.DiagnosticToken(incomplete.JournalDir))
+			}
+			return nil, recoveryError(cli.CodeFinalizationConflict, err.Error(), remedy, err)
 		}
 		return nil, err
 	}

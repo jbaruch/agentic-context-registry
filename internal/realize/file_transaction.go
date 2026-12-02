@@ -186,17 +186,17 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 		editRoot, editPath := locate(*edit)
 		current, err := snapshotJournalFile(editRoot, editPath)
 		if err != nil {
-			return &FileTransactionConflictError{Path: edit.Path, Err: err}
+			return fmt.Errorf("file transaction refused before applying edits: %w", &FileTransactionConflictError{Path: edit.Path, Err: err})
 		}
 		if edit.LinkTarget != "" && edit.BeforeMode == 0 {
 			edit.BeforeMode = uint32(current.mode.Perm())
 		}
 		if !matchesFileTransactionBefore(*edit, current) {
-			return &FileTransactionConflictError{Path: edit.Path}
+			return fmt.Errorf("file transaction refused before applying edits: %w", &FileTransactionConflictError{Path: edit.Path})
 		}
 		if edit.exclusionChange != nil {
 			if err := edit.exclusionChange.recheck(editRoot, editPath); err != nil {
-				return &FileTransactionConflictError{Path: edit.Path, Err: err}
+				return fmt.Errorf("file transaction refused before applying edits: %w", &FileTransactionConflictError{Path: edit.Path, Err: err})
 			}
 		}
 	}
