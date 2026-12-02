@@ -226,6 +226,46 @@ type PanicExit struct{ Code string }
 
 type Recovered struct{ Code string }
 
+type NestedReturn struct{ Code string }
+
+func NestedRecovery(always, optional chan int, local bool) NestedReturn {
+	state := "entry"
+	func() {
+		defer func() { recover() }()
+		func() {
+			select {
+			case <-always:
+				state = "first"
+				if local {
+					defer func() { _ = recover() }()
+				} else {
+					defer catchStop()
+				}
+				panic("stop")
+			case <-optional:
+				state = "second"
+				if local {
+					defer func() { recover() }()
+				}
+				panic("stop")
+			default:
+				state = "default"
+				defer func() {
+					if !local {
+						return
+					}
+					recover()
+				}()
+			}
+			panic("stop")
+		}()
+		state = "continued"
+	}()
+	return NestedReturn{Code: state}
+}
+
+func catchStop() bool { return recover() != nil }
+
 func RecoverDuringSend(ch chan int) Recovered {
 	out := make(chan bool, 1)
 	state := "entry"

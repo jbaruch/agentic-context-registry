@@ -60,7 +60,7 @@ type node struct {
 }
 type environment struct {
 	bindings map[types.Object]*node
-	// A panic can return from an inlined call whose defer ran on this path.
+	// Possible nearest recovering calls on the paths to this statement.
 	recoveryExits []*paths
 }
 
@@ -642,8 +642,7 @@ func (c *census) call(e *ast.CallExpr, env *environment, synchronous bool) *node
 		}
 	}
 	if id, ok := callee.(*ast.Ident); synchronous && ok && c.info.Uses[id] == types.Universe.Lookup("panic") {
-		// A deferred recovery returns from the function that installed it.
-		// Intervening calls do not resume after the panic.
+		// Each destination is the nearest recovering call on a possible path.
 		for _, exits := range env.recoveryExits {
 			*exits = append(*exits, copyEnv(env))
 		}
@@ -684,7 +683,7 @@ func (c *census) call(e *ast.CallExpr, env *environment, synchronous bool) *node
 
 // A deferred call can recover only in its own body. Keep a possible
 // recovery exit when the deferred function cannot be resolved.
-func (c *census) mayRecover(callee ast.Expr) bool {
+func (c *census) deferredRecovery(callee ast.Expr) recovery {
 	var body *ast.BlockStmt
 	switch fun := ast.Unparen(callee).(type) {
 	case *ast.FuncLit:
@@ -692,7 +691,7 @@ func (c *census) mayRecover(callee ast.Expr) bool {
 	case *ast.Ident:
 		switch obj := c.info.Uses[fun].(type) {
 		case *types.Builtin:
-			return false
+			return unrecovered
 		case *types.Func:
 			if decl := c.funcs[obj]; decl != nil {
 				body = decl.Body
@@ -704,7 +703,7 @@ func (c *census) mayRecover(callee ast.Expr) bool {
 		}
 	}
 	if body == nil {
-		return true
+		return maybeRecovered
 	}
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -714,7 +713,96 @@ func (c *census) mayRecover(callee ast.Expr) bool {
 		_, nested := n.(*ast.FuncLit)
 		return !found && !nested
 	})
-	return found
+	if !found {
+		return unrecovered
+	}
+	var exits recovery
+	fallthroughState := c.handlerFlow(body, unrecovered, &exits)
+	return fallthroughState | exits
+}
+
+type recovery uint8
+
+const (
+	unrecovered recovery = 1 << iota
+	recovered
+	maybeRecovered = recovered | unrecovered
+)
+
+// handlerFlow follows the pending panic through the handler's ordinary
+// statements. Early returns contribute to exits, separately from fallthrough.
+func (c *census) handlerFlow(n ast.Node, state recovery, exits *recovery) recovery {
+	if n == nil || state == 0 || *exits == maybeRecovered {
+		return state
+	}
+	switch n := n.(type) {
+	case *ast.BlockStmt:
+		for _, stmt := range n.List {
+			state = c.handlerFlow(stmt, state, exits)
+		}
+		return state
+	case *ast.IfStmt:
+		state = c.handlerFlow(n.Init, state, exits)
+		state = c.handlerFlow(n.Cond, state, exits)
+		if cond := c.info.Types[n.Cond].Value; cond != nil {
+			if constant.BoolVal(cond) {
+				return c.handlerFlow(n.Body, state, exits)
+			}
+			return c.handlerFlow(n.Else, state, exits)
+		}
+		yes := c.handlerFlow(n.Body, state, exits)
+		return yes | c.handlerFlow(n.Else, state, exits)
+	case *ast.ReturnStmt:
+		for _, expr := range n.Results {
+			state = c.handlerFlow(expr, state, exits)
+		}
+		*exits |= state
+		return 0
+	case *ast.ExprStmt:
+		return c.handlerFlow(n.X, state, exits)
+	case *ast.AssignStmt:
+		if n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
+			simple := true
+			for _, dst := range n.Lhs {
+				if _, ok := ast.Unparen(dst).(*ast.Ident); !ok {
+					simple = false
+				}
+			}
+			if simple {
+				for _, expr := range n.Rhs {
+					state = c.handlerFlow(expr, state, exits)
+				}
+				return state
+			}
+		}
+	case *ast.CallExpr:
+		if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
+			switch c.info.Uses[id] {
+			case types.Universe.Lookup("recover"):
+				return recovered
+			case types.Universe.Lookup("panic"):
+				*exits |= unrecovered
+				return 0
+			}
+		}
+	case *ast.ParenExpr:
+		return c.handlerFlow(n.X, state, exits)
+	case *ast.UnaryExpr:
+		if n.Op == token.NOT {
+			return c.handlerFlow(n.X, state, exits)
+		}
+	case *ast.BinaryExpr:
+		if (n.Op == token.EQL || n.Op == token.NEQ) && (c.info.Types[n.X].IsNil() || c.info.Types[n.Y].IsNil()) {
+			state = c.handlerFlow(n.X, state, exits)
+			return c.handlerFlow(n.Y, state, exits)
+		}
+	case *ast.BasicLit, *ast.Ident, *ast.EmptyStmt:
+		return state
+	}
+	// The body contains recover, but unmodeled control flow or an opaque
+	// operation can skip it or raise a new panic. Retain both destinations.
+	*exits = maybeRecovered
+	return 0
 }
 
 // convertFields follows corresponding fields of a type-checked conversion.
@@ -799,9 +887,13 @@ func joinExits(env *environment, exits paths) {
 	if len(exits) == 0 {
 		return
 	}
+	// Only continuing paths contribute recovery boundaries. Each path
+	// may have replaced the entry boundary with a nearer handler.
+	var continuation environment
 	for _, exit := range exits {
-		env.includeRecoveries(exit)
+		continuation.includeRecoveries(exit)
 	}
+	env.recoveryExits = continuation.recoveryExits
 	for obj := range env.bindings {
 		var merged *node
 		for _, exit := range exits {
@@ -999,13 +1091,22 @@ func (c *census) stmt(s ast.Stmt, env *environment) bool {
 		if c.call(s.Call, env, false) == nil {
 			return false
 		}
-		if c.returnExits == nil || slices.Contains(env.recoveryExits, c.returnExits) {
+		if c.returnExits == nil {
 			break
 		}
-		if !c.mayRecover(s.Call.Fun) {
-			return true
+		outcome := c.deferredRecovery(s.Call.Fun)
+		if outcome == recovered && c.jump.IsValid() {
+			// An untracked jump can skip registration.
+			outcome = maybeRecovered
 		}
-		env.recoveryExits = append(env.recoveryExits, c.returnExits)
+		switch outcome {
+		case recovered:
+			env.recoveryExits = []*paths{c.returnExits}
+		case maybeRecovered:
+			if !slices.Contains(env.recoveryExits, c.returnExits) {
+				env.recoveryExits = append(env.recoveryExits, c.returnExits)
+			}
+		}
 	case *ast.SendStmt:
 		return c.statementOperands(env, s.Chan, s.Value)
 	case *ast.IncDecStmt:

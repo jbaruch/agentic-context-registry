@@ -143,6 +143,27 @@ func TestSelectPanicExit(t *testing.T) {
 	}
 }
 
+func TestSelectNestedRecovery(t *testing.T) {
+	ready := make(chan int)
+	close(ready)
+	for _, test := range []struct {
+		always, optional chan int
+		local            bool
+		want             string
+	}{
+		{ready, nil, false, "continued"},
+		{ready, nil, true, "continued"},
+		{nil, ready, true, "continued"},
+		{nil, ready, false, "second"},
+		{nil, nil, true, "continued"},
+		{nil, nil, false, "default"},
+	} {
+		if got := selectflow.NestedRecovery(test.always, test.optional, test.local); got.Code != test.want {
+			t.Errorf("always=%t optional=%t local=%t: got %q, want %q", test.always != nil, test.optional != nil, test.local, got.Code, test.want)
+		}
+	}
+}
+
 func TestSelectCallbackBindings(t *testing.T) {
 	ready := make(chan int)
 	close(ready)
@@ -168,6 +189,7 @@ func TestSelectCensus(t *testing.T) {
 	}
 	labels := []string{"channel", "entry", "sent", "dispatch", "assigned", "send exit", "stopped", "break", "fall", "return", "early", "notice", "next", "once", "twice", "first", "second", "quiet", "ring", "continued", "default"}
 	want := map[string][]string{
+		"NestedReturn": {"continued", "default", "second"},
 		"CallbackRead": {"entry", "first"}, "HandlerExit": {"continued", "stopped"},
 		"AndTone": {"quiet", "ring"}, "OrTone": {"quiet", "ring"}, "Named": {"first", "second"},
 		"OperandRead": {"entry"}, "ReceiveRead": {"dispatch"}, "EarlierRead": {"entry"}, "SiblingRead": {"entry"}, "PanicExit": {"continued"}, "Recovered": {"ring"},
