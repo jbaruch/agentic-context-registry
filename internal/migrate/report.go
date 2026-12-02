@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -84,9 +85,10 @@ type PathRecord struct {
 	Reason string `json:"reason"`
 }
 
-// Blocker is one named reason finalization refused, with the remedy that
-// clears it. It is populated on the blocked path so exit 4 never requires
-// diffing two runs to learn which gate fired.
+// BlockerStaleReferenceScanFailed identifies a refusal before the scan could report results.
+const BlockerStaleReferenceScanFailed = "stale-reference-scan-failed"
+
+// Blocker names a finalization refusal and the remedy that clears it.
 type Blocker struct {
 	Code   string `json:"code"`
 	Path   string `json:"path,omitempty"`
@@ -262,9 +264,15 @@ func FormatCoexistenceText(report MigrationReport) string {
 		finalization = fmt.Sprintf("blocked (%d)", blocked)
 	}
 	finalizeMode := report.Mode == "finalize" || report.Mode == "finalized"
-	if finalizeMode {
+	scanFailed := finalizeMode && slices.ContainsFunc(report.Blockers, func(blocker Blocker) bool {
+		return blocker.Code == BlockerStaleReferenceScanFailed
+	})
+	switch {
+	case scanFailed:
+		builder.WriteString("Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n")
+	case finalizeMode:
 		fmt.Fprintf(&builder, "Tessl finalization %s. Removed: %d; retained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
-	} else {
+	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
 	}
 	if len(report.Packages) != 0 {
@@ -285,7 +293,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 			fmt.Fprintf(&builder, "  %s  %s  %s\n", DiagnosticToken(item.Source), DiagnosticToken(item.Destination), item.ContentHash)
 		}
 	}
-	if finalizeMode {
+	if finalizeMode && !scanFailed {
 		builder.WriteString("\nRemoved (rollback)\n")
 		for _, item := range report.Removed {
 			fmt.Fprintf(&builder, "  %s  %s  %s\n", item.Operation, DiagnosticToken(item.Path), item.Hash)
@@ -293,6 +301,8 @@ func FormatCoexistenceText(report MigrationReport) string {
 				fmt.Fprintf(&builder, "    replacement: %s\n", DiagnosticToken(item.Replacement))
 			}
 		}
+	}
+	if finalizeMode {
 		builder.WriteString("\nRetained Tessl output\n")
 		if len(report.Retained) == 0 {
 			builder.WriteString("  (none)\n")
@@ -323,6 +333,8 @@ func FormatCoexistenceText(report MigrationReport) string {
 				}
 			}
 		}
+	}
+	if finalizeMode && !scanFailed {
 		builder.WriteString("\nStale tracked references\n")
 		if len(report.StaleReferences) == 0 {
 			builder.WriteString("  (none)\n")

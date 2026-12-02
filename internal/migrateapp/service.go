@@ -433,6 +433,17 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if err != nil {
 			return report, err
 		}
+		report.StaleReferences, err = findStaleReferences(projectDirectory, report.Removed)
+		if err != nil {
+			report.Removed = []migrate.RemovalRecord{}
+			report.Reanchored = []migrate.ReanchoredTarget{}
+			report.StaleReferences = []migrate.StaleReference{}
+			return refuse(migrate.Blocker{
+				Code:   migrate.BlockerStaleReferenceScanFailed,
+				Detail: "the stale-reference scan did not complete",
+				Remedy: "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run' with the same options",
+			}, err)
+		}
 		report.Reanchored = reanchored
 		addTransactionNotes(&report, exclusionNotes)
 		if excludes {
@@ -440,10 +451,6 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				Code: "git-exclusion", Path: ".git/info/exclude",
 				Detail: "finalization updates the local Git exclusion block in the same transaction",
 			})
-		}
-		report.StaleReferences, err = findStaleReferences(projectDirectory, report.Removed)
-		if err != nil {
-			return report, err
 		}
 		if options.DryRun {
 			migrate.SortMigrationReport(&report)

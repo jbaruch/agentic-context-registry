@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -620,23 +621,367 @@ func TestSurvivingAgentsIgnorePropagatesReadFailure(t *testing.T) {
 }
 
 func TestStaleReferenceScanPropagatesTrackedReadFailure(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("skipping permission test when running as root")
+	}
 	root := t.TempDir()
 	tracked := filepath.Join(root, "notes.md")
 	if err := os.WriteFile(tracked, []byte("references .tessl/state\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitCommitFixture(t, root)
-	original := readFinalizationFile
-	readFinalizationFile = func(filename string) ([]byte, error) {
-		if filename == tracked {
-			return nil, &os.PathError{Op: "read", Path: filename, Err: fs.ErrPermission}
-		}
-		return os.ReadFile(filename)
+	if err := os.Chmod(tracked, 0o000); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { readFinalizationFile = original })
+	t.Cleanup(func() {
+		if err := os.Chmod(tracked, 0o644); err != nil {
+			t.Errorf("restore permissions on %q to 0644: %v", tracked, err)
+		}
+	})
 	_, err := findStaleReferences(root, nil)
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("tracked read error = %v", err)
+	}
+}
+
+func TestStaleReferenceScanSkipsTrackedLargeFile(t *testing.T) {
+	root := t.TempDir()
+	// A file larger than 32 MiB that contains a stale reference in its first line;
+	// the scan must skip it rather than aborting finalization.
+	large := make([]byte, 33<<20)
+	copy(large, []byte("references .tessl/state\n"))
+	if err := os.WriteFile(filepath.Join(root, "large.bin"), large, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A normal file that also contains a stale reference — it must still be found.
+	if err := os.WriteFile(filepath.Join(root, "normal.md"), []byte("references .tessl/state\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCommitFixture(t, root)
+	stale, err := findStaleReferences(root, nil)
+	if err != nil {
+		t.Fatalf("large tracked file aborted scan: %v", err)
+	}
+	for _, ref := range stale {
+		if ref.Path == "large.bin" {
+			t.Fatalf("large binary file was not skipped: %#v", ref)
+		}
+	}
+	found := false
+	for _, ref := range stale {
+		if ref.Path == "normal.md" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("normal stale reference was not reported; got %#v", stale)
+	}
+}
+
+func TestStaleReferenceScanAcceptsOrdinaryLongLines(t *testing.T) {
+	root := t.TempDir()
+	prefix := `{"description":"` + strings.Repeat("x", 32<<20)
+	withReference := prefix + ` .tessl/plugins/example-agent"}`
+	writeProjectFile(t, root, "matching.json", withReference+"\n")
+	writeProjectFile(t, root, "ordinary.json", prefix+`"}`+"\n")
+	gitCommitFixture(t, root)
+
+	got, err := findStaleReferences(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d stale references, want one", len(got))
+	}
+	if got[0].Path != "matching.json" || got[0].Line != 1 || got[0].Text != withReference {
+		t.Fatalf("got %q line %d (%d bytes), want matching.json line 1 with exact text (%d bytes)",
+			got[0].Path, got[0].Line, len(got[0].Text), len(withReference))
+	}
+}
+
+func TestStaleReferenceScanPreservesFragmentBoundariesAndMatchRules(t *testing.T) {
+	root := t.TempDir()
+	const old = "tessl__example/long-package-name"
+	const other = "tessl__example/second"
+	markerSplit := strings.Repeat("x", staleScanFragmentSize-len(".te")) + ".tessl/state\r"
+	replacementSplit := other + " and " + strings.Repeat("x", staleScanFragmentSize-len(other+" and ")-len(old)+3) + old + "\r"
+	excluded := ".tessl/state " + strings.Repeat("x", staleScanFragmentSize-len(".tessl/state tessl mcp")) + "tessl mcp start"
+	last := "notes about " + other
+	writeProjectFile(t, root, "notes.md", strings.Join([]string{markerSplit, replacementSplit, excluded, ".te", "ssl/state", last}, "\n"))
+	gitCommitFixture(t, root)
+
+	got, err := findStaleReferences(root, []migrate.RemovalRecord{
+		{ID: "example/long-package-name", Replacement: "acr__a"},
+		{ID: "example/second", Replacement: "acr__z"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []migrate.StaleReference{
+		{Path: "notes.md", Line: 1, Text: markerSplit},
+		{Path: "notes.md", Line: 2, Text: replacementSplit, Replacement: "acr__a"},
+		{Path: "notes.md", Line: 6, Text: last, Replacement: "acr__z"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %d references, want %d with exact lines, text and replacements", len(got), len(want))
+	}
+}
+
+func TestStaleReferenceScanDiscardsMatchesAfterLateNUL(t *testing.T) {
+	root := t.TempDir()
+	writeProjectFile(t, root, "binary.bin", ".tessl/state\n"+strings.Repeat("x", staleScanFragmentSize)+"\x00")
+	writeProjectFile(t, root, "ordinary.md", ".tessl/state\n")
+	gitCommitFixture(t, root)
+
+	got, err := findStaleReferences(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []migrate.StaleReference{{Path: "ordinary.md", Line: 1, Text: ".tessl/state"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want only the nonbinary file's match", got)
+	}
+}
+
+type staleReadFault struct{ err error }
+
+func (fault staleReadFault) Read([]byte) (int, error) { return 0, fault.err }
+
+func TestStaleReferenceScanDrainsAfterLateNULAndReturnsReadError(t *testing.T) {
+	content := strings.NewReader(".tessl/state\n" + strings.Repeat("x", staleScanFragmentSize) + "\x00\n")
+	readErr := errors.New("injected read failure")
+	got, err := scanTrackedFile("notes.bin", nil, func(_ string, consume func(io.ReadSeeker) error) (bool, error) {
+		return false, consume(struct {
+			io.Reader
+			io.Seeker
+		}{io.MultiReader(content, staleReadFault{readErr}), content})
+	})
+	if got != nil || !errors.Is(err, readErr) {
+		t.Fatalf("binary scan returned %d matches, error %v, want read error", len(got), err)
+	}
+}
+
+type staleReadWithFault struct {
+	io.ReadSeeker
+	fault error
+}
+
+func (reader staleReadWithFault) Read(p []byte) (int, error) {
+	n, err := reader.ReadSeeker.Read(p)
+	if n > 0 && err == nil {
+		return n, reader.fault
+	}
+	return n, err
+}
+
+func TestStaleReferenceScanPreservesPendingBinaryReadError(t *testing.T) {
+	content := strings.NewReader(".tessl/state\n\x00\ntrailing bytes")
+	readErr := errors.New("injected read failure alongside data")
+	got, err := scanTrackedFile("notes.bin", nil, func(_ string, consume func(io.ReadSeeker) error) (bool, error) {
+		return false, consume(staleReadWithFault{content, readErr})
+	})
+	if got != nil || !errors.Is(err, readErr) || !strings.Contains(err.Error(), `read tracked file "notes.bin" for stale-reference report`) {
+		t.Fatalf("binary scan returned %d matches, error %v, want tracked-file diagnostic wrapping %v", len(got), err, readErr)
+	}
+}
+
+func TestStaleReferenceScanPropagatesCloseFault(t *testing.T) {
+	for _, disappear := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disappearance=%t", disappear), func(t *testing.T) {
+			root := t.TempDir()
+			const path = "notes.bin"
+			writeProjectFile(t, root, path, ".tessl/state\n"+strings.Repeat("x", staleScanFragmentSize)+"\x00")
+			snapshot, err := adapter.NewRootSnapshot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := snapshot.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+
+			closeErr := errors.New("injected close failure")
+			got, err := scanTrackedFile(path, nil, func(path string, consume func(io.ReadSeeker) error) (bool, error) {
+				skip, consumeErr := snapshot.ReadRegularFile(path, func(file io.ReadSeeker) error {
+					if err := consume(file); err != nil {
+						return err
+					}
+					if disappear {
+						return os.Remove(filepath.Join(root, path))
+					}
+					return nil
+				})
+				// Fault the close result at the migration boundary. The adapter tests
+				// independently inject the same fault into the actual handle close.
+				return skip, errors.Join(consumeErr, closeErr)
+			})
+			if got != nil || !errors.Is(err, closeErr) || errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("binary scan returned %d matches, error %v, want close error", len(got), err)
+			}
+			if disappear && !strings.Contains(err.Error(), `"notes.bin" was removed while being read`) {
+				t.Fatalf("scan error = %v, want retry joined with close error", err)
+			}
+		})
+	}
+}
+
+func TestStaleReferenceScanSkipsRemovedTrackedFile(t *testing.T) {
+	root := t.TempDir()
+	writeProjectFile(t, root, "missing.md", ".tessl/state\n")
+	writeProjectFile(t, root, "ordinary.md", ".tessl/state\n")
+	gitCommitFixture(t, root)
+	if err := os.Remove(filepath.Join(root, "missing.md")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findStaleReferences(root, nil)
+	if err != nil || len(got) != 1 || got[0].Path != "ordinary.md" {
+		t.Fatalf("scan returned %#v, %v, want only the present file's match", got, err)
+	}
+}
+
+func TestFinalizeScanErrorPreventsApply(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("skipping permission test when running as root")
+	}
+	root := writeCodexRuleConsumerWithGit(t, "")
+	const relative = "notes.md"
+	writeFile(t, root, relative, []byte(".tessl/state\n"), 0o644)
+	ctx := context.Background()
+	service := newService(vendorPanicRemote{})
+	if _, err := service.Migrate(ctx, root, Options{VendorUnmapped: true}); err != nil {
+		t.Fatal(err)
+	}
+	generated := readProjectFile(t, root, "AGENTS.md")
+	writeProjectFile(t, root, "AGENTS.md", generated+"## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md follow the [instructions](.tessl/RULES.md)\n")
+	if _, err := service.Migrate(ctx, root, Options{VendorUnmapped: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Leave the shared host untracked so demoting it also plans an exclusion edit.
+	runGitFixture(t, root, "add", "tessl.json", ".tessl", ".agents", "agents.yaml", relative)
+	runGitFixture(t, root, "commit", "-qm", "recovery inputs")
+
+	before := hashTreeWithModes(t, root)
+	const exclude = ".git/info/exclude"
+	excludePath := filepath.Join(root, exclude)
+	excludeBefore, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludeInfo, err := os.Stat(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, edited := false, false
+	setFinalizationHooks(t, realize.FileTransactionHooks{
+		TransactionID: func() (string, error) {
+			staged = true
+			return "finalize-scan-permission", nil
+		},
+		BeforeEdit: func(int, realize.FileTransactionEdit) error {
+			edited = true
+			return nil
+		},
+	})
+	preview, err := service.Migrate(ctx, root, Options{Finalize: true, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.FinalizationReady || preview.Wrote || len(preview.Removed) == 0 ||
+		len(preview.Reanchored) != 1 || preview.Reanchored[0].Path != "AGENTS.md" ||
+		len(preview.StaleReferences) != 1 || preview.StaleReferences[0].Path != relative {
+		t.Fatalf("readable preview did not plan a removal and reanchor or report the reference: ready=%t, wrote=%t, removed=%d, reanchored=%v, references=%v", preview.FinalizationReady, preview.Wrote, len(preview.Removed), preview.Reanchored, preview.StaleReferences)
+	}
+	if !hasNote(preview.Notes, "git-exclusion") {
+		t.Fatalf("readable preview did not plan a Git exclusion edit: %v", preview.Notes)
+	}
+
+	t.Run("unreadable", func(t *testing.T) {
+		filename := filepath.Join(root, relative)
+		if err := os.Chmod(filename, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(filename, 0o644); err != nil {
+				t.Errorf("restore permissions on %s: %v", relative, err)
+			}
+		})
+		const diagnostic = `read tracked file "notes.md" for stale-reference report`
+		const blockerCode = "stale-reference-scan-failed"
+		const remedy = "resolve the reported read or stability problem, then retry 'acr migrate tessl --finalize --dry-run' with the same options"
+		_, scanErr := service.Migrate(ctx, root, Options{Finalize: true})
+		if !errors.Is(scanErr, fs.ErrPermission) || !strings.Contains(scanErr.Error(), diagnostic) {
+			t.Errorf("finalization error = %v, want original scan permission failure", scanErr)
+		}
+		app := &Application{service: service}
+		for _, mode := range []string{"preview", "apply"} {
+			for _, format := range []string{"text", "json"} {
+				t.Run(mode+"/"+format, func(t *testing.T) {
+					args := []string{"migrate", "tessl", "--project", root, "--finalize", "--non-interactive"}
+					dryRun := mode == "preview"
+					if dryRun {
+						args = append(args, "--dry-run")
+					}
+					if format == "json" {
+						args = append(args, "--json")
+					}
+					stdout, stderr, exit := runCLI(t, app, args...)
+					if exit != cli.ExitOperational || stdout != "" {
+						t.Fatalf("exit=%d, stdout=%.300q, stderr=%.500q", exit, stdout, stderr)
+					}
+					if format == "text" {
+						message, report, _ := strings.Cut(stderr, "\n")
+						if !strings.Contains(message, diagnostic) ||
+							!strings.HasPrefix(report, "Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n") ||
+							!strings.Contains(report, blockerCode) || !strings.Contains(report, "remedy: "+remedy) ||
+							strings.Contains(report, "Removed:") || strings.Contains(report, "Removed (rollback)") ||
+							strings.Contains(report, "Stale tracked references") || strings.Contains(report, "finalization updates the local Git exclusion block") {
+							t.Fatalf("inaccurate text refusal report: %.1500s", stderr)
+						}
+						return
+					}
+					var failure struct {
+						OK     *bool                   `json:"ok"`
+						Error  cli.Error               `json:"error"`
+						Result migrate.MigrationReport `json:"result"`
+					}
+					if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
+						t.Fatalf("decode CLI error: %v: %.500q", err, stderr)
+					}
+					if failure.OK == nil || *failure.OK || failure.Error.Code != "migrate_failed" || !strings.Contains(failure.Error.Message, diagnostic) {
+						t.Fatalf("inaccurate JSON error: %.500s", stderr)
+					}
+					report := failure.Result
+					if report.SchemaVersion != migrate.MigrationReportSchemaVersion || report.Mode != "finalize" || report.DryRun != dryRun ||
+						report.FinalizationReady || report.Wrote ||
+						report.Removed == nil || len(report.Removed) != 0 || report.Reanchored == nil || len(report.Reanchored) != 0 ||
+						report.StaleReferences == nil || len(report.StaleReferences) != 0 ||
+						len(report.Blockers) != 1 || report.Blockers[0].Code != blockerCode || report.Blockers[0].Detail == "" || report.Blockers[0].Remedy != remedy {
+						t.Fatalf("inaccurate JSON refusal: ready=%t, wrote=%t, mode=%s, dryRun=%t, schema=%d, removals=%v, reanchors=%v, staleReferences=%v, blockers=%v", report.FinalizationReady, report.Wrote, report.Mode, report.DryRun, report.SchemaVersion, report.Removed, report.Reanchored, report.StaleReferences, report.Blockers)
+					}
+					if hasNote(report.Notes, "git-exclusion") {
+						t.Errorf("refusal published a planned Git exclusion edit: %v", report.Notes)
+					}
+				})
+			}
+		}
+	})
+	if staged || edited {
+		t.Errorf("finalization transaction staged=%t, edited=%t, want neither", staged, edited)
+	}
+	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+		t.Fatal("failed stale-reference scan changed the project")
+	}
+	excludeAfter, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludeAfterInfo, err := os.Stat(excludePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(excludeBefore, excludeAfter) || excludeInfo.Mode() != excludeAfterInfo.Mode() {
+		t.Fatal("failed stale-reference scan changed the Git exclusion file")
 	}
 }
 
@@ -1082,24 +1427,37 @@ func TestFinalizationConflictOutput(t *testing.T) {
 				target := filepath.Join(root, test.path)
 				confirmed := test.name == "confirmed rollback"
 				incomplete := test.name == "incomplete rollback"
+				preflight := !confirmed && !incomplete
 				var before map[string]string
-				if confirmed {
+				if !incomplete {
 					before = hashTree(t, root)
 				}
 				hooks := realize.FileTransactionHooks{TransactionID: func() (string, error) { return "finalize-remedy", nil }}
-				if !confirmed && !incomplete {
-					// The stale-reference scan runs after removal planning, but
-					// before finalization checks dependency state and edit fingerprints.
-					original := readFinalizationFile
-					t.Cleanup(func() { readFinalizationFile = original })
-					readFinalizationFile = func(filename string) ([]byte, error) {
-						if filename == filepath.Join(root, "notes.md") {
-							if err := os.WriteFile(target, []byte(changed), 0o644); err != nil {
-								return nil, err
-							}
-						}
-						return original(filename)
+				var injectionLog string
+				if preflight {
+					git, err := exec.LookPath("git")
+					if err != nil {
+						t.Fatal(err)
 					}
+					shim := t.TempDir()
+					injectionLog = filepath.Join(shim, "injection.log")
+					// The stale scan lists tracked files after planning and before
+					// both preflights. The earlier tracking query adds path arguments.
+					writeFile(t, shim, "git", []byte(`#!/bin/bash
+set -euo pipefail
+if [[ . -ef "$ACR_TEST_FINALIZE_ROOT" && $# -eq 2 && $1 == ls-files && $2 == -z ]]; then
+  printf '%s\n' started >> "$ACR_TEST_FINALIZE_LOG"
+  printf '%s' "$ACR_TEST_FINALIZE_CONTENT" > "$ACR_TEST_FINALIZE_TARGET"
+  printf '%s\n' completed >> "$ACR_TEST_FINALIZE_LOG"
+fi
+exec "$ACR_TEST_FINALIZE_GIT" "$@"
+`), 0o700)
+					t.Setenv("ACR_TEST_FINALIZE_GIT", git)
+					t.Setenv("ACR_TEST_FINALIZE_ROOT", root)
+					t.Setenv("ACR_TEST_FINALIZE_TARGET", target)
+					t.Setenv("ACR_TEST_FINALIZE_CONTENT", changed)
+					t.Setenv("ACR_TEST_FINALIZE_LOG", injectionLog)
+					t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 				} else {
 					hooks.BeforeEdit = func(_ int, edit realize.FileTransactionEdit) error {
 						if edit.Path == test.path {
@@ -1118,6 +1476,12 @@ func TestFinalizationConflictOutput(t *testing.T) {
 					args = append(args, "--json")
 				}
 				stdout, stderr, exit := runCLI(t, app, args...)
+				if preflight {
+					got, err := os.ReadFile(injectionLog)
+					if err != nil || string(got) != "started\ncompleted\n" {
+						t.Fatalf("expected one completed fixture edit at the stale scan, log=%q, error=%v, exit=%d, stderr=%q", got, err, exit, stderr)
+					}
+				}
 				if exit != cli.ExitConflict || stdout != "" {
 					t.Fatalf("exit=%d, stdout=%q, stderr=%q", exit, stdout, stderr)
 				}
@@ -1158,6 +1522,14 @@ func TestFinalizationConflictOutput(t *testing.T) {
 					}
 				} else if got, err := os.ReadFile(target); err != nil || string(got) != changed {
 					t.Fatalf("concurrent edit at %s = %q, %v", test.path, got, err)
+				}
+				if preflight {
+					after := hashTree(t, root)
+					delete(before, test.path)
+					delete(after, test.path)
+					if !mapsEqual(before, after) {
+						t.Fatal("preflight refusal changed fixture files beyond the injected edit")
+					}
 				}
 				_, err := os.Stat(filepath.Join(root, journal))
 				if (incomplete && err != nil) || (!incomplete && !errors.Is(err, fs.ErrNotExist)) {
