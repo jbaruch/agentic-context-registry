@@ -199,20 +199,13 @@ func sessionStartHook(t *testing.T, settings []byte) (string, []string) {
 }
 
 // Claude substitutes known path placeholders as strings, then directly spawns
-// command when args is present. No shell parses or appends exec-form arguments.
-// The shell branch models legacy settings with no args; it cannot mask the
-// quoted-executable ENOENT reproduced in #103.
+// the command. No shell parses or appends exec-form arguments.
 func assertProbeRuns(t *testing.T, project, command string, args, wantArgs []string) {
 	t.Helper()
 	command = strings.ReplaceAll(command, "${CLAUDE_PROJECT_DIR}", project)
 	directory := t.TempDir()
 	var output bytes.Buffer
-	var process *exec.Cmd
-	if args == nil {
-		process = exec.Command("/bin/sh", "-c", command)
-	} else {
-		process = exec.Command(command, args...)
-	}
+	process := exec.Command(command, args...)
 	process.Dir = directory
 	process.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project)
 	process.Stdout, process.Stderr = &output, &output
