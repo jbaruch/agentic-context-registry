@@ -97,16 +97,17 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 	defer gzipReader.Close()
 	var archive io.Reader = gzipReader
 	var limit *io.LimitedReader
+	var npmPaths manifest.DistributionPaths
 	if scheme == SchemeNPM {
 		// Count headers and padding too, including metadata hidden by archive/tar.
 		limit = &io.LimitedReader{R: gzipReader, N: maxExtractedBytes + 1}
 		archive = limit
+		npmPaths = make(manifest.DistributionPaths)
 	}
 	tarReader := tar.NewReader(archive)
 	rootName := ""
 	seen := make(map[string]struct{})
 	var skippedTrees []string
-	var npmFiles []string
 	var extractedBytes int64
 	entries := 0
 	selectedManifest := false
@@ -206,6 +207,11 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 			}
 			relative = within
 		}
+		if scheme == SchemeNPM {
+			if err := npmPaths.Add(relative, header.Typeflag == tar.TypeDir); err != nil {
+				return manifest.ConsumerError(err)
+			}
+		}
 		target := filepath.Join(destination, filepath.FromSlash(relative))
 		switch header.Typeflag {
 		case tar.TypeDir:
@@ -213,9 +219,6 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 				return fmt.Errorf("create package directory %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if limit != nil {
-				npmFiles = append(npmFiles, relative)
-			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return fmt.Errorf("create parent for package file %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
 			}
@@ -244,9 +247,6 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		return fmt.Errorf("downloaded archive is missing the selected plugin manifest %s. Retry with a commit or release that contains a regular file at plugins/<selector>/%s. Use the full selector from your install command in place of <selector>", cli.DiagnosticToken(selectedRoot+"/"+manifest.Filename), manifest.Filename)
 	}
 	if limit != nil {
-		if err := manifest.ValidateDistributionPaths(npmFiles); err != nil {
-			return manifest.ConsumerError(err)
-		}
 		// Finish the gzip checksum and permit only tar's zero padding.
 		var padding [4096]byte
 		for {

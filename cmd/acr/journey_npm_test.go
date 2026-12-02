@@ -331,6 +331,40 @@ func TestCLINPMLongNativeNameJourney(t *testing.T) {
 	}
 }
 
+func TestCLINPMPortablePackageLayout(t *testing.T) {
+	for _, order := range []string{"parent first", "child first"} {
+		t.Run(order, func(t *testing.T) {
+			npm := newJourneyNPMRegistry(t)
+			project := newJourneyProject(t, nil)
+			project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+
+			// The guide file already implies a references directory.
+			seed := func(version, parent string) {
+				files := journeyNPMFiles(journeyNPMName, version, "ordinary guide\n")
+				files = append(files, journeyFile{path: parent})
+				if order == "parent first" {
+					slices.Reverse(files)
+				}
+				npm.seed(version, journeyPlainArchive(t, "package", files))
+			}
+			seed("1.0.0", "skills/advocate/references/")
+			project.run(0, "install", journeyNPMSource)
+			project.run(0, "realize")
+			assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "ordinary guide\n", 0o644)
+			settled := project.snapshot()
+
+			for _, parent := range []string{"skills/advocate/References/", "skills/advocate/references"} {
+				seed("1.1.0", parent)
+				result := project.run(1, "update", journeyNPMSource)
+				if !strings.Contains(result.stderr, "under canonical normalization and Unicode full case folding") {
+					t.Fatalf("update with parent %q: %s", parent, result.stderr)
+				}
+				project.assertUnchanged(settled, "refused update with parent "+parent)
+			}
+		})
+	}
+}
+
 func TestCLINPMVerificationFailuresPreserveProject(t *testing.T) {
 	npm := newJourneyNPMRegistry(t)
 	project := newJourneyProject(t, nil)

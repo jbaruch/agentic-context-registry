@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -246,44 +247,51 @@ func CheckRootLicense(name string, modeOf func(string) (fs.FileMode, error)) (bo
 func ValidateDistributionPaths(paths []string) error {
 	ordered := append([]string(nil), paths...)
 	sort.Strings(ordered)
-	fold := cases.Fold()
-	type occupant struct {
-		name      string
-		directory bool
+	occupied := make(DistributionPaths)
+	for _, leaf := range slices.Compact(ordered) {
+		if err := occupied.Add(leaf, false); err != nil {
+			return err
+		}
 	}
-	occupied := map[string]occupant{}
-	previous := ""
-	for i, leaf := range ordered {
-		if i > 0 && leaf == previous {
-			continue
-		}
-		previous = leaf
-		invalid := func(reason string) error {
-			return &ValidationErrors{Issues: []ValidationError{{Code: CodeInvalidPath, Field: leaf,
-				Message: fmt.Sprintf("distribution path %q %s; rename the conflicting or unsafe source path and update its declarations before retrying", leaf, reason)}}}
-		}
-		if err := tarball.ValidateName(leaf); err != nil {
-			return invalid(err.Error())
-		}
-		for name, directory := leaf, false; name != "."; name, directory = path.Dir(name), true {
-			// Go's simple-fold tables cover case pairs newer than x/text's tables.
-			simple := strings.Map(func(r rune) rune {
-				representative := r
-				for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-					if next < representative {
-						representative = next
-					}
+	return nil
+}
+
+type distributionEntry struct {
+	name      string
+	directory bool
+}
+
+// DistributionPaths tracks the portable spelling and type of each path in a package.
+type DistributionPaths map[string]distributionEntry
+
+// Add checks an entry and its implicit parent directories against earlier entries.
+func (occupied DistributionPaths) Add(leaf string, directory bool) error {
+	invalid := func(reason string) error {
+		return &ValidationErrors{Issues: []ValidationError{{Code: CodeInvalidPath, Field: leaf,
+			Message: fmt.Sprintf("distribution path %q %s; rename the conflicting or unsafe source path and update its declarations before retrying", leaf, reason)}}}
+	}
+	if err := tarball.ValidateName(leaf); err != nil {
+		return invalid(err.Error())
+	}
+	fold := cases.Fold()
+	for name := leaf; name != "."; name, directory = path.Dir(name), true {
+		// Go's simple-fold tables cover case pairs newer than x/text's tables.
+		simple := strings.Map(func(r rune) rune {
+			representative := r
+			for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+				if next < representative {
+					representative = next
 				}
-				return representative
-			}, norm.NFD.String(name))
-			key := norm.NFC.String(fold.String(simple))
-			if other, exists := occupied[key]; exists {
-				if other.name != name || other.directory != directory {
-					return invalid(fmt.Sprintf("occupies %q, which conflicts with %q under canonical normalization and Unicode full case folding (including file/directory occupancy)", name, other.name))
-				}
-			} else {
-				occupied[key] = occupant{name, directory}
 			}
+			return representative
+		}, norm.NFD.String(name))
+		key := norm.NFC.String(fold.String(simple))
+		if other, exists := occupied[key]; exists {
+			if other.name != name || other.directory != directory {
+				return invalid(fmt.Sprintf("occupies %q, which conflicts with %q under canonical normalization and Unicode full case folding (including file/directory occupancy)", name, other.name))
+			}
+		} else {
+			occupied[key] = distributionEntry{name, directory}
 		}
 	}
 	return nil

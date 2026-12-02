@@ -167,6 +167,10 @@ func journeyPlainArchive(t *testing.T, root string, files []journeyFile) []byte 
 	t.Helper()
 	entries := []ffaTarEntry{{name: root + "/", kind: tar.TypeDir, mode: 0o755}}
 	for _, file := range files {
+		if strings.HasSuffix(file.path, "/") {
+			entries = append(entries, ffaTarEntry{name: root + "/" + file.path, kind: tar.TypeDir, mode: 0o755})
+			continue
+		}
 		mode := int64(0o644)
 		if file.executable {
 			mode = 0o755
