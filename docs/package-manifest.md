@@ -51,6 +51,8 @@ Antigravity delivers startup context as `injectSteps` and Stop blocks as `decisi
 
 Package authors target [Claude Code’s command-hook contract](https://code.claude.com/docs/en/hooks), restricted to the six neutral events above. Adapters translate it in realized output; package hooks do not detect the agent to select a response shape.
 
+Hook files are executed directly — the agent spawns the executable without a shell wrapper. A script hook must carry a valid shebang line (e.g. `#!/bin/bash`) and have executable permission (`0755`); without an interpreter declaration the kernel cannot determine how to run it, and there is no shell fallback. A compiled or native executable may also be used in place of a script.
+
 Stdin is one JSON object. Common fields are `hook_event_name` (the Claude event spelling), `session_id`, `transcript_path` (possibly null), and `cwd` (the session directory). Agents may add fields. Event fields are:
 
 | Neutral event | `hook_event_name` | Event fields |

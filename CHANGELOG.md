@@ -252,6 +252,12 @@ The first release carrying the 0.3.0 changes below. The `v0.3.0` tag was pushed,
 
 ## 0.1.5 — 2026-09-08
 
+### Changed
+
+- Bump the `claude-code` adapter to `1.0.3`. Its rendered `.claude/settings.json` hook command changed with the exec-form fix below, and [`docs/adapters.md`](docs/adapters.md) makes an adapter's own output change a `Descriptor.Version` bump while the boundary stays `1`. `codex` and `cursor` are unchanged at `1.0.2`.
+
+- Bump the `codex` and `cursor` adapters to `1.0.2` and the shared-skill compiler to `3`. Their skill output changed with the reference-rebasing fix below, and [`docs/adapters.md`](docs/adapters.md) makes an adapter's own output change a `Descriptor.Version` bump rather than a boundary bump; the adapter/coordinator API those implementations are compiled against is unchanged, so the boundary stays `1`.
+
 ### Fixed
 
 - Rebase bundled references inside emphasized Markdown code spans (#104), including the published blog-writer tone guide line that remained at its package-root path after migration. Ordinary `*`, `**`, `***` and underscore emphasis before a code span preserves the reference start, while filenames, URLs, quoted argument interiors and foreign Tessl identities retain their bytes. Normal realization replaces previously generated content. The combined unpublished #103/#104 candidate uses Claude adapter `1.0.3`, Codex and Cursor `1.0.2`, and shared-skill compiler `3`; the adapter boundary remains `1`.
