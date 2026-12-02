@@ -1290,6 +1290,55 @@ func TestVersionOverrideAndReceiptBinding(t *testing.T) {
 	}
 }
 
+func TestDeterministicPublisherPermissions(t *testing.T) {
+	const sourcePath = ".github/workflows/publish.yml"
+	const originalPermissions = "permissions:\n  contents: write\n  pull-requests: write\n"
+	for _, tc := range []struct {
+		name, permissions string
+		refuse            bool
+	}{
+		{name: "implicit"},
+		{name: "contents-write", permissions: "permissions:\n  contents: write\n"},
+		{name: "both-write", permissions: originalPermissions},
+		{name: "pull-requests-only", permissions: "permissions:\n  pull-requests: write\n", refuse: true},
+		{name: "empty-map", permissions: "permissions: {}\n", refuse: true},
+		{name: "contents-read", permissions: "permissions:\n  contents: read\n", refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := fixture(t)
+			source := strings.Replace(fixturePublisher, originalPermissions, tc.permissions, 1)
+			put(t, root, sourcePath, source+independentTestJob, 0o644)
+			if tc.refuse {
+				before := treeAt(t, root)
+				opts.DryRun = true
+				report, err := Convert(opts)
+				want := Blocker{Path: sourcePath, Reason: "unsupported Tessl workflow/review policy: explicit publication permissions must include contents: write"}
+				if err == nil || report.Wrote || !slices.Contains(report.Blockers, want) {
+					t.Fatalf("want permissions refusal, got wrote=%v blockers=%+v err=%v", report.Wrote, report.Blockers, err)
+				}
+				if !matches(before, treeAt(t, root)) {
+					t.Fatal("refusal changed source")
+				}
+				absent(t, root, publishWorkflowPath)
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+				return
+			}
+			report, err := Convert(opts)
+			if err != nil || !report.Wrote {
+				t.Fatalf("expected conversion, got wrote=%v blockers=%+v err=%v", report.Wrote, report.Blockers, err)
+			}
+			if got := read(t, root, publishWorkflowPath); !strings.Contains(got, "\npermissions:\n  contents: write\njobs:\n") {
+				t.Fatalf("unexpected generated publisher permissions: %s", got)
+			}
+			header, _, _ := strings.Cut(source, "  publish:\n")
+			if got := read(t, root, sourcePath); got != header+independentTestJob {
+				t.Fatalf("retained workflow changed: %s", got)
+			}
+		})
+	}
+}
+
 func TestRefuseUnsupportedBeforeWrites(t *testing.T) {
 	cases := []struct{ name, path, body string }{
 		{"configuration", "plugins/orbit/skills/check/custom.py", "open('tessl.json', 'w').write(data)\n"},
