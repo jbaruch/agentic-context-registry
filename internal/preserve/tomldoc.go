@@ -116,8 +116,11 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 				}
 			} else if current != nil && len(path) == 3 && path[0] == "hooks" && path[1] == current.location.container[1] && path[2] == "hooks" {
 				// [[hooks.E.hooks]] — nested sub-table still belongs to the current group.
-				exprEnd := int(expression.Raw.Offset + expression.Raw.Length)
-				current.end = tomlLineEnd(content, exprEnd)
+				// ArrayTable nodes carry no Raw span of their own (see lastTOMLKeyEnd);
+				// use the parsed key offset and the header line end, the same approach
+				// used for the parent [[hooks.E]] header above.
+				keyOffset := firstTOMLKeyOffset(expression)
+				current.end = tomlLineEnd(content, tomlLineStart(content, keyOffset))
 			} else {
 				// Any other array-table header ends the current group.
 				finish()

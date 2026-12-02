@@ -62,6 +62,68 @@ func TestTOMLPreservesValidForeignArrayTablesAndTablesAfterNativeHooks(t *testin
 	}
 }
 
+// TestTOMLNativeHookGroupEmptyFinalHandlerSpan is the regression test for the
+// parser span bug in PR #303: go-toml ArrayTable nodes have no Raw range, so
+// an empty final [[hooks.E.hooks]] entry set current.end to offset 0 (the
+// Raw.Offset default), shrinking an otherwise valid group span and exposing its
+// key/value pairs to the outer parser as unmasked duplicate table headers.
+//
+// The fixture has a populated handler (with key/value pairs), an empty final
+// handler (no body), and a following unrelated [tools] table.  The test checks
+// exact group-span bytes, compilation round-trip, and malformed-input refusal.
+func TestTOMLNativeHookGroupEmptyFinalHandlerSpan(t *testing.T) {
+	t.Parallel()
+
+	// A populated [[hooks.Stop.hooks]] followed by an empty [[hooks.Stop.hooks]]
+	// and an unrelated [tools] table.  The group span must cover all four lines
+	// of the two nested sub-tables (through the end of the empty header line)
+	// but must not absorb [tools].
+	content := "[[hooks.Stop]]\n" +
+		"[[hooks.Stop.hooks]]\n" +
+		"type = \"command\"\n" +
+		"command = \"x\"\n" +
+		"[[hooks.Stop.hooks]]\n" +
+		"[tools]\n" +
+		"web_search = true\n"
+
+	// Exact byte check: the group must contain both nested sub-table headers and
+	// the populated handler's body, and must end before [tools].
+	groups, err := scanNativeTOMLHookGroups("config.toml", []byte(content))
+	if err != nil {
+		t.Fatalf("scanNativeTOMLHookGroups error: %v", err)
+	}
+	if len(groups) != 1 {
+		t.Fatalf("got %d groups, want 1", len(groups))
+	}
+	group := groups[0]
+	span := string(content[group.start:group.end])
+	for _, want := range []string{"[[hooks.Stop]]", "[[hooks.Stop.hooks]]", "type = \"command\"", "command = \"x\""} {
+		if !bytes.Contains([]byte(span), []byte(want)) {
+			t.Errorf("group span missing %q; span =\n%q", want, span)
+		}
+	}
+	if bytes.Contains([]byte(span), []byte("[tools]")) {
+		t.Errorf("group span must not include [tools]; span =\n%q", span)
+	}
+
+	// Full compilation: foreign [tools] table must be preserved beside the managed hook.
+	compiled, err := compileObservedTOML([]byte(content))
+	if err != nil {
+		t.Fatalf("valid TOML with empty final handler refused: %v", err)
+	}
+	got := compiled.Candidate.Content
+	for _, want := range []string{"web_search = true", "command = \"echo ready\""} {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Errorf("compiled output missing %q:\n%s", want, got)
+		}
+	}
+
+	// Malformed-input refusal: invalid TOML must be rejected.
+	if _, err := scanNativeTOMLHookGroups("config.toml", []byte("[[hooks.Stop\n")); err == nil {
+		t.Fatal("scanNativeTOMLHookGroups accepted invalid TOML")
+	}
+}
+
 func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 	t.Parallel()
 
