@@ -117,9 +117,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			return cli.Result{Message: migrate.FormatText(report), Value: report}, nil
 		}
 		return cli.Result{}, &cli.Error{
-			ExitCode: cli.ExitOperational,
-			Code:     "not_implemented",
-			Message:  "acr migrate tessl apply is not implemented yet; rerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2",
+			ExitCode:   cli.ExitOperational,
+			Code:       "not_implemented",
+			Message:    "acr migrate tessl apply is not implemented yet; rerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2",
+			Actionable: true,
 		}
 	}
 	fileMappings, err := readMappingFile(invocation.ProjectDirectory, invocation.MappingFile)
