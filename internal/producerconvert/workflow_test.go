@@ -21,7 +21,7 @@ func TestStandalonePublishAndIndependentJobs(t *testing.T) {
 	if err != nil || !strings.Contains(string(commented), comment+independentTestJob) {
 		t.Fatalf("lost independent job comment: %s %v", commented, err)
 	}
-	if !strings.Contains(publishWorkflow, "push:\n    tags: ['v*']") || !strings.Contains(publishWorkflow, "path: .") || !strings.Contains(publishWorkflow, "acr-version: v0.1.6") || !strings.Contains(publishWorkflow, "@d3bc96b33b42293aecd1702c04aa94513a3dab1b") {
+	if !strings.Contains(publishWorkflow, "push:\n    tags: ['v*']") || !strings.Contains(publishWorkflow, "path: .") || !strings.Contains(publishWorkflow, "acr-version: v0.7.0") || !strings.Contains(publishWorkflow, "@d3bc96b33b42293aecd1702c04aa94513a3dab1b") {
 		t.Fatal("generated publication contract lost explicit pin, version or path")
 	}
 }

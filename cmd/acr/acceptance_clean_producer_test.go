@@ -286,7 +286,7 @@ func TestAcceptanceCleanRootPackageThroughAllAdapters(t *testing.T) {
 	assertFileBody(t, root, "skills/light/NOTICE", acceptanceNotice)
 	assertFileBody(t, root, "skills/probe/SKILL.md", acceptanceProbeSkill)
 	workflow := readProjectFile(t, &journeyProject{root: root}, ".github/workflows/acr-publish.yml")
-	for _, want := range []string{"tags: ['v*']", "publish-package.yml@d3bc96b33b42293aecd1702c04aa94513a3dab1b", "path: .", "acr-version: v0.1.6"} {
+	for _, want := range []string{"tags: ['v*']", "publish-package.yml@d3bc96b33b42293aecd1702c04aa94513a3dab1b", "path: .", "acr-version: v0.7.0"} {
 		if !strings.Contains(workflow, want) {
 			t.Fatalf("tag workflow lacks %q:\n%s", want, workflow)
 		}
