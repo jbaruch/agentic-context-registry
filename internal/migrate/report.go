@@ -210,6 +210,7 @@ type CoexistenceNote struct {
 	Tessl     string   `json:"tessl,omitempty"`
 	ACR       string   `json:"acr,omitempty"`
 	Detail    string   `json:"detail,omitempty"`
+	Remedy    string   `json:"remedy,omitempty"`
 	Paths     []string `json:"paths,omitempty"`
 }
 
@@ -394,6 +395,9 @@ func FormatCoexistenceText(report MigrationReport) string {
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
 		fmt.Fprintf(&builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
+		if note.Remedy != "" {
+			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
+		}
 	}
 	return builder.String()
 }

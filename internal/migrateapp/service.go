@@ -1256,7 +1256,12 @@ func addFinalizationNotes(report *migrate.MigrationReport, inventory migrate.Rep
 			}
 			if artifact.Classification == "ambiguous" || artifact.Classification == "unsupported" {
 				code := artifact.Classification
-				report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: code, Path: pkg.TesslIdentity + "/" + artifact.Kind + "/" + artifact.ID})
+				report.Notes = append(report.Notes, migrate.CoexistenceNote{
+					Code:   code,
+					Path:   pkg.TesslIdentity + "/" + artifact.Kind + "/" + artifact.ID,
+					Detail: artifact.Reason,
+					Remedy: artifact.Remedy,
+				})
 			}
 		}
 	}
