@@ -370,6 +370,10 @@ func TestRebaseEmphasizedCodeReferences(t *testing.T) {
 			t.Errorf("rebased %q = %q, want %q", in, got, want)
 		}
 		for _, lookalike := range []string{
+			"~~`" + form + "`~~",
+			"~`" + form + "`~",
+			"##`" + form + "`##",
+			"#`" + form + "`#",
 			"archive**`" + form + "`**",
 			"café__`" + form + "`__",
 			"https://example.test/**`" + form + "`**",
