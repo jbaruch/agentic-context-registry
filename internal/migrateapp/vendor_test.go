@@ -367,6 +367,49 @@ func TestMapSupersedesVendor(t *testing.T) {
 	}
 }
 
+func TestSupersededVendorChangedBeforeRemovalOutput(t *testing.T) {
+	root := writeUnmappedConsumer(t)
+	initial, err := newService(vendorPanicRemote{}).Migrate(context.Background(), root, Options{VendorUnmapped: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const source = "vendor:example/orphan"
+	const destination = ".agents/vendor/example/orphan"
+	// The old tree has already passed locked materialization. Introduce an
+	// edit before the second hash, which gates removal of the equivalent tree.
+	writeEdit := func() {
+		writeFile(t, root, destination+"/notes.txt", []byte("Local notes.\n"), 0o644)
+	}
+	writeEdit()
+	found, err := dependency.HashVendorTree(filepath.Join(root, destination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := hashTreeWithModes(t, root)
+	if err := os.Remove(filepath.Join(root, destination, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	original := hashVendorTree
+	t.Cleanup(func() { hashVendorTree = original })
+	hashVendorTree = func(path string) (string, error) {
+		writeEdit()
+		return original(path)
+	}
+	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
+	app := &Application{service: newService(remote), fallback: cli.UnavailableApplication{}}
+	const remedy = `save your edits to ".agents/vendor/example/orphan" elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl' with the same options`
+	message := fmt.Sprintf("refuse to remove modified %s: expected %s, found %s; %s", source, initial.Lock.Dependencies[0].ContentHash, found, remedy)
+	args := []string{"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/orphan=github:example/orphan@latest", "--json"}
+	stdout, stderr, exit := runCLI(t, app, args...)
+	want := fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q,\"remedy\":%q}}\n", cli.CodeVendorCollision, message, remedy)
+	if exit != cli.ExitConflict || stdout != "" || stderr != want {
+		t.Fatalf("supersede conflict: exit=%d, stdout=%q, stderr=%q", exit, stdout, stderr)
+	}
+	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+		t.Fatal("supersede refusal did not preserve the edited tree and project state")
+	}
+}
+
 func TestMapSupersedeRemovalFailureRestoresPreviousState(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -1115,6 +1158,12 @@ func TestFinalizeRejectsConcurrentTesslDrift(t *testing.T) {
 			if !errors.As(err, &migrationErr) || migrationErr.Code != "finalization_conflict" {
 				t.Fatalf("concurrent drift error = %v", err)
 			}
+			var conflict *realize.FileTransactionConflictError
+			if !errors.As(err, &conflict) || !migrationErr.Actionable ||
+				!strings.Contains(migrationErr.Message, "the transaction's recorded changes were rolled back") ||
+				!strings.Contains(migrationErr.Remedy, "acr migrate tessl --finalize --dry-run") {
+				t.Fatalf("confirmed rollback lost its cause or remedy: %#v", migrationErr)
+			}
 			if !injected {
 				t.Fatal("drift hook did not run")
 			}
@@ -1122,6 +1171,120 @@ func TestFinalizeRejectsConcurrentTesslDrift(t *testing.T) {
 				t.Fatalf("concurrent drift was not fully rolled back: before=%v after=%v", before, after)
 			}
 		})
+	}
+}
+
+func TestFinalizationConflictOutput(t *testing.T) {
+	const journal = ".agents/.acr-transactions/finalize-remedy"
+	const changed = "concurrent edit\n"
+	const preview = "review and reconcile the reported change, then preview with 'acr migrate tessl --finalize --dry-run' and your original options before retrying finalization"
+	const retry = `preserve your edits and resolve the reported recovery issue in the owning project, using any journal at "` + journal + `" as a reference only, then rerun 'acr migrate tessl --finalize' with the same options to retry recovery`
+	for _, test := range []struct {
+		name   string
+		path   string
+		status string
+		remedy string
+	}{
+		{name: "dependency state preflight", path: dependency.ProjectFilename, status: "finalization stopped before applying edits", remedy: preview},
+		{name: "transaction preflight", path: "tessl.json", status: "file transaction refused before applying edits", remedy: preview},
+		{name: "confirmed rollback", path: "tessl.json", status: "the transaction's recorded changes were rolled back", remedy: preview},
+		{name: "incomplete rollback", path: "tessl.json", status: `automatic rollback was not confirmed for journal "` + journal + `"`, remedy: retry},
+	} {
+		for _, format := range []string{"text", "json"} {
+			t.Run(test.name+"/"+format, func(t *testing.T) {
+				root := writeUnmappedConsumer(t)
+				service := newService(vendorPanicRemote{})
+				if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, root, "notes.md", []byte("Retained.\n"), 0o644)
+				gitCommitFixture(t, root)
+				target := filepath.Join(root, test.path)
+				confirmed := test.name == "confirmed rollback"
+				incomplete := test.name == "incomplete rollback"
+				var before map[string]string
+				if confirmed {
+					before = hashTree(t, root)
+				}
+				hooks := realize.FileTransactionHooks{TransactionID: func() (string, error) { return "finalize-remedy", nil }}
+				if !confirmed && !incomplete {
+					// The stale-reference scan runs after removal planning, but
+					// before finalization checks dependency state and edit fingerprints.
+					original := readFinalizationFile
+					t.Cleanup(func() { readFinalizationFile = original })
+					readFinalizationFile = func(filename string) ([]byte, error) {
+						if filename == filepath.Join(root, "notes.md") {
+							if err := os.WriteFile(target, []byte(changed), 0o644); err != nil {
+								return nil, err
+							}
+						}
+						return original(filename)
+					}
+				} else {
+					hooks.BeforeEdit = func(_ int, edit realize.FileTransactionEdit) error {
+						if edit.Path == test.path {
+							if confirmed {
+								return os.Remove(target)
+							}
+							return os.WriteFile(target, []byte(changed), 0o644)
+						}
+						return nil
+					}
+				}
+				setFinalizationHooks(t, hooks)
+				app := &Application{service: service, fallback: cli.UnavailableApplication{}}
+				args := []string{"migrate", "tessl", "--project", root, "--finalize", "--non-interactive"}
+				if format == "json" {
+					args = append(args, "--json")
+				}
+				stdout, stderr, exit := runCLI(t, app, args...)
+				if exit != cli.ExitConflict || stdout != "" {
+					t.Fatalf("exit=%d, stdout=%q, stderr=%q", exit, stdout, stderr)
+				}
+				var message string
+				if format == "json" {
+					var failure struct {
+						Error  cli.Error               `json:"error"`
+						Result migrate.MigrationReport `json:"result"`
+					}
+					if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
+						t.Fatalf("decode CLI error: %v: %q", err, stderr)
+					}
+					if failure.Error.Code != cli.CodeFinalizationConflict || failure.Error.Remedy != test.remedy {
+						t.Fatalf("wrong finalization conflict guidance: %#v", failure.Error)
+					}
+					report := failure.Result
+					if report.FinalizationReady || report.Wrote || len(report.Removed) != 0 || len(report.Reanchored) != 0 ||
+						len(report.Blockers) != 1 || report.Blockers[0].Remedy != failure.Error.Remedy {
+						t.Fatalf("finalization conflict report disagrees with the refusal: %#v", report)
+					}
+					message = failure.Error.Message
+				} else {
+					var report string
+					message, report, _ = strings.Cut(stderr, "\n")
+					if !strings.HasPrefix(message, "acr migrate: ") ||
+						!strings.Contains(report, "\n    remedy: "+test.remedy+"\n") {
+						t.Fatalf("wrong finalization conflict guidance: %s", stderr)
+					}
+				}
+				if !strings.Contains(message, test.status) || !strings.Contains(message, test.path) ||
+					strings.Contains(message, "were rolled back") != confirmed ||
+					(incomplete && strings.Contains(stderr, "--dry-run")) {
+					t.Fatalf("wrong finalization conflict message or retry: %s", stderr)
+				}
+				if confirmed {
+					if after := hashTree(t, root); !mapsEqual(before, after) {
+						t.Fatal("concurrent drift was not fully rolled back")
+					}
+				} else if got, err := os.ReadFile(target); err != nil || string(got) != changed {
+					t.Fatalf("concurrent edit at %s = %q, %v", test.path, got, err)
+				}
+				_, err := os.Stat(filepath.Join(root, journal))
+				if (incomplete && err != nil) || (!incomplete && !errors.Is(err, fs.ErrNotExist)) {
+					t.Fatalf("journal state at %s: %v", journal, err)
+				}
+			})
+		}
 	}
 }
 
@@ -1371,16 +1534,63 @@ func TestFinalizeSecondRunWithPartialTesslStateBlocks(t *testing.T) {
 	}
 }
 
-func TestVendorCollisionWithGithubName(t *testing.T) {
+func TestVendorDeclarationCollisionOutput(t *testing.T) {
 	t.Parallel()
-	declarations := []dependency.Declaration{
-		{Source: "github:example/orphan", Requested: "latest"},
-		{Source: "vendor:example/orphan", Requested: "vendored"},
+	const diagnostic = `"github:example/orphan" and "vendor:example/orphan" derive the same native package name`
+	for _, test := range []struct {
+		name     string
+		retained bool
+		remedy   string
+	}{
+		{name: "incoming mappings", remedy: `change the mapping for Tessl package "example/alpha" or "example/orphan" (for example with --map) so the targets have distinct package names, then rerun 'acr migrate tessl' with the revised mappings`},
+		{name: "retained dependency", retained: true, remedy: `change the mapping for Tessl package "example/orphan" to a different package name, or run acr uninstall "github:example/orphan" only if you intend to remove that existing dependency, then rerun 'acr migrate tessl'`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
+			app := &Application{service: newService(remote), fallback: cli.UnavailableApplication{}}
+			root := writeUnmappedConsumer(t)
+			var mappingArgs []string
+			if test.retained {
+				_, stderr, exit := runCLI(t, app, "migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/orphan=github:example/orphan@latest")
+				if exit != cli.ExitSuccess || stderr != "" {
+					t.Fatalf("seed existing declaration: exit=%d, stderr=%q", exit, stderr)
+				}
+			} else {
+				root = verify8Round3WriteTwoPackageConsumer(t)
+				mappingArgs = []string{"--map", "example/alpha=github:example/orphan@latest"}
+			}
+			before := hashTreeWithModes(t, root)
+			args := append([]string{"migrate", "tessl", "--vendor-unmapped", "--project", root, "--non-interactive"}, mappingArgs...)
+			assertMigrationFailureOutput(t, app, args, cli.CodeVendorCollision, diagnostic+"; "+test.remedy, test.remedy, cli.ExitConflict)
+			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+				t.Fatal("declaration collision changed the project")
+			}
+		})
 	}
-	err := validateSourceCollisions(declarations)
-	var migrationErr *Error
-	if !errors.As(err, &migrationErr) || migrationErr.Code != "vendor_collision" {
-		t.Fatalf("collision error = %v", err)
+}
+
+func TestVendorDestinationCollisionOutput(t *testing.T) {
+	t.Parallel()
+	root := writeUnmappedConsumer(t)
+	const destination = ".agents/vendor/example/orphan"
+	writeFile(t, root, destination+"/rules/always.md", []byte("Different.\n"), 0o644)
+	before := hashTreeWithModes(t, root)
+	app := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
+	const remedy = "inspect the named vendor tree and move it aside to preserve its contents, then rerun 'acr migrate tessl' with the same options"
+	diagnostic := fmt.Sprintf("vendor destination %q already exists with different content", destination)
+	args := []string{"migrate", "tessl", "--vendor-unmapped", "--project", root, "--non-interactive"}
+	assertMigrationFailureOutput(t, app, args, cli.CodeVendorCollision, diagnostic+"; "+remedy, remedy, cli.ExitConflict)
+	if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+		t.Fatal("vendor destination collision changed the project")
+	}
+	if err := os.Rename(filepath.Join(root, destination), filepath.Join(root, "saved-tree")); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, exit := runCLI(t, app, args...); exit != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("migration after moving the tree aside: exit=%d, stderr=%q", exit, stderr)
+	}
+	if saved, err := os.ReadFile(filepath.Join(root, "saved-tree/rules/always.md")); err != nil || string(saved) != "Different.\n" {
+		t.Fatalf("saved tree = %q, %v", saved, err)
 	}
 }
 

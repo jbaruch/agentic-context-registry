@@ -121,10 +121,10 @@ func injections() []injection {
 			names: []string{"documented refusal codes mismatch", "surprise_code"},
 		},
 		{
-			name: "misspelled named error code",
+			name: "misspelled recovery error code",
 			file: "internal/migrateapp/service.go",
 			rewrite: func(content string) string {
-				return strings.Replace(content, `namedError("vendor_collision",`, `namedError("vendor_collison",`, 1)
+				return strings.Replace(content, `return nil, recoveryError(cli.CodeVendorCollision,`, `return nil, recoveryError("vendor_collison",`, 1)
 			},
 			pkg:   "./internal/cli",
 			test:  "TestMachineReadableCodeRegistriesMatchDocs",
