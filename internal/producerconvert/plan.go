@@ -266,14 +266,31 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			return plan, err
 		}
 	}
-	// Rebase only skill-tree references: these are the paths native adapters
-	// materialize across all three agents. References to standalone rules/hooks
-	// lack that native path contract and are refused instead of guessed.
+	// Outside an exact Markdown mention, only skill trees have a native path
+	// contract across all three agents.
 	files := map[string]string{}
-	roots := []string{".tessl/plugins/" + plan.Report.SourcePackage + "/"}
+	inlineFiles := map[string]string{}
+	installed := ".tessl/plugins/" + plan.Report.SourcePackage + "/"
+	addFile := func(name string, skillFile bool) {
+		target := path.Join(selected, name)
+		for _, spelling := range []string{name, target, installed + name} {
+			if skillFile {
+				files[spelling] = target
+			}
+			if previous, exists := inlineFiles[spelling]; exists && previous != target {
+				inlineFiles[spelling] = "" // No unique destination for this spelling.
+			} else {
+				inlineFiles[spelling] = target
+			}
+		}
+	}
+	roots := []string{installed}
 	for _, artifact := range artifactRecords(original) {
 		if artifact.Kind != "skill" {
 			roots = append(roots, artifact.Path, path.Join(selected, artifact.Path))
+			if mappingErr == nil {
+				addFile(artifact.Path, false)
+			}
 		}
 	}
 	for _, skill := range original.Artifacts.Skills {
@@ -285,10 +302,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	for _, name := range published {
 		for _, skill := range original.Artifacts.Skills {
 			if strings.HasPrefix(name, skill.Path+"/") {
-				target := path.Join(selected, name)
-				files[name] = target
-				files[target] = target
-				files[".tessl/plugins/"+plan.Report.SourcePackage+"/"+name] = target
+				addFile(name, true)
 			}
 		}
 	}
@@ -352,8 +366,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					if selected != "." {
 						relative = strings.TrimPrefix(full, selected+"/")
 					}
-					files[relative], files[full] = full, full
-					files[".tessl/plugins/"+plan.Report.SourcePackage+"/"+relative] = full
+					addFile(relative, true)
 					published = append(published, full)
 				}
 			}
@@ -408,7 +421,14 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			content = bytes.Clone(content)
 			mask(content[include.start:include.end])
 		}
-		next, e := packageref.RewriteFiles(content, files, roots)
+		var next []byte
+		var e error
+		if state.Mode&0o111 == 0 && semanticScope(name) == "instructions" {
+			// Instruction edits can change offsets. Parse the bytes we will rewrite.
+			next, e = packageref.RewriteMarkdownFiles(content, files, roots, markdownFileRanges(content), inlineFiles)
+		} else {
+			next, e = packageref.RewriteFiles(content, files, roots)
+		}
 		if e != nil {
 			plan.block(name, e.Error())
 			continue

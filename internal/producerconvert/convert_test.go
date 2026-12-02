@@ -237,6 +237,492 @@ func TestCleanNestedPlanApplyAndRerun(t *testing.T) {
 	absent(t, root, transactionPath)
 }
 
+func TestDeclaredMarkdownPathsPreviewAndApply(t *testing.T) {
+	root, opts := fixture(t)
+	const plugin = "plugins/orbit/"
+	const rule = "rules/context.md"
+	const pipeRule = "|rules/pipe.md"
+	const escapedSkillFile = `skills/check/a\|b.txt`
+	const spaceSkillFile = "skills/check/present file.txt"
+	const foldedRule = "rules/folded.md"
+	const docs = plugin + "skills/check/reference.md"
+	const unchanged = plugin + "skills/check/unchanged.md"
+	put(t, root, plugin+".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/inspect","skills/check"],"rules":{"context":{"rules":"rules/context.md"},"pipe":{"rules":"|rules/pipe.md"},"folded":{"rules":" rules/folded.md"}}}`, 0o644)
+	for _, name := range []string{rule, pipeRule, " " + foldedRule} {
+		put(t, root, plugin+name, "---\nalwaysApply: true\n---\n# Context\n", 0o644)
+	}
+	put(t, root, plugin+"skills/check/a|b.txt", "fixed data\n", 0o644)
+	put(t, root, plugin+spaceSkillFile, "space-bearing file\n", 0o640)
+	const table = "| Reference | Note |\r\n| --- | --- |\r\n"
+	const keep = "Keep **`" + plugin + rule + "`**.\r\n" +
+		"Also keep `https://example.test/" + rule + "`, `other/" + rule + "`, and `" + rule + ".bak`.\r\n" +
+		"Keep prefix=https://example.test/`" + rule + "` and prefix=https://example.test/`.tessl/plugins/upstream/orbit/rules/missing.md`.\r\n" +
+		"Example: `cat other/" + rule + "`.\r\n\r\n" +
+		"Also keep [scheme](//example.test/`" + rule + "`) and [angle](<https://example.test/view `" + rule + "`>).\r\n" +
+		"Keep [relative](assets/`skills/check/check.sh`) and [owned-looking](skills/check/check.sh`suffix).\r\n" +
+		"Keep [a reference][asset] and ![a picture](assets/`" + rule + "`).\r\n\r\n" +
+		"[asset]: assets/`" + rule + "`\r\n\r\n" +
+		"Example: ``echo\r\n`" + rule + "` ``.\r\n\r\n" +
+		"Example: `cat\r\nskills/check/check.sh`.\r\n\r\n" +
+		"> Example: ``cat\r\n> skills/check/check.sh\r\n> ``.\r\n\r\n" +
+		"Keep ``\n" + plugin + rule + " `` and `` " + plugin + rule + "\r\n``.\r\n\r\n" +
+		table + "| `" + plugin + "\\" + pipeRule + "` | unchanged |\r\n"
+	const beforeDoc = "Résumé: (`` " + rule + " ``) and `.tessl/plugins/upstream/orbit/" + rule + "`.\r\n\r\n" +
+		"> Read ```" + rule + "``` for details.\r\n\r\n" +
+		"See [`" + rule + "`](assets/`" + rule + "`) and [data](skills/check/data.txt).\r\n\r\n" +
+		"Before [*fragment*](skills/check/data.txt#entry \"Keep this title\") and [encoded](<skills/check/data.txt#part%20one#tail>) after.\r\n" +
+		"Read `` " + spaceSkillFile + " ``.\r\n\r\n" + keep
+	const structuralBefore = "See [site](https://example.test/)—`" + rule + "` and <https://example.test/>—`" + rule + "`.\r\n\r\n" +
+		"See prefix=https://example.test/[`" + rule + "`](assets/note.md)—`" + rule + "`.\r\n" +
+		"See ![https://example.test/](assets/note.md)—`" + rule + "`.\r\n" +
+		"See prefix=https://example.test/`part end`/`" + rule + "` and `https://example.test/`/`" + rule + "`.\r\n\r\n" +
+		"Read ``\n" + rule + " `` here.\n\n" +
+		"Read ``\r\n" + foldedRule + "`` here.\r\n\r\n" +
+		"> - Read ``\r\n>   " + rule + " `` and `` " + rule + "\r\n>   `` here.\r\n\r\n" +
+		table + "| `.tessl/plugins/upstream/orbit/\\" + pipeRule + "` | installed alias |\r\n" +
+		"| [`\\" + pipeRule + "`](assets/note.md) | relative alias |\r\n" +
+		"| `.tessl/plugins/upstream/orbit/" + escapedSkillFile + "` | installed alias |\r\n" +
+		"|prefix=https://example.test/|`" + rule + "`|\r\n\r\n"
+	const afterDoc = "Résumé: (`` " + plugin + rule + " ``) and `" + plugin + rule + "`.\r\n\r\n" +
+		"> Read ```" + plugin + rule + "``` for details.\r\n\r\n" +
+		"See [`" + plugin + rule + "`](assets/`" + rule + "`) and [data](" + plugin + "skills/check/data.txt).\r\n\r\n" +
+		"Before [*fragment*](" + plugin + "skills/check/data.txt#entry \"Keep this title\") and [encoded](<" + plugin + "skills/check/data.txt#part%20one#tail>) after.\r\n" +
+		"Read `` " + plugin + spaceSkillFile + " ``.\r\n\r\n" + keep
+	const structuralAfter = "See [site](https://example.test/)—`" + plugin + rule + "` and <https://example.test/>—`" + plugin + rule + "`.\r\n\r\n" +
+		"See prefix=https://example.test/[`" + plugin + rule + "`](assets/note.md)—`" + plugin + rule + "`.\r\n" +
+		"See ![https://example.test/](assets/note.md)—`" + plugin + rule + "`.\r\n" +
+		"See prefix=https://example.test/`part end`/`" + plugin + rule + "` and `https://example.test/`/`" + plugin + rule + "`.\r\n\r\n" +
+		"Read ``\n" + plugin + rule + " `` here.\n\n" +
+		"Read ``" + plugin + "\r\n" + foldedRule + "`` here.\r\n\r\n" +
+		"> - Read ``\r\n>   " + plugin + rule + " `` and `` " + plugin + rule + "\r\n>   `` here.\r\n\r\n" +
+		table + "| `" + plugin + "\\" + pipeRule + "` | installed alias |\r\n" +
+		"| [`" + plugin + "\\" + pipeRule + "`](assets/note.md) | relative alias |\r\n" +
+		"| `" + plugin + escapedSkillFile + "` | installed alias |\r\n" +
+		"|prefix=https://example.test/|`" + plugin + rule + "`|\r\n\r\n"
+	put(t, root, docs, structuralBefore+beforeDoc, 0o640)
+	put(t, root, unchanged, keep, 0o644)
+	before := treeAt(t, root)
+	opts.DryRun = true
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+		t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+	}
+	absent(t, root, ReceiptPath)
+	absent(t, root, transactionPath)
+	for _, path := range []string{plugin + "skills/check/data.txt", plugin + spaceSkillFile} {
+		if !slices.Contains(preview.PublishedFiles, path) {
+			t.Fatalf("mapped target %q missing from publication inventory", path)
+		}
+	}
+	found := false
+	for _, change := range preview.Changes {
+		switch change.Path {
+		case unchanged:
+			t.Fatalf("identity mapping was scheduled for a write: %+v", change)
+		case docs:
+			if change.After != structuralAfter+afterDoc {
+				t.Fatalf("preview changed bytes outside a path prefix: %q", change.After)
+			}
+			found = change.Operation == "modify" && change.Before == structuralBefore+beforeDoc && change.BeforeMode == 0o640 && change.AfterMode == 0o640
+		}
+	}
+	if !found {
+		t.Fatal("preview did not preserve the original bytes around each path")
+	}
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) || !slices.Equal(preview.PublishedFiles, applied.PublishedFiles) {
+		t.Fatalf("apply did not match preview: %+v, %v", applied.Blockers, err)
+	}
+	after := treeAt(t, root)
+	if string(after[docs].Content) != structuralAfter+afterDoc || after[docs].Mode != 0o640 || !reflect.DeepEqual(after[unchanged], before[unchanged]) {
+		t.Fatal("applied Markdown differs from the expected bytes or modes")
+	}
+	absent(t, root, transactionPath)
+}
+
+func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
+	root, opts := fixture(t)
+	const path = "skills/check/a`b.txt"
+	const mapped = "plugins/orbit/" + path
+	const doc = "plugins/orbit/skills/check/reference.md"
+	const fileBody = "sample data\n"
+	const prefix = "Résumé: [*data*]("
+	const suffix = " \"Keep this title\")—``" + mapped + "``.\r\n" +
+		"Keep [identity](<" + mapped + ">), [fragment](" + path + "#entry), and [external](https://example.test/" + path + ").\r\n" +
+		"Contact reviewer.team+check@example.test or see https://example.test/guide.\r\n"
+	const input = prefix + path + suffix
+	const want = prefix + mapped + suffix
+	put(t, root, mapped, fileBody, 0o640)
+	put(t, root, doc, input, 0o640)
+	before := treeAt(t, root)
+
+	opts.DryRun = true
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+		t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+	}
+	absent(t, root, ReceiptPath)
+	absent(t, root, transactionPath)
+	i := slices.IndexFunc(preview.Changes, func(change Change) bool { return change.Path == doc })
+	if i < 0 {
+		t.Fatalf("preview left the link destination %q stale, want %q", path, mapped)
+	}
+	if change := preview.Changes[i]; change.Before != input || change.After != want || change.BeforeMode != 0o640 || change.AfterMode != 0o640 {
+		t.Fatalf("preview did not change only the exact link destination: %+v", change)
+	}
+
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+		t.Fatalf("apply did not match preview: %+v, %v", applied.Blockers, err)
+	}
+	after := treeAt(t, root)
+	if file := after[doc]; string(file.Content) != want || file.Mode != 0o640 {
+		t.Fatalf("applied Markdown bytes or mode differ: %q, %o", file.Content, file.Mode)
+	}
+	if file := after[mapped]; string(file.Content) != fileBody || file.Mode != 0o640 {
+		t.Fatalf("mapped file is missing or differs: %q, %o", file.Content, file.Mode)
+	}
+	absent(t, root, transactionPath)
+}
+
+func TestMarkdownInlineURLBoundaries(t *testing.T) {
+	const plugin = "plugins/orbit/"
+	const rule = "rules/context.md"
+	const identity = plugin + "skills/check/data.txt"
+	const docs = plugin + "skills/check/reference.md"
+	const ruleBody = "---\nalwaysApply: true\n---\n# Context\n"
+	maxGFMHost := "www." + strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 59)
+	type referenceForm struct {
+		name, body string
+		ignored    bool
+	}
+	forms := []referenceForm{
+		{"ipv6", "https://[2001:db8::1]/`%s`.", true},
+		{"ipv6-port", "https://[2001:db8::1]:2222/`%s`.", true},
+		{"ipv6-userinfo-zone", "https://sample@[fe80::1%%25en0]:2222/`%s`.", true},
+		{"ipvfuture", "https://[v1.ab]/`%s`.", true},
+		{"ipvfuture-userinfo-port", "git+ssh://sample@[VFf.alpha:beta!]:2222/`%s`.", true},
+		{"escaped-authority", "https://sample%%2Dname@ex%%61mple.test/`%s`.", true},
+		{"internationalized-host", "prefix=https://bücher.example/`%s`.", true},
+		{"internationalized-host-non-latin", "prefix=https://例え.test/`%s`.", true},
+		{"internationalized-host-userinfo-port", "https://mémo@例え.test:2222/`%s`.", true},
+		{"punycode-host", "prefix=https://xn--bcher-kva.example/`%s`.", true},
+		{"local-file", "file:///srv/archive/`%s`.", true},
+		{"colon", "URL:https://example.test/`%s`.", true},
+		{"comma", "Mirror,https://example.test/`%s`.", true},
+		{"em-dash", "Mirror—https://example.test/`%s`.", true},
+		{"emphasis", "prefix=https://example.test/*release*/`%s`.", true},
+		{"plain-emphasis", "https://example.test/*release*/`%s`.", true},
+		{"strikethrough", "prefix=https://example.test/~~release~~`%s`.", true},
+		{"plain-strikethrough", "https://example.test/~~release~~`%s`.", true},
+		{"repeated-fragments", "prefix=https://example.test/`" + rule + "`/`%s`?q=1.", true},
+		{"plain-repeated-fragments", "https://example.test/`" + rule + "`/`%s`?q=1.", true},
+		{"nested-fragment", "prefix=https://example.test/*release/`%s`*.", true},
+		{"plain-nested-fragment", "https://example.test/*release/`%s`*.", true},
+		{"linkified-prefix", "https://example.test/\\-`%s`.", true},
+		{"other-scheme", "prefix=git+ssh://example.test:2222/`%s`.", true},
+		{"plain-other-scheme", "git+ssh://sample@example.test:2222/`%s`.", true},
+		{"gfm-www", "www.example.test/`%s`.", true},
+		{"gfm-www-fragment", "www.example.test/\\-`%s`.", true},
+		{"gfm-www-query", "www.example.test/\\-?file=skills/check/data.txt&other=`%s`&last=skills/check/data.txt.", true},
+		{"gfm-www-nested-scheme", "www.example.test/?next=https://bad^host/`%s`.", true},
+		{"gfm-www-after-rejected-token", "https://bad^host/ www.example.test/\\-?file=skills/check/data.txt&other=`%s`&last=skills/check/data.txt.", true},
+		{"gfm-www-unescaped-trigger", "foo_www.example.test/`%s`.", true},
+		{"gfm-www-escaped-trigger", "foo\\_www.example.test/`%s`.", false},
+		{"gfm-www-scheme-tie", "www.-bad.test://example.test/`%s`.", true},
+		{"gfm-www-domain-limit", maxGFMHost + "/`%s`.", true},
+		{"gfm-www-overlong-domain", maxGFMHost + "aaaa/`%s`.", false},
+		{"gfm-www-rejected-with-scheme", "www.-bad.test/?next=https://example.test/`%s`.", false},
+		{"gfm-www-rejected-with-www", "www._www.example.test/`%s`.", false},
+		{"gfm-www-query-without-code", "www.example.test/\\-?file=skills/check/data.txt then `%s`.", false},
+		{"gfm-email", "www.+check@example.test/\\-`%s`.", false},
+		{"formatted-literal", "Literal **://**`%s`.", false},
+		{"missing-host", "Literal prefix=https:///`%s`.", false},
+		{"plain-missing-host", "Literal https:///`%s`.", false},
+		{"invalid-host", "Literal prefix=https://bad^host/`%s`.", false},
+		{"invalid-host-www-suffix", "https://bad^host_www.example.test/`%s`.", false},
+		{"invalid-host-scheme-suffix", "https://bad^host+git://example.test/`%s`.", false},
+		{"invalid-host-code-then-scheme", "https://bad^host/`other`/?next=https://example.test/`%s`.", false},
+		{"invalid-host-code-space-then-scheme", "https://bad^host/`part end`/?next=https://example.test/`%s`.", true},
+		{"plain-invalid-host", "Literal https://bad^host/`%s`.", false},
+		{"quoted-invalid-host", "See the quote.\n\n> Literal https://bad^host/`` %s ``.", false},
+		{"cell-invalid-host", "See these values.\n\n| Reference | Value |\n| --- | --- |\n| x | https://bad^host/`%s` |", false},
+		{"partially-linkified-invalid-host", "Literal https://bad^host/\\-`%s`.", false},
+		{"stray-close-bracket", "Literal https://bad]host/`%s`.", false},
+		{"stray-close-bracket-escaped", "Literal https://bad]host/\\-`%s`.", false},
+		{"unbracketed-ipv6", "Literal git+ssh://2001:db8::1/`%s`.", false},
+		{"invalid-port", "Literal https://[2001:db8::1]:oops/`%s`.", false},
+		{"invalid-escaped-authority", "Literal https://sample%%bad@example%%host.test/`%s`.", false},
+		{"invalid-ipvfuture", "Literal https://[v1.]/`%s`.", false},
+		{"invalid-scoped-ipv6", "Literal https://[fe80::1%%eth0]/`%s`.", false},
+		{"invalid-scheme", "Literal prefix=1https://example.test/`%s`.", false},
+		{"plain-invalid-scheme", "Literal 1https://example.test/`%s`.", false},
+		{"invalid-ip-literal", "Literal https://[not-ip]/`%s`.", false},
+		{"unclosed-ip-literal", "Literal https://[2001:db8::1/`%s`.", false},
+		{"file-without-path", "Literal file://`%s`.", false},
+		{"html-anchor", `See <a href="/landing">https://example.test/</a>` + "`%s`.", false},
+		{"html-anchor-uppercase", `See <a href="/landing">prefix=https://example.test/</A>` + "`%s`.", false},
+		{"plain-html-anchor-uppercase", `See <a href="/landing">https://example.test/</A>` + "`%s`.", false},
+		{"link-parentheses", "[guide](https://example.test/guide)(`%s`).", false},
+		{"link-em-dash", "[https://example.test/](assets/guide.md)—`%s`.", false},
+		{"link-label", "prefix=https://example.test/[`%s`](assets/guide.md).", false},
+		{"plain-link-label", "https://example.test/[`%s`](assets/guide.md).", false},
+		{"image-parentheses", "![https://example.test/](assets/guide.png)(`%s`).", false},
+		{"image-em-dash", "![guide](https://example.test/guide.png)—`%s`.", false},
+		{"angle-autolink", "<https://example.test/>`%s`.", false},
+		{"whitespace", "prefix=https://example.test/*release*/ `%s`.", false},
+		{"plain-whitespace", "https://example.test/*release*/ `%s`.", false},
+		{"table-cell", "See these values.\n\n| URL | Path |\n| --- | --- |\n|prefix=https://example.test/|`%s`|", false},
+		{"plain-table-cell", "See these values.\n\n| URL | Path |\n| --- | --- |\n|https://example.test/|`%s`|", false},
+		{"whitespace-in-fragment", "prefix=https://example.test/`part end`/`%s`.", false},
+		{"plain-whitespace-in-fragment", "https://example.test/`part end`/`%s`.", false},
+		{"www-whitespace-in-fragment", "www.example.test/`part end`/`%s`.", false},
+		{"quoted-whitespace-in-fragment", "See the quote.\n\n> https://example.test/``part\n> end``/`%s`.", false},
+		{"url-in-independent-code", "`https://example.test/`/`%s`.", false},
+	}
+	for i := range forms {
+		forms[i].body = "Résumé: " + forms[i].body
+	}
+	forms = append(forms,
+		referenceForm{"rejected-url-underscore-email", "Read https://bad^host/_abc/`%s`..@example.test.", false},
+		referenceForm{"rejected-url-paren-email", "Résumé: https://bad^host/(name`%s`@example.test).", false},
+		referenceForm{"valid-url-underscore-email", "Read https://good.example/_abc/`%s`..@example.test.", true},
+		referenceForm{"valid-url-paren-email", "Résumé: https://good.example/(name`%s`@example.test).", true},
+		referenceForm{"rejected-url-escaped-delimiters", "Read https://bad^host/_abc/\\`%s\\`..@example.test.", true},
+		referenceForm{"rejected-url-unmatched-delimiter", "Résumé: https://bad^host/(name`%s@example.test).", true},
+		referenceForm{"ordinary-bare-email", "Read reviewer.team+check@example.test and `%s`.", false},
+		referenceForm{"angle-email", "Read <docs@example.test> and `%s`.", false},
+	)
+	for _, form := range forms {
+		for _, ending := range []struct{ name, bytes string }{{"LF", "\n"}, {"CRLF", "\r\n"}} {
+			for _, mapping := range []struct{ name, path, problem string }{
+				{"unique", rule, ""},
+				{"identity", identity, ""},
+				{"missing", ".tessl/plugins/upstream/orbit/rules/missing.md", "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"},
+				{"ambiguous", plugin + rule, "has multiple declared file destinations; choose the intended path and migrate the file manually"},
+			} {
+				t.Run(form.name+"/"+ending.name+"/"+mapping.name, func(t *testing.T) {
+					root, opts := fixture(t)
+					put(t, root, plugin+".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/inspect","skills/check"],"rules":{"first":{"rules":"rules/context.md"},"second":{"rules":"plugins/orbit/rules/context.md"}}}`, 0o644)
+					put(t, root, plugin+rule, ruleBody, 0o644)
+					put(t, root, plugin+plugin+rule, ruleBody, 0o644)
+					put(t, root, plugin+"skills/check/earlier.md", "Read `"+rule+"`."+ending.bytes, 0o640)
+					body := strings.ReplaceAll(form.body, "\n", ending.bytes) + ending.bytes
+					input := fmt.Sprintf(body, mapping.path)
+					put(t, root, docs, input, 0o640)
+					before := treeAt(t, root)
+					opts.DryRun = true
+					preview, err := Convert(opts)
+					if preview.Wrote || !matches(before, treeAt(t, root)) {
+						t.Fatal("preview wrote to the fixture")
+					}
+					absent(t, root, ReceiptPath)
+					absent(t, root, transactionPath)
+					opts.DryRun = false
+					if !form.ignored && mapping.problem != "" {
+						want := []Blocker{{Path: docs, Reason: fmt.Sprintf("owned reference %q %s", mapping.path, mapping.problem)}}
+						var refusal *Error
+						if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(preview.Blockers, want) {
+							t.Fatalf("preview did not return the exact blocker: %+v, %v", preview.Blockers, err)
+						}
+						applied, err := Convert(opts)
+						if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(applied.Blockers, want) {
+							t.Fatalf("apply did not return the exact blocker: %+v, %v", applied.Blockers, err)
+						}
+						if applied.Wrote || !matches(before, treeAt(t, root)) {
+							t.Fatal("apply wrote despite the blocker")
+						}
+						absent(t, root, ReceiptPath)
+						absent(t, root, transactionPath)
+						return
+					}
+					if err != nil {
+						t.Fatalf("preview must succeed: %+v, %v", preview.Blockers, err)
+					}
+					want := input
+					moved := !form.ignored && mapping.path == rule
+					if moved {
+						want = fmt.Sprintf(body, plugin+rule)
+					}
+					i := slices.IndexFunc(preview.Changes, func(c Change) bool { return c.Path == docs })
+					if !moved && i != -1 {
+						t.Fatal("preview proposed changing a byte-identical document")
+					}
+					if moved && (i == -1 || preview.Changes[i].Before != input || preview.Changes[i].After != want ||
+						preview.Changes[i].BeforeMode != 0o640 || preview.Changes[i].AfterMode != 0o640) {
+						t.Fatal("preview did not rewrite only the declared path")
+					}
+					applied, err := Convert(opts)
+					if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+						t.Fatalf("apply did not match preview: %+v, %v", applied.Blockers, err)
+					}
+					after := treeAt(t, root)[docs]
+					if string(after.Content) != want || after.Mode != 0o640 {
+						t.Fatalf("apply did not preserve surrounding bytes and mode: %q, %o", after.Content, after.Mode)
+					}
+					absent(t, root, transactionPath)
+				})
+			}
+		}
+	}
+}
+
+func TestDeclaredMarkdownPathsAfterInstructionEdit(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/check"]}`, 0o644)
+	put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
+	const name = "skills/check/reference.md"
+	const input = "Run `tessl plugin lint` from the root of the checkout containing this file.\r\n\r\n" +
+		"Résumé: `.tessl/plugins/upstream/orbit/skills/check/SKILL.md` here.\r\n"
+	const want = "Run `acr validate .` from the root of the checkout containing this file.\r\n\r\n" +
+		"Résumé: `skills/check/SKILL.md` here.\r\n"
+	put(t, root, name, input, 0o640)
+	before := treeAt(t, root)
+	opts := Options{PackageRoot: root, Repository: "https://github.com/destination/nebula", DryRun: true}
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+		t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+	}
+	if !slices.ContainsFunc(preview.Changes, func(c Change) bool {
+		return c.Path == name && c.Before == input && c.After == want && c.BeforeMode == 0o640 && c.AfterMode == 0o640
+	}) {
+		t.Fatal("preview did not translate both edits at their correct offsets")
+	}
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) || read(t, root, name) != want {
+		t.Fatalf("apply did not match preview: %+v, %v", applied.Blockers, err)
+	}
+}
+
+func TestDeclaredMarkdownPathsRefuseBeforeWrites(t *testing.T) {
+	const plugin = "plugins/orbit/"
+	const rule = "rules/context.md"
+	const pipeRule = "rules/a|b.md"
+	const ruleBody = "---\nalwaysApply: true\n---\n# Context\n"
+	const docs = plugin + "skills/check/reference.md"
+	const missing = ".tessl/plugins/upstream/orbit/rules/missing.md"
+	const ambiguous = ` has multiple declared file destinations; choose the intended path and migrate the file manually`
+	const incomplete = ` is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`
+	const compound = ` does not occupy the entire Markdown code span; migrate the compound reference manually`
+	for _, tc := range []struct {
+		name, body, reference, problem, collidingRule string
+	}{
+		{"ambiguous", "Read `" + plugin + rule + "`.\n", plugin + rule, ambiguous, rule},
+		{"ambiguous-after-link", "[site](https://example.test/)—`" + plugin + rule + "`.\n", plugin + rule, ambiguous, rule},
+		{"ambiguous-after-autolink", "<https://example.test/>—`" + plugin + rule + "`.\n", plugin + rule, ambiguous, rule},
+		{"ambiguous-lf", "Read `` " + plugin + rule + "\n``.\n", plugin + rule, ambiguous, rule},
+		{"ambiguous-crlf", "Read ``\r\n" + plugin + rule + " ``.\r\n", plugin + rule, ambiguous, rule},
+		{"ambiguous-table", "| Name |\n| --- |\n| `" + plugin + "rules/a\\|b.md` |\n", plugin + pipeRule, ambiguous, pipeRule},
+		{"missing", "Read `" + missing + "`.\n", missing, incomplete, ""},
+		{"missing-space", "Read `` skills/check/missing file.txt ``.\r\n", "skills/check/missing file.txt", incomplete, ""},
+		{"missing-folded-space", "Read ``skills/check/missing\r\nfile.txt``.\r\n", "skills/check/missing file.txt", incomplete, ""},
+		{"missing-command-operand", "Read `cat skills/check/missing file.txt`.\n", "skills/check/missing", incomplete, ""},
+		{"missing-fragment-path", "[Data](skills/check/data.txt.bak#entry).\n", "skills/check/data.txt.bak#entry", incomplete, ""},
+		{"missing-after-url-space", "See prefix=https://example.test/*release*/ `" + missing + "`.\n", missing, incomplete, ""},
+		{"missing-after-url-table-cell", "| URL | Path |\n| --- | --- |\n|prefix=https://example.test/|`" + missing + "`|\n", missing, incomplete, ""},
+		{"missing-lf", "Read ``\n" + missing + " ``.\n", missing, incomplete, ""},
+		{"missing-crlf", "Read `` " + missing + "\r\n``.\r\n", missing, incomplete, ""},
+		{"quoted-command", "> Read `cat skills/check/check.sh`.\n", "skills/check/check.sh", compound, ""},
+		{"command-with-identity", "Read `cat " + plugin + "skills/check/data.txt skills/check/data.txt`.\n", "skills/check/data.txt", compound, ""},
+		{"suffix", "Read `" + rule + "#entry`.\n", rule + "#entry", compound, ""},
+		{"identity-with-suffix", "Read `" + plugin + "skills/check/data.txt#entry`.\n", plugin + "skills/check/data.txt#entry", compound, ""},
+		{"fenced", "```text\n`" + rule + "`\n```\n", rule + "`", incomplete, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := fixture(t)
+			rules := `["rules/context.md"]`
+			put(t, root, plugin+rule, ruleBody, 0o644)
+			if tc.collidingRule != "" {
+				rules = fmt.Sprintf(`{"first":{"rules":%q},"second":{"rules":%q}`, tc.collidingRule, plugin+tc.collidingRule)
+				if tc.collidingRule != rule {
+					rules += `,"outer":{"rules":"rules/context.md"}`
+					put(t, root, plugin+tc.collidingRule, ruleBody, 0o644)
+				}
+				rules += "}"
+				put(t, root, plugin+plugin+tc.collidingRule, ruleBody, 0o644)
+			}
+			put(t, root, plugin+".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/inspect","skills/check"],"rules":`+rules+`}`, 0o644)
+			put(t, root, plugin+"skills/check/earlier.md", "Read `"+rule+"`.\n", 0o640)
+			put(t, root, docs, tc.body, 0o644)
+			before := treeAt(t, root)
+			want := []Blocker{{Path: docs, Reason: fmt.Sprintf("owned reference %q%s", tc.reference, tc.problem)}}
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(report.Blockers, want) {
+					t.Fatalf("dry=%t: expected exact path refusal, got %+v, %v", dry, report.Blockers, err)
+				}
+				if report.Wrote || !matches(before, treeAt(t, root)) {
+					t.Fatalf("dry=%t: refusal wrote state", dry)
+				}
+				absent(t, root, ReceiptPath)
+				absent(t, root, transactionPath)
+			}
+		})
+	}
+}
+
+func TestDeclaredMarkdownPathsEncodeNewPrefix(t *testing.T) {
+	const rule = "rules/context.md"
+	const installed = ".tessl/plugins/upstream/orbit/"
+	const table = "| Name |\n| --- |\n"
+	for _, tc := range []struct {
+		name, selected, before, after string
+	}{
+		{"escape inserted table pipe", "plugins/or|bit", table + "| `" + installed + rule + "` |\n", table + "| `plugins/or\\|bit/" + rule + "` |\n"},
+		{"keep unequal backtick run", "plugins/or`bit", "Read ``" + rule + "``.\n", "Read ``plugins/or`bit/" + rule + "``.\n"},
+		{"refuse matching backtick run", "plugins/or`bit", "Read `" + rule + "`.\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			put(t, root, tc.selected+"/.tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","rules":["rules/context.md"],"skills":["skills/check"]}`, 0o644)
+			put(t, root, tc.selected+"/"+rule, "---\nalwaysApply: true\n---\n# Context\n", 0o644)
+			put(t, root, tc.selected+"/skills/check/SKILL.md", "Read ``"+rule+"``.\n", 0o644)
+			name := tc.selected + "/skills/check/reference.md"
+			put(t, root, name, tc.before, 0o640)
+			before := treeAt(t, root)
+			opts := Options{PackageRoot: filepath.Join(root, filepath.FromSlash(tc.selected)), Repository: "https://github.com/destination/nebula", DryRun: true}
+			preview, previewErr := Convert(opts)
+			if preview.Wrote || !matches(before, treeAt(t, root)) {
+				t.Fatal("preview wrote state")
+			}
+			opts.DryRun = false
+			applied, applyErr := Convert(opts)
+			absent(t, root, transactionPath)
+			if tc.after == "" {
+				want := []Blocker{{Path: name, Reason: fmt.Sprintf("owned reference %q maps to %q, which cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually", rule, tc.selected+"/"+rule)}}
+				for _, result := range []struct {
+					report Report
+					err    error
+				}{{preview, previewErr}, {applied, applyErr}} {
+					var refusal *Error
+					if !errors.As(result.err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(result.report.Blockers, want) {
+						t.Fatalf("expected Markdown delimiter refusal, got %+v, %v", result.report.Blockers, result.err)
+					}
+				}
+				if applied.Wrote || !matches(before, treeAt(t, root)) {
+					t.Fatal("refusal wrote state")
+				}
+				absent(t, root, ReceiptPath)
+				return
+			}
+			if previewErr != nil || applyErr != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
+				t.Fatalf("preview and apply must agree: %+v, %v / %+v, %v", preview.Blockers, previewErr, applied.Blockers, applyErr)
+			}
+			if file := treeAt(t, root)[name]; string(file.Content) != tc.after || file.Mode != 0o640 {
+				t.Fatalf("applied bytes or mode differ: %q, %o", file.Content, file.Mode)
+			}
+		})
+	}
+}
+
 func TestDeterministicConvertOmitsSemanticInventory(t *testing.T) {
 	root, opts := fixture(t)
 	body := "def test_install():\n    tessl install upstream/orbit\n"
@@ -636,7 +1122,7 @@ func TestMappingFailureIncludesHookReferences(t *testing.T) {
 				}
 				want := []Blocker{
 					{Path: "plugins/orbit/hooks/stop.sh", Reason: "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"},
-					{Path: "plugins/orbit/skills/check/hook.md", Reason: "owned reference \"hooks/stop.sh`.\" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"},
+					{Path: "plugins/orbit/skills/check/hook.md", Reason: `owned reference "hooks/stop.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`},
 				}
 				if !reflect.DeepEqual(report.Blockers, want) {
 					t.Fatalf("dry=%t: incomplete hook inventory: %+v", dry, report.Blockers)

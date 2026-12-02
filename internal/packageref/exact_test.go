@@ -20,6 +20,29 @@ func TestExactOwnedPathsAndForeignBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownDestinationFileLookup(t *testing.T) {
+	const file = "skills/check/data.txt"
+	const mapped = "plugins/demo/" + file
+	const scheme = "mailto:archive/data.txt"
+	files := map[string]string{
+		file:              mapped,
+		file + "#literal": "plugins/demo/skills/check/literal-target.txt",
+		scheme:            "plugins/demo/" + scheme,
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{file + "#literal", files[file+"#literal"]},
+		{file + "#entry%20one#tail", mapped + "#entry%20one#tail"},
+		{scheme + "#entry", scheme + "#entry"},
+	} {
+		ranges := []MarkdownRange{{End: len(tc.raw), Kind: MarkdownDestination}}
+		got, err := RewriteMarkdownFiles([]byte(tc.raw), files, nil, ranges, nil)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("destination %q: got %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+}
+
 func TestNativePrefixAPIStillRebasesCrossSkillReferences(t *testing.T) {
 	source := []byte("Run **`skills/b/run.sh`** and `.tessl/plugins/old/demo/skills/a/read.md`. Keep https://host/skills/a/read.md\n")
 	got := RebasePackageReferences(source, SkillReferences{Identities: []string{"old/demo"}, Rebases: []SkillRebase{{SourceRoot: "skills/a", NativeRoot: ".agents/skills/a"}, {SourceRoot: "skills/b", NativeRoot: ".agents/skills/b"}}})
