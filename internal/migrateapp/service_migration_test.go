@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -732,5 +734,105 @@ func assertFileBytes(t *testing.T, filename string, want []byte) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("%s changed\ngot=%q\nwant=%q", filename, got, want)
+	}
+}
+
+// TestStaleAgentLedgerEntryIsRemovedByMigration proves that detected agents
+// are treated as the full desired selection: a ledger entry for an agent absent
+// from the detected Tessl set is removed by migration, not carried forward.
+// This is the regression test for ACR #54.
+func TestStaleAgentLedgerEntryIsRemovedByMigration(t *testing.T) {
+	project := seedConsumer(t)
+	github := &integrationGitHub{
+		release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40),
+		archive: migrationPackageArchive(t),
+	}
+	mappings, err := migrate.ParseInlineMappings([]string{"example/alpha=github:example/alpha@latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newService(github)
+
+	// First migration run: establish coexistence state with claude-code only.
+	first, err := service.Migrate(context.Background(), project, Options{CLIMappings: mappings})
+	if err != nil || !first.Wrote {
+		t.Fatalf("first migration: err=%v wrote=%t", err, first.Wrote)
+	}
+
+	// The claude-code skill output created by the first run must exist.
+	claudeSkill := ".claude/skills/acr__example__alpha__review-change/SKILL.md"
+	if _, err := os.Lstat(filepath.Join(project, filepath.FromSlash(claudeSkill))); err != nil {
+		t.Fatalf("claude-code skill output not created: %v", err)
+	}
+
+	// Inject a stale codex ledger entry and its output file. This simulates a
+	// previous acr realize --agent codex subset run that left codex entries in
+	// the ledger even though codex is absent from the detected Tessl agent set.
+	// The hook path is used rather than .codex/skills/ to avoid triggering
+	// codex detection in the subsequent inventory scan.
+	staleContent := []byte("#!/bin/sh\necho stale\n")
+	staleSum := sha256.Sum256(staleContent)
+	staleHash := "sha256:" + hex.EncodeToString(staleSum[:])
+	staleFile := ".codex/hooks/acr__example__alpha__session-start/session-start.sh"
+	writeFile(t, project, staleFile, staleContent, 0o755)
+
+	state, _, err := dependency.LoadStateFiles(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Targets = append(ledger.Targets, realize.Target{
+		Path:       staleFile,
+		Mode:       0o755,
+		Ownership:  realize.OwnershipGenerated,
+		OutputHash: staleHash,
+		Entries: []realize.Entry{{
+			Source:         "github:example/alpha",
+			ArtifactID:     "session-start",
+			ArtifactKind:   realize.ArtifactFile,
+			SourcePath:     "hooks/session-start.sh",
+			Adapter:        "codex",
+			AdapterVersion: "1.1.0",
+			ManagedHash:    staleHash,
+		}},
+	})
+	encodedLedger, err := realize.EncodeLedger(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Lock.Realization = encodedLedger
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second migration run: stale codex entry must be cleaned up because
+	// detected agents (claude-code only) are the full desired selection.
+	second, err := service.Migrate(context.Background(), project, Options{CLIMappings: mappings})
+	if err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+
+	// The stale codex skill output must be gone.
+	if _, err := os.Lstat(filepath.Join(project, filepath.FromSlash(staleFile))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale codex output survived migration: %v", err)
+	}
+
+	// The claude-code skill output must still exist.
+	if _, err := os.Lstat(filepath.Join(project, filepath.FromSlash(claudeSkill))); err != nil {
+		t.Fatalf("claude-code output was unexpectedly removed: %v", err)
+	}
+
+	// The second run's plan must include removal of the stale codex file.
+	removed := false
+	for _, op := range second.Plan.Operations {
+		if op.Kind == "remove" && op.Path == staleFile {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatalf("second migration plan has no removal of stale codex output: %#v", second.Plan.Operations)
 	}
 }

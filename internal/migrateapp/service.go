@@ -309,7 +309,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err := compatibleMigrationState(existing, desired, len(superseded) != 0, mappings); err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	preview, err := service.realizer.RunState(ctx, projectDirectory, desired, desired.Project.Agents, realize.ModeDryRun)
+	preview, err := service.realizer.RunState(ctx, projectDirectory, desired, nil, realize.ModeDryRun)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
@@ -509,7 +509,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		var installs []realize.VendorTreeInstall
 		var retirements []realize.VendorTreeRetirement
 		var legacyNotes []migrate.CoexistenceNote
-		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, projectDirectory, existing, desired, desired.Project.Agents, func() (realize.VendorTreeChanges, error) {
+		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, projectDirectory, existing, desired, nil, func() (realize.VendorTreeChanges, error) {
 			// Recovery or a rival apply can install, retire or restore trees
 			// before this claim, so every tree change is planned here.
 			var err error
@@ -534,7 +534,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		report.Wrote = len(installs) != 0 || len(retirements) != 0 || applied.Plan.HasChanges()
 		if len(superseded) != 0 && !options.VendorUnmapped {
 			if err := service.removeVendors(projectDirectory, superseded); err != nil {
-				_, restoreErr := service.realizer.RestoreStateFrom(ctx, projectDirectory, applied, existing, desired.Project.Agents)
+				_, restoreErr := service.realizer.RestoreStateFrom(ctx, projectDirectory, applied, existing, nil)
 				if restoreErr != nil {
 					return migrate.MigrationReport{}, errors.Join(err, fmt.Errorf("restore dependency state and realized outputs after superseded vendor removal failed: %w", restoreErr))
 				}
