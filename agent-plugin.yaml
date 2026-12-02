@@ -1,0 +1,16 @@
+schemaVersion: 1
+name: jbaruch/agentic-context-registry
+version: 1.0.0
+description: Contributor workflows for Agentic Context Registry.
+source:
+  repository: https://github.com/jbaruch/agentic-context-registry
+artifacts:
+  skills:
+    - id: run-contribution-gates
+      path: skills/run-contribution-gates
+    - id: change-manifest-format
+      path: skills/change-manifest-format
+    - id: write-project-docs
+      path: skills/write-project-docs
+    - id: draft-project-issue
+      path: skills/draft-project-issue
