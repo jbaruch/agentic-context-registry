@@ -266,7 +266,11 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	case scheme == dependency.SchemeGitHub || errors.As(failure.Err, &github):
 		registry = "GitHub"
 	}
-	message := fmt.Sprintf("Freshness could not reach %s. Check network access and retry now with `acr %s --project %s`.", registry, command, adapter.ShellQuote(root))
+	executable := "acr"
+	if configured := os.Getenv("ACR_BIN"); configured != "" {
+		executable = adapter.SingleQuote(configured)
+	}
+	message := fmt.Sprintf("Freshness could not reach %s. Check network access and retry now with `%s %s --project %s`.", registry, executable, command, adapter.SingleQuote(root))
 	return Notice{Code: CodeOffline, Message: message}
 }
 

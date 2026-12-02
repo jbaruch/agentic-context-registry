@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
@@ -200,7 +201,7 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("notices = %#v", result.Notices)
 			}
 			if test.code == CodeOffline && (!strings.Contains(result.Notices[0].Message, "could not reach "+test.registry+".") ||
-				!strings.Contains(result.Notices[0].Message, "acr outdated --project "+project)) {
+				!strings.Contains(result.Notices[0].Message, "outdated --project "+adapter.SingleQuote(project))) {
 				t.Fatalf("offline notice = %q, want registry %q and project retry", result.Notices[0].Message, test.registry)
 			}
 			if test.command != "" && (!strings.Contains(result.Notices[0].Message, test.command) || strings.Contains(result.Notices[0].Message, "acr install")) {

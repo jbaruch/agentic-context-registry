@@ -108,7 +108,7 @@ func TranslatedHookCommand(runtime, agent string, event manifest.HookEvent, hook
 	if agent == "antigravity" {
 		// A leading # or ~ in a package argument is shell syntax too.
 		// Preserve the existing adapters' command bytes and ownership hashes.
-		quote = singleQuote
+		quote = SingleQuote
 	}
 
 	return fmt.Sprintf("acr_hook_timeout=%d\n", HookTimeoutSeconds(agent, event)) +

@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -145,8 +144,15 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	npm := newJourneyNPMRegistry(t)
 	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "fixture\n")))
-	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("ACR_BIN", binary)
+	tools := t.TempDir()
+	configured := filepath.Join(tools, "acr fixture")
+	if err := os.Symlink(binary, configured); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/dirname", filepath.Join(tools, "dirname")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_BIN", configured)
 	for _, tc := range []struct {
 		name, policy, requested, retry, lookup string
 		missingLock                            bool
@@ -178,6 +184,7 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 				}
 			}
 			before := project.snapshot()
+			t.Setenv("PATH", tools)
 
 			// Only the seeded setup uses the in-process registry. The shipped
 			// binary and its realized hook encounter the same local outage.
@@ -215,7 +222,7 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			// through both the immediate manual retry and the automatic retry.
 			store := freshness.Store{BaseDirectory: t.TempDir()}
 			t.Setenv("ACR_STATE_HOME", store.BaseDirectory)
-			stdout, stderr, status = runACR(t, "bash", []string{hook, "--policy", tc.policy}, os.Environ())
+			stdout, stderr, status = runACR(t, "/bin/bash", []string{hook, "--policy", tc.policy}, os.Environ())
 			var payload struct {
 				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
 			}
@@ -227,12 +234,12 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			if err != nil || !usable || record.LastPolicy != freshness.Policy(tc.policy) || record.LastOutcome != freshness.OutcomeOffline {
 				t.Fatalf("offline state = %+v, usable %t, error %v", record, usable, err)
 			}
-			_, advice, _ := strings.Cut(message, "with `")
+			_, advice, _ := strings.Cut(payload.HookSpecificOutput.AdditionalContext, "with `")
 			retry := strings.TrimSuffix(advice, "`.")
-			if retry != "acr "+tc.retry+" --project "+adapter.ShellQuote(project.root) {
+			if !strings.Contains(retry, " "+tc.retry+" --project ") {
 				t.Fatalf("unexpected recovery command %q", retry)
 			}
-			_, stderr, status = runACR(t, "sh", []string{"-c", retry}, os.Environ())
+			_, stderr, status = runACR(t, "/bin/sh", []string{"-c", retry}, os.Environ())
 			if status != 1 || calls.Load() != 3 || !strings.Contains(stderr, tc.lookup) {
 				t.Fatalf("manual retry exit %d, requests %d, stderr %q", status, calls.Load(), stderr)
 			}

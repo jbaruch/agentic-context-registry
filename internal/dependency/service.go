@@ -675,10 +675,11 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			locked, err = service.resolver.Resolve(ctx, declaration)
 		}
 		if err != nil {
-			return State{}, resolveOutcome{}, &ResolutionError{
-				Source: declaration.Source, LatestLookup: latestLookup,
-				Err: fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err),
+			var resolution *ResolutionError
+			if !errors.As(err, &resolution) {
+				err = &ResolutionError{Source: declaration.Source, LatestLookup: latestLookup, Err: err}
 			}
+			return State{}, resolveOutcome{}, fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err)
 		}
 		if locked.Kind == ResolutionVersion && existing != nil && locked.PackageVersion == existing.PackageVersion && locked.ContentHash != existing.ContentHash {
 			return State{}, resolveOutcome{}, npmContentHashMismatch(locked.Source, locked.PackageVersion)

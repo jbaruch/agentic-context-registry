@@ -116,7 +116,7 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, release.Tag)
 	if err != nil {
-		return LockedDependency{}, err
+		return LockedDependency{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
 	locked := LockedDependency{
 		Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionRelease,
