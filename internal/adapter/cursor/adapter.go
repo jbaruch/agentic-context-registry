@@ -82,7 +82,9 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 			items = append(items, adapter.PlanItem{Owner: versionOwner, Target: hooksPath, Kind: adapter.OutputConfigMerge, Mode: 0o644})
 		}
 	}
-	sort.SliceStable(items, func(left, right int) bool { return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right]) })
+	sort.SliceStable(items, func(left, right int) bool {
+		return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right])
+	})
 	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
 }
 
@@ -201,4 +203,3 @@ func sortedRules(values []manifest.RuleArtifact) []manifest.RuleArtifact {
 	sort.SliceStable(result, func(left, right int) bool { return result[left].ID < result[right].ID })
 	return result
 }
-

@@ -82,4 +82,3 @@ type codexCommandHook struct {
 	Command string `toml:"command"`
 	Timeout int    `toml:"timeout"`
 }
-

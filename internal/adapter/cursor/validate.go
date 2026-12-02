@@ -180,4 +180,3 @@ func plannedHookOwners(plan adapter.NativePlan) []adapter.OwnerRef {
 	}
 	return result
 }
-

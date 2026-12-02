@@ -74,4 +74,3 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 	}
 	return nil
 }
-

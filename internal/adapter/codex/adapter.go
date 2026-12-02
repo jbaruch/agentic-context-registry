@@ -106,7 +106,9 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, error) 
 			break
 		}
 	}
-	sort.SliceStable(items, func(left, right int) bool { return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right]) })
+	sort.SliceStable(items, func(left, right int) bool {
+		return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right])
+	})
 	return items, nil
 }
 
@@ -119,4 +121,3 @@ func nativeEvent(event manifest.HookEvent) (string, bool) {
 	value, ok := values[event]
 	return value, ok
 }
-
