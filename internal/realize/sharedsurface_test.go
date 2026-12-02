@@ -96,7 +96,7 @@ func TestLedgerVersionIsGraded(t *testing.T) {
 
 	future := plain
 	future.SchemaVersion = CurrentLedgerSchemaVersion + 1
-	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion 4") {
+	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion 5") {
 		t.Fatalf("ValidateLedger(future) = %v, want a loud refusal", err)
 	}
 }

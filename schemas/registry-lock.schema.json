@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6, 7]
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8]
     },
     "dependencies": {
       "type": "array",
@@ -23,6 +23,13 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"maximum": 7}}},
+      "then": {"properties": {
+        "dependencies": {"items": {"$ref": "#/$defs/nonNpmSource"}},
+        "realization": {"$ref": "#/$defs/nonNpmLedger"}
+      }}
+    },
     {
       "if": {"properties": {"schemaVersion": {"maximum": 6}}},
       "then": {"properties": {
@@ -95,6 +102,14 @@
   ],
   "additionalProperties": true,
   "$defs": {
+    "nonNpmSource": {
+      "properties": {"source": {"not": {"pattern": "^npm:"}}}
+    },
+    "nonNpmLedger": {
+      "properties": {"targets": {"items": {
+        "properties": {"entries": {"items": {"$ref": "#/$defs/nonNpmSource"}}}
+      }}}
+    },
     "unselectedSource": {
       "properties": {"source": {"not": {"pattern": "#"}}}
     },
@@ -196,13 +211,17 @@
       "type": "object",
       "required": ["schemaVersion"],
       "properties": {
-        "schemaVersion": {"enum": [1, 2, 3]},
+        "schemaVersion": {"enum": [1, 2, 3, 4]},
         "targets": {
           "type": "array",
           "items": {"$ref": "#/$defs/realizationTarget"}
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"schemaVersion": {"maximum": 3}}},
+          "then": {"$ref": "#/$defs/nonNpmLedger"}
+        },
         {
           "if": {"properties": {"schemaVersion": {"maximum": 2}}},
           "then": {"$ref": "#/$defs/unselectedLedger"}

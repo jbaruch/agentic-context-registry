@@ -20,7 +20,7 @@ import (
 const (
 	// CurrentLedgerSchemaVersion is the newest ownership-ledger format ACR
 	// writes. It is not the only version ACR reads: see SupportedLedgerSchemaVersions.
-	CurrentLedgerSchemaVersion = SelectedSourceLedgerSchemaVersion
+	CurrentLedgerSchemaVersion = NPMLedgerSchemaVersion
 	// BaselineLedgerSchemaVersion records ordinary per-adapter ownership.
 	BaselineLedgerSchemaVersion = 1
 	// SharedSurfaceLedgerSchemaVersion is the first ledger format that records
@@ -28,6 +28,8 @@ const (
 	SharedSurfaceLedgerSchemaVersion = 2
 	// SelectedSourceLedgerSchemaVersion records ownership by a selected GitHub plugin.
 	SelectedSourceLedgerSchemaVersion = 3
+	// NPMLedgerSchemaVersion records ownership by an npm package.
+	NPMLedgerSchemaVersion = 4
 	// LedgerKey is the registry.lock property containing realization ownership.
 	LedgerKey = "realization"
 	// OwnerCoordinator marks a target the coordinator compiles directly rather
@@ -44,7 +46,7 @@ const (
 // unchanged; the target-level owner is absent and defaults to the per-adapter
 // meaning.
 func SupportedLedgerSchemaVersions() []int {
-	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion}
+	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion, NPMLedgerSchemaVersion}
 }
 
 var (
@@ -334,6 +336,9 @@ func ValidateLedger(ledger Ledger) error {
 		return fmt.Errorf("unsupported realization schemaVersion %d; upgrade acr to a version that supports it or restore the reviewed ledger", ledger.SchemaVersion)
 	}
 	if required := ledger.RequiredSchemaVersion(); ledger.SchemaVersion < required {
+		if required == NPMLedgerSchemaVersion {
+			return fmt.Errorf("realization records an npm source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+		}
 		if required == SelectedSourceLedgerSchemaVersion {
 			return fmt.Errorf("realization records a selected plugin source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
 		}
@@ -452,11 +457,14 @@ func (ledger Ledger) RequiredSchemaVersion() int {
 	version := BaselineLedgerSchemaVersion
 	for _, target := range ledger.Targets {
 		if target.Owner != "" {
-			version = SharedSurfaceLedgerSchemaVersion
+			version = max(version, SharedSurfaceLedgerSchemaVersion)
 		}
 		for _, entry := range target.Entries {
+			if strings.HasPrefix(entry.Source, "npm:") {
+				return NPMLedgerSchemaVersion
+			}
 			if strings.Contains(entry.Source, "#") {
-				return SelectedSourceLedgerSchemaVersion
+				version = SelectedSourceLedgerSchemaVersion
 			}
 		}
 	}

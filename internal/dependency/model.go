@@ -51,7 +51,10 @@ const (
 	// introduce github:owner/repository#plugin in their respective formats.
 	SelectedSourceProjectSchemaVersion = 9
 	SelectedSourceLockSchemaVersion    = 7
-	RequestedLocal                     = "local"
+	// NPMProjectSchemaVersion and NPMLockSchemaVersion introduce npm sources.
+	NPMProjectSchemaVersion = 10
+	NPMLockSchemaVersion    = 8
+	RequestedLocal          = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -114,8 +117,8 @@ func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	if lock.SchemaVersion < RealizationHashLockSchemaVersion {
-		// A lock with a selector must name the higher floor in its recovery guidance.
-		if err := lock.checkSelectedSourceVersion(); err != nil {
+		// A lock with a newer source must name the higher floor in its recovery guidance.
+		if err := lock.checkSourceVersion(); err != nil {
 			return err
 		}
 		return fmt.Errorf("%s records realizationHash under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the lock", LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion)
@@ -490,16 +493,16 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, SelectedSourceProjectSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, NPMProjectSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, SelectedSourceLockSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, NPMLockSchemaVersion); err != nil {
 		return err
 	}
-	if required, _ := requiredProjectSchema(project); required == SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
-		return selectedSourceVersionError(ProjectFilename, project.SchemaVersion, required)
+	if required, feature := requiredProjectSchema(project); required >= SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
+		return sourceVersionError(ProjectFilename, feature, project.SchemaVersion, required)
 	}
-	if err := lock.checkSelectedSourceVersion(); err != nil {
+	if err := lock.checkSourceVersion(); err != nil {
 		return err
 	}
 	if project.TrackRealized && project.SchemaVersion < TrackedRealizationSchemaVersion {
@@ -658,19 +661,19 @@ func validateNPMResolution(lock LockedDependency, resolved string) error {
 	return nil
 }
 
-func (lock Lockfile) checkSelectedSourceVersion() error {
+func (lock Lockfile) checkSourceVersion() error {
 	ledger, err := realize.DecodeLedger(lock.Realization)
 	if err != nil {
 		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
 	}
-	if required, _ := requiredLockSchema(lock, ledger.SchemaVersion); required == SelectedSourceLockSchemaVersion && lock.SchemaVersion < required {
-		return selectedSourceVersionError(LockFilename, lock.SchemaVersion, required)
+	if required, feature := requiredLockSchema(lock, ledger.SchemaVersion); required >= SelectedSourceLockSchemaVersion && lock.SchemaVersion < required {
+		return sourceVersionError(LockFilename, feature, lock.SchemaVersion, required)
 	}
 	return nil
 }
 
-func selectedSourceVersionError(filename string, version, required int) error {
-	return fmt.Errorf("%s records a selected plugin source under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", filename, version, required)
+func sourceVersionError(filename, feature string, version, required int) error {
+	return fmt.Errorf("%s records %s under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", filename, feature, version, required)
 }
 
 func sortState(project *Project, lock *Lockfile) {

@@ -684,8 +684,10 @@ func vendorMutationError(source, command string) error {
 }
 
 func validateHeldPin(declaration Declaration, locked LockedDependency) error {
-	project := Project{SchemaVersion: SelectedSourceProjectSchemaVersion, Dependencies: []Declaration{declaration}}
-	lock := Lockfile{SchemaVersion: SelectedSourceLockSchemaVersion, Dependencies: []LockedDependency{locked}}
+	project := Project{Dependencies: []Declaration{declaration}}
+	project.SchemaVersion, _ = requiredProjectSchema(project)
+	lock := Lockfile{Dependencies: []LockedDependency{locked}}
+	lock.SchemaVersion, _ = requiredLockRowSchema(lock.Dependencies)
 	if err := validateState(project, lock); err != nil {
 		return fmt.Errorf("hold returned an invalid pinned lock: %w", err)
 	}

@@ -12,10 +12,12 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -150,6 +152,25 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	github.SeedRelease(gitPkg.fullName, gitPkg.tag, gitPkg.commit, gitPkg.archive)
 	project := newJourneyProject(t, github)
 	project.useClock(newJourneyClock())
+	checkReceiptVersion := func(wantLedger int) {
+		t.Helper()
+		// Only these platforms record checkout-bound target evidence.
+		if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			return
+		}
+		var receipt struct {
+			Version int `json:"schema_version"`
+			Ledger  struct {
+				Version int `json:"schemaVersion"`
+			} `json:"ledger"`
+		}
+		if err := json.Unmarshal([]byte(readProjectFile(t, project, ".agents/.acr-applied.json")), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.Version != 2 || receipt.Ledger.Version != wantLedger {
+			t.Fatalf("receipt versions = %d/%d, want 2/%d", receipt.Version, receipt.Ledger.Version, wantLedger)
+		}
+	}
 	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)
 	project.run(0, "install", gitPkg.source)
 	project.run(0, "realize")
@@ -187,6 +208,24 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	assertProjectFile(t, project, gitSharedSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, gitSkill, gitPkg.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, npmSharedSkill+"/references/guide.md", "1.10.0\n", 0o644)
+	checkReceiptVersion(4)
+	for _, draft := range []struct {
+		file, from, to, diagnostic string
+	}{
+		{dependency.ProjectFilename, "schemaVersion: 10", "schemaVersion: 9", "set schemaVersion 10"},
+		{dependency.LockFilename, "schemaVersion: 8", "schemaVersion: 7", "set schemaVersion 8"},
+		{dependency.LockFilename, "schemaVersion: 4", "schemaVersion: 3", "set schemaVersion 4 in the realization ledger"},
+	} {
+		valid := readProjectFile(t, project, draft.file)
+		reverify2Put(t, project.root, draft.file, strings.Replace(valid, draft.from, draft.to, 1), 0o644)
+		before := project.snapshot()
+		if refusal := project.run(cli.ExitOperational, "realize"); !strings.Contains(refusal.stderr, draft.diagnostic) {
+			t.Fatalf("realize with draft %s: %s", draft.file, refusal.stderr)
+		}
+		project.assertUnchanged(before, "refused draft npm state")
+		reverify2Put(t, project.root, draft.file, valid, 0o644)
+	}
+	npm.assertCalls(t)
 	if body := readProjectFile(t, project, "AGENTS.md"); body != gitInstructions {
 		t.Fatalf("npm changed GitHub-managed instructions:\n%s", body)
 	}
@@ -234,6 +273,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	project.run(0, "realize")
 	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "3.0.0\n", 0o644)
 	project.run(0, "uninstall", journeyNPMSource)
+	checkReceiptVersion(3)
 	project.run(0, "check")
 	npm.assertCalls(t, journeyNPMPackage, "/@acme/demo/-/demo-3.0.0.tgz", journeyNPMPackage+"/3.0.0", "/@acme/demo/-/demo-3.0.0.tgz")
 	if got := npmJourneyLock(t, project, gitPkg.source); !reflect.DeepEqual(got, gitLock) {

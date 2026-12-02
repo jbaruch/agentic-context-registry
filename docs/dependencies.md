@@ -50,7 +50,7 @@ before interpreting the source.
 
 ## Immutable lock
 
-`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub and npm resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires version 7. ACR writes the lock deterministically.
+`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires at least version 7. An npm resolution or ownership entry requires version 8. ACR writes the lock deterministically.
 
 ```yaml
 schemaVersion: 2
@@ -91,7 +91,7 @@ Use `acr install npm:scope/package@1.2.3` to install skills from version `1.2.3`
 
 ACR reads each direct `skills/<id>/SKILL.md` directory and its support files. Each skill needs a matching kebab-case name and a description in its frontmatter. ACR reads the tarball directly and skips npm installation and lifecycle scripts. Packages with an authored `agent-plugin.yaml` require the GitHub installation path.
 
-The lock row records `source`, `requested`, `kind: version`, `packageVersion`, and `contentHash` under the existing schema. ACR verifies the compressed tarball against the registry’s advertised SHA-512 and checks the name and version in the archived `package.json`. The SHA-256 lock digest covers the archive checksum and the projected skill manifest. Realization fetches the locked version and refuses changed bytes or an unavailable publication.
+The lock row records `source`, `requested`, `kind: version`, `packageVersion`, and `contentHash` under lock schema version 8. ACR verifies the compressed tarball against the registry’s advertised SHA-512 and checks the name and version in the archived `package.json`. The SHA-256 lock digest covers the archive checksum and the projected skill manifest. Realization fetches the locked version and refuses changed bytes or an unavailable publication.
 
 For npm holds, `hold.pin` and `hold.rejected` are exact stable versions. The lock’s `hold.rejectedTag` stores the rejected version. A strictly newer version prompts a resume suggestion. Run `acr resume npm:scope/package` to move the lock forward.
 
@@ -146,18 +146,22 @@ Removing a hold is always explicit: `acr resume SOURCE` retires the barrier, and
 
 ## Schema versions
 
-Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 9 and lock versions 1 through 7. Read-only commands preserve the on-disk bytes.
+Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 10 and lock versions 1 through 8. Read-only commands preserve the on-disk bytes.
 
-For `github:example/tools#review` in an otherwise baseline project, ACR writes the following versions.
+In an otherwise baseline project, the source and where it appears determine the stamps ACR writes.
 
-| Selected source present in | `agents.yaml` | `registry.lock` | Embedded ledger |
+| Source present in | `agents.yaml` | `registry.lock` | Embedded ledger |
 | --- | --- | --- | --- |
-| Declaration only | 9 | 2 | Absent |
-| Declaration and locked resolution | 9 | 7 | Absent |
-| Declaration, resolution and ownership entry | 9 | 7 | 3 |
-| Retained ownership entry only | 2 | 7 | 3 |
+| Selected GitHub declaration only | 9 | 2 | Absent |
+| Selected GitHub declaration and resolution | 9 | 7 | Absent |
+| Selected GitHub declaration, resolution and ownership | 9 | 7 | 3 |
+| Retained selected GitHub ownership only | 2 | 7 | 3 |
+| npm declaration only | 10 | 2 | Absent |
+| npm declaration and resolution | 10 | 8 | Absent |
+| npm declaration, resolution and ownership | 10 | 8 | 4 |
+| Retained npm ownership only | 2 | 8 | 4 |
 
-Each file returns to the minimum version for its remaining contents on the next write. ACR refuses a selected source stored below its required version. When repairing a reviewed draft by raising its stamps, run a full `acr realize` in a tracked project to refresh the digest of the corrected ledger.
+Each file returns to the minimum version for its remaining contents on the next write. Readers refuse an npm or selected GitHub source stored below its required version. To repair a reviewed draft, raise the affected stamps to the values above. In a tracked project, run a full `acr realize` to refresh `realizationHash` after correcting the ledger.
 
 An `acr` predating holds refuses a version 2 file with an `unsupported schemaVersion` error rather than ignoring an unrecognized `hold` field and reinstalling the rejected release. A file that records a hold while still stamped version 1 is refused by both the runtime and the JSON Schemas: that stamp reads as understood to an older `acr`, which would then resolve `latest` straight over the barrier. Stamp `schemaVersion: 2` on such a file. `internal/dependency` owns both files and is their sole migrator.
 
