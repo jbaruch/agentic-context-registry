@@ -741,3 +741,35 @@ func TestUncheckedHashCacheRecovery(t *testing.T) {
 		t.Fatalf("recovered content = %q, err = %v", got, err)
 	}
 }
+
+// TestWriteAtomicPropagatesCacheInspectionError validates that writeFileAtomic
+// propagates unexpected cache-inspection errors on the .py create path rather
+// than silently permitting an unguarded write. The test makes __pycache__
+// unreadable so root.Open succeeds but dir.ReadDir returns EACCES.
+func TestWriteAtomicPropagatesCacheInspectionError(t *testing.T) {
+	project := t.TempDir()
+	cacheDir := filepath.Join(project, "__pycache__")
+	if err := os.Mkdir(cacheDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(cacheDir, 0o700) })
+
+	projectRoot, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer projectRoot.Close()
+
+	writeErr := writeFileAtomic(projectRoot, "helper.py", []byte("VALUE = 'A'\n"), 0o644)
+	if writeErr == nil {
+		t.Fatal("expected cache inspection error for unreadable __pycache__, got nil")
+	}
+	if !strings.Contains(writeErr.Error(), "__pycache__") {
+		t.Fatalf("error lacks cache dir name: %v", writeErr)
+	}
+
+	// helper.py must not have been created.
+	if _, statErr := os.Stat(filepath.Join(project, "helper.py")); !os.IsNotExist(statErr) {
+		t.Fatalf("helper.py exists after inspection failure: %v", statErr)
+	}
+}

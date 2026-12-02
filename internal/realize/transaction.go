@@ -414,8 +414,13 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 		// Create path: advance timestamp past any predecessor timestamp-based
 		// cache so CPython does not reuse stale bytecode. Unchecked-hash caches
 		// are skipped here: writeOperation refuses them before reaching this
-		// function on the forward path, and recovery must not be blocked.
-		cacheSecond, _, _ := pycacheMaxPredecessorMtime(root, filename)
+		// function on the forward path, and recovery bypasses that refusal.
+		// Propagate unexpected inspection errors so an unguarded write fails
+		// closed on both the forward and recovery paths.
+		cacheSecond, _, cacheErr := pycacheMaxPredecessorMtime(root, filename)
+		if cacheErr != nil {
+			return cacheErr
+		}
 		if cacheSecond > 0 {
 			predecessorSecond = cacheSecond
 		}
