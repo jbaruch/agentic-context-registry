@@ -56,10 +56,9 @@ type Options struct {
 
 // Service inventories and migrates Tessl consumers and converts Tessl plugin packages.
 type Service struct {
-	github        dependency.GitHub
-	resolver      *dependency.Resolver
-	realizer      *realizeapp.Service
-	removeVendors func(string, []vendorSupersede) error
+	github   dependency.GitHub
+	resolver *dependency.Resolver
+	realizer *realizeapp.Service
 }
 
 // NewService constructs the read-only inventory service retained for callers
@@ -70,7 +69,6 @@ func newService(github dependency.GitHub) *Service {
 	resolver := dependency.NewResolver(github)
 	return &Service{
 		github: github, resolver: resolver, realizer: realizeapp.NewService(resolver),
-		removeVendors: removeSupersededVendors,
 	}
 }
 
@@ -302,7 +300,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// meaningful state is the only file that carries the new version.
 		desired.Project.SchemaVersion = dependency.SharedSkillsSchemaVersion
 	}
-	superseded, err := service.validateSupersedes(ctx, projectDirectory, existing, desired, mappings, options.VendorUnmapped && !options.Finalize)
+	superseded, err := service.validateSupersedes(ctx, projectDirectory, existing, desired, mappings)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
@@ -508,46 +506,31 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		report.Notes = append(report.Notes, notes...)
 	} else {
-		var installs []realize.VendorTreeInstall
-		var retirements []realize.VendorTreeRetirement
+		var vendors realize.VendorTreeChanges
 		var legacyNotes []migrate.CoexistenceNote
 		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, projectDirectory, existing, desired, desired.Project.Agents, func() (realize.VendorTreeChanges, error) {
 			// Recovery or a rival apply can install, retire or restore trees
 			// before this claim, so every tree change is planned here.
 			var err error
-			if installs, err = planVendorInstalls(projectDirectory, vendorPlans); err != nil {
+			if vendors.Installs, err = planVendorInstalls(projectDirectory, vendorPlans); err != nil {
 				return realize.VendorTreeChanges{}, classifyVendorError(err)
 			}
-			if retirements, legacyNotes, err = planLegacyVendorStaging(projectDirectory, copies); err != nil {
+			if vendors.Retirements, legacyNotes, err = planLegacyVendorStaging(projectDirectory, copies); err != nil {
 				return realize.VendorTreeChanges{}, err
 			}
 			if options.VendorUnmapped {
-				for _, old := range superseded {
-					retirements = append(retirements, old.retirement)
-				}
+				vendors.Retirements = append(vendors.Retirements, superseded...)
+			} else {
+				vendors.Cleanups = superseded
 			}
-			return realize.VendorTreeChanges{Installs: installs, Retirements: retirements}, nil
+			return vendors, nil
 		})
 		if err != nil {
 			return migrate.MigrationReport{}, err
 		}
 		report.Notes = append(report.Notes, legacyNotes...)
 		report.DryRun = false
-		report.Wrote = len(installs) != 0 || len(retirements) != 0 || applied.Plan.HasChanges()
-		if len(superseded) != 0 && !options.VendorUnmapped {
-			if err := service.removeVendors(projectDirectory, superseded); err != nil {
-				_, restoreErr := service.realizer.RestoreStateFrom(ctx, projectDirectory, applied, existing, desired.Project.Agents)
-				if restoreErr != nil {
-					return migrate.MigrationReport{}, errors.Join(err, fmt.Errorf("restore dependency state and realized outputs after superseded vendor removal failed: %w", restoreErr))
-				}
-				vendorRollbackErr := removeNewVendorTrees(projectDirectory, installs, vendorPlans)
-				if vendorRollbackErr != nil {
-					vendorRollbackErr = fmt.Errorf("roll back newly staged vendor trees: %w", vendorRollbackErr)
-				}
-				return migrate.MigrationReport{}, errors.Join(err, restoreErr, vendorRollbackErr)
-			}
-			report.Wrote = true
-		}
+		report.Wrote = len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups) != 0 || applied.Plan.HasChanges()
 	}
 	migrate.SortMigrationReport(&report)
 	return report, nil
@@ -621,13 +604,8 @@ func finalizationRetentions(inventory migrate.Report, accepted migrate.AcceptedS
 	return retained
 }
 
-type vendorSupersede struct {
-	removal    realize.VendorTreeRemovalPlan
-	retirement realize.VendorTreeRetirement
-}
-
-func (service *Service) validateSupersedes(ctx context.Context, projectDirectory string, existing, desired dependency.State, mappings []migrate.Mapping, journalVendorTrees bool) ([]vendorSupersede, error) {
-	var result []vendorSupersede
+func (service *Service) validateSupersedes(ctx context.Context, projectDirectory string, existing, desired dependency.State, mappings []migrate.Mapping) ([]realize.VendorTreeRetirement, error) {
+	var result []realize.VendorTreeRetirement
 	for _, mapping := range mappings {
 		oldSource := "vendor:" + mapping.From
 		if mapping.Source == oldSource {
@@ -669,12 +647,9 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 			return nil, namedError(cli.CodeEffectiveMismatch, fmt.Sprintf("%s cannot supersede %s because effective artifacts differ: %s", migrate.DiagnosticToken(mapping.Source), migrate.DiagnosticToken(oldSource), detail), nil)
 		}
 		destination := filepath.Join(".agents", "vendor", identity.Workspace, identity.Package)
-		var supersede vendorSupersede
-		if journalVendorTrees {
-			supersede.retirement, err = realize.PlanVendorTreeRetirement(projectDirectory, filepath.ToSlash(destination))
-			if err != nil {
-				return nil, fmt.Errorf("plan superseded %s retirement: %w", oldSource, err)
-			}
+		supersede, err := realize.PlanVendorTreeRetirement(projectDirectory, filepath.ToSlash(destination))
+		if err != nil {
+			return nil, fmt.Errorf("plan superseded %s retirement: %w", oldSource, err)
 		}
 		hash, err := hashVendorTree(filepath.Join(projectDirectory, destination))
 		if err != nil {
@@ -683,12 +658,6 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 		if hash != oldLock.ContentHash {
 			remedy := fmt.Sprintf("save your edits to %s elsewhere, restore the exact vendor tree recorded in the lock, then rerun 'acr migrate tessl' with the same options", migrate.DiagnosticToken(filepath.ToSlash(destination)))
 			return nil, recoveryError(cli.CodeVendorCollision, fmt.Sprintf("refuse to remove modified %s: expected %s, found %s", oldSource, oldLock.ContentHash, hash), remedy, nil)
-		}
-		if !journalVendorTrees {
-			supersede.removal, err = realize.PlanVendorTreeRemoval(projectDirectory, filepath.ToSlash(destination))
-			if err != nil {
-				return nil, fmt.Errorf("plan superseded %s removal: %w", oldSource, err)
-			}
 		}
 		result = append(result, supersede)
 	}
@@ -703,17 +672,6 @@ func compatibleMigrationState(existing, desired dependency.State, superseding bo
 	copy.Project.Dependencies = desired.Project.Dependencies
 	copy.Lock.Dependencies = desired.Lock.Dependencies
 	return compatibleProjectState(copy, desired, mappings...)
-}
-
-func removeSupersededVendors(projectDirectory string, removals []vendorSupersede) error {
-	plans := make([]realize.VendorTreeRemovalPlan, 0, len(removals))
-	for _, removal := range removals {
-		plans = append(plans, removal.removal)
-	}
-	if err := realize.ApplyVendorTreeRemovals(projectDirectory, plans); err != nil {
-		return fmt.Errorf("remove superseded vendor trees: %w", err)
-	}
-	return nil
 }
 
 func (service *Service) planVendors(projectDirectory string, mappings []migrate.Mapping) (plans []migrate.VendorPlan, err error) {

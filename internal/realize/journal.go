@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -30,11 +31,13 @@ const (
 	transactionLockPath     = transactionDirectory + "/.lock"
 	journalSchemaVersion    = 1
 	journalManifestFilename = "manifest.json"
-	// Version 2 adds vendor-promote and vendor-retire entries. Journals
+	// Version 2 carries vendor directory operations. Journals
 	// without them stay version 1, which older releases can still recover.
 	vendorJournalSchemaVersion = 2
 	// Version 3 adds exclusionEdit to file journals, with or without vendor operations.
 	exclusionJournalSchemaVersion = 3
+	// Version 4 adds post-commit vendor cleanup, with or without exclusionEdit.
+	vendorCleanupJournalSchemaVersion = 4
 )
 
 var (
@@ -53,13 +56,25 @@ var (
 	transactionParents         parentDirectoryCreator = ensureParentDirectories
 )
 
-// PendingTransactionError prevents read-only commands from planning against
-// a half-applied tree.
+// PendingTransactionPhase identifies the recovery path recorded by a validated journal.
+type PendingTransactionPhase uint8
+
+const (
+	PendingRollback PendingTransactionPhase = iota + 1
+	PendingCommittedCleanup
+)
+
+// PendingTransactionError prevents planning against an incomplete transaction.
 type PendingTransactionError struct {
-	ID            string
-	SchemaVersion int
-	detail        string
+	ID                string
+	SchemaVersion     int
+	Phase             PendingTransactionPhase
+	detail            string
+	committedLockHash string
 }
+
+// Actionable reports whether this refusal already names a recovery action.
+func (err *PendingTransactionError) Actionable() bool { return err.detail != "" }
 
 func (err *PendingTransactionError) Error() string {
 	if err.detail != "" {
@@ -68,12 +83,13 @@ func (err *PendingTransactionError) Error() string {
 	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover", err.ID, err.SchemaVersion)
 }
 
-// RecoveryConflictError means recovery could not prove a safe before/after
-// state. The journal and current target are intentionally preserved.
+// RecoveryConflictError means recovery could not verify the state it needs.
+// The journal and current target are intentionally preserved.
 type RecoveryConflictError struct {
-	ID     string
-	Detail string
-	cause  error
+	ID               string
+	Detail           string
+	cause            error
+	committedCleanup bool
 }
 
 func (err *RecoveryConflictError) Error() string {
@@ -82,10 +98,16 @@ func (err *RecoveryConflictError) Error() string {
 		id = "<id>"
 	}
 	journal := path.Join(transactionDirectory, id)
+	if err.committedCleanup {
+		return fmt.Sprintf("recovery_conflict: post-commit vendor cleanup at %q: %s; preserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate", journal, err.Detail)
+	}
 	return fmt.Sprintf("recovery_conflict: %s; use %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", err.Detail, journal)
 }
 
 func (err *RecoveryConflictError) Unwrap() error { return err.cause }
+
+// Actionable reports whether this conflict has phase-specific guidance.
+func (err *RecoveryConflictError) Actionable() bool { return err.committedCleanup }
 
 // UnsupportedJournalVersionError fails closed for in-flight formats this
 // binary cannot safely interpret.
@@ -184,7 +206,7 @@ type transactionClaim struct {
 	exclusion        gitExclusionClaim
 }
 
-// RecoverTransactions acquires the project mutation claim and restores a
+// RecoverTransactions acquires the project mutation claim and recovers a
 // pending journal. Application services call it before loading dependency
 // state so a half-written registry.lock never becomes planning input.
 func RecoverTransactions(ctx context.Context, projectDirectory string) error {
@@ -325,10 +347,13 @@ func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
 // setupMutationPending distinguishes a disjoint supported journal from one
 // whose targets block setup even when no new journal is needed.
 func setupMutationPending(project *os.Root, requestsTracking bool) (*PendingTransactionError, error) {
-	_, err := inspectRootTransactions(project)
+	_, err := InspectRootTransactions(project)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) {
 		return nil, err
+	}
+	if strings.HasPrefix(pending.ID, committedVendorPrefix) {
+		return nil, pending
 	}
 	directory, err := project.OpenRoot(transactionDirectory)
 	if err != nil {
@@ -340,7 +365,7 @@ func setupMutationPending(project *os.Root, requestsTracking bool) (*PendingTran
 		return nil, err
 	}
 	defer journal.Close()
-	manifest, err := loadRootJournal(journal, pending.ID)
+	manifest, err := loadRootJournal(journal, pending.ID, pending.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -673,10 +698,12 @@ func inspectTransactions(projectDirectory string) ([]TransactionNote, error) {
 		return nil, WrapProjectAccessError("inspect transaction parent .agents", err)
 	}
 	defer root.Close()
-	return inspectRootTransactions(root)
+	return InspectRootTransactions(root)
 }
 
-func inspectRootTransactions(root *os.Root) ([]TransactionNote, error) {
+// InspectRootTransactions reports pending journals and inert staging without
+// acquiring a claim or modifying the project.
+func InspectRootTransactions(root *os.Root) ([]TransactionNote, error) {
 	for _, name := range []string{".agents", transactionDirectory} {
 		info, err := root.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -708,6 +735,10 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 	var notes []TransactionNote
 	var pending []string
 	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), committedVendorPrefix) {
+			pending = append(pending, entry.Name())
+			continue
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -722,19 +753,46 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 	}
 	sort.Strings(pending)
 	if len(pending) > 1 {
-		return nil, &RecoveryConflictError{Detail: "multiple canonical journals exist: " + strings.Join(pending, ", ")}
+		conflict := &RecoveryConflictError{Detail: "multiple pending journals exist: " + strings.Join(pending, ", ")}
+		for _, name := range pending {
+			if strings.HasPrefix(name, committedVendorPrefix) {
+				return nil, committedCleanupConflict(name, conflict)
+			}
+		}
+		return nil, conflict
 	}
 	if len(pending) == 1 {
+		id, committed := strings.CutPrefix(pending[0], committedVendorPrefix)
 		journal, err := openTransactionJournal(directory, pending[0])
 		if err != nil {
-			return nil, err
+			return nil, guideJournalConflict(pending[0], err)
 		}
 		defer journal.Close()
-		manifest, err := loadRootJournal(journal, pending[0])
+		manifest, err := loadRootJournal(journal, id, pending[0])
 		if err != nil {
-			return nil, err
+			return nil, guideJournalConflict(pending[0], err)
 		}
-		return nil, &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion}
+		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback}
+		if committed {
+			if manifest.SchemaVersion != vendorCleanupJournalSchemaVersion {
+				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4"))
+			}
+			result.Phase = PendingCommittedCleanup
+			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
+				for _, entry := range manifest.Entries {
+					if entry.Path != ".agents/registry.lock" {
+						continue
+					}
+					if result.committedLockHash != "" || !entry.AfterExists || !validHash(entry.AfterHash) {
+						result.committedLockHash = ""
+						break
+					}
+					result.committedLockHash = entry.AfterHash
+				}
+			}
+			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run 'acr realize' in the owning project with a CLI that supports the recorded journal and fence to finish vendor cleanup"
+		}
+		return nil, result
 	}
 	sort.Slice(notes, func(i, j int) bool { return notes[i].Path < notes[j].Path })
 	return notes, nil
@@ -778,6 +836,9 @@ func recoverPendingTransaction(ctx context.Context, claim *transactionClaim) (bo
 	if !errors.As(err, &pending) {
 		return false, err
 	}
+	if id, ok := strings.CutPrefix(pending.ID, committedVendorPrefix); ok {
+		return false, finishVendorCleanup(ctx, claim, id, false)
+	}
 	err = recoverJournal(ctx, claim, pending.ID)
 	return err == nil, err
 }
@@ -805,6 +866,47 @@ func openTransactionJournal(directory *os.Root, id string) (*os.Root, error) {
 	return root, nil
 }
 
+// acquireJournalExclusion binds recovery to the same shared fence in either
+// the rollback or the committed cleanup phase.
+func (owner *transactionClaim) acquireJournalExclusion(ctx context.Context, manifest journalManifest) (gitLayout, error) {
+	id := manifest.ID
+	projectRoot, claim := owner.project, &owner.exclusion
+	layout, err := recoveryGitExclusion(ctx, projectRoot, manifest)
+	if err != nil {
+		return gitLayout{}, &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
+	}
+	if layout.present() {
+		if err := owner.verifyProject(); err != nil {
+			return gitLayout{}, err
+		}
+		if err := claim.acquire(ctx, projectRoot, layout, id); err != nil {
+			return gitLayout{}, err
+		}
+	}
+	hasExclusionEdit := manifest.hasExclusionEdit()
+	if claim.hasJournal || hasExclusionEdit {
+		if !claim.hasJournal || !layout.present() {
+			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: "journal and shared Git exclusion fence disagree; restore the original records before retrying"}
+		}
+		fence, snapshot, err := readGitExclusionFence(claim.root)
+		if err != nil || !snapshot.exists || fence.Journal != id || !fence.Project.matches(owner.projectInfo) ||
+			hasExclusionEdit && !fence.matchesJournal(manifest) {
+			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: "journal has no matching shared Git exclusion fence; restore the original records before retrying"}
+		}
+		repo, err := claim.repository(projectRoot, layout)
+		if bindingErr := owner.verifyProject(); bindingErr != nil {
+			return gitLayout{}, bindingErr
+		}
+		if err != nil {
+			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
+		}
+		if fence.checkRepository(repo) != nil || repo.registration != fence.Registration {
+			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: "cannot verify the owning project's Git exclusion metadata and worktree registration; restore the original metadata before retrying"}
+		}
+	}
+	return layout, nil
+}
+
 func recoverJournal(ctx context.Context, owner *transactionClaim, id string) error {
 	if err := owner.verifyProject(); err != nil {
 		return err
@@ -814,7 +916,11 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		return err
 	}
 	defer journalRoot.Close()
-	manifest, err := loadRootJournal(journalRoot, id)
+	manifest, err := loadRootJournal(journalRoot, id, id)
+	if err != nil {
+		return err
+	}
+	layout, err := owner.acquireJournalExclusion(ctx, manifest)
 	if err != nil {
 		return err
 	}
@@ -831,41 +937,12 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		gitBefore fileSnapshot
 		receipt   fileSnapshot
 	}
-	layout, err := recoveryGitExclusion(ctx, projectRoot, manifest)
-	if err != nil {
-		return &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
-	}
-	if layout.present() {
-		if err := owner.verifyProject(); err != nil {
-			return err
-		}
-		if err := claim.acquire(ctx, projectRoot, layout, id); err != nil {
-			return err
-		}
-	}
-	if claim.hasJournal || manifest.SchemaVersion == exclusionJournalSchemaVersion {
-		if !claim.hasJournal || !layout.present() {
-			return &RecoveryConflictError{ID: id, Detail: "journal and shared Git exclusion fence disagree; restore the original records before retrying"}
-		}
-		fence, snapshot, err := readGitExclusionFence(claim.root)
-		if err != nil || !snapshot.exists || fence.Journal != id || !fence.Project.matches(owner.projectInfo) ||
-			manifest.SchemaVersion == exclusionJournalSchemaVersion && !fence.matchesJournal(manifest) {
-			return &RecoveryConflictError{ID: id, Detail: "journal has no matching shared Git exclusion fence; restore the original records before retrying"}
-		}
-		repo, err := claim.repository(projectRoot, layout)
-		if bindingErr := owner.verifyProject(); bindingErr != nil {
-			return bindingErr
-		}
-		if err != nil {
-			return &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
-		}
-		if fence.checkRepository(repo) != nil || repo.registration != fence.Registration {
-			return &RecoveryConflictError{ID: id, Detail: "cannot verify the owning project's Git exclusion metadata and worktree registration; restore the original metadata before retrying"}
-		}
-	}
 	var recoveries []recovery
 	for index, entry := range manifest.Entries {
 		switch entry.Operation {
+		case vendorCleanup:
+			// Cleanup has not started, or its moves were already undone.
+			continue
 		case vendorPromotion:
 			stage := path.Join(transactionDirectory, id, vendorStageName(index))
 			preserved := recoveredVendorPath(id, index)
@@ -1064,7 +1141,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	firstInstall := manifest.SchemaVersion == journalSchemaVersion && len(entries) == 2 &&
 		entries[0].Path == "agents.yaml" && entries[0].Operation == "splice" && !entries[0].BeforeExists &&
 		entries[1].Path == ".agents/registry.lock" && entries[1].Operation == "splice"
-	if firstInstall || manifest.SchemaVersion == exclusionJournalSchemaVersion {
+	if firstInstall || manifest.hasExclusionEdit() {
 		if err := verifyAndSyncOwnerRollback(projectRoot, id, manifest); err != nil {
 			return fmt.Errorf("rollback was not confirmed for journal %q: verify and sync restored state: %w", journalDir, err)
 		}
@@ -1131,9 +1208,11 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 			mutations = append(mutations, preparedOperation{operation: operation, root: root, path: target, snapshot: snapshot})
 		}
 	}
-	for _, vendor := range vendors.Retirements {
-		if err := requireVendorTree(projectRoot, vendor.path, vendor.hash); err != nil {
-			return err
+	for _, trees := range [][]VendorTreeRetirement{vendors.Retirements, vendors.Cleanups} {
+		for _, vendor := range trees {
+			if err := requireVendorTree(projectRoot, vendor.path, vendor.hash); err != nil {
+				return err
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -1187,7 +1266,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 			if err := owner.verifyProject(); err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("persist applied evidence: %w", err))
 			}
-			manifest, err := loadRootJournal(journalRoot, id)
+			manifest, err := loadRootJournal(journalRoot, id, id)
 			if err != nil {
 				return recoverApplyFailure(owner, id, err)
 			}
@@ -1256,11 +1335,18 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 			return recoverApplyFailure(owner, id, err)
 		}
 	}
+	if len(vendors.Cleanups) != 0 {
+		return commitVendorCleanup(ctx, owner, id)
+	}
 	return retireJournal(owner, id)
 }
 
 func retireJournal(owner *transactionClaim, id string) error {
-	journal := path.Join(transactionDirectory, id)
+	return retireJournalFrom(owner, id, id)
+}
+
+func retireJournalFrom(owner *transactionClaim, id, name string) error {
+	journal := path.Join(transactionDirectory, name)
 	notConfirmed := func(err error) error {
 		return fmt.Errorf("completion of transaction journal %s was not confirmed: %w; retry the mutating command in the owning project",
 			diagnostic.Token(journal), err)
@@ -1275,7 +1361,7 @@ func retireJournal(owner *transactionClaim, id string) error {
 		// The separate name also keeps normal staging cleanup from deleting it.
 		retired = exclusionRetirementPrefix + id
 	}
-	if err := rootedJournalRename(directory, id, retired); err != nil {
+	if err := rootedJournalRename(directory, name, retired); err != nil {
 		return notConfirmed(fmt.Errorf("rename journal to %s: %w", diagnostic.Token(path.Join(transactionDirectory, retired)), diagnostic.FilesystemCause(err)))
 	}
 	if claim.preparing != nil {
@@ -1341,7 +1427,7 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 		if len(vendors.Installs)+len(vendors.Retirements) != 0 {
 			manifest.SchemaVersion = vendorJournalSchemaVersion
 		}
-		seenVendors := make(map[string]bool, len(vendors.Installs)+len(vendors.Retirements))
+		seenVendors := make(map[string]bool, len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups))
 		for index, vendor := range vendors.Installs {
 			if err := validateVendorTreeRoot(vendor.Path); err != nil {
 				return err
@@ -1364,6 +1450,14 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 			seenVendors[vendor.path] = true
 			manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.path, Operation: vendorRetirement, BeforeExists: true, BeforeHash: vendor.hash})
 		}
+		for _, vendor := range vendors.Cleanups {
+			if validateVendorTreeRoot(vendor.path) != nil || !validHash(vendor.hash) || seenVendors[vendor.path] {
+				return fmt.Errorf("invalid or duplicate vendor cleanup target %q", vendor.path)
+			}
+			seenVendors[vendor.path] = true
+			manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.path, Operation: vendorCleanup, BeforeExists: true, BeforeHash: vendor.hash})
+		}
+		writesOwnership := false
 		for index, mutation := range mutations {
 			entry := journalEntry{
 				Path: mutation.operation.Path, BeforeExists: mutation.snapshot.exists,
@@ -1375,6 +1469,7 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 			if entry.ExclusionEdit != nil {
 				manifest.SchemaVersion = exclusionJournalSchemaVersion
 			}
+			writesOwnership = writesOwnership || entry.Path == ".agents/registry.lock" && entry.AfterExists
 			if mutation.snapshot.exists {
 				entry.BeforeImage = fmt.Sprintf("before/%06d", index)
 				if err := rootedJournalFileWriter(staging, entry.BeforeImage, mutation.snapshot.content, 0o600); err != nil {
@@ -1382,6 +1477,12 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 				}
 			}
 			manifest.Entries = append(manifest.Entries, entry)
+		}
+		if len(vendors.Cleanups) != 0 {
+			if !writesOwnership {
+				return errors.New("vendor cleanup requires a registry lock update in the ownership transaction")
+			}
+			manifest.SchemaVersion = vendorCleanupJournalSchemaVersion
 		}
 		return nil
 	})
@@ -1443,7 +1544,7 @@ func (owner *transactionClaim) publishJournal(ctx context.Context, idGenerator f
 	if err := owner.verifyProject(); err != nil {
 		return "", err
 	}
-	if err := owner.exclusion.publishJournal(ctx, manifest.Entries, owner.project, id); err != nil {
+	if err := owner.exclusion.publishJournal(ctx, manifest, owner.project); err != nil {
 		return "", err
 	}
 	if err := rootedJournalRename(owner.directory, stage, id); err != nil {
@@ -1471,7 +1572,7 @@ func recordCreatedDirectories(journalRoot *os.Root, id string, mutation prepared
 	if len(created) == 0 {
 		return nil
 	}
-	manifest, err := loadRootJournal(journalRoot, id)
+	manifest, err := loadRootJournal(journalRoot, id, id)
 	if err != nil {
 		return err
 	}
@@ -1524,12 +1625,12 @@ func loadJournal(projectDirectory, id string) (journalManifest, error) {
 
 func loadJournalAt(filename, id string) (journalManifest, error) {
 	data, err := os.ReadFile(filename)
-	return decodeJournal(id, data, err)
+	return decodeJournal(id, id, data, err)
 }
 
-func loadRootJournal(root *os.Root, id string) (journalManifest, error) {
+func loadRootJournal(root *os.Root, id, name string) (journalManifest, error) {
 	data, err := readRootJournalFile(root, journalManifestFilename)
-	return decodeJournal(id, data, err)
+	return decodeJournal(id, name, data, err)
 }
 
 func readRootJournalFile(root *os.Root, filename string) ([]byte, error) {
@@ -1543,9 +1644,15 @@ func readRootJournalFile(root *os.Root, filename string) ([]byte, error) {
 	return root.ReadFile(filename)
 }
 
-func decodeJournal(id string, data []byte, err error) (journalManifest, error) {
+func decodeJournal(id, name string, data []byte, err error) (journalManifest, error) {
 	if err != nil {
-		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal lacks a readable manifest at %s; restore the original manifest and its readable permissions before retrying", diagnostic.Token(path.Join(transactionDirectory, id, journalManifestFilename)))}
+		detail := "journal lacks a readable manifest at " + diagnostic.Token(path.Join(transactionDirectory, name, journalManifestFilename))
+		if name == id {
+			detail += "; restore the original manifest and its readable permissions before retrying"
+		} else {
+			detail += "; restoration requires the exact original manifest and readable permissions"
+		}
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: detail}
 	}
 	// Dispatch before interpreting fields that a newer format may have added.
 	version, err := journalVersion(data)
@@ -1560,7 +1667,7 @@ func decodeJournal(id string, data []byte, err error) (journalManifest, error) {
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
 		}
-	case exclusionJournalSchemaVersion:
+	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion:
 	default:
 		return journalManifest{}, &UnsupportedJournalVersionError{Version: version}
 	}
@@ -1580,17 +1687,19 @@ func decodeJournal(id string, data []byte, err error) (journalManifest, error) {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal directory disagrees with its manifest ID; restore the original journal before retrying"}
 	}
 	vendorJournal := manifest.SchemaVersion != journalSchemaVersion
-	exclusionJournal := manifest.SchemaVersion == exclusionJournalSchemaVersion
+	cleanupJournal := manifest.SchemaVersion == vendorCleanupJournalSchemaVersion
+	supportsExclusionEdit := manifest.SchemaVersion == exclusionJournalSchemaVersion || cleanupJournal
 	hasExclusionEdit := false
+	cleanupTargets := make(map[string]bool)
 	for _, entry := range manifest.Entries {
 		if entry.GitExclusion && (entry.Path != gitExcludePath || entry.PhysicalPath != "exclude" ||
 			!filepath.IsAbs(entry.PhysicalRoot) || filepath.Clean(entry.PhysicalRoot) != entry.PhysicalRoot ||
 			(entry.Operation != "" && entry.Operation != "splice") || entry.SymlinkTarget != "" ||
-			exclusionJournal && entry.ExclusionEdit == nil) {
+			supportsExclusionEdit && entry.ExclusionEdit == nil) {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal Git exclusion does not match the fixed location or supported operation"}
 		}
 		if edit := entry.ExclusionEdit; edit != nil {
-			valid := exclusionJournal && !hasExclusionEdit && entry.GitExclusion && entry.AfterExists &&
+			valid := supportsExclusionEdit && !hasExclusionEdit && entry.GitExclusion && entry.AfterExists &&
 				validHash(entry.AfterHash) && entry.AfterMode <= 0o777 && entry.BeforeMode <= 0o777 &&
 				(entry.BeforeExists && validHash(entry.BeforeHash) && entry.BeforeSize >= 0 && entry.BeforeSize <= maxTargetBytes &&
 					edit.BeforeGeneration.Inode != 0 && edit.BeforeGeneration.Ctime != 0 ||
@@ -1621,6 +1730,16 @@ func decodeJournal(id string, data []byte, err error) (journalManifest, error) {
 			}
 			continue
 		}
+		if entry.Operation == vendorCleanup {
+			if !cleanupJournal {
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "vendor cleanup requires schemaVersion 4"}
+			}
+			if validateVendorTreeRoot(entry.Path) != nil || entry.GitExclusion || !entry.BeforeExists || entry.AfterExists || !validHash(entry.BeforeHash) || cleanupTargets[entry.Path] {
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid or duplicate vendor cleanup for %q", entry.Path)}
+			}
+			cleanupTargets[entry.Path] = true
+			continue
+		}
 		invalidPath := entry.Path == ""
 		if !invalidPath && !entry.GitExclusion {
 			if entry.Operation == "" {
@@ -1648,8 +1767,11 @@ func decodeJournal(id string, data []byte, err error) (journalManifest, error) {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal entry %s has invalid removed image", entry.Path)}
 		}
 	}
-	if exclusionJournal && !hasExclusionEdit {
+	if manifest.SchemaVersion == exclusionJournalSchemaVersion && !hasExclusionEdit {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 3 requires Git exclusion metadata"}
+	}
+	if cleanupJournal && len(cleanupTargets) == 0 {
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 4 requires vendor cleanup metadata"}
 	}
 	for _, directory := range manifest.Directories {
 		if directory.Path == "" || (!directory.GitExclusion && ValidateRealizationDirectoryPath(directory.Path) != nil && !isVendorPromotionParent(directory.Path, manifest.Entries)) {
@@ -1730,6 +1852,10 @@ func requireJSONEOF(decoder *json.Decoder) error {
 		return errors.New("unexpected trailing JSON value")
 	}
 	return err
+}
+
+func (manifest journalManifest) hasExclusionEdit() bool {
+	return slices.ContainsFunc(manifest.Entries, func(entry journalEntry) bool { return entry.ExclusionEdit != nil })
 }
 
 func (manifest journalManifest) exclusionRecoveryTargets() (usesGitExclusion, usesReceiptIgnore bool) {

@@ -135,7 +135,10 @@ func injections() []injection {
 			name: "computed code local",
 			file: "internal/migrateapp/application.go",
 			rewrite: func(content string) string {
-				return strings.Replace(content, `code := "migrate_failed"`, `code := fmt.Sprint("arbitrary", "_code")`, 1)
+				return strings.Replace(content,
+					`return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed",`,
+					`code := fmt.Sprint("arbitrary", "_code")`+"\n\t"+
+						`return &cli.Error{ExitCode: cli.ExitOperational, Code: code,`, 1)
 			},
 			pkg:   "./internal/cli",
 			test:  "TestMachineReadableCodeRegistriesMatchDocs",

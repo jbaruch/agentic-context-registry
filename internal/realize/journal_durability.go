@@ -23,8 +23,8 @@ func verifyAndSyncOwnerRollback(root *os.Root, journalName string, manifest jour
 	}
 	journal := path.Join(transactionDirectory, journalName)
 	for index, entry := range manifest.Entries {
-		if entry.GitExclusion {
-			continue // The shared claim handles its own before-state.
+		if entry.GitExclusion || entry.Operation == vendorCleanup {
+			continue // Neither shared Git metadata nor post-commit cleanup is rolled back here.
 		}
 		addParents(entry.Path)
 		switch entry.Operation {

@@ -234,6 +234,28 @@ func fenceJournalExists(root *os.Root, name string) (bool, error) {
 	return true, nil
 }
 
+func pendingFenceJournal(root *os.Root, id string) (string, error) {
+	canonical, err := fenceJournalExists(root, id)
+	if err != nil {
+		return "", err
+	}
+	committedName := committedVendorPrefix + id
+	committed, err := fenceJournalExists(root, committedName)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case canonical && committed:
+		return "", errors.New("both rollback and committed vendor cleanup journals exist; preserve both and restore the original records before retrying")
+	case canonical:
+		return id, nil
+	case committed:
+		return committedName, nil
+	default:
+		return "", nil
+	}
+}
+
 // decideFence is the shared ownership decision. Ordinary acquisition may
 // recover a verified live owner, but only explicit reconciliation can discard
 // the terminal proof after that linked registration is gone.
@@ -257,7 +279,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		if owner != selected {
 			defer owner.Close()
 		}
-		canonical, err := fenceJournalExists(owner, fence.Journal)
+		pending, err := pendingFenceJournal(owner, fence.Journal)
 		if err != nil {
 			return busy(err)
 		}
@@ -266,9 +288,9 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 			return busy(err)
 		}
 		switch {
-		case canonical && (fence.Retirement != "" || staged):
+		case pending != "" && (fence.Retirement != "" || staged):
 			return claim.fenceBusy(original, "live journal contradicts retirement evidence; preserve the journal and fence and restore the original records before retrying")
-		case canonical:
+		case pending != "":
 			if !reconcile && owner == selected && recoveryID == fence.Journal {
 				claim.hasJournal = true
 				return nil
@@ -281,7 +303,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		case reconcile:
 			return claim.fenceBusy(original, "the owning project is still live; retry the interrupted mutating command only in the verified owning project")
 		default:
-			// Normal commit/rollback can have retired its canonical journal
+			// Normal commit/rollback can have retired its journal
 			// before retiring its fence. Confirm and sync in the live owner.
 			if err := syncRootDirectory(owner, transactionDirectory); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return busy(gitMetadata("sync the Git exclusion journal parent before releasing the fence", gitFence, "", err))

@@ -71,6 +71,95 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	}
 }
 
+func TestReadOnlyTransactionInspectionBeforeAndAfterMaterialization(t *testing.T) {
+	for _, fixture := range []struct {
+		name      string
+		atStart   bool
+		staging   bool
+		wantLoads int
+	}{
+		{name: "pending at start", atStart: true},
+		{name: "pending after preflight", wantLoads: 1},
+		{name: "staging at start", atStart: true, staging: true, wantLoads: 1},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			project, packageRoot, state, manifest := realizationFixture(t)
+			state.Project.Agents = []string{"codex"}
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			name := "pending-fixture"
+			if fixture.staging {
+				name = ".staging-fixture"
+			}
+			path := filepath.Join(".agents", ".acr-transactions", name, "manifest.json")
+			const contents = `{"schemaVersion":1,"id":"pending-fixture","entries":[]}`
+			write := func() { writeFixture(t, filepath.Join(project, path), []byte(contents), 0o600) }
+			if fixture.atStart {
+				write()
+			}
+			var loads int
+			service := NewService(appliedChangingLoader{
+				packageLoader: fixtureLoader{root: packageRoot, manifest: manifest},
+				change: func() {
+					loads++
+					if !fixture.atStart {
+						write()
+					}
+				},
+			})
+			result, err := service.Run(t.Context(), project, nil, realize.ModeDryRun)
+			if loads != fixture.wantLoads {
+				t.Fatalf("materialization calls = %d, want %d", loads, fixture.wantLoads)
+			}
+			if fixture.staging {
+				notes := result.Plan.TransactionNotes
+				if err != nil || len(notes) != 1 || notes[0].Code != "stale_transaction_staging" || notes[0].Path != filepath.Dir(path) {
+					t.Fatalf("expected one staging note, got %+v (%v)", notes, err)
+				}
+			} else {
+				var pending *realize.PendingTransactionError
+				if !errors.As(err, &pending) || pending.ID != name || pending.Phase != realize.PendingRollback {
+					t.Fatalf("expected pending transaction %q: %v", name, err)
+				}
+			}
+			if got := readFile(t, filepath.Join(project, path)); string(got) != contents {
+				t.Fatalf("read-only inspection changed journal: %s", got)
+			}
+		})
+	}
+}
+
+func TestDryRunRetainsJournalRefusalWhenInputsDoNotValidate(t *testing.T) {
+	const journal = ".agents/.acr-transactions/pending-fixture/manifest.json"
+	const rollback = `{"schemaVersion":1,"id":"pending-fixture","entries":[]}`
+	for _, test := range []struct {
+		name, manifest, lock, code string
+	}{
+		{"invalid lock", rollback, "dependencies: [\n", cli.CodePendingTransaction},
+		{"invalid ledger", rollback, "schemaVersion: 2\nrealization: {}\n", cli.CodePendingTransaction},
+		{"unsupported journal", `{"schemaVersion":99,"id":"pending-fixture","entries":[]}`, "schemaVersion: 2\n", cli.CodeUnsupportedJournalVersion},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeFixture(t, filepath.Join(project, journal), []byte(test.manifest), 0o600)
+			lock := filepath.Join(project, dependency.LockFilename)
+			writeFixture(t, lock, []byte(test.lock), 0o600)
+			app := NewApplication(nil)
+			stdout, stderr, exit := runCLI(t, app, "realize", "--project", project, "--dry-run", "--json")
+			if exit != cli.ExitOperational || stdout != "" || !strings.Contains(stderr, `"code":"`+test.code+`"`) || strings.Contains(stderr, `"result":`) {
+				t.Fatalf("dry-run exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+			if got := string(readFile(t, lock)); got != test.lock {
+				t.Fatalf("read-only refusal changed the lock: %q", got)
+			}
+			if got := string(readFile(t, filepath.Join(project, journal))); got != test.manifest {
+				t.Fatalf("read-only refusal changed the journal: %q", got)
+			}
+		})
+	}
+}
+
 func ledgerHasTarget(ledger realize.Ledger, path string) bool {
 	for _, target := range ledger.Targets {
 		if target.Path == path {

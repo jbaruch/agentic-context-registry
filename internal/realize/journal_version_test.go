@@ -51,10 +51,13 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"v1 exclusion draft", `{"schemaVersion":1,"id":"fixture","entries":[{"path":".git/info/exclude","exclusionEdit":{"beforeGeneration":{}}}]}`, "requires schemaVersion 3", false},
 		{"v2 null exclusion key", `{"schemaVersion":2,"id":"fixture","entries":[{"path":".git/info/exclude","exclusionEdit":null}]}`, "requires schemaVersion 3", false},
 		{"v2 shadowed entries", `{"schemaVersion":2,"id":"fixture","entries":[{"path":".git/info/exclude","exclusionEdit":{}}],"entries":[]}`, "requires schemaVersion 3", false},
+		{"v2 cleanup", `{"schemaVersion":2,"id":"fixture","entries":[{"path":".agents/vendor/zeta/alpha","operation":"vendor-cleanup"}]}`, "requires schemaVersion 4", false},
 		{"v3 missing exclusion", `{"schemaVersion":3,"id":"fixture","entries":[]}`, "requires Git exclusion metadata", false},
 		{"v3 unknown field", `{"schemaVersion":3,"id":"fixture","entries":[],"extra":false}`, "unknown field", false},
 		{"v3 invalid exclusion operation", `{"schemaVersion":3,"id":"fixture","entries":[{"path":".git/info/exclude","gitExclusion":true,"physicalRoot":"/repository/.git/info","physicalPath":"exclude","operation":"remove","exclusionEdit":{}}]}`, "supported operation", false},
 		{"v3 trailing JSON", `{"schemaVersion":3,"id":"fixture","entries":[]} {}`, "decode journal", false},
+		{"v3 cleanup", `{"schemaVersion":3,"id":"fixture","entries":[{"path":".agents/vendor/zeta/alpha","operation":"vendor-cleanup"}]}`, "requires schemaVersion 4", false},
+		{"v4 missing cleanup", `{"schemaVersion":4,"id":"fixture","entries":[]}`, "requires vendor cleanup metadata", false},
 		{"old then future", `{"schemaVersion":1,"schemaVersion":4,"id":"fixture","entries":[]}`, "exactly one", false},
 		{"future then old", `{"schemaVersion":4,"schemaVersion":1,"id":"fixture","entries":[]}`, "exactly one", false},
 		{"equal versions", `{"schemaVersion":3,"schemaVersion":3,"id":"fixture","entries":[]}`, "exactly one", false},
@@ -68,7 +71,7 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"exponent version", `{"schemaVersion":3e0,"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"object version", `{"schemaVersion":{},"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"overflow version", `{"schemaVersion":123456789012345678901,"id":"fixture","entries":[]}`, "must be an integer", false},
-		{"future shape", `{"schemaVersion":4,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
+		{"future shape", `{"schemaVersion":5,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()

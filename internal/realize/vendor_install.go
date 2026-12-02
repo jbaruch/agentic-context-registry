@@ -17,6 +17,7 @@ import (
 const (
 	vendorPromotion  = "vendor-promote"
 	vendorRetirement = "vendor-retire"
+	vendorCleanup    = "vendor-cleanup"
 )
 
 // VendorTreeInstall contains the regular files of a new vendor package.
@@ -29,6 +30,8 @@ type VendorTreeInstall struct {
 type VendorTreeChanges struct {
 	Installs    []VendorTreeInstall
 	Retirements []VendorTreeRetirement
+	// Cleanups remove verified packages only after the ownership commit.
+	Cleanups []VendorTreeRetirement
 }
 
 // VendorTreeRetirement binds a package removal to its observed directory and contents.

@@ -212,30 +212,15 @@ func migrateCLIError(err error) error {
 		}
 		return &cli.Error{ExitCode: exitCode, Code: migrationErr.Code, Message: diagnostic.Escape(migrationErr.Message), Cause: err, Remedy: diagnostic.Escape(migrationErr.Remedy), Actionable: migrationErr.Actionable}
 	}
-	var pending *realize.PendingTransactionError
-	var recovery *realize.RecoveryConflictError
-	var unsupported *realize.UnsupportedJournalVersionError
-	var busy *realize.TransactionBusyError
-	var unavailable *realize.TransactionLockUnavailableError
-	var tesslTarget *realize.TesslOwnedTargetError
-	code := "migrate_failed"
-	exitCode := cli.ExitOperational
-	switch {
-	case errors.As(err, &pending):
-		code = cli.CodePendingTransaction
-	case errors.As(err, &recovery):
-		code = cli.CodeRecoveryConflict
-	case errors.As(err, &unsupported):
-		code = cli.CodeUnsupportedJournalVersion
-	case errors.As(err, &busy):
-		code = cli.CodeTransactionBusy
-	case errors.As(err, &unavailable):
-		code = cli.CodeTransactionLockUnavailable
-	case errors.As(err, &tesslTarget):
-		code = "tessl_owned_target"
-		exitCode = cli.ExitConflict
+	if transaction := dependency.StateTransactionCLIError(err); transaction != nil {
+		transaction.Message = diagnostic.Escape(transaction.Message)
+		return transaction
 	}
-	return &cli.Error{ExitCode: exitCode, Code: code, Message: diagnostic.Escape(err.Error()), Cause: err}
+	var tesslTarget *realize.TesslOwnedTargetError
+	if errors.As(err, &tesslTarget) {
+		return &cli.Error{ExitCode: cli.ExitConflict, Code: "tessl_owned_target", Message: diagnostic.Escape(err.Error()), Cause: err}
+	}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
 func migrateError(err error) *cli.Error {

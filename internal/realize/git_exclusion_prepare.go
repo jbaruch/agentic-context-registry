@@ -60,10 +60,11 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	cleanupName := ".staging-complete-" + fence.Journal
 	cleanupDir := filepath.Join(parent, cleanupName)
 
-	canonical, err := fenceJournalExists(projectClaim.project, fence.Journal)
+	live, err := pendingFenceJournal(projectClaim.project, fence.Journal)
 	if err != nil {
 		return claim.fenceBusy(original, err.Error())
 	}
+	canonical := live == fence.Journal
 	staged, err := fenceJournalExists(projectClaim.project, stagedName)
 	if err != nil {
 		return claim.fenceBusy(original, err.Error())
@@ -221,11 +222,11 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 }
 
 func (fence gitExclusionFence) matchesJournal(manifest journalManifest) bool {
-	if manifest.SchemaVersion != exclusionJournalSchemaVersion || manifest.ID != fence.Journal {
+	if manifest.ID != fence.Journal {
 		return false
 	}
 	for _, entry := range manifest.Entries {
-		if !entry.GitExclusion {
+		if !entry.GitExclusion || entry.ExclusionEdit == nil {
 			continue
 		}
 		if entry.PhysicalRoot != fence.Info.Path || entry.BeforeExists != fence.Exclude.Exists ||

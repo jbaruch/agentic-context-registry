@@ -58,7 +58,7 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 			err = bindingErr
 		}
 	}()
-	before, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
+	before, committed, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
 	if err != nil {
 		return err
 	}
@@ -91,6 +91,11 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 				// image and replaces them. The decoded before-image governs recovery.
 				// This preserves nonlocal recovery of a malformed written after-image.
 				continue
+			}
+			if name == LockFilename {
+				if conflict := committed.CommittedLockDecodeConflict(contents, decodeErr); conflict != nil {
+					return conflict
+				}
 			}
 			return fmt.Errorf("inspect %s before recovery: %w; for a local plugin run 'acr install file:PATH' to authorize and repair explicitly", name, decodeErr)
 		}

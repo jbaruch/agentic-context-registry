@@ -121,7 +121,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, current, appli
 		return Plan{}, err
 	}
 	if mode != ModeApply {
-		notes, err := inspectRootTransactions(root)
+		notes, err := InspectRootTransactions(root)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -187,7 +187,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, current, appli
 			return plan, err
 		}
 	}
-	if !plan.HasChanges() && len(vendors.Installs) == 0 && len(vendors.Retirements) == 0 {
+	if !plan.HasChanges() && len(vendors.Installs) == 0 && len(vendors.Retirements) == 0 && len(vendors.Cleanups) == 0 {
 		return plan, claim.verifyProject()
 	}
 	if legacy == nil && stateFinalizer == nil {

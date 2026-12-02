@@ -515,18 +515,32 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 			if journeyError(t, refused.stderr)["code"] != cli.CodeRecoveryConflict || !strings.Contains(refused.stderr, dependency.LockFilename) {
 				t.Fatalf("first install did not report the pending lock recovery: %s", refused.stderr)
 			}
-			dryRun := project.runBinary(binary, cli.ExitOperational, "realize", "--dry-run", "--json")
-			if journeyError(t, dryRun.stderr)["code"] != "realization_failed" || !strings.Contains(dryRun.stderr, "no agent adapters selected") ||
-				journeyEnvelope(t, dryRun.stderr)["result"] != nil {
-				t.Fatalf("dry run did not preserve ordinary no-agent handling: %s", dryRun.stderr)
-			}
-			project.assertUnchanged(pending, "refused first install and read-only realization")
-
-			args := []string{"realize"}
+			var outputFlags []string
 			if format == "json" {
-				args = append(args, "--json")
+				outputFlags = []string{"--json"}
 			}
-			recovered := project.runBinary(binary, cli.ExitOperational, args...)
+			for _, test := range []struct {
+				args       []string
+				code, want string
+			}{
+				{[]string{"realize", "--dry-run"}, "realization_failed", "no agent adapters selected"},
+				{[]string{"realize", "--dry-run", "--agent", "cursor"}, cli.CodePendingTransaction, "mutating ACR command in the verified owning project"},
+				{[]string{"check"}, cli.CodePendingTransaction, "mutating ACR command in the verified owning project"},
+			} {
+				refusal := project.runBinary(binary, cli.ExitOperational, append(test.args, outputFlags...)...)
+				if refusal.stdout != "" || !strings.Contains(refusal.stderr, test.want) || strings.Contains(refusal.stderr, "Rolled back the interrupted transaction.") {
+					t.Fatalf("wrong read-only refusal for %v: %s", test.args, refusal.output())
+				}
+				if format == "json" && (journeyError(t, refusal.stderr)["code"] != test.code || journeyEnvelope(t, refusal.stderr)["result"] != nil) {
+					t.Fatalf("wrong JSON refusal for %v: %s", test.args, refusal.stderr)
+				}
+				if test.code == cli.CodePendingTransaction && (!strings.Contains(refusal.stderr, cli.CodePendingTransaction+":") || strings.Contains(refusal.stderr, "retry the command")) {
+					t.Fatalf("pending rollback recommended the wrong recovery for %v: %s", test.args, refusal.stderr)
+				}
+				project.assertUnchanged(pending, "refused first install and read-only realization")
+			}
+
+			recovered := project.runBinary(binary, cli.ExitOperational, append([]string{"realize"}, outputFlags...)...)
 			if format == "json" {
 				failure := journeyError(t, recovered.stderr)
 				status, _ := journeyEnvelope(t, recovered.stderr)["result"].(map[string]any)

@@ -122,13 +122,19 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{}, err
 		}
 		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
-			// Only a pending journal can repair unreadable state. Refuse before
+			// Only rollback can repair unreadable state. Refuse before
 			// recovery claims the project or cleans abandoned staging.
-			journal, err := realize.RootRecoveryBeforeImages(root)
+			journal, committed, err := realize.RootRecoveryBeforeImages(root)
 			if err != nil {
 				return Result{}, err
 			}
 			if journal == nil {
+				var decodeErr *dependency.LockDecodeError
+				if errors.As(loadErr, &decodeErr) {
+					if conflict := committed.CommittedLockDecodeConflict(decodeErr.Contents, decodeErr.Err); conflict != nil {
+						return Result{}, conflict
+					}
+				}
 				return Result{}, loadErr
 			}
 		} else {
@@ -155,6 +161,20 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		rolledBack, err = realize.RecoverRootTransactions(ctx, root)
 		if err != nil {
 			return Result{RolledBack: rolledBack}, err
+		}
+	} else if mode == realize.ModeCheck || mode == realize.ModeDryRun {
+		// Refuse known pending work before fetching packages. Only an unselected
+		// preview of a validated rollback can give the ordinary no-agent error.
+		// The engine still rechecks and reports non-blocking staging notes.
+		if _, err := realize.InspectRootTransactions(root); err != nil {
+			var pending *realize.PendingTransactionError
+			if mode == realize.ModeDryRun && len(selected) == 0 && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
+				// The rooted loader validates both state and the realization ledger.
+				if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr == nil && len(state.Project.Agents) == 0 {
+					return Result{}, errNoAgentsSelected
+				}
+			}
+			return Result{}, err
 		}
 	}
 	state, _, err := dependency.LoadRootStateFiles(root)
@@ -198,17 +218,8 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, realize.ModeApply, true, planVendors)
 }
 
-// RestoreStateFrom restores native outputs and dependency state after a prior
-// successful realization. Checkout-local evidence is left untouched.
-func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory string, forward Result, state dependency.State, selected []string) (Result, error) {
-	root, err := realize.OpenProjectRoot(projectDirectory)
-	if err != nil {
-		return Result{}, err
-	}
-	defer root.Close()
-	return service.restoreRootStateFrom(ctx, root, forward, state, selected)
-}
-
+// restoreRootStateFrom restores native outputs and dependency state after a
+// successful realization without rewriting checkout-local evidence.
 func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (Result, error) {
 	if len(forward.publishedState) == 0 {
 		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")

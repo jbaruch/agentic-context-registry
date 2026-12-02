@@ -181,6 +181,15 @@ type fileSnapshot struct {
 	mode     os.FileMode
 }
 
+// LockDecodeError carries the exact live lock snapshot rejected by the decoder.
+type LockDecodeError struct {
+	Contents []byte
+	Err      error
+}
+
+func (err *LockDecodeError) Error() string { return err.Err.Error() }
+func (err *LockDecodeError) Unwrap() error { return err.Err }
+
 // LoadState reads agents.yaml and .agents/registry.lock. Missing files produce
 // empty versioned state; malformed or unsafe files fail with recovery guidance.
 func LoadState(root string) (State, error) {
@@ -228,6 +237,9 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 		before, err := snapshotFile(projectRoot, item.path)
 		if err == nil && before.exists {
 			err = yaml.Unmarshal(before.contents, item.target)
+			if err != nil && item.path == LockFilename {
+				err = &LockDecodeError{Contents: before.contents, Err: err}
+			}
 		}
 		if err != nil {
 			return State{}, nil, fmt.Errorf("load %s: %w; fix or remove the invalid %s and retry", item.path, err, item.description)

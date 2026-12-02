@@ -225,7 +225,7 @@ func applyGitExclusion(journalRoot *os.Root, id string, claim *gitExclusionClaim
 }
 
 func updateGitExclusionJournal(journalRoot *os.Root, id string, edit *gitExclusionJournalEdit) error {
-	manifest, err := loadRootJournal(journalRoot, id)
+	manifest, err := loadRootJournal(journalRoot, id, id)
 	if err != nil {
 		return err
 	}
