@@ -606,6 +606,21 @@ func TestRetiredHelperRecreationAdvancesTimestamp(t *testing.T) {
 	if got, err := os.ReadFile(srcPath); err != nil || string(got) != "VALUE = 'B'\n" {
 		t.Fatalf("recreated content = %q, err = %v", got, err)
 	}
+
+	// Assert that an actual isolated CPython import loads the newly written
+	// helper, not the stale bytecode. Use -I (isolated mode, disables
+	// site-packages and user-site) and confine module lookup to the project
+	// directory by inserting it at the front of sys.path so no ambient
+	// packages or the test's own directory can interfere. The import must
+	// observe VALUE = 'B'.
+	importScript := fmt.Sprintf(
+		`import sys; sys.path.insert(0, %q); import helper; assert helper.VALUE == 'B', 'stale cache served VALUE=' + repr(helper.VALUE)`,
+		project,
+	)
+	out, importErr := exec.Command(python3, "-I", "-c", importScript).CombinedOutput()
+	if importErr != nil {
+		t.Fatalf("isolated import of recreated helper loaded stale cache: %v\n%s", importErr, out)
+	}
 }
 
 // TestUncheckedHashCacheRefusal validates that the create path refuses to write
