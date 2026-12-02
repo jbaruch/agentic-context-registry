@@ -11,33 +11,46 @@ import (
 // relative to independent calls. A shallow env copy, or storing a callee node
 // before an argument creates its capture, would lose that possible dependency.
 func (c *census) beginOperands() func() {
-	outer := c.operandReads
-	reads := map[types.Object][]*node{}
-	c.operandReads = reads
+	if c.operandEffects != nil {
+		return func() {}
+	}
+	return c.beginCallOperands()
+}
+
+func (c *census) beginCallOperands() func() {
+	outer := c.operandEffects
+	effects := environment{}
+	c.operandEffects = effects
 	return func() {
-		for obj, nodes := range reads {
+		c.operandEffects = outer
+		for obj, effect := range effects {
 			if cell := c.captures[obj]; cell != nil {
-				for _, n := range nodes {
-					n.edges = append(n.edges, cell)
-				}
+				effect.edges = append(effect.edges, cell)
 			}
-			// A capture may be introduced by a later operand in the enclosing
-			// assignment, after this nested call has finished evaluation.
 			if outer != nil {
-				outer[obj] = append(outer[obj], nodes...)
+				// An argument can see earlier operand effects. Freeze those
+				// dependencies before the callee executes, while retaining this
+				// argument's own effects for other operands in the caller.
+				parent := c.operandEffect(obj)
+				effect.edges = append(effect.edges, parent.edges...)
+				parent.edges = []*node{effect}
 			}
 		}
-		c.operandReads = outer
 	}
 }
 
+func (c *census) operandEffect(obj types.Object) *node {
+	if c.operandEffects[obj] == nil {
+		c.operandEffects[obj] = &node{}
+	}
+	return c.operandEffects[obj]
+}
+
 func (c *census) readOperand(obj types.Object, current *node) *node {
-	if c.operandReads == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
+	if c.operandEffects == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
 		return current
 	}
-	read := join(current)
-	c.operandReads[obj] = append(c.operandReads[obj], read)
-	return read
+	return join(current, c.operandEffect(obj))
 }
 
 // assignmentTarget is an evaluated destination, not syntax to revisit. read is
