@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -63,6 +64,15 @@ type ObservedFile struct {
 // fs.ErrNotExist).
 type Snapshot interface {
 	ReadFile(path string) (ObservedFile, error)
+}
+
+// FileTooLargeError is returned by ReadFile when the file exceeds maxSnapshotBytes.
+type FileTooLargeError struct {
+	Path string
+}
+
+func (err *FileTooLargeError) Error() string {
+	return fmt.Sprintf("%q exceeds %d MiB; reduce the file size and retry", err.Path, maxSnapshotBytes>>20)
 }
 
 // NonRegularFileError reports a non-regular snapshot leaf or a refused symlink.
@@ -259,7 +269,7 @@ const maxSnapshotBytes = 32 << 20
 // outside the project directory, matching the confinement
 // internal/realize's write boundary already relies on. It rejects symlinks
 // and special files at the leaf, rejects symlinks in parent path components,
-// and caps how many bytes it will read.
+// and caps the content returned by ReadFile.
 type RootSnapshot struct {
 	root *os.Root
 }
@@ -301,7 +311,7 @@ func (snapshot *RootSnapshot) Close() error {
 // pre/post Lstat with os.SameFile so a concurrent replacement is detected
 // rather than silently read past.
 func (snapshot *RootSnapshot) ReadFile(path string) (ObservedFile, error) {
-	return snapshot.readFile(path, nil)
+	return snapshot.readFile(path, openRegularFile)
 }
 
 // ReadLink returns a leaf symlink target without following it.
@@ -357,67 +367,127 @@ func (snapshot *RootSnapshot) ReadDir(directory string) (result []ObservedEntry,
 	return result, nil
 }
 
-// afterOpenHook runs right after Open+Stat, before the pre-read Lstat
-// binding check. It exists only so tests can deterministically simulate a
-// concurrent replacement at that exact point, the same way
-// internal/realize/transaction.go injects an operationWriter seam for its
-// own race tests; production callers always pass nil.
-type afterOpenHook func()
+// ReadRegularFile lends a confined file reader for the duration of consume.
+// A missing path or nonregular leaf before open is a clean skip. The caller
+// must not publish consumed data until the stability check and close succeed.
+func (snapshot *RootSnapshot) ReadRegularFile(path string, consume func(io.ReadSeeker) error) (skip bool, err error) {
+	return snapshot.readRegularFile(path, openRegularFile, consume)
+}
 
-func (snapshot *RootSnapshot) readFile(path string, afterOpen afterOpenHook) (observed ObservedFile, err error) {
-	if err := realize.ValidateParentDirectories(snapshot.root, path); err != nil {
+func (snapshot *RootSnapshot) readRegularFile(path string, open openSnapshotFile, consume func(io.ReadSeeker) error) (skip bool, err error) {
+	_, skipCause, err := snapshot.withRegularFile(path, open, consume)
+	return skipCause != nil, err
+}
+
+func (snapshot *RootSnapshot) readFile(path string, open openSnapshotFile) (ObservedFile, error) {
+	var content []byte
+	mode, skipCause, err := snapshot.withRegularFile(path, open, func(reader io.ReadSeeker) error {
+		var readErr error
+		content, readErr = io.ReadAll(io.LimitReader(reader, maxSnapshotBytes+1))
+		if readErr != nil {
+			return fmt.Errorf("read %q: %w", path, diagnostic.OpaqueError(readErr))
+		}
+		if len(content) > maxSnapshotBytes {
+			return &FileTooLargeError{Path: path}
+		}
+		return nil
+	})
+	if err != nil {
 		return ObservedFile{}, err
 	}
+	if skipCause != nil {
+		return ObservedFile{}, skipCause
+	}
+	return ObservedFile{Path: path, Content: content, Mode: mode, Hash: hashContent(content)}, nil
+}
+
+type snapshotFile interface {
+	io.ReadSeeker
+	Stat() (fs.FileInfo, error)
+	Close() error
+}
+
+// Per-call opener lets lifecycle tests fault a real rooted handle.
+type openSnapshotFile func(*os.Root, string) (snapshotFile, error)
+
+func openRegularFile(root *os.Root, path string) (snapshotFile, error) {
+	return root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
+// borrowedFile exposes only reading and seeking, including through type assertions.
+type borrowedFile struct{ file io.ReadSeeker }
+
+func (borrowed borrowedFile) Read(p []byte) (int, error) { return borrowed.file.Read(p) }
+
+func (borrowed borrowedFile) Seek(offset int64, whence int) (int64, error) {
+	return borrowed.file.Seek(offset, whence)
+}
+
+// Only pre-open refusals can return a skip cause. Once a handle is acquired,
+// no error (including one joined at close) can be classified as a skip.
+func (snapshot *RootSnapshot) withRegularFile(path string, open openSnapshotFile, consume func(io.ReadSeeker) error) (_ fs.FileMode, skipCause, err error) {
+	if err := realize.ValidateParentDirectories(snapshot.root, path); err != nil {
+		return 0, nil, err
+	}
 	info, err := snapshot.root.Lstat(path)
-	if err != nil {
-		return ObservedFile{}, diagnostic.OpaqueError(err)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, diagnostic.OpaqueError(err), nil
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return ObservedFile{}, &NonRegularFileError{Path: path}
-	}
-	file, err := snapshot.root.Open(path)
 	if err != nil {
-		return ObservedFile{}, diagnostic.OpaqueError(err)
+		return 0, nil, diagnostic.OpaqueError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, &NonRegularFileError{Path: path}, nil
+	}
+	file, err := open(snapshot.root, path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, diagnostic.OpaqueError(err), nil
+	}
+	if err != nil {
+		return 0, nil, diagnostic.OpaqueError(err)
 	}
 	defer func() {
 		if closeErr := file.Close(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("close project file %q: %w", path, diagnostic.OpaqueError(closeErr)))
 		}
 	}()
+
 	opened, err := file.Stat()
 	if err != nil {
-		return ObservedFile{}, fmt.Errorf("inspect opened %q: %w", path, diagnostic.OpaqueError(err))
-	}
-	if afterOpen != nil {
-		afterOpen()
+		return 0, nil, fmt.Errorf("inspect opened %q: %w", path, diagnostic.OpaqueError(err))
 	}
 	beforeRead, err := snapshot.root.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil, fmt.Errorf("%q was removed while being opened; keep it stable and retry", path)
+	}
 	if err != nil {
-		return ObservedFile{}, fmt.Errorf("inspect %q after opening: %w", path, diagnostic.OpaqueError(err))
+		return 0, nil, fmt.Errorf("inspect %q after opening: %w", path, diagnostic.OpaqueError(err))
 	}
-	if beforeRead.Mode()&fs.ModeSymlink != 0 || !beforeRead.Mode().IsRegular() || !os.SameFile(opened, beforeRead) {
-		return ObservedFile{}, fmt.Errorf("%q changed while being opened; keep it stable and retry", path)
+	if !beforeRead.Mode().IsRegular() || !os.SameFile(opened, beforeRead) {
+		return 0, nil, fmt.Errorf("%q changed while being opened; keep it stable and retry", path)
 	}
-	content, err := io.ReadAll(io.LimitReader(file, maxSnapshotBytes+1))
-	if err != nil {
-		return ObservedFile{}, fmt.Errorf("read %q: %w", path, diagnostic.OpaqueError(err))
+	if err := consume(borrowedFile{file}); err != nil {
+		return 0, nil, err
 	}
-	if len(content) > maxSnapshotBytes {
-		return ObservedFile{}, fmt.Errorf("%q exceeds %d MiB; reduce the file size and retry", path, maxSnapshotBytes>>20)
-	}
+
 	openedAfter, err := file.Stat()
 	if err != nil {
-		return ObservedFile{}, fmt.Errorf("inspect opened %q after reading: %w", path, diagnostic.OpaqueError(err))
+		return 0, nil, fmt.Errorf("inspect opened %q after reading: %w", path, diagnostic.OpaqueError(err))
 	}
 	current, err := snapshot.root.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil, fmt.Errorf("%q was removed while being read; keep it stable and retry", path)
+	}
 	if err != nil {
-		return ObservedFile{}, fmt.Errorf("inspect %q after reading: %w", path, diagnostic.OpaqueError(err))
+		return 0, nil, fmt.Errorf("inspect %q after reading: %w", path, diagnostic.OpaqueError(err))
 	}
-	if current.Mode()&fs.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(openedAfter, current) ||
-		opened.Size() != openedAfter.Size() || !opened.ModTime().Equal(openedAfter.ModTime()) || opened.Mode() != openedAfter.Mode() || openedAfter.Mode() != current.Mode() {
-		return ObservedFile{}, fmt.Errorf("%q changed while being read; keep it stable and retry", path)
+	if !current.Mode().IsRegular() || !os.SameFile(openedAfter, current) ||
+		opened.Size() != current.Size() || opened.Size() != openedAfter.Size() ||
+		!opened.ModTime().Equal(current.ModTime()) || !opened.ModTime().Equal(openedAfter.ModTime()) ||
+		opened.Mode() != openedAfter.Mode() || opened.Mode() != current.Mode() {
+		return 0, nil, fmt.Errorf("%q changed while being read; keep it stable and retry", path)
 	}
-	return ObservedFile{Path: path, Content: content, Mode: current.Mode(), Hash: hashContent(content)}, nil
+	return current.Mode(), nil, nil
 }
 
 var errFileNotFound = fs.ErrNotExist

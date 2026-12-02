@@ -3,6 +3,7 @@ package adapter
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -60,7 +61,8 @@ func TestRootSnapshotReadsRegularFile(t *testing.T) {
 	defer snapshot.Close()
 
 	observed, err := snapshot.ReadFile("AGENTS.md")
-	if err != nil || string(observed.Content) != "hello\n" || observed.Hash != hashContent([]byte("hello\n")) {
+	if err != nil || observed.Path != "AGENTS.md" || !observed.Mode.IsRegular() ||
+		string(observed.Content) != "hello\n" || observed.Hash != hashContent([]byte("hello\n")) {
 		t.Fatalf("ReadFile() = %#v, %v", observed, err)
 	}
 }
@@ -246,38 +248,49 @@ func TestRootSnapshotRejectsInRootSymlinkedParent(t *testing.T) {
 	}
 }
 
-// TestRootSnapshotDetectsReplacementBetweenOpenAndRead deterministically
-// exercises the os.SameFile binding: readFile's afterOpen seam simulates a
-// concurrent replacement (remove + recreate under the same name, giving the
-// new file a different inode) at the exact point between Open and the
-// pre-read Lstat, so this never depends on winning a real race.
 func TestRootSnapshotDetectsReplacementBetweenOpenAndRead(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 	writeTestFile(t, dir, "target.md", "original\n")
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-
-	replaced := false
-	_, err = snapshot.readFile("target.md", func() {
-		replaced = true
-		target := filepath.Join(dir, "target.md")
+	snapshot := instructionSnapshot(t, dir)
+	_, err := snapshot.readFile("target.md", func(root *os.Root, path string) (snapshotFile, error) {
+		file, err := openRegularFile(root, path)
+		if err != nil {
+			return nil, err
+		}
+		target := filepath.Join(dir, path)
 		if err := os.Remove(target); err != nil {
-			t.Fatal(err)
+			return nil, errors.Join(err, file.Close())
 		}
 		if err := os.WriteFile(target, []byte("replaced\n"), 0o644); err != nil {
-			t.Fatal(err)
+			return nil, errors.Join(err, file.Close())
 		}
+		return file, nil
 	})
-	if !replaced {
-		t.Fatal("afterOpen hook never ran")
+	if err == nil || !strings.Contains(err.Error(), "changed while being opened") {
+		t.Fatalf("readFile error = %v, want retry after replacement", err)
 	}
-	if err == nil {
-		t.Fatal("readFile did not detect a mid-flight replacement, want rejection")
+}
+
+func TestRootSnapshotReadFileRetriesDisappearanceAfterOpen(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "notes.md", "notes\n")
+	snapshot := instructionSnapshot(t, dir)
+	_, err := snapshot.readFile("notes.md", func(root *os.Root, path string) (snapshotFile, error) {
+		file, err := openRegularFile(root, path)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Remove(filepath.Join(dir, path)); err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+		return file, nil
+	})
+	if err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), `"notes.md" was removed while being opened; keep it stable and retry`) {
+		t.Fatalf("readFile error = %v, want path-relative retry rather than optional absence", err)
 	}
 }
 
@@ -285,19 +298,117 @@ func TestRootSnapshotRejectsOversizedRead(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	oversized := make([]byte, maxSnapshotBytes+1)
-	if err := os.WriteFile(filepath.Join(dir, "big.md"), oversized, 0o644); err != nil {
+	writeTestFile(t, dir, "big.md", "")
+	if err := os.Truncate(filepath.Join(dir, "big.md"), maxSnapshotBytes+1); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
+	snapshot := instructionSnapshot(t, dir)
+	got, err := snapshot.ReadFile("big.md")
+	var oversized *FileTooLargeError
+	if !errors.As(err, &oversized) || oversized.Path != "big.md" || len(got.Content) != 0 {
+		t.Fatalf("ReadFile(oversized) content bytes = %d, error = %v, want typed size refusal", len(got.Content), err)
 	}
-	defer snapshot.Close()
+}
 
-	_, err = snapshot.ReadFile("big.md")
-	if err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("ReadFile(oversized) error = %v, want a size-limit rejection", err)
+func TestRootSnapshotReadRegularFileSkipsOnlyPreOpenRefusals(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "notes.md", "notes\n")
+	if err := os.Mkdir(filepath.Join(dir, "directory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := instructionSnapshot(t, dir)
+
+	for _, path := range []string{"missing.md", "directory"} {
+		skip, err := snapshot.ReadRegularFile(path, func(io.ReadSeeker) error {
+			t.Fatalf("ReadRegularFile consumed %q", path)
+			return nil
+		})
+		if !skip || err != nil {
+			t.Fatalf("ReadRegularFile(%q) = %t, %v, want clean skip", path, skip, err)
+		}
+	}
+
+	skip, err := snapshot.ReadRegularFile("notes.md/child", func(io.ReadSeeker) error {
+		t.Fatal("ReadRegularFile consumed a non-directory parent's child")
+		return nil
+	})
+	if skip || err == nil || !strings.Contains(err.Error(), "must be a directory") {
+		t.Fatalf("parent refusal = %t, %v, want error rather than skip", skip, err)
+	}
+}
+
+func TestRootSnapshotReadRegularFileRetriesDisappearanceAfterRead(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "notes.md", "notes\n")
+	snapshot := instructionSnapshot(t, dir)
+	skip, err := snapshot.ReadRegularFile("notes.md", func(file io.ReadSeeker) error {
+		if _, canClose := file.(io.Closer); canClose {
+			t.Fatal("consumer can close the borrowed file")
+		}
+		if _, err := io.Copy(io.Discard, file); err != nil {
+			return err
+		}
+		return os.Remove(filepath.Join(dir, "notes.md"))
+	})
+	if skip || err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), `"notes.md" was removed while being read; keep it stable and retry`) {
+		t.Fatalf("ReadRegularFile = %t, %v, want path-relative retry rather than skip", skip, err)
+	}
+}
+
+func TestRootSnapshotReadRegularFileRetriesAnEditAfterRead(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "notes.md", "notes\n")
+	snapshot := instructionSnapshot(t, dir)
+	skip, err := snapshot.ReadRegularFile("notes.md", func(file io.ReadSeeker) error {
+		if _, err := io.Copy(io.Discard, file); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, "notes.md"), []byte("updated notes\n"), 0o644)
+	})
+	if skip || err == nil || !strings.Contains(err.Error(), "changed while being read; keep it stable and retry") {
+		t.Fatalf("edited file = %t, %v, want retry rather than skip", skip, err)
+	}
+}
+
+type closeFaultSnapshotFile struct {
+	snapshotFile
+	err    error
+	closes int
+}
+
+func (file *closeFaultSnapshotFile) Close() error {
+	file.closes++
+	return errors.Join(file.snapshotFile.Close(), file.err)
+}
+
+func TestRootSnapshotReadRegularFileJoinsCloseFaultWithDisappearance(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeTestFile(t, dir, "notes.md", "notes\n")
+	snapshot := instructionSnapshot(t, dir)
+	closeErr := errors.New("injected close failure")
+	fault := &closeFaultSnapshotFile{err: closeErr}
+	skip, err := snapshot.readRegularFile("notes.md", func(root *os.Root, path string) (snapshotFile, error) {
+		var err error
+		fault.snapshotFile, err = openRegularFile(root, path)
+		return fault, err
+	}, func(file io.ReadSeeker) error {
+		if _, err := io.Copy(io.Discard, file); err != nil {
+			return err
+		}
+		return os.Remove(filepath.Join(dir, "notes.md"))
+	})
+	if skip || !errors.Is(err, closeErr) || errors.Is(err, fs.ErrNotExist) ||
+		!strings.Contains(err.Error(), `"notes.md" was removed while being read`) ||
+		!strings.Contains(err.Error(), `close project file "notes.md"`) || fault.closes != 1 {
+		t.Fatalf("ReadRegularFile = %t, %v, closes = %d, want retry joined with close failure", skip, err, fault.closes)
 	}
 }
 

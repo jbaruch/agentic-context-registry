@@ -1,10 +1,12 @@
 package migrateapp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -643,7 +645,7 @@ func acrReplacementPath(target string) string {
 	return ""
 }
 
-func findStaleReferences(projectDirectory string, removed []migrate.RemovalRecord) ([]migrate.StaleReference, error) {
+func findStaleReferences(projectDirectory string, removed []migrate.RemovalRecord) (result []migrate.StaleReference, err error) {
 	removedPaths := make(map[string]bool)
 	replacements := make(map[string]string)
 	for _, item := range removed {
@@ -664,7 +666,16 @@ func findStaleReferences(projectDirectory string, removed []migrate.RemovalRecor
 		}
 		return nil, fmt.Errorf("list tracked files for stale-reference report: %w", diagnostic.OpaqueError(err))
 	}
-	var result []migrate.StaleReference
+	snapshot, openErr := adapter.NewRootSnapshot(projectDirectory)
+	if openErr != nil {
+		return nil, fmt.Errorf("open project root for stale-reference scan: %w", openErr)
+	}
+	defer func() {
+		if closeErr := snapshot.Close(); closeErr != nil {
+			result = nil
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	for _, tracked := range bytes.Split(output, []byte{0}) {
 		if len(tracked) == 0 {
 			continue
@@ -673,42 +684,113 @@ func findStaleReferences(projectDirectory string, removed []migrate.RemovalRecor
 		if removedPaths[relative] {
 			continue
 		}
-		filename := filepath.Join(projectDirectory, filepath.FromSlash(relative))
-		info, statErr := os.Lstat(filename)
-		if errors.Is(statErr, fs.ErrNotExist) {
-			continue
+		fileMatches, scanErr := scanTrackedFile(relative, replacements, snapshot.ReadRegularFile)
+		if scanErr != nil {
+			return nil, scanErr
 		}
-		if statErr != nil {
-			return nil, fmt.Errorf("inspect tracked file %q for stale-reference report: %w", relative, diagnostic.OpaqueError(statErr))
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		content, readErr := readFinalizationFile(filename)
-		if errors.Is(readErr, fs.ErrNotExist) {
-			continue
-		}
-		if readErr != nil {
-			return nil, fmt.Errorf("read tracked file %q for stale-reference report: %w", relative, diagnostic.OpaqueError(readErr))
-		}
-		if bytes.IndexByte(content, 0) >= 0 {
-			continue
-		}
-		for index, line := range strings.Split(string(content), "\n") {
-			if strings.Contains(line, "tessl mcp start") {
-				continue
-			}
-			if !strings.Contains(line, ".tessl/") && !strings.Contains(line, "tessl__") {
-				continue
-			}
-			replacement := ""
-			for old, candidate := range replacements {
-				if strings.Contains(line, old) && (replacement == "" || candidate < replacement) {
-					replacement = candidate
-				}
-			}
-			result = append(result, migrate.StaleReference{Path: relative, Line: index + 1, Text: line, Replacement: replacement})
-		}
+		result = append(result, fileMatches...)
 	}
 	return result, nil
+}
+
+func scanTrackedFile(path string, replacements map[string]string, readRegularFile func(string, func(io.ReadSeeker) error) (bool, error)) ([]migrate.StaleReference, error) {
+	var matches []migrate.StaleReference
+	skip, err := readRegularFile(path, func(file io.ReadSeeker) error {
+		var scanErr error
+		matches, scanErr = scanStaleReferenceLines(file, path, replacements)
+		return scanErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read tracked file %q for stale-reference report: %w", path, diagnostic.OpaqueError(err))
+	}
+	if skip {
+		return nil, nil
+	}
+	return matches, nil
+}
+
+const staleScanFragmentSize = 64 * 1024
+
+func scanStaleReferenceLines(file io.ReadSeeker, path string, replacements map[string]string) ([]migrate.StaleReference, error) {
+	const exclude, stateMarker, nameMarker = "tessl mcp start", ".tessl/", "tessl__"
+	longest := max(len(exclude), len(stateMarker), len(nameMarker))
+	for literal := range replacements {
+		longest = max(longest, len(literal))
+	}
+
+	type lineMatch struct {
+		start, end  int64
+		number      int
+		replacement string
+	}
+	var staged []lineMatch
+	fragments := bufio.NewReaderSize(file, staleScanFragmentSize)
+	window := make([]byte, 0, staleScanFragmentSize+longest-1)
+	var start, offset int64
+	line := 1
+	found, excluded := false, false
+	replacement := ""
+	for {
+		part, err := fragments.ReadSlice('\n')
+		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+			return nil, err
+		}
+		if bytes.IndexByte(part, 0) >= 0 {
+			// Discard staging, but a binary file is a skip only after a clean drain.
+			// Use Read so WriteTo cannot bypass a pending buffered error.
+			_, drainErr := io.Copy(io.Discard, struct{ io.Reader }{fragments})
+			return nil, drainErr
+		}
+
+		offset += int64(len(part))
+		end := offset
+		if err == nil {
+			part = part[:len(part)-1] // Only LF is a delimiter.
+			end--
+		}
+		window = append(window, part...)
+		if !excluded {
+			excluded = bytes.Contains(window, []byte(exclude))
+			if !excluded {
+				found = found || bytes.Contains(window, []byte(stateMarker)) || bytes.Contains(window, []byte(nameMarker))
+				for literal, candidate := range replacements {
+					if (replacement == "" || candidate < replacement) && bytes.Contains(window, []byte(literal)) {
+						replacement = candidate
+					}
+				}
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			// Keep just enough of this line for a literal spanning two fragments.
+			overlap := min(len(window), longest-1)
+			copy(window, window[len(window)-overlap:])
+			window = window[:overlap]
+			continue
+		}
+		if found && !excluded {
+			staged = append(staged, lineMatch{start, end, line, replacement})
+		}
+		if err == io.EOF {
+			break
+		}
+		start, line = offset, line+1
+		window = window[:0]
+		found, excluded, replacement = false, false, ""
+	}
+
+	// Full report text is needed only for matching lines, from the same handle.
+	var matches []migrate.StaleReference
+	for _, match := range staged {
+		if _, err := file.Seek(match.start, io.SeekStart); err != nil {
+			return nil, err
+		}
+		length := match.end - match.start
+		var text strings.Builder
+		text.Grow(int(length))
+		if _, err := io.CopyN(&text, file, length); err != nil {
+			return nil, err
+		}
+		matches = append(matches, migrate.StaleReference{Path: path, Line: match.number, Text: text.String(), Replacement: match.replacement})
+	}
+	return matches, nil
 }
