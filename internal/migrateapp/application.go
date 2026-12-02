@@ -98,6 +98,15 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			DryRun:      invocation.DryRun,
 		})
 		if err != nil {
+			if input, ok := err.(*tesslplugin.InputError); ok {
+				return cli.Result{}, cli.NewActionableError(cli.Error{
+					ExitCode: cli.ExitOperational,
+					Code:     input.Code,
+					Message:  diagnostic.Escape(input.Error()) + "; " + input.Remedy,
+					Field:    diagnostic.Escape(input.Field),
+					Cause:    err,
+				})
+			}
 			result := cli.Result{Message: tesslplugin.FormatFailureText(report)}
 			if len(report.Unmapped) != 0 {
 				result.Value = report

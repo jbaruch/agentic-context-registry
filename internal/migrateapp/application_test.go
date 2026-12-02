@@ -441,6 +441,85 @@ func TestMigrateTesslPluginDryRunWritesNothing(t *testing.T) {
 	}
 }
 
+func TestMigrateTesslPluginInputDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	const plugin = ".tessl-plugin/plugin.json"
+	const malformed = `{"name":`
+	for _, tc := range []struct {
+		name, code, detail, guidance string
+	}{
+		{"missing-directory", "package_directory_not_found", "open package root", "pass the path to an existing Tessl package directory"},
+		{"malformed-manifest", "invalid_plugin_manifest", "unexpected EOF", "correct the JSON in " + plugin},
+		{"not-a-directory", "migrate_failed", "open package root", "retry the command, then report the failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			root := filepath.Join(parent, "package")
+			wantField, wantPath := "", root
+			var fixturePath, fixture string
+			wantEntries := 1 // The temporary parent itself.
+			switch tc.name {
+			case "missing-directory":
+				wantField = root
+			case "malformed-manifest":
+				writeFile(t, root, plugin, []byte(malformed), 0o644)
+				wantField, wantPath = plugin, plugin
+				fixturePath, fixture = filepath.Join(root, plugin), malformed
+				wantEntries = 4
+			case "not-a-directory":
+				fixturePath, fixture = root, "not a directory"
+				writeFile(t, parent, "package", []byte(fixture), 0o644)
+				wantEntries = 2
+			}
+			for _, jsonOutput := range []bool{false, true} {
+				args := []string{"migrate", "tessl-plugin", root}
+				if jsonOutput {
+					args = append(args, "--json")
+				}
+				stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), args...)
+				if exitCode != cli.ExitOperational || stdout != "" {
+					t.Fatalf("%v: exit=%d stdout=%q stderr=%q", args, exitCode, stdout, stderr)
+				}
+				message := stderr
+				if jsonOutput {
+					var envelope struct {
+						OK      *bool
+						Command string
+						Result  json.RawMessage
+						Error   struct{ Code, Field, Message string }
+					}
+					if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+						t.Fatalf("invalid JSON %q: %v", stderr, err)
+					}
+					if envelope.OK == nil || *envelope.OK || envelope.Command != "migrate" || envelope.Result != nil || envelope.Error.Code != tc.code || envelope.Error.Field != wantField {
+						t.Fatalf("unexpected refusal: %s", stderr)
+					}
+					message = envelope.Error.Message
+				}
+				if !strings.Contains(message, wantPath) || !strings.Contains(message, tc.detail) || !strings.Contains(message, tc.guidance) {
+					t.Fatalf("incomplete diagnostic: %q", message)
+				}
+				if tc.code != "migrate_failed" && strings.Contains(message, "report the failure") {
+					t.Fatalf("unexpected generic guidance: %q", message)
+				}
+			}
+			entries := 0
+			if err := filepath.WalkDir(parent, func(_ string, _ fs.DirEntry, err error) error {
+				entries++
+				return err
+			}); err != nil || entries != wantEntries {
+				t.Fatalf("fixture tree changed: %d entries, want %d, walk error %v", entries, wantEntries, err)
+			}
+			if fixturePath != "" {
+				if data, err := os.ReadFile(fixturePath); err != nil || string(data) != fixture {
+					t.Fatalf("input changed: %q, read error %v", data, err)
+				}
+			}
+		})
+	}
+}
+
 func TestMigrateUnmappedFieldSurvivesJSON(t *testing.T) {
 	t.Parallel()
 
