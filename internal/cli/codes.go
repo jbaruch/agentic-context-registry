@@ -79,6 +79,8 @@ var RefusalCodes = []string{
 	"invalid_native_event",
 	"invalid_package_name",
 	"invalid_path",
+	"invalid_os",
+	"incompatible_package",
 	"invalid_rule_activation",
 	"invalid_skill_tree",
 	"invalid_source",

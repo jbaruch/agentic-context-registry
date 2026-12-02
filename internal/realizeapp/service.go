@@ -48,6 +48,8 @@ type Service struct {
 	writeState       stateWriter
 	marshalState     stateMarshaler
 	removeVendorTree func(string, realize.VendorTreeRemovalPlan) error
+
+	publicationLayout bool
 }
 
 // NewService constructs the production realization service.
@@ -57,6 +59,15 @@ func NewService(loader packageLoader) *Service {
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
 		removeVendorTree: realize.ApplyVendorTreeRemoval,
 	}
+}
+
+// NewPublicationLayoutService rehearses apply and check in a disposable
+// publisher project. Its loader must return an already validated archive.
+// Consumer projects must use NewService, which checks host compatibility.
+func NewPublicationLayoutService(loader packageLoader) *Service {
+	service := NewService(loader)
+	service.publicationLayout = true
+	return service
 }
 
 // MaterializationError reports a locked dependency that could not be
@@ -375,7 +386,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if err != nil {
 		return Result{}, err
 	}
-	intents, notices, err := coordinator.RealizeWithNotices(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+	render := coordinator.RealizeWithNotices
+	if service.publicationLayout {
+		render = coordinator.RenderForPublication
+	}
+	intents, notices, err := render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr
 	}

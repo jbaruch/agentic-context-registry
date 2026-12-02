@@ -1,9 +1,10 @@
-schemaVersion: 1
+schemaVersion: 2
 name: example/complete-plugin
 version: 1.2.3
-description: Complete example of every v1 logical artifact class.
+description: Complete example with every artifact class and a Unix OS allowlist.
 source:
   repository: https://github.com/example/complete-plugin
+os: [darwin, linux]
 artifacts:
   rules:
     - id: go-guidance

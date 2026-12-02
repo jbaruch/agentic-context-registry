@@ -132,7 +132,7 @@ func buildManifest(root *os.Root, sources Sources, opts Options, targetRepositor
 	report.Notes = append(report.Notes, tesslNotes...)
 
 	value := manifest.Manifest{
-		SchemaVersion: manifest.CurrentSchemaVersion,
+		SchemaVersion: manifest.SchemaVersionV1,
 		Name:          name,
 		Version:       version,
 		Description:   description,

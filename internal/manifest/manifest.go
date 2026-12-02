@@ -21,8 +21,10 @@ import (
 const (
 	// Filename is the package manifest name at the root of every plugin.
 	Filename = "agent-plugin.yaml"
-	// CurrentSchemaVersion is the only schema version this package understands.
-	CurrentSchemaVersion = 1
+	// SchemaVersionV1 is the original contract, still emitted by legacy producers.
+	SchemaVersionV1 = 1
+	// CurrentSchemaVersion is the latest contract this package understands.
+	CurrentSchemaVersion = 2
 )
 
 // ErrorCode identifies a machine-readable manifest validation failure.
@@ -43,6 +45,7 @@ const (
 	CodeInvalidSkillTree        ErrorCode = "invalid_skill_tree"
 	CodeInvalidRuleActivation   ErrorCode = "invalid_rule_activation"
 	CodeUnsupportedHookEvent    ErrorCode = "unsupported_hook_event"
+	CodeInvalidOS               ErrorCode = "invalid_os"
 	CodeDuplicateActivationPath ErrorCode = "duplicate_activation_path"
 )
 
@@ -73,6 +76,7 @@ type Manifest struct {
 	Version       string    `json:"version" yaml:"version"`
 	Description   string    `json:"description,omitempty" yaml:"description,omitempty"`
 	Source        Source    `json:"source" yaml:"source"`
+	OS            []string  `json:"os,omitempty" yaml:"os,omitempty"`
 	Artifacts     Artifacts `json:"artifacts" yaml:"artifacts"`
 }
 
@@ -230,8 +234,13 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 			Message: fmt.Sprintf("set schemaVersion to %d", CurrentSchemaVersion),
 		}}}
 	}
-	if *header.SchemaVersion != CurrentSchemaVersion {
+	if !supportedSchemaVersion(*header.SchemaVersion) {
 		return Manifest{}, unsupportedSchemaVersion(*header.SchemaVersion)
+	}
+	if *header.SchemaVersion != SchemaVersionV1 {
+		if err := validateV2HookShapes(&tree, manifestPath); err != nil {
+			return Manifest{}, err
+		}
 	}
 
 	decoder := yaml.NewDecoder(bytes.NewReader(contents))
@@ -251,6 +260,9 @@ func decodeManifest(contents []byte, root string) (Manifest, error) {
 	}
 
 	if err := validateDeclaredIdentity(&tree); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateOSShape(tree.Content[0], result.SchemaVersion); err != nil {
 		return Manifest{}, err
 	}
 	return result, nil
@@ -553,7 +565,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 		problems.Issues = append(problems.Issues, ValidationError{Code: code, Field: field, Message: message})
 	}
 
-	if value.SchemaVersion != CurrentSchemaVersion {
+	if !supportedSchemaVersion(value.SchemaVersion) {
 		return unsupportedSchemaVersion(value.SchemaVersion)
 	}
 
@@ -569,6 +581,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 		add(CodeInvalidVersion, "version", "use a valid semantic version such as 1.2.3")
 	}
 	validateSource(value, validPackageName, add)
+	validateOS(value, add)
 	var listingErr error
 	declared := []string{Filename}
 	validateArtifacts(value, problems, add,
@@ -643,7 +656,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 // referenced paths against the immutable package image used to derive it.
 // Importers call it before writing synthesized, non-publishable packages.
 func ValidateArtifacts(packageFS fs.FS, value Manifest) error {
-	if value.SchemaVersion != CurrentSchemaVersion {
+	if !supportedSchemaVersion(value.SchemaVersion) {
 		return unsupportedSchemaVersion(value.SchemaVersion)
 	}
 	problems := &ValidationErrors{}
@@ -665,7 +678,7 @@ func ValidateArtifacts(packageFS fs.FS, value Manifest) error {
 // ValidateArtifactsAt validates synthesized artifacts through the hardened
 // on-disk path checks used by package manifests.
 func ValidateArtifactsAt(root string, value Manifest) error {
-	if value.SchemaVersion != CurrentSchemaVersion {
+	if !supportedSchemaVersion(value.SchemaVersion) {
 		return unsupportedSchemaVersion(value.SchemaVersion)
 	}
 	problems := &ValidationErrors{}
@@ -1001,10 +1014,14 @@ func validNumericIdentifier(value string) bool {
 	return true
 }
 
+func supportedSchemaVersion(version int) bool {
+	return version == SchemaVersionV1 || version == CurrentSchemaVersion
+}
+
 func unsupportedSchemaVersion(version int) *ValidationErrors {
 	return &ValidationErrors{Issues: []ValidationError{{
 		Code:    CodeUnsupportedSchema,
 		Field:   "schemaVersion",
-		Message: fmt.Sprintf("version %d is not supported; use schemaVersion %d", version, CurrentSchemaVersion),
+		Message: fmt.Sprintf("version %d is not supported; use schemaVersion %d or %d", version, SchemaVersionV1, CurrentSchemaVersion),
 	}}}
 }

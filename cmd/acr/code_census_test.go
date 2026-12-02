@@ -545,11 +545,12 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	sources, targets := fixture.sources, fixture.targets
 	baseline, err := fixture.baseline, fixture.err
 	// The static census includes the legacy exclusion and unsupported receipt
-	// notices, stale_transaction_staging, and the tracked realization codes.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 89 || len(baseline.Codes["notice"]) != 18 || len(baseline.Diagnostics) != 0 {
+	// notices, stale_transaction_staging, the tracked realization codes, and
+	// the v2 manifest compatibility refusals.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 91 || len(baseline.Codes["notice"]) != 18 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
-	for _, code := range []string{"tracked_realization_unverified", "unsupported_adapter_capability"} {
+	for _, code := range []string{"tracked_realization_unverified", "unsupported_adapter_capability", "incompatible_package", "invalid_os"} {
 		if !slices.Contains(baseline.Codes["refusal"], code) {
 			t.Errorf("missing refusal %s", code)
 		}

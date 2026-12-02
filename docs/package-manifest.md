@@ -1,12 +1,12 @@
-# Package Manifest v1
+# Package Manifest
 
 Every ACR package has an `agent-plugin.yaml` file at its root. The manifest describes logical artifacts without naming Claude Code, Codex, Cursor, or any native destination path. Adapters map this model into their own layouts.
 
-The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). A [minimal package](../examples/minimal/agent-plugin.yaml) and a [complete package](../examples/complete/agent-plugin.yaml) are checked in as executable examples.
+The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). The [minimal example](../examples/minimal/agent-plugin.yaml) uses v1. The [complete example](../examples/complete/agent-plugin.yaml) uses v2 and declares macOS and Linux compatibility for its executable shell hooks.
 
 ## Identity and Versioning
 
-`schemaVersion` is the integer version of this contract. Version 1 consumers reject every other value and every unknown field.
+`schemaVersion` is the integer version of this contract. ACR reads versions 1 and 2 and rejects unknown fields in either version. Use v1 if the package does not need an OS allowlist. Only v2 accepts `os`, and consumers that only understand v1 reject v2.
 
 `name` is the stable lowercase `owner/package` identity. `version` is the package's semantic version. Publishing must verify that `version` matches the Git tag; the publishing workflow is outside this contract.
 
@@ -30,6 +30,16 @@ Rule activation has two modes:
 - `always` loads the rule without path filtering and has no `paths` entries.
 - `paths` requires one or more unique glob patterns relative to the consuming project. Artifact storage paths do not prefix these activation patterns.
 
+## OS Compatibility
+
+V2 accepts an optional top-level `os` allowlist. If present, it must be a non-empty list of unique values from `darwin`, `linux`, and `windows`. Omit it for no package-level OS restriction. WSL is a Linux target, not native Windows.
+
+Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field, and ACR does not select an interpreter from a filename or PATH. Direct hooks are incompatible with native Windows even if the allowlist includes `windows` or the entrypoint ends in `.ps1`.
+
+A declaration can be valid on any authoring host. Publication requires compatibility with at least one currently supported consumer target, macOS (`darwin`) or Linux. Listing `windows` does not make a Windows-only package publishable or establish support for a Windows agent. Native Windows and PowerShell hook support remain open in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
+
+Consumer realization checks compatibility against the host OS before adapter planning, but not yet before dependency writes or transaction recovery. A mismatch reports the package source, target OS, offending field or hook, and a remedy.
+
 ## Hook Vocabulary
 
 Hook event names are lowercase and agent-neutral. An adapter reports an unsupported event before realization and owns the exact native spelling or configuration structure.
@@ -51,7 +61,7 @@ Antigravity delivers startup context as `injectSteps` and Stop blocks as `decisi
 
 Package authors target [Claude Code’s command-hook contract](https://code.claude.com/docs/en/hooks), restricted to the six neutral events above. Adapters translate it in realized output; package hooks do not detect the agent to select a response shape.
 
-Hook files are executed directly — the agent spawns the executable without a shell wrapper. A script hook must carry a valid shebang line (e.g. `#!/bin/bash`) and have executable permission (`0755`); without an interpreter declaration the kernel cannot determine how to run it, and there is no shell fallback. A compiled or native executable may also be used in place of a script.
+Direct-exec hook entrypoints are spawned as executables, not interpreted by a shell fallback. A direct-exec script hook must carry a valid shebang line (e.g. `#!/bin/bash`) and have executable permission (`0755`). A compiled or native executable may also be used in place of a script.
 
 Stdin is one JSON object. Common fields are `hook_event_name` (the Claude event spelling), `session_id`, `transcript_path` (possibly null), and `cwd` (the session directory). Agents may add fields. Event fields are:
 
@@ -113,7 +123,8 @@ Validation failures carry stable codes:
 | `invalid_path` | A selected path violates the archive lexical contract, or file or directory paths collide under canonical normalization and Unicode full case folding |
 | `invalid_artifact_type` | A declared path has the wrong kind or crosses a symbolic link; an implicit root license has a nonregular type or cannot be inspected |
 | `invalid_skill_tree` | A skill contains a symbolic link or special file |
-| `unsupported_hook_event` | A hook event is outside the v1 vocabulary |
+| `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
+| `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.
 
@@ -162,5 +173,7 @@ Content and modes come from the tagged Git tree rather than the working tree. Ch
 ## Schema Evolution
 
 Schema versions fail closed. A consumer does not guess how to interpret a newer version or ignore fields it does not understand. Any contract change that adds, removes, or changes a field increments `schemaVersion`; older schemas remain available so consumers can report an actionable upgrade path.
+
+An existing v1 manifest does not need migration. To add an OS allowlist, set `schemaVersion: 2` and add top-level `os`. Leave existing hooks unchanged. Upgrade v1-only consumers before distributing the v2 manifest.
 
 Package semantic versions and schema versions are independent. A package can publish many semantic versions using schema version 1.

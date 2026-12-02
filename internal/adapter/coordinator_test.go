@@ -85,6 +85,37 @@ func TestCoordinatorReportsUnsupportedCombinationBeforeAnyAdapterCall(t *testing
 	}
 }
 
+func TestCoordinatorRefusesIncompatibleOSBeforeAdapterPlanning(t *testing.T) {
+	t.Parallel()
+
+	fixture := stubAdapter{
+		descriptor: testDescriptor("fixture", "1.0.0"),
+		artifacts:  []ArtifactKind{ArtifactHook},
+		events:     []manifest.HookEvent{manifest.HookSessionStart},
+		plan: func(context.Context, PlanRequest) (NativePlan, error) {
+			t.Fatal("Plan called for a package that does not allow the host OS")
+			return NativePlan{}, nil
+		},
+	}
+	coordinator, err := NewCoordinator(nil, fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	pkg := Package{Source: "github:owner/pkg", Manifest: manifest.Manifest{
+		SchemaVersion: manifest.CurrentSchemaVersion,
+		OS:            []string{"windows"},
+		Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{
+			ID: "check", Path: "hooks/check.sh", Event: manifest.HookSessionStart,
+		}}},
+	}}
+	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{pkg}, realize.Ledger{})
+	var incompatible *manifest.CompatibilityError
+	if !errors.As(err, &incompatible) || incompatible.Source != pkg.Source || incompatible.Field != "os" || len(intents) != 0 {
+		t.Fatalf("Realize() = %#v, %v, want a compatibility refusal with no intents", intents, err)
+	}
+}
+
 // NEW-4 (reviewer): Realize/RealizeWithNotices accepted arbitrary variadic
 // targetOptions map counts but forwarded only the first to compileOutputs,
 // so a second map's overrides (Force, ConfigFormat, ExplicitDemotion)

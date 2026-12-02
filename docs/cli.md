@@ -373,6 +373,7 @@ Producer conversion refusals include `field` on the error object when the named 
 | Tessl-owned content changed during finalization | `finalization_conflict` | `acr migrate tessl --finalize` |
 | Verified vendor content conflicts with the destination | `vendor_collision` | `acr migrate tessl` |
 | A realization plan targets a Tessl-owned path | `tessl_owned_target` | `acr migrate tessl`, `acr realize`, `acr check` |
+| A package or hook is incompatible with the target OS | `incompatible_package` | `acr realize`, `acr check`, `acr uninstall` |
 
 ## Platforms
 

@@ -21,8 +21,8 @@ import (
 
 const CodeAdapterRealization = "adapter_realization_failed"
 
-// Gate proves the exact archive about to be uploaded realizes idempotently
-// through every supported adapter.
+// Gate validates the exact archive about to be uploaded and checks its
+// adapter layouts for idempotence without executing hooks.
 type Gate struct {
 	standalone []adapter.Adapter
 }
@@ -70,6 +70,11 @@ func (gate *Gate) validateArchive(ctx context.Context, assets ReleaseAssets, wor
 		return publishError(CodeAdapterRealization, "load extracted package for realization gate: %v", err)
 	}
 	pkg := adapter.Package{Source: "github:" + value.Name, Root: os.DirFS(packageRoot), Manifest: value}
+	// Check released consumer platforms, not the OS running this gate.
+	if manifest.CheckCompatibility(value, pkg.Source, "darwin") != nil &&
+		manifest.CheckCompatibility(value, pkg.Source, "linux") != nil {
+		return publishError(CodeAdapterRealization, "%s has no supported consumer target; include darwin or linux in os, or omit os if the package is unrestricted", pkg.Source)
+	}
 	for _, candidate := range gate.standalone {
 		if err := runAdapterGate(ctx, pkg, candidate); err != nil {
 			return publishError(CodeAdapterRealization, "adapter %q failed the publication realization gate: %v; fix the package for every supported adapter before publishing", candidate.Descriptor().ID, err)
@@ -110,7 +115,7 @@ func (pkg extractedPackage) checkAntigravity(ctx context.Context, projectRoot st
 	if err := dependency.WriteState(projectRoot, state); err != nil {
 		return fmt.Errorf("configure paired project: %w", err)
 	}
-	service := realizeapp.NewService(pkg)
+	service := realizeapp.NewPublicationLayoutService(pkg)
 	if _, err := service.Run(ctx, projectRoot, nil, realize.ModeApply); err != nil {
 		return fmt.Errorf("apply realization: %w", err)
 	}
@@ -148,7 +153,7 @@ func runAdapterGate(ctx context.Context, pkg adapter.Package, candidate adapter.
 		return err
 	}
 	previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
-	intents, err := coordinator.Realize(ctx, snapshot, []adapter.Package{pkg}, previous)
+	intents, _, err := coordinator.RenderForPublication(ctx, snapshot, []adapter.Package{pkg}, previous)
 	if err != nil {
 		return err
 	}
@@ -159,7 +164,7 @@ func runAdapterGate(ctx context.Context, pkg adapter.Package, candidate adapter.
 	}); err != nil {
 		return fmt.Errorf("apply realization: %w", err)
 	}
-	checkIntents, err := coordinator.Realize(ctx, snapshot, []adapter.Package{pkg}, applied)
+	checkIntents, _, err := coordinator.RenderForPublication(ctx, snapshot, []adapter.Package{pkg}, applied)
 	if err != nil {
 		return fmt.Errorf("render second realization: %w", err)
 	}
