@@ -456,7 +456,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 			reverify2Put(t, root, "skills/check/paths.md", "Run `skills/check/missing.sh`.\n", 0o644)
 			before := snapshotProjectTree(t, root)
 			const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
-			const reference = "owned reference \"skills/check/missing.sh`.\" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
+			const reference = `owned reference "skills/check/missing.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`
 			findings := []map[string]string{{"path": tc.path, "reason": tc.reason}}
 			if tc.secondHook {
 				findings = append(findings, map[string]string{"path": "hooks/stop2.sh", "reason": strings.ReplaceAll(tc.reason, "stop.sh", "stop2.sh")})
@@ -535,7 +535,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				reason := `owned reference "é/check/missing.sh**." is in an unsupported context; the file requires manual migration`
 				if name == "unicode-token" {
 					source = "Read `é/check/missing.sh`.\n"
-					reason = "owned reference \"é/check/missing.sh`.\" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
+					reason = `owned reference "é/check/missing.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`
 				}
 				reverify2Put(t, root, "é/check/SKILL.md", "# Check\n"+source+"Read `é/check/another.sh`.\n", 0o644)
 				reverify2Put(t, root, "é/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)

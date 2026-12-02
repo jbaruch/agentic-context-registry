@@ -4,7 +4,63 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yuin/goldmark/v2/ast"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
+
+func TestMarkdownFileParserEmailAutolinks(t *testing.T) {
+	const bare = "reviewer.team+check@example.test"
+	const angle = "docs@example.test"
+	data := []byte("Contact " + bare + ", or <" + angle + ">.")
+	var www markdownWWWObserver
+	doc, _, _ := parseMarkdown(data, nil, &www)
+	var links []string
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if link, ok := node.(*ast.AutoLink); entering && ok {
+			links = append(links, link.Destination.Value(data))
+		}
+		return ast.WalkContinue, nil
+	})
+	if want := []string{"mailto:" + bare, "mailto:" + angle}; !slices.Equal(links, want) {
+		t.Fatalf("email autolinks = %q, want %q", links, want)
+	}
+}
+
+func TestMarkdownURLCandidateSourceRange(t *testing.T) {
+	const code = "`rules/context.md`"
+	for _, tc := range []struct {
+		name, prefix string
+		opaque       bool
+	}{
+		{"invalid authority with www suffix", "https://bad^host_www.example.test/", false},
+		{"invalid authority with scheme suffix", "https://bad^host+git://example.test/", false},
+		{"malformed scheme with www suffix", "1https://bad^host_www.example.test/", false},
+		{"www URL with scheme in query", "www.example.test/?next=https://bad^host/", true},
+		{"Unicode authority and query", "prefix=https://bücher.example/?file=skills/check/data.txt&other=", true},
+		{"invalid Unicode authority", "prefix=https://bücher^.example/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "Résumé: " + tc.prefix + code + "!"
+			start := strings.Index(body, code)
+			end := start + len(code)
+			kind := packageref.MarkdownCode
+			if tc.opaque {
+				kind = packageref.MarkdownOpaque
+				start = len("Résumé: ")
+				if strings.HasPrefix(tc.prefix, "prefix=") {
+					start += len("prefix=")
+				}
+				end = len(body)
+			}
+			ranges := markdownFileRanges([]byte(body))
+			if len(ranges) != 1 || ranges[0].Kind != kind || ranges[0].Start != start || ranges[0].End != end {
+				t.Fatalf("ranges = %+v, want kind %v at [%d,%d)", ranges, kind, start, end)
+			}
+		})
+	}
+}
 
 func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 	const fence = "~~~sh\nmarker\n~~~\n"
@@ -329,6 +385,86 @@ func markdownSpans(body string) (code, root []sourceSpan, shell []shellSpan) {
 	scanMarkdown([]byte(body), func(markdownInline, shellSource, bool) {}, func(span sourceSpan) { code = append(code, span) },
 		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan, _ shellSource) { shell = append(shell, span) })
 	return code, root, shell
+}
+
+// TestMarkdownCodeSpanInertRewrite exercises the compound-path resolution path
+// through markdownFileRanges + RewriteMarkdownFiles with inert fixtures: no
+// filesystem state, no conversion pipeline. It covers the cases the issue
+// acceptance requires and the cases the fix in this commit addresses.
+func TestMarkdownCodeSpanInertRewrite(t *testing.T) {
+	const rule = "rules/context.md"
+	const mapped = "plugins/demo/rules/context.md"
+	const installed = ".tessl/plugins/old/demo/" + rule
+	const identityPath = "plugins/demo/skills/check/data.txt"
+	const spaceFile = "skills/check/present file.txt"
+	const mappedSpace = "plugins/demo/skills/check/present file.txt"
+
+	// files covers skill-file identity checks inside the partial-scan path.
+	files := map[string]string{
+		identityPath: identityPath,
+	}
+	// declared maps every spelling the converter populates for inline code.
+	declared := map[string]string{
+		rule:         mapped,
+		mapped:       "", // ambiguous: two sources resolve here
+		installed:    mapped,
+		identityPath: identityPath, // maps to itself — identity
+		spaceFile:    mappedSpace,
+	}
+	roots := []string{"rules/", "skills/check/", ".tessl/plugins/old/demo/", "plugins/demo/"}
+
+	for _, tc := range []struct {
+		name    string
+		body    string // full Markdown line; %q in wantErr is the reference
+		want    string // expected output; empty means error expected
+		wantErr string // substring present in error message
+	}{
+		// Exact declared path that moves: rewrite only the interior.
+		{"exact-move", "Read `" + rule + "`.\n",
+			"Read `" + mapped + "`.\n", ""},
+		// Exact declared path that is an identity: preserve byte for byte.
+		{"identity", "Read `" + identityPath + "`.\n",
+			"Read `" + identityPath + "`.\n", ""},
+		// Ambiguous path: refuse before any write.
+		{"ambiguous", "Read `" + mapped + "`.\n",
+			"", "has multiple declared file destinations"},
+		// Missing owned path without spaces: refuse with token reference.
+		{"missing-token", "Read `rules/missing.md`.\n",
+			"", `"rules/missing.md"`},
+		// Installed alias path: rewrite to canonical.
+		{"installed-alias", "Read `" + installed + "`.\n",
+			"Read `" + mapped + "`.\n", ""},
+		// Space-bearing declared path: exact lookup succeeds, rewrite interior.
+		{"space-exact", "Read `` " + spaceFile + " ``.\n",
+			"Read `` " + mappedSpace + " ``.\n", ""},
+		// Space-bearing missing path starting at position 0: report full interior.
+		{"missing-space-leading", "Read `` skills/check/missing file.txt ``.\n",
+			"", `"skills/check/missing file.txt"`},
+		// Command followed by missing spaced operand: report the token, not interior.
+		{"command-missing-operand", "Read `cat skills/check/missing file.txt`.\n",
+			"", `"skills/check/missing"`},
+		// Path with suffix that breaks the exact match: compound refusal.
+		{"path-suffix-compound", "Read `" + rule + "#entry`.\n",
+			"", "does not occupy the entire Markdown code span"},
+		// Command with a moving path as operand: compound refusal.
+		{"command-moving-operand", "Read `cat " + rule + "`.\n",
+			"", "does not occupy the entire Markdown code span"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := []byte(tc.body)
+			ranges := markdownFileRanges(content)
+			got, err := packageref.RewriteMarkdownFiles(content, files, roots, ranges, declared)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got=%q err=%v; want error containing %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("got=%q err=%v; want %q", got, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestMarkdownInlineSourceMapping(t *testing.T) {
