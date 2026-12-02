@@ -221,7 +221,7 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 	defer project.Close()
 	_, err = realize.InspectRootTransactions(project)
 	var pending *realize.PendingTransactionError
-	if !errors.As(err, &pending) {
+	if !errors.As(err, &pending) || pending.Phase != realize.PendingCommittedCleanup {
 		t.Fatalf("expected a committed journal: %v", err)
 	}
 	journal := filepath.Join(transactionRoot, pending.ID, "manifest.json")
@@ -338,6 +338,25 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 
 	const config = "agents.yaml"
 	originalConfig := readVendorContents(t, root, config)
+	t.Run("read-only without agent selection", func(t *testing.T) {
+		const noAgents = "schemaVersion: 1\n"
+		writeVendorFixture(t, root, config, noAgents, 0o644)
+		writeVendorFixture(t, root, lock, after, 0o644)
+		for _, args := range [][]string{{"check"}, {"realize", "--dry-run"}} {
+			assertFailure(t, args, cli.CodePendingTransaction, []string{"no agent adapters selected"}, "finish vendor cleanup")
+			assertPreserved(t, after, "Rule for alpha.\n")
+		}
+		const malformed = "{\n"
+		writeVendorFixture(t, root, journal, malformed, 0o600)
+		for _, args := range [][]string{{"check"}, {"realize", "--dry-run"}} {
+			assertFailure(t, args, cli.CodeRecoveryConflict, []string{"no agent adapters selected", "after-hash"}, "post-commit vendor cleanup", "escalate")
+			assertVendorContents(t, root, journal, malformed)
+			assertStatePreserved(t, after, "Rule for alpha.\n")
+		}
+		assertVendorContents(t, root, config, noAgents)
+		writeVendorFixture(t, root, journal, originalJournal, 0o600)
+		writeVendorFixture(t, root, config, originalConfig, 0o644)
+	})
 	for _, test := range []struct {
 		name, lockBytes, configBytes, want string
 	}{

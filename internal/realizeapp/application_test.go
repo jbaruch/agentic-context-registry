@@ -119,12 +119,42 @@ func TestReadOnlyTransactionInspectionBeforeAndAfterMaterialization(t *testing.T
 				}
 			} else {
 				var pending *realize.PendingTransactionError
-				if !errors.As(err, &pending) || pending.ID != name {
+				if !errors.As(err, &pending) || pending.ID != name || pending.Phase != realize.PendingRollback {
 					t.Fatalf("expected pending transaction %q: %v", name, err)
 				}
 			}
 			if got := readFile(t, filepath.Join(project, path)); string(got) != contents {
 				t.Fatalf("read-only inspection changed journal: %s", got)
+			}
+		})
+	}
+}
+
+func TestDryRunRetainsJournalRefusalWhenInputsDoNotValidate(t *testing.T) {
+	const journal = ".agents/.acr-transactions/pending-fixture/manifest.json"
+	const rollback = `{"schemaVersion":1,"id":"pending-fixture","entries":[]}`
+	for _, test := range []struct {
+		name, manifest, lock, code string
+	}{
+		{"invalid lock", rollback, "dependencies: [\n", cli.CodePendingTransaction},
+		{"invalid ledger", rollback, "schemaVersion: 2\nrealization: {}\n", cli.CodePendingTransaction},
+		{"unsupported journal", `{"schemaVersion":99,"id":"pending-fixture","entries":[]}`, "schemaVersion: 2\n", cli.CodeUnsupportedJournalVersion},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeFixture(t, filepath.Join(project, journal), []byte(test.manifest), 0o600)
+			lock := filepath.Join(project, dependency.LockFilename)
+			writeFixture(t, lock, []byte(test.lock), 0o600)
+			app := NewApplication(nil)
+			stdout, stderr, exit := runCLI(t, app, "realize", "--project", project, "--dry-run", "--json")
+			if exit != cli.ExitOperational || stdout != "" || !strings.Contains(stderr, `"code":"`+test.code+`"`) || strings.Contains(stderr, `"result":`) {
+				t.Fatalf("dry-run exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+			if got := string(readFile(t, lock)); got != test.lock {
+				t.Fatalf("read-only refusal changed the lock: %q", got)
+			}
+			if got := string(readFile(t, filepath.Join(project, journal))); got != test.manifest {
+				t.Fatalf("read-only refusal changed the journal: %q", got)
 			}
 		})
 	}

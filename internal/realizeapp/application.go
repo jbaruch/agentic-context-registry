@@ -41,7 +41,20 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
 	case cli.CommandPrepareExclusion:
-		if err := realize.PrepareGitExclusion(ctx, invocation.ProjectDirectory, dependency.AuthorizePendingLocalRecovery); err != nil {
+		authorize := func(projectDirectory string) error {
+			err := dependency.AuthorizePendingLocalRecovery(projectDirectory)
+			if local := dependency.LocalCLIError(err); local != nil {
+				local.Message = local.Code + ": local recovery authorization could not be verified. To recover, preserve the owning worktree, journal and fence. Locate or restore the verified owning project with its original Git registration and matching authorization, then retry 'acr prepare-exclusion' there. If you cannot verify the owner or authorization, leave the records intact and escalate."
+				local.Actionable = true
+				return local
+			}
+			return err
+		}
+		if err := realize.PrepareGitExclusion(ctx, invocation.ProjectDirectory, authorize); err != nil {
+			var scoped *cli.Error
+			if errors.As(err, &scoped) {
+				return cli.Result{}, err
+			}
 			return cli.Result{}, realizationError(err, invocation.Command)
 		}
 		const message = "Prepared the owning worktree for removal. You can now remove it with Git. The shared exclusion fence remains until reconciliation from a surviving worktree."
@@ -57,6 +70,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
+		var pending *realize.PendingTransactionError
+		if (mode == realize.ModeCheck || mode == realize.ModeDryRun) && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
+			refusal := dependency.StateTransactionCLIError(err)
+			refusal.Message += ". Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain 'acr realize' there before retrying setup."
+			refusal.Actionable = true
+			return cli.Result{}, refusal
+		}
 		var output cli.Result
 		if result.RolledBack {
 			output = cli.Result{Message: rollbackMessage, Value: map[string]bool{"rolledBack": true}}

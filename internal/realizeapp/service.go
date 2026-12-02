@@ -163,9 +163,17 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{RolledBack: rolledBack}, err
 		}
 	} else if mode == realize.ModeCheck || mode == realize.ModeDryRun {
-		// Refuse known pending work before loading inputs or fetching packages.
+		// Refuse known pending work before fetching packages. Only an unselected
+		// preview of a validated rollback can give the ordinary no-agent error.
 		// The engine still rechecks and reports non-blocking staging notes.
 		if _, err := realize.InspectRootTransactions(root); err != nil {
+			var pending *realize.PendingTransactionError
+			if mode == realize.ModeDryRun && len(selected) == 0 && errors.As(err, &pending) && pending.Phase == realize.PendingRollback {
+				// The rooted loader validates both state and the realization ledger.
+				if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr == nil && len(state.Project.Agents) == 0 {
+					return Result{}, errNoAgentsSelected
+				}
+			}
 			return Result{}, err
 		}
 	}

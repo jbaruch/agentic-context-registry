@@ -56,10 +56,19 @@ var (
 	transactionParents         parentDirectoryCreator = ensureParentDirectories
 )
 
+// PendingTransactionPhase identifies the recovery path recorded by a validated journal.
+type PendingTransactionPhase uint8
+
+const (
+	PendingRollback PendingTransactionPhase = iota + 1
+	PendingCommittedCleanup
+)
+
 // PendingTransactionError prevents planning against an incomplete transaction.
 type PendingTransactionError struct {
 	ID                string
 	SchemaVersion     int
+	Phase             PendingTransactionPhase
 	detail            string
 	committedLockHash string
 }
@@ -763,11 +772,12 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		if err != nil {
 			return nil, guideJournalConflict(pending[0], err)
 		}
-		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion}
+		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback}
 		if committed {
 			if manifest.SchemaVersion != vendorCleanupJournalSchemaVersion {
 				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4"))
 			}
+			result.Phase = PendingCommittedCleanup
 			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
 				for _, entry := range manifest.Entries {
 					if entry.Path != ".agents/registry.lock" {
