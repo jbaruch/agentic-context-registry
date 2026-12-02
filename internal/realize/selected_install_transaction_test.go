@@ -49,6 +49,7 @@ func TestSelectedInstallTransactionRecoversAfterSIGKILL(t *testing.T) {
 				if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
 					t.Fatal(err)
 				}
+				select {}
 			}
 		}
 		t.Fatalf("selected install returned before SIGKILL at %s: %v", point, CommitSelectedInstall(t.Context(), project, false, selectedInstallTestEdits(t, project)))
