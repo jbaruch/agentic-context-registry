@@ -24,6 +24,18 @@ func (e *Error) Error() string {
 	return e.Message
 }
 
+// InputError identifies a package input failure that ordinary producer
+// conversion can remedy without changing the underlying error in other modes.
+type InputError struct {
+	Code   string
+	Field  string
+	Remedy string
+	cause  error
+}
+
+func (e *InputError) Error() string { return e.cause.Error() }
+func (e *InputError) Unwrap() error { return e.cause }
+
 const (
 	CodeUnknownField         = "unknown_field"
 	CodeUnmappedField        = "unmapped_field"

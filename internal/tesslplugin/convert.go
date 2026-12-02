@@ -36,7 +36,16 @@ func Convert(opts Options) (report Report, err error) {
 	report = newReport(opts.DryRun)
 	root, err := os.OpenRoot(opts.PackageRoot)
 	if err != nil {
-		return report, fmt.Errorf("open package root %s: %w", opts.PackageRoot, err)
+		cause := fmt.Errorf("open package root %s: %w", opts.PackageRoot, err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return report, &InputError{
+				Code:   "package_directory_not_found",
+				Field:  opts.PackageRoot,
+				Remedy: "pass the path to an existing Tessl package directory and rerun acr migrate tessl-plugin",
+				cause:  cause,
+			}
+		}
+		return report, cause
 	}
 	defer func() {
 		if closeErr := root.Close(); closeErr != nil {

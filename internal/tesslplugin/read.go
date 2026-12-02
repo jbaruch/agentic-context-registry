@@ -307,7 +307,16 @@ func classifyJSONError(err error, source string) error {
 		field := strings.Trim(strings.TrimPrefix(message, prefix), `"`)
 		return conversionError(CodeUnknownField, field, "unknown field %q in %s; remove it or map it before converting", field, source)
 	}
-	return fmt.Errorf("decode %s: %w", source, err)
+	cause := fmt.Errorf("decode %s: %w", source, err)
+	if source == pluginManifestRel {
+		return &InputError{
+			Code:   "invalid_plugin_manifest",
+			Field:  source,
+			Remedy: "correct the JSON in .tessl-plugin/plugin.json and rerun acr migrate tessl-plugin",
+			cause:  cause,
+		}
+	}
+	return cause
 }
 
 func decodeAuthor(raw *jsonAuthor) *Author {
