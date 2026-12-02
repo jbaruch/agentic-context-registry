@@ -15,8 +15,6 @@ import (
 
 var bareTOMLKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-var nativeTOMLHookHeaderPattern = regexp.MustCompile(`^\[\[hooks\.([A-Za-z0-9_-]+)\]\]$`)
-
 type tomlSection struct {
 	path        []string
 	insertAt    int
@@ -72,10 +70,15 @@ type tomlDocument struct {
 	missing          bool
 }
 
+// scanNativeTOMLHookGroups locates every [[hooks.E]] block (plus its nested
+// [[hooks.E.hooks]] sub-tables and their key/value pairs) using the TOML parser
+// to obtain exact byte offsets. This replaces the former line-based heuristic
+// that mistook multiline-array continuation lines starting with '[' for
+// table headers, causing spurious fail-closed conflicts.
 func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativeHookGroup, error) {
-	lines := markerLineSpans(content)
 	var groups []*tomlNativeHookGroup
 	var current *tomlNativeHookGroup
+
 	finish := func() {
 		if current == nil {
 			return
@@ -89,27 +92,54 @@ func scanNativeTOMLHookGroups(documentPath string, content []byte) ([]*tomlNativ
 		groups = append(groups, current)
 		current = nil
 	}
-	for _, line := range lines {
-		physical := bytes.TrimSpace(content[line.start:line.contentEnd])
-		if match := nativeTOMLHookHeaderPattern.FindSubmatch(physical); match != nil {
+
+	parser := unstable.Parser{KeepComments: true}
+	parser.Reset(content)
+	for parser.NextExpression() {
+		expression := parser.Expression()
+		switch expression.Kind {
+		case unstable.Comment:
+			// Comments neither extend nor terminate a native hook group.
+		case unstable.ArrayTable:
+			path := tomlNodeKey(expression)
+			if len(path) == 2 && path[0] == "hooks" {
+				// [[hooks.E]] — start a new native hook group.
+				finish()
+				start := tomlLineStart(content, firstTOMLKeyOffset(expression))
+				current = &tomlNativeHookGroup{start: start, end: start}
+				current.location = &configLocation{
+					container: []string{"hooks", path[1]},
+					kind:      adapter.ConfigElement,
+				}
+			} else if current != nil && len(path) == 3 && path[0] == "hooks" && path[1] == current.location.container[1] && path[2] == "hooks" {
+				// [[hooks.E.hooks]] — nested sub-table still belongs to the current group.
+				exprEnd := int(expression.Raw.Offset + expression.Raw.Length)
+				current.end = tomlLineEnd(content, exprEnd)
+			} else {
+				// Any other array-table header ends the current group.
+				finish()
+			}
+		case unstable.Table:
+			// A [table] header always ends the current group.
 			finish()
-			current = &tomlNativeHookGroup{start: line.start, end: line.end}
-			current.location = &configLocation{container: []string{"hooks", string(match[1])}, kind: adapter.ConfigElement}
-			continue
-		}
-		if current == nil {
-			continue
-		}
-		nestedHeader := []byte("[[hooks." + current.location.container[1] + ".hooks]]")
-		if len(physical) != 0 && physical[0] == '[' && !bytes.Equal(physical, nestedHeader) {
-			finish()
-			continue
-		}
-		if len(physical) != 0 && physical[0] != '#' {
-			current.end = line.end
+		case unstable.KeyValue:
+			// Key/value pairs inside the current group extend its span.
+			if current != nil {
+				exprEnd := int(expression.Raw.Offset + expression.Raw.Length)
+				current.end = tomlLineEnd(content, exprEnd)
+			}
+		default:
+			// Unknown expression kinds defensively end the current group.
+			if current != nil {
+				finish()
+			}
 		}
 	}
+	if err := parser.Error(); err != nil {
+		return nil, conflict(CodeConfigConflict, documentPath, fmt.Sprintf("invalid TOML: %v", err))
+	}
 	finish()
+
 	for _, group := range groups {
 		if group.end <= group.start {
 			return nil, conflict(CodeConfigConflict, documentPath, "native hook array table has no body")

@@ -39,6 +39,13 @@ func TestTOMLPreservesValidForeignArrayTablesAndTablesAfterNativeHooks(t *testin
 			"[hooks.state.\"a\"]\nenabled = true\ntrusted_hash = \"sha256:1\"\n\n[hooks.state.\"b\"]\nenabled = true\ntrusted_hash = \"sha256:2\"\n\n" +
 			"[[tessl.native.\"jbaruch/coding-policy\"]]\nevent = \"Stop\"\n[[tessl.native.\"jbaruch/coding-policy\".hookEntry.hooks]]\ncommand = \"a\"\n\n" +
 			"[[tessl.native.\"jbaruch/coding-policy\"]]\nevent = \"SessionEnd\"\n[[tessl.native.\"jbaruch/coding-policy\".hookEntry.hooks]]\ncommand = \"b\"\n",
+		// A4: hook-group body with a multiline array-of-arrays; continuation lines
+		// start with '[', which the old line-based scanner mistook for a table header.
+		"hook-group-multiline-array-of-arrays": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\npairs = [\n  [1, 2],\n  [3, 4],\n]\n",
+		// A4: 1-D multiline array whose first continuation line starts with '['.
+		"hook-group-multiline-1d-array-bracket-start": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\nflags = [\n  \"--config\",\n  \"--run\",\n]\n",
+		// A4: multiline array containing ']' and '#' inside a string value.
+		"hook-group-multiline-array-special-chars-in-string": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\nargs = [\n  \"a]b\",\n  \"c#notacomment\",\n]\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -68,12 +75,38 @@ func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 		"subtable-twice-in-an-element": "[[t]]\n[t.sub]\ny = 1\n[t.sub]\ny = 2\n",
 		"table-twice-after-native-hook-group": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\n\n" +
 			"[a]\nk = 1\n[a]\nj = 2\n",
+		// A4: duplicate detection must still fire after a hook group whose body
+		// contains a multiline array (guards against loosening duplicate detection).
+		"table-twice-after-hook-group-with-multiline-array": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\npairs = [\n  [1, 2],\n  [3, 4],\n]\n\n" +
+			"[a]\nk = 1\n[a]\nj = 2\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if _, err := compileObservedTOML([]byte(content)); err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
 				t.Fatalf("duplicate TOML error = %v", err)
+			}
+		})
+	}
+}
+
+// TestTOMLNativeHookGroupNoBodyRefused verifies that [[hooks.E]] with no
+// [[hooks.E.hooks]] sub-table returns CodeConfigConflict.
+func TestTOMLNativeHookGroupNoBodyRefused(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		// A [[hooks.Stop]] with no nested [[hooks.Stop.hooks]] has no body.
+		"bare-hook-header-only": "[[hooks.Stop]]\n",
+		// Same but followed by an unrelated foreign table.
+		"bare-hook-header-then-foreign": "[[hooks.Stop]]\n[tools]\nweb_search = true\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := compileObservedTOML([]byte(content))
+			if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) {
+				t.Fatalf("expected CodeConfigConflict for no-body hook group, got: %v", err)
 			}
 		})
 	}
