@@ -124,7 +124,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
 			// Only a pending journal can repair unreadable state. Refuse before
 			// recovery claims the project or cleans abandoned staging.
-			journal, err := realize.RootRecoveryBeforeImages(root)
+			journal, _, err := realize.RootRecoveryBeforeImages(root)
 			if err != nil {
 				return Result{}, err
 			}
@@ -155,6 +155,12 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		rolledBack, err = realize.RecoverRootTransactions(ctx, root)
 		if err != nil {
 			return Result{RolledBack: rolledBack}, err
+		}
+	} else if mode == realize.ModeCheck || mode == realize.ModeDryRun {
+		// Refuse known pending work before loading inputs or fetching packages.
+		// The engine still rechecks and reports non-blocking staging notes.
+		if _, err := realize.InspectRootTransactions(root); err != nil {
+			return Result{}, err
 		}
 	}
 	state, _, err := dependency.LoadRootStateFiles(root)
@@ -198,17 +204,8 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, realize.ModeApply, true, planVendors)
 }
 
-// RestoreStateFrom restores native outputs and dependency state after a prior
-// successful realization. Checkout-local evidence is left untouched.
-func (service *Service) RestoreStateFrom(ctx context.Context, projectDirectory string, forward Result, state dependency.State, selected []string) (Result, error) {
-	root, err := realize.OpenProjectRoot(projectDirectory)
-	if err != nil {
-		return Result{}, err
-	}
-	defer root.Close()
-	return service.restoreRootStateFrom(ctx, root, forward, state, selected)
-}
-
+// restoreRootStateFrom restores native outputs and dependency state after a
+// successful realization without rewriting checkout-local evidence.
 func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (Result, error) {
 	if len(forward.publishedState) == 0 {
 		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")

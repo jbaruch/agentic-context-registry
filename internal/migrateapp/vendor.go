@@ -68,27 +68,3 @@ func verifyVendorDestination(projectDirectory string, plan migrate.VendorPlan) e
 	}
 	return nil
 }
-
-// A failed supersede can require compensation after realization has committed.
-// Limit removal to newly installed trees whose content still matches the plan.
-func removeNewVendorTrees(projectDirectory string, installs []realize.VendorTreeInstall, plans []migrate.VendorPlan) error {
-	destinations := make(map[string]bool, len(installs))
-	for _, install := range installs {
-		destinations[install.Path] = true
-	}
-	var removals []realize.VendorTreeRemovalPlan
-	for _, plan := range plans {
-		if !destinations[plan.Destination] {
-			continue
-		}
-		if err := verifyVendorDestination(projectDirectory, plan); err != nil {
-			return err
-		}
-		removal, err := realize.PlanVendorTreeRemoval(projectDirectory, plan.Destination)
-		if err != nil {
-			return err
-		}
-		removals = append(removals, removal)
-	}
-	return realize.ApplyVendorTreeRemovals(projectDirectory, removals)
-}

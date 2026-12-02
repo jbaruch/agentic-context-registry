@@ -17,6 +17,9 @@ import (
 const (
 	gitExclusionJournal      = "acr-exclusion-journal"
 	gitExclusionFenceVersion = 2
+	// Older shared-claim readers cannot recognize the committed cleanup
+	// journal name. They must refuse its fence before checking for the owner.
+	vendorCleanupFenceVersion = 3
 	// Base64 expansion for the existing target and receipt limits, plus
 	// directory paths and record fields.
 	maxGitExclusionFenceBytes = (maxTargetBytes+maxGitExcludeReceiptBytes+2)*4/3 + (64 << 10)
@@ -133,7 +136,9 @@ func readGitExclusionFence(root *os.Root) (gitExclusionFence, fileSnapshot, erro
 	if err := json.Unmarshal(snapshot.content, &header); err != nil || header == nil {
 		return gitExclusionFence{}, snapshot, malformed
 	}
-	if header.SchemaVersion != 1 && header.SchemaVersion != gitExclusionFenceVersion {
+	switch header.SchemaVersion {
+	case 1, gitExclusionFenceVersion, vendorCleanupFenceVersion:
+	default:
 		return gitExclusionFence{}, snapshot, fmt.Errorf("unsupported Git exclusion fence schema_version %d; preserve it and use an ACR reader that supports the recorded version (for an unversioned draft, follow docs/realization.md)", header.SchemaVersion)
 	}
 	var fence gitExclusionFence
@@ -283,8 +288,8 @@ func (claim *gitExclusionClaim) checkExactFence(original fileSnapshot) error {
 	return nil
 }
 
-func (claim *gitExclusionClaim) publishJournal(ctx context.Context, entries []journalEntry, project *os.Root, id string) error {
-	for _, entry := range entries {
+func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest journalManifest, project *os.Root) error {
+	for _, entry := range manifest.Entries {
 		if !entry.GitExclusion {
 			continue
 		}
@@ -304,8 +309,11 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, entries []jo
 			return gitMetadata("identify the Git exclusion journal owner", gitWorktree, gitInvalid, nil)
 		}
 		fence := gitExclusionFence{
-			SchemaVersion: gitExclusionFenceVersion, Project: owner, Journal: id,
+			SchemaVersion: gitExclusionFenceVersion, Project: owner, Journal: manifest.ID,
 			Common: repo.common, Info: repo.info, Registration: repo.registration,
+		}
+		if manifest.SchemaVersion == vendorCleanupJournalSchemaVersion {
+			fence.SchemaVersion = vendorCleanupFenceVersion
 		}
 		before, err := snapshotFile(claim.root, "exclude")
 		if err != nil {

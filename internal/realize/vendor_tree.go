@@ -302,26 +302,42 @@ func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTre
 				}
 			}
 		}
-		workspaces := make([]string, 0, len(plans))
+		packages := make([]string, 0, len(plans))
 		for _, plan := range plans {
-			workspaces = append(workspaces, path.Dir(plan.Path))
+			packages = append(packages, plan.Path)
 		}
-		sort.Strings(workspaces)
-		workspaces = append(workspaces, ".agents/vendor")
-		for index, directory := range workspaces {
-			if index != 0 && directory == workspaces[index-1] {
-				continue
-			}
-			if err := root.Remove(directory); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
-				return fmt.Errorf("remove empty vendor parent %q: %w", directory, err)
-			}
-		}
-		return nil
+		return pruneVendorParents(root, packages)
 	}
 	if len(edits) == 0 {
 		return finalize()
 	}
 	return ApplyFileTransactionWithHooks(projectDirectory, edits, finalize, hooks)
+}
+
+func pruneVendorParents(root *os.Root, packages []string) error {
+	workspaces := make([]string, 0, len(packages)+1)
+	for _, filename := range packages {
+		workspaces = append(workspaces, path.Dir(filename))
+	}
+	sort.Strings(workspaces)
+	workspaces = append(workspaces, ".agents/vendor")
+	for index, directory := range workspaces {
+		if index != 0 && directory == workspaces[index-1] {
+			continue
+		}
+		if err := ValidateParentDirectories(root, directory); err != nil {
+			return err
+		}
+		if info, err := root.Lstat(directory); errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("inspect empty vendor parent %q: %w", directory, err)
+		}
+		if err := root.Remove(directory); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+			return fmt.Errorf("remove empty vendor parent %q: %w", directory, err)
+		}
+	}
+	return nil
 }
 
 func validateVendorTreeRoot(relativeRoot string) error {

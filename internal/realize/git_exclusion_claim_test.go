@@ -20,6 +20,116 @@ func initGit(t *testing.T, root string) {
 	}
 }
 
+func TestGitExclusionFencePublicationVersions(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		journal    int
+		fence      int
+		cleanup    bool
+		sharedEdit bool
+	}{
+		{name: "ordinary exclusion", journal: exclusionJournalSchemaVersion, fence: 2, sharedEdit: true},
+		{name: "exclusion with vendor cleanup", journal: vendorCleanupJournalSchemaVersion, fence: 3, cleanup: true, sharedEdit: true},
+		{name: "vendor cleanup without shared edit", journal: vendorCleanupJournalSchemaVersion, cleanup: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			initGit(t, directory)
+			project, err := os.OpenRoot(directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer project.Close()
+			layout, err := discoverGitLayout(t.Context(), project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var claim gitExclusionClaim
+			if err := claim.lock(project, layout); err != nil {
+				t.Fatal(err)
+			}
+			defer claim.close()
+			before, err := snapshotFile(claim.root, gitExcludeName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := journalManifest{SchemaVersion: test.journal, ID: "journal"}
+			if test.sharedEdit {
+				manifest.Entries = append(manifest.Entries, journalEntry{
+					GitExclusion: true, PhysicalRoot: claim.root.Name(), PhysicalPath: gitExcludeName,
+					BeforeExists: before.exists, BeforeHash: before.hash, BeforeSize: int64(len(before.content)), BeforeMode: uint32(before.mode),
+					ExclusionEdit: &gitExclusionJournalEdit{BeforeGeneration: before.generation},
+				})
+			}
+			if test.cleanup {
+				manifest.Entries = append(manifest.Entries, journalEntry{Operation: vendorCleanup})
+			}
+			if err := claim.publishJournal(t.Context(), manifest, project); err != nil {
+				t.Fatal(err)
+			}
+			fence, snapshot, err := readGitExclusionFence(claim.root)
+			if err != nil || snapshot.exists != test.sharedEdit || fence.SchemaVersion != test.fence {
+				t.Fatalf("read fence: version %d, exists %t, error %v; want version %d, exists %t", fence.SchemaVersion, snapshot.exists, err, test.fence, test.sharedEdit)
+			}
+			if snapshot.exists && (fence.Journal != manifest.ID || !reflect.DeepEqual(fence.Exclude, fenceImage(before))) {
+				t.Fatal("fence lost the journal ID or the shared before-image")
+			}
+		})
+	}
+}
+
+func TestGitExclusionFenceUnknownVersionRemainsIntact(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	record := []byte(`{"schema_version":99}`)
+	if err := root.WriteFile(gitExclusionJournal, record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, snapshot, err := readGitExclusionFence(root)
+	if err == nil || !strings.Contains(err.Error(), "unsupported Git exclusion fence schema_version 99") || !snapshot.exists {
+		t.Fatalf("read unknown fence: exists %t, error %v", snapshot.exists, err)
+	}
+	if got, err := root.ReadFile(gitExclusionJournal); err != nil || !bytes.Equal(got, record) {
+		t.Fatalf("unknown fence changed: %q, %v", got, err)
+	}
+}
+
+func TestPendingFenceJournalClassifiesLiveNames(t *testing.T) {
+	const id = "journal"
+	for _, test := range []struct {
+		name    string
+		names   []string
+		want    string
+		invalid bool
+	}{
+		{name: "absent"},
+		{name: "rollback", names: []string{id}, want: id},
+		{name: "committed cleanup", names: []string{committedVendorPrefix + id}, want: committedVendorPrefix + id},
+		{name: "retired", names: []string{".staging-complete-" + id, exclusionRetirementPrefix + id}},
+		{name: "conflicting phases", names: []string{id, committedVendorPrefix + id}, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			for _, name := range test.names {
+				if err := root.MkdirAll(filepath.Join(transactionDirectory, name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := pendingFenceJournal(root, id)
+			if got != test.want || (err != nil) != test.invalid {
+				t.Fatalf("pending fence journal = %q, %v; want %q (invalid: %t)", got, err, test.want, test.invalid)
+			}
+		})
+	}
+}
+
 const beforeExclusionGeneration = "before-generation-is-journaled"
 
 func exitAtExclusionBoundary(boundary string) {

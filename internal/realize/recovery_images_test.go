@@ -1,6 +1,7 @@
 package realize
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,68 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestCommittedLockDecodeConflictRequiresJournalEvidence(t *testing.T) {
+	const id = "tx-cleanup"
+	const lockPath = ".agents/registry.lock"
+	good := []byte("dependencies: []\n")
+	malformed := []byte("dependencies: [\n")
+	lock := journalEntry{Path: lockPath, AfterExists: true, AfterHash: contentHash(good)}
+	for _, test := range []struct {
+		name, directory string
+		locks           []journalEntry
+		wantConflict    bool
+	}{
+		{name: "no journal"},
+		{name: "rollback v4", directory: id, locks: []journalEntry{lock}},
+		{name: "missing lock record", directory: committedVendorPrefix + id},
+		{name: "duplicate lock record", directory: committedVendorPrefix + id, locks: []journalEntry{lock, lock}},
+		{name: "invalid hash", directory: committedVendorPrefix + id, locks: []journalEntry{{Path: lockPath, AfterExists: true, AfterHash: "invalid"}}},
+		{name: "absent after-state", directory: committedVendorPrefix + id, locks: []journalEntry{{Path: lockPath, AfterHash: contentHash(good)}}},
+		{name: "malformed bytes match recorded hash", directory: committedVendorPrefix + id, locks: []journalEntry{{Path: lockPath, AfterExists: true, AfterHash: contentHash(malformed)}}},
+		{name: "unique recorded hash differs", directory: committedVendorPrefix + id, locks: []journalEntry{lock}, wantConflict: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := t.TempDir()
+			if test.directory != "" {
+				dir := filepath.Join(project, transactionDirectory, test.directory)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				entries := []journalEntry{{Path: ".agents/vendor/example/plugin", Operation: vendorCleanup, BeforeExists: true, BeforeHash: contentHash(nil)}}
+				data, err := json.Marshal(journalManifest{ID: id, SchemaVersion: vendorCleanupJournalSchemaVersion, Entries: append(entries, test.locks...)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, journalManifestFilename), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			_, pending, err := RootRecoveryBeforeImages(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decodeErr := errors.New("fixture decode failure")
+			err = pending.CommittedLockDecodeConflict(malformed, decodeErr)
+			if !test.wantConflict {
+				if err != nil {
+					t.Fatalf("unexpected reclassification: %v", err)
+				}
+				return
+			}
+			var conflict *RecoveryConflictError
+			if !errors.As(err, &conflict) || !conflict.Actionable() || !errors.Is(err, decodeErr) ||
+				!strings.Contains(err.Error(), lock.AfterHash) {
+				t.Fatalf("missing committed hash evidence or decode cause: %v", err)
+			}
+		})
+	}
+}
 
 func TestRecoveryBeforeImagesIsReadOnlyAndChecked(t *testing.T) {
 	project := t.TempDir()

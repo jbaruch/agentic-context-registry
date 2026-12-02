@@ -315,7 +315,12 @@ func TestRestoreStateLeavesForwardEvidenceAndPreservesGeneratedEdits(t *testing.
 		t.Fatal(err)
 	}
 	forward := snapshotAuxiliaries(t, project)
-	if _, err := serviceA.RestoreStateFrom(context.Background(), project, applied, original, nil); err != nil {
+	root, err := realize.OpenProjectRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err := serviceA.restoreRootStateFrom(context.Background(), root, applied, original, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(before, productTreeWithoutApplied(t, project)) {

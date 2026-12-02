@@ -239,14 +239,28 @@ func ArmVendorMigrationCrash(point string) {
 			kill()
 		}
 	}
+	ownershipRenamed := false
 	rootedJournalRename = func(root *os.Root, from, to string) error {
 		if err := root.Rename(from, to); err != nil {
 			return err
 		}
-		if point == "publish" && strings.HasPrefix(from, ".staging-") || point == "retire" && strings.HasPrefix(to, ".staging-complete-") {
+		ownershipRenamed = strings.HasPrefix(to, committedVendorPrefix)
+		if point == "publish" && strings.HasPrefix(from, ".staging-") ||
+			point == "retire" && strings.HasPrefix(to, ".staging-complete-") {
 			kill()
 		}
 		return nil
+	}
+	if point == "vendor-ownership-commit" {
+		rootedJournalDirectorySync = func(directory *os.File) error {
+			if err := directory.Sync(); err != nil {
+				return err
+			}
+			if ownershipRenamed {
+				kill()
+			}
+			return nil
+		}
 	}
 	if point == "rollback-vendor" {
 		rootedJournalDirectorySync = func(directory *os.File) error {
@@ -256,4 +270,16 @@ func ArmVendorMigrationCrash(point string) {
 			return directory.Sync()
 		}
 	}
+}
+
+func FailVendorCleanupSync(fail func() error) func() {
+	original := rootedJournalDirectorySync
+	rootedJournalDirectorySync = func(directory *os.File) error {
+		if strings.HasPrefix(filepath.Base(filepath.Clean(directory.Name())), committedVendorPrefix) {
+			rootedJournalDirectorySync = original
+			return fail()
+		}
+		return original(directory)
+	}
+	return func() { rootedJournalDirectorySync = original }
 }

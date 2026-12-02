@@ -42,7 +42,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return application.uninstall(ctx, invocation)
 	case cli.CommandPrepareExclusion:
 		if err := realize.PrepareGitExclusion(ctx, invocation.ProjectDirectory, dependency.AuthorizePendingLocalRecovery); err != nil {
-			return cli.Result{}, realizationError(fmt.Errorf("%w; preserve the owning worktree, journal and fence, then retry 'acr prepare-exclusion' in that project", err), invocation.Command)
+			return cli.Result{}, realizationError(err, invocation.Command)
 		}
 		const message = "Prepared the owning worktree for removal. You can now remove it with Git. The shared exclusion fence remains until reconciliation from a surviving worktree."
 		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
@@ -166,7 +166,7 @@ func realizationError(err error, command cli.Command) error {
 	var gitMetadata *realize.GitMetadataError
 	gitActionable := errors.As(err, &gitMetadata)
 	if transaction := dependency.StateTransactionCLIError(err); transaction != nil {
-		transaction.Actionable = gitActionable
+		transaction.Actionable = transaction.Actionable || gitActionable
 		return transaction
 	}
 	var changes *realize.ChangesError

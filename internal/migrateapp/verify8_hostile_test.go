@@ -407,17 +407,7 @@ func TestVerify8LossyRuleProseBlocksFinalizationEndToEnd(t *testing.T) {
 	}
 }
 
-// TestVerify8SupersedeRemovesTheVendorTreeOnlyAfterTheCommit holds the ordering
-// half of the supersede row: the vendor tree is still the realization input
-// while the transaction runs, and only a committed switch to the GitHub source
-// may remove it.
-//
-// The second half of the row -- a kill between the ownership commit and the
-// separately journaled removal -- remains tracked in issue #57. What that
-// window leaves behind is an orphaned tree no lock references, so this pins
-// the property that protects the user: such a tree is inert, and neither check
-// nor a later migration is destabilised by it.
-func TestVerify8SupersedeRemovesTheVendorTreeOnlyAfterTheCommit(t *testing.T) {
+func TestMapPreservesUnjournaledVendorTree(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	if _, err := newService(vendorPanicRemote{}).Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
 		t.Fatal(err)
@@ -454,9 +444,8 @@ func TestVerify8SupersedeRemovesTheVendorTreeOnlyAfterTheCommit(t *testing.T) {
 		t.Fatalf("the committed supersede left the vendor tree behind: %v", err)
 	}
 
-	// Restore the tree: this is the state a crash in the unjournaled removal
-	// window leaves. Nothing references it any more, so it must not break the
-	// project.
+	// Recreate the tree after successful cleanup. No lock or journal claims
+	// this new tree, so a later invocation must not remove it.
 	for name, content := range saved {
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			t.Fatal(err)
@@ -474,5 +463,10 @@ func TestVerify8SupersedeRemovesTheVendorTreeOnlyAfterTheCommit(t *testing.T) {
 	}
 	if report.Wrote {
 		t.Fatalf("a converged migration wrote because of an orphaned vendor tree: %#v", report)
+	}
+	for name, want := range saved {
+		if got, err := os.ReadFile(name); err != nil || string(got) != string(want) {
+			t.Fatalf("unclaimed vendor file %q changed: %v", name, err)
+		}
 	}
 }

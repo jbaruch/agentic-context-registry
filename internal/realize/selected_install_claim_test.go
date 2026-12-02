@@ -103,7 +103,7 @@ func TestSelectedInstallTransactionClaimReleaseFailureKeepsCommittedPair(t *test
 			t.Fatalf("claim release failure changed committed %s: %#v, %v", edit.Path, live, err)
 		}
 	}
-	if notes, err := inspectRootTransactions(project); err != nil || len(notes) != 0 {
+	if notes, err := InspectRootTransactions(project); err != nil || len(notes) != 0 {
 		t.Fatalf("claim release failure left a pending or staged journal: %v, %v", notes, err)
 	}
 	if rolledBack, err := RecoverRootTransactions(t.Context(), project); err != nil || rolledBack {

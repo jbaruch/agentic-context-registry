@@ -71,6 +71,65 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	}
 }
 
+func TestReadOnlyTransactionInspectionBeforeAndAfterMaterialization(t *testing.T) {
+	for _, fixture := range []struct {
+		name      string
+		atStart   bool
+		staging   bool
+		wantLoads int
+	}{
+		{name: "pending at start", atStart: true},
+		{name: "pending after preflight", wantLoads: 1},
+		{name: "staging at start", atStart: true, staging: true, wantLoads: 1},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			project, packageRoot, state, manifest := realizationFixture(t)
+			state.Project.Agents = []string{"codex"}
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			name := "pending-fixture"
+			if fixture.staging {
+				name = ".staging-fixture"
+			}
+			path := filepath.Join(".agents", ".acr-transactions", name, "manifest.json")
+			const contents = `{"schemaVersion":1,"id":"pending-fixture","entries":[]}`
+			write := func() { writeFixture(t, filepath.Join(project, path), []byte(contents), 0o600) }
+			if fixture.atStart {
+				write()
+			}
+			var loads int
+			service := NewService(appliedChangingLoader{
+				packageLoader: fixtureLoader{root: packageRoot, manifest: manifest},
+				change: func() {
+					loads++
+					if !fixture.atStart {
+						write()
+					}
+				},
+			})
+			result, err := service.Run(t.Context(), project, nil, realize.ModeDryRun)
+			if loads != fixture.wantLoads {
+				t.Fatalf("materialization calls = %d, want %d", loads, fixture.wantLoads)
+			}
+			if fixture.staging {
+				notes := result.Plan.TransactionNotes
+				if err != nil || len(notes) != 1 || notes[0].Code != "stale_transaction_staging" || notes[0].Path != filepath.Dir(path) {
+					t.Fatalf("expected one staging note, got %+v (%v)", notes, err)
+				}
+			} else {
+				var pending *realize.PendingTransactionError
+				if !errors.As(err, &pending) || pending.ID != name {
+					t.Fatalf("expected pending transaction %q: %v", name, err)
+				}
+			}
+			if got := readFile(t, filepath.Join(project, path)); string(got) != contents {
+				t.Fatalf("read-only inspection changed journal: %s", got)
+			}
+		})
+	}
+}
+
 func ledgerHasTarget(ledger realize.Ledger, path string) bool {
 	for _, target := range ledger.Targets {
 		if target.Path == path {

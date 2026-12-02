@@ -210,11 +210,14 @@ func StateTransactionCLIError(err error) *cli.Error {
 	var busy *realize.TransactionBusyError
 	var unavailable *realize.TransactionLockUnavailableError
 	var code string
+	var actionable bool
 	switch {
 	case errors.As(err, &pending):
 		code = cli.CodePendingTransaction
+		actionable = pending.Actionable()
 	case errors.As(err, &recovery):
 		code = cli.CodeRecoveryConflict
+		actionable = recovery.Actionable()
 	case errors.As(err, &unsupported):
 		code = cli.CodeUnsupportedJournalVersion
 	case errors.As(err, &busy):
@@ -224,7 +227,7 @@ func StateTransactionCLIError(err error) *cli.Error {
 	default:
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: code, Message: err.Error(), Cause: err, Actionable: actionable}
 }
 
 // NotDeclaredCLIError maps an undeclared SOURCE argument to the shared usage
