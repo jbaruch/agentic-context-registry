@@ -747,12 +747,17 @@ func TestUncheckedHashCacheRecovery(t *testing.T) {
 // than silently permitting an unguarded write. The test makes __pycache__
 // unreadable so root.Open succeeds but dir.ReadDir returns EACCES.
 func TestWriteAtomicPropagatesCacheInspectionError(t *testing.T) {
+	skipWhenPermissionsDoNotBind(t)
 	project := t.TempDir()
 	cacheDir := filepath.Join(project, "__pycache__")
 	if err := os.Mkdir(cacheDir, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(cacheDir, 0o700) })
+	t.Cleanup(func() {
+		if err := os.Chmod(cacheDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
 
 	projectRoot, err := os.OpenRoot(project)
 	if err != nil {
