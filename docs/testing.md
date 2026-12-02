@@ -5,16 +5,10 @@ and cannot establish, and where the remaining boundaries are.
 
 ## Gates
 
-`CONTRIBUTING.md` names the four commands every change runs locally. CI runs
-formatting and diagnostics once on Ubuntu, and the test and build gates on both
-Ubuntu and macOS:
-
-| Gate | Command |
-| --- | --- |
-| Formatting | `test -z "$(gofmt -l .)"` |
-| Go diagnostics | `go vet ./...` |
-| Tests | `go test -race ./...` |
-| Build | `go build ./cmd/acr` |
+Follow the [development workflow](../CONTRIBUTING.md#development-workflow) for
+local prerequisites and gate commands. CI runs formatting, Go vet, and Pyright
+on Ubuntu before the test and build jobs on Ubuntu and macOS. CI also checks that
+Pyright rejects a deliberate type error.
 
 The repository's [checks workflow](../.github/workflows/checks.yml) runs on
 pull requests and pushes to `main`. Its final `verify` job runs with

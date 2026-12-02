@@ -187,16 +187,20 @@ How it is tested:
 
 ## Development
 
-Go 1.27 or newer. The four gates every change runs:
+Use Go 1.27 or newer. Follow the [development workflow and local
+gates](CONTRIBUTING.md#development-workflow) before opening a pull request.
 
-```shell
-test -z "$(gofmt -l .)"
-go vet ./...
-go test -race ./...
-go build ./cmd/acr
-```
+## Contributor skills
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+This repository is also an ACR package. [Install and realize its contributor
+skills locally](CONTRIBUTING.md#use-the-contributor-skills) in an ACR checkout.
+
+| Skill | Use it to |
+| --- | --- |
+| `run-contribution-gates` | Run the local checks in project order. |
+| `change-manifest-format` | Keep the loader, schema, examples, and reference aligned. |
+| `write-project-docs` | Match the project's voice and verify examples and links. |
+| `draft-project-issue` | Draft scope and testable acceptance criteria without filing. |
 
 ## License
 

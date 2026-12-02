@@ -25,6 +25,25 @@ Thank you for helping build Agentic Context Registry. The project welcomes caref
 
 Installing the plugin is required for AI agents contributing to this repository who do not own it. Human contributors who do not use an agent do not need Tessl. Owners skip step 4.
 
+## Use the contributor skills
+
+After setup, run these commands from the root of a dedicated contributor
+checkout to make the [ACR contributor skills](README.md#contributor-skills)
+available to that checkout's configured agents:
+
+```shell
+go run ./cmd/acr install file:.
+go run ./cmd/acr realize
+```
+
+Repeat both commands after editing a skill to refresh its lock and native
+copies. Start a new agent session in this checkout to discover the skills.
+They read the project's guidance from the checkout and do not replace
+`AGENTS.md`, `CLAUDE.md`, or the required contribution policy. Do not commit
+the local install's dependency or realization changes. To remove the local
+package through ACR, run
+`go run ./cmd/acr uninstall github:jbaruch/agentic-context-registry`.
+
 ## Development workflow
 
 1. Fork the repository and create a focused branch named `<type>/<description>`, such as `feat/add-manifest-parser`.
