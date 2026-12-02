@@ -647,9 +647,9 @@ func pycacheMaxPredecessorMtime(root *os.Root, filename string) (maxMtime int64,
 }
 
 const (
-	pycacheBatchSize = 256             // ReadDir batch size for bounded iteration over __pycache__
-	pycTimestamp     = 0               // PEP 552 bit-field 0: timestamp-based (default)
-	pycUncheckedHash = 1               // PEP 552 bit-field 1: hash-based unchecked (dangerous)
+	pycacheBatchSize = 256 // ReadDir batch size for bounded iteration over __pycache__
+	pycTimestamp     = 0   // PEP 552 bit-field 0: timestamp-based (default)
+	pycUncheckedHash = 1   // PEP 552 bit-field 1: hash-based unchecked (dangerous)
 )
 
 // readPYCHeader reads the first 16 bytes of a CPython .pyc cache file and
