@@ -270,7 +270,7 @@ func applyVendorTreeRemovalWithHooks(projectDirectory string, plan VendorTreeRem
 	return applyVendorTreeRemovalsWithHooks(projectDirectory, []VendorTreeRemovalPlan{plan}, hooks)
 }
 
-func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTreeRemovalPlan, hooks FileTransactionHooks) error {
+func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTreeRemovalPlan, hooks FileTransactionHooks) (err error) {
 	if len(plans) == 0 {
 		return nil
 	}
@@ -309,6 +309,12 @@ func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTre
 		return pruneVendorParents(root, packages)
 	}
 	if len(edits) == 0 {
+		var claim *ProjectClaim
+		claim, err = ClaimProject(projectDirectory)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, claim.Close()) }()
 		return finalize()
 	}
 	return ApplyFileTransactionWithHooks(projectDirectory, edits, finalize, hooks)

@@ -293,17 +293,29 @@ func MarshalState(state State) ([]byte, []byte, error) {
 	return projectData, lockData, nil
 }
 
-func writeStateWith(root string, state State, writer stateFileWriter) error {
+func writeStateWith(root string, state State, writer stateFileWriter) (err error) {
+	project, err := realize.ClaimProject(root)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	return writeClaimedState(project.Root(), state, writer)
+}
+
+// WriteRootState writes setup state under the caller's project and journal claims.
+func WriteRootState(project *os.Root, state State) error {
+	return writeClaimedState(project, state, writeStateFile)
+}
+
+func writeClaimedState(project *os.Root, state State, writer stateFileWriter) error {
 	projectData, lockData, err := MarshalState(state)
 	if err != nil {
 		return err
 	}
-	projectRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return realize.WrapProjectAccessError("open project directory to write dependency state", err)
+	if err := realize.VerifyProjectRoot(project); err != nil {
+		return err
 	}
-	defer projectRoot.Close()
-	return writeRootStateWith(projectRoot, projectData, lockData, nil, writer)
+	return writeRootStateWith(project, projectData, lockData, nil, writer)
 }
 
 func writeRootStateWith(projectRoot *os.Root, projectData, lockData []byte, expected []realize.StateFile, writer stateFileWriter) error {

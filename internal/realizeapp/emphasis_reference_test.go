@@ -104,14 +104,7 @@ func TestCLIUpgradesEmphasizedReferences(t *testing.T) {
 			intent.Entries[entry].ManagedHash = fmt.Sprintf("sha256:%x", sha256.Sum256(intent.Content))
 		}
 	}
-	if _, err := realize.NewEngine().Run(project, previous, intents, realize.ModeApply, func(next realize.Ledger) error {
-		encoded, err := realize.EncodeLedger(next)
-		if err != nil {
-			return err
-		}
-		state.Lock.Realization = encoded
-		return dependency.WriteState(project, state)
-	}); err != nil {
+	if _, err := realize.NewEngine().RunStateFiles(t.Context(), project, previous, realize.Ledger{}, intents, realize.ModeApply, historicalStateFinalizer(project, state)); err != nil {
 		t.Fatal(err)
 	}
 	for _, surface := range []string{".agents", ".claude", ".codex", ".cursor"} {

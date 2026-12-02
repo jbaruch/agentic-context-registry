@@ -433,9 +433,11 @@ func journeyCheckRefusals(t *testing.T) int {
 	project := journeyConsumer(t, github, alpha, "claude-code")
 	before := project.snapshot()
 
-	// The locked commit's archive is replaced with different content. The
-	// package identity no longer verifies, so check refuses instead of
-	// silently repairing the project from unverified bytes.
+	// Use an empty cache to exercise retrieval from the remote. A warm hit
+	// correctly reuses verified bytes without fetching this changed payload.
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	// The locked commit's archive is replaced with different content. Check
+	// must refuse the download rather than use unverified bytes.
 	tampered := newJourneyPackage(t, "example/alpha", "1.0.0")
 	tampered.files[1].body = "# Tampered\n"
 	github.PublishSource(alpha.fullName, alpha.tag, alpha.commit,

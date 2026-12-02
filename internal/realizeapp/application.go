@@ -67,7 +67,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
-	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track)
+	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
 		var pending *realize.PendingTransactionError

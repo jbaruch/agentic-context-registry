@@ -74,13 +74,13 @@ func Apply(root string, selection Selection, dryRun bool) (result Result, err er
 	if !result.Changed || dryRun {
 		return result, nil
 	}
-	release, err := realize.ClaimSetupMutation(root, selection.Track)
+	project, release, err := realize.ClaimSetupMutation(root, selection.Track)
 	if err != nil {
 		return Result{}, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
 	// Realization may have changed the stored state before we claimed it.
-	state, err = dependency.LoadState(root)
+	state, _, err = dependency.LoadRootStateFiles(project)
 	if err != nil {
 		return Result{}, err
 	}
@@ -93,7 +93,7 @@ func Apply(root string, selection Selection, dryRun bool) (result Result, err er
 	if selection.Track {
 		state.Project.EnableTrackedRealization()
 	}
-	if err := dependency.WriteState(root, state); err != nil {
+	if err := dependency.WriteRootState(project, state); err != nil {
 		return Result{}, err
 	}
 	return result, nil

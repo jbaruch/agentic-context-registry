@@ -532,7 +532,7 @@ func TestFirstInstallRefusesJournalOwnedSetupState(t *testing.T) {
 func TestSetupWriteRefusesLiveProjectClaim(t *testing.T) {
 	t.Parallel()
 	root := storedProject(t)
-	release, err := realize.ClaimSetupMutation(root, false)
+	_, release, err := realize.ClaimSetupMutation(root, false)
 	if err != nil {
 		t.Fatal(err)
 	}

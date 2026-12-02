@@ -447,8 +447,7 @@ func (client *GitHubClient) ResolveCommit(ctx context.Context, repository Reposi
 
 // DownloadArchive downloads one immutable commit archive with a fixed limit.
 func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repository, commit string) ([]byte, error) {
-	endpoint := fmt.Sprintf("/repos/%s/%s/tarball/%s", url.PathEscape(repository.Owner), url.PathEscape(repository.Name), url.PathEscape(commit))
-	request, err := client.request(ctx, endpoint)
+	request, err := client.archiveRequest(ctx, repository, commit)
 	if err != nil {
 		return nil, err
 	}
@@ -468,6 +467,33 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 		return nil, fmt.Errorf("archive for %s exceeds %d MiB; reduce package size and retry", repository.String(), maxArchiveBytes>>20)
 	}
 	return contents, nil
+}
+
+func (client *GitHubClient) archiveRequest(ctx context.Context, repository Repository, commit string) (*http.Request, error) {
+	return client.request(ctx, fmt.Sprintf("/repos/%s/%s/tarball/%s", url.PathEscape(repository.Owner), url.PathEscape(repository.Name), url.PathEscape(commit)))
+}
+
+// ArchiveAccessible checks the authenticated commit archive endpoint without
+// following its redirect or reading the payload. Anything other than its
+// trusted archive redirect leaves the normal download to report the result.
+func (client *GitHubClient) ArchiveAccessible(ctx context.Context, repository Repository, commit string) bool {
+	request, err := client.archiveRequest(ctx, repository, commit)
+	if err != nil {
+		return false
+	}
+	check := client.archiveHTTPClient()
+	validateRedirect := check.CheckRedirect
+	accessible := false
+	check.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		_, trusted := client.trustedArchiveOrigins[urlOrigin(next.URL)]
+		accessible = trusted && next.Response.StatusCode == http.StatusFound && validateRedirect(next, via) == nil
+		return http.ErrUseLastResponse
+	}
+	response, err := check.Do(request)
+	if err != nil {
+		return false
+	}
+	return response.Body.Close() == nil && accessible
 }
 
 func (client *GitHubClient) archiveHTTPClient() *http.Client {

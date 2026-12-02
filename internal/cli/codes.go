@@ -14,6 +14,7 @@ const (
 	CodeFinalizationConflict         = "finalization_conflict"
 	CodeFinalizationFailed           = "finalization_failed"
 	CodeMappingConflict              = "mapping_conflict"
+	CodeArchiveCacheUnavailable      = "package_archive_cache_unavailable"
 	CodePendingTransaction           = "pending_transaction"
 	CodeProjectStateConflict         = "project_state_conflict"
 	CodeRecoveryConflict             = "recovery_conflict"
@@ -154,6 +155,7 @@ var NoticeCodes = []string{
 	"gitignored_state",
 	"lossy",
 	"no-version-control",
+	CodeArchiveCacheUnavailable,
 	"restart_required",
 	"shared_file_requires_commit",
 	"stale_transaction_staging",
