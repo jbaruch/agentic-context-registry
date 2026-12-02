@@ -98,13 +98,29 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var busy *TransactionBusyError
-			if err := mutate(); !errors.As(err, &busy) {
+			err := mutate()
+			if !errors.As(err, &busy) {
 				t.Fatalf("contending state writer returned %v", err)
+			}
+			if got := err.Error(); got != "transaction_busy: another ACR mutation holds project directory" {
+				t.Fatalf("unexpected contention diagnostic: %q", got)
 			}
 			if entries, err := os.ReadDir(project); err != nil || len(entries) != 0 {
 				t.Fatalf("contending writer left %v, err=%v", entries, err)
 			}
 		})
+	}
+}
+
+func TestProjectClaimLockUnavailableDiagnostic(t *testing.T) {
+	err := transactionLockError(projectClaimLabel, syscall.ENOLCK)
+	var unavailable *TransactionLockUnavailableError
+	if !errors.As(err, &unavailable) || !errors.Is(err, syscall.ENOLCK) {
+		t.Fatalf("expected lock unavailable with ENOLCK, got %v", err)
+	}
+	want := "transaction_lock_unavailable: lock project directory: " + syscall.ENOLCK.Error() + "; use a filesystem mount with working flock"
+	if got := err.Error(); got != want {
+		t.Fatalf("lock diagnostic = %q, want %q", got, want)
 	}
 }
 

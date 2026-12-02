@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const projectClaimLabel = "project directory"
+
 // ProjectClaim serializes ACR writers on the existing project directory,
 // without creating a transaction lock file. Mutation and recovery take the
 // journal claim next, then the shared Git exclusion claim when needed.
@@ -42,7 +44,7 @@ func ClaimRootProject(root *os.Root) (*ProjectClaim, error) {
 		return nil, errors.Join(err, directory.Close())
 	}
 	if err := syscall.Flock(int(directory.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil, errors.Join(transactionLockError(root.Name(), err), directory.Close())
+		return nil, errors.Join(transactionLockError(projectClaimLabel, err), directory.Close())
 	}
 	if err := claim.check(); err != nil {
 		return nil, errors.Join(err, claim.Close())
@@ -61,7 +63,7 @@ func (claim *ProjectClaim) Close() error {
 	// descriptor before exec closes it.
 	err := syscall.Flock(int(directory.Fd()), syscall.LOCK_UN)
 	if err != nil {
-		err = claimError("unlock directory", claim.root.Name(), err)
+		err = claimError("unlock directory", projectClaimLabel, err)
 	}
 	err = errors.Join(err, directory.Close())
 	if claim.ownsRoot {
