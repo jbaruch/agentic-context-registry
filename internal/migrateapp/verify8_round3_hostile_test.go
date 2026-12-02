@@ -118,8 +118,7 @@ func sortedAscending(values []string) bool {
 }
 
 // TestVerify8Round3GitignoreBytesAfterFinalization pins tester advisory 4 on the
-// finalized file rather than on removeGitignoreBlock in isolation, and covers
-// the CRLF shape no unit test reaches.
+// finalized file rather than on removeGitignoreBlock in isolation.
 func TestVerify8Round3GitignoreBytesAfterFinalization(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string

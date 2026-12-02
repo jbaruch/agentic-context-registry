@@ -8,12 +8,28 @@ import (
 )
 
 func TestRemoveGitignoreBlockKeepsOneBlankLine(t *testing.T) {
-	content := []byte("# user policy\n/build/\n\n# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n\n*.tmp\n")
-	want := []byte("# user policy\n/build/\n\n*.tmp\n")
-
-	got, removed := removeGitignoreBlock(content)
-	if !removed || !bytes.Equal(got, want) {
-		t.Fatalf("removeGitignoreBlock() = %q, %t, want %q, true", got, removed, want)
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		want    []byte
+	}{
+		{
+			name:    "LF",
+			content: []byte("# user policy\n/build/\n\n# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n\n*.tmp\n"),
+			want:    []byte("# user policy\n/build/\n\n*.tmp\n"),
+		},
+		{
+			name:    "CRLF",
+			content: []byte("# user policy\r\n/build/\r\n\r\n# === Tessl-generated artifacts (managed by tessl) ===\r\n.tessl/cache/\r\n# === end Tessl-generated artifacts ===\r\n\r\n*.tmp\r\n"),
+			want:    []byte("# user policy\r\n/build/\r\n\r\n*.tmp\r\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := removeGitignoreBlock(tc.content)
+			if !removed || !bytes.Equal(got, tc.want) {
+				t.Fatalf("removeGitignoreBlock() = %q, %t, want %q, true", got, removed, tc.want)
+			}
+		})
 	}
 }
 
