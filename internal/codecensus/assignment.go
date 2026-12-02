@@ -70,10 +70,8 @@ func (c *census) assignmentTarget(lhs ast.Expr, env environment) assignmentTarge
 	case *ast.SelectorExpr:
 		if sel := c.info.Selections[lhs]; sel != nil && sel.Kind() == types.FieldVal {
 			target.field = c.field(sel.Obj())
-		} else if obj := c.info.Uses[lhs.Sel]; isGlobalVariable(obj) && c.packages[obj.Pkg().Path()] != nil {
-			// A qualified package variable is a Uses entry, not a field
-			// Selection. Keep the identity its owning package's readers use.
-			target.object = obj
+		} else {
+			target.object = c.qualifiedGlobal(lhs)
 		}
 	}
 	return target
@@ -146,6 +144,16 @@ func (c *census) assign(lhs ast.Expr, v *node, env environment, compound bool) {
 func isGlobalVariable(obj types.Object) bool {
 	_, ok := obj.(*types.Var)
 	return ok && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
+}
+
+// A qualified package variable is a Uses entry, not a Selection. Only
+// supplied packages share the object identity used by our global cells.
+func (c *census) qualifiedGlobal(e *ast.SelectorExpr) types.Object {
+	obj := c.info.Uses[e.Sel]
+	if c.info.Selections[e] == nil && isGlobalVariable(obj) && c.packages[obj.Pkg().Path()] == obj.Pkg() {
+		return obj
+	}
+	return nil
 }
 
 // Statement operands close dependencies before any following body or write.
