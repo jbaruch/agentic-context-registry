@@ -43,6 +43,27 @@ func TestMarkdownDestinationFileLookup(t *testing.T) {
 	}
 }
 
+func TestMarkdownDestinationBacktickFragmentLookup(t *testing.T) {
+	const file = "skills/check/a`b.txt"
+	const mapped = "plugins/demo/" + file
+	files := map[string]string{file: mapped}
+	// Roots include the skill tree so the owned-prefix refusal is reachable. The
+	// backtick fallback must still precede it so R8 stays opaque without refusing.
+	roots := []string{"skills/check/"}
+	for _, tc := range []struct{ raw, want string }{
+		{file + "#entry", mapped + "#entry"},               // R2: declared backtick file + fragment rebases, fragment preserved.
+		{"https://host/`x`#frag", "https://host/`x`#frag"}, // R6: backtick URL + fragment stays opaque via the colon guard.
+		{"`x`y", "`x`y"}, // R7: backtick, no fragment, undeclared stays opaque.
+		{"skills/check/zzz`b.txt#entry", "skills/check/zzz`b.txt#entry"}, // R8: owned backtick path, pre-fragment undeclared, opaque with no refusal.
+	} {
+		ranges := []MarkdownRange{{End: len(tc.raw), Kind: MarkdownDestination}}
+		got, err := RewriteMarkdownFiles([]byte(tc.raw), files, roots, ranges, nil)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("destination %q: got %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+}
+
 func TestNativePrefixAPIStillRebasesCrossSkillReferences(t *testing.T) {
 	source := []byte("Run **`skills/b/run.sh`** and `.tessl/plugins/old/demo/skills/a/read.md`. Keep https://host/skills/a/read.md\n")
 	got := RebasePackageReferences(source, SkillReferences{Identities: []string{"old/demo"}, Rebases: []SkillRebase{{SourceRoot: "skills/a", NativeRoot: ".agents/skills/a"}, {SourceRoot: "skills/b", NativeRoot: ".agents/skills/b"}}})

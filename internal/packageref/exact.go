@@ -93,10 +93,6 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		if next, exists := files[string(raw)]; exists {
 			return append(result, next...), nil
 		}
-		// Unmapped destinations with backticks remain opaque URL text.
-		if bytes.ContainsRune(raw, '`') {
-			return append(result, raw...), nil
-		}
 		if fragment := bytes.IndexByte(raw, '#'); fragment > 0 {
 			path := string(raw[:fragment])
 			first, _, _ := strings.Cut(path, "/")
@@ -104,6 +100,10 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 				result = append(result, next...)
 				return append(result, raw[fragment:]...), nil
 			}
+		}
+		// Unmapped destinations with backticks remain opaque URL text.
+		if bytes.ContainsRune(raw, '`') {
+			return append(result, raw...), nil
 		}
 		if ownedPrefix(raw, roots) {
 			return nil, incompleteFileReference(boundedToken(raw))

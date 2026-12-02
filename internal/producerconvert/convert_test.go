@@ -348,11 +348,17 @@ func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
 	const doc = "plugins/orbit/skills/check/reference.md"
 	const fileBody = "sample data\n"
 	const prefix = "Résumé: [*data*]("
-	const suffix = " \"Keep this title\")—``" + mapped + "``.\r\n" +
-		"Keep [identity](<" + mapped + ">), [fragment](" + path + "#entry), and [external](https://example.test/" + path + ").\r\n" +
-		"Contact reviewer.team+check@example.test or see https://example.test/guide.\r\n"
-	const input = prefix + path + suffix
-	const want = prefix + mapped + suffix
+	// Only the two declared-file destinations rebase: the exact whole-destination
+	// [*data*] link and the [fragment] link whose pre-fragment path is the declared
+	// backtick-named file. The identity link already names the mapped path and the
+	// external URL stays opaque, so both are byte-identical before and after.
+	suffixFor := func(fragmentDest string) string {
+		return " \"Keep this title\")—``" + mapped + "``.\r\n" +
+			"Keep [identity](<" + mapped + ">), [fragment](" + fragmentDest + "#entry), and [external](https://example.test/" + path + ").\r\n" +
+			"Contact reviewer.team+check@example.test or see https://example.test/guide.\r\n"
+	}
+	input := prefix + path + suffixFor(path)
+	want := prefix + mapped + suffixFor(mapped)
 	put(t, root, mapped, fileBody, 0o640)
 	put(t, root, doc, input, 0o640)
 	before := treeAt(t, root)
