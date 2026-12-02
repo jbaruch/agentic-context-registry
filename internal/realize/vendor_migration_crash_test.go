@@ -23,6 +23,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
+	"go.yaml.in/yaml/v4"
 )
 
 const vendorRoot = ".agents/vendor/zeta/"
@@ -316,19 +317,47 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 			}
 		})
 	}
+	t.Run("lock schema version type mismatch", func(t *testing.T) {
+		version, body, _ := strings.Cut(after, "\n")
+		if !strings.HasPrefix(version, "schemaVersion: ") {
+			t.Fatalf("committed lock does not start with schemaVersion: %q", version)
+		}
+		contents := "schemaVersion: not-an-integer\n" + body
+		writeVendorFixture(t, root, lock, contents, 0o644)
+		assertFailure(t, []string{"realize"}, cli.CodeRecoveryConflict, []string{"fix or remove", "acr install", "then retry"},
+			"preserve the current files, journal and any matching fence", "recorded after-hash "+afterHash,
+			"independently verified committed bytes", "not the journal's before-image or a regenerated lock",
+			"run 'acr realize' in the owning project with a compatible CLI", "Otherwise leave the state intact and escalate")
+		_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root})
+		var cause *yaml.LoadErrors
+		if !errors.As(err, &cause) {
+			t.Fatalf("recovery conflict lost its YAML decode cause: %v", err)
+		}
+		assertPreserved(t, contents, "Rule for alpha.\n")
+	})
 
-	writeVendorFixture(t, root, lock, after, 0o644)
 	const config = "agents.yaml"
 	originalConfig := readVendorContents(t, root, config)
-	const malformedConfig = "agents: [\n"
-	writeVendorFixture(t, root, config, malformedConfig, 0o644)
-	_, err = app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root})
-	var failure *cli.Error
-	if !errors.As(err, &failure) || failure.Code != "realization_failed" || !strings.Contains(failure.Message, "inspect agents.yaml before recovery") {
-		t.Fatalf("unrelated decode failure was reclassified: %v", err)
+	for _, test := range []struct {
+		name, lockBytes, configBytes, want string
+	}{
+		{"malformed project YAML", after, "agents: [\n", "inspect agents.yaml before recovery"},
+		{"project schema version type mismatch", after, "schemaVersion: not-an-integer\n", "load agents.yaml:"},
+		{"unsupported lock schema version", "schemaVersion: 99\n", originalConfig, "unsupported .agents/registry.lock schemaVersion 99"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeVendorFixture(t, root, lock, test.lockBytes, 0o644)
+			writeVendorFixture(t, root, config, test.configBytes, 0o644)
+			_, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root})
+			var failure *cli.Error
+			if !errors.As(err, &failure) || failure.Code != "realization_failed" || !strings.Contains(failure.Message, test.want) {
+				t.Fatalf("unrelated failure was reclassified: %v", err)
+			}
+			assertVendorContents(t, root, config, test.configBytes)
+			assertPreserved(t, test.lockBytes, "Rule for alpha.\n")
+		})
 	}
-	assertVendorContents(t, root, config, malformedConfig)
-	assertPreserved(t, after, "Rule for alpha.\n")
+	writeVendorFixture(t, root, lock, after, 0o644)
 	writeVendorFixture(t, root, config, originalConfig, 0o644)
 
 	writeVendorFixture(t, root, rule, "operator edit\n", 0o644)

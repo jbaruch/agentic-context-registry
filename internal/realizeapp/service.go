@@ -122,13 +122,19 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{}, err
 		}
 		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
-			// Only a pending journal can repair unreadable state. Refuse before
+			// Only rollback can repair unreadable state. Refuse before
 			// recovery claims the project or cleans abandoned staging.
-			journal, _, err := realize.RootRecoveryBeforeImages(root)
+			journal, committed, err := realize.RootRecoveryBeforeImages(root)
 			if err != nil {
 				return Result{}, err
 			}
 			if journal == nil {
+				var decodeErr *dependency.LockDecodeError
+				if errors.As(loadErr, &decodeErr) {
+					if conflict := committed.CommittedLockDecodeConflict(decodeErr.Contents, decodeErr.Err); conflict != nil {
+						return Result{}, conflict
+					}
+				}
 				return Result{}, loadErr
 			}
 		} else {
