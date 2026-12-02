@@ -32,19 +32,31 @@ func newResolver(github GitHub, warningWriter io.Writer) *Resolver {
 	return &Resolver{github: github, warningWriter: warningWriter, vendorPreview: make(map[string]MaterializedPackage)}
 }
 
-// Resolve resolves and verifies one declaration. It is the composition of
-// Candidate and ResolveAt for callers that do not already hold a candidate.
+// Resolve selects and verifies one declaration through its source provider.
 func (resolver *Resolver) Resolve(ctx context.Context, declaration Declaration) (LockedDependency, error) {
-	release, err := resolver.Candidate(ctx, declaration)
+	candidate, err := resolver.candidate(ctx, declaration)
 	if err != nil {
 		return LockedDependency{}, err
 	}
-	return resolver.ResolveAt(ctx, declaration, release)
+	return resolver.resolveAt(ctx, declaration, candidate)
 }
 
-// Candidate resolves only the release metadata a declaration selects, without
-// downloading or verifying package content. A commit request selects no
-// release and returns the zero Release, which ResolveAt ignores.
+type resolutionCandidate struct {
+	github Release
+	npm    npmVersion
+}
+
+func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration) (resolutionCandidate, error) {
+	if _, ok := npmPackageName(declaration.Source); ok {
+		version, err := npmCandidate(ctx, declaration.Source, declaration.Requested)
+		return resolutionCandidate{npm: version}, err
+	}
+	release, err := resolver.Candidate(ctx, declaration)
+	return resolutionCandidate{github: release}, err
+}
+
+// Candidate selects only GitHub release metadata, as needed by Tessl
+// migration. A commit pin returns the zero Release.
 func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration) (Release, error) {
 	repository, _, err := parseGitHubSource(declaration.Source)
 	if err != nil {
@@ -63,9 +75,26 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 	}
 }
 
-// ResolveAt resolves and verifies one declaration against an already-fetched
-// candidate, so a caller that needed the candidate for its own decision pays
-// for it once.
+func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, error) {
+	if name, ok := npmPackageName(declaration.Source); ok {
+		version := candidate.npm
+		if version.Name != name || !isNPMVersion(version.Version) || declaration.Requested != "latest" && declaration.Requested != version.Version {
+			return LockedDependency{}, fmt.Errorf("invalid npm version candidate for %s; resolve the declared version again", declaration.Source)
+		}
+		_, digest, cleanup, err := materializeNPM(ctx, declaration.Source, version)
+		if err != nil {
+			return LockedDependency{}, err
+		}
+		if err := cleanup(); err != nil {
+			return LockedDependency{}, err
+		}
+		return LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion, PackageVersion: version.Version, ContentHash: digest}, nil
+	}
+	return resolver.ResolveAt(ctx, declaration, candidate.github)
+}
+
+// ResolveAt verifies one GitHub declaration using release metadata already
+// fetched by the caller.
 func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration, release Release) (LockedDependency, error) {
 	repository, plugin, err := parseGitHubSource(declaration.Source)
 	if err != nil {
@@ -87,7 +116,7 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, release.Tag)
 	if err != nil {
-		return LockedDependency{}, err
+		return LockedDependency{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
 	locked := LockedDependency{
 		Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionRelease,
@@ -101,15 +130,6 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 		return LockedDependency{}, err
 	}
 	return locked, nil
-}
-
-// LatestRelease resolves only the mutable stable release candidate.
-func (resolver *Resolver) LatestRelease(ctx context.Context, source string) (Release, error) {
-	repository, _, err := parseGitHubSource(source)
-	if err != nil {
-		return Release{}, err
-	}
-	return resolver.github.LatestRelease(ctx, repository)
 }
 
 func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, plugin string, locked LockedDependency) (LockedDependency, error) {
@@ -193,14 +213,31 @@ type MaterializedPackage struct {
 	Manifest manifest.Manifest
 }
 
-// MaterializeLocked downloads and verifies one lock without consulting
-// mutable release metadata. The caller must invoke cleanup after rendering.
+// MaterializeLocked verifies one exact lock without selecting a candidate.
+// The caller must invoke cleanup after rendering.
 func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	if locked.Kind == ResolutionLocal {
 		return MaterializedPackage{}, nil, fmt.Errorf("local dependency %s requires its owning project root", locked.Source)
 	}
 	if locked.Kind == ResolutionVendor {
 		return MaterializedPackage{}, nil, fmt.Errorf("vendored dependency %s requires a project root; realize it from the owning project", locked.Source)
+	}
+	if _, ok := npmPackageName(locked.Source); ok {
+		if err := validateNPMResolution(locked, locked.Requested); err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		version, err := npmCandidate(ctx, locked.Source, locked.PackageVersion)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		pkg, digest, cleanup, err := materializeNPM(ctx, locked.Source, version)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		if digest != locked.ContentHash {
+			return MaterializedPackage{}, nil, errors.Join(npmContentHashMismatch(locked.Source, locked.PackageVersion), cleanup())
+		}
+		return pkg, cleanup, nil
 	}
 	repository, plugin, err := parseGitHubSource(locked.Source)
 	if err != nil {
@@ -229,7 +266,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 }
 
 // MaterializeLockedAt materializes a lock in the context of its owning
-// project. GitHub packages retain temporary cleanup; vendor packages return
+// project. Remote packages retain temporary cleanup; vendor packages return
 // their persistent tree and a no-op cleanup.
 func (resolver *Resolver) MaterializeLockedAt(ctx context.Context, projectDirectory string, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	if locked.Kind == ResolutionLocal {
@@ -269,22 +306,22 @@ func (resolver *Resolver) ClearVendorPreviews() {
 	clear(resolver.vendorPreview)
 }
 
-// LatestCommit resolves only release metadata and commit identity. It does not
-// download content or modify project state, which keeps outdated read-only.
-func (resolver *Resolver) LatestCommit(ctx context.Context, source string) (Release, string, error) {
+// latestIdentity consults metadata only, including the commit a GitHub
+// release currently names. npm versions need no GitHub identity.
+func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (resolutionCandidate, string, error) {
+	candidate, err := resolver.candidate(ctx, Declaration{Source: source, Requested: "latest"})
+	if err != nil {
+		return resolutionCandidate{}, "", err
+	}
+	if candidate.npm.Version != "" {
+		return candidate, "", nil
+	}
 	repository, _, err := parseGitHubSource(source)
 	if err != nil {
-		return Release{}, "", err
+		return resolutionCandidate{}, "", err
 	}
-	release, err := resolver.github.LatestRelease(ctx, repository)
-	if err != nil {
-		return Release{}, "", err
-	}
-	commit, err := resolver.github.ResolveCommit(ctx, repository, release.Tag)
-	if err != nil {
-		return Release{}, "", err
-	}
-	return release, commit, nil
+	commit, err := resolver.github.ResolveCommit(ctx, repository, candidate.github.Tag)
+	return candidate, commit, err
 }
 
 // TagMatchesVersion reports whether tag names version with at most one

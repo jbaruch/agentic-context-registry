@@ -69,6 +69,27 @@ func TestSelectedNativeDirectoryLengthLimit(t *testing.T) {
 	}
 }
 
+func TestNativeNPMNameLength(t *testing.T) {
+	t.Parallel()
+
+	owner, repository := strings.Repeat("a", 100), strings.Repeat("b", 110)
+	source := "npm:" + owner + "/" + repository
+	artifact := strings.Repeat("c", 29)
+	want := "acr____npm__" + owner + "__" + repository + "__" + artifact
+	if name, err := NativeArtifactName(source, artifact); err != nil || name != want || len(name) != 255 {
+		t.Fatalf("native name at the limit = %q (%d bytes), error %v", name, len(name), err)
+	}
+	name, err := NativeArtifactName(source, artifact+"a")
+	if err != nil || name == "" || len(name) > 255 {
+		t.Fatalf("bounded native name = %q (%d bytes), error %v", name, len(name), err)
+	}
+	for _, input := range [][2]string{{source, artifact + "b"}, {source + "c", artifact + "a"}} {
+		if other, err := NativeArtifactName(input[0], input[1]); err != nil || other == name || other == "" || len(other) > 255 {
+			t.Fatalf("different npm identity produced %q and %v, want a distinct bounded name from %q", other, err, name)
+		}
+	}
+}
+
 const (
 	rebaseSourceRoot = "skills/review-change"
 	rebaseNativeRoot = ".codex/skills/acr__example__all-agents__review-change"

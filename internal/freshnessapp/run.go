@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
 
 const (
@@ -158,12 +160,7 @@ func (runner *Runner) Run(ctx context.Context, root string, policy freshness.Pol
 	if err != nil {
 		classified = classifyFailure(err)
 		outcome = classified.Outcome
-		notice := failureNotice(classified.Code, root, policy)
-		var local *dependency.LocalSourceError
-		if errors.As(err, &local) {
-			notice.Message = err.Error()
-		}
-		result.Notices = append(result.Notices, notice)
+		result.Notices = append(result.Notices, classified.notice(root, policy))
 	}
 	if writeErr := runner.write(runner.store, root, now, policy, outcome); writeErr != nil {
 		stateResult, stateErr := stateFailure(result, writeErr, root, policy)
@@ -239,11 +236,47 @@ func projectStateLoadNotice(root string) Notice {
 	}
 }
 
+func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
+	var local *dependency.LocalSourceError
+	if errors.As(failure.Err, &local) {
+		return Notice{Code: failure.Code, Message: failure.Err.Error()}
+	}
+	if failure.Code != CodeOffline {
+		return failureNotice(failure.Code, root, policy)
+	}
+	source := ""
+	command := "install --dry-run"
+	var resolution *dependency.ResolutionError
+	var locked *realizeapp.MaterializationError
+	switch {
+	case errors.As(failure.Err, &locked):
+		source, command = locked.Source, "check"
+	case errors.As(failure.Err, &resolution):
+		source = resolution.Source
+	}
+	if policy == freshness.PolicyOutdated || (resolution != nil && resolution.LatestLookup) {
+		command = "outdated"
+	}
+	registry := "the dependency registry"
+	var github *dependency.RemoteError
+	scheme, _ := dependency.SourceScheme(source)
+	switch {
+	case scheme == dependency.SchemeNPM:
+		registry = "the public npm registry"
+	case scheme == dependency.SchemeGitHub || errors.As(failure.Err, &github):
+		registry = "GitHub"
+	}
+	executable := "acr"
+	if configured := os.Getenv("ACR_BIN"); configured != "" {
+		executable = adapter.SingleQuote(configured)
+	}
+	message := fmt.Sprintf("Freshness could not reach %s. Check network access and retry now with `%s %s --project %s`.", registry, executable, command, adapter.SingleQuote(root))
+	return Notice{Code: CodeOffline, Message: message}
+}
+
 func failureNotice(code, root string, policy freshness.Policy) Notice {
 	var message string
 	switch code {
-	case CodeOffline:
-		message = fmt.Sprintf("Freshness could not reach GitHub; check network access and run 'acr freshness run --project %s --policy %s'.", root, policy)
 	case CodeAuth:
 		message = fmt.Sprintf("Freshness could not authenticate to GitHub; run 'gh auth login', then 'acr freshness run --project %s --policy %s'.", root, policy)
 	case CodeConflict:

@@ -431,7 +431,7 @@ func TestAdapterProjectSchema(t *testing.T) {
 			t.Fatalf("MarshalState() = %q, %v; want baseline project version", projectData, err)
 		}
 	})
-	for _, version := range []int{8, 9} {
+	for _, version := range []int{9, 10} {
 		t.Run("lock rejects project-only version "+strconv.Itoa(version), func(t *testing.T) {
 			root := t.TempDir()
 			writeStateFixture(t, root, "schemaVersion: 7\nagents: [grok]\n", "schemaVersion: "+strconv.Itoa(version)+"\n")

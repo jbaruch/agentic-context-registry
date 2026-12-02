@@ -75,7 +75,15 @@ type journeyGitHub struct {
 
 func newJourneyGitHub(t *testing.T) *journeyGitHub {
 	t.Helper()
-	fixture := &journeyGitHub{
+	fixture := newInProcessJourneyGitHub(t)
+	fixture.server = httptest.NewServer(http.HandlerFunc(fixture.serve))
+	t.Cleanup(fixture.server.Close)
+	return fixture
+}
+
+func newInProcessJourneyGitHub(t *testing.T) *journeyGitHub {
+	t.Helper()
+	return &journeyGitHub{
 		t:          t,
 		repos:      map[string]*journeyRepository{},
 		nextID:     9000,
@@ -83,9 +91,6 @@ func newJourneyGitHub(t *testing.T) *journeyGitHub {
 		assetIndex: map[int64]*journeyAsset{},
 		assetOwner: map[int64]string{},
 	}
-	fixture.server = httptest.NewServer(http.HandlerFunc(fixture.serve))
-	t.Cleanup(fixture.server.Close)
-	return fixture
 }
 
 // Repository returns the mutable remote state of one owner/name, creating it
@@ -188,14 +193,18 @@ func (fixture *journeyGitHub) AuthorizationSeenOn(host string) bool {
 	return fixture.tokenSeen[host]
 }
 
-// Transport routes the production hostnames to this fixture without changing
-// the URLs acr builds, so origin allowlists and Host headers stay real.
+// Transport routes GitHub requests through the fixture server or its in-process handler.
 func (fixture *journeyGitHub) Transport() http.RoundTripper {
-	endpoint, err := url.Parse(fixture.server.URL)
-	if err != nil {
-		fixture.t.Fatal(err)
+	if fixture.server != nil {
+		return &journeyTransport{endpoint: fixture.Endpoint()}
 	}
-	return &journeyTransport{endpoint: endpoint.Host}
+	return selectedInstallTransport(func(request *http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		routed := request.Clone(request.Context())
+		routed.Host = request.URL.Host
+		fixture.serve(recorder, routed)
+		return recorder.Result(), nil
+	})
 }
 
 // Endpoint is the address a composed-subprocess journey routes to.

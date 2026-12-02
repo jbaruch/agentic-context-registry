@@ -328,6 +328,9 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 		"shared": func(data []byte) []byte {
 			return []byte(strings.Replace(string(data), `"generated-only"`, `"shared"`, 1))
 		},
+		"understamped-npm-ownership": func(data []byte) []byte {
+			return replaceAppliedField(t, data, "source", `"npm:acme/demo"`)
+		},
 		"invalid-ledger-version": func(data []byte) []byte {
 			return []byte(strings.Replace(string(data), `"schemaVersion": 2`, `"schemaVersion": 99`, 1))
 		},

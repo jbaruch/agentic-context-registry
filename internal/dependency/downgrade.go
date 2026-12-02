@@ -51,10 +51,10 @@ func requiresDowngradeChoice(declaration Declaration, existing *LockedDependency
 	if existing == nil {
 		return false
 	}
-	if isCommitRequest(requested) || existing.Kind != ResolutionRelease {
+	if isCommitRequest(requested) || lockedTag(existing) == "" {
 		return true
 	}
-	return !tagStrictlyNewer(requested, existing.Tag)
+	return !tagStrictlyNewer(requested, lockedTag(existing))
 }
 
 // applyDowngradeChoice turns a requested reference plus an operator choice into
@@ -100,13 +100,13 @@ func applyDowngradeChoice(previous Declaration, existing *LockedDependency, decl
 	return held, true, nil
 }
 
-// lockedTag returns the release tag a lock resolves, or empty for a commit lock
+// lockedTag returns the release tag or npm version a lock resolves, or empty for a commit lock
 // or a declaration that has never been locked.
 func lockedTag(existing *LockedDependency) string {
-	if existing == nil || existing.Kind != ResolutionRelease {
+	if existing == nil || existing.Kind != ResolutionRelease && existing.Kind != ResolutionVersion {
 		return ""
 	}
-	return existing.Tag
+	return existing.Reference()
 }
 
 // rejectsRequestedRelease reports whether a rollback would pin the very release
@@ -131,10 +131,10 @@ func provenNotNewerThanLock(existing *LockedDependency, requested string) bool {
 	if lockResolvesReference(*existing, requested) {
 		return true
 	}
-	if isCommitRequest(requested) || existing.Kind != ResolutionRelease {
+	if isCommitRequest(requested) || lockedTag(existing) == "" {
 		return false
 	}
-	return tagProvenNotNewer(requested, existing.Tag)
+	return tagProvenNotNewer(requested, lockedTag(existing))
 }
 
 // lockResolvesReference reports whether an explicit reference names the exact
@@ -145,11 +145,13 @@ func lockResolvesReference(locked LockedDependency, reference string) bool {
 	if isCommitRequest(reference) {
 		return locked.Commit != "" && strings.HasPrefix(locked.Commit, strings.ToLower(reference))
 	}
-	return locked.Kind == ResolutionRelease && locked.Tag == reference
+	return lockMatchesReference(locked, reference)
 }
 
 func currentReference(existing *LockedDependency, hold *Hold) string {
 	switch {
+	case existing != nil && existing.Kind == ResolutionVersion:
+		return existing.PackageVersion
 	case existing != nil && existing.Tag != "":
 		return existing.Tag
 	case existing != nil:

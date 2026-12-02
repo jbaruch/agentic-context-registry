@@ -51,7 +51,10 @@ const (
 	// introduce github:owner/repository#plugin in their respective formats.
 	SelectedSourceProjectSchemaVersion = 9
 	SelectedSourceLockSchemaVersion    = 7
-	RequestedLocal                     = "local"
+	// NPMProjectSchemaVersion and NPMLockSchemaVersion introduce npm sources.
+	NPMProjectSchemaVersion = 10
+	NPMLockSchemaVersion    = 8
+	RequestedLocal          = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -75,7 +78,7 @@ func (project *Project) EnableTrackedRealization() {
 	project.SchemaVersion = max(project.SchemaVersion, TrackedRealizationSchemaVersion)
 }
 
-// Declaration records one requested GitHub dependency policy. A non-nil Hold
+// Declaration records one requested dependency policy. A non-nil Hold
 // keeps Requested at latest while ACR resolves the held known-good reference.
 type Declaration struct {
 	Source    string         `yaml:"source" json:"source"`
@@ -114,8 +117,8 @@ func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	if lock.SchemaVersion < RealizationHashLockSchemaVersion {
-		// A lock with a selector must name the higher floor in its recovery guidance.
-		if err := lock.checkSelectedSourceVersion(); err != nil {
+		// A lock with a newer source must name the higher floor in its recovery guidance.
+		if err := lock.checkSourceVersion(); err != nil {
 			return err
 		}
 		return fmt.Errorf("%s records realizationHash under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the lock", LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion)
@@ -142,13 +145,12 @@ type LockedDependency struct {
 }
 
 // Reference names the resolution an operator reads as this dependency's
-// version: the local path, the vendored package version, the release tag, or
-// the pinned commit.
+// version: the local path, package version, release tag, or pinned commit.
 func (locked LockedDependency) Reference() string {
 	if locked.Kind == ResolutionLocal {
 		return "local " + locked.Path
 	}
-	if locked.Kind == ResolutionVendor {
+	if locked.Kind == ResolutionVendor || locked.Kind == ResolutionVersion {
 		return locked.PackageVersion
 	}
 	if locked.Tag != "" {
@@ -157,12 +159,13 @@ func (locked LockedDependency) Reference() string {
 	return locked.Commit
 }
 
-// ResolutionKind distinguishes stable releases from direct commit pins.
+// ResolutionKind describes the immutable identity stored on a lock row.
 type ResolutionKind string
 
 const (
 	ResolutionRelease ResolutionKind = "release"
 	ResolutionCommit  ResolutionKind = "commit"
+	ResolutionVersion ResolutionKind = "version"
 	ResolutionVendor  ResolutionKind = "vendor"
 	ResolutionLocal   ResolutionKind = "local"
 )
@@ -502,16 +505,16 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, SelectedSourceProjectSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, NPMProjectSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, SelectedSourceLockSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, NPMLockSchemaVersion); err != nil {
 		return err
 	}
-	if required, _ := requiredProjectSchema(project); required == SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
-		return selectedSourceVersionError(ProjectFilename, project.SchemaVersion, required)
+	if required, feature := requiredProjectSchema(project); required >= SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
+		return sourceVersionError(ProjectFilename, feature, project.SchemaVersion, required)
 	}
-	if err := lock.checkSelectedSourceVersion(); err != nil {
+	if err := lock.checkSourceVersion(); err != nil {
 		return err
 	}
 	if project.TrackRealized && project.SchemaVersion < TrackedRealizationSchemaVersion {
@@ -557,8 +560,15 @@ func validateState(project Project, lock Lockfile) error {
 		if err := validateLocalPath(declaration.Requested, declaration.Path); err != nil {
 			return fmt.Errorf("dependencies[%d].path: %w", index, err)
 		}
-		if err := validateHold(declaration.Hold, declaration.Requested); err != nil {
+		if err := validateHold(declaration.Hold, declaration.Requested, scheme); err != nil {
 			return fmt.Errorf("dependencies[%d]: %w", index, err)
+		}
+		if scheme == SchemeNPM {
+			for _, field := range []string{"artifacts", "replaces"} {
+				if _, present := declaration.Extra[field]; present {
+					return fmt.Errorf("npm dependency %s does not support %s; remove the field to install its whole skill set", declaration.Source, field)
+				}
+			}
 		}
 		if _, exists := declarations[declaration.Source]; exists {
 			return fmt.Errorf("dependency %q is declared more than once; keep one requested policy", declaration.Source)
@@ -598,6 +608,13 @@ func validateState(project Project, lock Lockfile) error {
 			return fmt.Errorf("local dependency %s must have kind local", dependency.Source)
 		}
 		switch dependency.Kind {
+		case ResolutionVersion:
+			if scheme != SchemeNPM {
+				return fmt.Errorf("locked version %q must use an npm source; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
+			}
+			if err := validateNPMResolution(dependency, resolved); err != nil {
+				return err
+			}
 		case ResolutionLocal:
 			if scheme != SchemeGitHub || dependency.Requested != RequestedLocal || dependency.Path == "" || dependency.ReleaseID != 0 || dependency.Tag != "" || dependency.Commit != "" || dependency.Hold != nil {
 				return fmt.Errorf("locked local %q has inconsistent metadata; run explicit path install to refresh", dependency.Source)
@@ -623,6 +640,11 @@ func validateState(project Project, lock Lockfile) error {
 
 func validateRequestedForScheme(scheme Scheme, requested string) error {
 	switch scheme {
+	case SchemeNPM:
+		if requested != "latest" && !isNPMVersion(requested) {
+			return errors.New("npm requested version must be latest or an exact stable version such as 1.2.3")
+		}
+		return nil
 	case SchemeVendor:
 		if requested != "vendored" {
 			return errors.New("vendored dependencies must use requested: vendored")
@@ -641,19 +663,29 @@ func validateRequestedForScheme(scheme Scheme, requested string) error {
 	}
 }
 
-func (lock Lockfile) checkSelectedSourceVersion() error {
-	ledger, err := realize.DecodeLedger(lock.Realization)
-	if err != nil {
-		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
-	}
-	if required, _ := requiredLockSchema(lock, ledger.SchemaVersion); required == SelectedSourceLockSchemaVersion && lock.SchemaVersion < required {
-		return selectedSourceVersionError(LockFilename, lock.SchemaVersion, required)
+func validateNPMResolution(lock LockedDependency, resolved string) error {
+	if lock.Kind != ResolutionVersion || !isNPMVersion(lock.PackageVersion) ||
+		!contentHashPattern.MatchString(lock.ContentHash) || resolved != "latest" && resolved != lock.PackageVersion ||
+		lock.Commit != "" || lock.Tag != "" || lock.ReleaseID != 0 || lock.Path != "" ||
+		lock.Hold != nil && (!isNPMVersion(lock.Hold.RejectedTag) || lock.Hold.RejectedReleaseID != 0 || lock.Hold.RejectedCommit != "") {
+		return fmt.Errorf("locked npm package %q has inconsistent version metadata or requested policy; run 'acr install' to regenerate %s", lock.Source, LockFilename)
 	}
 	return nil
 }
 
-func selectedSourceVersionError(filename string, version, required int) error {
-	return fmt.Errorf("%s records a selected plugin source under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", filename, version, required)
+func (lock Lockfile) checkSourceVersion() error {
+	ledger, err := realize.DecodeLedger(lock.Realization)
+	if err != nil {
+		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
+	}
+	if required, feature := requiredLockSchema(lock, ledger.SchemaVersion); required >= SelectedSourceLockSchemaVersion && lock.SchemaVersion < required {
+		return sourceVersionError(LockFilename, feature, lock.SchemaVersion, required)
+	}
+	return nil
+}
+
+func sourceVersionError(filename, feature string, version, required int) error {
+	return fmt.Errorf("%s records %s under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", filename, feature, version, required)
 }
 
 func sortState(project *Project, lock *Lockfile) {

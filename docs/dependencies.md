@@ -1,6 +1,6 @@
 # Dependency declarations and lockfile
 
-ACR separates requested policy from immutable resolution. Project authors declare dependencies in `agents.yaml`; ACR writes concrete GitHub or local vendor identities and verified package hashes to `.agents/registry.lock`.
+ACR separates requested policy from immutable resolution. Project authors declare dependencies in `agents.yaml`, and ACR writes the resolved identities and verified package hashes to `.agents/registry.lock`.
 
 ## Project declarations
 
@@ -17,7 +17,7 @@ dependencies:
     requested: 0123456789abcdef0123456789abcdef01234567
 ```
 
-Dependencies are sorted by canonical source. A 7–40 character hexadecimal request is a commit pin; every other valid fixed request is resolved as an exact GitHub Release tag. Because `@` separates the source from its version in CLI input, fixed tags containing `@` are not supported. Fixed tag and commit declarations remain pinned until the declaration changes. The machine-readable contract is [`schemas/agents.schema.json`](../schemas/agents.schema.json).
+Dependencies are sorted by canonical source. For GitHub, a 7–40 character hexadecimal request is a commit pin, and every other valid fixed request is resolved as an exact GitHub Release tag. Because `@` separates the source from its version in CLI input, fixed tags containing `@` are not supported. Fixed tag and commit declarations remain pinned until the declaration changes. The machine-readable contract is [`schemas/agents.schema.json`](../schemas/agents.schema.json).
 
 Tessl migration can add a local declaration under schema version 3:
 
@@ -50,7 +50,7 @@ before interpreting the source.
 
 ## Immutable lock
 
-`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires version 7. ACR writes the lock deterministically.
+`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires at least version 7. An npm resolution or ownership entry requires version 8. ACR writes the lock deterministically.
 
 ```yaml
 schemaVersion: 2
@@ -65,7 +65,7 @@ dependencies:
     contentHash: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
-Release locks record the GitHub release database ID and exact tag. Every lock records the full commit, the validated package-manifest version, and a SHA-256 digest over the sorted published package files, including their paths, modes, sizes, and file digests. Commit locks omit `releaseId` and `tag`. See [`schemas/registry-lock.schema.json`](../schemas/registry-lock.schema.json).
+Release locks record the GitHub release database ID and exact tag. Both GitHub lock kinds record the full commit, the validated package-manifest version, and a SHA-256 digest over the sorted published package files, including their paths, modes, sizes, and file digests. Commit locks omit `releaseId` and `tag`. See [`schemas/registry-lock.schema.json`](../schemas/registry-lock.schema.json).
 
 Realization consumes the full locked commit and verifies the downloaded content hash; it does not resolve tags or releases again. A hash mismatch is a hard failure.
 
@@ -84,6 +84,16 @@ dependencies:
 The package lives at `.agents/vendor/workspace/package`. Realization never downloads it or deletes it during cleanup; it recomputes the content hash and fails if local bytes or normalized executable modes differ.
 
 The lockfile also carries the versioned target and entry ownership ledger used by the [transactional realization engine](realization.md). Dependency resolution preserves this ledger when it refreshes immutable locks.
+
+## Public npm Agent Skills
+
+Use `acr install npm:scope/package@1.2.3` to install skills from version `1.2.3` of the public package `@scope/package`. Omitting the version or using `@latest` selects the highest published stable SemVer, regardless of the npm dist-tag. ACR accepts exact stable versions in `major.minor.patch` form. Both parts of the scoped name use lowercase letters and digits, with a single hyphen, underscore, or dot between groups.
+
+ACR reads each direct `skills/<id>/SKILL.md` directory and its support files. Each skill needs a matching kebab-case name and a description in its frontmatter. ACR reads the tarball directly and skips npm installation and lifecycle scripts. Packages with an authored `agent-plugin.yaml` require the GitHub installation path.
+
+The lock row records `source`, `requested`, `kind: version`, `packageVersion`, and `contentHash` under lock schema version 8. ACR verifies the compressed tarball against the registry’s advertised SHA-512 and checks the name and version in the archived `package.json`. The SHA-256 lock digest covers the archive checksum and the projected skill manifest. Realization fetches the locked version and refuses changed bytes or an unavailable publication.
+
+For npm holds, `hold.pin` and `hold.rejected` are exact stable versions. The lock’s `hold.rejectedTag` stores the rejected version. A strictly newer version prompts a resume suggestion. Run `acr resume npm:scope/package` to move the lock forward.
 
 ## Rollback holds
 
@@ -136,18 +146,22 @@ Removing a hold is always explicit: `acr resume SOURCE` retires the barrier, and
 
 ## Schema versions
 
-Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 9 and lock versions 1 through 7. Read-only commands preserve the on-disk bytes.
+Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 10 and lock versions 1 through 8. Read-only commands preserve the on-disk bytes.
 
-For `github:example/tools#review` in an otherwise baseline project, ACR writes the following versions.
+In an otherwise baseline project, the source and where it appears determine the stamps ACR writes.
 
-| Selected source present in | `agents.yaml` | `registry.lock` | Embedded ledger |
+| Source present in | `agents.yaml` | `registry.lock` | Embedded ledger |
 | --- | --- | --- | --- |
-| Declaration only | 9 | 2 | Absent |
-| Declaration and locked resolution | 9 | 7 | Absent |
-| Declaration, resolution and ownership entry | 9 | 7 | 3 |
-| Retained ownership entry only | 2 | 7 | 3 |
+| Selected GitHub declaration only | 9 | 2 | Absent |
+| Selected GitHub declaration and resolution | 9 | 7 | Absent |
+| Selected GitHub declaration, resolution and ownership | 9 | 7 | 3 |
+| Retained selected GitHub ownership only | 2 | 7 | 3 |
+| npm declaration only | 10 | 2 | Absent |
+| npm declaration and resolution | 10 | 8 | Absent |
+| npm declaration, resolution and ownership | 10 | 8 | 4 |
+| Retained npm ownership only | 2 | 8 | 4 |
 
-Each file returns to the minimum version for its remaining contents on the next write. ACR refuses a selected source stored below its required version. When repairing a reviewed draft by raising its stamps, run a full `acr realize` in a tracked project to refresh the digest of the corrected ledger.
+Each file returns to the minimum version for its remaining contents on the next write. Readers refuse an npm or selected GitHub source stored below its required version. To repair a reviewed draft, raise the affected stamps to the values above. In a tracked project, run a full `acr realize` to refresh `realizationHash` after correcting the ledger.
 
 An `acr` predating holds refuses a version 2 file with an `unsupported schemaVersion` error rather than ignoring an unrecognized `hold` field and reinstalling the rejected release. A file that records a hold while still stamped version 1 is refused by both the runtime and the JSON Schemas: that stamp reads as understood to an older `acr`, which would then resolve `latest` straight over the barrier. Stamp `schemaVersion: 2` on such a file. `internal/dependency` owns both files and is their sole migrator.
 
@@ -171,12 +185,12 @@ sharedSkills: true
 - Exact tags must name a non-draft, non-prerelease GitHub Release and must match `agent-plugin.yaml`'s version, allowing an optional leading `v`.
 - Commit requests resolve once to a full 40-character commit and never query release metadata.
 - `acr install` without a source refreshes `latest` declarations and reuses existing fixed locks.
-- `acr outdated` resolves only the latest release/tag commit identities. It does not download archives or modify files.
+- `acr outdated` checks only latest release or version metadata and GitHub's tag commit identity. It does not download archives or modify files.
 - `acr update` refreshes eligible `latest` declarations; explicit pins remain fixed.
 - `acr install`, `acr update`, and the session-start `install` policy all consult one hold policy, so none of them can reinstall a rejected release.
 - `acr resume SOURCE` is the only command that resumes `latest` for a held dependency. `acr install SOURCE@REF --pin` is the only other command that ends a hold, and it replaces `latest` rather than resuming it.
 - Vendored dependencies are local and non-actionable in `acr outdated`; direct install, targeted update, and resume commands refuse them with migration guidance.
-- A source that is not canonical `github:owner/repository` or `vendor:workspace/package` is a usage error and exits `2`. `acr install` of a bare name also names the `./NAME` local-directory spelling. Resolving a valid source that then fails stays an operational error and exits `1`.
+- A source that is not canonical `github:owner/repository`, `npm:scope/package`, or `vendor:workspace/package` is a usage error and exits `2`. `acr install` of a bare name also names the `./NAME` local-directory spelling. Resolving a valid source that then fails stays an operational error and exits `1`.
 
 Downloaded GitHub tarballs are size-limited, extracted without materializing links or special files, validated through the package-manifest contract, and hashed before state is written. Invalid archives, package identity/version mismatches, and digest mismatches fail with recovery guidance.
 

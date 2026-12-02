@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6, 7]
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8]
     },
     "dependencies": {
       "type": "array",
@@ -23,6 +23,13 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"maximum": 7}}},
+      "then": {"properties": {
+        "dependencies": {"items": {"$ref": "#/$defs/nonNpmSource"}},
+        "realization": {"$ref": "#/$defs/nonNpmLedger"}
+      }}
+    },
     {
       "if": {"properties": {"schemaVersion": {"maximum": 6}}},
       "then": {"properties": {
@@ -95,6 +102,14 @@
   ],
   "additionalProperties": true,
   "$defs": {
+    "nonNpmSource": {
+      "properties": {"source": {"not": {"pattern": "^npm:"}}}
+    },
+    "nonNpmLedger": {
+      "properties": {"targets": {"items": {
+        "properties": {"entries": {"items": {"$ref": "#/$defs/nonNpmSource"}}}
+      }}}
+    },
     "unselectedSource": {
       "properties": {"source": {"not": {"pattern": "#"}}}
     },
@@ -105,7 +120,13 @@
     },
     "source": {
       "type": "string",
-      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$"
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
+      "if": {"pattern": "^npm:"},
+      "then": {"maxLength": 217}
+    },
+    "npmVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
     "requested": {
       "type": "string",
@@ -190,13 +211,17 @@
       "type": "object",
       "required": ["schemaVersion"],
       "properties": {
-        "schemaVersion": {"enum": [1, 2, 3]},
+        "schemaVersion": {"enum": [1, 2, 3, 4]},
         "targets": {
           "type": "array",
           "items": {"$ref": "#/$defs/realizationTarget"}
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"schemaVersion": {"maximum": 3}}},
+          "then": {"$ref": "#/$defs/nonNpmLedger"}
+        },
         {
           "if": {"properties": {"schemaVersion": {"maximum": 2}}},
           "then": {"$ref": "#/$defs/unselectedLedger"}
@@ -228,7 +253,7 @@
           "$ref": "#/$defs/requested"
         },
         "kind": {
-          "enum": ["release", "commit", "vendor", "local"]
+          "enum": ["release", "commit", "version", "vendor", "local"]
         },
         "releaseId": {
           "type": "integer",
@@ -255,6 +280,25 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"source": {"pattern": "^npm:"}}},
+          "then": {"properties": {"kind": {"const": "version"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "version"}}},
+          "then": {
+            "properties": {
+              "source": {"pattern": "^npm:"},
+              "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/npmVersion"}]},
+              "packageVersion": {"$ref": "#/$defs/npmVersion"},
+              "hold": {
+                "properties": {"rejectedTag": {"$ref": "#/$defs/npmVersion"}},
+                "not": {"anyOf": [{"required": ["rejectedReleaseId"]}, {"required": ["rejectedCommit"]}]}
+              }
+            },
+            "not": {"anyOf": [{"required": ["commit"]}, {"required": ["tag"]}, {"required": ["releaseId"]}]}
+          }
+        },
         {
           "if": {"properties": {"requested": {"const": "local"}}},
           "then": {

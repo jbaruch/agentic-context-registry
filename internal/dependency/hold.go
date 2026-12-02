@@ -22,12 +22,15 @@ type LockHold struct {
 	RejectedCommit    string `yaml:"rejectedCommit,omitempty" json:"rejectedCommit,omitempty"`
 }
 
-func validateHold(hold *Hold, requested string) error {
+func validateHold(hold *Hold, requested string, scheme Scheme) error {
 	if hold == nil {
 		return nil
 	}
 	if requested != "latest" {
 		return fmt.Errorf("hold is only valid on a latest declaration, not %q; run 'acr install SOURCE@%s --pin' for a permanent pin", requested, requested)
+	}
+	if scheme == SchemeNPM && (!isNPMVersion(hold.Pin) || !isNPMVersion(hold.Rejected) || !tagStrictlyNewer(hold.Rejected, hold.Pin)) {
+		return fmt.Errorf("npm hold.pin and hold.rejected must be exact stable versions and hold.pin must precede hold.rejected")
 	}
 	if err := validateHeldReference("pin", hold.Pin); err != nil {
 		return err

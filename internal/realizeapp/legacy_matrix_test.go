@@ -13,24 +13,25 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-// Digests from 292057b8 include the selection, lock, and every native file's
-// path, mode and content. The checkout-local receipt contains inode metadata.
+// From the 77513fea baseline, 39f61e6 changed the freshness wrapper and its
+// managedHash and outputHash in the lock. Each digest covers every file's path,
+// mode and content except the checkout-local receipt, which contains inode metadata.
 func TestLegacyAgentOutputs(t *testing.T) {
 	expected := map[string]string{
-		"claude-code/shared=false":              "f5635d6694593665906c7071ce88ba1337dbee90bab96cacf3859ed3adeb25fe",
-		"claude-code/shared=true":               "17b021b5e5a4b50648c230f955592d22e7c737a93d7bc6fb503d026ee892ea17",
-		"codex/shared=false":                    "f5748b5f0d247e55d56e395ebce3ec0f4dc09e88cdbe5988ac5e158cb461e7dd",
-		"codex/shared=true":                     "95e437a4163c1037ad58e3cc54452ba4c5be2abf3938fa51a1161cc1781d9124",
-		"claude-code+codex/shared=false":        "c05243e23b02032b6cae00ac74ff90903836c0dc921221c19ac336d97dc1a69c",
-		"claude-code+codex/shared=true":         "2e0dce8f51a53c591ce6419c0f03492d0437537b8ef69501c6fc4ad0f4455c0b",
-		"cursor/shared=false":                   "47d364d87823e32c2b524b6ac41ffbfb14fa779ca84f3a38c3fb0fdb0e1885e6",
-		"cursor/shared=true":                    "42df31d5eeaecd7fff82085710c388c715b0f9585f3ded936daf76360100247e",
-		"claude-code+cursor/shared=false":       "e5da13be4a4c3cbee15151c76dd72d3663f5782e3a0eba8ce1a9aecb2b41145d",
-		"claude-code+cursor/shared=true":        "97c7daa5b35fa9b76c5d66ce587e927967ffe99b8bcb9aa75ef629bbdebe680a",
-		"codex+cursor/shared=false":             "a46e3e86637bae6136f901088e9a76ea9bc07906a5105247d2b1b104098851df",
-		"codex+cursor/shared=true":              "f2e387957d90003700bd79ae081a00850e36bcd58cba22f5759b8f78389cb62d",
-		"claude-code+codex+cursor/shared=false": "1707588a7815c4e15bd14acd67840b6a83da8942e37980b9a6a91715aea85e93",
-		"claude-code+codex+cursor/shared=true":  "3cf80ba68e4a697aee13f672c1f696c4313a7730915590e0322197294dba9866",
+		"claude-code/shared=false":              "038dd3736c8e06ac3539a9a2943546b46a71bcd581c9be762016b179a8b45e9b",
+		"claude-code/shared=true":               "9da3730daaabaad203eec7abf97c7acc2fd7ad6fd3732a0785c8e4e1220b9bcd",
+		"codex/shared=false":                    "4b9158ea8aa0167adf096ecfdabb32ec83dfb2e6a6d648f9ad81e5cd3d056527",
+		"codex/shared=true":                     "d3973f4fa22be9b79cf687bad9c78033b5d7aae9402bffd6464a9a444e58852e",
+		"claude-code+codex/shared=false":        "fe24e84424ded6b036204bf678b547b658fd59c7e810f4fea045f2877e155d44",
+		"claude-code+codex/shared=true":         "3bb3c2c30b8bdf0fe8d778015427bba6f9d50b64d1a4cfb8c383401fe963d903",
+		"cursor/shared=false":                   "cecfcdc01203f5d3cd697e3330620d272db5de5b5f28b48f34032d2c876a6e72",
+		"cursor/shared=true":                    "da4e46bb79b34d3c84a20f7e31004736240f973f0f3fbca0a6108822cf769099",
+		"claude-code+cursor/shared=false":       "abbb0ade59615668e53b7ab8dede8dc370732943454a38620be509c3d5a01a6a",
+		"claude-code+cursor/shared=true":        "09ef2ada45392ec8e3d24c9d9e3c0b22b0e32c8590d093ce166899ad04871eac",
+		"codex+cursor/shared=false":             "0a4e62d33adebeb0a0e9ad345b17f683dbda5a0d6f2c9573d1b8f0166650bc1c",
+		"codex+cursor/shared=true":              "2e0539752496fcd0de50cab21c092f1da9e41899f95e9bbfc00a1f419e1266e0",
+		"claude-code+codex+cursor/shared=false": "9586727fa77bd8c236de2ba65b1ddc376dca54708fbf042751acd23ce9cb2f18",
+		"claude-code+codex+cursor/shared=true":  "11928ae8fe78fe96aa0fd8a1c605c8aee4ab4fbba66d9d5162d74a471e8ae7be",
 	}
 	for mask := 1; mask < 8; mask++ {
 		var agents []string

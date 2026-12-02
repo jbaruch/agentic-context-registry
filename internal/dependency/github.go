@@ -37,6 +37,7 @@ type Scheme string
 const (
 	SchemeGitHub Scheme = "github"
 	SchemeVendor Scheme = "vendor"
+	SchemeNPM    Scheme = "npm"
 )
 
 // Repository is a parsed canonical github:owner/name source.
@@ -105,8 +106,8 @@ func (identity VendorIdentity) FullName() string {
 	return identity.Workspace + "/" + identity.Package
 }
 
-// SourceSchemeError is the refusal SourceScheme returns for a source that is
-// neither a canonical GitHub repository nor a canonical vendored package.
+// SourceSchemeError is the refusal SourceScheme returns when the scheme is
+// unsupported or its identity is not canonical.
 // The diagnostic text is stable. Whether the failure is usage depends on the
 // caller: an argument the operator typed is usage, and a source read from
 // stored state or an installed plugin manifest is an operational failure.
@@ -115,6 +116,12 @@ type SourceSchemeError struct {
 }
 
 func (err *SourceSchemeError) Error() string {
+	if scheme, _, found := strings.Cut(err.Source, ":"); found && scheme != "github" && scheme != "vendor" {
+		if scheme == "npm" {
+			return fmt.Sprintf("invalid npm source %s; use npm:scope/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
+		}
+		return fmt.Sprintf("unsupported source scheme %s; use github:owner/repository, npm:scope/package, or vendor:workspace/package", cli.DiagnosticToken(scheme))
+	}
 	return fmt.Sprintf("invalid source %s; use github:owner/repository or vendor:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 }
 
@@ -127,7 +134,21 @@ func SourceScheme(source string) (Scheme, error) {
 	if vendorSourcePattern.MatchString(source) {
 		return SchemeVendor, nil
 	}
+	if _, ok := npmPackageName(source); ok {
+		return SchemeNPM, nil
+	}
 	return "", &SourceSchemeError{Source: source}
+}
+
+func remoteSourceScheme(source string) (Scheme, error) {
+	scheme, err := SourceScheme(source)
+	if err != nil {
+		if prefix, _, found := strings.Cut(source, ":"); found && prefix != "github" && prefix != "vendor" {
+			return "", &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), Cause: err}
+		}
+		return "", &invalidSourceError{source: source}
+	}
+	return scheme, nil
 }
 
 // ParseVendorSource validates and parses a canonical vendored source.

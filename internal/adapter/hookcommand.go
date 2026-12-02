@@ -23,10 +23,11 @@ func ShellQuote(value string) string {
 	if value != "" && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
 		return value
 	}
-	return singleQuote(value)
+	return SingleQuote(value)
 }
 
-func singleQuote(value string) string {
+// SingleQuote renders a literal shell word, including in command position.
+func SingleQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 

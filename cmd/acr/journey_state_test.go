@@ -1,16 +1,86 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
+
+func TestCLIGitHubOfflineRetry(t *testing.T) {
+	const projectName = "#design"
+	github := newJourneyGitHub(t)
+	pkg := newJourneySmallPackage(t, "example/design", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	repoPath := "/repos/" + pkg.fullName
+	commitPath := repoPath + "/commits/" + pkg.tag
+	archivePath := repoPath + "/tarball/" + pkg.commit
+
+	// Route the default acr executable through the composed CLI for recovery.
+	bin := t.TempDir()
+	reverify2Put(t, bin, "acr", "#!/bin/sh\nexec "+adapter.SingleQuote(os.Args[0])+" -test.run=^TestJourneyComposedSubprocessEntry$ -- \"$@\"\n", 0o755)
+	t.Setenv("ACR_BIN", "")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
+	for _, tc := range []struct {
+		name, requested, timeoutPath, command, releasePath string
+		archives                                           int
+	}{
+		{"latest tag lookup", "latest", commitPath, "outdated", "/releases/latest", 0},
+		{"latest archive", "latest", archivePath, "install --dry-run", "/releases/latest", 1},
+		{"exact tag lookup", pkg.tag, commitPath, "install --dry-run", "/releases/tags/" + pkg.tag, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			t.Chdir(project.root)
+			project.root = project.path(projectName)
+			reverify2Put(t, project.root, "agents.yaml",
+				"schemaVersion: 2\nagents: [codex]\ndependencies:\n  - source: "+pkg.source+"\n    requested: "+tc.requested+"\n", 0o644)
+			before := project.snapshot()
+			var timeouts int
+			transport := selectedInstallTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == tc.timeoutPath {
+					timeouts++
+					return nil, context.DeadlineExceeded
+				}
+				return github.Transport().RoundTrip(r)
+			})
+			client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: transport}))
+			var stderr bytes.Buffer
+			status := runWith(client, strings.NewReader(""), io.Discard, &stderr,
+				[]string{"freshness", "run", "--policy", "install", "--project", projectName})
+			message := strings.TrimSpace(stderr.String())
+			_, advice, ok := strings.Cut(message, "with `")
+			retry := strings.TrimSuffix(advice, "`.")
+			if status != 1 || timeouts != 1 || !strings.HasPrefix(message, "freshness_offline: Freshness could not reach GitHub.") ||
+				!ok || !strings.HasPrefix(retry, "acr "+tc.command+" --project ") {
+				t.Fatalf("exit %d, timeouts %d, stderr %q", status, timeouts, message)
+			}
+			github.ResetRequests()
+			stdout, detail, status := runACR(t, "/bin/sh", []string{"-c", retry}, os.Environ())
+			const api = "GET https://api.github.com"
+			want := []string{api + repoPath + tc.releasePath, api + commitPath}
+			if tc.archives == 1 {
+				want = append(want, api+archivePath, "GET https://codeload.github.com/"+pkg.fullName+"/tar.gz/"+pkg.commit)
+			}
+			if got := github.Requests(); status != 0 || !slices.Equal(got, want) {
+				t.Fatalf("retry %q: exit %d, requests %v, stdout %q, stderr %q", retry, status, got, stdout, detail)
+			}
+			project.assertUnchanged(before, "offline freshness and manual retry")
+		})
+	}
+}
 
 // stateJourneys covers the commands that read or move an installed project's
 // dependency state: list, outdated, update, the rollback choices, resume,

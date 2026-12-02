@@ -23,7 +23,7 @@ import (
 // and would resolve latest straight over the barrier.
 func migrateState(project *Project, lock *Lockfile) error {
 	projectRequired, projectFeature := requiredProjectSchema(*project)
-	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, SelectedSourceProjectSchemaVersion, projectRequired, projectFeature); err != nil {
+	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, NPMProjectSchemaVersion, projectRequired, projectFeature); err != nil {
 		return err
 	}
 	if required, _ := requiredAdapterSchema(project.Agents); required > project.SchemaVersion {
@@ -37,7 +37,7 @@ func migrateState(project *Project, lock *Lockfile) error {
 		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
 	}
 	lockRequired, lockFeature := requiredLockSchema(*lock, ledger.SchemaVersion)
-	if err := migrateSchemaVersion(LockFilename, &lock.SchemaVersion, SelectedSourceLockSchemaVersion, lockRequired, lockFeature); err != nil {
+	if err := migrateSchemaVersion(LockFilename, &lock.SchemaVersion, NPMLockSchemaVersion, lockRequired, lockFeature); err != nil {
 		return err
 	}
 	if lock.Realization != nil {
@@ -90,8 +90,13 @@ func checkSchemaVersion(filename string, version, maximum int) error {
 
 func requiredProjectSchema(project Project) (int, string) {
 	for _, declaration := range project.Dependencies {
+		if strings.HasPrefix(declaration.Source, "npm:") {
+			return NPMProjectSchemaVersion, "an npm source"
+		}
+	}
+	for _, declaration := range project.Dependencies {
 		if strings.Contains(declaration.Source, "#") {
-			return SelectedSourceProjectSchemaVersion, "selected source"
+			return SelectedSourceProjectSchemaVersion, "a selected plugin source"
 		}
 	}
 	for _, declaration := range project.Dependencies {
@@ -115,10 +120,13 @@ func requiredProjectSchema(project Project) (int, string) {
 }
 
 func requiredLockSchema(lock Lockfile, ledgerVersion int) (int, string) {
-	if ledgerVersion == realize.SelectedSourceLedgerSchemaVersion {
-		return SelectedSourceLockSchemaVersion, "selected source"
-	}
 	required, feature := requiredLockRowSchema(lock.Dependencies)
+	if ledgerVersion == realize.NPMLedgerSchemaVersion {
+		return NPMLockSchemaVersion, "an npm source"
+	}
+	if ledgerVersion == realize.SelectedSourceLedgerSchemaVersion && required < SelectedSourceLockSchemaVersion {
+		return SelectedSourceLockSchemaVersion, "a selected plugin source"
+	}
 	if lock.RealizationHash != "" {
 		required = max(required, RealizationHashLockSchemaVersion)
 	}
@@ -127,8 +135,13 @@ func requiredLockSchema(lock Lockfile, ledgerVersion int) (int, string) {
 
 func requiredLockRowSchema(rows []LockedDependency) (int, string) {
 	for _, locked := range rows {
+		if strings.HasPrefix(locked.Source, "npm:") {
+			return NPMLockSchemaVersion, "an npm source"
+		}
+	}
+	for _, locked := range rows {
 		if strings.Contains(locked.Source, "#") {
-			return SelectedSourceLockSchemaVersion, "selected source"
+			return SelectedSourceLockSchemaVersion, "a selected plugin source"
 		}
 	}
 	for _, locked := range rows {

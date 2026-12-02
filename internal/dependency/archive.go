@@ -63,7 +63,7 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 	if plugin != "" {
 		selectedRoot = "plugins/" + plugin
 	}
-	if err := extractPackageArchive(contents, root, selectedRoot); err != nil {
+	if err := extractPackageArchive(contents, root, SchemeGitHub, selectedRoot); err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
 	value, err := manifest.Load(root)
@@ -83,16 +83,28 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 // ExtractPackageArchive extracts a single-root GitHub-compatible package
 // archive without materializing links or special files.
 func ExtractPackageArchive(contents []byte, destination string) error {
-	return extractPackageArchive(contents, destination, "")
+	return extractPackageArchive(contents, destination, SchemeGitHub, "")
 }
 
-func extractPackageArchive(contents []byte, destination, selectedRoot string) error {
+func extractPackageArchive(contents []byte, destination string, scheme Scheme, selectedRoot string) error {
 	gzipReader, err := gzip.NewReader(bytes.NewReader(contents))
 	if err != nil {
+		if scheme == SchemeNPM {
+			return errors.New("open downloaded archive: npm package must be a gzip tarball")
+		}
 		return fmt.Errorf("open downloaded archive: %w; verify the repository provides a valid GitHub tarball and retry", diagnostic.OpaqueError(err))
 	}
 	defer gzipReader.Close()
-	tarReader := tar.NewReader(gzipReader)
+	var archive io.Reader = gzipReader
+	var limit *io.LimitedReader
+	var npmPaths manifest.DistributionPaths
+	if scheme == SchemeNPM {
+		// Count headers and padding too, including metadata hidden by archive/tar.
+		limit = &io.LimitedReader{R: gzipReader, N: maxExtractedBytes + 1}
+		archive = limit
+		npmPaths = make(manifest.DistributionPaths)
+	}
+	tarReader := tar.NewReader(archive)
 	rootName := ""
 	seen := make(map[string]struct{})
 	var skippedTrees []string
@@ -102,6 +114,9 @@ func extractPackageArchive(contents []byte, destination, selectedRoot string) er
 
 	for {
 		header, err := tarReader.Next()
+		if limit != nil && limit.N == 0 {
+			return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -123,14 +138,26 @@ func extractPackageArchive(contents []byte, destination, selectedRoot string) er
 			// is metadata too.
 			continue
 		}
+		if scheme == SchemeNPM && (header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA && header.Typeflag != tar.TypeDir) {
+			return fmt.Errorf("npm archive entry %s must be a regular file or directory", cli.DiagnosticToken(header.Name))
+		}
+		if scheme == SchemeNPM && strings.TrimSuffix(header.Name, "/") != path.Clean(header.Name) {
+			return fmt.Errorf("npm archive entry %s must use a normalized path", cli.DiagnosticToken(header.Name))
+		}
 		relative, currentRoot, err := archivePath(header.Name, rootName)
 		if err != nil {
 			return err
 		}
 		if rootName == "" {
+			if scheme == SchemeNPM && currentRoot != "package" {
+				return errors.New(`npm archive must use the "package" root`)
+			}
 			rootName = currentRoot
 		}
 		if relative == "" {
+			if scheme == SchemeNPM && header.Typeflag != tar.TypeDir {
+				return errors.New("npm archive root must be a directory")
+			}
 			continue
 		}
 		if belowSkippedTree(relative, skippedTrees) {
@@ -180,6 +207,11 @@ func extractPackageArchive(contents []byte, destination, selectedRoot string) er
 			}
 			relative = within
 		}
+		if scheme == SchemeNPM {
+			if err := npmPaths.Add(relative, header.Typeflag == tar.TypeDir); err != nil {
+				return manifest.ConsumerError(err)
+			}
+		}
 		target := filepath.Join(destination, filepath.FromSlash(relative))
 		switch header.Typeflag {
 		case tar.TypeDir:
@@ -213,6 +245,25 @@ func extractPackageArchive(contents []byte, destination, selectedRoot string) er
 	}
 	if selectedRoot != "" && !selectedManifest {
 		return fmt.Errorf("downloaded archive is missing the selected plugin manifest %s. Retry with a commit or release that contains a regular file at plugins/<selector>/%s. Use the full selector from your install command in place of <selector>", cli.DiagnosticToken(selectedRoot+"/"+manifest.Filename), manifest.Filename)
+	}
+	if limit != nil {
+		// Finish the gzip checksum and permit only tar's zero padding.
+		var padding [4096]byte
+		for {
+			n, err := limit.Read(padding[:])
+			if limit.N == 0 {
+				return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+			}
+			if len(bytes.Trim(padding[:n], "\x00")) != 0 {
+				return errors.New("npm archive contains unexpected data after the tar stream")
+			}
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("finish downloaded npm archive: %w", diagnostic.OpaqueError(err))
+			}
+		}
 	}
 	return nil
 }

@@ -37,10 +37,17 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 			result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: item.Notice})
 			continue
 		}
+		current, latest := item.CurrentTag, item.LatestTag
+		if item.LatestCommit != "" {
+			current = fmt.Sprintf("%s (%s)", current, item.CurrentCommit)
+			latest = fmt.Sprintf("%s (%s)", latest, item.LatestCommit)
+		} else if current == "" {
+			current = "not locked"
+		}
 		result.Notices = append(result.Notices, Notice{
 			Code: CodeOutdated,
-			Message: fmt.Sprintf("%s is outdated: %s (%s) -> %s (%s); run 'acr install --project %s' to apply latest dependencies.",
-				item.Source, item.CurrentTag, item.CurrentCommit, item.LatestTag, item.LatestCommit, root),
+			Message: fmt.Sprintf("%s is outdated: %s -> %s; run 'acr install --project %s' to apply latest dependencies.",
+				item.Source, current, latest, root),
 		})
 	}
 	return result, nil
