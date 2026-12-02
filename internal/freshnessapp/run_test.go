@@ -266,6 +266,57 @@ func TestRunnerReportsLockReleaseFailure(t *testing.T) {
 	}
 }
 
+func TestRunnerRegularFileProjectRootRejectsWithoutThrottleState(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	regularFile := filepath.Join(dir, "afile.txt")
+	if err := os.WriteFile(regularFile, []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := freshness.Store{BaseDirectory: t.TempDir()}
+	checker := &fakeOutdatedChecker{}
+	runner := NewRunner(store, func() time.Time { return runnerNow }, checker)
+
+	result, err := runner.Run(context.Background(), regularFile, freshness.PolicyOutdated)
+
+	var runErr *RunError
+	if err == nil || !errors.As(err, &runErr) || runErr.Code != CodeUpdateFailed || runErr.ExitCode != 1 {
+		t.Fatalf("Run() error = %v, want CodeUpdateFailed with ExitCode 1", err)
+	}
+	if len(result.Notices) != 1 || result.Notices[0].Code != CodeUpdateFailed {
+		t.Fatalf("notices = %#v, want one CodeUpdateFailed notice", result.Notices)
+	}
+	if checker.calls != 0 {
+		t.Fatalf("checker was called %d times, want 0", checker.calls)
+	}
+	if _, usable, readErr := store.Read(regularFile); readErr != nil || usable {
+		t.Fatalf("throttle state written for a regular-file root: usable = %t, error = %v", usable, readErr)
+	}
+}
+
+func TestRunnerSymlinkToDirectoryProjectRootPasses(t *testing.T) {
+	t.Parallel()
+
+	target := t.TempDir()
+	linkDir := t.TempDir()
+	link := filepath.Join(linkDir, "symlink-project")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("symlinks not supported:", err)
+	}
+	checker := &fakeOutdatedChecker{}
+	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, checker)
+
+	_, err := runner.Run(context.Background(), link, freshness.PolicyOutdated)
+
+	if err != nil {
+		t.Fatalf("Run() through symlink-to-directory = %v, want success", err)
+	}
+	if checker.calls != 1 {
+		t.Fatalf("checker calls = %d, want 1", checker.calls)
+	}
+}
+
 func writeProjectFile(t *testing.T, root, path, content string) {
 	t.Helper()
 	filename := filepath.Join(root, filepath.FromSlash(path))

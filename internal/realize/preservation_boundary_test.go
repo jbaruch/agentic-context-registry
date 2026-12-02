@@ -251,6 +251,65 @@ func TestPromotionRemovesExclusionInSameTransaction(t *testing.T) {
 	}
 }
 
+func TestSharedRemovalVacuousProofConflicts(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	content := "managed\nuser notes\n"
+	writeFile(t, root, "AGENTS.md", content)
+	current := testLedger(testTarget("AGENTS.md", content, OwnershipShared))
+	// Fabricated intent: non-empty Content but no preservation proof.
+	remove := Intent{
+		Action:        ActionRemove,
+		Path:          "AGENTS.md",
+		Content:       []byte("arbitrary overwrite\n"),
+		Ownership:     OwnershipUnmanaged,
+		ObservedHash:  contentHash([]byte(content)),
+		ManagedIntact: true,
+	}
+	finalized := false
+	plan, err := newEngine(newPlanner(fakeGitInspector{})).Run(root, current, []Intent{remove}, ModeApply, func(Ledger) error {
+		finalized = true
+		return nil
+	})
+	var conflict *ConflictError
+	if err == nil || !errors.As(err, &conflict) || !plan.HasConflicts() || finalized {
+		t.Fatalf("vacuous-proof shared removal = %#v, finalized = %t, err = %v; want conflict", plan, finalized, err)
+	}
+	if got := readFile(t, root, "AGENTS.md"); got != content {
+		t.Fatalf("vacuous-proof removal changed content = %q, want original preserved", got)
+	}
+}
+
+func TestSharedRemovalEmptyFinalTargetAllowed(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	content := "managed-only\n"
+	writeFile(t, root, "AGENTS.md", content)
+	current := testLedger(testTarget("AGENTS.md", content, OwnershipShared))
+	// Removal that empties the file: Content is nil, proof is nil — legitimate
+	// when no unmanaged bytes remain.
+	remove := Intent{
+		Action:        ActionRemove,
+		Path:          "AGENTS.md",
+		Ownership:     OwnershipUnmanaged,
+		ObservedHash:  contentHash([]byte(content)),
+		ManagedIntact: true,
+	}
+	finalized := false
+	plan, err := newEngine(newPlanner(fakeGitInspector{})).Run(root, current, []Intent{remove}, ModeApply, func(Ledger) error {
+		finalized = true
+		return nil
+	})
+	if err != nil || plan.HasConflicts() || !finalized {
+		t.Fatalf("empty-final-target shared removal = %#v, finalized = %t, err = %v; want success", plan, finalized, err)
+	}
+	if !hasOperation(plan, OperationRemove, "AGENTS.md") {
+		t.Fatalf("empty-final-target removal plan missing OperationRemove: %#v", plan.Operations)
+	}
+}
+
 func TestExplicitDemotionRequiresCleanUnmanagedContent(t *testing.T) {
 	t.Parallel()
 
