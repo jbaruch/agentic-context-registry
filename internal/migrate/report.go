@@ -68,6 +68,8 @@ type ArtifactReport struct {
 	Digest         string            `json:"digest,omitempty"`
 	Lossy          []string          `json:"lossy,omitempty"`
 	Natives        []string          `json:"natives,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	Remedy         string            `json:"remedy,omitempty"`
 }
 
 // ActivationReport is the #4 rule activation after Tessl frontmatter mapping.
@@ -593,7 +595,13 @@ func FormatText(report Report) string {
 				if artifact.Digest != "" {
 					line += " " + artifact.Digest
 				}
+				if artifact.Reason != "" {
+					line += " reason=" + artifact.Reason
+				}
 				fmt.Fprintf(&builder, "    %s\n", line)
+				if artifact.Remedy != "" {
+					fmt.Fprintf(&builder, "      remedy: %s\n", artifact.Remedy)
+				}
 			}
 		}
 	}

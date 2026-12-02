@@ -122,6 +122,33 @@ func TestFormatTextGroupsByPackage(t *testing.T) {
 	}
 }
 
+func TestFormatTextRendersUnsupportedHookReasonAndRemedy(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
+	plugin := alphaPlugin(false, []string{"skills/review-change"}, "")
+	plugin["hooks"] = map[string]any{
+		"SessionStart": []any{map[string]any{"hooks": []any{map[string]any{
+			"type": "command", "command": "bash", "args": []string{"README.md"},
+		}}}},
+	}
+	seedAlpha(t, root, plugin)
+	writeAgentsMD(t, root, "# User\n\n", "")
+
+	text := FormatText(inventoryProject(t, root))
+	for _, want := range []string{
+		"unsupported",
+		"reason=hook-command-grammar",
+		"remedy:",
+		"${TESSL_PLUGIN_DIR}",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestFormatCoexistenceTextRendersNoteEvidence(t *testing.T) {
 	t.Parallel()
 	report := MigrationReport{DryRun: true, Notes: []CoexistenceNote{

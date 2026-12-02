@@ -171,9 +171,9 @@ func TestVerify8Round3GitignoreBytesAfterFinalization(t *testing.T) {
 // classify unsupported without taking the package's other artifacts down with
 // it, and vendor synthesis must still refuse before writing.
 //
-// The hook's internal reason (hook-script-type) is deliberately not asserted:
-// migrate.Report.Unsupported is populated only for MCP-server paths, so no hook
-// reason reaches the report at all. Recorded as an advisory, not a test.
+// The hook's internal reason (hook-script-type) is asserted at the
+// migrate-package level by TestMalformedHookDoesNotOwnPluginPath; this test
+// confirms the same unsupported classification holds at the full application boundary.
 func TestVerify8Round3UnsupportedHookLeafKeepsInventoryUsable(t *testing.T) {
 	for _, testCase := range []struct {
 		name     string

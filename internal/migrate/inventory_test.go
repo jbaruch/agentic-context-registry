@@ -384,6 +384,9 @@ func TestMalformedHookDoesNotOwnPluginPath(t *testing.T) {
 	if artifactClass(t, report, "example/alpha", kindHook, "bash") != classUnsupported {
 		t.Fatalf("malformed hook must be unsupported, got %#v", report.Packages)
 	}
+	if r := artifactReason(t, report, "example/alpha", kindHook, "bash"); r == "" {
+		t.Fatalf("unsupported hook must carry a non-empty reason, got %#v", report.Packages)
+	}
 }
 
 func TestInventoryIncludeGraphReadFailure(t *testing.T) {
@@ -582,6 +585,22 @@ func artifactClass(t *testing.T, report Report, pkg, kind, id string) string {
 		for _, artifact := range item.Artifacts {
 			if artifact.Kind == kind && artifact.ID == id {
 				return artifact.Classification
+			}
+		}
+	}
+	t.Fatalf("missing artifact %s %s %s in %#v", pkg, kind, id, report.Packages)
+	return ""
+}
+
+func artifactReason(t *testing.T, report Report, pkg, kind, id string) string {
+	t.Helper()
+	for _, item := range report.Packages {
+		if item.Name != pkg && item.TesslIdentity != pkg {
+			continue
+		}
+		for _, artifact := range item.Artifacts {
+			if artifact.Kind == kind && artifact.ID == id {
+				return artifact.Reason
 			}
 		}
 	}
