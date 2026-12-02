@@ -5503,6 +5503,6 @@ realization:
               source: github:jbaruch/software-factory
               sourcePath: agent-plugin.yaml
           mode: 420
-          outputHash: sha256:9a33447f9f7dfb8624e3248059095c60afa21e8c9ded393e9d33c637ec3611cc
+          outputHash: sha256:b1505f22c29928dd758bcff879226cb3e4139870539c8228063d1ab6575d8a45
           ownership: shared
           path: AGENTS.md

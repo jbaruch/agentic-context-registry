@@ -28,7 +28,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 
 Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`. `init`, `install`, `realize`, and `check` accept repeated `--agent claude-code|codex|cursor|antigravity|grok`; without flags, `realize` and `check` use the sorted `agents` selection in `agents.yaml`. `acr init` detects Grok from a regular `.grok/config.toml`, and selecting Grok sets `schemaVersion: 7` in `agents.yaml`; see [schema versions](dependencies.md#schema-versions). Grok realization writes `.grok/skills/<name>/` and one rules block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md`. The block stays in that file when it imports another. It reuses the Claude Code or Codex host when one of those adapters is selected, and fails with `realization_failed` before any write when that host is not one of those three files or there is more than one host. It writes no skill tree of its own when Claude Code, Cursor, or `sharedSkills: true` writes a tree Grok also loads, and its instruction links point at that tree. `--agent grok` must also name any `claude-code`, `codex`, or `cursor` that is configured or keeps outputs, and an `--agent` run that omits `grok` must not add a second copy of the Grok rules or skills it keeps; otherwise it exits `2` with `usage`. It writes no hooks and skips them with `adapter_hook_skipped`, because no Grok session has been seen running a project hook. Grok beside Claude Code or Cursor refuses any package hook with `unsupported_adapter_capability`, because Grok would run their copy from the git root and let the call proceed when it cannot start. Grok with two of Claude Code, Cursor, and `sharedSkills: true` refuses package skills the same way, and Grok refuses package scripts. The layout and the vendor links are in [Grok](adapters.md#grok). `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository and accepts `--package-version SEMVER`; both new flags are producer-only, and the version override requires clean mode. The standalone `version` command supports `--json` but has no project state.
 
-Producer conversion is documented in the [producer migration reference](migration-producer.md).
+See [Producer migration](#producer-migration) for package path selection and the [producer migration reference](migration-producer.md) for the full conversion workflow.
 
 ## Executable examples
 
@@ -187,6 +187,22 @@ Stable migration outcomes include:
 | `vendor_collision` | `4` | Existing or superseded vendor content differs from the verified tree |
 | `finalization_conflict` | `4` | Tessl-owned content changed after finalization planning |
 
+## Producer migration
+
+Producer migration (`acr migrate tessl-plugin`) resolves relative or omitted `PATH` against `--project` in both dual-distribution and `--acr-only` modes. A relative project resolves from the process working directory; after the project access check, an absolute package path selects the package independently of the project. With neither argument, migration uses the working directory. Clean migration still refuses positional `..` components; `--project ../producer` is a supported base selection.
+
+### Deterministic producer conversion
+
+Clean producer conversion maps the source identity through the existing closed validation before removing `source.tesslIdentity`. Supported source names use lowercase ASCII `owner/package`: the owner has 1–39 characters using letters, digits and internal hyphens; the package uses letters or digits with internal periods, underscores or hyphens. Both parts start and end with a letter or digit. A broader name accepted by Tessl lint can therefore refuse at that intermediate field even with a valid explicit destination.
+
+The generated publisher reserves `.github/workflows/acr-publish.yml`. An existing file at that path refuses before writes, including a recognized Tessl publisher; in-place conversion at the reserved destination is unsupported.
+
+ACR does not run agents or model CLIs. Clean conversion refuses before any write when a file needs changes beyond the deterministic rules. The refusal report lists every such file and its reason. Migrate the listed files manually with your own agent in your own sandbox, review the result, and rerun the same conversion without the removed flags.
+
+Breaking upgrade: producer migration no longer accepts agent selection or widening consent. Existing automation must remove those options. Native hook configurations that omit an ACR adapter must be reconciled manually before conversion. Realization adapter selection on `init`, `install`, `realize`, and `check` is unchanged; those adapters write files for agents to read.
+
+See [manual migration](migration-producer.md#manual-migration) for the handoff and receipt upgrade requirements.
+
 ## Installation policy
 
 An unversioned source such as `github:owner/plugin` requests the `latest` stable release. An explicit suffix such as `@v1.2.3` or `@COMMIT_SHA` requests a fixed dependency. Running `acr install` without a source reconciles dependencies already declared in `agents.yaml`, including refreshing declarations whose requested policy is `latest`.
@@ -194,6 +210,8 @@ An unversioned source such as `github:owner/plugin` requests the `latest` stable
 An invalid dependency source exits `2`. The diagnostic names `github:owner/repository` and says to review the command usage. It does not ask you to file an issue. A bare name keeps the `./NAME` local-directory hint. `acr update SOURCE`, `acr resume SOURCE`, and `acr migrate tessl` with `--map` or `--mapping-file` classify that same invalid source as exit `2`. `acr uninstall SOURCE` does too, and because uninstall also accepts `vendor:workspace/package` its diagnostic names both forms. A valid source that fails while resolving or writing state stays exit `1`. A canonical `vendor:` source on install, update, or resume stays the read-only vendored-dependency refusal.
 
 The resolver records the requested policy separately from the immutable release, commit, and content hash selected for the lockfile. A successful non-dry-run install also persists the selected `--freshness` value; when no value has been stored or supplied, it persists `outdated`.
+
+`acr install SOURCE@VERSION --if-missing` supports setup helpers that must preserve an existing dependency's request, rollback hold and locked resolution. It resolves missing state through the existing policy and adds a declaration only if absent. It requires an explicit source and cannot combine with `--hold` or `--pin`. Existing pins and holds are never replaced by the supplied fallback version.
 
 ## Rollback holds
 
@@ -212,9 +230,15 @@ While a hold stands, `acr install`, `acr update`, and the session-start `install
 
 Rollback semantics and the `agents.yaml` shape are documented in [dependency declarations](dependencies.md#rollback-holds).
 
-## Publishing
+## Validation
 
-`acr validate [PATH]` checks the authored manifest, artifact paths, skill support files and distribution inventory without credentials, network calls or writes. It needs no Git: with no repository around `PATH`, a bare repository, or no `git` executable it lists the whole directory. When `PATH` is inside a Git work tree it runs the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, and any other Git failure is reported as `git_access_failed`. Interrupting validation or publication cancels that Git command, signals only helpers that remain in its process group, and returns the cancellation instead of `git_access_failed`, including when the cancellation arrives after Git has exited while a helper still holds the pipes. A command that has already exited successfully still returns the output it wrote when the caller has not canceled; that wait stays inside the drain bound. The exception is a Git warning that it could not read a directory, ignore file or tracked file, such as `warning: could not open directory '<path>/': Permission denied` or `<path>: Permission denied`: the listing is incomplete, so the command reports `git_access_failed` with that line and read-access advice instead of its output. Other stderr text does not change the result. This way files Git ignores, such as `__pycache__/*.pyc`, are left out of the inventory the way `acr publish` leaves them out; see [Published files](package-manifest.md#published-files). `PATH` defaults to the current directory; see [Platforms](#platforms) for `--project` path resolution. JSON reports `valid`, `name`, `version` and the sorted `files`; invalid input exits `1`. Validation does not supply a review score or perform publication.
+`acr validate [PATH]` checks the authored manifest, artifact paths, skill support files and distribution inventory without credentials, network calls or writes. It needs no Git: with no repository around `PATH`, a bare repository, or no `git` executable it lists the whole directory. When `PATH` is inside a Git work tree it runs the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, and any other Git failure is reported as `git_access_failed`. Interrupting validation or publication cancels that Git command, signals only helpers that remain in its process group, and returns the cancellation instead of `git_access_failed`, including when the cancellation arrives after Git has exited while a helper still holds the pipes. A command that has already exited successfully still returns the output it wrote when the caller has not canceled; that wait stays inside the drain bound. The exception is a Git warning that it could not read a directory, ignore file or tracked file, such as `warning: could not open directory '<path>/': Permission denied` or `<path>: Permission denied`: the listing is incomplete, so the command reports `git_access_failed` with that line and read-access advice instead of its output. Other stderr text does not change the result. This way files Git ignores, such as `__pycache__/*.pyc`, are left out of the inventory the way `acr publish` leaves them out; see [Published files](package-manifest.md#published-files). An omitted `PATH` uses the current directory unless `--project` selects a different directory. See [Validation path resolution](#validation-path-resolution). JSON reports `valid`, `name`, `version` and the sorted `files`; invalid input exits `1`. Validation does not supply a review score or perform publication.
+
+### Validation path resolution
+
+Validation resolves a relative `PATH` (default `.`) against `--project`; a relative project is resolved from the process working directory. After the project access check, an absolute `PATH` selects the package independently of `--project`. With neither argument, validation uses the working directory. For example, `acr validate nested --project ../producer` validates `../producer/nested`.
+
+## Publishing
 
 `acr publish [PATH]` validates `agent-plugin.yaml`, requires a clean Git worktree with exactly one version-matching tag at `HEAD`, selects files from the resolved tagged commit's tree and builds release assets from blob object IDs, realizes the resulting archive through every supported adapter, and verifies the remote tag before creating a GitHub Release. Omitted `PATH` or `.` selects `--project` (the current directory by default); a relative `PATH` resolves under that project. A relative `--project` resolves from the current directory. After the project access check, an absolute `PATH` selects the package independently of the project. Dry-run and publication use the same selection. Declarations must match Git's selected path bytes exactly; local validation may succeed through filesystem aliases while publication refuses a mismatch. Committed manifest bytes stay unchanged. The shared Git runner disables replacement objects for validation and publication, including identity, tree selection and blob reads.
 
@@ -353,24 +377,6 @@ Producer conversion refusals include `field` on the error object when the named 
 ## Platforms
 
 Tagged releases publish `acr-darwin-amd64.tar.gz`, `acr-darwin-arm64.tar.gz`, `acr-linux-amd64.tar.gz`, and `acr-linux-arm64.tar.gz`. Each candidate runs on its native CI runner before publication. Homebrew installation is tested on macOS and Linux. See [Installing acr](install.md) for Homebrew, verified direct downloads, `go install`, and the macOS Gatekeeper validation procedure. Native Windows is outside the MVP.
-
-Validation resolves a relative `PATH` (default `.`) against `--project`; a relative project is resolved from the process working directory. After the project access check, an absolute `PATH` selects the package independently of `--project`. With neither argument, validation uses the working directory. For example, `acr validate nested --project ../producer` validates `../producer/nested`.
-
-Producer migration (`acr migrate tessl-plugin`) resolves relative or omitted `PATH` against `--project` in both dual-distribution and `--acr-only` modes. A relative project resolves from the process working directory; after the project access check, an absolute package path selects the package independently of the project. With neither argument, migration uses the working directory. Clean migration still refuses positional `..` components; `--project ../producer` is a supported base selection.
-
-Clean producer conversion maps the source identity through the existing closed validation before removing `source.tesslIdentity`. Supported source names use lowercase ASCII `owner/package`: the owner has 1–39 characters using letters, digits and internal hyphens; the package uses letters or digits with internal periods, underscores or hyphens. Both parts start and end with a letter or digit. A broader name accepted by Tessl lint can therefore refuse at that intermediate field even with a valid explicit destination.
-
-The generated publisher reserves `.github/workflows/acr-publish.yml`. An existing file at that path refuses before writes, including a recognized Tessl publisher; in-place conversion at the reserved destination is unsupported.
-
-### Deterministic producer conversion
-
-ACR does not run agents or model CLIs. Clean conversion refuses before any write when a file needs changes beyond the deterministic rules. The refusal report lists every such file and its reason. Migrate the listed files manually with your own agent in your own sandbox, review the result, and rerun the same conversion without the removed flags.
-
-Breaking upgrade: producer migration no longer accepts agent selection or widening consent. Existing automation must remove those options. Native hook configurations that omit an ACR adapter must be reconciled manually before conversion. Realization adapter selection on `init`, `install`, `realize`, and `check` is unchanged; those adapters write files for agents to read.
-
-See [manual migration](migration-producer.md#manual-migration) for the handoff and receipt upgrade requirements.
-
-`acr install SOURCE@VERSION --if-missing` supports setup helpers that must preserve an existing dependency's request, rollback hold and locked resolution. It resolves missing state through the existing policy and adds a declaration only if absent. It requires an explicit source and cannot combine with `--hold` or `--pin`. Existing pins and holds are never replaced by the supplied fallback version.
 
 ## Local plugin development
 

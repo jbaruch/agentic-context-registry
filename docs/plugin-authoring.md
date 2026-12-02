@@ -234,13 +234,10 @@ or semantic equivalence.
 
 ## Commands and what they prove
 
-`acr validate` is new in the source intended for **v0.2.0 (pending)** and is absent
-from released **v0.1.6**. Check `acr version --json` and `acr help validate` on the
-binary you actually use. A development build may report a commit-based pseudo
-version instead of `v0.2.0`. If the command is unavailable, use a build containing
-it as described in [installation](install.md), or perform the checklist manually
-and mark CLI validation `NOT CHECKED`. Do not substitute consumer initialization
-or publication for an offline structural check.
+Run `acr help validate` to check whether your installed binary supports the command.
+If it is unavailable, [install or upgrade ACR](install.md), or perform the checklist
+manually and mark CLI validation `NOT CHECKED`. Do not substitute consumer
+initialization or publication for an offline structural check.
 
 The following commands are templates; replace `PATH` with the package root:
 
@@ -253,8 +250,10 @@ acr validate PATH --json
 
 `PATH` defaults to `.`. A relative validation path resolves against `--project`;
 with neither argument it uses the working directory. For example,
-`acr validate nested --project ../producer` checks `../producer/nested`.
-Validation performs no Git lookup, credential lookup, network access, or writes.
+`acr validate nested --project ../producer` checks `../producer/nested`. See
+[Validation path resolution](cli.md#validation-path-resolution) for the full rules.
+Validation does not require Git and performs no credential lookup, network access,
+or writes.
 It exits `0` on success, `1` for invalid input/operational failure, and `2` for
 invalid CLI usage. It has no `--dry-run` option because it is already read-only.
 JSON success contains `result.valid`, `result.name`, `result.version`, and the
