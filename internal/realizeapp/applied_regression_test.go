@@ -25,7 +25,7 @@ func writeApplied(t *testing.T, project string, ledger realize.Ledger) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	data, err := encodeApplied(root, ledger)
+	data, err := realize.EncodeAppliedReceipt(root, ledger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func assertAppliedEqualsCommitted(t *testing.T, project string) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	bound, err := boundApplied(root, readFile(t, filepath.Join(project, appliedPath)))
+	bound, err := realize.BoundAppliedReceipt(root, readFile(t, filepath.Join(project, appliedPath)))
 	if err != nil || !reflect.DeepEqual(bound, readApplied(t, project)) {
 		t.Fatalf("receipt does not bind the final live files: %v", err)
 	}
@@ -332,8 +332,8 @@ func TestAppliedReceiptConvergedEvidenceIsNotDrift(t *testing.T) {
 				}
 				assertAuxiliariesUnchanged(t, a, auxiliaries)
 				for name, current := range snapshotAuxiliaries(t, a) {
-					was, supported := appliedMetadata(auxiliaries[name].info)
-					now, _ := appliedMetadata(current.info)
+					was, supported := realize.AppliedFileMetadata(auxiliaries[name].info)
+					now, _ := realize.AppliedFileMetadata(current.info)
 					if supported && was != now {
 						t.Fatalf("converged rerun changed auxiliary metadata: %s", name)
 					}

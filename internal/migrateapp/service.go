@@ -327,7 +327,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err := compatibleMigrationState(existing, desired, len(superseded) != 0, mappings); err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	preview, err := service.realizer.RunState(ctx, projectDirectory, desired, desired.Project.Agents, realize.ModeDryRun)
+	// The detected agents are the full persisted selection, not a temporary subset.
+	preview, err := service.realizer.RunState(ctx, projectDirectory, desired, nil, realize.ModeDryRun)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
@@ -535,7 +536,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	} else {
 		var vendors realize.VendorTreeChanges
 		var legacyNotes []migrate.CoexistenceNote
-		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, project, existing, desired, desired.Project.Agents, func() (realize.VendorTreeChanges, error) {
+		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, project, existing, desired, nil, func() (realize.VendorTreeChanges, error) {
 			// Observe live installs and retirements after recovery, so even
 			// vendor-only work goes through a transaction.
 			var err error
@@ -1004,7 +1005,18 @@ func (service *Service) buildReport(ctx context.Context, projectDirectory string
 		Plan: migrate.MigrationPlan{LedgerChanged: result.Plan.LedgerChanged},
 	}
 	for _, operation := range result.Plan.Operations {
-		report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(operation.Kind), Path: filepath.ToSlash(operation.Path)})
+		row := migrate.MigrationOperation{Kind: string(operation.Kind), Path: filepath.ToSlash(operation.Path)}
+		if operation.Kind == realize.OperationRemove {
+			switch {
+			case operation.DeletesFile():
+				row.Effect = "delete-file"
+			case operation.BeforeHash == operation.AfterHash:
+				row.Effect = "drop-ownership"
+			default:
+				row.Effect = "remove-managed-content"
+			}
+		}
+		report.Plan.Operations = append(report.Plan.Operations, row)
 		if operation.Kind != realize.OperationPreserve {
 			report.ToolOwned = appendOwnership(report.ToolOwned, migrate.OwnershipRecord{Path: filepath.ToSlash(operation.Path), Kind: "path"})
 		}

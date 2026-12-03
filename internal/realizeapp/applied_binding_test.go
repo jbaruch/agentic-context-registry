@@ -15,7 +15,7 @@ import (
 const bindingTarget = ".codex/skills/acr__example__first__skill0/references/notes.md"
 
 func marshalAppliedLedger(data []byte, ledger realize.Ledger) ([]byte, error) {
-	var receipt appliedReceipt
+	var receipt realize.AppliedReceipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func TestAppliedReceiptBindingRejectsChangedMetadata(t *testing.T) {
 					t.Fatal(err)
 				}
 			default:
-				var receipt appliedReceipt
+				var receipt realize.AppliedReceipt
 				if err := json.Unmarshal(readFile(t, filepath.Join(a, appliedPath)), &receipt); err != nil {
 					t.Fatal(err)
 				}

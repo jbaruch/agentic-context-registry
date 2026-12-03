@@ -168,6 +168,14 @@ type Operation struct {
 	physicalPath    string
 	exclusionChange *gitExclusionChange
 	stateFile       bool
+
+	// Set only on the writer's copy when a later cleanup may compensate it.
+	installedGeneration *fileGeneration
+}
+
+// DeletesFile distinguishes a removal of the path from relinquishing its ownership.
+func (operation Operation) DeletesFile() bool {
+	return operation.remove
 }
 
 // Plan is deterministic and safe to render for dry-run output. Content is kept
@@ -177,6 +185,9 @@ type Plan struct {
 	NextLedger       Ledger            `json:"ledger"`
 	LedgerChanged    bool              `json:"ledgerChanged"`
 	TransactionNotes []TransactionNote `json:"transactionNotes,omitempty"`
+
+	// Paths whose observed bytes and mode matched the receipt, not the lock.
+	receiptCompared map[string]bool
 }
 
 // TransactionNote reports local transaction state that does not block a plan.

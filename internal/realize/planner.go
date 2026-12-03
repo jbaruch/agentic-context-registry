@@ -133,6 +133,12 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		}
 		compared := comparisonByPath[targetPath]
 		unmodified := snapshot.exists && snapshot.hash == compared.OutputHash && uint32(snapshot.mode.Perm()) == compared.Mode
+		if owned && unmodified && (previous.OutputHash != compared.OutputHash || previous.Mode != compared.Mode) {
+			if plan.receiptCompared == nil {
+				plan.receiptCompared = make(map[string]bool)
+			}
+			plan.receiptCompared[targetPath] = true
+		}
 		if !wanted {
 			planner.planOmitted(&plan, previous, snapshot, gitState.tracked[targetPath], unmodified)
 			continue

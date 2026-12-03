@@ -320,6 +320,11 @@ func ComparisonLedger(projectDirectory string, committed, applied Ledger) (Ledge
 
 // RootComparisonLedger compares the two ledgers against a borrowed checkout.
 func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Ledger, error) {
+	return rootComparisonLedger(root, committed, applied, nil)
+}
+
+// receiptPaths records the original receipt path for each substituted tuple.
+func rootComparisonLedger(root *os.Root, committed, applied Ledger, receiptPaths map[string]string) (Ledger, Ledger, error) {
 	if len(applied.Targets) == 0 {
 		return committed, canonicalLedger(applied), nil
 	}
@@ -395,8 +400,6 @@ func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Led
 					}
 				}
 			}
-			evidence.Path = target.Path
-			eligible.Targets = append(eligible.Targets, evidence)
 			observed, err := snapshotFile(root, target.Path)
 			if err != nil {
 				return Ledger{}, Ledger{}, WrapProjectAccessError(fmt.Sprintf("read comparison target %q", target.Path), err)
@@ -406,7 +409,12 @@ func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Led
 			}
 			if !matches(target) && matches(comparison) {
 				view.Targets[i] = comparison
+				if receiptPaths != nil {
+					receiptPaths[target.Path] = evidence.Path
+				}
 			}
+			evidence.Path = target.Path
+			eligible.Targets = append(eligible.Targets, evidence)
 			break
 		}
 	}
