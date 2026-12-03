@@ -184,6 +184,8 @@ This warning lasts until finalization. Make side-effecting hooks idempotent, or 
 
 The coexistence report also identifies ACR-owned output, positively identified Tessl-owned paths frozen for this run, unmanaged fragments preserved in shared hosts, semantic diffs, uncovered agents, stale journal staging, and state paths hidden by Tessl's `.gitignore` block.
 
+Migration realizes the detected agents as the full persisted selection. A dry run shows the stale ACR ownership and output removals that apply would make without writing anything. If stale generated output was edited, migration reports a conflict instead of deleting it.
+
 Migration adds the packages it maps to the ACR state a project already has. A declaration the mapping does not name keeps its requested policy, hold and extension fields, its lock keeps its release, commit, package version and content hash, and its realized output stays in place; nothing about it is re-resolved, updated or reinstalled. The one exception is a vendored source the same run supersedes with an upstream one, whose tree that run removes. A mapping that would move a package the project already declares to a different request, and a state that selects different agents, still exit `1` with `project_state_conflict` and write nothing.
 
 Repeated migration also preserves custom extension fields on an existing mapped vendor declaration, such as `acceptance: preserve-me`. Vendor declarations still require `requested: vendored` and do not support rollback holds. A dry-run previews the retained declaration without writing it; an unchanged repeat writes nothing.
