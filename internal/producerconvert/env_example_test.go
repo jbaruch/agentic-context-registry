@@ -100,6 +100,7 @@ func TestEnvExampleRetirement(t *testing.T) {
 			if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) {
 				t.Fatalf("apply did not match preview: wrote=%t err=%v", applied.Wrote, err)
 			}
+			assertExampleReport(t, applied, "fictional-west", "fictional-demo", "REPLACE_ME")
 			assertExample(t, root, tc.after)
 			if tc.workflow == examplePatch {
 				absent(t, root, examplePublisherPath)
@@ -145,14 +146,21 @@ func assertExampleReport(t *testing.T, report Report, hidden ...string) {
 			if change.Operation != "modify" || !change.Redacted || change.BeforeMode != 0o640 || change.AfterMode != 0o640 {
 				t.Fatal("example report lost operation, redaction or mode")
 			}
+			if change.Before != "" || change.After != "" || change.Diff != "" {
+				t.Fatal("example report retained content or diff")
+			}
 		}
 	}
 	data, err := json.Marshal(report)
-	if err != nil || count != 1 || !strings.Contains(FormatText(report), "modify .env.example") {
+	text := FormatText(report)
+	if err != nil || count != 1 || !strings.Contains(text, "modify .env.example") {
 		t.Fatalf("example report does not describe exactly one edit: count=%d err=%v", count, err)
 	}
+	if !strings.Contains(text, "Environment example content omitted.") || strings.Contains(text, "Reviewed replacement content omitted.") {
+		t.Fatal("example report did not identify automatic retirement redaction")
+	}
 	for _, value := range hidden {
-		if strings.Contains(string(data), value) || strings.Contains(FormatText(report), value) {
+		if strings.Contains(string(data), value) || strings.Contains(text, value) {
 			t.Fatal("report revealed an example value")
 		}
 	}

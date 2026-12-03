@@ -732,7 +732,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for i := range plan.Report.Changes {
 		change := &plan.Report.Changes[i]
-		if _, reviewed := replacements[change.Path]; reviewed || change.Path == envExample && plan.exampleIndexDigest != "" {
+		change.retiredExample = change.Path == envExample && plan.exampleIndexDigest != ""
+		if _, reviewed := replacements[change.Path]; reviewed || change.retiredExample {
 			change.Before, change.After, change.Diff, change.Redacted = "", "", "", true
 		}
 	}
