@@ -2,6 +2,7 @@ package producerconvert
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -386,7 +387,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	if mappingErr == nil && len(original.Artifacts.Skills) != 0 {
 		directories.skills = original.Artifacts.Skills
-		directories.published, err = publishableSkillFiles(packageRoot, published)
+		directories.published, err = publishableSkillFiles(context.Background(), packageRoot, published)
 		if err != nil {
 			return plan, err
 		}

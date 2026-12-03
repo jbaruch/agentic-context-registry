@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
@@ -30,22 +32,32 @@ type directoryReferences struct {
 
 // A planned regular file only proves retention if publication would see it too.
 // Intersect with the worktree listing so index-only paths are not evidence.
-func publishableSkillFiles(packageRoot string, planned []string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func publishableSkillFiles(ctx context.Context, packageRoot string, planned []string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	list, err := publish.PackageListing(ctx, packageRoot)
-	if err != nil || list == nil {
-		return planned, err
+	if err != nil {
+		return nil, skillInventoryError(packageRoot, "identify the Git worktree with git rev-parse", err)
+	}
+	if list == nil {
+		return planned, nil
 	}
 	names, err := list(".", true)
 	if err != nil {
-		return nil, err
+		return nil, skillInventoryError(packageRoot, "list package files with git ls-files", err)
 	}
 	visible := make(map[string]bool, len(names))
 	for _, name := range names {
 		visible[name] = true
 	}
 	return slices.DeleteFunc(slices.Clone(planned), func(name string) bool { return !visible[name] }), nil
+}
+
+func skillInventoryError(root, action string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("Git skill inventory timed out trying to %s in %q; verify Git responds in that checkout, then retry: %w", action, root, err)
+	}
+	return err
 }
 
 // Name a single skill's complete tree or a materialized subdirectory. An
@@ -273,8 +285,7 @@ func addDirectoryProblem(problem *sourceProblem, reason string, span sourceSpan)
 
 // Select whole, parser-confirmed operands before exact-file rewriting.
 // Checkout links are already opaque. A declared file wins over a directory
-// candidate, but an angle destination moving off a mount or ./ must still
-// prove that its resulting spelling has a native boundary.
+// candidate. A moved skill-file operand must also prove a native boundary.
 func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.MarkdownRange, files map[string]string, roots []string, inlineFiles map[string]string, allowDirectories bool) (edits []operandEdit, problem *sourceProblem) {
 	for i := range ranges {
 		slot := &ranges[i]
@@ -283,7 +294,23 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 		switch slot.Kind {
 		case packageref.MarkdownCode:
 			value = string(slot.Decoded)
-			if _, exact := inlineFiles[strings.TrimPrefix(value, "./")]; exact || !allowDirectories || !r.markdownDirectoryCandidate(value) {
+			if target, exact := inlineFiles[strings.TrimPrefix(value, "./")]; exact {
+				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" && target != value {
+					start, end, replacement, err := packageref.MarkdownCodePathEdit(data, *slot, target)
+					if err != nil {
+						if problem == nil {
+							problem = referenceProblem(err, 0)
+						} else {
+							problem.laterSpans = append(problem.laterSpans, span)
+						}
+						continue
+					}
+					edits = append(edits, operandEdit{span: sourceSpan{start, end}, value: replacement, skillRoot: skillRoot})
+					slot.Kind = packageref.MarkdownOpaque
+				}
+				continue
+			}
+			if !allowDirectories || !r.markdownDirectoryCandidate(value) {
 				continue
 			}
 			span = sourceSpan{slot.Offsets[0], slot.Offsets[len(value)-1] + 1}
@@ -295,13 +322,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 			raw := data[span.start:span.end]
 			value = string(raw)
 			if target, exact := packageref.MarkdownFileDestination(raw, files, roots); exact {
-				if target != "" && target != value && span.start > 0 && data[span.start-1] == '<' &&
-					(strings.HasPrefix(value, "./") || strings.HasPrefix(value, r.installed)) {
-					skillRoot := r.nativeSkillRoot(target)
-					if skillRoot == "" {
-						problem = addDirectoryProblem(problem, "Markdown file destination has no supported native skill root", span)
-						continue
-					}
+				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" && target != value {
 					edits = append(edits, operandEdit{span: span, value: target, skillRoot: skillRoot})
 					slot.Kind = packageref.MarkdownOpaque
 				}
@@ -378,7 +399,7 @@ func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map
 	}
 	edits := original
 	if !bytes.Equal(data, exact) {
-		// Exact-file edits can shift offsets. Reparse the Markdown before
+		// Other file edits can shift offsets. Reparse the Markdown before
 		// splicing, and refuse if a previously confirmed operand changed.
 		edits, problem = r.markdownPathEdits(exact, markdownRewriteRanges(exact, checkoutLinks), files, roots, inlineFiles, allowDirectories)
 		if problem != nil || !slices.EqualFunc(original, edits, func(a, b operandEdit) bool {

@@ -258,6 +258,18 @@ func markdownOperand(raw []byte, roots []string) []byte {
 }
 
 func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([]byte, error) {
+	start, end, replacement, err := MarkdownCodePathEdit(content, r, next)
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, content[r.Start:start]...)
+	result = append(result, replacement...)
+	return append(result, content[end:r.End]...), nil
+}
+
+// MarkdownCodePathEdit returns the source bounds and raw replacement of a
+// changed, exact code-span operand, excluding its delimiters and padding.
+func MarkdownCodePathEdit(content []byte, r MarkdownRange, next string) (start, end int, replacement string, err error) {
 	old := r.Decoded
 	oldPrefix, newPrefix := len(old), len(next)
 	// Retain the longest shared sequence of whole components in its authored form.
@@ -276,7 +288,7 @@ func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([
 		}
 		return at
 	}
-	start, end := anchor(0), anchor(oldPrefix)
+	start, end = anchor(0), r.Offsets[len(old)-1]+1
 	prefix := next[:newPrefix]
 	raw := content[r.Start:r.End]
 	delimiter := len(raw) - len(bytes.TrimLeft(raw, "`"))
@@ -294,14 +306,15 @@ func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([
 		rest = trimmed
 	}
 	if unsafe {
-		return nil, &ReferenceError{Offset: r.Start, End: r.End, token: string(old), Reason: "cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually"}
+		return 0, 0, "", &ReferenceError{Offset: r.Start, End: r.End, token: string(old), Reason: "cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually"}
 	}
 	if r.TableCell {
 		prefix = strings.ReplaceAll(prefix, "|", `\|`)
 	}
-	result = append(result, content[r.Start:start]...)
-	result = append(result, prefix...)
-	return append(result, content[end:r.End]...), nil
+	if oldPrefix < len(old) {
+		prefix += string(content[anchor(oldPrefix):end])
+	}
+	return start, end, prefix, nil
 }
 
 func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string) (token []byte, carried, width int, err *ReferenceError) {

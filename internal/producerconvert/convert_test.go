@@ -271,7 +271,7 @@ func TestDeclaredMarkdownPathsPreviewAndApply(t *testing.T) {
 	const beforeDoc = "Résumé: (`` " + rule + " ``) and `.tessl/plugins/upstream/orbit/" + rule + "`.\r\n\r\n" +
 		"> Read ```" + rule + "``` for details.\r\n\r\n" +
 		"See [`" + rule + "`](assets/`" + rule + "`) and [data](skills/check/data.txt).\r\n\r\n" +
-		"Before [*fragment*](skills/check/data.txt#entry \"Keep this title\") and [encoded](<skills/check/data.txt#part%20one#tail>) after.\r\n" +
+		"Before [*fragment*](skills/check/data.txt#entry \"Keep this title\") and [encoded]( <skills/check/data.txt#part%20one#tail>) after.\r\n" +
 		"Read `` " + spaceSkillFile + " ``.\r\n\r\n" + keep
 	const structuralBefore = "See [site](https://example.test/)—`" + rule + "` and <https://example.test/>—`" + rule + "`.\r\n\r\n" +
 		"See prefix=https://example.test/[`" + rule + "`](assets/note.md)—`" + rule + "`.\r\n" +
@@ -287,7 +287,7 @@ func TestDeclaredMarkdownPathsPreviewAndApply(t *testing.T) {
 	const afterDoc = "Résumé: (`` " + plugin + rule + " ``) and `" + plugin + rule + "`.\r\n\r\n" +
 		"> Read ```" + plugin + rule + "``` for details.\r\n\r\n" +
 		"See [`" + plugin + rule + "`](assets/`" + rule + "`) and [data](" + plugin + "skills/check/data.txt).\r\n\r\n" +
-		"Before [*fragment*](" + plugin + "skills/check/data.txt#entry \"Keep this title\") and [encoded](<" + plugin + "skills/check/data.txt#part%20one#tail>) after.\r\n" +
+		"Before [*fragment*](" + plugin + "skills/check/data.txt#entry \"Keep this title\") and [encoded]( <" + plugin + "skills/check/data.txt#part%20one#tail>) after.\r\n" +
 		"Read `` " + plugin + spaceSkillFile + " ``.\r\n\r\n" + keep
 	const structuralAfter = "See [site](https://example.test/)—`" + plugin + rule + "` and <https://example.test/>—`" + plugin + rule + "`.\r\n\r\n" +
 		"See prefix=https://example.test/[`" + plugin + rule + "`](assets/note.md)—`" + plugin + rule + "`.\r\n" +
