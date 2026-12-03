@@ -658,3 +658,77 @@ func TestErrorResultRuntime(t *testing.T){got,ok:=migrateCLIError(namedError("mi
 		}
 	}
 }
+
+func TestCodeCensusSelectProductionBoundary(t *testing.T) {
+	root := commandDocsRoot(t)
+	f := codeCensusBaseline(t, root)
+	if f.err != nil || len(f.baseline.Diagnostics) > 0 {
+		t.Fatalf("production baseline: %v, %v", f.err, f.baseline.Diagnostics)
+	}
+	// Use a registered code absent from the unmodified census so that another
+	// production emitter cannot satisfy the assertion for this select.
+	var label string
+	for _, code := range cli.RefusalCodes {
+		if !slices.Contains(f.baseline.Codes["refusal"], code) {
+			label = code
+			break
+		}
+	}
+	if label == "" {
+		t.Fatal("the select fixture needs a distinct registered refusal code")
+	}
+	const file = "internal/migrateapp/service.go"
+	const anchor = "func namedError(code, message string, cause error) error {"
+	body := fmt.Sprintf(`
+	if message == "select fixture" {
+		ready := make(chan int, 1)
+		select {
+		case ready <- 1:
+			return &Error{Code: code, Message: message, Cause: cause}
+		case <-func() chan int { code = %q; return nil }():
+		}
+	}
+`, label)
+	changed := slices.Clone(f.sources)
+	dir := t.TempDir()
+	for i, source := range changed {
+		if source.Filename == file {
+			if strings.Count(string(source.Content), anchor) != 1 {
+				t.Fatal("namedError declaration moved")
+			}
+			changed[i].Content = []byte(strings.Replace(string(source.Content), anchor, anchor+body, 1))
+			writeDocsFile(t, dir, "service.go", changed[i].Content, 0o600)
+		}
+	}
+	runtimeTest := fmt.Sprintf(`package migrateapp
+import ("testing"; "github.com/jbaruch/agentic-context-registry/internal/cli")
+func TestSelectForward(t *testing.T) {
+	err := migrateCLIError(namedError("usage", "select fixture", nil))
+	got, ok := err.(*cli.Error)
+	if !ok || got.Code != %q { t.Fatalf("forwarded error = %%#v", err) }
+}
+`, label)
+	writeDocsFile(t, dir, "forward_test.go", []byte(runtimeTest), 0o600)
+	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{
+		filepath.Join(root, file): filepath.Join(dir, "service.go"),
+		filepath.Join(root, "internal/migrateapp/select_forward_test.go"): filepath.Join(dir, "forward_test.go"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDocsFile(t, dir, "overlay.json", overlay, 0o600)
+	cmd := exec.Command("go", "test", "-overlay", filepath.Join(dir, "overlay.json"), "-count=1", "-run", "^TestSelectForward$", "./internal/migrateapp")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("runtime: %v\n%s", err, out)
+	}
+	got, err := codecensus.Analyze(changed, f.newImporter(), f.targets)
+	if err != nil || len(got.Diagnostics) > 0 {
+		t.Fatalf("analyze: %v, diagnostics %v", err, got.Diagnostics)
+	}
+	want := append(slices.Clone(f.baseline.Codes["refusal"]), label)
+	slices.Sort(want)
+	if !slices.Equal(got.Codes["refusal"], want) || !slices.Equal(got.Codes["notice"], f.baseline.Codes["notice"]) {
+		t.Errorf("select forwarding %q: got %v, baseline %v", label, got.Codes, f.baseline.Codes)
+	}
+}

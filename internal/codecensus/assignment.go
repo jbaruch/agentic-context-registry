@@ -11,33 +11,46 @@ import (
 // relative to independent calls. A shallow env copy, or storing a callee node
 // before an argument creates its capture, would lose that possible dependency.
 func (c *census) beginOperands() func() {
-	outer := c.operandReads
-	reads := map[types.Object][]*node{}
-	c.operandReads = reads
+	if c.operandEffects != nil {
+		return func() {}
+	}
+	return c.beginCallOperands()
+}
+
+func (c *census) beginCallOperands() func() {
+	outer := c.operandEffects
+	effects := map[types.Object]*node{}
+	c.operandEffects = effects
 	return func() {
-		for obj, nodes := range reads {
+		c.operandEffects = outer
+		for obj, effect := range effects {
 			if cell := c.captures[obj]; cell != nil {
-				for _, n := range nodes {
-					n.edges = append(n.edges, cell)
-				}
+				effect.edges = append(effect.edges, cell)
 			}
-			// A capture may be introduced by a later operand in the enclosing
-			// assignment, after this nested call has finished evaluation.
 			if outer != nil {
-				outer[obj] = append(outer[obj], nodes...)
+				// An argument can see earlier operand effects. Freeze those
+				// dependencies before the callee executes, while retaining this
+				// argument's own effects for other operands in the caller.
+				parent := c.operandEffect(obj)
+				effect.edges = append(effect.edges, parent.edges...)
+				parent.edges = []*node{effect}
 			}
 		}
-		c.operandReads = outer
 	}
 }
 
+func (c *census) operandEffect(obj types.Object) *node {
+	if c.operandEffects[obj] == nil {
+		c.operandEffects[obj] = &node{}
+	}
+	return c.operandEffects[obj]
+}
+
 func (c *census) readOperand(obj types.Object, current *node) *node {
-	if c.operandReads == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
+	if c.operandEffects == nil || (!isString(obj.Type()) && !isFunction(obj.Type())) {
 		return current
 	}
-	read := join(current)
-	c.operandReads[obj] = append(c.operandReads[obj], read)
-	return read
+	return join(current, c.operandEffect(obj))
 }
 
 // assignmentTarget is an evaluated destination, not syntax to revisit. read is
@@ -52,7 +65,7 @@ type assignmentTarget struct {
 	tracked bool
 }
 
-func (c *census) assignmentTarget(lhs ast.Expr, env environment) assignmentTarget {
+func (c *census) assignmentTarget(lhs ast.Expr, env *environment) assignmentTarget {
 	lhs = ast.Unparen(lhs)
 	target := assignmentTarget{
 		pos:     lhs.Pos(),
@@ -77,15 +90,44 @@ func (c *census) assignmentTarget(lhs ast.Expr, env environment) assignmentTarge
 	return target
 }
 
-func (c *census) assignmentTargets(lhs []ast.Expr, env environment) []assignmentTarget {
+func (c *census) assignmentTargets(lhs []ast.Expr, env *environment) []assignmentTarget {
 	targets := make([]assignmentTarget, len(lhs))
 	for i, expr := range lhs {
 		targets[i] = c.assignmentTarget(expr, env)
+		if targets[i].read == nil {
+			return nil
+		}
 	}
 	return targets
 }
 
-func (c *census) writeAssignments(targets []assignmentTarget, values []*node, env environment, compound bool) {
+// An assignment writes nothing if evaluation of a destination or value stops.
+func (c *census) assignmentOperands(lhs, rhs []ast.Expr, env *environment) ([]assignmentTarget, []*node) {
+	finish := c.beginOperands()
+	defer finish()
+	targets := c.assignmentTargets(lhs, env)
+	if targets == nil {
+		return nil, nil
+	}
+	values := c.operandValues(rhs, env)
+	if values == nil {
+		return nil, nil
+	}
+	return targets, values
+}
+
+func (c *census) operandValues(expressions []ast.Expr, env *environment) []*node {
+	values := make([]*node, len(expressions))
+	for i, e := range expressions {
+		values[i] = c.expr(e, env)
+		if values[i] == nil {
+			return nil
+		}
+	}
+	return values
+}
+
+func (c *census) writeAssignments(targets []assignmentTarget, values []*node, env *environment, compound bool) {
 	values = unpackResults(values, len(targets))
 	for i, target := range targets {
 		v := unknown(target.pos)
@@ -98,7 +140,7 @@ func (c *census) writeAssignments(targets []assignmentTarget, values []*node, en
 
 // No expression evaluation belongs here: writes run only after operand
 // evaluation. Shared graph joins do not erase an already evaluated dependency.
-func (c *census) writeAssignment(target assignmentTarget, v *node, env environment, compound bool) {
+func (c *census) writeAssignment(target assignmentTarget, v *node, env *environment, compound bool) {
 	if !target.tracked {
 		return
 	}
@@ -111,17 +153,17 @@ func (c *census) writeAssignment(target assignmentTarget, v *node, env environme
 	if obj := target.object; obj != nil {
 		if cell := c.captures[obj]; cell != nil {
 			cell.edges = append(cell.edges, v)
-			env[obj] = cell
+			env.bindings[obj] = cell
 		} else if isGlobalVariable(obj) {
-			n := c.globals[obj]
+			n := c.globals.bindings[obj]
 			if n == nil {
 				n = &node{}
-				c.globals[obj] = n
+				c.globals.bindings[obj] = n
 			}
 			n.edges = append(n.edges, v)
-			env[obj] = n
+			env.bindings[obj] = n
 		} else {
-			env[obj] = v
+			env.bindings[obj] = v
 		}
 	} else if target.field != nil {
 		target.field.edges = append(target.field.edges, v)
@@ -132,11 +174,15 @@ func (c *census) writeAssignment(target assignmentTarget, v *node, env environme
 	}
 }
 
-func (c *census) assign(lhs ast.Expr, v *node, env environment, compound bool) {
+func (c *census) assign(lhs ast.Expr, v *node, env *environment, compound bool) bool {
 	finish := c.beginOperands()
 	target := c.assignmentTarget(lhs, env)
 	finish()
+	if target.read == nil {
+		return false
+	}
 	c.writeAssignment(target, v, env, compound)
+	return true
 }
 
 // Package variables have one shared destination across all supplied bodies.
@@ -158,10 +204,13 @@ func (c *census) qualifiedGlobal(e *ast.SelectorExpr) types.Object {
 
 // Statement operands close dependencies before any following body or write.
 // A nested call contributes its reads to this phase without re-evaluation.
-func (c *census) statementOperands(env environment, expressions ...ast.Expr) {
+func (c *census) statementOperands(env *environment, expressions ...ast.Expr) bool {
 	finish := c.beginOperands()
+	defer finish()
 	for _, expression := range expressions {
-		c.expr(expression, env)
+		if expression != nil && c.expr(expression, env) == nil {
+			return false
+		}
 	}
-	finish()
+	return true
 }

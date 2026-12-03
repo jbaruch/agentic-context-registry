@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"sort"
 )
@@ -57,7 +58,13 @@ type node struct {
 	// A scalar callable is the one-position case and does not use slots.
 	slots []*node
 }
-type environment map[types.Object]*node
+type environment struct {
+	bindings map[types.Object]*node
+	// Possible nearest recovering calls on the paths to this statement.
+	recoveryExits []*paths
+}
+
+type paths []*environment
 
 type invocation struct {
 	function     *node
@@ -70,11 +77,14 @@ type invocation struct {
 }
 
 type census struct {
-	operandReads  map[types.Object][]*node
-	calls         []invocation
-	loopContinues []*[]environment
-	breakExits    []*[]environment
-	jump          token.Pos
+	namedLiterals  map[types.Object]*ast.FuncLit
+	inlineLiterals map[*ast.FuncLit]bool
+	operandEffects map[types.Object]*node
+	returnExits    *paths
+	calls          []invocation
+	loopContinues  []*paths
+	breakExits     []*paths
+	jump           token.Pos
 	*sourceImporter
 	captures         map[types.Object]*node
 	fields           map[types.Object]*node
@@ -85,8 +95,8 @@ type census struct {
 	interfaceEffects []receiverEffect
 	receiverCalls    map[token.Pos][]*types.Signature
 	current          *types.Signature
-	funcs            map[*types.Func]bool
-	globals          environment
+	funcs            map[*types.Func]*ast.FuncDecl
+	globals          *environment
 }
 
 // Analyze checks supplied source bodies. Constants, lexical and source-backed
@@ -100,13 +110,13 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	c := &census{sourceImporter: parsed, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, callShapes: map[callable][]*types.Signature{}, funcs: map[*types.Func]bool{}, globals: environment{}}
+	c := &census{sourceImporter: parsed, namedLiterals: map[types.Object]*ast.FuncLit{}, inlineLiterals: map[*ast.FuncLit]bool{}, captures: map[types.Object]*node{}, fields: map[types.Object]*node{}, params: map[types.Object]*node{}, results: map[*types.Signature][]*node{}, callShapes: map[callable][]*types.Signature{}, funcs: map[*types.Func]*ast.FuncDecl{}, globals: &environment{bindings: map[types.Object]*node{}}}
 	for _, files := range c.files {
 		for _, file := range files {
 			for _, decl := range file.Decls {
 				if f, ok := decl.(*ast.FuncDecl); ok {
 					fn := c.info.Defs[f.Name].(*types.Func)
-					c.funcs[fn] = true
+					c.funcs[fn] = f
 					sig := fn.Type().(*types.Signature)
 					for i := 0; i < sig.Params().Len(); i++ {
 						p := sig.Params().At(i)
@@ -148,7 +158,7 @@ func Analyze(sources []Source, fallback types.Importer, targets []Target) (Resul
 		for _, file := range files {
 			for _, decl := range file.Decls {
 				if f, ok := decl.(*ast.FuncDecl); ok && f.Body != nil {
-					c.functionBody(f.Body, c.info.Defs[f.Name].Type().(*types.Signature), c.globals)
+					c.functionBody(f.Body, c.info.Defs[f.Name].Type().(*types.Signature), copyEnv(c.globals), nil)
 				}
 			}
 		}
@@ -348,18 +358,24 @@ func (c *census) resolve(n *node, seen map[*node]bool) []value {
 func unknown(pos token.Pos) *node              { return &node{values: []value{{pos: pos, unknown: true}}} }
 func literal(text string, pos token.Pos) *node { return &node{values: []value{{text: text, pos: pos}}} }
 func join(nodes ...*node) *node                { return &node{edges: nodes} }
-func copyEnv(env environment) environment {
-	copy := environment{}
-	for k, v := range env {
-		copy[k] = v
-	}
-	return copy
+func copyEnv(env *environment) *environment {
+	return &environment{bindings: maps.Clone(env.bindings), recoveryExits: slices.Clone(env.recoveryExits)}
 }
-func mergeEnv(dst environment, branches ...environment) {
+
+func (env *environment) includeRecoveries(branch *environment) {
+	for _, exits := range branch.recoveryExits {
+		if !slices.Contains(env.recoveryExits, exits) {
+			env.recoveryExits = append(env.recoveryExits, exits)
+		}
+	}
+}
+
+func mergeEnv(dst *environment, branches ...*environment) {
 	for _, branch := range branches {
-		for key, v := range branch {
-			if old := dst[key]; old != v {
-				dst[key] = join(old, v)
+		dst.includeRecoveries(branch)
+		for key, v := range branch.bindings {
+			if old := dst.bindings[key]; old != v {
+				dst.bindings[key] = join(old, v)
 			}
 		}
 	}
@@ -384,7 +400,8 @@ func isString(t types.Type) bool {
 	return ok && b.Info()&types.IsString != 0
 }
 
-func (c *census) expr(e ast.Expr, env environment) *node {
+// For a present expression, nil means evaluation did not return.
+func (c *census) expr(e ast.Expr, env *environment) *node {
 	if e == nil {
 		return nil
 	}
@@ -394,20 +411,22 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 	switch e := e.(type) {
 	case *ast.Ident:
 		obj := c.object(e)
-		if n := env[obj]; n != nil {
+		if n := env.bindings[obj]; n != nil {
 			return c.readOperand(obj, n)
 		}
 		if p := c.params[obj]; p != nil {
 			return c.readOperand(obj, p)
 		}
-		if fn, ok := obj.(*types.Func); ok && c.funcs[fn] {
+		if fn, ok := obj.(*types.Func); ok && c.funcs[fn] != nil {
 			return &node{functions: []callable{{signature: fn.Type().(*types.Signature)}}}
 		}
 		return unknown(e.Pos())
 	case *ast.ParenExpr:
 		return c.expr(e.X, env)
 	case *ast.SelectorExpr:
-		c.expr(e.X, env)
+		if c.expr(e.X, env) == nil {
+			return nil
+		}
 		sel := c.info.Selections[e]
 		if sel != nil && sel.Kind() == types.FieldVal {
 			return c.field(sel.Obj())
@@ -415,52 +434,16 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 		if isDynamicSelection(sel) {
 			return &node{values: []value{{pos: e.Pos(), unknown: true, selection: sel}}}
 		}
-		if fn, ok := c.info.Uses[e.Sel].(*types.Func); ok && c.funcs[fn.Origin()] {
+		if fn, ok := c.info.Uses[e.Sel].(*types.Func); ok && c.funcs[fn.Origin()] != nil {
 			return &node{functions: []callable{{signature: fn.Origin().Type().(*types.Signature), explicitReceiver: sel != nil && sel.Kind() == types.MethodExpr}}}
 		}
 		obj := c.qualifiedGlobal(e)
-		if n := c.globals[obj]; n != nil {
+		if n := c.globals.bindings[obj]; n != nil {
 			return c.readOperand(obj, n)
 		}
 		return unknown(e.Pos())
 	case *ast.CallExpr:
-		finish := c.beginOperands()
-		defer finish()
-		// Evaluate calls inside the function operand before argument calls.
-		// Ordinary reads retain possible capture effects through this phase.
-		fun := c.expr(e.Fun, env)
-		args := make([]*node, len(e.Args))
-		for i, arg := range e.Args {
-			args[i] = c.expr(arg, env)
-		}
-		if c.info.Types[e.Fun].IsType() && len(args) == 1 {
-			if isString(c.info.TypeOf(e)) && isString(c.info.TypeOf(e.Args[0])) {
-				return args[0]
-			}
-			if isFunction(c.info.TypeOf(e)) && isFunction(c.info.TypeOf(e.Args[0])) {
-				return args[0]
-			}
-			// Legal aggregate conversions connect type fields, even when the
-			// converted value is subsequently forwarded through another helper.
-			c.convertFields(c.info.TypeOf(e), c.info.TypeOf(e.Args[0]), false, map[[2]types.Type]bool{})
-			return unknown(e.Pos())
-		}
-		if len(e.Args) == 1 && e.Ellipsis == token.NoPos && args[0] != nil && len(args[0].slots) > 1 {
-			args = args[0].slots
-		}
-		argPositions := make([]token.Pos, len(args))
-		for i := range argPositions {
-			if len(args) == len(e.Args) {
-				argPositions[i] = e.Args[i].Pos()
-			} else {
-				argPositions[i] = e.Args[0].Pos()
-			}
-		}
-		call := invocation{function: fun, args: args, argPositions: argPositions, signature: callableSignature(c.info.TypeOf(e.Fun)), pos: e.Pos(), lparen: e.Lparen}
-		result, slots := callResults(e.Pos(), c.info.TypeOf(e))
-		call.results = slots
-		c.calls = append(c.calls, call)
-		return result
+		return c.call(e, env, true)
 	case *ast.CompositeLit:
 		st, ok := c.info.TypeOf(e).Underlying().(*types.Struct)
 		written := map[*types.Var]bool{}
@@ -473,13 +456,16 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 					if id, ok := kv.Key.(*ast.Ident); ok {
 						field, _ = c.info.Uses[id].(*types.Var)
 					}
-				} else {
-					c.expr(kv.Key, env)
+				} else if c.expr(kv.Key, env) == nil {
+					return nil
 				}
 			} else if ok && i < st.NumFields() {
 				field = st.Field(i)
 			}
 			v := c.expr(rhs, env)
+			if v == nil {
+				return nil
+			}
 			written[field] = true
 			if field != nil && (isString(field.Type()) || isFunction(field.Type())) {
 				c.field(field).edges = append(c.field(field).edges, v)
@@ -500,41 +486,72 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 			// Taking the address of a tracked value permits unmodeled mutation.
 			// Evaluate the destination once and attach uncertainty to it.
 			target := c.assignmentTarget(e.X, env)
+			if target.read == nil {
+				return nil
+			}
 			if obj := target.object; obj != nil && !isGlobalVariable(obj) {
 				// Escape uncertainty outlives ordinary replacement. Reuse the
 				// lexical cell used for captures, without interpreting aliases.
 				if c.captures[obj] == nil {
-					c.captures[obj] = join(env[obj])
+					c.captures[obj] = join(env.bindings[obj])
 				}
-				env[obj] = c.captures[obj]
+				env.bindings[obj] = c.captures[obj]
 			}
 			c.writeAssignment(target, unknown(e.Pos()), env, false)
 			return target.read
 		}
 		return c.expr(e.X, env)
 	case *ast.BinaryExpr:
-		c.expr(e.X, env)
-		c.expr(e.Y, env)
+		if c.expr(e.X, env) == nil {
+			return nil
+		}
+		if e.Op == token.LAND || e.Op == token.LOR {
+			if left := c.info.Types[e.X].Value; left != nil {
+				b := constant.BoolVal(left)
+				if e.Op == token.LAND && !b || e.Op == token.LOR && b {
+					break
+				}
+			} else {
+				// The left operand has already run on both paths.
+				right := copyEnv(env)
+				if c.expr(e.Y, right) != nil {
+					mergeEnv(env, right)
+				}
+				break
+			}
+		}
+		if c.expr(e.Y, env) == nil {
+			return nil
+		}
 	case *ast.IndexExpr:
 		base := c.expr(e.X, env)
+		if base == nil {
+			return nil
+		}
 		if c.info.Types[e].IsValue() && isFunction(c.info.TypeOf(e.X)) {
 			// A function base is instantiated, not indexed.
 			return base
 		}
-		c.expr(e.Index, env)
+		if c.expr(e.Index, env) == nil {
+			return nil
+		}
 	case *ast.IndexListExpr:
 		// Multiple indices are only used for type arguments.
 		return c.expr(e.X, env)
 	case *ast.SliceExpr:
-		c.expr(e.X, env)
-		c.expr(e.Low, env)
-		c.expr(e.High, env)
-		c.expr(e.Max, env)
+		if !c.statementOperands(env, e.X, e.Low, e.High, e.Max) {
+			return nil
+		}
 	case *ast.StarExpr:
 		return c.expr(e.X, env)
 	case *ast.TypeAssertExpr:
-		c.expr(e.X, env)
+		if c.expr(e.X, env) == nil {
+			return nil
+		}
 	case *ast.FuncLit:
+		if c.inlineLiterals[e] {
+			return &node{functions: []callable{{signature: c.info.TypeOf(e).(*types.Signature)}}}
+		}
 		// Closures capture variable cells, not the value at their declaration.
 		ast.Inspect(e.Body, func(n ast.Node) bool {
 			id, ok := n.(*ast.Ident)
@@ -542,28 +559,259 @@ func (c *census) expr(e ast.Expr, env environment) *node {
 				return true
 			}
 			obj := c.info.Uses[id]
-			if current := env[obj]; current != nil && !isGlobalVariable(obj) {
+			if current := env.bindings[obj]; current != nil && !isGlobalVariable(obj) {
 				if c.captures[obj] == nil {
 					c.captures[obj] = join(current)
 				}
-				env[obj] = c.captures[obj]
+				env.bindings[obj] = c.captures[obj]
 			}
 			return true
 		})
-		sig := c.info.TypeOf(e).(*types.Signature)
-		for i := 0; i < sig.Params().Len(); i++ {
-			p := sig.Params().At(i)
-			if c.params[p] == nil {
-				c.params[p] = &node{}
-			}
-		}
-		c.functionBody(e.Body, sig, env)
-		return &node{functions: []callable{{signature: sig}}}
+		return c.literalBody(e, copyEnv(env), nil, nil)
 	case *ast.KeyValueExpr:
-		c.expr(e.Key, env)
-		c.expr(e.Value, env)
+		if !c.statementOperands(env, e.Key, e.Value) {
+			return nil
+		}
 	}
 	return unknown(e.Pos())
+}
+
+func (c *census) literalBody(e *ast.FuncLit, env *environment, args []*node, exits *paths) *node {
+	sig := c.info.TypeOf(e).(*types.Signature)
+	args = unpackResults(args, sig.Params().Len())
+	for i := 0; i < sig.Params().Len(); i++ {
+		p := sig.Params().At(i)
+		if i < len(args) && !(sig.Variadic() && i == sig.Params().Len()-1) {
+			env.bindings[p] = args[i]
+		}
+		if c.params[p] == nil {
+			c.params[p] = &node{}
+		}
+	}
+	c.functionBody(e.Body, sig, env, exits)
+	return &node{functions: []callable{{signature: sig}}}
+}
+
+func (c *census) call(e *ast.CallExpr, env *environment, synchronous bool) *node {
+	// Evaluate calls inside the function operand before argument calls.
+	// Ordinary reads retain possible capture effects through this phase.
+	callee := ast.Unparen(e.Fun)
+	lit, _ := callee.(*ast.FuncLit)
+	if id, ok := callee.(*ast.Ident); ok {
+		named := c.namedLiterals[c.info.Uses[id]]
+		if c.inlineLiterals[named] {
+			lit = named
+		}
+	}
+	inline := lit != nil && synchronous
+	var finish func()
+	var fun *node
+	if inline {
+		finish = c.beginCallOperands()
+	} else {
+		finish = c.beginOperands()
+		fun = c.expr(e.Fun, env)
+		if fun == nil {
+			finish()
+			return nil
+		}
+	}
+	args := c.operandValues(e.Args, env)
+	finish()
+	if args == nil {
+		return nil
+	}
+	returns := true
+	if inline {
+		// A synchronously invoked literal runs after its arguments. Its
+		// body reads the caller's current bindings, and only its returning
+		// paths can write back to the caller.
+		var exits paths
+		fun = c.literalBody(lit, copyEnv(env), args, &exits)
+		returns = len(exits) != 0
+		joined := copyEnv(env)
+		joinExits(joined, exits)
+		for obj, before := range env.bindings {
+			if after := joined.bindings[obj]; before != after {
+				if c.operandEffects != nil {
+					cell := c.operandEffect(obj)
+					cell.edges = append(cell.edges, before, after)
+				}
+				env.bindings[obj] = after
+			}
+		}
+	}
+	if id, ok := callee.(*ast.Ident); synchronous && ok && c.info.Uses[id] == types.Universe.Lookup("panic") {
+		// Each destination is the nearest recovering call on a possible path.
+		for _, exits := range env.recoveryExits {
+			*exits = append(*exits, copyEnv(env))
+		}
+		return nil
+	}
+	if c.info.Types[e.Fun].IsType() && len(args) == 1 {
+		if isString(c.info.TypeOf(e)) && isString(c.info.TypeOf(e.Args[0])) {
+			return args[0]
+		}
+		if isFunction(c.info.TypeOf(e)) && isFunction(c.info.TypeOf(e.Args[0])) {
+			return args[0]
+		}
+		// Legal aggregate conversions connect type fields, even when the
+		// converted value is subsequently forwarded through another helper.
+		c.convertFields(c.info.TypeOf(e), c.info.TypeOf(e.Args[0]), false, map[[2]types.Type]bool{})
+		return unknown(e.Pos())
+	}
+	if len(e.Args) == 1 && e.Ellipsis == token.NoPos && args[0] != nil && len(args[0].slots) > 1 {
+		args = args[0].slots
+	}
+	argPositions := make([]token.Pos, len(args))
+	for i := range argPositions {
+		if len(args) == len(e.Args) {
+			argPositions[i] = e.Args[i].Pos()
+		} else {
+			argPositions[i] = e.Args[0].Pos()
+		}
+	}
+	call := invocation{function: fun, args: args, argPositions: argPositions, signature: callableSignature(c.info.TypeOf(e.Fun)), pos: e.Pos(), lparen: e.Lparen}
+	result, slots := callResults(e.Pos(), c.info.TypeOf(e))
+	call.results = slots
+	c.calls = append(c.calls, call)
+	if !returns {
+		return nil
+	}
+	return result
+}
+
+// A deferred call can recover only in its own body. Keep a possible
+// recovery exit when the deferred function cannot be resolved.
+func (c *census) deferredRecovery(callee ast.Expr) recovery {
+	var body *ast.BlockStmt
+	switch fun := ast.Unparen(callee).(type) {
+	case *ast.FuncLit:
+		body = fun.Body
+	case *ast.Ident:
+		switch obj := c.info.Uses[fun].(type) {
+		case *types.Builtin:
+			return unrecovered
+		case *types.Func:
+			if decl := c.funcs[obj]; decl != nil {
+				body = decl.Body
+			}
+		default:
+			if lit := c.namedLiterals[obj]; lit != nil {
+				body = lit.Body
+			}
+		}
+	}
+	if body == nil {
+		return maybeRecovered
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && c.info.Uses[id] == types.Universe.Lookup("recover") {
+			found = true
+		}
+		_, nested := n.(*ast.FuncLit)
+		return !found && !nested
+	})
+	if !found {
+		return unrecovered
+	}
+	var exits recovery
+	fallthroughState := c.handlerFlow(body, unrecovered, &exits)
+	return fallthroughState | exits
+}
+
+type recovery uint8
+
+const (
+	unrecovered recovery = 1 << iota
+	recovered
+	maybeRecovered = recovered | unrecovered
+)
+
+// handlerFlow follows the pending panic through the handler's ordinary
+// statements. Early returns contribute to exits, separately from fallthrough.
+func (c *census) handlerFlow(n ast.Node, state recovery, exits *recovery) recovery {
+	if n == nil || state == 0 || *exits == maybeRecovered {
+		return state
+	}
+	switch n := n.(type) {
+	case *ast.BlockStmt:
+		for _, stmt := range n.List {
+			state = c.handlerFlow(stmt, state, exits)
+		}
+		return state
+	case *ast.IfStmt:
+		state = c.handlerFlow(n.Init, state, exits)
+		state = c.handlerFlow(n.Cond, state, exits)
+		if cond := c.info.Types[n.Cond].Value; cond != nil {
+			if constant.BoolVal(cond) {
+				return c.handlerFlow(n.Body, state, exits)
+			}
+			return c.handlerFlow(n.Else, state, exits)
+		}
+		yes := c.handlerFlow(n.Body, state, exits)
+		return yes | c.handlerFlow(n.Else, state, exits)
+	case *ast.ReturnStmt:
+		for _, expr := range n.Results {
+			state = c.handlerFlow(expr, state, exits)
+		}
+		*exits |= state
+		return 0
+	case *ast.ExprStmt:
+		return c.handlerFlow(n.X, state, exits)
+	case *ast.DeclStmt:
+		if decl, ok := n.Decl.(*ast.GenDecl); ok && decl.Tok == token.VAR {
+			for _, spec := range decl.Specs {
+				for _, expr := range spec.(*ast.ValueSpec).Values {
+					state = c.handlerFlow(expr, state, exits)
+				}
+			}
+			return state
+		}
+	case *ast.AssignStmt:
+		if n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
+			simple := true
+			for _, dst := range n.Lhs {
+				if _, ok := ast.Unparen(dst).(*ast.Ident); !ok {
+					simple = false
+				}
+			}
+			if simple {
+				for _, expr := range n.Rhs {
+					state = c.handlerFlow(expr, state, exits)
+				}
+				return state
+			}
+		}
+	case *ast.CallExpr:
+		if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
+			switch c.info.Uses[id] {
+			case types.Universe.Lookup("recover"):
+				return recovered
+			case types.Universe.Lookup("panic"):
+				*exits |= unrecovered
+				return 0
+			}
+		}
+	case *ast.ParenExpr:
+		return c.handlerFlow(n.X, state, exits)
+	case *ast.UnaryExpr:
+		if n.Op == token.NOT {
+			return c.handlerFlow(n.X, state, exits)
+		}
+	case *ast.BinaryExpr:
+		if (n.Op == token.EQL || n.Op == token.NEQ) && (c.info.Types[n.X].IsNil() || c.info.Types[n.Y].IsNil()) {
+			state = c.handlerFlow(n.X, state, exits)
+			return c.handlerFlow(n.Y, state, exits)
+		}
+	case *ast.BasicLit, *ast.Ident, *ast.EmptyStmt:
+		return state
+	}
+	// The body contains recover, but unmodeled control flow or an opaque
+	// operation can skip it or raise a new panic. Retain both destinations.
+	*exits = maybeRecovered
+	return 0
 }
 
 // convertFields follows corresponding fields of a type-checked conversion.
@@ -614,23 +862,20 @@ func (c *census) convertFields(dst, src types.Type, shared bool, seen map[[2]typ
 	}
 }
 
-func (c *census) declaration(d *ast.GenDecl, env environment) {
+func (c *census) declaration(d *ast.GenDecl, env *environment) bool {
 	if d.Tok != token.VAR {
-		return
+		return true
 	}
 	for _, spec := range d.Specs {
 		v := spec.(*ast.ValueSpec)
-		finish := c.beginOperands()
 		lhs := make([]ast.Expr, len(v.Names))
 		for i, name := range v.Names {
 			lhs[i] = name
 		}
-		targets := c.assignmentTargets(lhs, env)
-		values := make([]*node, len(v.Values))
-		for i, e := range v.Values {
-			values[i] = c.expr(e, env)
+		targets, values := c.assignmentOperands(lhs, v.Values, env)
+		if targets == nil {
+			return false
 		}
-		finish()
 		values = unpackResults(values, len(v.Names))
 		for i, name := range v.Names {
 			n := literal("", name.Pos())
@@ -642,71 +887,97 @@ func (c *census) declaration(d *ast.GenDecl, env environment) {
 			c.writeAssignment(targets[i], n, env, false)
 		}
 	}
+	return true
 }
-func (c *census) block(b *ast.BlockStmt, env environment) {
-	if b != nil {
-		for _, s := range b.List {
-			c.stmt(s, env)
-			switch branch := s.(type) {
-			case *ast.BranchStmt:
-				if branch.Tok != token.GOTO {
-					return
-				}
-			case *ast.ReturnStmt:
-				if !c.jump.IsValid() {
-					return
-				}
+
+// joinExits replaces only bindings visible at entry. With a single exit the
+// original node identity is preserved, including live loop dependencies.
+func joinExits(env *environment, exits paths) {
+	if len(exits) == 0 {
+		return
+	}
+	// Only continuing paths contribute recovery boundaries. Each path
+	// may have replaced the entry boundary with a nearer handler.
+	var continuation environment
+	for _, exit := range exits {
+		continuation.includeRecoveries(exit)
+	}
+	env.recoveryExits = continuation.recoveryExits
+	for obj := range env.bindings {
+		var merged *node
+		for _, exit := range exits {
+			if n := exit.bindings[obj]; merged == nil {
+				merged = n
+			} else if merged != n {
+				merged = join(merged, n)
 			}
 		}
+		env.bindings[obj] = merged
 	}
 }
-func (c *census) stmt(s ast.Stmt, env environment) {
+
+func (c *census) block(b *ast.BlockStmt, env *environment) bool {
+	for _, s := range b.List {
+		if !c.stmt(s, env) && !c.jump.IsValid() {
+			return false
+		}
+	}
+	return true
+}
+
+// stmt reports whether control can reach the following statement.
+func (c *census) stmt(s ast.Stmt, env *environment) bool {
 	switch s := s.(type) {
 	case *ast.BlockStmt:
-		c.block(s, env)
+		return c.block(s, env)
 	case *ast.DeclStmt:
 		if d, ok := s.Decl.(*ast.GenDecl); ok {
-			c.declaration(d, env)
+			return c.declaration(d, env)
 		}
 	case *ast.AssignStmt:
 		// Resolve every destination and RHS before applying any write. A later
 		// operand must not see a local replaced by an earlier assignment.
-		finish := c.beginOperands()
-		targets := c.assignmentTargets(s.Lhs, env)
-		values := make([]*node, len(s.Rhs))
-		for i, rhs := range s.Rhs {
-			values[i] = c.expr(rhs, env)
+		targets, values := c.assignmentOperands(s.Lhs, s.Rhs, env)
+		if targets == nil {
+			return false
 		}
-		finish()
 		c.writeAssignments(targets, values, env, s.Tok != token.ASSIGN && s.Tok != token.DEFINE)
 	case *ast.ExprStmt:
-		c.statementOperands(env, s.X)
+		return c.statementOperands(env, s.X)
 	case *ast.ReturnStmt:
 		finish := c.beginOperands()
-		returned := make([]*node, len(s.Results))
-		for i, result := range s.Results {
-			returned[i] = c.expr(result, env)
-		}
+		returned := c.operandValues(s.Results, env)
 		finish()
-		c.keepReturnedCallables(s, returned, env)
-	case *ast.IfStmt:
-		c.stmt(s.Init, env)
-		c.statementOperands(env, s.Cond)
-		yes, no := copyEnv(env), copyEnv(env)
-		c.block(s.Body, yes)
-		c.stmt(s.Else, no)
-		// Each lexical object is distinct, so a shadow cannot replace an outer
-		// variable. Join only the two outcomes, not the pre-branch value.
-		for key := range env {
-			env[key] = join(yes[key], no[key])
+		if returned == nil {
+			return false
 		}
+		c.keepReturnedCallables(s, returned, env)
+		if c.returnExits != nil {
+			*c.returnExits = append(*c.returnExits, copyEnv(env))
+		}
+		return false
+	case *ast.IfStmt:
+		if !c.stmt(s.Init, env) || !c.statementOperands(env, s.Cond) {
+			return false
+		}
+		yes, no := copyEnv(env), copyEnv(env)
+		var exits paths
+		if c.block(s.Body, yes) || c.jump.IsValid() {
+			exits = append(exits, yes)
+		}
+		if c.stmt(s.Else, no) || c.jump.IsValid() {
+			exits = append(exits, no)
+		}
+		joinExits(env, exits)
+		return len(exits) > 0
 	case *ast.SwitchStmt:
-		c.stmt(s.Init, env)
-		c.statementOperands(env, s.Tag)
-		var branches []environment
+		if !c.stmt(s.Init, env) || !c.statementOperands(env, s.Tag) {
+			return false
+		}
+		var branches paths
 		c.breakExits = append(c.breakExits, &branches)
 		hasDefault := false
-		var fall environment
+		var fall *environment
 		for _, item := range s.Body.List {
 			cl := item.(*ast.CaseClause)
 			branch := copyEnv(env)
@@ -718,25 +989,22 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 				hasDefault = true
 			}
 			c.statementOperands(branch, cl.List...)
-			c.block(&ast.BlockStmt{List: cl.Body}, branch)
+			continues := c.block(&ast.BlockStmt{List: cl.Body}, branch)
 			if len(cl.Body) > 0 {
 				if last, ok := cl.Body[len(cl.Body)-1].(*ast.BranchStmt); ok && last.Tok == token.FALLTHROUGH {
 					fall = branch
 				}
 			}
-			branches = append(branches, branch)
+			if continues {
+				branches = append(branches, branch)
+			}
 		}
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 		if !hasDefault {
 			branches = append(branches, copyEnv(env))
 		}
-		for key := range env {
-			var values []*node
-			for _, branch := range branches {
-				values = append(values, branch[key])
-			}
-			env[key] = join(values...)
-		}
+		joinExits(env, branches)
+		return len(branches) > 0
 	case *ast.BranchStmt:
 		if s.Tok == token.BREAK && len(c.breakExits) > 0 {
 			exits := c.breakExits[len(c.breakExits)-1]
@@ -746,12 +1014,15 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 			continues := c.loopContinues[len(c.loopContinues)-1]
 			*continues = append(*continues, copyEnv(env))
 		}
+		return s.Tok == token.GOTO
 	case *ast.RangeStmt:
-		c.statementOperands(env, s.X)
+		if !c.statementOperands(env, s.X) {
+			return false
+		}
 		branch, headers := loopEnv(env)
-		var continues []environment
+		var continues paths
 		c.loopContinues = append(c.loopContinues, &continues)
-		var exits []environment
+		exits := paths{headers}
 		c.breakExits = append(c.breakExits, &exits)
 		var lhs []ast.Expr
 		if s.Key != nil {
@@ -764,68 +1035,95 @@ func (c *census) stmt(s ast.Stmt, env environment) {
 		targets := c.assignmentTargets(lhs, branch)
 		finish()
 		c.writeAssignments(targets, nil, branch, false)
-		c.block(s.Body, branch)
-		mergeEnv(branch, continues...)
-		closeLoop(env, branch, headers)
-		mergeEnv(env, exits...)
+		if targets != nil && c.block(s.Body, branch) {
+			continues = append(continues, branch)
+		}
+		closeLoop(headers, continues)
+		joinExits(env, exits)
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 		c.loopContinues = c.loopContinues[:len(c.loopContinues)-1]
 	case *ast.ForStmt:
-		c.stmt(s.Init, env)
+		if !c.stmt(s.Init, env) {
+			return false
+		}
 		branch, headers := loopEnv(env)
-		c.statementOperands(branch, s.Cond)
-		var continues []environment
+		if !c.statementOperands(branch, s.Cond) {
+			return false
+		}
+		var continues paths
 		c.loopContinues = append(c.loopContinues, &continues)
-		var exits []environment
+		var exits paths
 		c.breakExits = append(c.breakExits, &exits)
-		c.block(s.Body, branch)
-		// A continue executes this loop's post statement before its back edge.
-		// Restore saved values even if the continuing path overwrote them.
-		mergeEnv(branch, continues...)
-		c.stmt(s.Post, branch)
-		closeLoop(env, branch, headers)
-		mergeEnv(env, exits...)
+		if s.Cond != nil {
+			exits = append(exits, copyEnv(branch))
+		}
+		if c.block(s.Body, branch) {
+			continues = append(continues, branch)
+		}
+		// Only a continuing path runs the post statement and reaches the header.
+		if len(continues) > 0 {
+			joinExits(branch, continues)
+			if c.stmt(s.Post, branch) {
+				closeLoop(headers, paths{branch})
+			}
+		}
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
 		c.loopContinues = c.loopContinues[:len(c.loopContinues)-1]
+		joinExits(env, exits)
+		return len(exits) > 0
 	case *ast.TypeSwitchStmt:
-		var exits []environment
-		c.breakExits = append(c.breakExits, &exits)
-		c.stmt(s.Init, env)
-		c.stmt(s.Assign, env)
-		for _, item := range s.Body.List {
-			branch := copyEnv(env)
-			for _, stmt := range item.(*ast.CaseClause).Body {
-				c.stmt(stmt, branch)
-			}
-			mergeEnv(env, branch)
+		if !c.stmt(s.Init, env) || !c.stmt(s.Assign, env) {
+			return false
 		}
-		mergeEnv(env, exits...)
+		var exits paths
+		c.breakExits = append(c.breakExits, &exits)
+		hasDefault := false
+		for _, item := range s.Body.List {
+			cl := item.(*ast.CaseClause)
+			branch := copyEnv(env)
+			hasDefault = hasDefault || len(cl.List) == 0
+			if c.block(&ast.BlockStmt{List: cl.Body}, branch) {
+				exits = append(exits, branch)
+			}
+		}
 		c.breakExits = c.breakExits[:len(c.breakExits)-1]
+		if !hasDefault {
+			exits = append(exits, copyEnv(env))
+		}
+		joinExits(env, exits)
+		return len(exits) > 0
 	case *ast.SelectStmt:
-		var exits []environment
-		c.breakExits = append(c.breakExits, &exits)
-		for _, item := range s.Body.List {
-			cl := item.(*ast.CommClause)
-			branch := copyEnv(env)
-			c.stmt(cl.Comm, branch)
-			for _, stmt := range cl.Body {
-				c.stmt(stmt, branch)
-			}
-			mergeEnv(env, branch)
-		}
-		mergeEnv(env, exits...)
-		c.breakExits = c.breakExits[:len(c.breakExits)-1]
+		return c.selectStmt(s, env)
 	case *ast.GoStmt:
-		c.expr(s.Call, env)
+		return c.call(s.Call, env, false) != nil
 	case *ast.DeferStmt:
-		c.expr(s.Call, env)
+		if c.call(s.Call, env, false) == nil {
+			return false
+		}
+		if c.returnExits == nil {
+			break
+		}
+		outcome := c.deferredRecovery(s.Call.Fun)
+		if outcome == recovered && c.jump.IsValid() {
+			// An untracked jump can skip registration.
+			outcome = maybeRecovered
+		}
+		switch outcome {
+		case recovered:
+			env.recoveryExits = []*paths{c.returnExits}
+		case maybeRecovered:
+			if !slices.Contains(env.recoveryExits, c.returnExits) {
+				env.recoveryExits = append(env.recoveryExits, c.returnExits)
+			}
+		}
 	case *ast.SendStmt:
-		c.statementOperands(env, s.Chan, s.Value)
+		return c.statementOperands(env, s.Chan, s.Value)
 	case *ast.IncDecStmt:
-		c.assign(s.X, unknown(s.Pos()), env, true)
+		return c.assign(s.X, unknown(s.Pos()), env, true)
 	case *ast.LabeledStmt:
-		c.stmt(s.Stmt, env)
+		return c.stmt(s.Stmt, env)
 	}
+	return true
 }
 
 func (c *census) operandShapes(call invocation) []*types.Signature {
@@ -946,7 +1244,7 @@ func callResults(pos token.Pos, t types.Type) (*node, []*node) {
 	return &node{slots: slots}, callables
 }
 
-func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env environment) {
+func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env *environment) {
 	if c.current == nil {
 		return
 	}
@@ -955,7 +1253,7 @@ func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env 
 	if len(ret.Results) == 0 {
 		values = make([]*node, results.Len())
 		for i := 0; i < results.Len(); i++ {
-			values[i] = env[results.At(i)]
+			values[i] = env.bindings[results.At(i)]
 		}
 	}
 	positioned := unpackResults(values, results.Len())
@@ -977,11 +1275,21 @@ func (c *census) keepReturnedCallables(ret *ast.ReturnStmt, values []*node, env 
 	}
 }
 
-func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, outer environment) {
+func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, env *environment, exits *paths) {
 	key := callable{signature: sig}
 	c.callShapes[key] = nil
 	if sig.TypeParams().Len() == 0 && sig.RecvTypeParams().Len() == 0 {
 		c.callShapes[key] = []*types.Signature{sig}
+	}
+	// An ordinary read inside this function is ordered with respect to other
+	// calls in its caller. Only binding changes flow back to caller operands.
+	previousEffects := c.operandEffects
+	c.operandEffects = nil
+	previousReturns := c.returnExits
+	c.returnExits = exits
+	if exits == nil {
+		// A separately analyzed callback does not unwind the current call.
+		env.recoveryExits = nil
 	}
 	previousJump, previousLoops, previousExits, previousFn := c.jump, c.loopContinues, c.breakExits, c.current
 	defer func() {
@@ -989,41 +1297,61 @@ func (c *census) functionBody(body *ast.BlockStmt, sig *types.Signature, outer e
 		c.loopContinues = previousLoops
 		c.breakExits = previousExits
 		c.current = previousFn
+		c.returnExits = previousReturns
+		c.operandEffects = previousEffects
 	}()
 	c.jump = token.NoPos
 	c.loopContinues = nil
 	c.breakExits = nil
 	c.current = sig
+	hasSelect := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
+		}
+		if _, ok := n.(*ast.SelectStmt); ok {
+			hasSelect = true
 		}
 		if branch, ok := n.(*ast.BranchStmt); ok && (branch.Tok == token.GOTO || branch.Label != nil) {
 			c.jump = branch.Pos()
 		}
 		return true
 	})
-	env := copyEnv(outer)
+	if hasSelect {
+		c.indexSelectCalls(body)
+	}
 	for i := 0; i < sig.Params().Len(); i++ {
 		p := sig.Params().At(i)
-		env[p] = c.params[p]
+		if env.bindings[p] == nil {
+			env.bindings[p] = c.params[p]
+		}
 	}
-	c.block(body, env)
+	for result := range sig.Results().Variables() {
+		if result.Name() != "" && isString(result.Type()) {
+			env.bindings[result] = literal("", result.Pos())
+		} else if result.Name() != "" && isFunction(result.Type()) {
+			env.bindings[result] = unknown(result.Pos())
+		}
+	}
+	if c.block(body, env) && exits != nil {
+		*exits = append(*exits, env)
+	}
 }
 
 // A loop header joins entry and back-edge values. Emissions inside the body
 // therefore include later iterations, not just the first lexical traversal.
-func loopEnv(env environment) (environment, environment) {
-	branch, headers := environment{}, environment{}
-	for key, v := range env {
-		headers[key] = join(v)
-		branch[key] = headers[key]
+func loopEnv(env *environment) (*environment, *environment) {
+	headers := copyEnv(env)
+	for key, v := range headers.bindings {
+		headers.bindings[key] = join(v)
 	}
-	return branch, headers
+	return copyEnv(headers), headers
 }
-func closeLoop(env, branch, headers environment) {
-	for key, header := range headers {
-		header.edges = append(header.edges, branch[key])
-		env[key] = join(header, branch[key])
+func closeLoop(headers *environment, backEdges paths) {
+	for _, back := range backEdges {
+		headers.includeRecoveries(back)
+		for key, header := range headers.bindings {
+			header.edges = append(header.edges, back.bindings[key])
+		}
 	}
 }
