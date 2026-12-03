@@ -251,7 +251,12 @@ func markdownRewriteRanges(data []byte, checkoutLinks map[string]bool) []package
 	if len(checkoutLinks) != 0 {
 		for i := range ranges {
 			r := &ranges[i]
-			if r.Kind == packageref.MarkdownDestination && checkoutLinks[string(data[r.Start:r.End])] {
+			if r.Kind != packageref.MarkdownDestination {
+				continue
+			}
+			local := strings.TrimPrefix(string(data[r.Start:r.End]), "./")
+			beforeFragment, _, _ := strings.Cut(local, "#")
+			if checkoutLinks[local] || checkoutLinks[beforeFragment] {
 				r.Kind = packageref.MarkdownOpaque
 			}
 		}

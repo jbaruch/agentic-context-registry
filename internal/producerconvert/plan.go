@@ -323,7 +323,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if mappingErr == nil {
 		directories.skills = original.Artifacts.Skills
 		if len(directories.skills) != 0 {
-			directories.published, err = publishableDirectoryFiles(packageRoot, published)
+			directories.published, err = publishableSkillFiles(packageRoot, published)
 			if err != nil {
 				return plan, err
 			}
@@ -378,7 +378,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		files[relative], files[target] = target, target
 		inlineFiles[relative], inlineFiles[target] = target, target
 	}
-	for _, name := range published {
+	// A skill's directory and exact-file aliases require the same evidence:
+	// Git can publish the existing file, or this is a standalone package.
+	for _, name := range directories.published {
 		for _, skill := range original.Artifacts.Skills {
 			if strings.HasPrefix(name, skill.Path+"/") {
 				addFile(name, true)
@@ -543,7 +545,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			checkoutIgnore := relative == ".gitignore" && checkoutData
 			pyright := relative == "pyrightconfig.json" && checkoutData
 			var checked []sourceSpan
-			var edits []directoryEdit
+			var edits []operandEdit
 			var structuredProblem *sourceProblem
 			if pyright {
 				edits, checked, structuredProblem = directories.pyrightSelectors(content, roots)
@@ -572,8 +574,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					}
 					_, rule := declaredRules[name]
 					shippedMarkdown := rule || files[installed+relative] == name
-					if mappingErr == nil && shippedMarkdown && !notice && semanticScope(name) == "instructions" {
-						return directories.rewriteMarkdownDirectories(data, prefix, files, roots, inlineFiles, localLinks)
+					if mappingErr == nil && shippedMarkdown && !notice {
+						return directories.rewriteMarkdownPaths(data, prefix, files, roots, inlineFiles, localLinks, semanticScope(name) == "instructions")
 					}
 					return rewriteMarkdown(data, files, roots, inlineFiles, localLinks)
 				}
@@ -596,7 +598,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				if _, err := packageref.RewriteFiles(check, nil, roots); err != nil {
 					problems = append(problems, referenceProblem(err, len(header)))
 				}
-				next, _ := spliceDirectories(content, edits)
+				next, _ := spliceOperands(content, edits)
 				return next, false, problems
 			}
 			next, err := rewrite(check)

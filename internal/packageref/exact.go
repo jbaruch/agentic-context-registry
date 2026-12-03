@@ -126,18 +126,10 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 	case MarkdownOpaque:
 		return append(result, raw...), nil
 	case MarkdownDestination:
-		operand := markdownOperand(raw, roots)
-		if next, exists := files[string(operand)]; exists {
+		if next, exists := MarkdownFileDestination(raw, files, roots); exists {
 			return append(result, next...), nil
 		}
-		if fragment := bytes.IndexByte(operand, '#'); fragment > 0 {
-			path := string(operand[:fragment])
-			first, _, _ := strings.Cut(path, "/")
-			if next, exists := files[path]; exists && !strings.ContainsRune(first, ':') {
-				result = append(result, next...)
-				return append(result, operand[fragment:]...), nil
-			}
-		}
+		operand := markdownOperand(raw, roots)
 		// Keep the opaque backtick fallback unless the leading ./ identified
 		// an explicitly checkout-relative owned path.
 		if len(operand) == len(raw) && bytes.ContainsRune(raw, '`') {
@@ -228,6 +220,23 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		return nil, problems
 	}
 	return append(result, content[last:r.End]...), nil
+}
+
+// MarkdownFileDestination selects a declared file for a parser-confirmed
+// destination. A whole spelling takes precedence over a path with a fragment.
+func MarkdownFileDestination(raw []byte, files map[string]string, roots []string) (string, bool) {
+	operand := markdownOperand(raw, roots)
+	if next, exists := files[string(operand)]; exists {
+		return next, true
+	}
+	if fragment := bytes.IndexByte(operand, '#'); fragment > 0 {
+		path := string(operand[:fragment])
+		first, _, _ := strings.Cut(path, "/")
+		if next, exists := files[path]; exists && !strings.ContainsRune(first, ':') {
+			return next + string(operand[fragment:]), true
+		}
+	}
+	return "", false
 }
 
 // Normalize one checkout-relative prefix only for an owned Markdown operand.
