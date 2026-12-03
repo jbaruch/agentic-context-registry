@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,7 @@ type noticeHarness struct {
 	source *noticeSource
 	remote *dependencytest.Remote
 	probe  func(io.Writer) bool
+	env    versioncheck.Environment
 	// extra holds further versioncheck options a test adds, applied last.
 	extra []versioncheck.Option
 }
@@ -66,8 +68,6 @@ const (
 	noticeLine           = "acr 9.9.9 is available (you have 1.2.3). Upgrade: brew upgrade jbaruch/agentic-context-registry/acr\n"
 	noticeVersionOutput  = "1.2.3 (abc123)\n"
 )
-
-var noticeEnvironment = versioncheck.Environment{Executable: "/opt/homebrew/Cellar/acr/1.2.3/bin/acr"}
 
 func newNoticeHarness(t *testing.T) *noticeHarness {
 	t.Helper()
@@ -87,14 +87,28 @@ func newNoticeHarness(t *testing.T) *noticeHarness {
 		source: &noticeSource{release: dependency.Release{ID: 99, Tag: noticeLatest}},
 		remote: dependencytest.NewRemote(),
 		probe:  func(io.Writer) bool { return true },
+		env:    newNoticeHomebrewEnvironment(t),
 	}
+}
+
+func newNoticeHomebrewEnvironment(t *testing.T) versioncheck.Environment {
+	t.Helper()
+	keg := filepath.Join(t.TempDir(), "Cellar", "acr", noticeRunningVersion)
+	bin := filepath.Join(keg, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keg, "INSTALL_RECEIPT.json"), []byte(`{"source":{"tap":"jbaruch/agentic-context-registry"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return versioncheck.Environment{Executable: filepath.Join(bin, "acr")}
 }
 
 func (harness *noticeHarness) options() []versioncheck.Option {
 	options := []versioncheck.Option{
 		versioncheck.WithClock(harness.clock.Now),
 		versioncheck.WithSource(harness.source),
-		versioncheck.WithEnvironment(noticeEnvironment),
+		versioncheck.WithEnvironment(harness.env),
 		versioncheck.WithTimeout(20 * time.Millisecond),
 	}
 	if harness.probe != nil {
