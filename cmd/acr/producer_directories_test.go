@@ -470,6 +470,125 @@ func TestCleanProducerDirectoryExecutableMarkdownRuleParity(t *testing.T) {
 	}
 }
 
+func TestCleanProducerNestedRuleFallbackNativeContext(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	const selected = "packages/orbit"
+	const rule = "rules/scope.md"
+	const target = "example/renamed"
+	const local = "skills/alpha/bin/run.py"
+	const canonical = selected + "/" + local
+	const mounted = directoryMount + "/" + local
+	const ordinary = "when the value begins with 'x'"
+	const unmatched = "when the value begins with 'x"
+	const boundary = "Markdown operand does not have a native rebasing boundary; review the operand and provide its intended checkout or native path"
+	const folded = "Read prefix`cat\n@''`.\n"
+	const linked = "Read [again]($MOVED#entry).\n"
+	const mixed = "Read `$MOVED`.\n" +
+		"Read prefix``cat\n\"\"@'' --file='$CANONICAL' $MOVED``.\n" + linked
+	for _, lines := range []struct{ name, eol string }{{"lf", "\n"}, {"crlf", "\r\n"}} {
+		for _, tc := range []struct {
+			name, scope, body, operand string
+			blockedLine                int
+		}{
+			{"no-prefix", "", folded, "./" + local, 0},
+			{"ordinary-activation-mixed", ordinary, mixed, "./" + local, 0},
+			{"unmatched-activation-without-partner", unmatched, "Read prefix`cat\n@\"\"`.\n", "./" + local, 0},
+			{"activation-hides-fallback", unmatched, folded, "./" + local, 6},
+			{"activation-hides-only-fallback", unmatched, folded + linked, "./" + local, 6},
+			{"activation-hides-canonical", unmatched, folded, canonical, 6},
+			{"activation-exposes-body-quoted-fallback", unmatched, "Read 'prefix`cat\n@`'.\n", "./" + local, 0},
+			{"body-hides-fallback", "", "Read \"prefix``cat\n@``\".\n", local, 5},
+			{"body-hides-dot-fallback", "", "Read 'prefix`cat\n@`'.\n", "./" + local, 5},
+			{"body-hides-dot-fallback-with-empty-pair", "", "Read \"prefix``cat\n@''``\".\n", "./" + local, 5},
+			{"attached-first-operand", ordinary, "Read prefix`@\ncat`.\n", "./" + local, 5},
+		} {
+			t.Run(lines.name+"/"+tc.name, func(t *testing.T) {
+				eol := func(s string) string { return strings.ReplaceAll(s, "\n", lines.eol) }
+				activation := func(prose string) (header, prefix string) {
+					if prose == "" {
+						return eol("---\nalwaysApply: true\n---\n"), ""
+					}
+					return eol("---\nalwaysApply: false\napplyTo: \"src/** — " + prose + "\"\n---\n"),
+						eol("Apply this rule only under the following condition.\n\n" + prose + "\n\n")
+				}
+				body := func(operand, moved, stable string) string {
+					return eol(strings.NewReplacer("@", operand, "$MOVED", moved, "$CANONICAL", stable).Replace(tc.body))
+				}
+				header, prefix := activation(tc.scope)
+				original := header + body(tc.operand, mounted, canonical)
+				want := header + prefix + body(canonical, canonical, canonical)
+				root, source := directoryProducer(t, selected)
+				reverify2Put(t, source, rule, original, 0o644)
+				project := newJourneyProject(t, nil)
+				args := acceptanceCleanArgs(source, "https://github.com/"+target)
+				before := snapshotProjectTree(t, root)
+				rulePath := path.Join(selected, rule)
+				for _, dry := range []bool{true, false} {
+					flags := slices.Clone(args)
+					if dry {
+						flags = append(flags, "--dry-run")
+					}
+					var envelope struct{ Result producerconvert.Report }
+					if tc.blockedLine != 0 {
+						run := project.runBinary(binary, 1, flags...)
+						if err := json.Unmarshal([]byte(run.stderr), &envelope); err != nil {
+							t.Fatal(err)
+						}
+						blockers := envelope.Result.Blockers
+						if envelope.Result.Wrote || len(blockers) != 1 || blockers[0].Path != rulePath ||
+							!slices.Equal(blockers[0].Lines, []int{tc.blockedLine}) || blockers[0].Reason != boundary {
+							t.Fatalf("dry=%t: expected the boundary blocker at the original operand: %s", dry, run.stderr)
+						}
+						assertTreeUnchanged(t, before, root, "rule boundary refusal")
+						continue
+					}
+					run := project.runBinary(binary, 0, flags...)
+					if err := json.Unmarshal([]byte(run.stdout), &envelope); err != nil {
+						t.Fatal(err)
+					}
+					report := envelope.Result
+					i := slices.IndexFunc(report.Changes, func(change producerconvert.Change) bool { return change.Path == rulePath })
+					if report.Wrote == dry || i < 0 || report.Changes[i].Before != original || report.Changes[i].After != want {
+						t.Fatalf("dry=%t: expected byte-exact rule rewrite: %s", dry, run.stdout)
+					}
+					if dry {
+						assertTreeUnchanged(t, before, root, "rule preview")
+					}
+				}
+				if tc.blockedLine != 0 {
+					// Stage the would-be conversion only after proving both
+					// modes refused. The real adapters must leave the path
+					// unresolved when given precisely those rule bytes.
+					safeHeader, _ := activation(ordinary)
+					reverify2Put(t, source, rule, safeHeader+eol("# Scope\n"), 0o644)
+					project.runBinary(binary, 0, args...)
+					reverify2Put(t, source, rule, want, 0o644)
+				}
+				assertFileBody(t, source, rule, want)
+				consumer := newJourneyProject(t, nil)
+				// The shared bundle adopts the destination file's line endings.
+				writeProjectText(t, consumer.root, "AGENTS.md", eol("# Consumer\n"))
+				consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+				consumer.runBinary(binary, 0, "realize")
+				for _, render := range []struct{ file, agent string }{
+					{"AGENTS.md", ".codex"},
+					{".cursor/rules/" + nativeArtifactName(target, "scope") + ".mdc", ".cursor"},
+				} {
+					destination := nativeSkillDirectory(render.agent, target, "alpha") + "/bin/run.py"
+					operand := destination
+					if tc.blockedLine != 0 {
+						operand = canonical
+					}
+					wantNative := prefix + body(operand, destination, destination)
+					if got := readProjectText(t, consumer.root, render.file); !strings.Contains(got, wantNative) {
+						t.Errorf("%s must contain exact native rule body %q, got %q", render.file, wantNative, got)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestCleanProducerDirectoryAndFileRequirePublishableSkillFiles(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	const selected = "packages/orbit"
