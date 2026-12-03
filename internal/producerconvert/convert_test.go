@@ -1572,6 +1572,82 @@ func TestLegacyReceiptWriteBoundary(t *testing.T) {
 	}
 }
 
+func TestLegacyReceiptDirectoryRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		occupied bool
+	}{
+		{name: "vacant"},
+		{name: "occupied by an empty directory", occupied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts, _, _ := legacyReceiptFixture(t, 3)
+			before := treeAt(t, root)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live := filepath.Join(root, ReceiptPath)
+			var independent, replacement fs.FileInfo
+			report, err := plan.apply(transactionHooks{Before: func(phase, name string) error {
+				if name != ReceiptPath {
+					return nil
+				}
+				switch phase {
+				case "edit":
+					if err := os.Remove(live); err != nil {
+						return err
+					}
+					if err := os.Mkdir(live, 0o750); err != nil {
+						return err
+					}
+					put(t, root, filepath.Join(ReceiptPath, "notes.txt"), "draft notes\n", 0o640)
+					independent, err = os.Lstat(live)
+					return err
+				case "rollback":
+					if tc.occupied {
+						if err := os.Mkdir(live, 0o700); err != nil {
+							return err
+						}
+						replacement, err = os.Lstat(live)
+						return err
+					}
+				}
+				return nil
+			}})
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ReceiptPath ||
+				report.Wrote || report.Current || len(report.Changes) != 0 || len(report.Notes) != 0 {
+				t.Fatalf("changed receipt directory was not refused: %+v, %v", report, err)
+			}
+			var recovery *IncompleteRollbackError
+			where := ReceiptPath
+			if tc.occupied {
+				if !errors.As(err, &recovery) || !slices.Equal(recovery.AffectedOutputs, []string{ReceiptPath}) ||
+					recovery.BackupDirectory != filepath.Join(root, transactionPath) {
+					t.Fatalf("expected retained directory for recovery: %v", err)
+				}
+				info, statErr := os.Lstat(live)
+				if statErr != nil || replacement == nil || !os.SameFile(info, replacement) || info.Mode() != replacement.Mode() {
+					t.Fatalf("replacement directory changed: %v", statErr)
+				}
+				absent(t, root, filepath.Join(ReceiptPath, "notes.txt"))
+				where = stageName("original", 0)
+			} else {
+				if errors.As(err, &recovery) {
+					t.Fatalf("vacant destination should allow rollback: %v", err)
+				}
+				absent(t, root, transactionPath)
+			}
+			info, statErr := os.Lstat(filepath.Join(root, where))
+			if statErr != nil || independent == nil || !os.SameFile(info, independent) || info.Mode() != independent.Mode() ||
+				read(t, root, filepath.Join(where, "notes.txt")) != "draft notes\n" || !reflect.DeepEqual(before, treeAt(t, root)) {
+				t.Fatalf("directory identity, mode, contents, or conversion output changed: %v", statErr)
+			}
+		})
+	}
+}
+
 func TestLegacyReceiptInterruption(t *testing.T) {
 	// The child exits at an actual publication boundary, bypassing all defers.
 	if phase := os.Getenv("ACR_RECEIPT_INTERRUPT_PHASE"); phase != "" {

@@ -194,10 +194,15 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 				}
 			}
 			if done.moved {
-				// Link is an exclusive restore: a racing/user-created destination is never
-				// overwritten. The moved original retains its exact executable mode.
-				if e := root.Link(stageName("original", done.index), c.Path); e != nil {
-					recordFailure(c.Path, fmt.Errorf("rollback restore %s: %w", c.Path, e))
+				saved := stageName("original", done.index)
+				var e error
+				if receiptOnly {
+					e = restoreClaimedReceipt(root, saved)
+				} else {
+					e = root.Link(saved, c.Path)
+				}
+				if e != nil {
+					recordFailure(c.Path, fmt.Errorf("rollback restore %s from %s without replacing the destination: %w", c.Path, saved, e))
 				}
 			}
 		}
@@ -239,7 +244,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			savedName := stageName("original", i)
 			if receiptOnly {
 				// Verify the claimed inode, not another read of the live path.
-				// Rollback restores the claimed file without replacing a later save.
+				// Rollback restores the claimed object without replacing a later save.
 				saved, e := verifyLegacyReceipt(root, savedName, c)
 				if e != nil || !os.SameFile(originalReceipt, saved) || !preservesReceiptOwnership(saved, stagedReceiptInfo) {
 					return report, rollback(refuse("source_changed", c.Path, "receipt changed at the write boundary; rerun the dry-run"))
@@ -290,6 +295,20 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	}
 	report.Wrote = true
 	return report, nil
+}
+
+func restoreClaimedReceipt(root *os.Root, saved string) error {
+	info, err := root.Lstat(saved)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		// Directories cannot be hard linked. A normal rename could replace an
+		// empty directory, so retain the claim if an exclusive rename fails.
+		return restoreReceiptDirectory(root, path.Base(saved))
+	}
+	// Link preserves the object itself (including a symlink), not its target.
+	return root.Link(saved, ReceiptPath)
 }
 
 // Receipt deltas use POSIX modes rather than Go's high-bit chmod flags.
