@@ -1913,6 +1913,16 @@ func (fields *journalEntryFields) UnmarshalJSON(data []byte) error {
 			if !isFileTransactionRemoval(entry.Operation) {
 				return errors.New("originalRemoval is only valid for file removal")
 			}
+			// Zero is a valid device value, but it must be recorded explicitly.
+			var identity *struct {
+				Device *uint64 `json:"device"`
+			}
+			if err := json.Unmarshal(entry.OriginalRemoval, &identity); err != nil {
+				return err
+			}
+			if identity != nil && identity.Device == nil {
+				return errors.New("originalRemoval.device must be present and non-null")
+			}
 		}
 	}
 	return nil
