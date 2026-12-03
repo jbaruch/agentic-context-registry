@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
 
 type migrationGitHub struct {
@@ -649,7 +651,7 @@ func TestCoexistenceReportingReturnsUnexpectedReadErrors(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(project, "AGENTS.md"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		err := addTesslHostOwnership(project, migrate.Report{}, &migrate.MigrationReport{})
+		err := addTesslHostOwnership(project, migrate.Report{}, &ownershipBucket{})
 		if err == nil || !strings.Contains(err.Error(), "AGENTS.md") {
 			t.Fatalf("error = %v, want AGENTS.md read failure", err)
 		}
@@ -709,6 +711,55 @@ func TestUnclaimedNativeSiblingsAreNeverPlannedOrWritten(t *testing.T) {
 	}
 	assertFileBytes(t, operatorSkill, beforeSkill)
 	assertFileBytes(t, operatorRule, beforeRule)
+}
+
+func TestReportOwnershipDeduplicatesExactRecordsAndPreservesOrder(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("<!-- tessl-managed -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := migrate.PathRecord{Path: "a.txt", Reason: "z reason"}
+	second := migrate.PathRecord{Path: "a.txt", Reason: "a reason"}
+	laterPath := migrate.PathRecord{Path: "z.txt", Reason: "other path"}
+	inventory := migrate.Report{
+		Unmapped:  []migrate.PathRecord{laterPath, first, second, first},
+		Preserved: []migrate.PathRecord{laterPath, first, first, second},
+	}
+	operation := realize.Operation{Kind: realize.OperationCreate, Path: "generated.txt"}
+	result := realizeapp.Result{Plan: realize.Plan{
+		Operations: []realize.Operation{operation, operation},
+		NextLedger: realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion},
+	}}
+	report, err := newService(vendorPanicRemote{}).buildReport(context.Background(), project, inventory, nil, dependency.State{}, result, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range []struct {
+		name      string
+		got, want []migrate.OwnershipRecord
+	}{
+		{"toolOwned", report.ToolOwned, []migrate.OwnershipRecord{
+			{Path: dependency.LockFilename, Kind: "state"},
+			{Path: dependency.ProjectFilename, Kind: "state"},
+			{Path: "generated.txt", Kind: "path"},
+		}},
+		{"tesslOwned", report.TesslOwned, []migrate.OwnershipRecord{
+			{Path: "AGENTS.md", Kind: "managed-span", ID: "tessl-managed"},
+			{Path: first.Path, Kind: "path", Reason: first.Reason},
+			{Path: second.Path, Kind: "path", Reason: second.Reason},
+			{Path: "tessl.json", Kind: "manifest"},
+			{Path: laterPath.Path, Kind: "path", Reason: laterPath.Reason},
+		}},
+		{"unmanaged", report.Unmanaged, []migrate.OwnershipRecord{
+			{Path: first.Path, Kind: "fragment", Reason: first.Reason},
+			{Path: second.Path, Kind: "fragment", Reason: second.Reason},
+			{Path: laterPath.Path, Kind: "fragment", Reason: laterPath.Reason},
+		}},
+	} {
+		if !slices.Equal(bucket.got, bucket.want) {
+			t.Errorf("%s = %#v, want %#v", bucket.name, bucket.got, bucket.want)
+		}
+	}
 }
 
 func TestReportOwnershipPartitionIsExhaustive(t *testing.T) {
