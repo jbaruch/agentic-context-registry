@@ -31,6 +31,7 @@ func attachNoticeHarness(t *testing.T, project *journeyProject) *noticeHarness {
 		clock:  newJourneyClock(),
 		source: &noticeSource{release: dependency.Release{ID: 99, Tag: noticeLatest}},
 		probe:  func(io.Writer) bool { return true },
+		env:    newNoticeHomebrewEnvironment(t),
 	}
 }
 

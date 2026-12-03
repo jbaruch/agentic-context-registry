@@ -80,6 +80,19 @@ func newNoticeHarness(t *testing.T) *noticeHarness {
 	originalVersion, originalCommit := version, commit
 	version, commit = noticeRunningVersion, noticeRunningCommit
 	t.Cleanup(func() { version, commit = originalVersion, originalCommit })
+	return &noticeHarness{
+		t:      t,
+		store:  versioncheck.Store{BaseDirectory: stateHome},
+		clock:  newJourneyClock(),
+		source: &noticeSource{release: dependency.Release{ID: 99, Tag: noticeLatest}},
+		remote: dependencytest.NewRemote(),
+		probe:  func(io.Writer) bool { return true },
+		env:    newNoticeHomebrewEnvironment(t),
+	}
+}
+
+func newNoticeHomebrewEnvironment(t *testing.T) versioncheck.Environment {
+	t.Helper()
 	keg := filepath.Join(t.TempDir(), "Cellar", "acr", noticeRunningVersion)
 	bin := filepath.Join(keg, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
@@ -88,15 +101,7 @@ func newNoticeHarness(t *testing.T) *noticeHarness {
 	if err := os.WriteFile(filepath.Join(keg, "INSTALL_RECEIPT.json"), []byte(`{"source":{"tap":"jbaruch/agentic-context-registry"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &noticeHarness{
-		t:      t,
-		store:  versioncheck.Store{BaseDirectory: stateHome},
-		clock:  newJourneyClock(),
-		source: &noticeSource{release: dependency.Release{ID: 99, Tag: noticeLatest}},
-		remote: dependencytest.NewRemote(),
-		probe:  func(io.Writer) bool { return true },
-		env:    versioncheck.Environment{Executable: filepath.Join(bin, "acr")},
-	}
+	return versioncheck.Environment{Executable: filepath.Join(bin, "acr")}
 }
 
 func (harness *noticeHarness) options() []versioncheck.Option {
