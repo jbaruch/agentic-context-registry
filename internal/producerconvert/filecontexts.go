@@ -20,7 +20,17 @@ type changelogSection struct {
 	body     []byte
 	start    int
 	released bool
+	records  []sourceSpan
 	fences   []sourceSpan
+}
+
+func (s changelogSection) heading() sourceSpan {
+	return sourceSpan{s.start, s.start + bytes.IndexByte(s.body, '\n') + 1}
+}
+
+func (s changelogSection) containsRecord(span sourceSpan) bool {
+	heading := s.heading()
+	return s.released && heading.start < heading.end && heading.end <= span.start && span.end <= s.start+len(s.body)
 }
 
 type sourceProblem struct {
@@ -72,7 +82,21 @@ var stampedRelease = regexp.MustCompile(`^## ([0-9]+\.[0-9]+\.[0-9]+) — [0-9]{
 func changelogSections(data []byte, sourceVersion string) []changelogSection {
 	var sections []changelogSection
 	start, released := 0, false
-	var fences []sourceSpan
+	var records, fences []sourceSpan
+	addRecord := func(p *ast.Paragraph) {
+		if !released || len(p.Source()) != 1 {
+			return
+		}
+		pos := p.Pos()
+		start := bytes.LastIndexByte(data[:pos], '\n') + 1
+		end := len(data)
+		if i := bytes.IndexByte(data[pos:], '\n'); i >= 0 {
+			end = pos + i + 1
+		}
+		if historicalRecord.Match(data[start:end]) {
+			records = append(records, sourceSpan{start, end})
+		}
+	}
 	doc := parser.New(parser.WithExtensions(extension.NewGFMParser())).Parse(data)
 	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
 		switch block := node.(type) {
@@ -82,13 +106,24 @@ func changelogSections(data []byte, sourceVersion string) []changelogSection {
 			}
 			offset := bytes.LastIndexByte(data[:block.Pos()], '\n') + 1
 			if offset > start {
-				sections = append(sections, changelogSection{data[start:offset], start, released, fences})
+				sections = append(sections, changelogSection{data[start:offset], start, released, records, fences})
 			}
-			start, released, fences = offset, false, nil
+			start, released, records, fences = offset, false, nil, nil
 			line, _, _ := bytes.Cut(data[start:], []byte("\n"))
 			if version := stampedRelease.FindSubmatch(bytes.TrimSuffix(line, []byte("\r"))); block.HeadingKind == ast.HeadingKindATX && version != nil {
 				tag := "v" + string(version[1])
 				released = semver.IsValid(tag) && semver.Compare(tag, "v"+sourceVersion) <= 0
+			}
+		case *ast.Paragraph:
+			addRecord(block)
+		case *ast.List:
+			if block.IsOrdered() || !released {
+				continue
+			}
+			for item := block.FirstChild(); item != nil; item = item.NextSibling() {
+				if p, ok := item.FirstChild().(*ast.Paragraph); ok && p.NextSibling() == nil {
+					addRecord(p)
+				}
 			}
 		case *ast.CodeBlock:
 			lines := block.Value.Segments()
@@ -99,7 +134,7 @@ func changelogSections(data []byte, sourceVersion string) []changelogSection {
 			}
 		}
 	}
-	return append(sections, changelogSection{data[start:], start, released, fences})
+	return append(sections, changelogSection{data[start:], start, released, records, fences})
 }
 
 const archiveLabel = "Historical Tessl record — not current instructions"
@@ -115,8 +150,8 @@ func standaloneCR(data []byte) int {
 
 // Only exact replacements resolved against the original digest can authorize
 // archival treatment. A fence found in source prose is not authorization.
-func (f reviewedFile) changelogArchives(name string, original []byte, eligible bool, version string) ([]sourceSpan, []string, error) {
-	var payloads []sourceSpan
+func (f reviewedFile) changelogArchives(name string, original []byte, eligible bool, version string) ([]reviewedChangelogArchive, []string, error) {
+	var archives []reviewedChangelogArchive
 	var notes []string
 	var originalSections, reviewedSections []changelogSection
 	for _, edit := range f.origins {
@@ -125,7 +160,7 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 		if !bytes.Equal(bytes.TrimSuffix(firstLine, []byte("\r")), []byte(archiveLabel)) {
 			continue
 		}
-		fail := func(message string) ([]sourceSpan, []string, error) {
+		fail := func(message string) ([]reviewedChangelogArchive, []string, error) {
 			return nil, nil, invalidInput(name, edit.field, message)
 		}
 		if !eligible {
@@ -135,10 +170,6 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 		before := original[start:end]
 		if start != 0 && original[start-1] != '\n' || end != len(original) && original[end-1] != '\n' {
 			return fail("archive complete original lines, including their line endings")
-		}
-		released := func(section changelogSection, start, end int) bool {
-			headingEnd := bytes.IndexByte(section.body, '\n')
-			return section.released && headingEnd >= 0 && start > section.start+headingEnd && end <= section.start+len(section.body)
 		}
 		if originalSections == nil {
 			// Our line and diagnostic offsets use LF or CRLF. Markdown also
@@ -165,7 +196,7 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 			reviewedSections = changelogSections(f.content, version)
 		}
 		if !slices.ContainsFunc(originalSections, func(section changelogSection) bool {
-			return released(section, start, end)
+			return section.containsRecord(edit.before)
 		}) {
 			return fail("archive only within one stamped source release, excluding its heading")
 		}
@@ -190,12 +221,13 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 		open := edit.after.start + len(label)
 		payloadEnd := edit.after.end - len(suffix)
 		if !slices.ContainsFunc(reviewedSections, func(section changelogSection) bool {
-			return released(section, edit.after.start, edit.after.end) &&
+			return section.containsRecord(edit.after) &&
 				slices.Contains(section.fences, sourceSpan{open, payloadEnd})
 		}) {
 			return fail("the reviewed archive must form one visible text fence inside a stamped release, with no closing fence in the excerpt")
 		}
-		payloads = append(payloads, sourceSpan{edit.after.start + len(prefix), edit.after.start + len(prefix) + len(before)})
+		payload := edit.after.start + len(prefix)
+		archives = append(archives, reviewedChangelogArchive{wrapper: edit.after, payload: sourceSpan{payload, payload + len(before)}})
 		first, last := sourceLine(original, start), sourceLine(original, end-1)
 		location := fmt.Sprintf("%s:%d", name, first)
 		if first != last {
@@ -203,7 +235,7 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 		}
 		notes = append(notes, "Archived historical Tessl record at "+location+".")
 	}
-	return payloads, notes, nil
+	return archives, notes, nil
 }
 
 // Checkout Markdown uses the same structural path rewrite as installed
@@ -222,7 +254,7 @@ func rewriteMarkdown(data []byte, files map[string]string, roots []string, inlin
 	return packageref.RewriteMarkdownFiles(data, files, roots, ranges, inlineFiles)
 }
 
-func (plan *Plan) rewriteChangelog(data []byte, files map[string]string, roots []string, inlineFiles map[string]string, archives []sourceSpan) ([]byte, error) {
+func (plan *Plan) changelogCheckoutPaths() map[string]string {
 	// Checkout paths already present in the output can remain in the
 	// historical section. Do not rewrite installed mounts in release records.
 	selected := plan.options.PackageRoot
@@ -243,57 +275,86 @@ func (plan *Plan) rewriteChangelog(data []byte, files map[string]string, roots [
 			stable[name+"/"], stable[local+"/"] = name+"/", local+"/"
 		}
 	}
+	return stable
+}
+
+type changelogConversion struct {
+	version, installed         string
+	files, inlineFiles, stable map[string]string
+	roots                      []string
+}
+
+func (c changelogConversion) inspectRelease(check []byte, offset int) sourceProblem {
+	var history sourceProblem
+	// Historical raw bytes must not conceal active operations.
+	if _, problem := inspectInstructions("CHANGELOG.txt", fileState{Content: check}, false, false, false, sourceSpan{}); problem != nil {
+		problem.shift(offset)
+		problem.reason = problem.unlocatedReason
+		history.add(problem)
+	}
+	for _, match := range historicalInvocation.FindAllSubmatchIndex(check, -1) {
+		span := sourceSpan{offset + match[2], offset + match[3]}
+		if !slices.ContainsFunc(history.spans, span.touches) {
+			history.add(&sourceProblem{reason: unknownInvocation, spans: []sourceSpan{span}})
+		}
+	}
+	for _, match := range knownCommand.FindAllSubmatchIndex(check, -1) {
+		command := bytes.TrimRight(check[match[2]:match[1]], "\r\n \t")
+		if bytes.ContainsRune(command, '\n') {
+			end := offset + match[2] + len(command)
+			history.spans = append(history.spans, sourceSpan{end - 1, end})
+		}
+	}
+	if _, err := packageref.RewriteFiles(check, c.stable, c.roots); err != nil {
+		history.add(referenceProblem(err, offset))
+	}
+	return history
+}
+
+func (c changelogConversion) rewrite(data []byte, archives []reviewedChangelogArchive, automatic []automaticArchive) ([]byte, bool, error) {
 	literalData := data
-	if len(archives) != 0 {
+	if len(archives)+len(automatic) != 0 {
 		literalData = bytes.Clone(data)
-		for _, payload := range archives {
+		for _, archive := range archives {
+			payload := archive.payload
 			mask(literalData[payload.start:payload.end])
+		}
+		for _, record := range automatic {
+			mask(literalData[record.span.start:record.span.end])
 		}
 	}
 	var out bytes.Buffer
 	var history sourceProblem
-	for _, section := range changelogSections(data, plan.Report.SourceVersion) {
-		check := section.body
-		name := "CHANGELOG.md"
+	var rendered []renderedChangelogArchive
+	for _, section := range changelogSections(data, c.version) {
 		if section.released {
-			check = literalData[section.start : section.start+len(section.body)]
-			name = "CHANGELOG.txt" // Historical raw bytes must not conceal active operations.
+			problem := c.inspectRelease(literalData[section.start:section.start+len(section.body)], section.start)
+			if problem.reason != "" {
+				history.add(&problem)
+			}
+			rendered, automatic = writeChangelogRelease(&out, section, automatic, rendered)
+			continue
 		}
-		if _, problem := inspectInstructions(name, fileState{Content: check}, false, false, false, sourceSpan{}); problem != nil {
+		if _, problem := inspectInstructions("CHANGELOG.md", fileState{Content: section.body}, false, false, false, sourceSpan{}); problem != nil {
 			problem.shift(section.start)
 			problem.reason = problem.unlocatedReason
 			history.add(problem)
 		}
-		if section.released {
-			for _, match := range historicalInvocation.FindAllSubmatchIndex(check, -1) {
-				span := sourceSpan{section.start + match[2], section.start + match[3]}
-				if !slices.ContainsFunc(history.spans, span.touches) {
-					history.add(&sourceProblem{reason: unknownInvocation, spans: []sourceSpan{span}})
-				}
-			}
-			for _, match := range knownCommand.FindAllSubmatchIndex(check, -1) {
-				command := bytes.TrimRight(check[match[2]:match[1]], "\r\n \t")
-				if bytes.ContainsRune(command, '\n') {
-					end := section.start + match[2] + len(command)
-					history.spans = append(history.spans, sourceSpan{end - 1, end})
-				}
-			}
-			if _, err := packageref.RewriteFiles(check, stable, roots); err != nil {
-				history.add(referenceProblem(err, section.start))
-			}
-			out.Write(section.body)
-			continue
-		}
-		next, err := rewriteMarkdown(check, files, roots, inlineFiles, nil)
+		next, err := rewriteMarkdown(section.body, c.files, c.roots, c.inlineFiles, nil)
 		if err != nil {
 			history.add(referenceProblem(err, section.start))
+			next = section.body
 		}
 		out.Write(next)
 	}
-	if history.reason != "" {
-		return nil, &history
+	if len(automatic) != 0 || !visibleChangelogArchives(out.Bytes(), c.version, rendered) {
+		// A wrapper without the expected parsed extent cannot grant a mask.
+		return c.rewrite(data, archives, nil)
 	}
-	return out.Bytes(), nil
+	if history.reason != "" {
+		return nil, false, &history
+	}
+	return out.Bytes(), len(rendered) != 0, nil
 }
 
 func (p *sourceProblem) shift(base int) {
