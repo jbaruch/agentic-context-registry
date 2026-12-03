@@ -21,7 +21,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -51,7 +50,7 @@ var (
 	journalDirectorySync                              = syncDirectory
 	journalRename                                     = os.Rename
 	rootedJournalRename                               = (*os.Root).Rename
-	rootedJournalDirectorySync                        = (*os.File).Sync
+	rootedJournalDirectorySync                        = syncTransactionDirectory
 	rootedJournalFileWriter                           = writeFileAtomic
 	transactionWriter          operationWriter        = writeOperation
 	transactionParents         parentDirectoryCreator = ensureParentDirectories
@@ -132,14 +131,14 @@ func (err *TransactionBusyError) Error() string {
 	return fmt.Sprintf("transaction_busy: another ACR mutation holds %s", err.Path)
 }
 
-// TransactionLockUnavailableError reports a filesystem without working flock.
+// TransactionLockUnavailableError reports a claim whose lock cannot be taken.
 type TransactionLockUnavailableError struct {
 	Path string
 	Err  error
 }
 
 func (err *TransactionLockUnavailableError) Error() string {
-	return fmt.Sprintf("transaction_lock_unavailable: lock %s: %v; use a filesystem mount with working flock", err.Path, err.Err)
+	return fmt.Sprintf("transaction_lock_unavailable: lock %s: %v; %s", err.Path, err.Err, transactionLockRemedy)
 }
 
 func (err *TransactionLockUnavailableError) Unwrap() error { return err.Err }
@@ -186,13 +185,13 @@ type transactionClaimOps struct {
 	mkdir  func(*os.Root, string, os.FileMode) error
 	open   func(*os.Root, string, int, os.FileMode) (*os.File, error)
 	stat   func(*os.File) (os.FileInfo, error)
-	flock  func(int, int) error
+	lock   func(uintptr, bool) error
 	close  func(*os.File) error
 	remove func(*os.Root, string) error
 }
 
 func defaultTransactionClaimOps() transactionClaimOps {
-	return transactionClaimOps{(*os.Root).Lstat, (*os.Root).Mkdir, (*os.Root).OpenFile, (*os.File).Stat, syscall.Flock, (*os.File).Close, (*os.Root).Remove}
+	return transactionClaimOps{rootTransactionInfo, (*os.Root).Mkdir, (*os.Root).OpenFile, transactionFileInfo, setTransactionLock, (*os.File).Close, (*os.Root).Remove}
 }
 
 type transactionClaim struct {
@@ -232,7 +231,7 @@ func RecoverRootTransactions(ctx context.Context, project *os.Root) (bool, error
 }
 
 func recoverTransactionsWithOps(ctx context.Context, root *os.Root, ops *transactionClaimOps) (_ bool, err error) {
-	project, err := ClaimRootProject(root)
+	project, err := claimUnscopedProject(root)
 	if err != nil {
 		return false, err
 	}
@@ -450,6 +449,9 @@ func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *tr
 			err = errors.Join(err, claimError("close project directory", transactionLockPath, project.Close()))
 		}
 	}()
+	if err := preflightTransactionRoot(project); err != nil {
+		return nil, claimError("verify filesystem for", transactionLockPath, err)
+	}
 	claim.projectInfo, err = project.Stat(".")
 	if err != nil {
 		return nil, claimError("inspect project directory for", transactionLockPath, err)
@@ -507,7 +509,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if err != nil {
 		return claimTurnover(err), claimError("inspect bound directory", transactionDirectory, err)
 	}
-	if !os.SameFile(pinned, info) {
+	if !sameTransactionFile(pinned, info) {
 		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
 	}
 	if created {
@@ -524,7 +526,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	}
 	// O_NOFOLLOW and O_NONBLOCK refuse a symlink or FIFO substituted after
 	// lstat. Exclusive creation distinguishes our lock from a rival's.
-	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	flags := os.O_RDWR | noFollowFlags
 	create := errors.Is(err, os.ErrNotExist)
 	if create {
 		flags |= os.O_CREATE | os.O_EXCL
@@ -558,7 +560,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if !opened.Mode().IsRegular() {
 		return false, fmt.Errorf("transaction claim %s must be a regular file, not a symlink or special file", transactionLockPath)
 	}
-	if err := ops.flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := ops.lock(file.Fd(), true); err != nil {
 		// Failed flock gives no authority to retire the pathname. A later
 		// acquisition can borrow any lock left here.
 		return false, transactionLockError(transactionLockPath, err)
@@ -575,7 +577,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if err != nil {
 		return claimTurnover(err), claimError("inspect bound directory", transactionDirectory, err)
 	}
-	if !matched || !os.SameFile(named, info) {
+	if !matched || !sameTransactionFile(named, info) {
 		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
 	}
 	claim.file = file
@@ -594,7 +596,7 @@ func (claim *transactionClaim) verifyProject() error {
 
 func verifyProjectBinding(root *os.Root, held os.FileInfo, operation, guidance string) error {
 	info, err := os.Stat(root.Name())
-	if err == nil && os.SameFile(info, held) {
+	if err == nil && sameTransactionFile(info, held) {
 		return nil
 	}
 	if err == nil {
@@ -664,13 +666,13 @@ func (ops transactionClaimOps) matches(file *os.File, root *os.Root, filename st
 	if err != nil {
 		return false, claimError("inspect locked path", transactionLockPath, err)
 	}
-	return opened.Mode().IsRegular() && current.Mode().IsRegular() && os.SameFile(opened, current), nil
+	return opened.Mode().IsRegular() && current.Mode().IsRegular() && sameTransactionFile(opened, current), nil
 }
 
 func (ops transactionClaimOps) dispose(file *os.File, locked bool) error {
 	var unlockErr, closeErr error
 	if locked {
-		if err := ops.flock(int(file.Fd()), syscall.LOCK_UN); err != nil {
+		if err := ops.lock(file.Fd(), false); err != nil {
 			unlockErr = claimError("unlock", transactionLockPath, err)
 		}
 	}
@@ -693,7 +695,7 @@ func (claim *transactionClaim) removeEmptyDirectory(relative string, expected os
 	if err != nil {
 		return claimError("inspect directory before removal", relative, err)
 	}
-	if !os.SameFile(info, expected) {
+	if !sameTransactionFile(info, expected) {
 		return nil
 	}
 	err = claim.ops.remove(claim.project, relative)
@@ -934,6 +936,9 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	if err != nil {
 		return err
 	}
+	if err := preflightRecoveryPaths(owner.project, manifest); err != nil {
+		return &RecoveryConflictError{ID: id, Detail: err.Error()}
+	}
 	layout, err := owner.acquireJournalExclusion(ctx, manifest)
 	if err != nil {
 		return err
@@ -1093,10 +1098,22 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 				removedState, inspectErr := snapshotJournalFile(journalRoot, item.entry.RemovedImage)
 				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget {
 					removedTarget := path.Join(transactionDirectory, id, item.entry.RemovedImage)
-					if err := fileTransactionRename(projectRoot, removedTarget, target); err != nil {
-						return fmt.Errorf("restore staged removal %s: %w", diagnostic.Token(target), diagnostic.FilesystemCause(err))
+					inspectErr = fileTransactionRename(projectRoot, removedTarget, target)
+					if inspectErr == nil {
+						continue
 					}
-					continue
+					// Keep a usable staged object for retry, even where recovery
+					// could reconstruct a missing object from the before-image.
+					if allowsReconstructedRemoval {
+						return fmt.Errorf("restore staged removal %s: %w", diagnostic.Token(target), diagnostic.FilesystemCause(inspectErr))
+					}
+				}
+				if !allowsReconstructedRemoval {
+					if inspectErr == nil {
+						inspectErr = errors.New("the moved file no longer matches the journal")
+					}
+					cause := diagnostic.FilesystemCause(inspectErr)
+					return &RecoveryConflictError{ID: id, cause: cause, Detail: fmt.Sprintf("cannot restore the original Windows file and ACL for %s: %v; preserve the journal and restore access to its original removed-file image", diagnostic.Token(target), cause)}
 				}
 			}
 			if item.entry.SymlinkTarget != "" {
@@ -1167,36 +1184,6 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	return retireJournal(owner, id)
 }
 
-// Prepare the link beside its destination so a failed mode change leaves the
-// recorded after-state available for the next recovery attempt.
-func restoreJournalSymlink(root *os.Root, entry journalEntry) error {
-	dir, err := root.Open(path.Dir(entry.Path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	fd := int(dir.Fd())
-	temp, err := transactionTemporaryName(".")
-	if err != nil {
-		return err
-	}
-	if err := unix.Symlinkat(entry.SymlinkTarget, fd, temp); err != nil {
-		return err
-	}
-	defer unix.Unlinkat(fd, temp, 0)
-	var info unix.Stat_t
-	if err := unix.Fstatat(fd, temp, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return err
-	}
-	// Linux normally creates fixed-mode 0777 symlinks. macOS honors umask.
-	if uint32(info.Mode)&0o777 != entry.BeforeMode {
-		if err := unix.Fchmodat(fd, temp, entry.BeforeMode, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return fmt.Errorf("set recorded symlink mode: %w", err)
-		}
-	}
-	return unix.Renameat(fd, temp, fd, path.Base(entry.Path))
-}
-
 func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
 	if err := owner.verifyProject(); err != nil {
 		return err
@@ -1252,6 +1239,9 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 				return err
 			}
 		}
+	}
+	if err := preflightPlanMutations(mutations); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1541,6 +1531,9 @@ func (owner *transactionClaim) publishJournal(ctx context.Context, idGenerator f
 	if err := owner.verifyProject(); err != nil {
 		return "", err
 	}
+	if err := syncClaimAncestors(owner.project); err != nil {
+		return "", WrapProjectAccessError("sync transaction ancestors", err)
+	}
 	stage := ".staging-" + id
 	relative := path.Join(transactionDirectory, stage)
 	if err := owner.directory.Mkdir(stage, 0o700); err != nil {
@@ -1648,14 +1641,6 @@ func writeRootJournal(root *os.Root, manifest journalManifest) error {
 	return nil
 }
 
-func filesystemIdentity(info os.FileInfo) (uint64, uint64, bool) {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, 0, false
-	}
-	return uint64(stat.Dev), uint64(stat.Ino), true
-}
-
 func loadJournal(projectDirectory, id string) (journalManifest, error) {
 	filename := filepath.Join(projectDirectory, filepath.FromSlash(path.Join(transactionDirectory, id, journalManifestFilename)))
 	return loadJournalAt(filename, id)
@@ -1672,14 +1657,14 @@ func loadRootJournal(root *os.Root, id, name string) (journalManifest, error) {
 }
 
 func readRootJournalFile(root *os.Root, filename string) ([]byte, error) {
-	info, err := root.Lstat(filename)
+	info, err := rootTransactionInfo(root, filename)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o444 == 0 {
 		return nil, fs.ErrPermission
 	}
-	return root.ReadFile(filename)
+	return readPrivateJournalFile(root, filename)
 }
 
 func decodeJournal(id, name string, data []byte, err error) (journalManifest, error) {

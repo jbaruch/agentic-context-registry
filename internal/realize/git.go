@@ -212,7 +212,7 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 	if bytes.Equal(snapshot.content, updated) {
 		return ledger, nil, note, nil
 	}
-	mode := uint32(0o644)
+	mode := uint32(defaultExcludeMode)
 	if snapshot.exists {
 		mode = uint32(snapshot.mode.Perm())
 	}
@@ -232,7 +232,7 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 
 func newInspectionGitCommand(ctx context.Context, root string, args ...string) (*exec.Cmd, context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(ctx, gitInspectionTimeout)
-	command := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	command := exec.CommandContext(ctx, inspectionGitExecutable, append([]string{"-C", root}, args...)...)
 	return command, ctx, cancel
 }
 
@@ -243,23 +243,12 @@ func runInspectionGit(ctx context.Context, root, action string, args ...string) 
 }
 
 func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action string) ([]byte, error) {
-	return runInspectionGitCommand(ctx, command, action, func(stdout, stderr *os.File, _ <-chan struct{}) error {
-		deadline := time.Now().Add(time.Second)
-		return errors.Join(stdout.SetReadDeadline(deadline), stderr.SetReadDeadline(deadline))
-	})
+	return runInspectionGitCommand(ctx, command, action, setInspectionPipeDeadlines)
 }
 
 func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action string, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, error) {
 	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
-	// Git can fork an fsmonitor hook that inherits the output pipes.
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	configureInspectionGit(command)
 	output, err := inspectionGitOutput(ctx, command, drain)
 	if err == nil {
 		return output, nil
@@ -323,13 +312,13 @@ func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdo
 	if err := drain(stdout, stderr, diagnosticReady); err != nil {
 		pipeErr = errors.Join(pipeErr, err, stdout.Close(), stderr.Close())
 	}
-	readErr := errors.Join(<-outDone, <-errDone)
+	readErr := readInspectionPipes(ctx, stdout, stderr, outDone, errDone)
 	stopped := stop()
 	ctxErr := ctx.Err()
-	timedOut := errors.Is(readErr, os.ErrDeadlineExceeded)
-	if timedOut {
+	if errors.Is(readErr, os.ErrDeadlineExceeded) {
 		readErr = exec.ErrWaitDelay
 	}
+	timedOut := errors.Is(readErr, exec.ErrWaitDelay)
 	var killErr error
 	if !stopped {
 		killErr = <-killed

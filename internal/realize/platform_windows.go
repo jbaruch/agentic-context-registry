@@ -1,0 +1,537 @@
+package realize
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+	"unsafe"
+)
+
+const (
+	noFollowFlags         = syscall.FILE_FLAG_OPEN_REPARSE_POINT
+	syncFileAccess        = os.O_RDWR
+	defaultExcludeMode    = 0o666
+	transactionLockRemedy = "use a supported Unix host for project commands"
+)
+
+var (
+	kernel32      = syscall.NewLazyDLL("kernel32.dll")
+	getFileInfo   = kernel32.NewProc("GetFileInformationByHandleEx")
+	getFinalPath  = kernel32.NewProc("GetFinalPathNameByHandleW")
+	getDriveType  = kernel32.NewProc("GetDriveTypeW")
+	getVolumeInfo = kernel32.NewProc("GetVolumeInformationByHandleW")
+	reopenFile    = kernel32.NewProc("ReOpenFile")
+	lockFileEx    = kernel32.NewProc("LockFileEx")
+	unlockFileEx  = kernel32.NewProc("UnlockFileEx")
+)
+
+type windowsFileInfo struct {
+	os.FileInfo
+	device, inode uint64
+	change        int64
+	mode          os.FileMode
+}
+
+func (info windowsFileInfo) Mode() os.FileMode { return info.mode }
+
+func filesystemIdentity(info os.FileInfo) (uint64, uint64, bool) {
+	stat, ok := info.(windowsFileInfo)
+	return stat.device, stat.inode, ok && stat.inode != 0
+}
+
+func fileChangeTime(info os.FileInfo) int64 {
+	stat, _ := info.(windowsFileInfo)
+	return stat.change
+}
+
+func sameTransactionFile(a, b os.FileInfo) bool {
+	if info, ok := a.(windowsFileInfo); ok {
+		a = info.FileInfo
+	}
+	if info, ok := b.(windowsFileInfo); ok {
+		b = info.FileInfo
+	}
+	return os.SameFile(a, b)
+}
+
+func transactionFileInfo(file *os.File) (os.FileInfo, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	var id syscall.ByHandleFileInformation
+	if err := syscall.GetFileInformationByHandle(syscall.Handle(file.Fd()), &id); err != nil {
+		return nil, err
+	}
+	if id.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return nil, errors.New("Windows reparse points are not supported by the transaction")
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return nil, errors.New("Windows transaction objects must be regular files or directories")
+	}
+	// FILE_BASIC_INFO contains creation, access, last-write and change time
+	// in that order. Keep the NTFS change stamp in its native tick units.
+	var basic struct {
+		Creation, Access, Write, Change int64
+		Attributes                      uint32
+		_                               uint32
+	}
+	ok, _, err := getFileInfo.Call(file.Fd(), 0, uintptr(unsafe.Pointer(&basic)), unsafe.Sizeof(basic))
+	if ok == 0 {
+		return nil, fmt.Errorf("query Windows file change time: %w", err)
+	}
+	inode := uint64(id.FileIndexHigh)<<32 | uint64(id.FileIndexLow)
+	if inode == 0 || basic.Change == 0 {
+		return nil, errors.New("Windows filesystem did not supply a file identity and change stamp")
+	}
+	mode := info.Mode()
+	if mode.IsRegular() {
+		private, err := isWindowsPrivate(file)
+		if err != nil {
+			return nil, err
+		}
+		if private {
+			mode = mode&^0o777 | mode.Perm()&0o600
+		}
+	}
+	return windowsFileInfo{info, uint64(id.VolumeSerialNumber), inode, basic.Change, mode}, nil
+}
+
+func rootTransactionInfo(root *os.Root, name string) (_ os.FileInfo, err error) {
+	file, err := openRegular(root, name, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	return transactionFileInfo(file)
+}
+
+func namedTransactionInfo(name string, _ bool) (_ os.FileInfo, err error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|noFollowFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	if err := verifyWindowsName(file, name); err != nil {
+		return nil, err
+	}
+	return transactionFileInfo(file)
+}
+
+func openRegular(root *os.Root, name string, access int) (*os.File, error) {
+	if err := validateNativePath(name); err != nil {
+		return nil, err
+	}
+	file, err := root.OpenFile(name, access|noFollowFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyWindowsName(file, filepath.Join(root.Name(), name)); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
+
+func verifyWindowsName(file *os.File, expected string) error {
+	abs, err := filepath.Abs(expected)
+	if err != nil {
+		return err
+	}
+	var buffer [32768]uint16
+	size, _, callErr := getFinalPath.Call(file.Fd(), uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)), 0)
+	if size == 0 || size >= uintptr(len(buffer)) {
+		return fmt.Errorf("verify canonical Windows name %q: %w", expected, callErr)
+	}
+	actual := strings.TrimPrefix(syscall.UTF16ToString(buffer[:size]), `\\?\`)
+	if len(abs) < 3 || abs[1] != ':' || len(actual) < 3 || !strings.EqualFold(actual[:2], abs[:2]) || actual[2:] != abs[2:] {
+		return fmt.Errorf("Windows transaction path %q is not its exact local disk spelling; use the on-disk name", expected)
+	}
+	return nil
+}
+
+func validateNativePath(name string) error {
+	if !utf8.ValidString(name) {
+		return fmt.Errorf("Windows transaction path %q is not valid UTF-8", name)
+	}
+	for component := range strings.SplitSeq(name, "/") {
+		if name == "." {
+			return nil
+		}
+		if !filepath.IsLocal(component) || strings.ContainsAny(component, `<>:"\|?*`) || strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
+			return fmt.Errorf("Windows transaction path %q contains an unsupported component %q", name, component)
+		}
+	}
+	return nil
+}
+
+func nativePathKey(path string) string { return strings.ToUpper(path) }
+
+func setTransactionLock(fd uintptr, acquire bool) error {
+	var offset syscall.Overlapped
+	var ok uintptr
+	var err error
+	if acquire {
+		const exclusiveNonblocking = 3 // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
+		ok, _, err = lockFileEx.Call(fd, exclusiveNonblocking, 0, 1, 0, uintptr(unsafe.Pointer(&offset)))
+	} else {
+		ok, _, err = unlockFileEx.Call(fd, 0, 1, 0, uintptr(unsafe.Pointer(&offset)))
+	}
+	if ok == 0 {
+		return err
+	}
+	return nil
+}
+
+func isTransactionLockBusy(err error) bool {
+	return errors.Is(err, syscall.Errno(33)) // ERROR_LOCK_VIOLATION
+}
+
+// The collected Windows transactions take the journal file lock, not a
+// directory lock. Scoped project writes must remain unavailable on Windows.
+func claimUnscopedProject(root *os.Root) (*ProjectClaim, error) { return openProjectClaim(root) }
+
+func lockProjectDirectory(*os.File) error {
+	return fmt.Errorf("scoped project claims on Windows: %w", errors.ErrUnsupported)
+}
+
+func unlockProjectDirectory(*os.File) error { return nil }
+
+func openTransactionDirectory(root *os.Root) (*os.File, error) {
+	return openRegular(root, transactionDirectory, os.O_RDONLY)
+}
+
+func lockExclusionDirectory(root *os.Root, _ *os.File) (*os.File, error) {
+	// LockFileEx locks a range of a regular file, not a directory. Never
+	// retire this shared inode while another worktree may be opening it.
+	const name = windowsExclusionLock
+	lock, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|noFollowFlags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyWindowsName(lock, filepath.Join(root.Name(), name)); err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	info, err := transactionFileInfo(lock)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(errors.New("shared exclusion claim must be a regular Windows file"), lock.Close())
+	}
+	if err := setTransactionLock(lock.Fd(), true); err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	current, err := rootTransactionInfo(root, name)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	if !sameTransactionFile(info, current) {
+		return nil, errors.Join(errTransactionClaimChanged, lock.Close())
+	}
+	return lock, nil
+}
+
+func reopenTransactionHandle(file *os.File, access uint32) (syscall.Handle, error) {
+	handle, _, err := reopenFile.Call(file.Fd(), uintptr(access),
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, syscall.FILE_FLAG_BACKUP_SEMANTICS)
+	if syscall.Handle(handle) == syscall.InvalidHandle {
+		return syscall.InvalidHandle, err
+	}
+	return syscall.Handle(handle), nil
+}
+
+func syncTransactionDirectory(dir *os.File) error {
+	if err := verifyWindowsName(dir, dir.Name()); err != nil {
+		return err
+	}
+	info, err := transactionFileInfo(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("Windows directory flush requires a real directory")
+	}
+	// FlushFileBuffers needs a write-capable handle. ReOpenFile binds it to
+	// the original directory object without reopening a mutable pathname.
+	handle, err := reopenTransactionHandle(dir, syscall.GENERIC_WRITE)
+	if err != nil {
+		return fmt.Errorf("open Windows directory for durable flush: %w", err)
+	}
+	return errors.Join(syscall.FlushFileBuffers(handle), syscall.CloseHandle(handle))
+}
+
+func configureInspectionGit(_ *exec.Cmd) {
+	// CommandContext uses Process.Kill on Windows. Only the Git leader
+	// is killed, so readInspectionPipes also bounds inherited pipe drain.
+}
+
+func checkDirectoryRemovalAccess(root *os.Root, directory string) (err error) {
+	file, err := openRegular(root, directory, os.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	const deleteChild = 0x40
+	handle, err := reopenTransactionHandle(file, deleteChild)
+	if err != nil {
+		return err
+	}
+	return syscall.CloseHandle(handle)
+}
+
+func preflightTransactionRoot(root *os.Root) (err error) {
+	dir, err := openRegular(root, ".", os.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	info, err := transactionFileInfo(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("Windows transactions require a directory root")
+	}
+	abs, err := filepath.Abs(root.Name())
+	if err != nil {
+		return err
+	}
+	drive, err := syscall.UTF16PtrFromString(filepath.VolumeName(abs) + "\\")
+	if err != nil {
+		return err
+	}
+	const driveFixed = 3
+	if kind, _, _ := getDriveType.Call(uintptr(unsafe.Pointer(drive))); kind != driveFixed {
+		return errors.New("Windows transactions require a local fixed NTFS volume")
+	}
+	var fsName [32]uint16
+	ok, _, callErr := getVolumeInfo.Call(dir.Fd(), 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&fsName[0])), uintptr(len(fsName)))
+	if ok == 0 {
+		return fmt.Errorf("identify Windows transaction filesystem: %w", callErr)
+	}
+	if syscall.UTF16ToString(fsName[:]) != "NTFS" {
+		return errors.New("Windows transactions require NTFS")
+	}
+	return syncTransactionDirectory(dir)
+}
+
+func namedTransactionStat(name string) (os.FileInfo, error) { return namedTransactionInfo(name, true) }
+func namedTransactionLstat(name string) (os.FileInfo, error) {
+	return namedTransactionInfo(name, false)
+}
+
+func syncClaimAncestors(root *os.Root) error {
+	for _, parent := range []string{".agents", "."} {
+		if err := syncRootDirectory(root, parent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func replacementIdentity(root *os.Root, name string, file *os.File) (*os.File, error) {
+	// NTFS can finalize write timestamps when the last writer closes.
+	// Keep a read-only handle to the same object across that close and
+	// across rename so the recorded generation is the installed one.
+	hold, err := openRegular(root, name, os.O_RDONLY)
+	if err != nil {
+		return file, err
+	}
+	written, err := file.Stat()
+	readOnly, readErr := hold.Stat()
+	if err := errors.Join(err, readErr); err != nil {
+		return file, errors.Join(err, hold.Close())
+	}
+	if !os.SameFile(written, readOnly) {
+		return file, errors.Join(errTransactionClaimChanged, hold.Close())
+	}
+	if err := file.Close(); err != nil {
+		return file, errors.Join(err, hold.Close())
+	}
+	return hold, nil
+}
+
+func preflightFileEdits(root *os.Root, edits []FileTransactionEdit) error {
+	paths := make([]string, 0, len(edits))
+	for _, edit := range edits {
+		if err := validateFileTransactionEdit(edit); err != nil {
+			return err
+		}
+		if edit.LinkTarget != "" {
+			return fmt.Errorf("Windows transaction cannot mutate link %q", edit.Path)
+		}
+		if edit.Operation == "splice" && !supportedWindowsMode(os.FileMode(edit.AfterMode)) {
+			return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o for %q", edit.AfterMode, edit.Path)
+		}
+		if !edit.GitExclusion {
+			paths = append(paths, edit.Path)
+		}
+	}
+	return validateWindowsTransactionPaths(root, paths)
+}
+
+func preflightEnginePaths(root *os.Root, current, applied Ledger, intents []Intent, retained []Ledger) error {
+	var paths []string
+	for _, ledger := range append([]Ledger{current, applied}, retained...) {
+		for _, target := range ledger.Targets {
+			paths = append(paths, target.Path)
+		}
+	}
+	for _, intent := range intents {
+		paths = append(paths, intent.Path)
+	}
+	for _, name := range paths {
+		if err := ValidateRealizationPath(name); err != nil {
+			return err
+		}
+		if ValidateTargetPath(name) == nil {
+			if err := ValidateTargetLocation(root, name); err != nil {
+				return err
+			}
+		}
+	}
+	return validateWindowsTransactionPaths(root, paths)
+}
+
+func preflightRecoveryPaths(root *os.Root, manifest journalManifest) error {
+	paths := make([]string, 0, len(manifest.Entries)+len(manifest.Directories))
+	for _, entry := range manifest.Entries {
+		if entry.SymlinkTarget != "" || entry.BeforeExists && !entry.AfterExists &&
+			entry.RemovedImage == "" && entry.Operation != vendorPromotion && entry.Operation != vendorRetirement && entry.Operation != vendorCleanup {
+			return fmt.Errorf("Windows recovery cannot reconstruct the original object and ACL for %q", entry.Path)
+		}
+		if !entry.GitExclusion {
+			paths = append(paths, entry.Path)
+		}
+	}
+	for _, dir := range manifest.Directories {
+		if !dir.GitExclusion {
+			paths = append(paths, dir.Path)
+		}
+	}
+	return validateWindowsTransactionPaths(root, paths)
+}
+
+func validateWindowsTransactionPaths(root *os.Root, paths []string) error {
+	seen := make(map[string]string)
+	for _, name := range paths {
+		if err := validateRelativePath(name); err != nil {
+			return err
+		}
+		top, _, _ := strings.Cut(name, "/")
+		for _, reserved := range []string{".agents", ".git", "agents.yaml"} {
+			if top != reserved && nativePathKey(top) == nativePathKey(reserved) {
+				return fmt.Errorf("Windows transaction path %q aliases protected name %q", name, reserved)
+			}
+		}
+		prefix := ""
+		for _, step := range strings.Split(name, "/") {
+			if prefix != "" {
+				prefix += "/"
+			}
+			prefix += step
+			key := nativePathKey(prefix)
+			if prior, ok := seen[key]; ok {
+				if prior != prefix {
+					return fmt.Errorf("Windows transaction paths %q and %q have conflicting native case", prior, prefix)
+				}
+				continue
+			}
+			seen[key] = prefix
+			if _, err := rootTransactionInfo(root, prefix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+const inspectionGitExecutable = "git.exe"
+
+func physicalGitDirectory(_ context.Context, name string) (string, error) {
+	// Discovery already binds this exact spelling to the held directory.
+	return filepath.Abs(name)
+}
+
+func setInspectionPipeDeadlines(_, _ *os.File, _ <-chan struct{}) error {
+	return nil // Windows os.Pipe handles do not support SetReadDeadline.
+}
+
+func readInspectionPipes(ctx context.Context, stdout, stderr *os.File, outDone, errDone <-chan error) (err error) {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for outDone != nil || errDone != nil {
+		var interrupted error
+		select {
+		case readErr := <-outDone:
+			err = errors.Join(err, readErr)
+			outDone = nil
+		case readErr := <-errDone:
+			err = errors.Join(err, readErr)
+			errDone = nil
+		case <-timer.C:
+			interrupted = exec.ErrWaitDelay
+		case <-ctx.Done():
+			interrupted = ctx.Err()
+		}
+		if interrupted != nil {
+			// Go closes Windows pipe handles with CancelIoEx. Join the
+			// readers even on timeout before accessing their buffers.
+			closeErr := errors.Join(stdout.Close(), stderr.Close())
+			if outDone != nil {
+				<-outDone
+			}
+			if errDone != nil {
+				<-errDone
+			}
+			return errors.Join(err, interrupted, closeErr)
+		}
+	}
+	return err
+}
+
+const windowsExclusionLock = "acr-exclusion-lock"
+
+func preflightGitExclusionRoot(root *os.Root) error {
+	if err := validateWindowsTransactionPaths(root, []string{gitExcludeName, gitExcludeReceipt, gitExclusionJournal, windowsExclusionLock}); err != nil {
+		return err
+	}
+	return preflightTransactionRoot(root)
+}
+
+// The existing byte-only realization-prune journal does not carry an ACL.
+// Whole-file transaction removals instead keep the original rooted object.
+const allowsReconstructedRemoval = false
+
+func restoreJournalSymlink(_ *os.Root, entry journalEntry) error {
+	// preflightRecoveryPaths normally refuses this before recovery writes.
+	return fmt.Errorf("Windows recovery cannot restore the original symbolic link and ACL for %q", entry.Path)
+}
+
+func preflightPlanMutations(mutations []preparedOperation) error {
+	for _, mutation := range mutations {
+		op := mutation.operation
+		if op.remove {
+			return fmt.Errorf("Windows realization cannot prune %q without preserving its original ACL", op.Path)
+		}
+		if !supportedWindowsMode(os.FileMode(op.Mode)) {
+			return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o for %q", op.Mode, op.Path)
+		}
+	}
+	return nil
+}
+
+func gitWorktreeFileIdentity(info os.FileInfo) (string, bool) {
+	device, inode, ok := filesystemIdentity(info)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%d:%d", device, inode), true
+}

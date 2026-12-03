@@ -61,35 +61,63 @@ func ApplyFileTransaction(projectDirectory string, edits []FileTransactionEdit) 
 
 // ApplyRootFileTransaction is ApplyFileTransaction for a checkout already
 // opened by the caller that prepared the edits.
-func ApplyRootFileTransaction(ctx context.Context, project *os.Root, edits []FileTransactionEdit) (err error) {
-	owner, err := ClaimRootProject(project)
+func ApplyRootFileTransaction(ctx context.Context, project *os.Root, edits []FileTransactionEdit) error {
+	return applyRootFileEdits(ctx, project, edits, nil, FileTransactionHooks{})
+}
+
+func applyRootFileEdits(ctx context.Context, project *os.Root, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) (err error) {
+	if err := preflightFileEdits(project, edits); err != nil {
+		return err
+	}
+	owner, err := claimUnscopedProject(project)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, owner.Close()) }()
-	claim, err := owner.claimJournal(nil)
+	claim, err := owner.claimJournal(hooks.claimOps)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
 	return recoverAndApplyFileTransaction(ctx, claim, func(*transactionClaim) ([]FileTransactionEdit, error) {
 		return edits, nil
-	}, nil, FileTransactionHooks{})
+	}, finalize, hooks)
 }
 
 // ApplyFileTransactionWithHooks applies a transaction with deterministic
 // composition boundaries; returned errors use normal journal recovery.
-func ApplyFileTransactionWithHooks(projectDirectory string, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) error {
-	return applyFileTransaction(context.Background(), projectDirectory, func(*transactionClaim) ([]FileTransactionEdit, error) {
-		return edits, nil
-	}, finalize, hooks)
+func ApplyFileTransactionWithHooks(projectDirectory string, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) (err error) {
+	project, err := OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	return applyRootFileEdits(context.Background(), project, edits, finalize, hooks)
 }
 
 // ApplyFileTransactionWithGitExclusion plans the exclusion and matching ledger
 // under the same claims held through commit or rollback. prepare builds the
 // remaining file edits from that ledger.
-func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory string, ledger Ledger, prepare func(Ledger) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) error {
-	return applyFileTransaction(ctx, projectDirectory, func(claim *transactionClaim) ([]FileTransactionEdit, error) {
+func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory string, ledger Ledger, prepare func(Ledger) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
+	project, err := OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	if err := preflightEnginePaths(project, ledger, Ledger{}, nil, nil); err != nil {
+		return err
+	}
+	owner, err := claimUnscopedProject(project)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, owner.Close()) }()
+	claim, err := owner.claimJournal(hooks.claimOps)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	return recoverAndApplyFileTransaction(ctx, claim, func(claim *transactionClaim) ([]FileTransactionEdit, error) {
 		ledger, exclusion, _, err := planGitExclusionEdit(ctx, claim.project, ledger, &claim.exclusion)
 		if err != nil {
 			return nil, err
@@ -112,7 +140,10 @@ func CommitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 }
 
 func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracking bool, edits []FileTransactionEdit, hooks FileTransactionHooks) (err error) {
-	owner, err := ClaimRootProject(project)
+	if err := preflightFileEdits(project, edits); err != nil {
+		return err
+	}
+	owner, err := claimUnscopedProject(project)
 	if err != nil {
 		return err
 	}
@@ -145,20 +176,6 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 	return applyClaimedFileTransaction(ctx, claim, edits, nil, hooks)
 }
 
-func applyFileTransaction(ctx context.Context, projectDirectory string, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
-	project, err := ClaimProject(projectDirectory)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, project.Close()) }()
-	claim, err := project.claimJournal(hooks.claimOps)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, claim.Close()) }()
-	return recoverAndApplyFileTransaction(ctx, claim, prepare, finalize, hooks)
-}
-
 func recoverAndApplyFileTransaction(ctx context.Context, claim *transactionClaim, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) error {
 	if _, err := recoverPendingTransaction(ctx, claim); err != nil {
 		return err
@@ -178,6 +195,9 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 		return err
 	}
 	root := claim.project
+	if err := preflightFileEdits(root, edits); err != nil {
+		return err
+	}
 	locate := func(edit FileTransactionEdit) (*os.Root, string) {
 		if edit.GitExclusion {
 			return claim.exclusion.root, edit.PhysicalPath
@@ -275,7 +295,7 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 				return recoverApplyFailure(claim, id, err)
 			}
 			err := fileTransactionRename(editRoot, editPath, removed)
-			if errors.Is(err, syscall.EXDEV) {
+			if allowsReconstructedRemoval && errors.Is(err, syscall.EXDEV) {
 				if verifyErr := verifyFileTransactionBeforeImage(journalRoot, index, edit); verifyErr != nil {
 					return recoverApplyFailure(claim, id, verifyErr)
 				}
@@ -402,7 +422,8 @@ func validateFileTransactionPath(filename string) error {
 	if err := validateRelativePath(filename); err != nil {
 		return err
 	}
-	if filename == ".git" || strings.HasPrefix(filename, ".git/") || filename == transactionDirectory || strings.HasPrefix(filename, transactionDirectory+"/") || filename == ".agents/vendor" || strings.HasPrefix(filename, ".agents/vendor/") {
+	key := nativePathKey(filename)
+	if key == nativePathKey(".git") || strings.HasPrefix(key, nativePathKey(".git/")) || key == nativePathKey(transactionDirectory) || strings.HasPrefix(key, nativePathKey(transactionDirectory+"/")) || key == nativePathKey(".agents/vendor") || strings.HasPrefix(key, nativePathKey(".agents/vendor/")) {
 		return fmt.Errorf("reserved path %q cannot be changed by a file transaction", filename)
 	}
 	return nil

@@ -1,0 +1,510 @@
+package realize
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestWindowsTransactionRefusesPathsBeforeClaim(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, project, "Observed.txt", "ordinary original\r\n")
+	before := treeSnapshot(t, project)
+	for _, edits := range [][]string{
+		{"C:/target.txt"}, {"Observed.TXT"}, {"NUL.txt"}, {"new.txt."},
+		{"new.txt "}, {"new.txt:stream"}, {"new/folder.txt", "New/other.txt"},
+		{".Agents/registry.lock"}, {".GIT/info/exclude"},
+	} {
+		var plan []FileTransactionEdit
+		for _, name := range edits {
+			plan = append(plan, FileTransactionEdit{
+				Path: name, Operation: "splice", BeforeAbsent: true, After: []byte("after"), AfterMode: 0o666,
+			})
+		}
+		if err := ApplyFileTransaction(project, plan); err == nil {
+			t.Fatalf("accepted native aliases or unsupported names %v", edits)
+		}
+		if after := treeSnapshot(t, project); len(after) != len(before) || after["Observed.txt"] != before["Observed.txt"] {
+			t.Fatalf("refused paths %v altered the inventory: %v", edits, after)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("path refusal created claim state: %v", err)
+	}
+}
+
+func TestWindowsNativeJunctionRefusal(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "Original/notes.txt", "unchanged")
+	command := exec.CommandContext(t.Context(), "cmd.exe", "/c", "mklink", "/J", "Alias", "Original")
+	command.Dir = dir
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("create local fixture junction: %v: %s", err, output)
+	}
+	edit := FileTransactionEdit{Path: "Alias/notes.txt", Operation: "splice", Before: []byte("unchanged"),
+		After: []byte("changed"), BeforeMode: 0o666, AfterMode: 0o666}
+	if err := ApplyFileTransaction(dir, []FileTransactionEdit{edit}); err == nil {
+		t.Fatal("transaction accepted an ordinary NTFS junction")
+	}
+	assertWindowsFixtureBytes(t, filepath.Join(dir, "Original", "notes.txt"), []byte("unchanged"))
+	if _, err := os.Lstat(filepath.Join(dir, ".agents")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("junction refusal created claim state: %v", err)
+	}
+}
+
+func TestWindowsNativePrivateJournalAndGeneration(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	claim, err := ClaimRootProject(root)
+	if claim != nil {
+		t.Fatal("scoped project claim on Windows succeeded", claim.Close())
+	}
+	if !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("scoped project claim on Windows = %v, want unsupported", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("scoped claim refusal changed the project: %v, %v", entries, err)
+	}
+	if err := preflightTransactionRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	const name = "before-image"
+	if err := writeFileAtomic(root, name, []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readRootJournalFile(root, name); err != nil || string(data) != "private" {
+		t.Fatalf("read verified private before-image: %q, %v", data, err)
+	}
+	const ordinary = "ordinary"
+	writeFile(t, dir, ordinary, "before")
+	if _, err := readRootJournalFile(root, ordinary); err == nil {
+		t.Fatal("ordinary inherited ACL supplied private journal evidence")
+	}
+	first, err := snapshotFile(root, ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wait for an ordinary clock tick before replacing bytes in place,
+	// then restore the user-visible mtime to test the NTFS change stamp.
+	time.Sleep(20 * time.Millisecond)
+	writeFile(t, dir, ordinary, "edited")
+	mtime := time.Unix(0, first.generation.Mtime)
+	if err := root.Chtimes(ordinary, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	after, err := snapshotFile(root, ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := first.generation, after.generation
+	if a.Device != b.Device || a.Inode != b.Inode || a.Size != b.Size || a.Mtime != b.Mtime || a.Ctime == b.Ctime {
+		t.Fatalf("in-place NTFS generation = %+v -> %+v", a, b)
+	}
+}
+
+func TestWindowsNativeSharingViolationRollsBack(t *testing.T) {
+	project := t.TempDir()
+	const target = "Human notes.txt"
+	writeFile(t, project, target, "original\r\n")
+	originalACL := windowsFixtureACL(t, filepath.Join(project, target))
+	name, err := syscall.UTF16PtrFromString(filepath.Join(project, target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.CloseHandle(handle)
+	edit := FileTransactionEdit{Path: target, Operation: "splice", Before: []byte("original\r\n"),
+		After: []byte("replacement\r\n"), BeforeMode: 0o666, AfterMode: 0o666}
+	if err := ApplyFileTransaction(project, []FileTransactionEdit{edit}); err == nil || !errors.Is(err, syscall.Errno(32)) {
+		t.Fatalf("wanted a native sharing violation, got %v", err)
+	}
+	assertWindowsFixtureBytes(t, filepath.Join(project, target), []byte("original\r\n"))
+	if got := windowsFixtureACL(t, filepath.Join(project, target)); got != originalACL {
+		t.Fatal("the failed replacement changed the existing owner, group or DACL")
+	}
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project); err != nil || rolledBack {
+		t.Fatalf("sharing violation left unexpected recovery work: rollback %t, err %v", rolledBack, err)
+	}
+}
+
+func TestWindowsNativeRemovalRollbackKeepsOriginalObject(t *testing.T) {
+	dir := t.TempDir()
+	const name = "ordinary.txt"
+	const id = "native-removal"
+	const journal = transactionDirectory + "/" + id
+	const removed = journal + "/removed/000000"
+	writeFile(t, dir, name, "before")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	before, err := snapshotFile(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl := windowsFixtureACL(t, filepath.Join(dir, name))
+	assertOriginal := func(location string) {
+		t.Helper()
+		got, err := snapshotFile(root, location)
+		if err != nil || !got.exists || got.generation.Inode != before.generation.Inode ||
+			got.generation.Device != before.generation.Device || !bytes.Equal(got.content, before.content) ||
+			got.mode != before.mode {
+			t.Fatalf("%s did not retain the original object: %v, %v", location, got, err)
+		}
+		if got := windowsFixtureACL(t, filepath.Join(dir, location)); got != acl {
+			t.Fatalf("%s did not retain the original owner, group and DACL", location)
+		}
+	}
+	assertMissing := func(location string) {
+		t.Helper()
+		if _, err := root.Lstat(location); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s should be absent, got %v", location, err)
+		}
+	}
+	edit := FileTransactionEdit{Path: name, Operation: "remove", Before: before.content, BeforeMode: uint32(before.mode)}
+	interrupted := errors.New("fixture stops after moving the original")
+	rename, syncDir := fileTransactionRename, rootedJournalDirectorySync
+	t.Cleanup(func() {
+		fileTransactionRename = rename
+		rootedJournalDirectorySync = syncDir
+	})
+	fileTransactionRename = func(root *os.Root, old, next string) error {
+		if old == removed {
+			return syscall.ERROR_ACCESS_DENIED
+		}
+		return rename(root, old, next)
+	}
+	hooks := FileTransactionHooks{
+		TransactionID: func() (string, error) { return id, nil },
+		AfterEdit: func(_ int, _ FileTransactionEdit) error {
+			assertMissing(name)
+			return interrupted
+		},
+	}
+	var incomplete *IncompleteRecoveryError
+	var conflict *RecoveryConflictError
+	if err := ApplyFileTransactionWithHooks(dir, []FileTransactionEdit{edit}, nil, hooks); !errors.Is(err, interrupted) ||
+		!errors.As(err, &incomplete) || !errors.As(incomplete.RecoveryErr, &conflict) ||
+		!errors.Is(incomplete.RecoveryErr, syscall.ERROR_ACCESS_DENIED) {
+		t.Fatalf("wanted an unconfirmed rollback with a staged rename failure: %v", err)
+	}
+	assertMissing(name)
+	assertOriginal(removed)
+	manifest := readFile(t, dir, journal+"/"+journalManifestFilename)
+
+	fileTransactionRename = rename
+	// A recorded byte image does not authorize creation of a different NTFS object.
+	const saved = journal + "/removed/saved"
+	if err := root.Rename(removed, saved); err != nil {
+		t.Fatal(err)
+	}
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir); rolledBack || !errors.As(err, &conflict) {
+		t.Fatalf("missing staged original: rollback %t, err %v", rolledBack, err)
+	}
+	assertMissing(name)
+	assertOriginal(saved)
+	if err := root.Rename(saved, removed); err != nil {
+		t.Fatal(err)
+	}
+
+	rootedJournalDirectorySync = func(file *os.File) error {
+		if filepath.Clean(file.Name()) == filepath.Clean(dir) {
+			return interrupted
+		}
+		return syncDir(file)
+	}
+	for range 2 {
+		if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir); rolledBack || !errors.Is(err, interrupted) {
+			t.Fatalf("failed rollback sync: rollback %t, err %v", rolledBack, err)
+		}
+		assertOriginal(name)
+		assertMissing(removed)
+		if got := readFile(t, dir, journal+"/"+journalManifestFilename); got != manifest {
+			t.Fatal("unconfirmed rollback changed the journal manifest")
+		}
+	}
+	rootedJournalDirectorySync = syncDir
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir); !rolledBack || err != nil {
+		t.Fatalf("retry after sync recovery: rollback %t, err %v", rolledBack, err)
+	}
+	assertOriginal(name)
+	assertMissing(journal)
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir); rolledBack || err != nil {
+		t.Fatalf("repeat after retirement: rollback %t, err %v", rolledBack, err)
+	}
+}
+
+func TestWindowsNativeSharedTransaction(t *testing.T) {
+	const (
+		ownerEnvironment = "ACR_TEST_WINDOWS_TRANSACTION_OWNER"
+		target           = "Live notes.txt"
+		ready            = "windows fixture owner holds published transaction"
+	)
+	ledger := Ledger{SchemaVersion: CurrentLedgerSchemaVersion,
+		Targets: []Target{{Path: "Généré notes.txt", Ownership: OwnershipGenerated}}}
+	apply := func(project string, hooks FileTransactionHooks) error {
+		return ApplyFileTransactionWithGitExclusion(t.Context(), project, ledger, func(Ledger) ([]FileTransactionEdit, error) {
+			return []FileTransactionEdit{{Path: target, Operation: "splice", Before: []byte("before\r\n"),
+				After: []byte("after\r\n"), BeforeMode: 0o666, AfterMode: 0o666}}, nil
+		}, nil, hooks)
+	}
+	if owner := os.Getenv(ownerEnvironment); owner != "" {
+		if err := apply(owner, FileTransactionHooks{AfterEdit: func(_ int, edit FileTransactionEdit) error {
+			if edit.Path == target {
+				fmt.Println(ready)
+				<-t.Context().Done()
+			}
+			return nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("fixture owner exited before being terminated")
+	}
+
+	dir := t.TempDir()
+	repo, owner, sibling := filepath.Join(dir, "Git dépôt"), filepath.Join(dir, "First owner"), filepath.Join(dir, "Second sibling")
+	gitPath, err := exec.LookPath("git.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(root string, args ...string) string {
+		t.Helper()
+		command := exec.CommandContext(t.Context(), gitPath, append([]string{"-C", root}, args...)...)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+		return string(output)
+	}
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("native %s/%s fixture on %s: %s %s", runtime.GOOS, runtime.GOARCH, filepath.VolumeName(dir), gitPath, git(repo, "--version"))
+	git(repo, "init", "-q")
+	git(repo, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed")
+	git(repo, "worktree", "add", "-q", "--detach", owner)
+	git(repo, "worktree", "add", "-q", "--detach", sibling)
+	const excludeBefore = "# user pattern\r\nlocal-user-file"
+	exclude := filepath.Join(repo, ".git", "info", "exclude")
+	if err := os.WriteFile(exclude, []byte(excludeBefore), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	excludeACL := windowsFixtureACL(t, exclude)
+	writeFile(t, owner, target, "before\r\n")
+	targetPath := filepath.Join(owner, target)
+	targetACL := windowsFixtureACL(t, targetPath)
+
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), binary, "-test.run=^TestWindowsNativeSharedTransaction$")
+	child.Env = append(child.Environ(), ownerEnvironment+"="+owner)
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Stderr = os.Stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := false
+	defer func() {
+		if !done {
+			if err := child.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Error(err)
+			}
+			child.Wait()
+		}
+	}()
+	rendezvous := make(chan error, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		var diagnostic strings.Builder
+		for scanner.Scan() {
+			if scanner.Text() == ready {
+				rendezvous <- nil
+				return
+			}
+			diagnostic.WriteString(scanner.Text() + "\n")
+		}
+		rendezvous <- fmt.Errorf("owner did not report a published journal: %s (%v)", diagnostic.String(), scanner.Err())
+	}()
+	select {
+	case err := <-rendezvous:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(90 * time.Second):
+		t.Fatal("timed out waiting for the owner fixture")
+	}
+
+	assertBusy := func(root, wantPath string) {
+		t.Helper()
+		before := treeSnapshot(t, root)
+		err := apply(root, FileTransactionHooks{})
+		var busy *TransactionBusyError
+		if !errors.As(err, &busy) || busy.Path != wantPath {
+			t.Fatalf("contention from %s = %v, want busy at %s", root, err, wantPath)
+		}
+		if after := treeSnapshot(t, root); !reflect.DeepEqual(before, after) {
+			t.Fatalf("loser at %s changed the file inventory", root)
+		}
+	}
+	assertBusy(owner, transactionLockPath)
+	assertBusy(sibling, gitExclusionMetadata)
+	var pending *PendingTransactionError
+	ownerRoot, err := os.OpenRoot(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, inspection := InspectRootTransactions(ownerRoot)
+	if err := ownerRoot.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inspection; !errors.As(err, &pending) {
+		t.Fatalf("expected the owner's readable, ACL-verified live journal: %v", err)
+	}
+	assertWindowsFixtureBytes(t, targetPath, []byte("after\r\n"))
+	excludeAfter, err := os.ReadFile(exclude)
+	if err != nil || !bytes.HasPrefix(excludeAfter, []byte(excludeBefore)) {
+		t.Fatalf("shared replacement lost unmanaged bytes: %q, %v", excludeAfter, err)
+	}
+	if got := windowsFixtureACL(t, exclude); got != excludeACL {
+		t.Fatal("shared replacement changed the owner, group or DACL")
+	}
+	git(owner, "check-ignore", "--", "Généré notes.txt")
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err == nil {
+		t.Fatal("terminated fixture child returned success")
+	}
+	done = true
+	assertBusy(sibling, gitExclusionMetadata)
+
+	// An ordinary editor may save while the owner is down. Preserve that
+	// third image and the evidence, then restore the recorded after-image.
+	if err := os.WriteFile(targetPath, []byte("external\r\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	var conflict *RecoveryConflictError
+	if _, err := RecoverTransactionsWithStatus(t.Context(), owner); !errors.As(err, &conflict) {
+		t.Fatalf("rollback should refuse the user's new bytes: %v", err)
+	}
+	assertWindowsFixtureBytes(t, targetPath, []byte("external\r\n"))
+	assertWindowsFixtureBytes(t, exclude, excludeAfter)
+	assertBusy(sibling, gitExclusionMetadata)
+	if err := os.WriteFile(targetPath, []byte("after\r\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	sync := rootedJournalDirectorySync
+	t.Cleanup(func() { rootedJournalDirectorySync = sync })
+	interrupted := errors.New("fixture interrupted owner directory sync")
+	rootedJournalDirectorySync = func(file *os.File) error {
+		if filepath.Clean(file.Name()) == owner {
+			return interrupted
+		}
+		return sync(file)
+	}
+	if _, err := RecoverTransactionsWithStatus(t.Context(), owner); !errors.Is(err, interrupted) && (err == nil || !strings.Contains(err.Error(), interrupted.Error())) {
+		t.Fatalf("rollback sync did not fail at the fixture boundary: %v", err)
+	}
+	assertBusy(sibling, gitExclusionMetadata)
+	rootedJournalDirectorySync = sync
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), owner); err != nil || !rolledBack {
+		t.Fatalf("owner retry: rollback %t, err %v", rolledBack, err)
+	}
+	assertWindowsFixtureBytes(t, targetPath, []byte("before\r\n"))
+	assertWindowsFixtureBytes(t, exclude, []byte(excludeBefore))
+	if windowsFixtureACL(t, targetPath) != targetACL || windowsFixtureACL(t, exclude) != excludeACL {
+		t.Fatal("rollback changed the owner, group or DACL")
+	}
+	before := treeSnapshot(t, owner)
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), owner); err != nil || rolledBack {
+		t.Fatalf("repeat recovery: rollback %t, err %v", rolledBack, err)
+	}
+	if !reflect.DeepEqual(before, treeSnapshot(t, owner)) {
+		t.Fatal("repeat recovery changed the owner inventory")
+	}
+}
+
+func TestWindowsNativeGitDrainAfterLeaderExit(t *testing.T) {
+	const childRole = "ACR_TEST_WINDOWS_GIT_DRAIN_ROLE"
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const test = "-test.run=^TestWindowsNativeGitDrainAfterLeaderExit$"
+	switch os.Getenv(childRole) {
+	case "holder":
+		time.Sleep(4 * time.Second)
+		return
+	case "leader":
+		cmd := exec.Command(binary, test)
+		cmd.Env = append(cmd.Environ(), childRole+"=holder")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(os.Stderr, "ordinary leader diagnostic")
+		os.Exit(7)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), gitInspectionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, test)
+	cmd.Env = append(cmd.Environ(), childRole+"=leader")
+	start := time.Now()
+	_, err = runPreparedInspectionGit(ctx, cmd, gitDiscoverOperation)
+	if elapsed := time.Since(start); elapsed >= 3500*time.Millisecond {
+		t.Fatalf("draining waited for the grandchild to exit: %v", elapsed)
+	}
+	var exit *exec.ExitError
+	if !errors.Is(err, exec.ErrWaitDelay) || !errors.As(err, &exit) || exit.ExitCode() != 7 ||
+		!bytes.Contains(exit.Stderr, []byte("ordinary leader diagnostic")) {
+		t.Fatalf("expected the actual leader error, diagnostic and bounded drain error, got %v", err)
+	}
+}
+
+func windowsFixtureACL(t *testing.T, name string) string {
+	t.Helper()
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	_, acl, err := windowsSecurity(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acl
+}
+
+func assertWindowsFixtureBytes(t *testing.T, name string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(name)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("%s: got %q, %v, want %q", name, got, err, want)
+	}
+}
