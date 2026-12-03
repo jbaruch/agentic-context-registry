@@ -7,8 +7,106 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+func TestRollbackJournalWaitsForRestoredParents(t *testing.T) {
+	const id = "interrupted"
+	const hook = ".cursor/hooks/run.sh"
+	const before = "# preserved hook\r\n"
+	const after = "# replacement\n"
+	const vendor = ".agents/vendor/example/rules"
+	recoveryDir := recoveredVendorDirectory(id)
+	for _, tc := range []struct {
+		name    string
+		version int
+		failDir string
+	}{
+		{"v1 file parent", 1, ".cursor/hooks"},
+		{"v2 stale hook parent", 2, ".cursor/hooks"},
+		{"v2 vendor rename source", 2, recoveryDir},
+		{"v2 after vendor directory cleanup", 2, ".agents"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			file := journalEntry{Path: hook, BeforeExists: true, BeforeImage: "before/000000",
+				BeforeHash: contentHash([]byte(before)), BeforeSize: int64(len(before)), BeforeMode: 0o755}
+			manifest := journalManifest{SchemaVersion: tc.version, ID: id, Entries: []journalEntry{file}}
+			if tc.version == 1 {
+				writeFile(t, project, hook, after)
+				manifest.Entries[0].AfterExists = true
+				manifest.Entries[0].AfterHash = contentHash([]byte(after))
+				manifest.Entries[0].AfterMode = 0o644
+			} else {
+				// The migration removed the stale hook and moved the retired package.
+				writeFile(t, project, vendor+"/rule.md", "original vendor rule\n")
+				tree, err := PlanVendorTreeRetirement(project, vendor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor,
+					Operation: vendorRetirement, BeforeExists: true, BeforeHash: tree.hash})
+				if err := os.Mkdir(filepath.Join(project, recoveryDir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(project, vendor), filepath.Join(project, recoveredVendorPath(id, 1))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeJournalFixture(t, project, manifest, []byte(before))
+			journal := filepath.Join(project, transactionDirectory, id)
+			original := readFile(t, journal, journalManifestFilename)
+			syncDir := rootedJournalDirectorySync
+			t.Cleanup(func() { rootedJournalDirectorySync = syncDir })
+			rootedJournalDirectorySync = func(dir *os.File) error {
+				if filepath.Clean(dir.Name()) == filepath.Join(project, tc.failDir) {
+					if tc.failDir != ".agents" {
+						return syscall.EIO
+					}
+					// Only fail once cleanup has removed the vendor rename source's parent.
+					if _, err := os.Stat(filepath.Join(project, recoveryDir)); errors.Is(err, os.ErrNotExist) {
+						return syscall.EIO
+					}
+				}
+				return syncDir(dir)
+			}
+			var restored os.FileInfo
+			for attempt := range 3 {
+				if attempt == 2 {
+					rootedJournalDirectorySync = syncDir
+				}
+				rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
+				if attempt < 2 {
+					if rolledBack || !errors.Is(err, syscall.EIO) {
+						t.Fatalf("attempt %d: rolledBack=%t, err=%v, want false and EIO", attempt+1, rolledBack, err)
+					}
+					if readFile(t, journal, journalManifestFilename) != original || readFile(t, journal, file.BeforeImage) != before {
+						t.Fatal("sync failure changed the journal evidence")
+					}
+				} else if err != nil || !rolledBack {
+					t.Fatalf("after clearing EIO: rolledBack=%t, err=%v", rolledBack, err)
+				}
+				info, err := os.Stat(filepath.Join(project, hook))
+				if err != nil || info.Mode().Perm() != 0o755 || readFile(t, project, hook) != before {
+					t.Fatalf("attempt %d did not restore exact hook bytes and mode: %v", attempt+1, err)
+				}
+				if restored != nil && !os.SameFile(restored, info) {
+					t.Fatal("retry replaced the already restored hook")
+				}
+				restored = info
+				if tc.version == 2 && readFile(t, project, vendor+"/rule.md") != "original vendor rule\n" {
+					t.Fatal("vendor bytes were not restored")
+				}
+			}
+			for _, name := range []string{journal, filepath.Join(project, recoveryDir)} {
+				if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expected %s retired after successful recovery, got %v", name, err)
+				}
+			}
+		})
+	}
+}
 
 func TestGitExclusionRollbackDurability(t *testing.T) {
 	const child = "ACR_TEST_DURABILITY_OWNER"
