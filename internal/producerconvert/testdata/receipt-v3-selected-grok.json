@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 3,
+  "options": {
+    "packageRoot": ".grok",
+    "repository": "https://github.com/destination/nebula"
+  },
+  "sourcePackage": "upstream/orbit",
+  "sourceVersion": "2.3.4",
+  "package": "destination/nebula",
+  "version": "2.3.4",
+  "publishedFiles": [
+    ".grok/skills/colors/SKILL.md",
+    "agent-plugin.yaml"
+  ],
+  "artifacts": [
+    {
+      "id": "colors",
+      "kind": "skill",
+      "path": ".grok/skills/colors"
+    }
+  ],
+  "source": {
+    ".grok/.tessl-plugin/plugin.json": {
+      "digest": "sha256:fb89de0def44eee90ab3a43ba92b49f11fd0ded2b3cf4501319b3ff03fa6dc65",
+      "mode": 420
+    },
+    ".grok/skills/colors/SKILL.md": {
+      "digest": "sha256:206da18e8af55ed8e6c69b97416aa51cf56a63007f42fa0b5bccc2560bf2b225",
+      "mode": 420
+    }
+  },
+  "output": {
+    ".grok/skills/colors/SKILL.md": {
+      "digest": "sha256:206da18e8af55ed8e6c69b97416aa51cf56a63007f42fa0b5bccc2560bf2b225",
+      "mode": 420
+    },
+    "agent-plugin.yaml": {
+      "digest": "sha256:fb2edf0f272d035a7246ab6ca7125c0f83f076c82a5efcb4d0d3d2bc97370e49",
+      "mode": 420
+    }
+  }
+}

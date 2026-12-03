@@ -93,8 +93,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if err != nil {
 		return plan, err
 	}
-	if selected != "." && (excluded(selected) || sensitiveFile(selected)) {
-		return plan, refuse("unsafe_path", selected, "installed consumer and reserved paths cannot be selected as authored producers")
+	exclusion := snapshotExclusion(selected)
+	const excludedSelectionReason = "installed consumer and reserved paths cannot be selected as authored producers"
+	// Only the newly excluded producer paths can have historical selections.
+	if exclusion != "" && !sensitiveFile(exclusion) && !strings.EqualFold(exclusion, ".grok") {
+		return plan, refuse("unsafe_path", selected, excludedSelectionReason)
 	}
 	plan.root = boundary
 	plan.Report.RepositoryRoot = boundary
@@ -102,11 +105,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	plan.options.PackageRoot = selected
 	plan.options.DryRun = false
 	plan.options.ConversionInput = ""
-	input, inputDigest, err := readConversionInput(options.ConversionInput, boundary)
-	if err != nil {
-		return plan, err
-	}
-	plan.inputDigest = inputDigest
 	root, err := os.OpenRoot(boundary)
 	if err != nil {
 		return plan, err
@@ -117,6 +115,20 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return plan, err
 	}
+	data, receiptInfo, receiptErr := readRegular(root, ReceiptPath)
+	if receiptErr != nil {
+		if !errors.Is(receiptErr, fs.ErrNotExist) {
+			return plan, receiptErr
+		}
+		if exclusion != "" {
+			return plan, refuse("unsafe_path", selected, excludedSelectionReason)
+		}
+	}
+	input, inputDigest, err := readConversionInput(options.ConversionInput, boundary)
+	if err != nil {
+		return plan, err
+	}
+	plan.inputDigest = inputDigest
 	plan.before, err = snapshot(root, selected, nil)
 	if err != nil {
 		return plan, err
@@ -130,10 +142,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		return plan, plan.blocked()
 	}
 	plan.rootIgnore = rootIgnore
-	if data, info, e := readRegular(root, ReceiptPath); e == nil {
-		return resume(root, plan, fileState{Mode: receiptMode(info.Mode()), Content: data})
-	} else if !errors.Is(e, fs.ErrNotExist) {
-		return plan, e
+	if receiptErr == nil {
+		return resume(root, plan, fileState{Mode: receiptMode(receiptInfo.Mode()), Content: data}, exclusion != "")
 	}
 	plan.after = tree{}
 	for name, state := range plan.before {
@@ -609,7 +619,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	publishedSet := map[string]bool{}
 	for _, name := range plan.Report.PublishedFiles {
 		publishedSet[name] = true
-		if excluded(name) || sensitiveFile(name) {
+		if snapshotExclusion(name) != "" {
 			plan.recordBlocker(Blocker{Path: name, Reason: "protected consumer state or local environment file is in the published inventory", Remedy: "Reviewed input cannot change distribution ownership; keep this file outside the published artifact tree before converting."})
 		}
 		if retired[name] {
@@ -691,7 +701,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	return plan, plan.verifyGitignore(root, current)
 }
 
-func resume(root *os.Root, plan Plan, state fileState) (Plan, error) {
+func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (Plan, error) {
 	const invalidReceipt = "invalid receipt; restore the original receipt or source checkout"
 	var header struct {
 		SchemaVersion *int           `json:"schemaVersion"`
@@ -748,6 +758,22 @@ func resume(root *os.Root, plan Plan, state fileState) (Plan, error) {
 	}
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
 		return plan, refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ; restore the original source for a different migration")
+	}
+	if excludedSelection {
+		selected := plan.options.PackageRoot
+		// The option alone is not evidence. Historical conversion retired a
+		// source manifest at the selected path and wrote the ACR manifest at root.
+		plugin := path.Join(selected, ".tessl-plugin/plugin.json")
+		tile := path.Join(selected, "tile.json")
+		_, pluginRemains := rec.Output[plugin]
+		_, tileRemains := rec.Output[tile]
+		hasSource := rec.Source[plugin].regularFingerprint() || rec.Source[tile].regularFingerprint()
+		if current.InputDigest != "" || !rec.Output[manifest.Filename].regularFingerprint() || !hasSource || pluginRemains || tileRemains {
+			return plan, refuse("receipt_conflict", ReceiptPath, "receipt does not record a historical conversion of the selected producer; restore the original receipt and source selection")
+		}
+		if err := checkParents(root, path.Join(selected, "placeholder")); err != nil {
+			return plan, err
+		}
 	}
 	// Upgraded schema-4 receipts remain unbound and retain their old output
 	// paths, so replay must verify the same evidence as the original upgrade.

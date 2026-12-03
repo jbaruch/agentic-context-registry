@@ -235,12 +235,30 @@ func sensitiveFile(filename string) bool {
 	return base == ".env" || strings.HasPrefix(base, ".env.") && base != ".env.example"
 }
 
+// snapshotExclusion returns the outermost path a fresh walk would skip.
+func snapshotExclusion(name string) (top string) {
+	for ancestor := name; ancestor != "."; ancestor = path.Dir(ancestor) {
+		if excluded(ancestor) || sensitiveFile(ancestor) {
+			top = ancestor
+		}
+	}
+	return top
+}
+
+func (state fileState) regularFingerprint() bool {
+	encoded, ok := strings.CutPrefix(state.Digest, "sha256:")
+	if !ok || len(encoded) != sha256.Size*2 || state.Directory || state.Link != "" || state.Mode != 0o644 && state.Mode != 0o755 {
+		return false
+	}
+	_, err := hex.DecodeString(encoded)
+	return err == nil
+}
+
 // legacySnapshotPaths admits only recorded files that the old walk could see
 // and the fresh walk would skip. A false entry permits walking to a recorded
 // file, without admitting its siblings or adding directory fingerprints.
 func legacySnapshotPaths(output tree) map[string]bool {
 	var paths map[string]bool
-entries:
 	for name, state := range output {
 		if state.Directory || !fs.ValidPath(name) {
 			continue
@@ -250,15 +268,10 @@ entries:
 		case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".gemini", ".vscode", ".openhands", transactionPath:
 			continue
 		}
-		top := ""
-		for ancestor := name; ancestor != "."; ancestor = path.Dir(ancestor) {
-			if ancestor == ReceiptPath || ancestor == ".github/mcp.json" {
-				continue entries
-			}
-			if excluded(ancestor) || sensitiveFile(ancestor) {
-				top = ancestor
-			}
+		if name == ReceiptPath || within(ReceiptPath, name) || name == ".github/mcp.json" || within(".github/mcp.json", name) {
+			continue
 		}
+		top := snapshotExclusion(name)
 		if top == "" {
 			continue
 		}

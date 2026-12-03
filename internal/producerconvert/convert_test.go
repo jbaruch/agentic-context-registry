@@ -862,6 +862,76 @@ func TestParentReceiptWithExcludedFiles(t *testing.T) {
 	}
 }
 
+func TestParentReceiptWithExcludedSelection(t *testing.T) {
+	const sourceMetadata = ".tessl-plugin/plugin.json"
+	const skill = "skills/colors/SKILL.md"
+	for _, tc := range []struct{ fixture, selected string }{
+		{"sample", "modules/.env.samples"},
+		{"grok", ".grok"},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			// Frozen receipts written by 62e738356c1c8faf7a49b7ef978064168dfe5cd2
+			// for these inert producer fixtures, not by the code under test.
+			data, err := os.ReadFile("testdata/receipt-v3-selected-" + tc.fixture + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			historical := string(data)
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			selected := filepath.Join(root, tc.selected)
+			opts := Options{PackageRoot: selected, Repository: "https://github.com/destination/nebula"}
+			put(t, selected, sourceMetadata, `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit colors","skills":["skills/colors"]}`+"\n", 0o644)
+			put(t, selected, skill, "---\nname: colors\ndescription: List sample colors.\n---\n# Colors\nList blue and green.\n", 0o644)
+			before := treeAt(t, root)
+			beforeSelected := treeAt(t, selected)
+			for _, pkg := range []string{selected, filepath.Join(selected, "skills/colors")} {
+				for _, dry := range []bool{true, false} {
+					fresh := opts
+					fresh.PackageRoot, fresh.DryRun = pkg, dry
+					report, err := Convert(fresh)
+					var refusal *Error
+					if !errors.As(err, &refusal) || refusal.Code != "unsafe_path" || report.Current || report.Wrote || len(report.Changes) != 0 || !reflect.DeepEqual(before, treeAt(t, root)) || !reflect.DeepEqual(beforeSelected, treeAt(t, selected)) {
+						t.Fatalf("fresh selection %s dry=%t: %+v, %v", pkg, dry, report, err)
+					}
+					absent(t, root, ReceiptPath)
+					absent(t, root, transactionPath)
+				}
+			}
+			if err := os.Remove(filepath.Join(selected, sourceMetadata)); err != nil {
+				t.Fatal(err)
+			}
+			put(t, root, manifest.Filename, `# Original name: "upstream/orbit"
+schemaVersion: 1
+name: destination/nebula
+version: 2.3.4
+description: Orbit colors
+source:
+    repository: https://github.com/destination/nebula
+artifacts:
+    skills:
+        - id: colors
+          path: `+tc.selected+"/skills/colors\n", 0o644)
+			put(t, selected, "unrecorded.txt", "orange\n", 0o600)
+			put(t, root, ReceiptPath, strings.Replace(historical, tc.selected+"/"+sourceMetadata, sourceMetadata, 1), 0o640)
+			assertLegacyReceiptRefuses(t, root, opts, "receipt does not record a historical conversion of the selected producer; restore the original receipt and source selection", 0o640)
+			put(t, root, ReceiptPath, historical, 0o640)
+			different := opts
+			different.PackageRoot = root
+			assertLegacyReceiptRefuses(t, root, different, "receipt conversion options or required fields differ; restore the original source for a different migration", 0o640)
+			beforeSelected = treeAt(t, selected)
+			assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o640, 0o640)
+			if !reflect.DeepEqual(beforeSelected, treeAt(t, selected)) {
+				t.Fatal("receipt upgrade changed the selected producer")
+			}
+			put(t, selected, skill, "different colors\n", 0o644)
+			assertLegacyReceiptRefuses(t, root, opts, "converted output was edited, added or removed; restore it before rerunning this migration", 0o640)
+		})
+	}
+}
+
 func TestSchema2ReceiptCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, options, fields string
@@ -1492,6 +1562,8 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
 			t.Fatal("combined mapping refusal wrote state")
 		}
+		absent(t, root, ReceiptPath)
+		absent(t, root, transactionPath)
 	}
 }
 

@@ -310,6 +310,13 @@ func verifyLegacyReceipt(root *os.Root, change Change) (fs.FileInfo, error) {
 func (p Plan) verifyBefore(root *os.Root) error {
 	var paths map[string]bool
 	if p.upgradeFrom != 0 {
+		// A protected selection can have no remaining recorded files inside it.
+		// Verify the original directory even when the inventory cannot detect it.
+		if selected := p.options.PackageRoot; snapshotExclusion(selected) != "" {
+			if err := checkParents(root, path.Join(selected, "placeholder")); err != nil {
+				return err
+			}
+		}
 		paths = legacySnapshotPaths(p.before)
 	}
 	current, err := snapshot(root, p.options.PackageRoot, paths)
