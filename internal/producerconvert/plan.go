@@ -309,11 +309,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	original := value
 	var published []string
+	var selfInstall instructionReplacement
 	if mappingErr == nil {
 		published, err = manifest.PlannedPackageFilesFS(packageHandle.FS(), original)
 		if err != nil {
 			return plan, err
 		}
+		selfInstall = bindSelfInstall(options.Repository, original)
 	}
 	// Outside an exact Markdown mention, only skill trees have a native path
 	// contract across all three agents.
@@ -531,6 +533,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		fixture := mappingErr == nil && files[installed+relative] == name &&
 			strings.HasPrefix(path.Base(name), "test_") && path.Ext(name) == ".py" && !notice
 		changelogEligible := checkoutData && relative == "CHANGELOG.md" && state.Link == ""
+		var readmeInstall instructionReplacement
+		if selected == "." && name == "README.md" && state.Link == "" {
+			readmeInstall = selfInstall
+		}
 		archives, notes, err := reviewed.changelogArchives(name, state.Content, changelogEligible, plan.Report.SourceVersion)
 		if err != nil {
 			return plan, err
@@ -582,7 +588,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			proposed := state
 			proposed.Content = content
-			instructions, problem := inspectInstructions(name, proposed, notice, selected == ".", checkoutIgnore, checked...)
+			instructions, problem := inspectInstructionsWithInstall(name, proposed, notice, selected == ".", checkoutIgnore, readmeInstall, checked...)
 			if problem != nil {
 				problem.shift(len(header))
 				problems = append(problems, problem)

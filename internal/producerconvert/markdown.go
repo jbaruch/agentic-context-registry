@@ -51,8 +51,9 @@ func fenceContent(source []byte, lines text.Lines) shellSource {
 }
 
 // scanMarkdown projects parser-owned blocks back to the original bytes. Only
-// raw, explicit root instructions may grant authority to replace an invocation.
-func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), code, rootInstruction func(sourceSpan), shellCode func(shellSpan, shellSource)) {
+// raw, explicit root instructions and direct Installation fences are eligible
+// for instruction replacements.
+func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), code, rootInstruction func(sourceSpan), shellCode func(shellSpan, shellSource), installationFence func(sourceSpan)) {
 	var metadata, instructions []sourceSpan
 	inlineRoots := make(map[sourceSpan]bool)
 	frontmatterEnd := markdownFrontmatterEnd(data)
@@ -139,11 +140,23 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 				}
 				if f.Marker >= frontmatterEnd {
 					opener, _ := markdownLine(data, f.Marker)
-					info := bytes.Trim(bytes.TrimLeft(data[f.Marker:opener.end], string(data[f.Marker])), " \t")
-					switch string(info) {
-					case "sh", "shell", "bash":
+					info := string(bytes.Trim(bytes.TrimLeft(data[f.Marker:opener.end], string(data[f.Marker])), " \t"))
+					shell := info == "sh" || info == "shell" || info == "bash"
+					rootClosed := f.Complete && n.Parent().Kind() == ast.KindDocument
+					if installationFence != nil && rootClosed && (shell || info == "") {
+						// Any intervening root block breaks direct adjacency.
+						if heading, ok := n.PreviousSibling().(*ast.Heading); ok &&
+							heading.Level == 2 && heading.HeadingKind == ast.HeadingKindATX && len(heading.Source()) > 0 {
+							line, _ := markdownLine(data, heading.Pos())
+							if line.start >= frontmatterEnd &&
+								bytes.Equal(bytes.TrimRight(data[line.start:line.end], " \t"), []byte("## Installation")) {
+								installationFence(trimmedSpan(data[f.Start:f.End], f.Start))
+							}
+						}
+					}
+					if shell {
 						shellCode(shellSpan{sourceSpan{f.Start, f.End}, f.Complete}, fenceContent(data, n.Value))
-						if f.Complete && n.Parent().Kind() == ast.KindDocument && followsRootIntro(data, opener.start, intros) {
+						if rootClosed && followsRootIntro(data, opener.start, intros) {
 							instructions = append(instructions, trimmedSpan(data[f.Start:f.End], f.Start))
 						}
 					}

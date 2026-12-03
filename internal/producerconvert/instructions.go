@@ -6,7 +6,33 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
+
+type instructionReplacement struct{ before, after string }
+
+type instructionEdit struct {
+	span sourceSpan
+	text string
+}
+
+func bindSelfInstall(repository string, mapped manifest.Manifest) instructionReplacement {
+	name, ok := strings.CutPrefix(repository, "https://github.com/")
+	if !ok || name != mapped.Name || repository != mapped.Source.Repository {
+		return instructionReplacement{}
+	}
+	destination, err := dependency.ParseSource("github:" + name)
+	if err != nil {
+		return instructionReplacement{}
+	}
+	source, err := dependency.ParseVendorSource("vendor:" + mapped.Source.TesslIdentity)
+	if err != nil {
+		return instructionReplacement{}
+	}
+	return instructionReplacement{"tessl install " + source.FullName(), "acr install " + destination.String()}
+}
 
 // Mask only for checking. Preserve newlines and byte offsets for refusals.
 func mask(data []byte) {
@@ -36,6 +62,10 @@ func isShellSource(name string, data []byte) bool {
 }
 
 func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, checked ...sourceSpan) ([]byte, *sourceProblem) {
+	return inspectInstructionsWithInstall(name, state, notice, rootPackage, checkoutIgnore, instructionReplacement{}, checked...)
+}
+
+func inspectInstructionsWithInstall(name string, state fileState, notice, rootPackage, checkoutIgnore bool, selfInstall instructionReplacement, checked ...sourceSpan) ([]byte, *sourceProblem) {
 	data := state.Content
 	if checkoutIgnore {
 		return data, nil // Git interprets this file as comments and ignore patterns.
@@ -46,7 +76,8 @@ func inspectInstructions(name string, state fileState, notice, rootPackage, chec
 		mask(check[span.start:span.end])
 	}
 	findings := make(map[int]string)
-	var metadata, edits []sourceSpan
+	var metadata []sourceSpan
+	var edits []instructionEdit
 	allowURLs := func(span sourceSpan) {
 		for _, match := range publicRepositoryURLs.FindAllIndex(check[span.start:span.end], -1) {
 			start, end := span.start+match[0], span.start+match[1]
@@ -94,6 +125,14 @@ func inspectInstructions(name string, state fileState, notice, rootPackage, chec
 		}
 	default:
 		translate := rootPackage && !strings.EqualFold(path.Base(name), "CHANGELOG.md") && utf8.Valid(data)
+		var installFence func(sourceSpan)
+		if selfInstall.before != "" && translate && standaloneCR(data) < 0 {
+			installFence = func(span sourceSpan) {
+				if string(data[span.start:span.end]) == selfInstall.before {
+					edits = append(edits, instructionEdit{span, selfInstall.after})
+				}
+			}
+		}
 		scanMarkdown(data, func(span markdownInline, logical shellSource, runnable bool) {
 			if !runnable {
 				return
@@ -112,7 +151,7 @@ func inspectInstructions(name string, state fileState, notice, rootPackage, chec
 			}
 			switch string(data[span.start:span.end]) {
 			case "tessl plugin lint", "tessl plugin lint .":
-				edits = append(edits, span)
+				edits = append(edits, instructionEdit{span, "acr validate ."})
 			}
 		}, func(span shellSpan, body shellSource) {
 			checkBefore(span.sourceSpan)
@@ -130,11 +169,11 @@ func inspectInstructions(name string, state fileState, notice, rootPackage, chec
 					check[body.offset(i)] = b
 				}
 			}
-		})
+		}, installFence)
 	}
 	checkBefore(sourceSpan{len(data), len(data)})
 	for _, edit := range edits {
-		delete(findings, edit.start) // exactly one confirmed lint invocation
+		delete(findings, edit.span.start) // exactly one confirmed invocation
 	}
 	literalStateRefusals(check, metadata, findings)
 	if reason := formatRefusals(data, findings); reason != "" {
@@ -164,10 +203,11 @@ func inspectInstructions(name string, state fileState, notice, rootPackage, chec
 	}
 	var next bytes.Buffer
 	last := 0
+	slices.SortFunc(edits, func(a, b instructionEdit) int { return a.span.start - b.span.start })
 	for _, edit := range edits {
-		next.Write(data[last:edit.start])
-		next.WriteString("acr validate .")
-		last = edit.end
+		next.Write(data[last:edit.span.start])
+		next.WriteString(edit.text)
+		last = edit.span.end
 	}
 	next.Write(data[last:])
 	return next.Bytes(), nil

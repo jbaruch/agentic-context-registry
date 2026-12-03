@@ -249,7 +249,7 @@ func TestMarkdownFenceSourceMapping(t *testing.T) {
 		if span != wantSpan || string(logical.data) != "  a\n  b\r\n" || !slices.Equal(logical.offsets, wantOffsets) {
 			t.Fatalf("got span %v, logical %q, offsets %v; want span %v, logical %q, offsets %v", span, logical.data, logical.offsets, wantSpan, "  a\n  b\r\n", wantOffsets)
 		}
-	})
+	}, nil)
 	if count != 1 || string(source) != body {
 		t.Fatalf("got %d shell fences and source %q; want one fence and unchanged source %q", count, source, body)
 	}
@@ -363,7 +363,7 @@ func TestScanMarkdownProjectsRawParagraphEvidence(t *testing.T) {
 
 func markdownSpans(body string) (code, root []sourceSpan, shell []shellSpan) {
 	scanMarkdown([]byte(body), func(markdownInline, shellSource, bool) {}, func(span sourceSpan) { code = append(code, span) },
-		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan, _ shellSource) { shell = append(shell, span) })
+		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan, _ shellSource) { shell = append(shell, span) }, nil)
 	return code, root, shell
 }
 
@@ -500,7 +500,7 @@ func TestMarkdownInlineSourceMapping(t *testing.T) {
 				if !slices.Equal(logical.offsets, offsets) {
 					t.Fatalf("logical byte offsets %v, want %v", logical.offsets, offsets)
 				}
-			}, func(sourceSpan) {}, func(sourceSpan) {}, func(shellSpan, shellSource) {})
+			}, func(sourceSpan) {}, func(sourceSpan) {}, func(shellSpan, shellSource) {}, nil)
 			if (tc.span == "" && count != 0) || (tc.span != "" && count != 1) {
 				t.Fatalf("visited %d spans", count)
 			}
