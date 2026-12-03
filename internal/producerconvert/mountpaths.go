@@ -93,11 +93,19 @@ func namesLegacyMountGlob(value string) bool {
 	return legacyPathOperand(value) && globNamesLegacyMount(strings.FieldsFunc(strings.ToLower(value), legacyPathSeparator))
 }
 
-// Look for two written components that could name the mount. An intervening
-// ** can consume zero components. Check both written and lexically normalized
-// pairs, without interpreting unsupported components or expanding the glob.
+// Look for a possible mount in written or lexically normalized components.
+// A ** can consume zero components or supply a mount component. In the latter
+// case require literal content in the other mount component so that ordinary
+// recursive globs like docs/**/* are not treated as mount selectors.
 func globNamesLegacyMount(parts []string) bool {
-	var stateDirAtDepth []bool
+	type stateMatch uint8
+	const (
+		noStateDir stateMatch = iota
+		recursiveStateDir
+		writtenStateDir
+		anchoredStateDir
+	)
+	var stateDirAtDepth []stateMatch
 	for _, part := range parts {
 		switch part {
 		case ".":
@@ -108,16 +116,32 @@ func globNamesLegacyMount(parts []string) bool {
 			}
 			continue
 		}
-		previous := len(stateDirAtDepth) != 0 && stateDirAtDepth[len(stateDirAtDepth)-1]
+		previous := noStateDir
+		if len(stateDirAtDepth) != 0 {
+			previous = stateDirAtDepth[len(stateDirAtDepth)-1]
+		}
 		if part == "**" {
-			stateDirAtDepth = append(stateDirAtDepth, previous)
+			if previous == anchoredStateDir {
+				return true // Recursion can supply plugins after a named .tessl selector.
+			}
+			// It can end with .tessl or consume nothing and preserve the prior match.
+			stateDirAtDepth = append(stateDirAtDepth, max(previous, recursiveStateDir))
 			continue
 		}
-		supported := simpleGlobComponent(part)
-		if previous && supported && globComponentMatches(part, legacyStoreDir) {
-			return true
+		current := noStateDir
+		if simpleGlobComponent(part) {
+			anchored := strings.Trim(part, "*?") != ""
+			if (previous >= writtenStateDir || previous == recursiveStateDir && anchored) && globComponentMatches(part, legacyStoreDir) {
+				return true
+			}
+			if globComponentMatches(part, legacyStateDir) {
+				current = writtenStateDir
+				if anchored {
+					current = anchoredStateDir
+				}
+			}
 		}
-		stateDirAtDepth = append(stateDirAtDepth, supported && globComponentMatches(part, legacyStateDir))
+		stateDirAtDepth = append(stateDirAtDepth, current)
 	}
 	return false
 }
@@ -126,7 +150,7 @@ func globNamesLegacyMount(parts []string) bool {
 // coordinates. Refuse patterns that might select checkout-root Tessl state,
 // without assuming a host excludes dotfiles. Under ordinary checkout roots,
 // also refuse explicit state names, directory selectors with literal content
-// that could name a state directory, and written pairs that could name a mount.
+// that could name a state directory, and supported globs that target a mount.
 func activationScopeProblem(glob string) string {
 	parts := checkoutGlobParts(glob)
 	if parts == nil {
