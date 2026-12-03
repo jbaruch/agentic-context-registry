@@ -73,7 +73,7 @@ func TestIncludeScanAttributesVanishedSymlinkTargetDirectory(t *testing.T) {
 	if err != nil || len(failures) != 1 || !errors.Is(failures[0].err, fs.ErrNotExist) {
 		t.Fatalf("index returned failures %v, error %v", failures, err)
 	}
-	graph, err := discoverIncludeGraph(root.RootPath(), files, roots, nil, failures, func(name string) ([]byte, error) {
+	graph, err := discoverIncludeGraph(root.RootPath(), root, files, roots, nil, failures, func(name string) ([]byte, error) {
 		file, err := root.ReadFile(name)
 		return file.Content, err
 	})
@@ -138,7 +138,7 @@ func TestIncludeResolutionAfterIndex(t *testing.T) {
 				}
 				restore = func() error { return os.Rename(moved, old) }
 			}
-			graph, err := discoverIncludeGraph(root.RootPath(), files, roots, nil, failures, func(name string) ([]byte, error) {
+			graph, err := discoverIncludeGraph(root.RootPath(), root, files, roots, nil, failures, func(name string) ([]byte, error) {
 				file, err := root.ReadFile(name)
 				return file.Content, err
 			})
@@ -666,7 +666,7 @@ func TestNormalizeIncludePathFailureReasons(t *testing.T) {
 		{name: "missing traversal", root: root, token: "new/../rules/style.md", reason: "include does not resolve to a regular file", unresolved: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			target, err := normalizeIncludePath(test.root, "CLAUDE.md", test.token, test.files)
+			target, err := normalizeIncludePath(test.root, "CLAUDE.md", test.token, test.files, nil)
 			if target != "" || err == nil || err.Error() != test.reason {
 				t.Fatalf("normalizeIncludePath() = %q, %v, want empty target and %q", target, err, test.reason)
 			}

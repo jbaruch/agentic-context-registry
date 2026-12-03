@@ -98,8 +98,14 @@ func DiscoverIncludeGraph(projectRoot string) (*IncludeGraph, error) {
 	if err != nil {
 		return nil, err
 	}
-	return discoverIncludeGraph(projectRoot, files, roots, nil, nil, func(relative string) ([]byte, error) {
-		return os.ReadFile(filepath.Join(projectRoot, filepath.FromSlash(relative)))
+	rooted, err := adapter.NewRootSnapshot(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer rooted.Close()
+	return discoverIncludeGraph(projectRoot, rooted, files, roots, nil, nil, func(relative string) ([]byte, error) {
+		observed, err := rooted.ReadFile(relative)
+		return observed.Content, err
 	})
 }
 
@@ -136,10 +142,11 @@ func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]b
 	}
 	roots = sortedUniqueStrings(append(roots, additionalRoots...))
 	var projectRoot string
-	if rooted, ok := project.(*adapter.RootSnapshot); ok {
+	rooted, ok := project.(*adapter.RootSnapshot)
+	if ok {
 		projectRoot = rooted.RootPath()
 	}
-	return discoverIncludeGraph(projectRoot, files, roots, pending, failures, func(relative string) ([]byte, error) {
+	return discoverIncludeGraph(projectRoot, rooted, files, roots, pending, failures, func(relative string) ([]byte, error) {
 		observed, err := project.ReadFile(relative)
 		return observed.Content, err
 	})
@@ -156,7 +163,7 @@ func sortedUniqueStrings(values []string) []string {
 	return result
 }
 
-func discoverIncludeGraph(projectRoot string, files map[string]projectFile, roots []string, pending map[string]bool, directoryFailures []scanFailure, readFile projectFileReader) (*IncludeGraph, error) {
+func discoverIncludeGraph(projectRoot string, rooted *adapter.RootSnapshot, files map[string]projectFile, roots []string, pending map[string]bool, directoryFailures []scanFailure, readFile projectFileReader) (*IncludeGraph, error) {
 	realRoot := projectRoot
 	if projectRoot != "" {
 		var err error
@@ -212,7 +219,7 @@ func discoverIncludeGraph(projectRoot string, files map[string]projectFile, root
 		}
 		seenTargets := make(map[string]IncludeEdge)
 		for _, directive := range directives {
-			target, normalizeErr := normalizeIncludePath(realRoot, current, directive.token, files)
+			target, normalizeErr := normalizeIncludePath(realRoot, current, directive.token, files, rooted)
 			if len(directoryFailures) != 0 || normalizeErr != nil {
 				written := path.Join(path.Dir(current), directive.token)
 				if filepath.IsAbs(directive.token) {
@@ -554,7 +561,16 @@ func relativeInProject(root, filename string) string {
 	return relative
 }
 
-func normalizeIncludePath(realRoot, source, token string, files map[string]projectFile) (string, error) {
+func hasIndexedCaseAlias(files map[string]projectFile, filename string) bool {
+	for stored, file := range files {
+		if file.mode.IsRegular() && strings.EqualFold(stored, filename) && realize.ValidateTargetPath(stored) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeIncludePath(realRoot, source, token string, files map[string]projectFile, rooted *adapter.RootSnapshot) (string, error) {
 	if token == "" || strings.ContainsRune(token, '\x00') {
 		return "", errors.New("include path is empty or contains NUL")
 	}
@@ -624,10 +640,10 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 			return failedComponent, errors.New("cannot resolve include path; check path components, symlinks, and access permissions")
 		}
 		resolved = relativeInProject(realRoot, realTarget)
-		caseAliasedRoot := false
+		nativeRoot := realRoot
 		if resolved == "" {
-			// Recognize a case-only root spelling for a refusal, never as
-			// permission to publish an edge. Compare directories, not leaves.
+			// A case-only project prefix must name the same directory. Leaf
+			// identity alone would not prove the target is inside the project.
 			for ancestor := filepath.Dir(realTarget); ancestor != filepath.Dir(ancestor); ancestor = filepath.Dir(ancestor) {
 				if !strings.EqualFold(ancestor, realRoot) {
 					continue
@@ -636,11 +652,11 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 				ancestorInfo, ancestorErr := os.Stat(ancestor)
 				if rootErr == nil && ancestorErr == nil && os.SameFile(rootInfo, ancestorInfo) {
 					resolved = relativeInProject(ancestor, realTarget)
-					caseAliasedRoot = true
+					nativeRoot = ancestor
 				}
 				break
 			}
-			if !caseAliasedRoot {
+			if nativeRoot == realRoot {
 				return "", errors.New("include path escapes the project")
 			}
 		}
@@ -650,45 +666,30 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 				return "", fmt.Errorf("include %w", errUnresolvedInclude)
 			}
 		}
-		if _, indexed := files[resolved]; missingSuffix == "" && (caseAliasedRoot || !indexed) {
-			best := ""
-			for exact, indexed := range files {
-				if !indexed.mode.IsRegular() || !strings.EqualFold(exact, resolved) || realize.ValidateTargetPath(exact) != nil {
-					continue
-				}
-				targetInfo, targetErr := os.Lstat(realTarget)
-				exactInfo, exactErr := os.Lstat(filepath.Join(realRoot, filepath.FromSlash(exact)))
-				if targetErr != nil || exactErr != nil || !exactInfo.Mode().IsRegular() || !os.SameFile(targetInfo, exactInfo) {
-					continue
-				}
-				if exact == resolved {
-					best = exact
-					break
-				}
-				if best == "" || exact < best {
-					best = exact
-				}
+		if _, indexed := files[resolved]; rooted != nil && missingSuffix == "" && (nativeRoot != realRoot || !indexed) && hasIndexedCaseAlias(files, resolved) {
+			stored, err := rooted.MatchInstructionSpelling(nativeRoot, resolved)
+			if err != nil {
+				return "", fmt.Errorf("include %q has no proven on-disk spelling: %v", token, diagnostic.FilesystemCause(err))
 			}
-			if best != "" {
-				spelling := best
+			if !files[stored].mode.IsRegular() {
+				return "", fmt.Errorf("include %q %w", token, errUnresolvedInclude)
+			}
+			relative, err := filepath.Rel(filepath.FromSlash(path.Dir(source)), filepath.FromSlash(stored))
+			if err != nil {
+				return "", fmt.Errorf("include %q cannot be expressed relative to the importing file; check its on-disk spelling", token)
+			}
+			if !utf8.ValidString(relative) || strings.ContainsFunc(relative, func(r rune) bool {
+				return unicode.IsSpace(r) || !unicode.IsPrint(r)
+			}) {
+				spelling := stored
 				if filepath.IsAbs(token) {
-					spelling = filepath.Join(realRoot, filepath.FromSlash(best))
+					spelling = filepath.Join(realRoot, filepath.FromSlash(stored))
 				}
-				correction := "use the exact on-disk spelling relative to the importing file"
-				relative, err := filepath.Rel(filepath.FromSlash(path.Dir(source)), filepath.FromSlash(best))
-				if err == nil {
-					if !utf8.ValidString(relative) || strings.ContainsFunc(relative, func(r rune) bool {
-						return unicode.IsSpace(r) || !unicode.IsPrint(r)
-					}) {
-						correction = "rename or move the target so its path relative to the importing file is a single printable UTF-8 token, then use its exact spelling"
-					} else {
-						correction = "replace the import with @" + filepath.ToSlash(relative) + " on its own line"
-					}
-				}
-				return "", fmt.Errorf("include %q uses a case-only alias for %q; %s", token, spelling, correction)
+				return "", fmt.Errorf("include %q uses a case-only alias for %q; rename or move the target so its path relative to the importing file is a single printable UTF-8 token, then use its exact spelling", token, spelling)
 			}
+			return stored, nil
 		}
-		if caseAliasedRoot {
+		if nativeRoot != realRoot {
 			return "", fmt.Errorf("include %q does not use the project root spelling %q; use an exact project-relative path from the importing file", token, realRoot)
 		}
 		resolved = filepath.Join(resolved, missingSuffix)

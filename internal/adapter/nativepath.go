@@ -178,7 +178,7 @@ type symlinkClassifier interface {
 }
 
 // readInstructionCandidate reads one detection or instruction-root path.
-// The two supported Claude instruction aliases return their real file path
+// The supported Claude instruction symlinks return their real file path
 // inside the project. Other instruction symlinks stay refused.
 func readInstructionCandidate(project Snapshot, filename string) (ObservedFile, string, error) {
 	if classifier, ok := project.(symlinkClassifier); ok {
@@ -220,6 +220,94 @@ func acceptedInstructionAlias(resolved string) bool {
 		return false
 	}
 	return resolved == path.Clean(resolved)
+}
+
+// MatchInstructionSpelling binds an already resolved native include to its
+// on-disk name under the opened project. This is metadata-only: callers still
+// read the returned path through the snapshot.
+func (snapshot *RootSnapshot) MatchInstructionSpelling(nativeRoot, filename string) (string, error) {
+	confinedRoot, err := snapshot.root.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	nativeInfo, err := os.Stat(nativeRoot)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(confinedRoot, nativeInfo) {
+		return "", errors.New("include project directory changed during inspection")
+	}
+	if err := realize.ValidateTargetPath(filename); err != nil {
+		return "", err
+	}
+	nativeLeaf, err := os.Lstat(filepath.Join(nativeRoot, filepath.FromSlash(filename)))
+	if err != nil {
+		return "", err
+	}
+	resolved, err := snapshot.observedInstructionSpelling(filename, nativeLeaf)
+	if err != nil {
+		return "", err
+	}
+	if err := realize.ValidateTargetLocation(snapshot.root, resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// observedInstructionSpelling prefers exact entries. A non-exact component
+// needs exactly one case-equivalent entry and matching rooted metadata. A
+// hardlink elsewhere does not establish the spelling of a directory entry.
+func (snapshot *RootSnapshot) observedInstructionSpelling(filename string, expected fs.FileInfo) (string, error) {
+	if err := realize.ValidateTargetPath(filename); err != nil {
+		return "", err
+	}
+	directory := "."
+	components := strings.Split(filename, "/")
+	for index, component := range components {
+		entries, err := snapshot.ReadDir(directory)
+		if err != nil {
+			return "", err
+		}
+		var stored string
+		matches := 0
+		for _, entry := range entries {
+			name := path.Base(entry.Path)
+			if name == component {
+				stored, matches = name, 1
+				break
+			}
+			if strings.EqualFold(name, component) {
+				stored = name
+				matches++
+			}
+		}
+		if matches != 1 {
+			return "", fmt.Errorf("path %q has no unique on-disk spelling for %q; use the exact directory-entry name", filename, component)
+		}
+		actual := path.Join(directory, stored)
+		info, err := snapshot.root.Lstat(actual)
+		if err != nil {
+			return "", err
+		}
+		leaf := index == len(components)-1
+		if (!leaf && !info.IsDir()) || (leaf && !info.Mode().IsRegular()) {
+			return "", fmt.Errorf("path %q needs ordinary directories and a regular file; inspect %q", filename, actual)
+		}
+		if leaf && expected != nil && (!expected.Mode().IsRegular() || !os.SameFile(expected, info)) {
+			return "", fmt.Errorf("instruction target %q changed during inspection", filename)
+		}
+		if stored != component {
+			written, err := snapshot.root.Lstat(path.Join(directory, component))
+			if err != nil {
+				return "", err
+			}
+			if !os.SameFile(written, info) {
+				return "", fmt.Errorf("path %q does not match the on-disk entry %q; use its exact spelling", filename, actual)
+			}
+		}
+		directory = actual
+	}
+	return directory, nil
 }
 
 // classifySymlink resolves the project-root CLAUDE.md link or a regular
@@ -352,31 +440,39 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 	if !os.SameFile(info, leaf) {
 		return true, "", errors.New("symlink target changed during inspection")
 	}
+	if linkedParent {
+		stored, err := snapshot.observedInstructionSpelling(resolved, info)
+		if err != nil {
+			return true, "", err
+		}
+		if err := realize.ValidateTargetLocation(snapshot.root, stored); err != nil {
+			return true, "", err
+		}
+		return true, stored, nil
+	}
 	// The graph and writer use directory-entry names. Refuse layouts that
 	// require case-equivalent destinations rather than recovering spellings or
 	// merging hardlinks, which must remain separate rename destinations.
 	paths := []string{resolved}
-	if filename == claudeInstructionAlias {
-		for _, host := range []string{"CLAUDE.md", claudeNestedInstruction, "AGENTS.md", "AGENTS.override.md"} {
-			if host == claudeNestedInstruction {
-				parent, err := snapshot.root.Lstat(".claude")
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return true, "", err
-				}
-				if err == nil && parent.Mode()&fs.ModeSymlink != 0 {
-					continue // Its own alias classification checks the resolved path.
-				}
-			}
-			info, err := snapshot.root.Lstat(host)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
+	for _, host := range []string{"CLAUDE.md", claudeNestedInstruction, "AGENTS.md", "AGENTS.override.md"} {
+		if host == claudeNestedInstruction {
+			parent, err := snapshot.root.Lstat(".claude")
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return true, "", err
 			}
-			if info.Mode().IsRegular() {
-				paths = append(paths, host)
+			if err == nil && parent.Mode()&fs.ModeSymlink != 0 {
+				continue // Its own alias classification checks the resolved path.
 			}
+		}
+		info, err := snapshot.root.Lstat(host)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return true, "", err
+		}
+		if info.Mode().IsRegular() {
+			paths = append(paths, host)
 		}
 	}
 	for _, filename := range paths {

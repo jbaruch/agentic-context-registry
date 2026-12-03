@@ -236,6 +236,17 @@ func TestApplicationGraphErrorsUseConflictExit(t *testing.T) {
 func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
 	t.Parallel()
 
+	t.Run("exact", func(t *testing.T) {
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "nested/child")
+	})
+	t.Run("case-only directory alias", func(t *testing.T) {
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "Nested/Child")
+	})
+}
+
+func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link string) {
+	t.Helper()
+
 	project, packageRoot, state, value := realizationFixture(t)
 	state.Project.Agents = []string{"claude-code", "codex"}
 	state.Project.Freshness = "none"
@@ -252,7 +263,9 @@ func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
 		writeFixture(t, filepath.Join(project, name), []byte(contents), 0o644)
 	}
 	writeFixture(t, filepath.Join(project, "AGENTS.md"), []byte("# Agents\n"), 0o644)
-	const link = "nested/child"
+	if link != "nested/child" {
+		requireApplicationCaseAlias(t, project, "nested/child", link)
+	}
 	if err := os.Symlink(link, filepath.Join(project, ".claude")); err != nil {
 		t.Fatal(err)
 	}
@@ -307,10 +320,25 @@ func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
 	}
 }
 
-func TestApplicationCaseOnlyIncludeOffersRoundTrippableCorrection(t *testing.T) {
+func requireApplicationCaseAlias(t *testing.T, project, stored, alias string) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(project, alias))
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("filesystem does not resolve case-only aliases")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, err := os.Stat(filepath.Join(project, stored))
+	if err != nil || !os.SameFile(info, exact) {
+		t.Fatalf("case alias does not name %q: %v", stored, err)
+	}
+}
+
+func TestApplicationCaseOnlyIncludeUsesObservedSpelling(t *testing.T) {
 	t.Parallel()
 
-	for _, scenario := range []string{"relative", "absolute", "absolute project prefix", "target with whitespace"} {
+	for _, scenario := range []string{"relative directory", "relative file", "absolute", "absolute project prefix", "target with whitespace"} {
 		t.Run(scenario, func(t *testing.T) {
 			parent, packageRoot, state, value := realizationFixture(t)
 			parent, err := filepath.EvalSymlinks(parent)
@@ -320,16 +348,13 @@ func TestApplicationCaseOnlyIncludeOffersRoundTrippableCorrection(t *testing.T) 
 			project := filepath.Join(parent, "project")
 			const importer = ".claude/CLAUDE.md"
 			const exact = "rules/style.md"
-			const corrected = "../" + exact
 			writeFixture(t, filepath.Join(project, exact), []byte("# Style\n"), 0o644)
-			if _, err := os.Stat(filepath.Join(project, "RULES", "style.md")); errors.Is(err, os.ErrNotExist) {
-				t.Skip("filesystem does not resolve case-only aliases")
-			} else if err != nil {
-				t.Fatal(err)
-			}
+			requireApplicationCaseAlias(t, project, exact, "RULES/STYLE.md")
 
 			token, spelling := "../RULES/style.md", exact
 			switch scenario {
+			case "relative file":
+				token = "../rules/STYLE.md"
 			case "absolute":
 				token = filepath.Join(project, "RULES", "style.md")
 				spelling = filepath.Join(project, exact)
@@ -354,34 +379,38 @@ func TestApplicationCaseOnlyIncludeOffersRoundTrippableCorrection(t *testing.T) 
 			}
 			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 			before := reverifyGuardTree(t, project)
-			var replacement string
-			for _, command := range []string{"check", "realize"} {
-				stdout, stderr, code := runCLI(t, application, command, "--project", project)
-				if code != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, importer+":1:") ||
-					!strings.Contains(stderr, token) || !strings.Contains(stderr, spelling) {
-					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, code, stdout, stderr)
-				}
-				if scenario == "target with whitespace" {
+			if scenario == "target with whitespace" {
+				for _, command := range []string{"check", "realize"} {
+					stdout, stderr, code := runCLI(t, application, command, "--project", project)
+					if code != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, importer+":1:") ||
+						!strings.Contains(stderr, token) || !strings.Contains(stderr, spelling) {
+						t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, code, stdout, stderr)
+					}
 					if strings.Contains(stderr, "replace the import with @") || !strings.Contains(stderr, "rename or move the target") {
 						t.Fatalf("unsupported target spelling got a literal replacement or no repair: %q", stderr)
 					}
-				} else {
-					_, suggestion, found := strings.Cut(stderr, "replace the import with ")
-					replacement, _, _ = strings.Cut(suggestion, " on its own line")
-					if !found || replacement != "@"+corrected {
-						t.Fatalf("no round-trippable correction: %q", stderr)
-					}
 				}
-			}
-			if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
-				t.Fatal("case-only refusal changed project bytes or modes")
-			}
-			if scenario == "target with whitespace" {
+				if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+					t.Fatal("case-only refusal changed project bytes or modes")
+				}
 				return
 			}
-			writeFixture(t, instruction, []byte(replacement+"\n"), 0o644)
 			if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitSuccess {
-				t.Fatalf("corrected import exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+				t.Fatalf("case-only import exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+			if content, err := os.ReadFile(instruction); err != nil || string(content) != "@"+token+"\n" {
+				t.Fatalf("importer changed: %q, %v", content, err)
+			}
+			loaded, err := dependency.LoadState(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
+			if err != nil || len(ledger.Targets) != 1 || !ledgerHasTarget(ledger, exact) {
+				t.Fatalf("ownership ledger = %+v, %v; want only %s", ledger.Targets, err, exact)
+			}
+			if stdout, stderr, code := runCLI(t, application, "check", "--project", project); code != cli.ExitSuccess {
+				t.Fatalf("check exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 			}
 		})
 	}
