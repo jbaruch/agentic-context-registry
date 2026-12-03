@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -48,6 +49,8 @@ type Service struct {
 	writeState       stateWriter
 	marshalState     stateMarshaler
 	removeVendorTree func(string, realize.VendorTreeRemovalPlan) error
+
+	publicationLayout bool
 }
 
 // NewService constructs the production realization service.
@@ -57,6 +60,15 @@ func NewService(loader packageLoader) *Service {
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
 		removeVendorTree: realize.ApplyVendorTreeRemoval,
 	}
+}
+
+// NewPublicationLayoutService rehearses apply and check in a disposable
+// publisher project. Its loader must return an already validated archive.
+// Consumer projects must use NewService, which checks host compatibility.
+func NewPublicationLayoutService(loader packageLoader) *Service {
+	service := NewService(loader)
+	service.publicationLayout = true
+	return service
 }
 
 // MaterializationError reports a locked dependency that could not be
@@ -97,6 +109,7 @@ type Result struct {
 
 	publishedState  []realize.StateFile
 	publishedLedger map[string]any
+	vendorJournaled bool
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -150,7 +163,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, true, project, nil)
+	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, true, project, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -233,7 +246,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, true, project, nil)
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, true, project, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -251,14 +264,14 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, true, nil, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, true, nil, nil, nil)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, true, project, planVendors)
+	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, true, project, planVendors, nil)
 }
 
 // restoreRootStateFrom restores native outputs and dependency state after a
@@ -268,10 +281,10 @@ func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root,
 		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")
 	}
 	state.Lock.Realization = forward.publishedLedger
-	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, nil, nil)
+	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, nil, nil, nil)
 }
 
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -407,29 +420,63 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		cleanups = append(cleanups, cleanup)
 		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
 	}
-	// The generated freshness hook is added after this check: it only reports
-	// stale packages and guards nothing.
-	if err := refuseGrokOverlap(projectAgents, grokTrees, packages); err != nil {
-		return Result{}, err
-	}
-	if hookPackage, present := freshness.HookPackage(policy); present {
-		packages = append(packages, hookPackage)
-	}
-
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return Result{}, err
 	}
+	// Check locked packages before package-sensitive adapter preflights. An
+	// uninstall can fall back to removing only the requested ownership.
+	var incompatible error
+	if !service.publicationLayout {
+		incompatible = adapter.CheckPackageCompatibility(packages, runtime.GOOS)
+	}
+	if incompatible != nil && (removal == nil || runtime.GOOS == "windows") {
+		return Result{}, incompatible
+	}
 	snapshot := adapter.SnapshotFromRoot(root)
-	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
-	if err != nil {
-		return Result{}, err
+	var intents []realize.Intent
+	var notices []adapter.Notice
+	var vendorJournaled bool
+	if incompatible != nil {
+		if removal.vendor != nil && mode == realize.ModeApply {
+			// Journal the tree with the ownership changes. Recovery must use
+			// the recorded before-images, not re-render the original lock.
+			vendorJournaled = true
+			planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
+		}
+		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source)
+		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
+		if comparisonErr != nil {
+			return Result{}, comparisonErr
+		}
+		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source)
+		notices = append(notices, adapter.Notice{
+			Code:    "uninstall_retained_incompatible",
+			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
+		})
+	} else {
+		// The generated freshness hook is added after this check: it only
+		// reports stale packages and guards nothing.
+		if err := refuseGrokOverlap(projectAgents, grokTrees, packages); err != nil {
+			return Result{}, err
+		}
+		if hookPackage, present := freshness.HookPackage(policy); present {
+			packages = append(packages, hookPackage)
+		}
+		coordinator, coordinatorErr := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
+		if coordinatorErr != nil {
+			return Result{}, coordinatorErr
+		}
+		coordinator.SeeAgents(projectAgents)
+		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
+		if comparisonErr != nil {
+			return Result{}, comparisonErr
+		}
+		render := coordinator.RealizeWithNotices
+		if service.publicationLayout {
+			render = coordinator.RenderForPublication
+		}
+		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 	}
-	coordinator.SeeAgents(projectAgents)
-	comparison, _, err := realize.RootComparisonLedger(root, scoped, applied)
-	if err != nil {
-		return Result{}, err
-	}
-	intents, notices, err := coordinator.RealizeWithNotices(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr
 	}
@@ -475,7 +522,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	if state.Project.SharedSkills && ownsShared {
+	if incompatible == nil && state.Project.SharedSkills && ownsShared {
 		shared, err := adapter.SharedSkillIntents(packages)
 		if err != nil {
 			return Result{}, err
@@ -483,7 +530,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
-	if selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried) {
+	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
@@ -616,6 +663,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		files[0].Content, files[0].Mode = projectData, 0o644
 		files[1].Content, files[1].Mode = lockData, 0o644
+		if incompatible != nil && removal.vendor != nil && files[1].BeforeExists && reflect.DeepEqual(nextState.Lock, live.Lock) {
+			// Pruning a declaration without a lock row or realized ownership
+			// need not normalize the surviving lock's bytes or permissions.
+			files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
+		}
 		publishedState = dependency.PublishedStateFiles(files)
 		publishedLedger = nextState.Lock.Realization
 		if mode != realize.ModeApply || !maintainApplied || tracked {
@@ -636,6 +688,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var runErr error
 	if project != nil {
 		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
+	} else if vendorJournaled {
+		plan, runErr = service.engine.ApplyRootStateFilesWithVendorTrees(ctx, root, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
 		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
@@ -659,7 +713,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	result = Result{Agents: agentIDs, Plan: plan, Notices: notices}
+	result = Result{Agents: agentIDs, Plan: plan, Notices: notices, vendorJournaled: vendorJournaled}
 	if mode == realize.ModeApply && runErr == nil {
 		result.publishedState = publishedState
 		result.publishedLedger = publishedLedger

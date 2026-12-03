@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -64,7 +65,7 @@ type adapterRun struct {
 // Realize drops any SharedCompilation.Notices a compiler returned; use
 // RealizeWithNotices to receive them.
 func (coordinator *Coordinator) Realize(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, error) {
-	intents, _, err := coordinator.realize(ctx, project, packages, previous, targetOptions...)
+	intents, _, err := coordinator.RealizeWithNotices(ctx, project, packages, previous, targetOptions...)
 	return intents, err
 }
 
@@ -73,12 +74,25 @@ func (coordinator *Coordinator) Realize(ctx context.Context, project Snapshot, p
 // targets, in target-path order — for example, #6's
 // shared_file_requires_commit promotion notice.
 func (coordinator *Coordinator) RealizeWithNotices(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
-	return coordinator.realize(ctx, project, packages, previous, targetOptions...)
+	return coordinator.realize(ctx, project, packages, previous, false, targetOptions...)
 }
 
-func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
+// RenderForPublication validates adapter layout in a disposable project after
+// the publication gate checks the archive for a supported consumer target.
+// It does not check the publisher's OS or execute hooks. Use Realize for
+// consumer projects.
+func (coordinator *Coordinator) RenderForPublication(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
+	return coordinator.realize(ctx, project, packages, previous, true, targetOptions...)
+}
+
+func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, publicationLayout bool, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
 	if _, err := resolveTargetOptions(targetOptions); err != nil {
 		return nil, nil, err
+	}
+	if !publicationLayout {
+		if err := CheckPackageCompatibility(packages, runtime.GOOS); err != nil {
+			return nil, nil, err
+		}
 	}
 	var skipped []Notice
 	var combinations []UnsupportedCombination
@@ -153,6 +167,19 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 
 	sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	return intents, append(notices, skipped...), nil
+}
+
+// CheckPackageCompatibility checks consumer applicability before native planning.
+func CheckPackageCompatibility(packages []Package, targetOS string) error {
+	for _, pkg := range packages {
+		if pkg.Manifest.SchemaVersion == manifest.SchemaVersionV1 && targetOS != "windows" {
+			continue
+		}
+		if err := manifest.CheckCompatibility(pkg.Manifest, pkg.Source, targetOS); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // contribution is one (target, kind, mode, owner) tuple an adapter's plan

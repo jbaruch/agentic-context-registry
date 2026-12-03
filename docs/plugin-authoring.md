@@ -153,8 +153,8 @@ itself has the intended `SKILL.md`.
 ### Manifest and metadata
 
 - Require one regular `agent-plugin.yaml` at the selected root, with one YAML
-  document and only fields allowed by schema version 1.
-- Require integer `schemaVersion: 1`, lowercase `name: owner/repository`, a valid
+  document and only fields allowed by its schema version.
+- Require integer `schemaVersion: 1` or `2`, lowercase `name: owner/repository`, a valid
   semantic `version` such as `1.0.0` (no leading `v`), `source.repository`, and
   `artifacts` containing at least one rule, skill, script, or hook.
 - Require `source.repository` to equal `https://github.com/` plus `name` exactly;
@@ -164,7 +164,12 @@ itself has the intended `SKILL.md`.
 - `description` is optional. `source.tesslIdentity` is optional migration metadata;
   omit it in a new plugin. If migration supplied it, preserve the valid original
   identity. Do not add unsupported fields such as `license`, `dependencies`, or
-  agent-native configuration to the v1 manifest; document those needs in content.
+  agent-native configuration to the manifest. Document those needs in content.
+- Use v1 for packages that do not need an OS allowlist. Use v2 to declare
+  `os` as shown in the complete example. Hooks execute directly in both
+  versions and do not accept a `runtime` field. See
+  [OS compatibility](package-manifest.md#os-compatibility) for accepted values
+  and publication requirements.
 - IDs are lowercase kebab case, start with a letter, and are unique across all
   artifact classes. Preserve IDs when moving source paths.
 
@@ -175,7 +180,7 @@ itself has the intended `SKILL.md`.
 | Rule | Regular file, normally Markdown prose | `activation.mode: always` with no path filters, or `mode: paths` with one or more unique relative POSIX globs in `activation.paths` |
 | Skill | Directory containing a regular, case-sensitive `SKILL.md` | None in the manifest; include useful skill instructions and discovery metadata in the file |
 | Script | Regular file | None |
-| Hook | Regular entrypoint file | Canonical `event`; optional `args` array of strings |
+| Hook | Regular entrypoint file | Canonical `event` and optional `args` array of strings |
 
 Hook events are `session-start`, `session-end`, `user-prompt-submit`,
 `pre-tool-use`, `post-tool-use`, and `stop`. Native names such as `SessionStart`
@@ -192,7 +197,7 @@ Local structural validation does not require every source file to have mode
 `0755`. Publication reads committed Git modes: `100644` becomes `0644`, and
 `100755` becomes `0755`. Record the executable bit for skill helpers that are
 invoked directly, and supply a working interpreter/shebang where needed. Adapters
-render standalone scripts and hooks as executable; executable skill support files
+render standalone scripts and direct-exec hooks as executable. Executable skill support files
 retain their executable mode. Neither a mode bit nor validation proves that a
 script runs correctly. See [adapter behavior](adapters.md#native-adapters).
 

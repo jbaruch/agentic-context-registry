@@ -427,8 +427,8 @@ func rewriteRuleActivation(header, metadata []byte, scope string, globs []string
 		return nil, &sourceProblem{reason: reason, spans: fieldSpan(scopeLine), restriction: decodedScope}
 	}
 	for _, glob := range globs {
-		if strings.Contains(strings.ToLower(glob), "tessl") || strings.Contains(glob, "tile.json") {
-			return nil, &sourceProblem{reason: "Tessl-specific rule activation requires a reviewed policy conversion", spans: fieldSpan(scopeLine), restriction: decodedScope}
+		if reason := activationScopeProblem(glob); reason != "" {
+			return nil, &sourceProblem{reason: reason + " and requires a reviewed policy conversion", spans: fieldSpan(scopeLine), restriction: decodedScope}
 		}
 	}
 	if scope == "" {

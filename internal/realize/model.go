@@ -189,6 +189,8 @@ type Plan struct {
 
 	// Paths whose observed bytes and mode matched the receipt, not the lock.
 	receiptCompared map[string]bool
+	// A verified lock that binds vendor cleanup without becoming a write target.
+	retainedCleanupLock *cleanupLockProof
 }
 
 // TransactionNote reports local transaction state that does not block a plan.

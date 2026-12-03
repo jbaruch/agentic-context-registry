@@ -157,13 +157,17 @@ func gitIgnoreMetadata(root *os.Root) (fs.FileInfo, error) {
 }
 
 func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
+	return runGitIgnoreQueryWithEnv(root, os.Environ(), args...)
+}
+
+func runGitIgnoreQueryWithEnv(root *os.Root, env []string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// Bind Git to this checkout without running fsmonitor or fetching objects.
 	// An expanded sparse index is expected. Leave other diagnostics enabled.
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=", "-c", "advice.sparseIndexExpanded=false"}, args...)...)
 	cmd.Dir = root.Name()
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+	cmd.Env = append(slices.DeleteFunc(env, func(entry string) bool {
 		// GIT_CONFIG redirects only "git config", not Git's ignore evaluation.
 		return strings.HasPrefix(entry, "GIT_CONFIG=")
 	}), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",

@@ -21,6 +21,7 @@ Use the structured `error.code` or notice `code` as the lookup key. Message text
 | Realization detects any unsafe managed/unmanaged transition | 4 | `realization_conflict` | Resolve the reported target, then run `acr check` | [Safe removal](realization.md#safe-removal) |
 | After pulling a lock bump, unchanged generated-only files report `managed generated output was modified` | 4 | `realization_conflict` | If this checkout lacks usable last-applied evidence, review/back up edits, delete only the listed generated-only files, then run `acr realize`. Preserve shared files and `.agents/registry.lock`. Successful realization establishes evidence for later bumps; it cannot reconstruct lost evidence | [Realization: checkout-local evidence](realization.md#checkout-local-evidence) |
 | A plan targets an installed Tessl-owned path | 4 | `tessl_owned_target` | Change the package destination or complete `acr migrate tessl --finalize` first | [Tessl migration](migration.md#command) |
+| A package or hook cannot be realized on the current OS | 4 | `incompatible_package` | Select a compatible version or OS, or run `acr uninstall SOURCE` for the incompatible package | [OS compatibility](package-manifest.md#os-compatibility) |
 | A vendor destination differs, a superseded tree changed, or two sources claim one native package name | 4 | `vendor_collision` | Move the conflicting destination aside, save edits before restoring a superseded tree, or change a conflicting mapping as directed. Retry `acr migrate tessl` with the applicable options | [Vendored packages](migration.md#vendored-packages) |
 
 ## Missing source mappings and migration
@@ -80,6 +81,8 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | A declared artifact has the wrong filesystem type, or an implicit root license is nonregular or cannot be inspected | 1 | `invalid_artifact_type` | Replace the artifact with its required type or the implicit notice with an accessible regular file, then run `acr publish --dry-run` | [Validation](package-manifest.md#validation) |
 | A package name is not a canonical lowercase owner/name | 1 | `invalid_package_name` | Correct `name`, then run `acr publish --dry-run` | [Identity](package-manifest.md#identity-and-versioning) |
 | A selected path is unsafe or files or directory ancestors collide under canonical normalization and Unicode full case folding | 1 | `invalid_path` | Rename the unsafe or conflicting source path and update any declarations, then run `acr publish --dry-run` | [Published files](package-manifest.md#published-files) |
+| A manifest OS allowlist is invalid or not allowed by its schema version | 1 | `invalid_os` | Use a supported v2 OS allowlist or omit it, then run `acr validate` | [OS compatibility](package-manifest.md#os-compatibility) |
+| A hook declares the unknown `runtime` field | 1 | `operation_failed` from `acr validate` | Remove `runtime` and use a directly executable Unix entrypoint, then run `acr validate` | [OS compatibility](package-manifest.md#os-compatibility) |
 | A rule activation omits or contradicts its mode fields | 1 | `invalid_rule_activation` | Correct the activation object, then run `acr publish --dry-run` | [Artifact model](package-manifest.md#artifact-model) |
 | A skill tree contains a link, special file, or missing `SKILL.md` | 1 | `invalid_skill_tree` | Replace unsafe entries with regular files, then run `acr publish --dry-run` | [Validation](package-manifest.md#validation) |
 | `source.repository` is missing, malformed, or mismatched | 1 | `invalid_source` | Set the canonical URL, then run `acr publish --dry-run` | [Identity](package-manifest.md#identity-and-versioning) |
@@ -95,7 +98,7 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 
 | Symptom | Exit | Error code | Remedy | Owning page |
 | --- | --- | --- | --- | --- |
-| The release archive fails adapter apply or idempotence verification | 1 | `adapter_realization_failed` | Run `acr realize --dry-run` in a fresh fixture and correct the package | [Publishing](publishing.md#publish-a-package) |
+| The release archive fails compatibility, adapter apply, or idempotence verification | 1 | `adapter_realization_failed` | Correct the reported manifest or layout problem, then run `acr publish --dry-run` | [Publishing](publishing.md#publish-a-package) |
 | One selected adapter does not support an artifact or event, or Grok would run a Claude Code or Cursor hook or show a skill twice | 4 | `unsupported_adapter_capability` | Remove the unsupported selection or artifact, then run `acr realize --dry-run` | [Capability preflight](adapters.md#capability-preflight) |
 | Grok is configured, selected, or keeps outputs and package rules would land in a file Grok does not load, or in more than one file it loads | 1 | `realization_failed` | Replace the redirecting import with an ordinary Markdown link, or add a standalone `@AGENTS.md` line to `CLAUDE.md`, then run `acr realize --dry-run` | [Grok](adapters.md#grok) |
 | An `--agent` run would leave Grok loading two copies of rules or skills | 2 | `usage` | Add the agent the message names, or `--agent grok`, or run without `--agent` | [Grok](adapters.md#grok) |
@@ -188,5 +191,6 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `shared_file_requires_commit` | A generated target became authoritative shared source and should be committed. |
 | `stale_transaction_staging` | An incomplete staging directory exists; only a mutating command under the project claim removes it. |
 | `tessl_not_installed` | No Tessl installation remains; migration has nothing to change. |
+| `uninstall_retained_incompatible` | A remaining package is incompatible with this OS. Uninstall removed only the requested package’s ownership and did not render the survivors. See [Removing a dependency](cli.md#removing-a-dependency). |
 | `uncovered-agent` | Tessl output exists for an agent outside ACR's current adapter coverage. |
 | `unsupported` | Finalization retained a Tessl artifact or target without a supported v1 representation. |

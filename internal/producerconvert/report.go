@@ -33,6 +33,9 @@ type Change struct {
 	AfterMode  uint32 `json:"afterMode"`
 	Diff       string `json:"diff"`
 	Redacted   bool   `json:"redacted,omitempty"`
+
+	retiredExample   bool
+	automaticArchive bool
 }
 
 // MarshalJSON retains the v1 text fields and adds exact bytes for each image
@@ -133,7 +136,14 @@ func FormatText(r Report) string {
 	for _, c := range r.Changes {
 		fmt.Fprintf(&b, "%s %s (mode %04o → %04o)\n%s", c.Operation, c.Path, c.BeforeMode, c.AfterMode, c.Diff)
 		if c.Redacted {
-			b.WriteString("Change content omitted.\n")
+			switch {
+			case c.retiredExample:
+				b.WriteString("Environment example content omitted.\n")
+			case c.automaticArchive:
+				b.WriteString("Change content omitted.\n")
+			default:
+				b.WriteString("Reviewed replacement content omitted.\n")
+			}
 		}
 	}
 	b.WriteString("Published files:\n")

@@ -148,6 +148,8 @@ An explicit `--agent` list overrides the persisted selection for that invocation
 
 `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, `agents`, `freshness`, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched.
 
+When a verified remaining package is incompatible with the current OS, uninstall removes only the requested package's ownership and reports `uninstall_retained_incompatible`. It keeps the other packages' existing outputs and adds none. Remove incompatible dependencies before removing a vendored package so the vendor removal can still restore the original realization if its second transaction fails.
+
 For a `vendor:<workspace>/<package>` source, uninstall also plans removal of `.agents/vendor/<workspace>/<package>`. The vendor tree is ACR-owned, so hand edits do not block its removal. The tree is removed through a second recovery journal only after the prune-and-realize transaction commits; shared vendor parents remain until empty.
 
 By default, removing a generated-only target also prunes its pattern from ACR's local exclusion block. Tracked projects do not update exclusions. Neither mode stages files or changes removal ownership.
@@ -373,6 +375,7 @@ Producer conversion refusals include `field` on the error object when the named 
 | Tessl-owned content changed during finalization | `finalization_conflict` | `acr migrate tessl --finalize` |
 | Verified vendor content conflicts with the destination | `vendor_collision` | `acr migrate tessl` |
 | A realization plan targets a Tessl-owned path | `tessl_owned_target` | `acr migrate tessl`, `acr realize`, `acr check` |
+| A package or hook is incompatible with the target OS | `incompatible_package` | `acr realize`, `acr check`, `acr uninstall` |
 
 ## Platforms
 

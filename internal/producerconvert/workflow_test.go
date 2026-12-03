@@ -6,18 +6,18 @@ import (
 )
 
 func TestStandalonePublishAndIndependentJobs(t *testing.T) {
-	out, err := translateWorkflow([]byte(fixturePublisher), "plugins/orbit")
+	out, _, err := translateWorkflow([]byte(fixturePublisher), "plugins/orbit")
 	if err != nil || out != nil {
 		t.Fatalf("standalone publisher=%s %v", out, err)
 	}
 	for _, source := range []string{fixturePublisher + independentTestJob, strings.Replace(fixturePublisher, "  publish:", independentTestJob+"  publish:", 1)} {
-		out, err := translateWorkflow([]byte(source), "plugins/orbit")
+		out, _, err := translateWorkflow([]byte(source), "plugins/orbit")
 		if err != nil || !strings.Contains(string(out), independentTestJob) || strings.Contains(string(out), "patch-version-publish") {
 			t.Fatalf("independent jobs=%s %v", out, err)
 		}
 	}
 	comment := "\n  # Independent tests retain this explanation.\n"
-	commented, err := translateWorkflow([]byte(fixturePublisher+comment+independentTestJob), "plugins/orbit")
+	commented, _, err := translateWorkflow([]byte(fixturePublisher+comment+independentTestJob), "plugins/orbit")
 	if err != nil || !strings.Contains(string(commented), comment+independentTestJob) {
 		t.Fatalf("lost independent job comment: %s %v", commented, err)
 	}
@@ -41,7 +41,7 @@ func TestWorkflowUnknownLogicRefuses(t *testing.T) {
 	}
 	for name, source := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := translateWorkflow([]byte(source), "plugins/orbit"); err == nil {
+			if _, _, err := translateWorkflow([]byte(source), "plugins/orbit"); err == nil {
 				t.Fatal("unknown logic accepted")
 			}
 		})
@@ -52,7 +52,7 @@ func TestPublisherJobNameRequiresString(t *testing.T) {
 	for _, name := range []string{"123", "true", "null", "[Publish]", "{title: Publish}", `"Publish"`, `!!str 123`} {
 		for _, independent := range []string{"", independentTestJob} {
 			source := strings.Replace(fixturePublisher, "  publish:\n", "  publish:\n    name: "+name+"\n", 1) + independent
-			out, err := translateWorkflow([]byte(source), "plugins/orbit")
+			out, _, err := translateWorkflow([]byte(source), "plugins/orbit")
 			allowed := independent == "" || name == `"Publish"` || name == `!!str 123`
 			if allowed {
 				if err != nil || independent != "" && !strings.Contains(string(out), independent) {
@@ -73,7 +73,7 @@ func TestWorkflowManualMigrationReasons(t *testing.T) {
 		{"alias", strings.Replace(fixturePublisher, "  publish:", "  publish: &publication", 1), "YAML aliases and anchors require manual migration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := translateWorkflow([]byte(tc.source), "plugins/orbit")
+			_, _, err := translateWorkflow([]byte(tc.source), "plugins/orbit")
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("error=%v; want %q", err, tc.want)
 			}
@@ -84,7 +84,7 @@ func TestWorkflowManualMigrationReasons(t *testing.T) {
 func TestWorkflowFirstDependencyReason(t *testing.T) {
 	for _, publisher := range []string{fixturePublisher, strings.Replace(fixturePublisher, "  publish:\n", "  publish:\n    name: 123\n", 1)} {
 		data := publisher + "  one:\n    needs: publish\n    runs-on: ubuntu-latest\n    steps: []\n  two:\n    needs: publish\n    runs-on: ubuntu-latest\n    steps: []\n"
-		_, err := translateWorkflow([]byte(data), "plugins/orbit")
+		_, _, err := translateWorkflow([]byte(data), "plugins/orbit")
 		const want = "job one has dependencies; the file requires manual migration to preserve its policy"
 		if err == nil || err.Error() != want {
 			t.Fatalf("error=%v; want %s", err, want)
@@ -95,25 +95,25 @@ func TestWorkflowFirstDependencyReason(t *testing.T) {
 func TestCorrectionPublisherIdentity(t *testing.T) {
 	historical := strings.Replace(independentTestJob, "./tests/run.sh", "curl https://github.com/tessl-labs/research && ./tests/run.sh", 1)
 	source := fixturePublisher + historical
-	out, err := translateWorkflow([]byte(source), "plugins/orbit")
+	out, _, err := translateWorkflow([]byte(source), "plugins/orbit")
 	expected := strings.Split(fixturePublisher, "  publish:\n")[0] + historical
 	if err != nil || string(out) != expected {
 		t.Fatalf("historical independent job: %s %v", out, err)
 	}
 	for _, other := range []string{strings.Replace(fixturePublisher, "  publish:", "  second:", 1), strings.Replace(fixturePublisher, "tesslio/patch-version-publish@v1", "custom/patch-version-publish@v1", 1)} {
-		if _, err := translateWorkflow([]byte(other), "plugins/orbit"); err == nil && strings.Contains(other, "custom/") {
+		if _, _, err := translateWorkflow([]byte(other), "plugins/orbit"); err == nil && strings.Contains(other, "custom/") {
 			t.Fatal("lookalike publisher accepted")
 		}
 	}
 	both := fixturePublisher + strings.Split(strings.Replace(fixturePublisher, "  publish:", "  second:", 1), "jobs:\n")[1]
-	if _, err := translateWorkflow([]byte(both), "plugins/orbit"); err == nil {
+	if _, _, err := translateWorkflow([]byte(both), "plugins/orbit"); err == nil {
 		t.Fatal("multiple publishers accepted")
 	}
 }
 
 func TestCorrectionPublisherRetainedOutputReference(t *testing.T) {
 	consumer := strings.Replace(independentTestJob, "./tests/run.sh", "echo '${{ needs.publish.outputs.version }}'", 1)
-	if _, err := translateWorkflow([]byte(fixturePublisher+consumer), "plugins/orbit"); err == nil {
+	if _, _, err := translateWorkflow([]byte(fixturePublisher+consumer), "plugins/orbit"); err == nil {
 		t.Fatal("retired publisher output still referenced")
 	}
 }
@@ -128,13 +128,13 @@ func TestDeterministicPublisherKeepsReferencedJobs(t *testing.T) {
 	} {
 		t.Run(expression, func(t *testing.T) {
 			consumer := strings.Replace(independentTestJob, "./tests/run.sh", "echo \"${{ "+expression+" }}\"", 1)
-			if _, err := translateWorkflow([]byte(fixturePublisher+consumer), "plugins/orbit"); err == nil {
+			if _, _, err := translateWorkflow([]byte(fixturePublisher+consumer), "plugins/orbit"); err == nil {
 				t.Fatal("referenced publisher was retired")
 			}
 		})
 	}
 	consumer := strings.Replace(independentTestJob, "./tests/run.sh", "echo \"${{ 'needs.publish is historical' }}\"", 1)
-	output, err := translateWorkflow([]byte(fixturePublisher+consumer), "plugins/orbit")
+	output, _, err := translateWorkflow([]byte(fixturePublisher+consumer), "plugins/orbit")
 	want := strings.Split(fixturePublisher, "  publish:\n")[0] + consumer
 	if err != nil || string(output) != want {
 		t.Fatalf("historical expression must remain byte-identical: %q, %v", output, err)

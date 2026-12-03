@@ -2,6 +2,7 @@ package realize
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -68,6 +69,8 @@ func TestVersionTwoJournalStillRecovers(t *testing.T) {
 
 func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 	cleanup := `[{"path":".agents/vendor/zeta/alpha","operation":"vendor-cleanup","beforeExists":true,"beforeHash":"sha256:` + strings.Repeat("a", 64) + `"}]`
+	retained := `{"hash":"sha256:` + strings.Repeat("b", 64) + `","mode":420}`
+	windowsRemoval := `[{"path":"notes.txt","operation":"remove","beforeExists":true,"beforeHash":"` + contentHash([]byte("original\n")) + `","beforeSize":9,"beforeMode":438,"beforeImage":"before/000000","removedImage":"removed/000000","originalRemoval":{"device":12,"inode":34,"security":"O:SYG:SYD:"},"afterExists":false}]`
 	for _, fixture := range []struct {
 		name, manifest, want string
 		unsupported          bool
@@ -82,9 +85,16 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"v3 trailing JSON", `{"schemaVersion":3,"id":"fixture","entries":[]} {}`, "decode journal", false},
 		{"v3 cleanup", `{"schemaVersion":3,"id":"fixture","entries":[{"path":".agents/vendor/zeta/alpha","operation":"vendor-cleanup"}]}`, "requires schemaVersion 4", false},
 		{"v4 missing cleanup", `{"schemaVersion":4,"id":"fixture","entries":[]}`, "requires vendor cleanup metadata", false},
-		{"v4 with rollback proof", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"appliedRollback":{}}`, "appliedRollback requires schemaVersion 5", false},
-		{"v4 with null rollback proof", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"appliedRollback":null}`, "appliedRollback requires schemaVersion 5", false},
+		{"v4 with rollback proof", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"appliedRollback":{}}`, "appliedRollback requires schemaVersion 5 or 7", false},
+		{"v4 with null rollback proof", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"appliedRollback":null}`, "appliedRollback requires schemaVersion 5 or 7", false},
 		{"v5 missing rollback proof", `{"schemaVersion":5,"id":"fixture","entries":` + cleanup + `}`, "invalid last-applied rollback evidence", false},
+		{"v4 with retained lock", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"retainedLock":null}`, "retainedLock requires schemaVersion 7", false},
+		{"v5 with retained lock", `{"schemaVersion":5,"id":"fixture","entries":` + cleanup + `,"retainedLock":null}`, "retainedLock requires schemaVersion 7", false},
+		{"v6 Windows removal", `{"schemaVersion":6,"id":"fixture","entries":` + windowsRemoval + `}`, "schemaVersion 6 is not supported", true},
+		{"v6 draft retained lock", `{"schemaVersion":6,"id":"fixture","entries":` + cleanup + `,"retainedLock":` + retained + `}`, "schemaVersion 6 is not supported", true},
+		{"v7 Windows removal", `{"schemaVersion":7,"id":"fixture","entries":` + windowsRemoval + `}`, `unknown field "originalRemoval"`, false},
+		{"v7 missing retained lock", `{"schemaVersion":7,"id":"fixture","entries":` + cleanup + `}`, "invalid retained registry lock evidence", false},
+		{"v7 without declaration change", `{"schemaVersion":7,"id":"fixture","entries":` + cleanup + `,"retainedLock":` + retained + `}`, "requires a journaled agents.yaml change", false},
 		{"old then future", `{"schemaVersion":1,"schemaVersion":4,"id":"fixture","entries":[]}`, "exactly one", false},
 		{"future then old", `{"schemaVersion":4,"schemaVersion":1,"id":"fixture","entries":[]}`, "exactly one", false},
 		{"equal versions", `{"schemaVersion":3,"schemaVersion":3,"id":"fixture","entries":[]}`, "exactly one", false},
@@ -98,7 +108,7 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"exponent version", `{"schemaVersion":3e0,"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"object version", `{"schemaVersion":{},"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"overflow version", `{"schemaVersion":123456789012345678901,"id":"fixture","entries":[]}`, "must be an integer", false},
-		{"future shape", `{"schemaVersion":6,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
+		{"future shape", `{"schemaVersion":8,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()
@@ -124,6 +134,29 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 				t.Fatal("rejected journal altered staging")
 			}
 		})
+	}
+}
+
+func TestVersionSevenJournalAcceptsAppliedRollbackProof(t *testing.T) {
+	before, after := contentHash([]byte("before")), contentHash([]byte("after"))
+	change := journalEntry{Path: "agents.yaml", BeforeExists: true, BeforeHash: before, BeforeSize: 6,
+		BeforeMode: 0o644, BeforeImage: "before/000000", AfterExists: true, AfterHash: after, AfterMode: 0o644}
+	receipt := change
+	receipt.Path, receipt.BeforeImage = appliedReceiptPath, "before/000001"
+	generation := fileGeneration{Device: 1, Inode: 2, Ctime: 3}
+	manifest := journalManifest{SchemaVersion: 7, ID: "fixture", Entries: []journalEntry{
+		{Path: ".agents/vendor/zeta/alpha", Operation: vendorCleanup, BeforeExists: true, BeforeHash: before},
+		change, receipt,
+	}, RetainedLock: &cleanupLockProof{Hash: before, Mode: 0o640}, AppliedRollback: &journalAppliedRollback{
+		Forward: generation, Targets: map[string]fileGeneration{".cursor/rules/acr__example.mdc": generation},
+	}}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeJournal(manifest.ID, manifest.ID, data, nil)
+	if err != nil || decoded.SchemaVersion != 7 || decoded.RetainedLock == nil || decoded.AppliedRollback == nil {
+		t.Fatalf("v7 did not decode both proofs: %+v (%v)", decoded, err)
 	}
 }
 
@@ -170,7 +203,7 @@ func TestJournalVersionIdentifiesVendorEntries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			id, err := createJournal(t.Context(), claim, nil, test.vendors)
+			id, err := createJournal(t.Context(), claim, nil, test.vendors, nil)
 			if closeErr := claim.Close(); closeErr != nil {
 				t.Fatal(closeErr)
 			}

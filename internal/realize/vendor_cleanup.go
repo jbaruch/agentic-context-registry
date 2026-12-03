@@ -19,6 +19,70 @@ import (
 // start with a dot: older readers must see it and reject the newer manifest.
 const committedVendorPrefix = "vendor-cleanup-"
 
+// A retained lock is evidence, not a rollback target. The corresponding
+// agents.yaml entry supplies the ownership change and its normal before-image.
+type cleanupLockProof struct {
+	Hash string `json:"hash"`
+	Mode uint32 `json:"mode"`
+}
+
+func (manifest journalManifest) retainedCleanupDeclaration() (journalEntry, error) {
+	if lock := manifest.RetainedLock; lock == nil || !validHash(lock.Hash) || lock.Mode == 0 || lock.Mode > 0o777 {
+		return journalEntry{}, errors.New("vendor cleanup journal has invalid retained registry lock evidence")
+	}
+	var declaration journalEntry
+	for _, entry := range manifest.Entries {
+		switch entry.Path {
+		case ".agents/registry.lock":
+			return journalEntry{}, errors.New("vendor cleanup journal cannot retain and mutate the registry lock")
+		case "agents.yaml":
+			if declaration.Path != "" || entry.Operation != "" || entry.GitExclusion || entry.SymlinkTarget != "" ||
+				!entry.BeforeExists || !entry.AfterExists || !validHash(entry.BeforeHash) || !validHash(entry.AfterHash) ||
+				entry.BeforeHash == entry.AfterHash || entry.BeforeMode == 0 || entry.BeforeMode > 0o777 ||
+				entry.AfterMode == 0 || entry.AfterMode > 0o777 {
+				return journalEntry{}, errors.New("vendor cleanup journal has invalid declaration change evidence")
+			}
+			declaration = entry
+		}
+	}
+	if declaration.Path == "" {
+		return journalEntry{}, errors.New("vendor cleanup with a retained registry lock requires a journaled agents.yaml change")
+	}
+	return declaration, nil
+}
+
+func (lock cleanupLockProof) require(root *os.Root) error {
+	current, err := snapshotFile(root, ".agents/registry.lock")
+	if err != nil {
+		return err
+	}
+	if !current.exists || current.hash != lock.Hash {
+		return errors.New(committedLockMismatch(lock.Hash))
+	}
+	if uint32(current.mode.Perm()) != lock.Mode {
+		return fmt.Errorf(".agents/registry.lock differs from the retained lock's recorded mode %04o. Verify the lock and restore its recorded permissions before retrying", lock.Mode)
+	}
+	return nil
+}
+
+func requireRetainedCleanupOwnership(root *os.Root, manifest journalManifest) error {
+	declaration, err := manifest.retainedCleanupDeclaration()
+	if err != nil {
+		return err
+	}
+	if err := manifest.RetainedLock.require(root); err != nil {
+		return err
+	}
+	current, err := snapshotFile(root, declaration.Path)
+	if err != nil {
+		return err
+	}
+	if !current.exists || current.hash != declaration.AfterHash || uint32(current.mode.Perm()) != declaration.AfterMode {
+		return fmt.Errorf("agents.yaml differs from the committed declaration change. Restore only independently verified committed bytes matching the recorded after-hash %s and mode %04o, not the journal's before-image", declaration.AfterHash, declaration.AfterMode)
+	}
+	return nil
+}
+
 // A lower-level journal conflict does not know whether ownership committed.
 // Keep its observation and cause, not its rollback guidance.
 func guideJournalConflict(name string, err error) error {
@@ -99,7 +163,13 @@ func finishVendorCleanup(ctx context.Context, owner *transactionClaim, id string
 	if len(packages) == 0 {
 		return conflict(errors.New("committed journal contains no vendor cleanup intent"))
 	}
-	if err := requireCleanupOwnership(owner.project, lock); err != nil {
+	requireOwnership := func() error {
+		if manifest.RetainedLock != nil {
+			return requireRetainedCleanupOwnership(owner.project, manifest)
+		}
+		return requireCleanupOwnership(owner.project, lock)
+	}
+	if err := requireOwnership(); err != nil {
 		return conflict(err)
 	}
 	var cleanupErr error
@@ -150,7 +220,7 @@ func finishVendorCleanup(ctx context.Context, owner *transactionClaim, id string
 	if err := pruneVendorParents(owner.project, packages); err != nil {
 		return conflict(err)
 	}
-	if err := requireCleanupOwnership(owner.project, lock); err != nil {
+	if err := requireOwnership(); err != nil {
 		return conflict(err)
 	}
 	// The stash is disposable only after every tree in it has been verified.

@@ -70,7 +70,7 @@ func TestCleanProducerSemanticGapRegression(t *testing.T) {
 		{"skills/alpha/references/usage.md", "`rules/one.md` states the condition.\n", "`rules/one.md` states the condition.\n", change{}},
 		{"skills/alpha/bin/state.py", "print('Run maintenance from skills/beta to upgrade.')\n", "print('Run maintenance from the beta skill to upgrade.')\n", change{"from skills/beta to", "from the beta skill to"}},
 		{"skills/alpha/bin/restore.py", "print('" + installOld + "')\n", "print('Re-realize the installed package')\n", change{installOld, "Re-realize the installed package"}},
-		{"skills/alpha/tests/test_single.py", singleOld + "\n", singleNew + "\n", change{singleOld, singleNew}},
+		{"skills/alpha/tests/test_single.py", singleOld + "\n", singleNew + "\n", change{}},
 		{"skills/alpha/tests/test_split.py", splitOld + "\n", splitNew + "\n", change{splitOld, splitNew}},
 		{"skills/beta/state-schema.md", "`skills/beta` owns the schema.\n", "The `beta` skill owns the schema.\n", change{"`skills/beta` owns", "The `beta` skill owns"}},
 	}
@@ -304,8 +304,8 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 			t.Fatal("preview exposed replacement or protected file content")
 		}
 	}
-	if !strings.Contains(text, "Change content omitted.") || !strings.Contains(preview, `"redacted":true`) {
-		t.Fatal("preview did not mark redaction")
+	if !strings.Contains(text, "Reviewed replacement content omitted.") || strings.Contains(text, "Environment example content omitted.") || !strings.Contains(preview, `"redacted":true`) {
+		t.Fatal("preview did not identify reviewed replacement redaction")
 	}
 	assertTreeUnchanged(t, before, source, "redacted dry run")
 	apply := project.runBinary(binary, 0, append(slices.Clone(args), "--json")...).stdout
