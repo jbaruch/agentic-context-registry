@@ -131,9 +131,13 @@ func TestReadmeSelfInstallRefusalBoundaries(t *testing.T) {
 		{"outside installation", "## Usage\n\n" + installFence, 4},
 		{"subheading", installHeading + "### Advanced\n\n" + installFence, 6},
 		{"empty heading ends section", installHeading + "##\n\n" + installFence, 6},
+		{"root HTML container", installHeading + "<div>Example only</div>\n\n" + installFence, 6},
+		{"root HTML comment with heading", installHeading + "<!--\n## Installation\n-->\n\n" + installFence, 8},
+		{"root paragraph", installHeading + "Example only.\n\n" + installFence, 6},
 		{"quoted heading", "> ## Installation\n\n" + installFence, 4},
 		{"overwrite prose", installHeading + "Edits are overwritten by `" + legacySelfInstall + "`.\n", 3},
 		{"foreign beside eligible", installHeading + installFence + "\n```\ntessl install other/orbit\n```\n", 8},
+		{"same command in second fence", installHeading + installFence + "\n" + installFence, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, opts := selfInstallFixture(t, ".")

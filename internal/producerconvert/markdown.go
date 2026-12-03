@@ -518,21 +518,11 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 			}
 		}
 	}, nil)
-	inInstallation := false
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
 		switch n := n.(type) {
-		case *ast.Heading:
-			if installationFence != nil && n.Parent().Kind() == ast.KindDocument {
-				inInstallation = false
-				if n.Level == 2 && n.HeadingKind == ast.HeadingKindATX && len(n.Source()) > 0 {
-					line, _ := markdownLine(data, n.Pos())
-					inInstallation = line.start >= frontmatterEnd &&
-						bytes.Equal(bytes.TrimRight(data[line.start:line.end], " \t"), []byte("## Installation"))
-				}
-			}
 		case *ast.CodeSpan:
 			span := spans[n]
 			root := inlineRoots[span.sourceSpan] && n.Parent().Kind() == ast.KindParagraph
@@ -581,8 +571,16 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 					info := string(bytes.Trim(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])), " \t"))
 					shell := info == "sh" || info == "shell" || info == "bash"
 					rootClosed := f.body.complete && n.Parent().Kind() == ast.KindDocument
-					if installationFence != nil && inInstallation && rootClosed && (shell || len(info) == 0) {
-						installationFence(trimmedSpan(data[f.body.start:f.body.end], f.body.start))
+					if installationFence != nil && rootClosed && (shell || len(info) == 0) {
+						// Any intervening root block breaks direct adjacency.
+						if heading, ok := n.PreviousSibling().(*ast.Heading); ok &&
+							heading.Level == 2 && heading.HeadingKind == ast.HeadingKindATX && len(heading.Source()) > 0 {
+							line, _ := markdownLine(data, heading.Pos())
+							if line.start >= frontmatterEnd &&
+								bytes.Equal(bytes.TrimRight(data[line.start:line.end], " \t"), []byte("## Installation")) {
+								installationFence(trimmedSpan(data[f.body.start:f.body.end], f.body.start))
+							}
+						}
 					}
 					if shell {
 						shellCode(f.body, fenceContent(data, n.Value))
