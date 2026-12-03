@@ -71,8 +71,11 @@ func verifyAndSyncOwnerRollback(root *os.Root, journalName string, manifest jour
 					uint32(current.mode.Perm()) != entry.BeforeMode || current.symlinkTarget != entry.SymlinkTarget) {
 				return fmt.Errorf("%q does not match the journal before-state", entry.Path)
 			}
+			if !entry.OriginalRemoval.matches(current) {
+				return fmt.Errorf("cannot verify the original Windows file and ACL for %q; preserve the journal", entry.Path)
+			}
 			if current.exists && current.symlinkTarget == "" {
-				if err := syncMatchedFile(root, entry.Path, current.mode, current.generation); err != nil {
+				if err := syncMatchedFile(root, entry.Path, current.mode, current.generation, current.security); err != nil {
 					return err
 				}
 			}

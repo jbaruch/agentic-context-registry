@@ -25,6 +25,7 @@ type Runner struct {
 }
 
 // New returns a command runner using the supplied application boundary.
+// A nil application allows help and version but refuses all project commands.
 func New(stdout, stderr io.Writer, app Application, build buildinfo.Build) *Runner {
 	return &Runner{stdout: stdout, stderr: stderr, app: app, build: build}
 }
@@ -52,6 +53,13 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	}
 	if help {
 		return r.renderText(helpFor(command))
+	}
+	if r.app == nil {
+		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
+			ExitCode: ExitOperational,
+			Code:     "not_implemented",
+			Message:  "project commands are not available in this build; run this command on a supported Unix host",
+		})
 	}
 
 	root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")

@@ -9,7 +9,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -210,7 +209,7 @@ func removeEmptyVendorRecoveryDirectory(root *os.Root, id string) error {
 	if err != nil {
 		return fmt.Errorf("inspect vendor recovery directory %q: %w", directory, diagnostic.OpaqueError(err))
 	}
-	if err := root.Remove(directory); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+	if err := root.Remove(directory); err != nil && !errors.Is(err, fs.ErrNotExist) && !isDirectoryNotEmpty(err) {
 		return fmt.Errorf("remove empty vendor recovery directory %q: %w", directory, diagnostic.OpaqueError(err))
 	}
 	return nil

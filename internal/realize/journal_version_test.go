@@ -3,6 +3,7 @@ package realize
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,7 +95,7 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"exponent version", `{"schemaVersion":3e0,"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"object version", `{"schemaVersion":{},"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"overflow version", `{"schemaVersion":123456789012345678901,"id":"fixture","entries":[]}`, "must be an integer", false},
-		{"future shape", `{"schemaVersion":5,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
+		{"future shape", `{"schemaVersion":7,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()
@@ -118,6 +119,54 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 			}
 			if got := readFile(t, project, staging); got != "uninterpreted staging\n" {
 				t.Fatal("rejected journal altered staging")
+			}
+		})
+	}
+}
+
+func TestJournalVersionOriginalRemoval(t *testing.T) {
+	removal := fmt.Sprintf(`{"path":"notes.txt","operation":"remove","beforeExists":true,"beforeHash":%q,`+
+		`"beforeMode":438,"beforeImage":"before/000000","removedImage":"removed/000000"}`, contentHash([]byte("original\n")))
+	const identity = `{"device":12,"inode":34,"security":"O:SYG:SYD:"}`
+	withIdentity := strings.TrimSuffix(removal, "}") + `,"originalRemoval":` + identity + "}"
+	manifest := func(version int, entries string) string {
+		return fmt.Sprintf(`{"schemaVersion":%d,"id":"fixture","entries":[%s]}`, version, entries)
+	}
+	exclusion := fmt.Sprintf(`{"path":".git/info/exclude","gitExclusion":true,"physicalRoot":%q,`+
+		`"physicalPath":"exclude","operation":"splice","afterExists":true,"afterHash":%q,"exclusionEdit":{}}`,
+		filepath.Join(t.TempDir(), ".git", "info"), contentHash([]byte("exclude\n")))
+	for _, tc := range []struct{ name, data, want string }{
+		{"v1 removal without identity", manifest(1, removal), ""},
+		{"v1 with identity", manifest(1, withIdentity), "originalRemoval requires schemaVersion 6"},
+		{"v2 with null alias", manifest(2, `{"OriginalRemoval":null}`), "originalRemoval requires schemaVersion 6"},
+		{"v3 with shadowed identity", `{"schemaVersion":3,"id":"fixture","entries":[` + withIdentity + `],"entries":[]}`, "originalRemoval requires schemaVersion 6"},
+		{"v4 with identity", manifest(4, withIdentity), "originalRemoval requires schemaVersion 6"},
+		{"v6 with identity", manifest(6, withIdentity), ""},
+		{"v6 with zero device", manifest(6, strings.Replace(withIdentity, `"device":12`, `"device":0`, 1)), ""},
+		{"v6 mixed with exclusion", manifest(6, withIdentity+","+exclusion), ""},
+		{"v6 missing removal", manifest(6, exclusion), "schemaVersion 6 requires original removal identity"},
+		{"v6 missing identity", manifest(6, removal), "invalid original removal identity"},
+		{"v6 null identity", manifest(6, strings.Replace(withIdentity, identity, "null", 1)), "invalid original removal identity"},
+		{"v6 missing device", manifest(6, strings.Replace(withIdentity, `"device":12,`, "", 1)), "originalRemoval.device must be present and non-null"},
+		{"v6 null device", manifest(6, strings.Replace(withIdentity, `"device":12`, `"device":null`, 1)), "originalRemoval.device must be present and non-null"},
+		{"v6 missing inode", manifest(6, strings.Replace(withIdentity, `"inode":34,`, "", 1)), "invalid original removal identity"},
+		{"v6 identity on splice", manifest(6, strings.Replace(withIdentity, `"remove"`, `"splice"`, 1)), "only valid for file removal"},
+		{"v6 duplicate arrays", `{"schemaVersion":6,"id":"fixture","entries":[` + withIdentity + `],"entries":[` + removal + `]}`, "requires exactly one entries array"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeJournal("fixture", "fixture", []byte(tc.data), nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.SchemaVersion == 6 && got.Entries[0].OriginalRemoval == nil {
+					t.Fatal("v6 reader lost original removal identity")
+				}
+				return
+			}
+			var conflict *RecoveryConflictError
+			if !errors.As(err, &conflict) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("decode error = %v, want recovery conflict containing %q", err, tc.want)
 			}
 		})
 	}

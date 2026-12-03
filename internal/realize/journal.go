@@ -21,7 +21,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -39,6 +38,9 @@ const (
 	exclusionJournalSchemaVersion = 3
 	// Version 4 adds post-commit vendor cleanup, with or without exclusionEdit.
 	vendorCleanupJournalSchemaVersion = 4
+	// Version 5 is allocated to last-applied receipt rollback proof (PR 324).
+	// Version 6 adds original file identity and security to Windows removals.
+	originalRemovalJournalSchemaVersion = 6
 )
 
 var (
@@ -51,7 +53,7 @@ var (
 	journalDirectorySync                              = syncDirectory
 	journalRename                                     = os.Rename
 	rootedJournalRename                               = (*os.Root).Rename
-	rootedJournalDirectorySync                        = (*os.File).Sync
+	rootedJournalDirectorySync                        = syncTransactionDirectory
 	rootedJournalFileWriter                           = writeFileAtomic
 	transactionWriter          operationWriter        = writeOperation
 	transactionParents         parentDirectoryCreator = ensureParentDirectories
@@ -132,14 +134,14 @@ func (err *TransactionBusyError) Error() string {
 	return fmt.Sprintf("transaction_busy: another ACR mutation holds %s", err.Path)
 }
 
-// TransactionLockUnavailableError reports a filesystem without working flock.
+// TransactionLockUnavailableError reports a claim whose lock cannot be taken.
 type TransactionLockUnavailableError struct {
 	Path string
 	Err  error
 }
 
 func (err *TransactionLockUnavailableError) Error() string {
-	return fmt.Sprintf("transaction_lock_unavailable: lock %s: %v; use a filesystem mount with working flock", err.Path, err.Err)
+	return fmt.Sprintf("transaction_lock_unavailable: lock %s: %v; %s", err.Path, err.Err, transactionLockRemedy)
 }
 
 func (err *TransactionLockUnavailableError) Unwrap() error { return err.Err }
@@ -160,23 +162,38 @@ type journalDirectory struct {
 	Inode        uint64 `json:"inode"`
 }
 
+// Windows removals retain the original NTFS object. A rename can change the
+// generation timestamps, so only its volume, file ID and owner/group/DACL
+// are recorded here in addition to the existing before-content and mode.
+type journalRemovalIdentity struct {
+	Device   uint64 `json:"device"`
+	Inode    uint64 `json:"inode"`
+	Security string `json:"security"`
+}
+
+func (id *journalRemovalIdentity) matches(current journalFileSnapshot) bool {
+	return id == nil || current.exists && id.Device == current.generation.Device &&
+		id.Inode == current.generation.Inode && id.Security == current.security
+}
+
 type journalEntry struct {
-	Path          string                   `json:"path"`
-	Operation     string                   `json:"operation,omitempty"`
-	BeforeExists  bool                     `json:"beforeExists"`
-	BeforeHash    string                   `json:"beforeHash,omitempty"`
-	BeforeSize    int64                    `json:"beforeSize,omitempty"`
-	BeforeMode    uint32                   `json:"beforeMode,omitempty"`
-	SymlinkTarget string                   `json:"symlinkTarget,omitempty"`
-	BeforeImage   string                   `json:"beforeImage,omitempty"`
-	RemovedImage  string                   `json:"removedImage,omitempty"`
-	AfterExists   bool                     `json:"afterExists"`
-	AfterHash     string                   `json:"afterHash,omitempty"`
-	AfterMode     uint32                   `json:"afterMode,omitempty"`
-	GitExclusion  bool                     `json:"gitExclusion,omitempty"`
-	PhysicalRoot  string                   `json:"physicalRoot,omitempty"`
-	PhysicalPath  string                   `json:"physicalPath,omitempty"`
-	ExclusionEdit *gitExclusionJournalEdit `json:"exclusionEdit,omitempty"`
+	Path            string                   `json:"path"`
+	Operation       string                   `json:"operation,omitempty"`
+	BeforeExists    bool                     `json:"beforeExists"`
+	BeforeHash      string                   `json:"beforeHash,omitempty"`
+	BeforeSize      int64                    `json:"beforeSize,omitempty"`
+	BeforeMode      uint32                   `json:"beforeMode,omitempty"`
+	SymlinkTarget   string                   `json:"symlinkTarget,omitempty"`
+	BeforeImage     string                   `json:"beforeImage,omitempty"`
+	RemovedImage    string                   `json:"removedImage,omitempty"`
+	OriginalRemoval *journalRemovalIdentity  `json:"originalRemoval,omitempty"`
+	AfterExists     bool                     `json:"afterExists"`
+	AfterHash       string                   `json:"afterHash,omitempty"`
+	AfterMode       uint32                   `json:"afterMode,omitempty"`
+	GitExclusion    bool                     `json:"gitExclusion,omitempty"`
+	PhysicalRoot    string                   `json:"physicalRoot,omitempty"`
+	PhysicalPath    string                   `json:"physicalPath,omitempty"`
+	ExclusionEdit   *gitExclusionJournalEdit `json:"exclusionEdit,omitempty"`
 }
 
 // transactionClaimOps is copied into each acquisition and its retirement.
@@ -186,13 +203,13 @@ type transactionClaimOps struct {
 	mkdir  func(*os.Root, string, os.FileMode) error
 	open   func(*os.Root, string, int, os.FileMode) (*os.File, error)
 	stat   func(*os.File) (os.FileInfo, error)
-	flock  func(int, int) error
+	lock   func(uintptr, bool) error
 	close  func(*os.File) error
 	remove func(*os.Root, string) error
 }
 
 func defaultTransactionClaimOps() transactionClaimOps {
-	return transactionClaimOps{(*os.Root).Lstat, (*os.Root).Mkdir, (*os.Root).OpenFile, (*os.File).Stat, syscall.Flock, (*os.File).Close, (*os.Root).Remove}
+	return transactionClaimOps{rootTransactionInfo, (*os.Root).Mkdir, (*os.Root).OpenFile, transactionFileInfo, setTransactionLock, (*os.File).Close, (*os.Root).Remove}
 }
 
 type transactionClaim struct {
@@ -232,7 +249,7 @@ func RecoverRootTransactions(ctx context.Context, project *os.Root) (bool, error
 }
 
 func recoverTransactionsWithOps(ctx context.Context, root *os.Root, ops *transactionClaimOps) (_ bool, err error) {
-	project, err := ClaimRootProject(root)
+	project, err := claimUnscopedProject(root)
 	if err != nil {
 		return false, err
 	}
@@ -450,6 +467,9 @@ func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *tr
 			err = errors.Join(err, claimError("close project directory", transactionLockPath, project.Close()))
 		}
 	}()
+	if err := preflightTransactionRoot(project); err != nil {
+		return nil, claimError("verify filesystem for", transactionLockPath, err)
+	}
 	claim.projectInfo, err = project.Stat(".")
 	if err != nil {
 		return nil, claimError("inspect project directory for", transactionLockPath, err)
@@ -507,7 +527,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if err != nil {
 		return claimTurnover(err), claimError("inspect bound directory", transactionDirectory, err)
 	}
-	if !os.SameFile(pinned, info) {
+	if !sameTransactionFile(pinned, info) {
 		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
 	}
 	if created {
@@ -524,7 +544,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	}
 	// O_NOFOLLOW and O_NONBLOCK refuse a symlink or FIFO substituted after
 	// lstat. Exclusive creation distinguishes our lock from a rival's.
-	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	flags := os.O_RDWR | noFollowFlags
 	create := errors.Is(err, os.ErrNotExist)
 	if create {
 		flags |= os.O_CREATE | os.O_EXCL
@@ -558,7 +578,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if !opened.Mode().IsRegular() {
 		return false, fmt.Errorf("transaction claim %s must be a regular file, not a symlink or special file", transactionLockPath)
 	}
-	if err := ops.flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := ops.lock(file.Fd(), true); err != nil {
 		// Failed flock gives no authority to retire the pathname. A later
 		// acquisition can borrow any lock left here.
 		return false, transactionLockError(transactionLockPath, err)
@@ -575,7 +595,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if err != nil {
 		return claimTurnover(err), claimError("inspect bound directory", transactionDirectory, err)
 	}
-	if !matched || !os.SameFile(named, info) {
+	if !matched || !sameTransactionFile(named, info) {
 		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
 	}
 	claim.file = file
@@ -594,7 +614,7 @@ func (claim *transactionClaim) verifyProject() error {
 
 func verifyProjectBinding(root *os.Root, held os.FileInfo, operation, guidance string) error {
 	info, err := os.Stat(root.Name())
-	if err == nil && os.SameFile(info, held) {
+	if err == nil && sameTransactionFile(info, held) {
 		return nil
 	}
 	if err == nil {
@@ -664,13 +684,13 @@ func (ops transactionClaimOps) matches(file *os.File, root *os.Root, filename st
 	if err != nil {
 		return false, claimError("inspect locked path", transactionLockPath, err)
 	}
-	return opened.Mode().IsRegular() && current.Mode().IsRegular() && os.SameFile(opened, current), nil
+	return opened.Mode().IsRegular() && current.Mode().IsRegular() && sameTransactionFile(opened, current), nil
 }
 
 func (ops transactionClaimOps) dispose(file *os.File, locked bool) error {
 	var unlockErr, closeErr error
 	if locked {
-		if err := ops.flock(int(file.Fd()), syscall.LOCK_UN); err != nil {
+		if err := ops.lock(file.Fd(), false); err != nil {
 			unlockErr = claimError("unlock", transactionLockPath, err)
 		}
 	}
@@ -693,11 +713,11 @@ func (claim *transactionClaim) removeEmptyDirectory(relative string, expected os
 	if err != nil {
 		return claimError("inspect directory before removal", relative, err)
 	}
-	if !os.SameFile(info, expected) {
+	if !sameTransactionFile(info, expected) {
 		return nil
 	}
 	err = claim.ops.remove(claim.project, relative)
-	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+	if err == nil || errors.Is(err, os.ErrNotExist) || isDirectoryNotEmpty(err) {
 		return nil
 	}
 	return claimError("remove empty directory", relative, err)
@@ -934,6 +954,9 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 	if err != nil {
 		return err
 	}
+	if err := preflightRecoveryPaths(owner.project, manifest); err != nil {
+		return &RecoveryConflictError{ID: id, Detail: err.Error()}
+	}
 	layout, err := owner.acquireJournalExclusion(ctx, manifest)
 	if err != nil {
 		return err
@@ -1009,6 +1032,9 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 			}
 		}
 		matchesBefore := current.exists == entry.BeforeExists && (!current.exists || current.hash == entry.BeforeHash && uint32(current.mode.Perm()) == entry.BeforeMode && current.symlinkTarget == entry.SymlinkTarget)
+		if matchesBefore && !entry.OriginalRemoval.matches(current) {
+			return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("cannot verify the original Windows file and ACL for %q; preserve the journal", entry.Path)}
+		}
 		matchesAfter := current.exists == entry.AfterExists && (!current.exists || current.hash == entry.AfterHash && uint32(current.mode.Perm()) == entry.AfterMode && current.symlinkTarget == "")
 		if entry.GitExclusion {
 			edit := entry.ExclusionEdit
@@ -1091,12 +1117,24 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 			}
 			if isFileTransactionRemoval(item.entry.Operation) && item.entry.RemovedImage != "" {
 				removedState, inspectErr := snapshotJournalFile(journalRoot, item.entry.RemovedImage)
-				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget {
+				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget && item.entry.OriginalRemoval.matches(removedState) {
 					removedTarget := path.Join(transactionDirectory, id, item.entry.RemovedImage)
-					if err := fileTransactionRename(projectRoot, removedTarget, target); err != nil {
-						return fmt.Errorf("restore staged removal %s: %w", diagnostic.Token(target), diagnostic.FilesystemCause(err))
+					inspectErr = fileTransactionRename(projectRoot, removedTarget, target)
+					if inspectErr == nil {
+						continue
 					}
-					continue
+					// Keep a usable staged object for retry, even where recovery
+					// could reconstruct a missing object from the before-image.
+					if allowsReconstructedRemoval {
+						return fmt.Errorf("restore staged removal %s: %w", diagnostic.Token(target), diagnostic.FilesystemCause(inspectErr))
+					}
+				}
+				if !allowsReconstructedRemoval {
+					if inspectErr == nil {
+						inspectErr = errors.New("the moved file no longer matches the journal")
+					}
+					cause := diagnostic.FilesystemCause(inspectErr)
+					return &RecoveryConflictError{ID: id, cause: cause, Detail: fmt.Sprintf("cannot restore the original Windows file and ACL for %s: %v; preserve the journal and restore access to its original removed-file image", diagnostic.Token(target), cause)}
 				}
 			}
 			if item.entry.SymlinkTarget != "" {
@@ -1120,7 +1158,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		if err != nil {
 			return &RecoveryConflictError{ID: id, Detail: err.Error()}
 		}
-		info, err := root.Lstat(target)
+		info, err := rootTransactionInfo(root, target)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -1131,7 +1169,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		if !ok || !info.IsDir() || device != directory.Device || inode != directory.Inode {
 			continue
 		}
-		if err := root.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+		if err := root.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
 			return fmt.Errorf("remove transaction-created directory %q: %w", directory.Path, err)
 		}
 	}
@@ -1165,36 +1203,6 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		}
 	}
 	return retireJournal(owner, id)
-}
-
-// Prepare the link beside its destination so a failed mode change leaves the
-// recorded after-state available for the next recovery attempt.
-func restoreJournalSymlink(root *os.Root, entry journalEntry) error {
-	dir, err := root.Open(path.Dir(entry.Path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	fd := int(dir.Fd())
-	temp, err := transactionTemporaryName(".")
-	if err != nil {
-		return err
-	}
-	if err := unix.Symlinkat(entry.SymlinkTarget, fd, temp); err != nil {
-		return err
-	}
-	defer unix.Unlinkat(fd, temp, 0)
-	var info unix.Stat_t
-	if err := unix.Fstatat(fd, temp, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return err
-	}
-	// Linux normally creates fixed-mode 0777 symlinks. macOS honors umask.
-	if uint32(info.Mode)&0o777 != entry.BeforeMode {
-		if err := unix.Fchmodat(fd, temp, entry.BeforeMode, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return fmt.Errorf("set recorded symlink mode: %w", err)
-		}
-	}
-	return unix.Renameat(fd, temp, fd, path.Base(entry.Path))
 }
 
 func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
@@ -1252,6 +1260,9 @@ func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vend
 				return err
 			}
 		}
+	}
+	if err := preflightPlanMutations(mutations); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1541,6 +1552,9 @@ func (owner *transactionClaim) publishJournal(ctx context.Context, idGenerator f
 	if err := owner.verifyProject(); err != nil {
 		return "", err
 	}
+	if err := syncClaimAncestors(owner.project); err != nil {
+		return "", WrapProjectAccessError("sync transaction ancestors", err)
+	}
 	stage := ".staging-" + id
 	relative := path.Join(transactionDirectory, stage)
 	if err := owner.directory.Mkdir(stage, 0o700); err != nil {
@@ -1648,14 +1662,6 @@ func writeRootJournal(root *os.Root, manifest journalManifest) error {
 	return nil
 }
 
-func filesystemIdentity(info os.FileInfo) (uint64, uint64, bool) {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, 0, false
-	}
-	return uint64(stat.Dev), uint64(stat.Ino), true
-}
-
 func loadJournal(projectDirectory, id string) (journalManifest, error) {
 	filename := filepath.Join(projectDirectory, filepath.FromSlash(path.Join(transactionDirectory, id, journalManifestFilename)))
 	return loadJournalAt(filename, id)
@@ -1672,14 +1678,14 @@ func loadRootJournal(root *os.Root, id, name string) (journalManifest, error) {
 }
 
 func readRootJournalFile(root *os.Root, filename string) ([]byte, error) {
-	info, err := root.Lstat(filename)
+	info, err := rootTransactionInfo(root, filename)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o444 == 0 {
 		return nil, fs.ErrPermission
 	}
-	return root.ReadFile(filename)
+	return readPrivateJournalFile(root, filename)
 }
 
 func decodeJournal(id, name string, data []byte, err error) (journalManifest, error) {
@@ -1698,16 +1704,17 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s manifest: %v", id, err)}
 	}
 	switch version {
-	case journalSchemaVersion, vendorJournalSchemaVersion:
-		var legacy struct {
-			Entries legacyJournalEntries `json:"entries"`
-		}
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
-		}
-	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion:
+	case journalSchemaVersion, vendorJournalSchemaVersion, exclusionJournalSchemaVersion,
+		vendorCleanupJournalSchemaVersion, originalRemovalJournalSchemaVersion:
 	default:
 		return journalManifest{}, &UnsupportedJournalVersionError{Version: version}
+	}
+	var fields struct {
+		Entries journalEntryFields `json:"entries"`
+	}
+	fields.Entries.version = version
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -1724,12 +1731,22 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 	if manifest.ID != id {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal directory disagrees with its manifest ID; restore the original journal before retrying"}
 	}
-	vendorJournal := manifest.SchemaVersion != journalSchemaVersion
+	removalJournal := version == originalRemovalJournalSchemaVersion
+	vendorJournal := version != journalSchemaVersion && !removalJournal
 	cleanupJournal := manifest.SchemaVersion == vendorCleanupJournalSchemaVersion
-	supportsExclusionEdit := manifest.SchemaVersion == exclusionJournalSchemaVersion || cleanupJournal
+	supportsExclusionEdit := manifest.SchemaVersion == exclusionJournalSchemaVersion || cleanupJournal || removalJournal
 	hasExclusionEdit := false
+	hasOriginalRemoval := false
 	cleanupTargets := make(map[string]bool)
 	for _, entry := range manifest.Entries {
+		if removalJournal && isFileTransactionRemoval(entry.Operation) {
+			original := entry.OriginalRemoval
+			if original == nil || !entry.BeforeExists || entry.AfterExists || entry.GitExclusion ||
+				entry.SymlinkTarget != "" || entry.RemovedImage == "" || original.Inode == 0 || original.Security == "" {
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid original removal identity for %q", entry.Path)}
+			}
+			hasOriginalRemoval = true
+		}
 		if entry.GitExclusion && (entry.Path != gitExcludePath || entry.PhysicalPath != "exclude" ||
 			!filepath.IsAbs(entry.PhysicalRoot) || filepath.Clean(entry.PhysicalRoot) != entry.PhysicalRoot ||
 			(entry.Operation != "" && entry.Operation != "splice") || entry.SymlinkTarget != "" ||
@@ -1811,6 +1828,9 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 	if cleanupJournal && len(cleanupTargets) == 0 {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 4 requires vendor cleanup metadata"}
 	}
+	if removalJournal && !hasOriginalRemoval {
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 6 requires original removal identity"}
+	}
 	for _, directory := range manifest.Directories {
 		if directory.Path == "" || (!directory.GitExclusion && ValidateRealizationDirectoryPath(directory.Path) != nil && !isVendorPromotionParent(directory.Path, manifest.Entries)) {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid created directory %q", directory.Path)}
@@ -1861,20 +1881,48 @@ func journalVersion(data []byte) (int, error) {
 	return *version, nil
 }
 
-// Check every occurrence of entries in a legacy manifest, even one shadowed
-// by a duplicate key. RawMessage distinguishes absence from explicit null.
-type legacyJournalEntries struct{}
+// Check every occurrence of entries, even one shadowed by a duplicate key.
+// RawMessage distinguishes absence from explicit null.
+type journalEntryFields struct {
+	version int
+	seen    bool
+}
 
-func (*legacyJournalEntries) UnmarshalJSON(data []byte) error {
+func (fields *journalEntryFields) UnmarshalJSON(data []byte) error {
+	// A v6 entry cannot inherit identity evidence from a shadowed array.
+	if fields.version == originalRemovalJournalSchemaVersion && fields.seen {
+		return errors.New("schemaVersion 6 requires exactly one entries array")
+	}
+	fields.seen = true
 	var entries []struct {
-		ExclusionEdit json.RawMessage `json:"exclusionEdit"`
+		Operation       string          `json:"operation"`
+		ExclusionEdit   json.RawMessage `json:"exclusionEdit"`
+		OriginalRemoval json.RawMessage `json:"originalRemoval"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.ExclusionEdit != nil {
+		if fields.version < exclusionJournalSchemaVersion && entry.ExclusionEdit != nil {
 			return errors.New("exclusionEdit requires schemaVersion 3; drain draft journals with their matching safe ACR build")
+		}
+		if entry.OriginalRemoval != nil {
+			if fields.version != originalRemovalJournalSchemaVersion {
+				return errors.New("originalRemoval requires schemaVersion 6; drain draft journals with their matching ACR build")
+			}
+			if !isFileTransactionRemoval(entry.Operation) {
+				return errors.New("originalRemoval is only valid for file removal")
+			}
+			// Zero is a valid device value, but it must be recorded explicitly.
+			var identity *struct {
+				Device *uint64 `json:"device"`
+			}
+			if err := json.Unmarshal(entry.OriginalRemoval, &identity); err != nil {
+				return err
+			}
+			if identity != nil && identity.Device == nil {
+				return errors.New("originalRemoval.device must be present and non-null")
+			}
 		}
 	}
 	return nil

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // A layout binds the selected project, Git's discovery answers and the
@@ -31,16 +30,16 @@ type gitAnchor struct {
 
 func (anchor gitAnchor) read() (os.FileInfo, error) {
 	if anchor.component == gitMarker || anchor.component == gitCommonMarker {
-		return os.Lstat(anchor.path)
+		return namedTransactionLstat(anchor.path)
 	}
-	return os.Stat(anchor.path)
+	return namedTransactionStat(anchor.path)
 }
 
 func (anchor gitAnchor) matches(info os.FileInfo) bool {
 	if anchor.info == nil || info == nil {
 		return anchor.info == nil && info == nil
 	}
-	if !os.SameFile(anchor.info, info) || anchor.info.Mode().Type() != info.Mode().Type() {
+	if !sameTransactionFile(anchor.info, info) || anchor.info.Mode().Type() != info.Mode().Type() {
 		return false
 	}
 	return !anchor.info.Mode().IsRegular() || anchor.info.Mode() == info.Mode() &&
@@ -67,7 +66,7 @@ func (layout gitLayout) verify(project *os.Root) (err error) {
 			err = bindingErr
 		}
 	}()
-	held, err := project.Stat(".")
+	held, err := rootTransactionInfo(project, ".")
 	if err != nil {
 		return gitMetadata(gitVerifyOperation, gitWorktree, "", err)
 	}
@@ -148,7 +147,7 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 	if err != nil {
 		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, "", err)
 	}
-	held, err := project.Stat(".")
+	held, err := rootTransactionInfo(project, ".")
 	if err != nil {
 		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, "", err)
 	}
@@ -218,13 +217,13 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 			// Git may skip metadata it cannot search or read and select an
 			// outer checkout. Confirm denial without interpreting HEAD.
 			path := filepath.Join(observed.path, "HEAD")
-			info, accessErr := os.Lstat(path)
+			info, accessErr := namedTransactionLstat(path)
 			if accessErr == nil && info.Mode().IsRegular() {
-				file, openErr := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+				file, openErr := os.OpenFile(path, os.O_RDONLY|noFollowFlags, 0)
 				if openErr == nil {
 					file.Close()
 				} else if errors.Is(openErr, os.ErrPermission) {
-					current, statErr := os.Lstat(path)
+					current, statErr := namedTransactionLstat(path)
 					head := gitAnchor{path, gitMarker, info}
 					if statErr == nil && head.matches(current) {
 						accessErr = openErr
@@ -268,16 +267,16 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 	worktree, prefix := paths[0], paths[1]
 	if prefix != "" {
 		subdir, ok := strings.CutSuffix(prefix, "/")
-		if !ok || !filepath.IsLocal(subdir) || filepath.Clean(subdir) != subdir || subdir == "." {
+		if !ok || !filepath.IsLocal(subdir) || filepath.ToSlash(filepath.Clean(subdir)) != subdir || subdir == "." {
 			return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
 		}
 	}
 	gitDirectory := filepath.Join(worktree, prefix)
-	reported, err := os.Stat(gitDirectory)
+	reported, err := namedTransactionStat(gitDirectory)
 	if err != nil {
 		return gitLayout{}, gitMetadata(gitVerifyOperation, gitWorktree, "", err)
 	}
-	if !os.SameFile(held, reported) {
+	if !sameTransactionFile(held, reported) {
 		return gitLayout{}, gitMetadata(gitVerifyOperation, gitWorktree, gitChanged, nil)
 	}
 	layout := gitLayout{prefix: prefix, project: gitAnchor{physical, gitWorktree, held}}
@@ -308,7 +307,7 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 	}
 	if !skipsGitExclusion(ctx) {
 		exclude := absolute(paths[4])
-		if filepath.Clean(paths[4]) != paths[4] || filepath.Base(exclude) != gitExcludeName || filepath.Base(filepath.Dir(exclude)) != "info" {
+		if filepath.ToSlash(filepath.Clean(paths[4])) != filepath.ToSlash(paths[4]) || filepath.Base(exclude) != gitExcludeName || filepath.Base(filepath.Dir(exclude)) != "info" {
 			return gitLayout{}, gitMetadata(gitDiscoverOperation, gitExclude, gitInvalid, nil)
 		}
 		layout.info, _, err = layout.directory(filepath.Dir(exclude), gitExclude)
@@ -326,7 +325,7 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 		if commonOverride && !expected {
 			// An override can point away from the actual registration's
 			// common directory. Its backlink still denotes a linked slot.
-			_, backlinkErr := os.Lstat(filepath.Join(layout.private.Path, "gitdir"))
+			_, backlinkErr := namedTransactionLstat(filepath.Join(layout.private.Path, "gitdir"))
 			if backlinkErr != nil && !errors.Is(backlinkErr, os.ErrNotExist) {
 				return gitLayout{}, gitMetadata(gitDiscoverOperation, gitRegistration, "", backlinkErr)
 			}
@@ -354,7 +353,7 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 }
 
 func readGitMarker(path string) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
+	info, err := namedTransactionLstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -390,18 +389,11 @@ func gitDiscoveryProbePaths(ctx context.Context, directory, entries string, held
 		if probeDirectory == "" {
 			// Git compares ceilings against getcwd's physical spelling.
 			// EvalSymlinks alone can preserve a case alias supplied by the user.
-			ctx, cancel := context.WithTimeout(ctx, gitInspectionTimeout)
-			defer cancel()
-			command := exec.CommandContext(ctx, "/bin/pwd", "-P")
-			command.Dir = directory
-			output, err := command.Output()
-			if contextErr := ctx.Err(); contextErr != nil {
-				err = contextErr
-			}
+			var err error
+			probeDirectory, err = physicalGitDirectory(ctx, directory)
 			if err != nil {
 				return "", "", projectAccessError(gitProjectAccessOperation, err, gitProjectAccessGuidance)
 			}
-			probeDirectory = strings.TrimSuffix(string(output), "\n")
 			if !filepath.IsAbs(probeDirectory) {
 				return "", "", projectAccessError(gitProjectAccessOperation, errors.New("physical working directory is not absolute"), gitProjectAccessGuidance)
 			}
@@ -467,7 +459,7 @@ func enclosingGitMarker(directory, ceiling string, across bool, device uint64) (
 			return gitAnchor{}, nil
 		}
 		if !across {
-			info, err := os.Stat(parent)
+			info, err := namedTransactionStat(parent)
 			if err != nil {
 				return gitAnchor{}, gitMetadata(gitDiscoverOperation, gitWorktree, "", err)
 			}
@@ -488,7 +480,7 @@ func (layout *gitLayout) directory(path string, component gitComponent) (gitFenc
 	if err != nil {
 		return gitFenceDirectory{}, nil, gitMetadata(gitDiscoverOperation, component, "", err)
 	}
-	info, err := os.Stat(canonical)
+	info, err := namedTransactionStat(canonical)
 	if err != nil {
 		return gitFenceDirectory{}, nil, gitMetadata(gitDiscoverOperation, component, "", err)
 	}
@@ -502,19 +494,19 @@ func (layout *gitLayout) directory(path string, component gitComponent) (gitFenc
 }
 
 func gitWorktreeIdentity(private string, linked bool, info os.FileInfo) (string, error) {
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	identity, ok := gitWorktreeFileIdentity(info)
 	if linked {
 		// Git rewrites gitdir on move but not commondir. Its identity and
 		// write time distinguish a reused administrative directory name.
 		if !ok || !info.Mode().IsRegular() {
 			return "", gitMetadata(gitVerifyOperation, gitCommonMarker, gitInvalid, nil)
 		}
-		return fmt.Sprintf("linked:%s:%d:%d:%d", filepath.Base(private), stat.Dev, stat.Ino, info.ModTime().UnixNano()), nil
+		return fmt.Sprintf("linked:%s:%s:%d", filepath.Base(private), identity, info.ModTime().UnixNano()), nil
 	}
 	if !ok || !info.IsDir() {
 		return "", gitMetadata(gitVerifyOperation, gitPrivateDir, gitInvalid, nil)
 	}
-	return fmt.Sprintf("primary:%d:%d", stat.Dev, stat.Ino), nil
+	return "primary:" + identity, nil
 }
 
 func (layout gitLayout) verifyExclusion(project *os.Root, root *os.Root) error {
@@ -522,15 +514,15 @@ func (layout gitLayout) verifyExclusion(project *os.Root, root *os.Root) error {
 		return err
 	}
 	const operation = "verify opened Git exclusion directory"
-	info, err := root.Stat(".")
+	info, err := rootTransactionInfo(root, ".")
 	if err != nil {
 		return gitMetadata(operation, gitExclude, "", err)
 	}
-	named, err := os.Stat(layout.info.Path)
+	named, err := namedTransactionStat(layout.info.Path)
 	if err != nil {
 		return gitMetadata(operation, gitExclude, "", err)
 	}
-	if root.Name() != layout.info.Path || !layout.info.matches(info) || !os.SameFile(info, named) {
+	if root.Name() != layout.info.Path || !layout.info.matches(info) || !sameTransactionFile(info, named) {
 		return gitMetadata(operation, gitExclude, gitChanged, nil)
 	}
 	return nil

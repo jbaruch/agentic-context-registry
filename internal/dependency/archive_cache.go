@@ -1,3 +1,5 @@
+//go:build !windows
+
 package dependency
 
 import (
@@ -11,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -30,17 +31,6 @@ const (
 	maxCacheBytes         = 512 << 20
 )
 
-type archiveCacheContextKey struct{}
-type archiveKey [sha256.Size]byte
-
-type archiveCache struct {
-	base     string
-	project  *os.Root
-	populate bool
-	setupErr error
-	warnOnce sync.Once
-}
-
 // WithPackageCache scopes locked archive reuse to a project operation.
 // Only an apply may enable population, even when it uses a read-only planner.
 func WithPackageCache(ctx context.Context, project *os.Root, populate bool) context.Context {
@@ -48,10 +38,6 @@ func WithPackageCache(ctx context.Context, project *os.Root, populate bool) cont
 	return context.WithValue(ctx, archiveCacheContextKey{}, &archiveCache{
 		base: store.BaseDirectory, project: project, populate: populate, setupErr: err,
 	})
-}
-
-func lockedArchiveKey(locked LockedDependency) archiveKey {
-	return sha256.Sum256([]byte(locked.Source + "\x00" + strings.ToLower(locked.Commit) + "\x00" + locked.ContentHash))
 }
 
 // A missing or unsafe cache is unused. The read path never creates anything.

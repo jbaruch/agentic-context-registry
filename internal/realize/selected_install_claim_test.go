@@ -9,6 +9,30 @@ import (
 	"testing"
 )
 
+const (
+	selectedInstallManifest = "agents.yaml"
+	selectedInstallLock     = ".agents/registry.lock"
+	selectedInstallID       = "selected-first-install"
+)
+
+func selectedInstallTestEdits(t *testing.T, project *os.Root) []FileTransactionEdit {
+	t.Helper()
+	const projectAfter = "schemaVersion: 9\nagents: [codex]\nfreshness: none\ndependencies:\n  - source: github:example/tools#alpha\n    requested: latest\n"
+	const lockAfter = "schemaVersion: 7\ndependencies:\n  - source: github:example/tools#alpha\n    requested: latest\n"
+	edits := []FileTransactionEdit{
+		{Path: selectedInstallManifest, Operation: "splice", BeforeAbsent: true, After: []byte(projectAfter), AfterMode: 0o644},
+		{Path: selectedInstallLock, Operation: "splice", BeforeAbsent: true, After: []byte(lockAfter), AfterMode: 0o644},
+	}
+	before, err := snapshotJournalFile(project, selectedInstallLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits[1].BeforeAbsent = !before.exists
+	edits[1].Before = before.content
+	edits[1].BeforeMode = uint32(before.mode.Perm())
+	return edits
+}
+
 func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 	injected := errors.New("injected failure after manifest publication")
 	for _, test := range []struct {

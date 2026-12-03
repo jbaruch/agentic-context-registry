@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -28,13 +27,14 @@ const (
 
 const movedGitRecoveryGuidance = "If Git metadata moved with the checkout, use 'acr check --project PATH' at the moved owner only to diagnose whether a journal is pending. Preserve any journal and fence. Return the same checkout and its Git metadata to the original location without overwriting a replacement, retry the interrupted mutating command there, and run 'acr check' afterward. If you cannot safely restore that location, preserve both trees and the records."
 
-// The info directory is stable across atomic replacements of exclude. Hold
-// its flock from the exclusion snapshot through commit or rollback. The
+// The claim is stable across atomic replacements of exclude. Hold
+// its lock from the exclusion snapshot through commit or rollback. The
 // journal fence keeps siblings out after a crash releases the flock, until the
 // owning project recovers or an operator reconciles a removed worktree.
 type gitExclusionClaim struct {
 	root       *os.Root
 	directory  *os.File
+	lockFile   *os.File
 	layout     gitLayout
 	hasJournal bool
 	preparing  *gitExclusionFence
@@ -106,17 +106,21 @@ func (claim *gitExclusionClaim) lock(project *os.Root, layout gitLayout) error {
 	if err != nil {
 		return err
 	}
+	if err := preflightGitExclusionRoot(root); err != nil {
+		return errors.Join(gitMetadata("verify Git exclusion filesystem", gitExclude, "", err), root.Close())
+	}
 	dir, err := root.Open(".")
 	if err != nil {
 		return errors.Join(gitMetadata("open Git exclusion claim", gitExclude, "", err), root.Close())
 	}
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	lock, err := lockExclusionDirectory(root, dir)
+	if err != nil {
 		return errors.Join(transactionLockError(gitExclusionMetadata, err), dir.Close(), root.Close())
 	}
 	if err := layout.verifyExclusion(project, root); err != nil {
-		return errors.Join(err, dir.Close(), root.Close())
+		return errors.Join(err, closeExclusionLock(lock), dir.Close(), root.Close())
 	}
-	claim.root, claim.directory, claim.layout = root, dir, layout
+	claim.root, claim.directory, claim.lockFile, claim.layout = root, dir, lock, layout
 	return nil
 }
 
@@ -229,7 +233,7 @@ func (claim *gitExclusionClaim) fenceRefused(snapshot fileSnapshot, detail strin
 // fenceOwner returns the selected root for its own journal or an open, verified
 // recorded owner. The caller closes a separately opened owner.
 func (claim *gitExclusionClaim) fenceOwner(ctx context.Context, selected *os.Root, fence gitExclusionFence, repo gitFenceRepository) (_ *os.Root, err error) {
-	info, err := selected.Stat(".")
+	info, err := rootTransactionInfo(selected, ".")
 	if err != nil {
 		return nil, gitMetadata("inspect Git exclusion owner", gitWorktree, "", err)
 	}
@@ -240,7 +244,7 @@ func (claim *gitExclusionClaim) fenceOwner(ctx context.Context, selected *os.Roo
 		return selected, nil
 	}
 
-	info, err = os.Lstat(fence.Project.Path)
+	info, err = namedTransactionInfo(fence.Project.Path, false)
 	if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() {
 		return nil, nil
 	}
@@ -328,6 +332,11 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 			uint32(before.mode) != entry.BeforeMode || before.generation != entry.ExclusionEdit.BeforeGeneration {
 			return fmt.Errorf("%s changed before publishing the Git exclusion fence; keep it stable and retry", gitExcludePath)
 		}
+		if before.exists {
+			if err := preflightRollbackFile(claim.root, gitExcludeName, before.mode, before.generation, before.security); err != nil {
+				return fmt.Errorf("preflight %s: %w", gitExcludePath, err)
+			}
+		}
 		fence.Exclude = fenceImage(before)
 		if receipt := entry.ExclusionEdit.Receipt; receipt != nil {
 			before, err := snapshotFile(claim.root, gitExcludeReceipt)
@@ -336,6 +345,11 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 			}
 			if !matchesReceiptBefore(receipt, before) {
 				return fmt.Errorf("%s changed before publishing the Git exclusion fence; keep it stable and retry", gitExcludeReceiptPath)
+			}
+			if before.exists {
+				if err := preflightRollbackFile(claim.root, gitExcludeReceipt, before.mode, before.generation, before.security); err != nil {
+					return fmt.Errorf("preflight %s: %w", gitExcludeReceiptPath, err)
+				}
 			}
 			fence.Receipt = fenceImage(before)
 		}
@@ -375,7 +389,7 @@ func (claim *gitExclusionClaim) clearJournal() error {
 	return claim.sync()
 }
 
-var gitExclusionDirectorySync = (*os.File).Sync
+var gitExclusionDirectorySync = syncTransactionDirectory
 
 func (claim *gitExclusionClaim) sync() error {
 	if err := gitExclusionDirectorySync(claim.directory); err != nil {
@@ -388,6 +402,12 @@ func (claim *gitExclusionClaim) close() error {
 	if claim.root == nil {
 		return nil
 	}
-	// Closing the locked directory descriptor releases the advisory lock.
-	return errors.Join(claim.directory.Close(), claim.root.Close())
+	return errors.Join(closeExclusionLock(claim.lockFile), claim.directory.Close(), claim.root.Close())
+}
+
+func closeExclusionLock(lock *os.File) error {
+	if lock == nil {
+		return nil // Closing the Unix directory releases its lock.
+	}
+	return lock.Close()
 }
