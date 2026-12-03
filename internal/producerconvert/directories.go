@@ -393,12 +393,12 @@ func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map
 	if problem != nil {
 		return nil, problem
 	}
-	exact, err := packageref.RewriteShippedMarkdownFiles(data, files, roots, ranges, inlineFiles)
-	if err != nil || len(original) == 0 {
-		return exact, err
+	exact, fallback, err := packageref.RewriteShippedMarkdownFiles(data, files, roots, ranges, inlineFiles)
+	if err != nil {
+		return nil, err
 	}
 	edits := original
-	if !bytes.Equal(data, exact) {
+	if len(original) != 0 && !bytes.Equal(data, exact) {
 		// Other file edits can shift offsets. Reparse the Markdown before
 		// splicing, and refuse if a previously confirmed operand changed.
 		edits, problem = r.markdownPathEdits(exact, markdownRewriteRanges(exact, checkoutLinks), files, roots, inlineFiles, allowDirectories)
@@ -410,8 +410,38 @@ func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map
 		}
 	}
 	revised, bounds := spliceOperands(exact, edits)
-	for _, i := range r.unrebasedOperands(slices.Concat(prefix, revised), edits, bounds, len(prefix), packageref.RebaseMarkdownReferences) {
-		problem = addDirectoryProblem(problem, packageref.MarkdownNativeBoundary, original[i].span)
+	// Structured edits are measured in the fallback output. Translate fallback
+	// evidence through those edits, but keep both kinds of source spans in data.
+	proofs := slices.Clone(original)
+	var failed []sourceSpan
+	for _, operand := range fallback {
+		skillRoot := r.nativeSkillRoot(operand.Destination)
+		if skillRoot == "" {
+			continue // This is not a native-mounted skill operand.
+		}
+		source := sourceSpan{operand.SourceStart, operand.SourceEnd}
+		start, end := operand.OutputStart, operand.OutputEnd
+		i := sort.Search(len(edits), func(i int) bool { return edits[i].span.end > start })
+		if i < len(edits) && edits[i].span.start < end {
+			failed = append(failed, source)
+			continue
+		}
+		if i > 0 {
+			delta := bounds[i-1].End - edits[i-1].span.end
+			start += delta
+			end += delta
+		}
+		proofs = append(proofs, operandEdit{span: source, value: string(revised[start:end]), skillRoot: skillRoot})
+		bounds = append(bounds, packageref.MarkdownRange{Start: start, End: end})
+	}
+	if len(proofs) != 0 {
+		for _, i := range r.unrebasedOperands(slices.Concat(prefix, revised), proofs, bounds, len(prefix), packageref.RebaseMarkdownReferences) {
+			failed = append(failed, proofs[i].span)
+		}
+	}
+	slices.SortFunc(failed, func(a, b sourceSpan) int { return a.start - b.start })
+	for _, span := range failed {
+		problem = addDirectoryProblem(problem, packageref.MarkdownNativeBoundary, span)
 	}
 	if problem != nil {
 		return nil, problem
@@ -628,7 +658,7 @@ func (r directoryReferences) unrebasedOperands(data []byte, edits []operandEdit,
 	var unrebased []int
 	for i, edit := range edits {
 		witness := strings.Repeat(witnessByte, len(edit.skillRoot)) + strings.TrimPrefix(edit.value, edit.skillRoot)
-		if string(native[base+bounds[i].Start:base+bounds[i].End]) != witness {
+		if !strings.HasPrefix(edit.value, edit.skillRoot+"/") || string(native[base+bounds[i].Start:base+bounds[i].End]) != witness {
 			unrebased = append(unrebased, i)
 		}
 	}

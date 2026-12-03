@@ -136,14 +136,33 @@ func TestMarkdownSkillOperandPublicationAndAttachment(t *testing.T) {
 			for _, tc := range []struct {
 				name, body, operand string
 				attached            bool
+				line                int
 			}{
-				{"attached-link", "Read prefix[data](@).\r\n", target, true},
-				{"attached-bare", "Read prefix`@`.\r\n", target, true},
-				{"attached-double-quoted", "Read prefix`\"@\"`.\r\n", target, true},
-				{"attached-single-quoted", "Read prefix`'@'`.\r\n", target, true},
-				{"later-bare", "Read prefix`` cat\t@ ``.\r\n", mounted, false},
-				{"later-double-quoted", "Read prefix`` cat\t\"@\" ``.\r\n", mounted, false},
-				{"later-single-quoted", "Read prefix`` cat\t'@' ``.\r\n", target, false},
+				{"attached-link", "Read prefix[data](@).\r\n", target, true, 3},
+				{"attached-bare", "Read prefix`@`.\r\n", target, true, 3},
+				{"attached-double-quoted", "Read prefix`\"@\"`.\r\n", target, true, 3},
+				{"attached-single-quoted", "Read prefix`'@'`.\r\n", target, true, 3},
+				{"later-bare", "Read prefix`` cat\t@ ``.\r\n", mounted, false, 3},
+				{"later-double-quoted", "Read prefix`` cat\t\"@\" ``.\r\n", mounted, false, 3},
+				{"later-single-quoted", "Read prefix`` cat\t'@' ``.\r\n", target, false, 3},
+				{"later-local-single-line", "Read prefix``cat '@'``.\r\n", "skills/check/data.txt", false, 3},
+				{"later-dot-single-line", "Read prefix``cat --file=\"@\"``.\r\n", "./skills/check/data.txt", false, 3},
+				{"later-after-paired-backslashes", "Read prefix``cat label\\\\ '@'``.\r\n", "skills/check/data.txt", false, 3},
+				{"later-local-lf", "Read prefix``cat\n@``.\n", "skills/check/data.txt", false, 4},
+				{"later-local-crlf", "Read préfixe`` \"cat file\"\r\n@ ``.\r\n", "skills/check/data.txt", false, 4},
+				{"later-mounted-crlf", "Read prefix`` cat\r\n\"@\" ``.\r\n", mounted, false, 4},
+				{"later-canonical-crlf", "Read prefix`` cat\r\n'@' ``.\r\n", target, false, 4},
+				{"later-dot-local-lf", "Read prefix``cat\n@``.\n", "./skills/check/data.txt", false, 4},
+				{"later-dot-local-crlf", "Read préfixe`` cat\r\n\"@\" ``.\r\n", "./skills/check/data.txt", false, 4},
+				{"later-dot-before-folded-lf", "Read prefix``cat @\nsuffix``.\n", "./skills/check/data.txt", false, 3},
+				{"later-dot-before-folded-crlf", "Read prefix``cat @\r\nsuffix``.\r\n", "./skills/check/data.txt", false, 3},
+				{"later-dot-quoted-option-crlf", "Read prefix``cat\r\n--file=\"@\"``.\r\n", "./skills/check/data.txt", false, 4},
+				{"later-empty-double-canonical", "Read prefix``cat \"\"@``.\r\n", target, false, 3},
+				{"later-empty-single-canonical", "Read prefix``cat ''@``.\r\n", target, false, 3},
+				{"later-empty-double-then-single-quoted", "Read prefix``cat\r\n\"\"'@'``.\r\n", "./skills/check/data.txt", false, 4},
+				{"later-empty-single-then-double-quoted", "Read prefix``cat\n''\"@\"``.\n", "./skills/check/data.txt", false, 4},
+				{"later-empty-before-and-after-option", "Read prefix``cat\r\n''--file=\"\"''@``.\r\n", "./skills/check/data.txt", false, 4},
+				{"later-empty-after-assignment", "Read prefix``cat\nFILE=''\"@\"``.\n", mounted, false, 4},
 			} {
 				t.Run(content.name+"/"+publication+"/"+tc.name, func(t *testing.T) {
 					doc := content.doc
@@ -159,14 +178,18 @@ func TestMarkdownSkillOperandPublicationAndAttachment(t *testing.T) {
 					if publication == "unpublished" {
 						put(t, root, ".gitignore", "/"+target+"\n", 0o644)
 					}
+					checkoutRelative := !content.shipped && strings.HasPrefix(tc.operand, "./")
 					var reason string
 					switch {
-					case publication != "published":
+					case publication != "published" && !checkoutRelative:
 						reason = invalid
 					case content.shipped && tc.attached:
 						reason = boundary
 					}
 					want := header + strings.Replace(tc.body, "@", target, 1)
+					if checkoutRelative {
+						want = original
+					}
 					before := treeAt(t, root)
 					opts := Options{PackageRoot: filepath.Join(root, selected), Repository: "https://github.com/destination/nebula"}
 					for _, dry := range []bool{true, false} {
@@ -174,13 +197,13 @@ func TestMarkdownSkillOperandPublicationAndAttachment(t *testing.T) {
 						report, err := Convert(opts)
 						if reason != "" {
 							refusedInstruction(t, root, doc, before, report, err)
-							if len(report.Blockers) != 1 || report.Blockers[0].Path != doc || report.Blockers[0].Reason != reason || !slices.Equal(report.Blockers[0].Lines, []int{3}) {
-								t.Fatalf("dry=%t: expected %q at %s:3, got %+v", dry, reason, doc, report.Blockers)
+							if len(report.Blockers) != 1 || report.Blockers[0].Path != doc || report.Blockers[0].Reason != reason || !slices.Equal(report.Blockers[0].Lines, []int{tc.line}) {
+								t.Fatalf("dry=%t: expected %q at %s:%d, got %+v", dry, reason, doc, tc.line, report.Blockers)
 							}
 							continue
 						}
-						if err != nil || report.Wrote == dry || !slices.Contains(report.PublishedFiles, target) {
-							t.Fatalf("dry=%t: expected conversion with published target %q, got %+v, %v", dry, target, report, err)
+						if err != nil || report.Wrote == dry || (publication == "published" && !slices.Contains(report.PublishedFiles, target)) {
+							t.Fatalf("dry=%t: expected conversion with %s target %q, got %+v, %v", dry, publication, target, report, err)
 						}
 						for _, change := range report.Changes {
 							if change.Path == doc && (original == want || change.Before != original || change.After != want) {
@@ -196,13 +219,14 @@ func TestMarkdownSkillOperandPublicationAndAttachment(t *testing.T) {
 							}
 							continue
 						}
-						if got := read(t, root, doc); got != want {
+						got := read(t, root, doc)
+						if got != want {
 							t.Fatalf("applied Markdown = %q, want %q", got, want)
 						}
 						if content.shipped {
-							got := packageref.RebaseMarkdownReferences([]byte(want), markdownSkillRebase(skill))
-							if wantNative := header + strings.Replace(tc.body, "@", native, 1); string(got) != wantNative {
-								t.Fatalf("native Markdown = %q, want %q", got, wantNative)
+							rendered := packageref.RebaseMarkdownReferences([]byte(got), markdownSkillRebase(skill))
+							if wantNative := header + strings.Replace(tc.body, "@", native, 1); string(rendered) != wantNative {
+								t.Fatalf("native Markdown = %q, want %q", rendered, wantNative)
 							}
 						}
 						absent(t, root, transactionPath)
@@ -210,6 +234,152 @@ func TestMarkdownSkillOperandPublicationAndAttachment(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestNestedShippedEmptyQuoteEdges(t *testing.T) {
+	const skill = "plugins/orbit/skills/check"
+	const doc = skill + "/SKILL.md"
+	const canonical = skill + "/data.txt"
+	const local = "./skills/check/data.txt"
+	const native = ".codex/skills/check/data.txt"
+	const compound = "owned reference does not occupy the entire Markdown code span; migrate the compound reference manually"
+	for _, lines := range []struct{ name, eol string }{{"lf", "\n"}, {"crlf", "\r\n"}} {
+		for _, tc := range []struct {
+			name, operand, source string
+			refused               bool
+		}{
+			{"leading-bare", `""''@`, local, false},
+			{"trailing-bare", `@''""`, local, false},
+			{"trailing-quoted-canonical", `"@"''`, canonical, false},
+			{"both-edges-quoted", `""'@'''""`, local, false},
+			{"option-value", `''--file="""@"''`, local, false},
+			{"nonempty-after-empty-suffix", `"@"''suffix`, local, true},
+			{"nonempty-quoted-suffix", `"@"''"suffix"`, local, true},
+			{"empty-looking-inside-nonempty-suffix", `@"''"`, local, true},
+			{"unpaired-suffix", `"@"'''`, local, true},
+			{"escaped-space-before-empty-prefix", `label\ ''@`, local, true},
+			{"escaped-space-after-empty-suffix", `@''\ suffix`, local, true},
+			{"control-before-empty-prefix", "label\v''@", local, true},
+			{"control-after-empty-suffix", "@''\fsuffix", local, true},
+			{"bare-cr-after-empty-suffix", "@''\rsuffix", local, true},
+		} {
+			t.Run(lines.name+"/"+tc.name, func(t *testing.T) {
+				root, opts := fixture(t)
+				body := "# Check" + lines.eol + lines.eol + "Read prefix`cat" + lines.eol + tc.operand + "`." + lines.eol
+				original := strings.Replace(body, "@", tc.source, 1)
+				want := strings.Replace(body, "@", canonical, 1)
+				put(t, root, doc, original, 0o644)
+				before := treeAt(t, root)
+				for _, dry := range []bool{true, false} {
+					opts.DryRun = dry
+					report, err := Convert(opts)
+					if tc.refused {
+						refusedInstruction(t, root, doc, before, report, err)
+						if len(report.Blockers) != 1 || report.Blockers[0].Path != doc || report.Blockers[0].Reason != compound || !slices.Equal(report.Blockers[0].Lines, []int{4}) {
+							t.Fatalf("dry=%t: expected compound refusal at %s:4, got %+v", dry, doc, report.Blockers)
+						}
+						continue
+					}
+					if err != nil || report.Wrote == dry {
+						t.Fatalf("dry=%t: expected conversion, got %+v, %v", dry, report, err)
+					}
+					index := slices.IndexFunc(report.Changes, func(change Change) bool { return change.Path == doc })
+					if original == want && index != -1 || original != want && (index == -1 || report.Changes[index].Before != original || report.Changes[index].After != want) {
+						t.Fatalf("dry=%t: expected exact change from %q to %q, got %+v", dry, original, want, report.Changes)
+					}
+					if dry {
+						if !matches(before, treeAt(t, root)) {
+							t.Fatal("preview changed the checkout")
+						}
+						continue
+					}
+					got := read(t, root, doc)
+					if got != want {
+						t.Fatalf("applied Markdown = %q, want %q", got, want)
+					}
+					rendered := packageref.RebaseMarkdownReferences([]byte(got), markdownSkillRebase(skill))
+					if wantNative := strings.Replace(body, "@", native, 1); string(rendered) != wantNative {
+						t.Fatalf("native Markdown = %q, want %q", rendered, wantNative)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNestedShippedFoldedQuotedCompoundsRefuseBeforeWrites(t *testing.T) {
+	const doc = "plugins/orbit/skills/check/SKILL.md"
+	const path = "./skills/check/data.txt"
+	for _, tc := range []struct{ name, fold, operand string }{
+		{"single-literal-backslash", "\n", `'\` + path + `'`},
+		{"double-literal-backslash", "\r\n", `"\` + path + `"`},
+		{"single-leading-content", "\r\n", `'prefix ` + path + `'`},
+		{"double-leading-content", "\n", `"prefix ` + path + `"`},
+		{"single-joined-prefix", "\n", `prefix'` + path + `'`},
+		{"double-joined-prefix", "\r\n", `prefix"` + path + `"`},
+		{"single-joined-suffix", "\n", `'` + path + `'suffix`},
+		{"double-joined-suffix", "\r\n", `"` + path + `"suffix`},
+		{"single-joined-quoted-suffix", "\r\n", `'` + path + `'"suffix"`},
+		{"double-joined-quoted-suffix", "\n", `"` + path + `"'suffix'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := fixture(t)
+			original := "# Check" + tc.fold + tc.fold + "Read prefix``cat" + tc.fold + tc.operand + "``." + tc.fold
+			put(t, root, doc, original, 0o644)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				refusedInstruction(t, root, doc, before, report, err)
+				if len(report.Blockers) != 1 || report.Blockers[0].Path != doc || !slices.Equal(report.Blockers[0].Lines, []int{4}) {
+					t.Fatalf("dry=%t: expected refusal at %s:4, got %+v", dry, doc, report.Blockers)
+				}
+			}
+		})
+	}
+}
+
+func TestNestedShippedEscapedOperandsRefuseBeforeWrites(t *testing.T) {
+	const doc = "plugins/orbit/skills/check/SKILL.md"
+	const file = "skills/check/data.txt"
+	const compound = "owned reference does not occupy the entire Markdown code span; migrate the compound reference manually"
+	for _, tc := range []struct {
+		name, space, operand string
+		line                 int
+	}{
+		{"single-line-literal-backslash", " ", `'\` + file + `'`, 3},
+		{"single-line-double-quoted-backslash", " ", `"\` + file + `"`, 3},
+		{"single-line-escaped-space", " ", `prefix\ './` + file + `'`, 3},
+		{"folded-lf-escaped-space", "\n", `prefix\ './` + file + `'`, 4},
+		{"folded-crlf-escaped-space", "\r\n", `prefix\ './` + file + `'`, 4},
+		{"folded-escaped-space-before-bare-path", "\r\n", `prefix\ ./` + file, 4},
+		{"nonempty-value-with-empty-prefix", " ", `''"./` + file + ` extra"`, 3},
+		{"nonempty-suffix-with-empty-prefix", "\n", `""'./` + file + `'suffix`, 4},
+		{"literal-backslash-with-empty-prefix", "\r\n", `""'\./` + file + `'`, 4},
+		{"escaped-space-before-empty-prefix", "\r\n", `prefix\ ''./` + file, 4},
+		{"inner-assignment-with-empty-prefix", "\n", `''"NAME=./` + file + `"`, 4},
+		// Literal control bytes join the path to adjacent text just as an escaped space does.
+		{"after-vertical-tab", "\v", `''./` + file, 3},
+		{"after-form-feed", "\f", `''./` + file, 3},
+		{"after-bare-cr", "\r", `''./` + file, 3},
+		{"before-vertical-tab-suffix", " ", "./" + file + "\vsuffix", 3},
+		{"before-form-feed-suffix", " ", "./" + file + "\fsuffix", 3},
+		{"before-bare-cr-suffix", " ", "./" + file + "\rsuffix", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := fixture(t)
+			put(t, root, doc, "# Check\r\n\r\nRead prefix``cat"+tc.space+tc.operand+"``.\r\n", 0o644)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				refusedInstruction(t, root, doc, before, report, err)
+				if len(report.Blockers) != 1 || report.Blockers[0].Path != doc || report.Blockers[0].Reason != compound || !slices.Equal(report.Blockers[0].Lines, []int{tc.line}) {
+					t.Fatalf("dry=%t: expected compound refusal at %s:%d, got %+v", dry, doc, tc.line, report.Blockers)
+				}
+			}
+		})
 	}
 }
 

@@ -31,7 +31,7 @@ func (e referenceErrors) Unwrap() []error { return e }
 // Foreign paths and URLs retain every byte; unsupported owned positions refuse.
 // An empty destination in files marks an owned spelling that cannot be rewritten.
 func RewriteFiles(content []byte, files map[string]string, roots []string) ([]byte, error) {
-	return rewriteFiles(content, files, roots, nil, nil, false)
+	return rewriteFiles(content, files, roots, nil, nil, nil)
 }
 
 type MarkdownRangeKind uint8
@@ -61,20 +61,44 @@ type MarkdownRange struct {
 // Link destinations and their pre-fragment paths use only the skill-file map.
 // Whole owned operands may start with one optional ./.
 func RewriteMarkdownFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string) ([]byte, error) {
-	return rewriteFiles(content, files, roots, ranges, declared, false)
+	return rewriteFiles(content, files, roots, ranges, declared, nil)
+}
+
+// FileOperand locates the original and emitted spellings of a resolved path.
+// Both spans are half-open byte offsets in their respective images. Destination
+// excludes Markdown escapes added when emitting the path.
+type FileOperand struct {
+	SourceStart, SourceEnd int
+	OutputStart, OutputEnd int
+	Destination            string
 }
 
 // RewriteShippedMarkdownFiles does not let attached operands retain a checkout
 // path that native realization will skip. The caller can prove and mask exact
-// operands before this fallback scan.
-func RewriteShippedMarkdownFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string) ([]byte, error) {
-	return rewriteFiles(content, files, roots, ranges, declared, true)
+// operands before this fallback scan. The returned operands let the caller
+// check the rest against the final rendered context, including canonical paths.
+// A quote surrounding a code span in the body may close in a different place
+// after the native prefix is added, so it does not suppress operand evidence.
+func RewriteShippedMarkdownFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string) ([]byte, []FileOperand, error) {
+	var operands []FileOperand
+	result, err := rewriteFiles(content, files, roots, ranges, declared, &operands)
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, operands, nil
 }
 
 // MarkdownNativeBoundary is the diagnostic for a path that native realization skips.
 const MarkdownNativeBoundary = "Markdown operand does not have a native rebasing boundary"
 
-func rewriteFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string, shipped bool) ([]byte, error) {
+func appendFileOperand(result []byte, operands *[]FileOperand, start, end int, raw, destination string) []byte {
+	if operands != nil {
+		*operands = append(*operands, FileOperand{start, end, len(result), len(result) + len(raw), destination})
+	}
+	return append(result, raw...)
+}
+
+func rewriteFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string, operands *[]FileOperand) ([]byte, error) {
 	result := make([]byte, 0, len(content))
 	var problems referenceErrors
 	scanner := newReferenceScanner(content)
@@ -84,7 +108,7 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 			r := ranges[0]
 			if scanner.index == r.Start {
 				var err error
-				result, err = appendMarkdownFileRange(result, content, r, files, roots, declared, shipped)
+				result, err = appendMarkdownFileRange(result, content, r, files, roots, declared, operands)
 				if err != nil {
 					if refs, ok := err.(referenceErrors); ok {
 						problems = append(problems, refs...)
@@ -100,7 +124,7 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 			limit = r.Start
 		}
 		rest := content[scanner.index:limit]
-		token, carried, width, err := ownedFileToken(scanner, rest, roots, false)
+		token, carried, width, _, err := ownedFileToken(scanner, rest, roots, false, false)
 		if err != nil {
 			ref := err
 			problems = append(problems, ref)
@@ -119,7 +143,7 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 				continue
 			}
 			result = append(result, rest[:carried]...)
-			result = append(result, next...)
+			result = appendFileOperand(result, operands, scanner.index+carried, end, next, next)
 			scanner.consume(carried + width)
 			continue
 		}
@@ -132,7 +156,8 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 	return result, nil
 }
 
-func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[string]string, roots []string, declared map[string]string, shipped bool) ([]byte, error) {
+func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[string]string, roots []string, declared map[string]string, evidence *[]FileOperand) ([]byte, error) {
+	shipped := evidence != nil
 	raw := content[r.Start:r.End]
 	switch r.Kind {
 	case MarkdownOpaque:
@@ -148,7 +173,7 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 				}
 				return append(result, raw...), nil
 			}
-			return append(result, next...), nil
+			return appendFileOperand(result, evidence, r.Start, r.End, next, next), nil
 		}
 		operand := markdownOperand(raw, roots)
 		// Keep the opaque backtick fallback unless the leading ./ identified
@@ -173,21 +198,28 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		if r.attached || next == string(interior) {
 			return append(result, raw...), nil
 		}
-		return spliceMarkdownPath(result, content, r, next)
+		start, end, replacement, err := MarkdownCodePathEdit(content, r, next)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, content[r.Start:start]...)
+		result = appendFileOperand(result, evidence, start, end, replacement, next)
+		return append(result, content[end:r.End]...), nil
 	}
 	next, owned := files[string(operand)]
 	if (owned && next == "") || (!r.attached && len(operand) != len(interior)) {
 		return nil, &ReferenceError{Offset: r.Start, End: r.End, token: boundedToken(interior), Reason: incompleteReference}
 	}
-	// Do not search multiline examples for embedded operands. An attached
-	// quoted first value still needs an exact check in both content types.
+	// Keep ordinary multiline examples opaque unless they lead with an owned
+	// path. An attached span has its own first-word boundary, independent of
+	// whether the parser folded a line ending into the whitespace after it.
 	multiline := bytes.ContainsRune(raw, '\n')
 	attachedEnd := r.attachedCodeOperandEnd()
-	firstOnly := multiline && !ownedPrefix(operand, roots)
-	if firstOnly && attachedEnd == 0 {
+	if multiline && !r.attached && !ownedPrefix(operand, roots) {
 		return append(result, raw...), nil
 	}
 	scanner := newReferenceScanner(interior)
+	var operands markdownOperands
 	last := r.Start
 	var problems referenceErrors
 	locate := func(ref *ReferenceError) {
@@ -196,9 +228,8 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 	}
 	for scanner.index < len(interior) {
 		attached := scanner.index < attachedEnd
-		if firstOnly && !attached {
-			break
-		}
+		laterAttached := r.attached && !attached
+		laterShipped := laterAttached && shipped
 		quoted := attached && scanner.inArgument(scanner.index)
 		if quoted && scanner.index == scanner.argumentFrom {
 			start, end := scanner.index, scanner.argumentTo
@@ -213,11 +244,9 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 				continue
 			}
 		}
-		if firstOnly && !shipped {
-			scanner.step()
-			continue
-		}
-		token, carried, width, err := ownedFileToken(scanner, interior[scanner.index:], roots, attached)
+		// Recognize checkout spelling on later operands only when they must
+		// resolve in shipped Markdown. The same file checks apply either way.
+		token, carried, width, relative, err := ownedFileToken(scanner, interior[scanner.index:], roots, attached || laterShipped, laterShipped)
 		if err != nil {
 			advance := err.End - scanner.index
 			locate(err)
@@ -227,35 +256,53 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		if token != nil {
 			old := string(token[:width])
 			destination := declared[old]
-			// Supported skill operands that already name their destination need
-			// no edit. Still check the rest of the command for paths that move.
-			complete := !quoted && (width == len(token) || isReferenceSpace(token[width]) || scanner.index+carried+width == scanner.terminatorAt)
+			start := scanner.index + carried
+			end := start + width
+			relativeAlias := laterAttached && relative != 0
+			if relativeAlias {
+				// Include ./ in both the edit and any refusal for this alias.
+				start -= relative
+			}
+			complete := !quoted && (width == len(token) || isReferenceSpace(token[width]) || end == scanner.terminatorAt)
+			if laterAttached {
+				complete = operands.isCompletePath(interior, start, end, laterShipped)
+			}
 			// Attachment suppresses edits, not checks for invalid owned paths.
 			if attached && complete && destination != "" {
 				if shipped {
-					start := scanner.index + carried
 					locate(&ReferenceError{Offset: start, End: start + width, token: old, Reason: MarkdownNativeBoundary})
 				}
 				scanner.consume(carried + width)
 				continue
 			}
-			if !multiline && destination != "" && destination == old && files[old] == old && complete {
+			skillOperand := complete && destination != "" && files[old] == destination
+			// A later operand with a published skill destination can use its
+			// checkout alias. Ordinary spans keep the installed-alias-only rule.
+			if skillOperand && (!multiline || laterAttached) && destination == old && !relativeAlias {
+				if shipped {
+					start, end := r.Offsets[start], r.Offsets[end-1]+1
+					result = append(result, content[last:start]...)
+					result = appendFileOperand(result, evidence, start, end, string(content[start:end]), destination)
+					last = end
+				}
 				scanner.consume(carried + width)
 				continue
 			}
-			start := scanner.index + carried
-			end := start + width
-			// A complete installed skill operand already has a native mount.
-			// Keep the rest of the code span, and refuse compound non-skill paths.
-			if !multiline && complete && width > 0 && strings.HasPrefix(old, ".tessl/plugins/") &&
-				destination != "" && files[old] == destination && r.Offsets[end-1]-r.Offsets[start] == width-1 &&
+			// A newly admitted alias must stay one literal word after editing.
+			staticAttachedFile := laterAttached && !strings.HasSuffix(destination, "/") && strings.IndexFunc(destination, func(c rune) bool {
+				return c > 127 || !pathByte(byte(c))
+			}) < 0
+			if skillOperand && width > 0 && (staticAttachedFile || !relativeAlias && !multiline && strings.HasPrefix(old, tesslInstalledRoot)) &&
+				r.Offsets[end-1]-r.Offsets[start] == end-start-1 &&
 				!strings.ContainsAny(destination, " \t\r\n`") {
-				result = append(result, content[last:r.Offsets[start]]...)
+				start, end := r.Offsets[start], r.Offsets[end-1]+1
+				result = append(result, content[last:start]...)
+				replacement := destination
 				if r.TableCell {
-					destination = strings.ReplaceAll(destination, "|", `\|`)
+					replacement = strings.ReplaceAll(destination, "|", `\|`)
 				}
-				result = append(result, destination...)
-				last = r.Offsets[end-1] + 1
+				result = appendFileOperand(result, evidence, start, end, replacement, destination)
+				last = end
 				scanner.consume(carried + width)
 				continue
 			}
@@ -331,16 +378,6 @@ func markdownOperand(raw []byte, roots []string) []byte {
 	return raw
 }
 
-func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([]byte, error) {
-	start, end, replacement, err := MarkdownCodePathEdit(content, r, next)
-	if err != nil {
-		return nil, err
-	}
-	result = append(result, content[r.Start:start]...)
-	result = append(result, replacement...)
-	return append(result, content[end:r.End]...), nil
-}
-
 // MarkdownCodePathEdit returns the source bounds and raw replacement of a
 // changed, exact code-span operand, excluding its delimiters and padding.
 func MarkdownCodePathEdit(content []byte, r MarkdownRange, next string) (start, end int, replacement string, err error) {
@@ -391,14 +428,84 @@ func MarkdownCodePathEdit(content []byte, r MarkdownRange, next string) (start, 
 	return start, end, prefix, nil
 }
 
-func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string, allowRelative bool) (token []byte, carried, width int, err *ReferenceError) {
+// markdownOperands checks successive lookup candidates against complete words
+// in the decoded span. Unlike lookup, it never drops a backslash or treats
+// quoted or escaped whitespace as a separator. It does not decode values.
+type markdownOperands struct{ start, end int }
+
+func (o *markdownOperands) isCompletePath(content []byte, start, end int, allowTrailingEmptyQuotes bool) bool {
+	for o.end <= start {
+		o.start = o.end
+		for o.start < len(content) && isMarkdownOperandSeparator(content[o.start]) {
+			o.start++
+		}
+		o.end = markdownWordEnd(content, o.start)
+	}
+	first, last := o.start, o.end
+	first += emptyQuotePrefixWidth(content[first:last])
+	if width := assignmentWidth(content[first:last]); width != 0 {
+		first += width
+		first += emptyQuotePrefixWidth(content[first:last])
+	}
+	// Match the path itself, or one quoted value containing exactly the path.
+	// Consume the value's closing quote before checking for empty suffix pairs.
+	if first != start {
+		if start != first+1 || end >= last || (content[first] != '\'' && content[first] != '"') || content[end] != content[first] {
+			return false
+		}
+		end++
+	}
+	// Shipped operands keep empty quotes on either edge. Reject other suffix
+	// bytes and leave the quote pairs outside the path edit.
+	return end == last || allowTrailingEmptyQuotes && end < last && emptyQuotePrefixWidth(content[end:last]) == last-end
+}
+
+// Count consecutive literal empty quote pairs from the given edge. Their
+// bytes remain outside the path edit.
+func emptyQuotePrefixWidth(word []byte) int {
+	var width int
+	for width+1 < len(word) && (word[width] == '\'' || word[width] == '"') && word[width+1] == word[width] {
+		width += 2
+	}
+	return width
+}
+
+func markdownWordEnd(content []byte, start int) int {
+	var quote byte
+	for i := start; i < len(content); i++ {
+		b := content[i]
+		switch {
+		case b == '\\' && quote != '\'' && i+1 < len(content):
+			i++ // Keep the escaped byte in the same word, without decoding it.
+		case quote != 0:
+			if b == quote {
+				quote = 0
+			}
+		case b == '\'' || b == '"':
+			quote = b
+		case isMarkdownOperandSeparator(b):
+			return i
+		}
+	}
+	return len(content)
+}
+
+// Logical Markdown code has already folded LF and CRLF to spaces. VT, FF
+// and bare CR still belong to the word, even if lookup sees a boundary there.
+func isMarkdownOperandSeparator(b byte) bool { return b == ' ' || b == '\t' }
+
+func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string, allowRelative, rejectRelativeInterior bool) (token []byte, carried, width, relative int, err *ReferenceError) {
 	if !scanner.atReferenceStart() {
 		// Refuse owned paths in unsupported positions such as redirections,
 		// emphasis and quoted interiors, but not longer foreign paths or URLs.
-		if scanner.index > 0 && !pathByte(scanner.content[scanner.index-1]) && ownedPrefix(rest, roots) && !inURL(scanner.content, scanner.index) {
-			return nil, 0, 0, unresolvedReference(scanner.content[:scanner.index+len(rest)], scanner.index, "is in an unsupported context; the file requires manual migration")
+		operand := rest
+		if rejectRelativeInterior {
+			operand = markdownOperand(rest, roots)
 		}
-		return nil, 0, 0, nil
+		if scanner.index > 0 && !pathByte(scanner.content[scanner.index-1]) && ownedPrefix(operand, roots) && !inURL(scanner.content, scanner.index) {
+			return nil, 0, 0, 0, unresolvedReference(scanner.content[:scanner.index+len(rest)], scanner.index, "is in an unsupported context; the file requires manual migration")
+		}
+		return nil, 0, 0, 0, nil
 	}
 	if rest[0] == '\\' {
 		carried++
@@ -407,16 +514,17 @@ func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string, allo
 	token = rest[carried:]
 	if allowRelative {
 		local := markdownOperand(token, roots)
-		carried += len(token) - len(local)
+		relative = len(token) - len(local)
+		carried += relative
 		token = local
 	}
 	if !ownedPrefix(token, roots) || inURL(scanner.content, scanner.index) {
-		return nil, 0, 0, nil
+		return nil, 0, 0, 0, nil
 	}
 	for width < len(token) && pathByte(token[width]) {
 		width++
 	}
-	return token, carried, width, nil
+	return token, carried, width, relative, nil
 }
 
 const incompleteReference = "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
