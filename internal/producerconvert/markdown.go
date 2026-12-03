@@ -481,8 +481,9 @@ func markdownURLAuthority(raw []byte, localFile bool) bool {
 }
 
 // scanMarkdown projects parser-owned blocks back to the original bytes. Only
-// raw, explicit root instructions may grant authority to replace an invocation.
-func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), code, rootInstruction func(sourceSpan), shellCode func(shellSpan, shellSource)) {
+// raw, explicit root instructions and direct Installation fences are eligible
+// for instruction replacements.
+func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), code, rootInstruction func(sourceSpan), shellCode func(shellSpan, shellSource), installationFence func(sourceSpan)) {
 	var metadata, instructions []sourceSpan
 	inlineRoots := make(map[sourceSpan]bool)
 	frontmatterEnd := markdownFrontmatterEnd(data)
@@ -517,11 +518,21 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 			}
 		}
 	}, nil)
+	inInstallation := false
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
 		switch n := n.(type) {
+		case *ast.Heading:
+			if installationFence != nil && n.Parent().Kind() == ast.KindDocument {
+				inInstallation = false
+				if n.Level == 2 && n.HeadingKind == ast.HeadingKindATX && len(n.Source()) > 0 {
+					line, _ := markdownLine(data, n.Pos())
+					inInstallation = line.start >= frontmatterEnd &&
+						bytes.Equal(bytes.TrimRight(data[line.start:line.end], " \t"), []byte("## Installation"))
+				}
+			}
 		case *ast.CodeSpan:
 			span := spans[n]
 			root := inlineRoots[span.sourceSpan] && n.Parent().Kind() == ast.KindParagraph
@@ -567,11 +578,15 @@ func scanMarkdown(data []byte, inline func(markdownInline, shellSource, bool), c
 				}
 				if f.marker >= frontmatterEnd {
 					opener, _ := markdownLine(data, f.marker)
-					info := bytes.Trim(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])), " \t")
-					switch string(info) {
-					case "sh", "shell", "bash":
+					info := string(bytes.Trim(bytes.TrimLeft(data[f.marker:opener.end], string(data[f.marker])), " \t"))
+					shell := info == "sh" || info == "shell" || info == "bash"
+					rootClosed := f.body.complete && n.Parent().Kind() == ast.KindDocument
+					if installationFence != nil && inInstallation && rootClosed && (shell || len(info) == 0) {
+						installationFence(trimmedSpan(data[f.body.start:f.body.end], f.body.start))
+					}
+					if shell {
 						shellCode(f.body, fenceContent(data, n.Value))
-						if f.body.complete && n.Parent().Kind() == ast.KindDocument && followsRootIntro(data, opener.start, intros) {
+						if rootClosed && followsRootIntro(data, opener.start, intros) {
 							instructions = append(instructions, trimmedSpan(data[f.body.start:f.body.end], f.body.start))
 						}
 					}
