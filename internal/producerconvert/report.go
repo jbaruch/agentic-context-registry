@@ -15,10 +15,11 @@ const transactionPath = ".acr-producer-transaction"
 
 // Options binds a clean migration to its selected source and explicit target.
 type Options struct {
-	PackageRoot    string `json:"packageRoot"`
-	Repository     string `json:"repository"`
-	PackageVersion string `json:"packageVersion,omitempty"`
-	DryRun         bool   `json:"-"`
+	PackageRoot     string `json:"packageRoot"`
+	Repository      string `json:"repository"`
+	PackageVersion  string `json:"packageVersion,omitempty"`
+	ConversionInput string `json:"-"`
+	DryRun          bool   `json:"-"`
 }
 
 // Change is an exact before/after diff, including deletions and permission bits.
@@ -31,6 +32,7 @@ type Change struct {
 	BeforeMode uint32 `json:"beforeMode"`
 	AfterMode  uint32 `json:"afterMode"`
 	Diff       string `json:"diff"`
+	Redacted   bool   `json:"redacted,omitempty"`
 }
 
 // MarshalJSON retains the v1 text fields and adds exact bytes for each image
@@ -52,8 +54,11 @@ func (c Change) MarshalJSON() ([]byte, error) {
 }
 
 type Blocker struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
+	Path        string   `json:"path"`
+	Reason      string   `json:"reason"`
+	Lines       []int    `json:"lines,omitempty"`
+	InputFields []string `json:"inputFields,omitempty"`
+	Remedy      string   `json:"remedy"`
 }
 
 type Report struct {
@@ -76,12 +81,18 @@ type Report struct {
 }
 
 type Error struct {
-	Code   string
-	Path   string
-	Reason string
+	Code       string
+	Path       string
+	Reason     string
+	InputField string
 }
 
-func (e *Error) Error() string               { return fmt.Sprintf("%s: %s", e.Path, e.Reason) }
+func (e *Error) Error() string {
+	if e.InputField != "" && e.InputField != e.Path {
+		return fmt.Sprintf("%s (%s): %s", e.Path, e.InputField, e.Reason)
+	}
+	return fmt.Sprintf("%s: %s", e.Path, e.Reason)
+}
 func refuse(code, path, reason string) error { return &Error{Code: code, Path: path, Reason: reason} }
 
 func FormatText(r Report) string {
@@ -89,9 +100,19 @@ func FormatText(r Report) string {
 	if len(r.Blockers) != 0 {
 		b.WriteString("Clean conversion refused before writes:\n")
 		for _, v := range r.Blockers {
-			fmt.Fprintf(&b, "  %s: %s\n", v.Path, v.Reason)
+			fmt.Fprintf(&b, "  %s", v.Path)
+			for i, line := range v.Lines {
+				if i == 0 {
+					fmt.Fprintf(&b, ":%d", line)
+				} else {
+					fmt.Fprintf(&b, ",%d", line)
+				}
+			}
+			if len(v.InputFields) > 0 {
+				fmt.Fprintf(&b, " (%s)", strings.Join(v.InputFields, ", "))
+			}
+			fmt.Fprintf(&b, ": %s\n    %s\n", v.Reason, v.Remedy)
 		}
-		b.WriteString("Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n")
 		return b.String()
 	}
 	action := "Converted"
@@ -100,10 +121,10 @@ func FormatText(r Report) string {
 		if r.DryRun || !r.Wrote {
 			action = "Would update receipt for"
 		}
-	} else if r.DryRun {
-		action = "Would convert"
 	} else if r.Current {
 		action = "Already current"
+	} else if r.DryRun {
+		action = "Would convert"
 	}
 	fmt.Fprintf(&b, "%s %s %s → %s %s\nroot: %s\n", action, r.SourcePackage, r.SourceVersion, r.Package, r.Version, r.RepositoryRoot)
 	for _, n := range r.Notes {
@@ -111,6 +132,9 @@ func FormatText(r Report) string {
 	}
 	for _, c := range r.Changes {
 		fmt.Fprintf(&b, "%s %s (mode %04o → %04o)\n%s", c.Operation, c.Path, c.BeforeMode, c.AfterMode, c.Diff)
+		if c.Redacted {
+			b.WriteString("Reviewed replacement content omitted.\n")
+		}
 	}
 	b.WriteString("Published files:\n")
 	for _, f := range r.PublishedFiles {

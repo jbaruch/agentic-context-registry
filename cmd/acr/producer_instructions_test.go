@@ -347,12 +347,11 @@ func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state 
 	t.Helper()
 	before := snapshotProjectTree(t, root)
 	stateBefore := snapshotProjectTree(t, state)
-	var wantText strings.Builder
-	fmt.Fprintf(&wantText, "acr migrate: %d file(s) need manual migration; see the list below\nClean conversion refused before writes:\n", len(want))
-	for _, blocker := range want {
-		fmt.Fprintf(&wantText, "  %s: %s\n", blocker.Path, blocker.Reason)
+	headline := fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(want))
+	findings := make([]map[string]string, len(want))
+	for i, blocker := range want {
+		findings[i] = map[string]string{"path": blocker.Path, "reason": blocker.Reason}
 	}
-	wantText.WriteString("Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n")
 	for _, dry := range []bool{true, false} {
 		args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit"}
 		if dry {
@@ -374,15 +373,20 @@ func assertProducerInstructionRefusal(t *testing.T, binary, root, source, state 
 			}
 			if asJSON {
 				var response struct {
-					Result producerconvert.Report
-					Error  struct{ Code string }
+					Result struct {
+						Wrote    bool
+						Changes  []producerconvert.Change
+						Blockers json.RawMessage
+					}
+					Error struct{ Code, Message string }
 				}
 				if err := json.Unmarshal([]byte(stderr), &response); err != nil || response.Error.Code != "unsupported_semantic_conversion" ||
-					response.Result.Wrote || len(response.Result.Changes) != 0 || !reflect.DeepEqual(response.Result.Blockers, want) {
-					t.Fatalf("unexpected JSON refusal: %s (decode err %v)\nwant blockers: %+v", stderr, err, want)
+					response.Error.Message != headline || response.Result.Wrote || len(response.Result.Changes) != 0 {
+					t.Fatalf("unexpected JSON refusal: %s (decode err %v)", stderr, err)
 				}
-			} else if stderr != wantText.String() {
-				t.Fatalf("unexpected text refusal: %s\nwant: %s", stderr, wantText.String())
+				assertProducerBlockerJSON(t, response.Result.Blockers, findings)
+			} else {
+				assertProducerBlockerText(t, stderr, headline, findings)
 			}
 			assertTreeUnchanged(t, before, root, "unsupported instructions left no edits, receipt or transaction")
 			assertTreeUnchanged(t, stateBefore, state, "unsupported instructions left no local state")

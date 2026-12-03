@@ -4,15 +4,20 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
 
 // Independent acceptance tests for the clean producer mode (issue #117
@@ -455,6 +460,61 @@ func TestAcceptanceCleanReceiptBindsOutputAndOptions(t *testing.T) {
 		}
 		assertTreeUnchanged(t, settled, root, "inert rerun after commit")
 	})
+	t.Run("legacy apply refusal JSON", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("requires an unprivileged user for the directory write restriction")
+		}
+		for _, version := range []int{2, 3} {
+			t.Run(fmt.Sprint(version), func(t *testing.T) {
+				root, args := convert(t)
+				data, err := os.ReadFile(filepath.Join(root, producerconvert.ReceiptPath))
+				if err != nil {
+					t.Fatal(err)
+				}
+				legacy := strings.Replace(string(data), `"schemaVersion": 4,`, fmt.Sprintf(`"schemaVersion": %d,`, version), 1)
+				acceptancePut(t, root, producerconvert.ReceiptPath, legacy, os.ModeSticky|0o640)
+				if err := os.Chmod(root, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := os.Chmod(root, 0o700); err != nil {
+						t.Error(err)
+					}
+				}()
+				before := snapshotProjectTree(t, root)
+				preview := journeyResult(t, project.runBinary(binary, 0, append(append([]string{}, args...), "--dry-run")...).stdout)
+				changes, ok := preview["changes"].([]any)
+				if !ok || len(changes) != 1 || preview["current"] != true || preview["wrote"] != false {
+					t.Fatalf("legacy receipt preview=%v", preview)
+				}
+				change, ok := changes[0].(map[string]any)
+				if !ok || change["path"] != producerconvert.ReceiptPath || change["beforeMode"] != float64(0o1640) || change["afterMode"] != float64(0o1640) {
+					t.Fatalf("legacy receipt delta=%v", changes)
+				}
+				run := project.runBinary(binary, 1, args...)
+				failure := journeyError(t, run.stderr)
+				result, ok := journeyEnvelope(t, run.stderr)["result"].(map[string]any)
+				if run.stdout != "" || failure["code"] != "migrate_failed" || !strings.Contains(fmt.Sprint(failure["message"]), "claim exclusive") ||
+					!ok || result["current"] != false || result["wrote"] != false || result["dryRun"] != false {
+					t.Fatalf("legacy apply refusal=%s", run.stderr)
+				}
+				for _, name := range []string{"changes", "notes"} {
+					if entries, ok := result[name].([]any); !ok || len(entries) != 0 {
+						t.Fatalf("legacy apply refusal leaked %s: %s", name, run.stderr)
+					}
+				}
+				textArgs := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--json" })
+				text := project.runBinary(binary, 1, textArgs...)
+				if text.stdout != "" || !strings.Contains(text.stderr, "claim exclusive") || strings.Contains(text.stderr, "Updated receipt") || strings.Contains(text.stderr, "Upgraded "+producerconvert.ReceiptPath) {
+					t.Fatalf("legacy text refusal: %s", text.stderr)
+				}
+				assertTreeUnchanged(t, before, root, "legacy apply refusal")
+				if info, err := os.Lstat(filepath.Join(root, producerconvert.ReceiptPath)); err != nil || info.Mode() != os.ModeSticky|0o640 {
+					t.Fatalf("refused apply changed receipt mode: %v, %v", info, err)
+				}
+			})
+		}
+	})
 	for name, tamper := range map[string]func(t *testing.T, root string, args []string) []string{
 		"edited output": func(t *testing.T, root string, args []string) []string {
 			acceptancePut(t, root, "agent-plugin.yaml", "edited: true\n", 0o644)
@@ -480,6 +540,117 @@ func TestAcceptanceCleanReceiptBindsOutputAndOptions(t *testing.T) {
 				assertTreeUnchanged(t, before, root, name)
 			}
 		})
+	}
+}
+
+func TestAcceptanceCleanLegacyReceiptCleanupFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user for the directory write restriction")
+	}
+	binary := journeyBuiltBinary(t)
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "internal", "producerconvert", "transaction.go")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deny cleanup immediately after rename at the existing commit hook. The
+	// overlaid CLI still runs real filesystem cleanup and production rendering.
+	anchor := `return report, hooks.call("commit", ReceiptPath)`
+	if strings.Count(string(data), anchor) != 1 {
+		t.Fatal("legacy commit hook moved")
+	}
+	temp := t.TempDir()
+	replacement := filepath.Join(temp, "transaction.go")
+	if err := os.WriteFile(replacement, []byte(strings.Replace(string(data), anchor, `return report, os.Chmod(p.root, 0o500)`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {source: replacement}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlayPath := filepath.Join(temp, "overlay.json")
+	if err := os.WriteFile(overlayPath, overlay, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	faultBinary := filepath.Join(temp, "acr")
+	build := exec.Command("go", "build", "-overlay", overlayPath, "-o", faultBinary, "./cmd/acr")
+	build.Dir = root
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fault-injected CLI: %v\n%s", err, output)
+	}
+
+	const claim = ".acr-producer-transaction"
+	for _, version := range []int{2, 3} {
+		for _, format := range []string{"text", "json"} {
+			t.Run(fmt.Sprintf("schema-%d/%s", version, format), func(t *testing.T) {
+				project := newJourneyProject(t, nil)
+				root := acceptanceNestedPackage(t)
+				args := acceptanceCleanArgs(filepath.Join(root, "pkgs/telescope"), acceptanceNestedRepository)
+				project.runBinary(binary, 0, args...)
+				receipt := filepath.Join(root, producerconvert.ReceiptPath)
+				upgraded, err := os.ReadFile(receipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				legacy := strings.Replace(string(upgraded), `"schemaVersion": 4,`, fmt.Sprintf(`"schemaVersion": %d,`, version), 1)
+				if legacy == string(upgraded) {
+					t.Fatal("could not construct a legacy receipt")
+				}
+				acceptancePut(t, root, producerconvert.ReceiptPath, legacy, 0o600)
+				t.Cleanup(func() {
+					if err := os.Chmod(root, 0o700); err != nil {
+						t.Error(err)
+					}
+				})
+				applyArgs := args
+				if format == "text" {
+					applyArgs = slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--json" })
+				}
+				apply := project.runBinary(faultBinary, 1, applyArgs...)
+				if apply.stdout != "" || !strings.Contains(apply.stderr, "remove transaction staging "+claim) || !strings.Contains(apply.stderr, "permission denied") {
+					t.Fatalf("cleanup failure lost its diagnostic: %s", apply.stderr)
+				}
+				note := fmt.Sprintf("Upgraded %s from schema %d to 4.", producerconvert.ReceiptPath, version)
+				if format == "text" {
+					if !strings.Contains(apply.stderr, "Updated receipt for") || !strings.Contains(apply.stderr, note) ||
+						!strings.Contains(apply.stderr, "inspect it and verify the receipt and converted output before retrying") || strings.Contains(apply.stderr, "retry the command") {
+						t.Fatalf("misleading post-commit text: %s", apply.stderr)
+					}
+				} else {
+					failure := journeyError(t, apply.stderr)
+					if failure["code"] != "migrate_failed" || !strings.Contains(fmt.Sprint(failure["message"]), "retry the command") {
+						t.Fatalf("changed JSON error: %s", apply.stderr)
+					}
+					result, ok := journeyEnvelope(t, apply.stderr)["result"].(map[string]any)
+					if !ok || result["current"] != true || result["wrote"] != true || result["dryRun"] != false {
+						t.Fatalf("lost committed JSON result: %s", apply.stderr)
+					}
+					changes := acceptanceChanges(t, result)
+					if len(changes) != 1 || changes[producerconvert.ReceiptPath]["operation"] != "modify" || fmt.Sprint(result["notes"]) != "["+note+"]" {
+						t.Fatalf("lost committed JSON delta or note: %s", apply.stderr)
+					}
+				}
+				if got, err := os.ReadFile(receipt); err != nil || !bytes.Equal(got, upgraded) {
+					t.Fatalf("cleanup failure did not leave the committed schema-4 receipt: %v", err)
+				}
+				if info, err := os.Lstat(filepath.Join(root, claim)); err != nil || !info.IsDir() {
+					t.Fatalf("cleanup failure did not leave the claim: %v, %v", info, err)
+				}
+				if err := os.Chmod(root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				before := snapshotProjectTree(t, root)
+				retry := project.runBinary(binary, 1, args...)
+				if retry.stdout != "" || journeyError(t, retry.stderr)["code"] != "transaction_conflict" {
+					t.Fatalf("retry did not refuse the retained claim: %s", retry.stderr)
+				}
+				assertTreeUnchanged(t, before, root, "retry with retained legacy claim")
+			})
+		}
 	}
 }
 
@@ -574,12 +745,21 @@ func TestAcceptanceCleanCloneRerunAndRelevantChanges(t *testing.T) {
 	acceptancePut(t, clone, "docs/unrelated.md", "independent edit\n", 0o644)
 	args = acceptanceCleanArgs(filepath.Join(clone, "pkgs/telescope"), acceptanceNestedRepository, "--package-version", "4.0.0")
 	settled := snapshotProjectTree(t, clone)
+	inputPath := filepath.Join(project.root, "conversion.json")
+	input := fmt.Sprintf(`{"edits":[{"path":"pkgs/telescope/skills/focus/private.txt","sha256":"%x","replace":[{"before":"fixed data","after":"reviewed data"}]}]}`, sha256.Sum256([]byte("fixed data\n")))
+	acceptancePut(t, project.root, "conversion.json", input, 0o600)
 	for _, extra := range [][]string{nil, {"--dry-run"}} {
 		result := journeyResult(t, project.runBinary(binary, 0, append(append([]string{}, args...), extra...)...).stdout)
 		if result["current"] != true || result["wrote"] != false {
 			t.Fatalf("clone rerun=%v", result)
 		}
 		assertTreeUnchanged(t, settled, clone, "clone rerun")
+		withInput := append(append(append([]string{}, args...), "--conversion-input", inputPath), extra...)
+		refusal := project.runBinary(binary, 1, withInput...)
+		if failure := journeyError(t, refusal.stderr); failure["code"] != "receipt_conflict" || !strings.Contains(fmt.Sprint(failure["message"]), "omit --conversion-input") {
+			t.Fatalf("unbound clone accepted conversion input or gave no remedy: %v", failure)
+		}
+		assertTreeUnchanged(t, settled, clone, "unbound clone given reviewed input")
 	}
 	for _, change := range []string{"addition", "removal", "executable-bit", "workflow"} {
 		t.Run(change, func(t *testing.T) {

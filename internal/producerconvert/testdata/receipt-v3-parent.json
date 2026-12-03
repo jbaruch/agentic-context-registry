@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 3,
+  "options": {
+    "packageRoot": ".",
+    "repository": "https://github.com/destination/nebula"
+  },
+  "sourcePackage": "upstream/orbit",
+  "sourceVersion": "2.3.4",
+  "package": "destination/nebula",
+  "version": "2.3.4",
+  "publishedFiles": [
+    "agent-plugin.yaml",
+    "skills/colors/SKILL.md"
+  ],
+  "artifacts": [
+    {
+      "id": "colors",
+      "kind": "skill",
+      "path": "skills/colors"
+    }
+  ],
+  "source": {
+    ".env": {
+      "digest": "sha256:eeb51f147d315a65767b8bce582c35550c6e30574d02acd860a6095e3ae4716a",
+      "mode": 420
+    },
+    ".env.samples/appearance.txt": {
+      "digest": "sha256:068d48ea288a4f2178367c403a39abbb8d7ade9766b5cf33bedfabf4fd6443f2",
+      "mode": 420
+    },
+    ".tessl-plugin/plugin.json": {
+      "digest": "sha256:fb89de0def44eee90ab3a43ba92b49f11fd0ded2b3cf4501319b3ff03fa6dc65",
+      "mode": 420
+    },
+    "skills/colors/SKILL.md": {
+      "digest": "sha256:206da18e8af55ed8e6c69b97416aa51cf56a63007f42fa0b5bccc2560bf2b225",
+      "mode": 420
+    }
+  },
+  "output": {
+    ".env": {
+      "digest": "sha256:eeb51f147d315a65767b8bce582c35550c6e30574d02acd860a6095e3ae4716a",
+      "mode": 420
+    },
+    ".env.samples/appearance.txt": {
+      "digest": "sha256:068d48ea288a4f2178367c403a39abbb8d7ade9766b5cf33bedfabf4fd6443f2",
+      "mode": 420
+    },
+    "agent-plugin.yaml": {
+      "digest": "sha256:5ee06da838ff282f599fbe8d7158cfd06f1161253d961287963aabf3d6c37b9d",
+      "mode": 420
+    },
+    "skills/colors/SKILL.md": {
+      "digest": "sha256:206da18e8af55ed8e6c69b97416aa51cf56a63007f42fa0b5bccc2560bf2b225",
+      "mode": 420
+    }
+  }
+}

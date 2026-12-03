@@ -1,0 +1,12 @@
+name: Publish ACR package
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    uses: jbaruch/agentic-context-registry/.github/workflows/publish-package.yml@d3bc96b33b42293aecd1702c04aa94513a3dab1b
+    with:
+      path: .
+      acr-version: v0.1.6

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 
@@ -528,13 +529,13 @@ func TestMarkdownInlineURLBoundaries(t *testing.T) {
 					absent(t, root, transactionPath)
 					opts.DryRun = false
 					if !form.ignored && mapping.problem != "" {
-						want := []Blocker{{Path: docs, Reason: fmt.Sprintf("owned reference %q %s", mapping.path, mapping.problem)}}
+						want := []Blocker{{Path: docs, Reason: "owned reference " + mapping.problem}}
 						var refusal *Error
-						if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(preview.Blockers, want) {
+						if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(preview.Blockers), want) || len(preview.Blockers[0].Lines) != 1 {
 							t.Fatalf("preview did not return the exact blocker: %+v, %v", preview.Blockers, err)
 						}
 						applied, err := Convert(opts)
-						if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(applied.Blockers, want) {
+						if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(applied.Blockers), want) || len(applied.Blockers[0].Lines) != 1 {
 							t.Fatalf("apply did not return the exact blocker: %+v, %v", applied.Blockers, err)
 						}
 						if applied.Wrote || !matches(before, treeAt(t, root)) {
@@ -654,13 +655,16 @@ func TestDeclaredMarkdownPathsRefuseBeforeWrites(t *testing.T) {
 			put(t, root, plugin+"skills/check/earlier.md", "Read `"+rule+"`.\n", 0o640)
 			put(t, root, docs, tc.body, 0o644)
 			before := treeAt(t, root)
-			want := []Blocker{{Path: docs, Reason: fmt.Sprintf("owned reference %q%s", tc.reference, tc.problem)}}
+			want := []Blocker{{Path: docs, Reason: "owned reference" + tc.problem}}
 			for _, dry := range []bool{true, false} {
 				opts.DryRun = dry
 				report, err := Convert(opts)
 				var refusal *Error
-				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(report.Blockers, want) {
+				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(report.Blockers), want) || len(report.Blockers[0].Lines) != 1 {
 					t.Fatalf("dry=%t: expected exact path refusal, got %+v, %v", dry, report.Blockers, err)
+				}
+				if strings.Contains(FormatText(report), tc.reference) {
+					t.Fatal("diagnostic exposed the source reference")
 				}
 				if report.Wrote || !matches(before, treeAt(t, root)) {
 					t.Fatalf("dry=%t: refusal wrote state", dry)
@@ -703,13 +707,13 @@ func TestDeclaredMarkdownPathsEncodeNewPrefix(t *testing.T) {
 			applied, applyErr := Convert(opts)
 			absent(t, root, transactionPath)
 			if tc.after == "" {
-				want := []Blocker{{Path: name, Reason: fmt.Sprintf("owned reference %q maps to %q, which cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually", rule, tc.selected+"/"+rule)}}
+				want := []Blocker{{Path: name, Reason: "owned reference cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually"}}
 				for _, result := range []struct {
 					report Report
 					err    error
 				}{{preview, previewErr}, {applied, applyErr}} {
 					var refusal *Error
-					if !errors.As(result.err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(result.report.Blockers, want) {
+					if !errors.As(result.err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(result.report.Blockers), want) || len(result.report.Blockers[0].Lines) != 1 {
 						t.Fatalf("expected Markdown delimiter refusal, got %+v, %v", result.report.Blockers, result.err)
 					}
 				}
@@ -752,35 +756,256 @@ func TestDeterministicConvertOmitsSemanticInventory(t *testing.T) {
 	absent(t, root, "plugins/orbit/skills/check/.acr-package.json")
 }
 
-func TestSchema3ReceiptRoundTrip(t *testing.T) {
+func TestSchema4ReceiptRoundTripWithoutInput(t *testing.T) {
 	root, opts := fixture(t)
 	applied, err := Convert(opts)
 	if err != nil || !applied.Wrote {
 		t.Fatalf("initial conversion: %+v, %v", applied, err)
 	}
 	data := read(t, root, ReceiptPath)
-	var rec receipt
+	var rec receiptV4
 	if err := json.Unmarshal([]byte(data), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.SchemaVersion != 3 || rec.SourcePackage != "upstream/orbit" || rec.Package != "destination/nebula" || rec.Version != "2.3.4" {
-		t.Fatalf("schema-3 receipt: %+v", rec)
+	if rec.SchemaVersion != 4 || rec.SourcePackage != "upstream/orbit" || rec.Package != "destination/nebula" || rec.Version != "2.3.4" || strings.Contains(data, `"conversionInputSha256"`) {
+		t.Fatalf("unbound schema-4 receipt: %+v", rec)
 	}
 	encoded, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil || string(encoded)+"\n" != data {
-		t.Fatalf("schema-3 round trip differs: %v", err)
+		t.Fatalf("schema-4 round trip differs: %v", err)
 	}
 	before := treeAt(t, root)
 	for _, dry := range []bool{false, true} {
 		opts.DryRun = dry
 		report, err := Convert(opts)
-		if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || report.Package != applied.Package || !reflect.DeepEqual(report.Artifacts, applied.Artifacts) || !reflect.DeepEqual(report.PublishedFiles, applied.PublishedFiles) {
-			t.Fatalf("dry=%t: schema-3 rerun: %+v, %v", dry, report, err)
+		if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 || report.Package != applied.Package || !reflect.DeepEqual(report.Artifacts, applied.Artifacts) || !reflect.DeepEqual(report.PublishedFiles, applied.PublishedFiles) {
+			t.Fatalf("dry=%t: schema-4 rerun: %+v, %v", dry, report, err)
 		}
-		if !reflect.DeepEqual(before, treeAt(t, root)) || read(t, root, ReceiptPath) != data {
-			t.Fatal("schema-3 rerun wrote state")
+		assertReceiptUnchanged(t, root, before, data, 0o600)
+	}
+}
+
+func TestSchema3ReceiptUpgrade(t *testing.T) {
+	root, opts, historical := schema3ReceiptFixture(t)
+	assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o644, 0o644)
+}
+
+func TestParentReceiptWithExcludedFiles(t *testing.T) {
+	const env = ".env"
+	const sample = ".env.samples/appearance.txt"
+	const drift = "converted output was edited, added or removed; restore it before rerunning this migration"
+	// Frozen schema-3 output from parent 62e738356c1c8faf7a49b7ef978064168dfe5cd2
+	// for this synthetic producer, independent of today's snapshot code.
+	data, err := os.ReadFile("testdata/receipt-v3-parent.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical := string(data)
+	for _, name := range []string{"upgrade-and-replay", "changed-bytes", "missing-file", "executable-bit", "changed-before-rename"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			opts := Options{PackageRoot: root, Repository: "https://github.com/destination/nebula"}
+			put(t, root, ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit colors","skills":["skills/colors"]}`+"\n", 0o644)
+			put(t, root, "skills/colors/SKILL.md", "---\nname: colors\ndescription: List sample colors.\n---\n# Colors\nList blue and green.\n", 0o644)
+			put(t, root, env, "SAMPLE_COLOR=blue\n", 0o644)
+			put(t, root, sample, "green\n", 0o644)
+			if report, err := Convert(opts); err != nil || !report.Wrote {
+				t.Fatalf("fresh conversion: %+v, %v", report, err)
+			}
+			fresh := read(t, root, ReceiptPath)
+			if strings.Contains(fresh, env) || strings.Contains(fresh, "SAMPLE_COLOR") {
+				t.Fatal("fresh receipt recorded an excluded file")
+			}
+			put(t, root, ReceiptPath, historical, 0o640)
+			put(t, root, ".env.local", "SAMPLE_COLOR=yellow\n", 0o600)
+			put(t, root, ".env.samples/unrecorded.txt", "orange\n", 0o600)
+
+			switch name {
+			case "upgrade-and-replay":
+				assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o640, 0o640)
+				// The upgraded receipt must still check the preserved evidence.
+				put(t, root, env, "SAMPLE_COLOR=red\n", 0o644)
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "changed-bytes":
+				put(t, root, env, "SAMPLE_COLOR=red\n", 0o644)
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "missing-file":
+				if err := os.Remove(filepath.Join(root, sample)); err != nil {
+					t.Fatal(err)
+				}
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "executable-bit":
+				if err := os.Chmod(filepath.Join(root, env), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "changed-before-rename":
+				plan, err := Prepare(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var changed tree
+				report, err := plan.apply(transactionHooks{Before: func(phase, _ string) error {
+					if phase == "write" {
+						put(t, root, sample, "yellow\n", 0o644)
+						changed = treeAt(t, root)
+					}
+					return nil
+				}})
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+					t.Fatalf("apply after drift: %+v, %v", report, err)
+				}
+				assertReceiptUnchanged(t, root, changed, historical, 0o640)
+			}
+		})
+	}
+}
+
+func TestParentReceiptWithExcludedSelection(t *testing.T) {
+	const sourceMetadata = ".tessl-plugin/plugin.json"
+	const sourcePlugin = `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit colors","skills":["skills/colors"]}` + "\n"
+	const skill = "skills/colors/SKILL.md"
+	for _, tc := range []struct{ name, fixture, selected string }{
+		{"sample", "sample", "modules/.env.samples"},
+		{"grok", "grok", ".grok"},
+		{"mixed case", "grok", ".VSCODE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Frozen receipts written by 62e738356c1c8faf7a49b7ef978064168dfe5cd2
+			// for these inert producer fixtures, not by the code under test.
+			data, err := os.ReadFile("testdata/receipt-v3-selected-" + tc.fixture + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			historical := string(data)
+			if tc.selected == ".VSCODE" {
+				// The mixed-case fixture changes only the selected path and the
+				// independently hashed YAML containing that path.
+				historical = strings.ReplaceAll(historical, ".grok", tc.selected)
+				historical = strings.Replace(historical,
+					"fb2edf0f272d035a7246ab6ca7125c0f83f076c82a5efcb4d0d3d2bc97370e49",
+					"7f60582b2a22f2c7b116deab32be0354aa4e6d785f242dcbd3ca78ddf1f85424", 1)
+			}
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			selected := filepath.Join(root, tc.selected)
+			opts := Options{PackageRoot: selected, Repository: "https://github.com/destination/nebula"}
+			put(t, selected, sourceMetadata, sourcePlugin, 0o644)
+			put(t, selected, skill, "---\nname: colors\ndescription: List sample colors.\n---\n# Colors\nList blue and green.\n", 0o644)
+			before := treeAt(t, root)
+			beforeSelected := treeAt(t, selected)
+			for _, pkg := range []string{selected, filepath.Join(selected, "skills/colors")} {
+				for _, dry := range []bool{true, false} {
+					fresh := opts
+					fresh.PackageRoot, fresh.DryRun = pkg, dry
+					report, err := Convert(fresh)
+					var refusal *Error
+					if !errors.As(err, &refusal) || refusal.Code != "unsafe_path" || report.Current || report.Wrote || len(report.Changes) != 0 || !reflect.DeepEqual(before, treeAt(t, root)) || !reflect.DeepEqual(beforeSelected, treeAt(t, selected)) {
+						t.Fatalf("fresh selection %s dry=%t: %+v, %v", pkg, dry, report, err)
+					}
+					absent(t, root, ReceiptPath)
+					absent(t, root, transactionPath)
+				}
+			}
+			if err := os.Remove(filepath.Join(selected, sourceMetadata)); err != nil {
+				t.Fatal(err)
+			}
+			put(t, root, manifest.Filename, `# Original name: "upstream/orbit"
+schemaVersion: 1
+name: destination/nebula
+version: 2.3.4
+description: Orbit colors
+source:
+    repository: https://github.com/destination/nebula
+artifacts:
+    skills:
+        - id: colors
+          path: `+tc.selected+"/skills/colors\n", 0o644)
+			put(t, selected, "unrecorded.txt", "orange\n", 0o600)
+			put(t, root, ReceiptPath, strings.Replace(historical, tc.selected+"/"+sourceMetadata, sourceMetadata, 1), 0o640)
+			assertLegacyReceiptRefuses(t, root, opts, "receipt does not record a historical conversion of the selected producer; restore the original receipt and source selection", 0o640)
+			put(t, root, ReceiptPath, historical, 0o640)
+			different := opts
+			different.PackageRoot = root
+			assertLegacyReceiptRefuses(t, root, different, "receipt conversion options or required fields differ; restore the original source for a different migration", 0o640)
+			beforeSelected = treeAt(t, selected)
+			if tc.selected == ".grok" {
+				// A restored but unreadable manifest must not enter the snapshot.
+				before = treeAt(t, root)
+				plan, err := Prepare(opts)
+				if err != nil || !plan.Report.Current || len(plan.Report.Changes) != 1 {
+					t.Fatalf("prepare upgrade: %+v, %v", plan.Report, err)
+				}
+				report, err := plan.apply(transactionHooks{Before: func(phase, _ string) error {
+					if phase == "write" {
+						put(t, selected, sourceMetadata, sourcePlugin, 0)
+					}
+					return nil
+				}})
+				assertRestoredManifestRefusal(t, report, err, tc.selected+"/"+sourceMetadata)
+				assertReceiptUnchanged(t, root, before, historical, 0o640)
+				assertReplayRefusesRestoredManifest(t, root, opts, tc.selected+"/"+sourceMetadata, historical)
+			}
+			upgraded := upgradeOracle(historical)
+			assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgraded, 0o640, 0o640)
+			if !reflect.DeepEqual(beforeSelected, treeAt(t, selected)) {
+				t.Fatal("receipt upgrade changed the selected producer")
+			}
+			if tc.selected == ".grok" {
+				// A dangling manifest entry still counts as output drift.
+				if err := os.Symlink("missing-inert-fixture", filepath.Join(selected, sourceMetadata)); err != nil {
+					t.Fatal(err)
+				}
+				assertReplayRefusesRestoredManifest(t, root, opts, tc.selected+"/"+sourceMetadata, upgraded)
+			}
+			put(t, selected, skill, "different colors\n", 0o644)
+			assertLegacyReceiptRefuses(t, root, opts, "converted output was edited, added or removed; restore it before rerunning this migration", 0o640)
+		})
+	}
+}
+
+func TestParentReceiptCannotOpenHistoricallyExcludedSelection(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".git", ".vscode"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		absent(t, root, transactionPath)
+	}
+	const receiptBytes = "inert malformed test receipt\n"
+	put(t, root, ReceiptPath, receiptBytes, 0o640)
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		report, err := Convert(Options{PackageRoot: filepath.Join(root, ".vscode"), Repository: "https://github.com/destination/nebula", DryRun: dry})
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "unsafe_path" || refusal.Path != ".vscode" || report.Current || report.Wrote || len(report.Changes) != 0 {
+			t.Fatalf("dry=%t: historically excluded selection: %+v, %v", dry, report, err)
+		}
+		assertReceiptUnchanged(t, root, before, receiptBytes, 0o640)
+	}
+}
+
+func assertReplayRefusesRestoredManifest(t *testing.T, root string, opts Options, name, receiptBytes string) {
+	t.Helper()
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		assertRestoredManifestRefusal(t, report, err, name)
+		assertReceiptUnchanged(t, root, before, receiptBytes, 0o640)
+	}
+	if err := os.Remove(filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRestoredManifestRefusal(t *testing.T, report Report, err error, name string) {
+	t.Helper()
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != name || !strings.Contains(refusal.Reason, "retired producer manifest reappeared") || report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+		t.Fatalf("restored manifest %s: report=%+v error=%v", name, report, err)
 	}
 }
 
@@ -800,24 +1025,8 @@ func TestSchema2ReceiptCompatibility(t *testing.T) {
 		{"policy-change", "", `"policyChanges": [{"path":"review.yml","from":"score","to":"review"}],`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, opts := fixture(t)
-			if _, err := Convert(opts); err != nil {
-				t.Fatal(err)
-			}
-			data := read(t, root, ReceiptPath)
-			canonical := data
-			var current struct {
-				SchemaVersion int `json:"schemaVersion"`
-			}
-			if err := json.Unmarshal([]byte(data), &current); err != nil || current.SchemaVersion != 3 {
-				t.Fatalf("new receipt schema: %d, %v", current.SchemaVersion, err)
-			}
-			for _, key := range []string{"agent", "acceptAgentWidening", "agentRuns", "policyChanges"} {
-				if strings.Contains(data, `"`+key+`":`) {
-					t.Fatalf("new receipt retains removed field %s", key)
-				}
-			}
-			data = strings.Replace(data, `"options": {`, `"options": {`+tc.options, 1)
+			root, opts, historical := schema3ReceiptFixture(t)
+			data := strings.Replace(historical, `"options": {`, `"options": {`+tc.options, 1)
 			data = strings.Replace(data, `"schemaVersion": 3,`, `"schemaVersion": 2,`+tc.fields, 1)
 			mode := os.FileMode(0o600)
 			if tc.name == "empty-legacy-fields" {
@@ -825,110 +1034,281 @@ func TestSchema2ReceiptCompatibility(t *testing.T) {
 			} else if tc.name == "null-legacy-lists" {
 				mode = 0o440
 			}
-			put(t, root, ReceiptPath, data, mode)
-			before := treeAt(t, root)
-			var proposed []Change
-			for _, dry := range []bool{true, false} {
-				opts.DryRun = dry
-				report, err := Convert(opts)
-				if tc.removedAgentPath {
-					var refusal *Error
-					const want = "receipt came from the removed agent path; restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion"
-					if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || refusal.Reason != want || report.Current {
-						t.Fatalf("dry=%t: report=%+v error=%v", dry, report, err)
-					}
-					if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) || read(t, root, ReceiptPath) != data {
-						t.Fatal("refused legacy receipt rerun wrote state")
-					}
-					absent(t, root, transactionPath)
-					continue
-				}
-				if err != nil || !report.Current || report.Wrote == dry || report.DryRun != dry || report.ReportVersion != 1 || len(report.Changes) != 1 {
-					t.Fatalf("dry=%t: legacy deterministic rerun: %+v, %v", dry, report, err)
-				}
-				verb, action, wantBytes := "Upgraded", "Updated receipt for", canonical
-				if dry {
-					verb, action, wantBytes = "Would upgrade", "Would update receipt for", data
-					proposed = report.Changes
-				} else if !reflect.DeepEqual(proposed, report.Changes) {
-					t.Fatal("applied change differs from preview")
-				}
-				if !reflect.DeepEqual(report.Notes, []string{verb + " .acr-producer-migration.json from schema 2 to 3."}) {
-					t.Fatalf("upgrade note: %v", report.Notes)
-				}
-				change := report.Changes[0]
-				if change.Path != ReceiptPath || change.Operation != "modify" || change.Before != data || change.After != canonical || change.BeforeMode != uint32(mode) || change.AfterMode != uint32(mode) || !strings.HasPrefix(change.Diff, "--- a/"+ReceiptPath+"\n+++ b/"+ReceiptPath+"\n") {
-					t.Fatalf("unexpected receipt change: %+v", change)
-				}
-				if !strings.HasPrefix(FormatText(report), action+" upstream/orbit 2.3.4 → destination/nebula 2.3.4\n") {
-					t.Fatalf("unexpected text action: %s", FormatText(report))
-				}
-				if !reflect.DeepEqual(before, treeAt(t, root)) || read(t, root, ReceiptPath) != wantBytes {
-					t.Fatal("upgrade changed more than receipt schema or preview wrote state")
-				}
-				info, err := os.Stat(filepath.Join(root, ReceiptPath))
-				if err != nil || info.Mode().Perm() != mode {
-					t.Fatalf("receipt mode changed: %v, %v", info, err)
-				}
-				absent(t, root, transactionPath)
-			}
-			if tc.removedAgentPath {
+			if !tc.removedAgentPath {
+				assertLegacyReceiptUpgrade(t, root, opts, 2, data, upgradeOracle(historical), mode, uint32(mode))
 				return
 			}
-			for _, dry := range []bool{false, true} {
-				opts.DryRun = dry
-				report, err := Convert(opts)
-				if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
-					t.Fatalf("dry=%t: upgraded rerun: %+v, %v", dry, report, err)
-				}
-				info, statErr := os.Stat(filepath.Join(root, ReceiptPath))
-				if statErr != nil || info.Mode().Perm() != mode || read(t, root, ReceiptPath) != canonical || !reflect.DeepEqual(before, treeAt(t, root)) {
-					t.Fatal("upgraded rerun changed bytes or modes")
-				}
-				absent(t, root, transactionPath)
-			}
+			put(t, root, ReceiptPath, data, mode)
+			assertLegacyReceiptRefuses(t, root, opts, "receipt came from the removed agent path; restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion", mode)
 		})
 	}
 }
 
-// Keep the original v3 bytes as an independent witness of historical evidence;
-// rebuilding the receipt from today's converted tree must not pass these tests.
-func schema2ReceiptFixture(t *testing.T) (root string, opts Options, legacy, canonical string) {
+func TestLegacyReceiptModePreservation(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		for _, tc := range []struct {
+			name  string
+			mode  os.FileMode
+			posix uint32
+		}{
+			{"readonly", 0o440, 0o440},
+			{"sticky", os.ModeSticky | 0o640, 0o1640},
+			{"setuid", os.ModeSetuid | 0o640, 0o4640},
+			{"setgid", os.ModeSetgid | 0o640, 0o2640},
+		} {
+			t.Run(fmt.Sprintf("schema-%d/%s", version, tc.name), func(t *testing.T) {
+				root, opts, original, upgraded := legacyReceiptFixture(t, version)
+				if tc.mode&os.ModeSetgid != 0 {
+					// Darwin can inherit a temp-directory group the test user is not in.
+					for _, name := range []string{root, filepath.Join(root, ReceiptPath)} {
+						if err := os.Chown(name, -1, os.Getegid()); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				assertLegacyReceiptUpgrade(t, root, opts, version, original, upgraded, tc.mode, tc.posix)
+			})
+		}
+	}
+}
+
+func TestLegacyReceiptGroupMismatch(t *testing.T) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := slices.IndexFunc(groups, func(gid int) bool { return gid != os.Getegid() })
+	if group < 0 {
+		t.Skip("requires a second group to create a mismatched receipt as the current user")
+	}
+	for _, version := range []int{2, 3} {
+		for _, tc := range []struct {
+			name string
+			mode os.FileMode
+			ok   bool
+		}{
+			{"setgid", os.ModeSetgid | 0o600, false},
+			{"setuid-group-write", os.ModeSetuid | 0o660, false},
+			{"group-write", 0o660, false},
+			{"owner-only", 0o600, true},
+		} {
+			t.Run(fmt.Sprintf("schema-%d/%s", version, tc.name), func(t *testing.T) {
+				root, opts, original, upgraded := legacyReceiptFixture(t, version)
+				name := filepath.Join(root, ReceiptPath)
+				if err := os.Chown(root, -1, groups[group]); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(root, os.ModeSetgid|0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chown(name, -1, os.Getegid()); err != nil {
+					t.Fatal(err)
+				}
+				put(t, root, ReceiptPath, original, tc.mode)
+				before := treeAt(t, root)
+				originalInfo, err := os.Lstat(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				identity := originalInfo.Sys().(*syscall.Stat_t)
+				if int(identity.Uid) != os.Geteuid() || int(identity.Gid) != os.Getegid() {
+					t.Fatal("fixture did not establish the same owner and a different group from staging")
+				}
+				if tc.ok {
+					assertLegacyReceiptUpgrade(t, root, opts, version, original, upgraded, tc.mode, 0o600)
+				} else {
+					report, err := Convert(opts)
+					var refusal *Error
+					if !errors.As(err, &refusal) || refusal.Code != "unsupported_file_mode" || refusal.Path != ReceiptPath ||
+						report.Current || report.Wrote || report.Changes == nil || len(report.Changes) != 0 || report.Notes == nil || len(report.Notes) != 0 {
+						t.Fatalf("group mismatch: current=%v wrote=%v changes=%d notes=%v error=%v", report.Current, report.Wrote, len(report.Changes), report.Notes, err)
+					}
+					assertReceiptUnchanged(t, root, before, original, tc.mode)
+				}
+				info, err := os.Lstat(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantGID := identity.Gid
+				if tc.ok {
+					wantGID = uint32(groups[group])
+				}
+				after := info.Sys().(*syscall.Stat_t)
+				if after.Uid != identity.Uid || after.Gid != wantGID || os.SameFile(originalInfo, info) == tc.ok {
+					t.Fatalf("receipt uid=%d gid=%d same inode=%t, want uid=%d gid=%d same inode=%t", after.Uid, after.Gid, os.SameFile(originalInfo, info), identity.Uid, wantGID, !tc.ok)
+				}
+			})
+		}
+	}
+}
+
+func assertLegacyReceiptUpgrade(t *testing.T, root string, opts Options, from int, original, upgraded string, mode os.FileMode, posixMode uint32) {
 	t.Helper()
-	root, opts = fixture(t)
+	put(t, root, ReceiptPath, original, mode)
+	before := treeAt(t, root)
+	assertReceiptUnchanged(t, root, before, original, mode)
+	var preview []Change
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err != nil || !report.Current || report.Wrote == dry || report.DryRun != dry || report.ReportVersion != 1 || len(report.Changes) != 1 {
+			t.Fatalf("dry=%t: legacy deterministic rerun: %+v, %v", dry, report, err)
+		}
+		verb, action, wantBytes := "Upgraded", "Updated receipt for", upgraded
+		if dry {
+			verb, action, wantBytes = "Would upgrade", "Would update receipt for", original
+			preview = report.Changes
+		} else if !reflect.DeepEqual(preview, report.Changes) {
+			t.Fatal("applied change differs from preview")
+		}
+		if !slices.Equal(report.Notes, []string{fmt.Sprintf("%s .acr-producer-migration.json from schema %d to 4.", verb, from)}) {
+			t.Fatalf("upgrade note: %v", report.Notes)
+		}
+		change := report.Changes[0]
+		if change.Path != ReceiptPath || change.Operation != "modify" || change.Before != original || change.After != upgraded || change.BeforeMode != posixMode || change.AfterMode != posixMode || !strings.HasPrefix(change.Diff, "--- a/"+ReceiptPath+"\n+++ b/"+ReceiptPath+"\n") {
+			t.Fatalf("unexpected receipt change: %+v", change)
+		}
+		if text := FormatText(report); !strings.HasPrefix(text, action+" upstream/orbit 2.3.4 → destination/nebula 2.3.4\n") || !strings.Contains(text, fmt.Sprintf("modify %s (mode %04o → %04o)\n", ReceiptPath, posixMode, posixMode)) {
+			t.Fatalf("unexpected text report: %s", text)
+		}
+		assertReceiptUnchanged(t, root, before, wantBytes, mode)
+	}
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err != nil || !report.Current || report.Wrote || report.DryRun != dry || len(report.Changes) != 0 || len(report.Notes) != 0 || !strings.HasPrefix(FormatText(report), "Already current upstream/orbit 2.3.4 → destination/nebula 2.3.4\n") {
+			t.Fatalf("dry=%t: upgraded rerun: %+v, %v", dry, report, err)
+		}
+		assertReceiptUnchanged(t, root, before, upgraded, mode)
+	}
+}
+
+func assertLegacyReceiptRefuses(t *testing.T, root string, opts Options, reason string, mode os.FileMode) {
+	t.Helper()
+	before, data := treeAt(t, root), read(t, root, ReceiptPath)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || refusal.Reason != reason || report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+			t.Fatalf("dry=%t: report=%+v error=%v", dry, report, err)
+		}
+		assertReceiptUnchanged(t, root, before, data, mode)
+	}
+}
+
+// testdata/receipt-v3.json is the v0.6.0 writer's output for fixture.
+// Use it as the byte oracle, independently of today's writer. The dedicated
+// publisher pin changed since v0.6.0, so restore its exact historical bytes
+// here rather than regenerating or modifying any receipt evidence.
+func schema3ReceiptFixture(t *testing.T) (string, Options, string) {
+	t.Helper()
+	root, opts := fixture(t)
 	if _, err := Convert(opts); err != nil {
 		t.Fatal(err)
 	}
-	canonical = read(t, root, ReceiptPath)
-	legacy = strings.Replace(canonical, `"schemaVersion": 3,`, `"schemaVersion": 2,`, 1)
-	legacy = strings.Replace(legacy, `"options": {`, `"options": {"acceptAgentWidening": false,`, 1)
+	publisher, err := os.ReadFile("testdata/publisher-v0.6.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, publishWorkflowPath, string(publisher), 0o644)
+	historical, err := os.ReadFile("testdata/receipt-v3.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, opts, string(historical)
+}
+
+func upgradeOracle(historical string) string {
+	// Only the version changes from the frozen v0.6.0 bytes. In particular, the
+	// reviewed-input digest is absent and the historical source isn't rebuilt.
+	return strings.Replace(historical, `"schemaVersion": 3,`, `"schemaVersion": 4,`, 1)
+}
+
+func legacyReceiptFixture(t *testing.T, version int) (root string, opts Options, legacy, upgraded string) {
+	t.Helper()
+	root, opts, legacy = schema3ReceiptFixture(t)
+	upgraded = upgradeOracle(legacy)
+	if version == 2 {
+		legacy = strings.Replace(legacy, `"schemaVersion": 3,`, `"schemaVersion": 2,`, 1)
+		legacy = strings.Replace(legacy, `"options": {`, `"options": {"acceptAgentWidening": false,`, 1)
+	}
 	put(t, root, ReceiptPath, legacy, 0o644)
 	return
 }
 
-func TestSchema2ReceiptPrepareApply(t *testing.T) {
-	root, opts, legacy, canonical := schema2ReceiptFixture(t)
-	before := treeAt(t, root)
-	opts.DryRun = true
-	plan, err := Prepare(opts)
-	if err != nil || !plan.Report.Current || plan.Report.Wrote || len(plan.Report.Changes) != 1 {
-		t.Fatalf("prepare: %+v, %v", plan.Report, err)
+func assertReceiptUnchanged(t *testing.T, root string, before tree, receiptBytes string, mode os.FileMode) {
+	t.Helper()
+	info, err := os.Lstat(filepath.Join(root, ReceiptPath))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if read(t, root, ReceiptPath) != legacy || !reflect.DeepEqual(before, treeAt(t, root)) {
-		t.Fatal("Prepare wrote state")
+	if info.Mode() != mode || read(t, root, ReceiptPath) != receiptBytes || !reflect.DeepEqual(before, treeAt(t, root)) {
+		t.Fatalf("receipt mode %v (want %v), bytes or converted output differ", info.Mode(), mode)
 	}
 	absent(t, root, transactionPath)
-	// Public presentation fields must not choose which private delta is applied.
-	plan.Report.Current = false
-	plan.Report.Changes = nil
-	report, err := plan.Apply()
-	if err != nil || !report.Current || !report.Wrote || report.DryRun || !reflect.DeepEqual(report.Notes, []string{"Upgraded .acr-producer-migration.json from schema 2 to 3."}) {
-		t.Fatalf("Apply: %+v, %v", report, err)
+}
+
+func TestLegacyReceiptPrepareApply(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			root, opts, legacy, upgraded := legacyReceiptFixture(t, version)
+			before := treeAt(t, root)
+			opts.DryRun = true
+			plan, err := Prepare(opts)
+			if err != nil || !plan.Report.Current || plan.Report.Wrote || len(plan.Report.Changes) != 1 {
+				t.Fatalf("prepare: %+v, %v", plan.Report, err)
+			}
+			assertReceiptUnchanged(t, root, before, legacy, 0o644)
+			wantChanges := slices.Clone(plan.Report.Changes)
+			// Public presentation fields must not choose what is written or reported.
+			plan.Report.Current = false
+			plan.Report.Changes[0] = Change{Path: "AGENTS.md", Operation: "remove"}
+			plan.Report.Notes[0] = "Caller-edited note"
+			report, err := plan.Apply()
+			wantNote := fmt.Sprintf("Upgraded .acr-producer-migration.json from schema %d to 4.", version)
+			if err != nil || !report.Current || !report.Wrote || report.DryRun || !slices.Equal(report.Notes, []string{wantNote}) || !reflect.DeepEqual(report.Changes, wantChanges) {
+				t.Fatalf("Apply: %+v, %v", report, err)
+			}
+			assertReceiptUnchanged(t, root, before, upgraded, 0o644)
+		})
 	}
-	if read(t, root, ReceiptPath) != canonical || !reflect.DeepEqual(before, treeAt(t, root)) {
-		t.Fatal("Apply did not preserve historical evidence and converted output")
+}
+
+func TestLegacyReceiptRefusals(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		for _, change := range []string{"reviewed-input", "options", "required-field", "output"} {
+			t.Run(fmt.Sprintf("schema-%d/%s", version, change), func(t *testing.T) {
+				root, opts, original, upgraded := legacyReceiptFixture(t, version)
+				reason := "receipt conversion options or required fields differ; restore the original source for a different migration"
+				switch change {
+				case "reviewed-input":
+					scratch := t.TempDir()
+					data := fmt.Sprintf(`{"edits":[{"path":"plugins/orbit/skills/check/SKILL.md","sha256":%q,"replace":[{"before":"# Check","after":"# Verify"}]}]}`, strings.TrimPrefix(digest([]byte("# Check\nRun `skills/check/check.sh`.\n")), "sha256:"))
+					put(t, scratch, "input.json", data, 0o600)
+					opts.ConversionInput = filepath.Join(scratch, "input.json")
+					reason = "receipt has no conversion input binding; omit --conversion-input or restore the original source for a different migration"
+				case "options":
+					opts.PackageVersion = "7.8.9"
+				case "required-field":
+					put(t, root, ReceiptPath, strings.Replace(original, `"sourcePackage": "upstream/orbit"`, `"sourcePackage": ""`, 1), 0o644)
+				case "output":
+					put(t, root, "plugins/orbit/skills/check/data.txt", "edited after conversion\n", 0o640)
+					reason = "converted output was edited, added or removed; restore it before rerunning this migration"
+				}
+				assertLegacyReceiptRefuses(t, root, opts, reason, 0o644)
+				if change == "reviewed-input" {
+					input := opts.ConversionInput
+					opts.ConversionInput = ""
+					if report, err := Convert(opts); err != nil || !report.Wrote || read(t, root, ReceiptPath) != upgraded {
+						t.Fatalf("baseline receipt upgrade: wrote=%v error=%v", report.Wrote, err)
+					}
+					opts.ConversionInput = input
+					assertLegacyReceiptRefuses(t, root, opts, reason, 0o644)
+				}
+			})
+		}
 	}
-	absent(t, root, transactionPath)
 }
 
 func TestConversionDoesNotUsePublicCurrentForReceiptUpgrade(t *testing.T) {
@@ -948,106 +1328,327 @@ func TestConversionDoesNotUsePublicCurrentForReceiptUpgrade(t *testing.T) {
 	absent(t, root, transactionPath)
 }
 
-func TestSchema2ReceiptFailures(t *testing.T) {
-	for _, kind := range []string{"stage-fault", "stage-collision", "publication-fault", "receipt-bytes", "receipt-mode", "receipt-symlink", "receipt-directory", "receipt-missing", "output-before", "output-after", "commit-fault"} {
-		t.Run(kind, func(t *testing.T) {
-			root, opts, legacy, canonical := schema2ReceiptFixture(t)
-			plan, err := Prepare(opts)
-			if err != nil {
-				t.Fatal(err)
+func TestLegacyReceiptFailures(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		t.Run(fmt.Sprintf("schema-%d", version), func(t *testing.T) {
+			for _, kind := range []string{"stage-fault", "stage-collision", "stage-missing", "stage-mode-loss", "rename-fault", "receipt-bytes", "receipt-mode", "receipt-symlink", "receipt-directory", "receipt-missing", "sticky-add-before", "sticky-drop-before", "sticky-add-after", "sticky-drop-after", "output-before", "output-after", "commit-fault", "cleanup-fault"} {
+				t.Run(kind, func(t *testing.T) { testLegacyReceiptFailure(t, version, kind) })
 			}
-			before := treeAt(t, root)
-			fault := errors.New("injected receipt fault")
-			report, err := plan.apply(transactionHooks{Before: func(phase, name string) error {
-				if phase == "stage" {
-					switch kind {
-					case "stage-fault":
-						return fault
-					case "stage-collision":
-						put(t, root, transactionPath+"/receipt.json", "occupied", 0o600)
-					}
-				}
-				if phase == "validate" && kind == "output-before" || phase == "write" && kind == "output-after" {
-					put(t, root, "plugins/orbit/skills/check/data.txt", "racing output\n", 0o640)
-				}
-				if phase == "write" {
-					switch kind {
-					case "publication-fault":
-						return os.Remove(filepath.Join(root, transactionPath, "receipt.json"))
-					case "receipt-bytes":
-						put(t, root, ReceiptPath, legacy+"\n", 0o644)
-					case "receipt-mode":
-						return os.Chmod(filepath.Join(root, ReceiptPath), 0o600)
-					case "receipt-symlink", "receipt-directory", "receipt-missing":
-						if err := os.Remove(filepath.Join(root, ReceiptPath)); err != nil {
-							return err
-						}
-						if kind == "receipt-symlink" {
-							return os.Symlink("AGENTS.md", filepath.Join(root, ReceiptPath))
-						}
-						if kind == "receipt-directory" {
-							return os.Mkdir(filepath.Join(root, ReceiptPath), 0o755)
-						}
-					}
-				}
-				if phase == "commit" && kind == "commit-fault" {
-					return fault
-				}
-				return nil
-			}})
-			if err == nil || report.Wrote != (kind == "commit-fault") || !report.Current {
-				t.Fatalf("fault outcome: wrote=%v current=%v error=%v", report.Wrote, report.Current, err)
-			}
-			if strings.HasPrefix(kind, "receipt-") || strings.HasPrefix(kind, "output-") {
-				var refusal *Error
-				if !errors.As(err, &refusal) || refusal.Code != "source_changed" {
-					t.Fatalf("changed input error: %v", err)
-				}
-			}
-			wantBytes, wantMode := legacy, os.FileMode(0o644)
-			switch kind {
-			case "receipt-bytes":
-				wantBytes += "\n"
-			case "receipt-mode":
-				wantMode = 0o600
-			case "commit-fault":
-				wantBytes = canonical
-				if !errors.Is(err, fault) || !reflect.DeepEqual(report.Notes, []string{"Upgraded .acr-producer-migration.json from schema 2 to 3."}) {
-					t.Fatalf("post-publication error lost truthful result: %v, %v", report.Notes, err)
-				}
-			}
-			info, statErr := os.Lstat(filepath.Join(root, ReceiptPath))
-			switch kind {
-			case "receipt-symlink":
-				if statErr != nil || info.Mode()&os.ModeSymlink == 0 || read(t, root, "AGENTS.md") != "Run tessl install foreign/tools. Preserve me.\n" {
-					t.Fatal("overwrote racing symlink or target")
-				}
-			case "receipt-directory":
-				if statErr != nil || !info.IsDir() {
-					t.Fatal("overwrote racing directory")
-				}
-			case "receipt-missing":
-				if !errors.Is(statErr, fs.ErrNotExist) {
-					t.Fatal("recreated removed receipt")
-				}
-			default:
-				if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm() != wantMode || read(t, root, ReceiptPath) != wantBytes {
-					t.Fatal("lost original or published receipt bytes/mode")
-				}
-			}
-			if strings.HasPrefix(kind, "output-") {
-				if read(t, root, "plugins/orbit/skills/check/data.txt") != "racing output\n" {
-					t.Fatal("overwrote racing output")
-				}
-			} else if !reflect.DeepEqual(before, treeAt(t, root)) {
-				t.Fatal("receipt transaction changed conversion output")
-			}
-			absent(t, root, transactionPath)
 		})
 	}
 }
 
-func TestSchema2ReceiptInterruption(t *testing.T) {
+func testLegacyReceiptFailure(t *testing.T, version int, kind string) {
+	t.Helper()
+	if (kind == "rename-fault" || kind == "cleanup-fault") && os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user for the directory write restriction")
+	}
+	root, opts, legacy, upgraded := legacyReceiptFixture(t, version)
+	receipt := filepath.Join(root, ReceiptPath)
+	staged := filepath.Join(root, transactionPath, "receipt.json")
+	const sticky = os.ModeSticky | 0o644
+	initialMode := os.FileMode(0o644)
+	if strings.HasPrefix(kind, "sticky-drop-") || kind == "stage-mode-loss" {
+		initialMode = sticky
+	}
+	put(t, root, ReceiptPath, legacy, initialMode)
+	before := treeAt(t, root)
+	assertReceiptUnchanged(t, root, before, legacy, initialMode)
+	plan, err := Prepare(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fault := errors.New("injected receipt fault")
+	early := strings.HasSuffix(kind, "-before")
+	stagedReached := false
+	report, err := plan.apply(transactionHooks{Before: func(phase, name string) error {
+		if phase == "stage" {
+			stagedReached = true
+			switch kind {
+			case "stage-fault":
+				return fault
+			case "stage-collision":
+				put(t, root, transactionPath+"/receipt.json", "occupied", 0o600)
+			}
+		}
+		if phase == "validate" && kind == "output-before" || phase == "write" && kind == "output-after" {
+			put(t, root, "plugins/orbit/skills/check/data.txt", "racing output\n", 0o640)
+		}
+		if phase == "validate" && early || phase == "write" && !early {
+			switch kind {
+			case "sticky-add-before", "sticky-add-after":
+				return os.Chmod(receipt, sticky)
+			case "sticky-drop-before", "sticky-drop-after":
+				return os.Chmod(receipt, 0o644)
+			}
+		}
+		if phase == "write" {
+			switch kind {
+			case "stage-missing":
+				return os.Remove(staged)
+			case "stage-mode-loss":
+				return os.Chmod(staged, 0o644)
+			case "rename-fault":
+				return os.Chmod(root, 0o500)
+			case "receipt-bytes":
+				put(t, root, ReceiptPath, legacy+"\n", 0o644)
+			case "receipt-mode":
+				return os.Chmod(filepath.Join(root, ReceiptPath), 0o600)
+			case "receipt-symlink", "receipt-directory", "receipt-missing":
+				if err := os.Remove(filepath.Join(root, ReceiptPath)); err != nil {
+					return err
+				}
+				if kind == "receipt-symlink" {
+					return os.Symlink("AGENTS.md", filepath.Join(root, ReceiptPath))
+				}
+				if kind == "receipt-directory" {
+					return os.Mkdir(filepath.Join(root, ReceiptPath), 0o755)
+				}
+			}
+		}
+		if phase == "commit" {
+			switch kind {
+			case "commit-fault":
+				return fault
+			case "cleanup-fault":
+				return os.Chmod(root, 0o500)
+			}
+		}
+		return nil
+	}})
+	if kind == "rename-fault" || kind == "cleanup-fault" {
+		if restoreErr := os.Chmod(root, 0o700); restoreErr != nil {
+			t.Fatal(restoreErr)
+		}
+		if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "remove transaction staging") || strings.Contains(err.Error(), "save original "+ReceiptPath) != (kind == "rename-fault") {
+			t.Fatalf("unexpected %s error: %v", kind, err)
+		}
+		if removeErr := os.Remove(filepath.Join(root, transactionPath)); removeErr != nil {
+			t.Fatalf("expected an empty retained claim after failed cleanup: %v", removeErr)
+		}
+	}
+	wrote := kind == "commit-fault" || kind == "cleanup-fault"
+	if err == nil || report.Wrote != wrote || report.Current != wrote || report.DryRun || !wrote && (report.Changes == nil || report.Notes == nil || len(report.Changes) != 0 || len(report.Notes) != 0) {
+		t.Fatalf("fault outcome: wrote=%v current=%v changes=%d notes=%v error=%v", report.Wrote, report.Current, len(report.Changes), report.Notes, err)
+	}
+	if stagedReached == early {
+		t.Fatalf("stage reached=%v for early refusal=%v", stagedReached, early)
+	}
+	switch kind {
+	case "stage-fault":
+		if !errors.Is(err, fault) {
+			t.Fatalf("stage hook error: %v", err)
+		}
+	case "stage-collision":
+		if !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("stage collision error: %v", err)
+		}
+	case "stage-missing":
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing staged receipt error: %v", err)
+		}
+	}
+	if strings.HasPrefix(kind, "receipt-") || strings.HasPrefix(kind, "output-") || strings.HasPrefix(kind, "sticky-") {
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "source_changed" {
+			t.Fatalf("changed input error: %v", err)
+		}
+	}
+	if kind == "stage-mode-loss" {
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "unsupported_file_mode" || refusal.Path != ReceiptPath ||
+			!strings.Contains(refusal.Reason, "mode 1644, observed mode 0644") {
+			t.Fatalf("staged mode mismatch: %v", err)
+		}
+	}
+	wantBytes, wantMode := legacy, initialMode
+	switch kind {
+	case "receipt-bytes":
+		wantBytes += "\n"
+	case "receipt-mode":
+		wantMode = 0o600
+	case "sticky-add-before", "sticky-add-after":
+		wantMode = sticky
+	case "sticky-drop-before", "sticky-drop-after":
+		wantMode = 0o644
+	case "commit-fault", "cleanup-fault":
+		wantBytes = upgraded
+		wantNote := fmt.Sprintf("Upgraded .acr-producer-migration.json from schema %d to 4.", version)
+		if (kind == "commit-fault" && !errors.Is(err, fault)) || !slices.Equal(report.Notes, []string{wantNote}) || !slices.Equal(report.Changes, plan.Report.Changes) {
+			t.Fatalf("post-publication error lost truthful result: %v, %v", report.Notes, err)
+		}
+	}
+	info, statErr := os.Lstat(filepath.Join(root, ReceiptPath))
+	switch kind {
+	case "receipt-symlink":
+		if statErr != nil || info.Mode()&os.ModeSymlink == 0 || read(t, root, "AGENTS.md") != "Run tessl install foreign/tools. Preserve me.\n" {
+			t.Fatal("overwrote racing symlink or target")
+		}
+	case "receipt-directory":
+		if statErr != nil || !info.IsDir() {
+			t.Fatal("overwrote racing directory")
+		}
+	case "receipt-missing":
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			t.Fatal("recreated removed receipt")
+		}
+	default:
+		if statErr != nil || info.Mode() != wantMode || read(t, root, ReceiptPath) != wantBytes {
+			t.Fatal("lost original or published receipt bytes/mode")
+		}
+	}
+	if strings.HasPrefix(kind, "output-") {
+		if read(t, root, "plugins/orbit/skills/check/data.txt") != "racing output\n" {
+			t.Fatal("overwrote racing output")
+		}
+	} else if !reflect.DeepEqual(before, treeAt(t, root)) {
+		t.Fatal("receipt transaction changed conversion output")
+	}
+	absent(t, root, transactionPath)
+}
+
+func TestLegacyReceiptWriteBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		identical   bool
+	}{
+		{name: "replacement", phase: "edit"},
+		{name: "same bytes and mode", phase: "edit", identical: true},
+		{name: "new destination", phase: "install"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts, legacy, _ := legacyReceiptFixture(t, 3)
+			before := treeAt(t, root)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			independent, mode := "independently saved receipt\n", os.FileMode(0o640)
+			if tc.identical {
+				independent, mode = legacy, 0o644
+			}
+			var savedInfo fs.FileInfo
+			report, err := plan.apply(transactionHooks{Before: func(current, name string) error {
+				if current != tc.phase || name != ReceiptPath {
+					return nil
+				}
+				if tc.phase == "install" {
+					absent(t, root, ReceiptPath)
+				}
+				save := transactionPath + "/editor-save"
+				put(t, root, save, independent, mode)
+				var err error
+				savedInfo, err = os.Lstat(filepath.Join(root, save))
+				if err != nil {
+					return err
+				}
+				return os.Rename(filepath.Join(root, save), filepath.Join(root, ReceiptPath))
+			}})
+			if err == nil || report.Wrote || report.Current || len(report.Changes) != 0 || len(report.Notes) != 0 {
+				t.Fatalf("independent save was not refused: %+v, %v", report, err)
+			}
+			info, statErr := os.Lstat(filepath.Join(root, ReceiptPath))
+			if statErr != nil || savedInfo == nil || !os.SameFile(savedInfo, info) {
+				t.Fatalf("independent receipt did not retain its identity: %v", statErr)
+			}
+			if tc.phase == "edit" {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ReceiptPath {
+					t.Fatalf("expected receipt change refusal: %v", err)
+				}
+				assertReceiptUnchanged(t, root, before, independent, mode)
+				return
+			}
+			var recovery *IncompleteRollbackError
+			if !errors.As(err, &recovery) || !errors.Is(err, fs.ErrExist) ||
+				!slices.Equal(recovery.AffectedOutputs, []string{ReceiptPath}) || recovery.BackupDirectory != filepath.Join(root, transactionPath) {
+				t.Fatalf("expected retained receipt backup: %v", err)
+			}
+			if info.Mode() != mode || read(t, root, ReceiptPath) != independent ||
+				read(t, root, stageName("original", 0)) != legacy || !reflect.DeepEqual(before, treeAt(t, root)) {
+				t.Fatal("installation collision did not preserve both receipts and conversion output")
+			}
+		})
+	}
+}
+
+func TestLegacyReceiptDirectoryRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		occupied bool
+	}{
+		{name: "vacant"},
+		{name: "occupied by an empty directory", occupied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts, _, _ := legacyReceiptFixture(t, 3)
+			before := treeAt(t, root)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live := filepath.Join(root, ReceiptPath)
+			var independent, replacement fs.FileInfo
+			report, err := plan.apply(transactionHooks{Before: func(phase, name string) error {
+				if name != ReceiptPath {
+					return nil
+				}
+				switch phase {
+				case "edit":
+					if err := os.Remove(live); err != nil {
+						return err
+					}
+					if err := os.Mkdir(live, 0o750); err != nil {
+						return err
+					}
+					put(t, root, filepath.Join(ReceiptPath, "notes.txt"), "draft notes\n", 0o640)
+					independent, err = os.Lstat(live)
+					return err
+				case "rollback":
+					if tc.occupied {
+						if err := os.Mkdir(live, 0o700); err != nil {
+							return err
+						}
+						replacement, err = os.Lstat(live)
+						return err
+					}
+				}
+				return nil
+			}})
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ReceiptPath ||
+				report.Wrote || report.Current || len(report.Changes) != 0 || len(report.Notes) != 0 {
+				t.Fatalf("changed receipt directory was not refused: %+v, %v", report, err)
+			}
+			var recovery *IncompleteRollbackError
+			where := ReceiptPath
+			if tc.occupied {
+				if !errors.As(err, &recovery) || !slices.Equal(recovery.AffectedOutputs, []string{ReceiptPath}) ||
+					recovery.BackupDirectory != filepath.Join(root, transactionPath) {
+					t.Fatalf("expected retained directory for recovery: %v", err)
+				}
+				info, statErr := os.Lstat(live)
+				if statErr != nil || replacement == nil || !os.SameFile(info, replacement) || info.Mode() != replacement.Mode() {
+					t.Fatalf("replacement directory changed: %v", statErr)
+				}
+				absent(t, root, filepath.Join(ReceiptPath, "notes.txt"))
+				where = stageName("original", 0)
+			} else {
+				if errors.As(err, &recovery) {
+					t.Fatalf("vacant destination should allow rollback: %v", err)
+				}
+				absent(t, root, transactionPath)
+			}
+			info, statErr := os.Lstat(filepath.Join(root, where))
+			if statErr != nil || independent == nil || !os.SameFile(info, independent) || info.Mode() != independent.Mode() ||
+				read(t, root, filepath.Join(where, "notes.txt")) != "draft notes\n" || !reflect.DeepEqual(before, treeAt(t, root)) {
+				t.Fatalf("directory identity, mode, contents, or conversion output changed: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestLegacyReceiptInterruption(t *testing.T) {
 	// The child exits at an actual publication boundary, bypassing all defers.
 	if phase := os.Getenv("ACR_RECEIPT_INTERRUPT_PHASE"); phase != "" {
 		plan, err := Prepare(Options{PackageRoot: filepath.Join(os.Getenv("ACR_RECEIPT_INTERRUPT_ROOT"), "plugins/orbit"), Repository: "https://github.com/destination/nebula"})
@@ -1062,52 +1663,63 @@ func TestSchema2ReceiptInterruption(t *testing.T) {
 		}})
 		t.Fatalf("did not interrupt at %s: %v", phase, err)
 	}
-	for _, phase := range []string{"write", "commit"} {
-		t.Run(phase, func(t *testing.T) {
-			root, opts, legacy, canonical := schema2ReceiptFixture(t)
-			before := treeAt(t, root)
-			child := exec.Command(os.Args[0], "-test.run=^TestSchema2ReceiptInterruption$")
-			child.Env = append(os.Environ(), "ACR_RECEIPT_INTERRUPT_PHASE="+phase, "ACR_RECEIPT_INTERRUPT_ROOT="+root)
-			out, err := child.CombinedOutput()
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 23 {
-				t.Fatalf("child did not interrupt: %v\n%s", err, out)
-			}
-			want := legacy
-			if phase == "commit" {
-				want = canonical
-			}
-			info, err := os.Lstat(filepath.Join(root, ReceiptPath))
-			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 || read(t, root, ReceiptPath) != want || !reflect.DeepEqual(before, treeAt(t, root)) {
-				t.Fatal("interruption left missing, partial or changed receipt/output")
-			}
-			if phase == "write" {
-				if read(t, root, transactionPath+"/receipt.json") != canonical {
-					t.Fatal("staged receipt is incomplete")
+	for _, version := range []int{2, 3} {
+		for _, phase := range []string{"write", "install", "commit"} {
+			t.Run(fmt.Sprintf("schema-%d/%s", version, phase), func(t *testing.T) {
+				root, opts, legacy, upgraded := legacyReceiptFixture(t, version)
+				before := treeAt(t, root)
+				child := exec.Command(os.Args[0], "-test.run=^TestLegacyReceiptInterruption$")
+				child.Env = append(os.Environ(), "ACR_RECEIPT_INTERRUPT_PHASE="+phase, "ACR_RECEIPT_INTERRUPT_ROOT="+root)
+				out, err := child.CombinedOutput()
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 23 {
+					t.Fatalf("child did not interrupt: %v\n%s", err, out)
 				}
-			}
-			for _, dry := range []bool{false, true} {
-				opts.DryRun = dry
-				report, err := Convert(opts)
-				var refusal *Error
-				if !errors.As(err, &refusal) || refusal.Code != "transaction_conflict" || report.Wrote || read(t, root, ReceiptPath) != want {
-					t.Fatalf("interrupted claim not preserved: %v", err)
+				want := legacy
+				if phase == "commit" {
+					want = upgraded
 				}
-			}
-			// Simulate inspection and recovery: output and the complete live
-			// receipt above are intact, so only the abandoned claim is removed.
-			if err := os.RemoveAll(filepath.Join(root, transactionPath)); err != nil {
-				t.Fatal(err)
-			}
-			opts.DryRun = false
-			if report, err := Convert(opts); err != nil || !report.Current || report.Wrote != (phase == "write") || read(t, root, ReceiptPath) != canonical {
-				t.Fatalf("recovered rerun: wrote=%v error=%v", report.Wrote, err)
-			}
-			if report, err := Convert(opts); err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
-				t.Fatalf("settled rerun: %+v, %v", report, err)
-			}
-			absent(t, root, transactionPath)
-		})
+				receipt := ReceiptPath
+				if phase == "install" {
+					absent(t, root, ReceiptPath)
+					receipt = stageName("original", 0)
+				}
+				info, err := os.Lstat(filepath.Join(root, receipt))
+				if err != nil || info.Mode() != 0o644 || read(t, root, receipt) != want || !reflect.DeepEqual(before, treeAt(t, root)) {
+					t.Fatal("interruption failed to preserve the complete receipt or made changes to output")
+				}
+				if phase != "commit" {
+					if read(t, root, transactionPath+"/receipt.json") != upgraded {
+						t.Fatal("staged receipt is incomplete")
+					}
+				}
+				for _, dry := range []bool{false, true} {
+					opts.DryRun = dry
+					report, err := Convert(opts)
+					var refusal *Error
+					if !errors.As(err, &refusal) || refusal.Code != "transaction_conflict" || report.Wrote || read(t, root, receipt) != want {
+						t.Fatalf("interrupted claim not preserved: %v", err)
+					}
+				}
+				if phase == "install" {
+					if err := os.Link(filepath.Join(root, receipt), filepath.Join(root, ReceiptPath)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Remove the abandoned claim only once the complete receipt is live.
+				if err := os.RemoveAll(filepath.Join(root, transactionPath)); err != nil {
+					t.Fatal(err)
+				}
+				opts.DryRun = false
+				if report, err := Convert(opts); err != nil || !report.Current || report.Wrote != (phase != "commit") || read(t, root, ReceiptPath) != upgraded {
+					t.Fatalf("recovered rerun: wrote=%v error=%v", report.Wrote, err)
+				}
+				if report, err := Convert(opts); err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+					t.Fatalf("settled rerun: %+v, %v", report, err)
+				}
+				absent(t, root, transactionPath)
+			})
+		}
 	}
 }
 
@@ -1128,9 +1740,9 @@ func TestMappingFailureIncludesHookReferences(t *testing.T) {
 				}
 				want := []Blocker{
 					{Path: "plugins/orbit/hooks/stop.sh", Reason: "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"},
-					{Path: "plugins/orbit/skills/check/hook.md", Reason: `owned reference "hooks/stop.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`},
+					{Path: "plugins/orbit/skills/check/hook.md", Reason: "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"},
 				}
-				if !reflect.DeepEqual(report.Blockers, want) {
+				if !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 					t.Fatalf("dry=%t: incomplete hook inventory: %+v", dry, report.Blockers)
 				}
 				if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
@@ -1155,7 +1767,7 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 	want := []Blocker{{Path: "plugins/orbit/.tessl-plugin/plugin.json", Reason: `private: true cannot be honored because visibility of "https://github.com/destination/nebula" could not be read; confirm the repository is private or internal on GitHub, then retry`}}
 	const noticeReason = "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion"
 	want = append(want, Blocker{Path: "NOTICE", Reason: noticeReason}, Blocker{Path: "plugins/orbit/LICENSE", Reason: noticeReason})
-	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "line 3: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"})
+	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)", Lines: []int{3}})
 	for _, name := range []string{"one", "two"} {
 		want = append(want, Blocker{Path: "plugins/orbit/hooks/" + name + ".sh", Reason: "nativeHooks for hooks/" + name + ".sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"})
 	}
@@ -1168,12 +1780,17 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		opts.DryRun = dry
 		report, err := Convert(opts)
 		var refusal *Error
-		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(report.Blockers, want) {
+		match := slices.EqualFunc(report.Blockers, want, func(got, want Blocker) bool {
+			return got.Path == want.Path && got.Reason == want.Reason && slices.Equal(got.Lines, want.Lines)
+		})
+		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !match {
 			t.Fatalf("dry=%t: blockers=%+v error=%v; want %+v", dry, report.Blockers, err, want)
 		}
 		if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
 			t.Fatal("combined mapping refusal wrote state")
 		}
+		absent(t, root, ReceiptPath)
+		absent(t, root, transactionPath)
 	}
 }
 
@@ -1237,7 +1854,7 @@ func TestLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 }
 
 func TestVersionOverrideAndReceiptBinding(t *testing.T) {
-	for _, change := range []string{"options", "content", "mode", "addition", "receipt-version", "receipt-json", "receipt-trailing"} {
+	for _, change := range []string{"options", "content", "mode", "addition", "receipt-version", "receipt-json"} {
 		t.Run(change, func(t *testing.T) {
 			root, opts := fixture(t)
 			opts.PackageVersion = "7.8.9"
@@ -1260,31 +1877,113 @@ func TestVersionOverrideAndReceiptBinding(t *testing.T) {
 			case "addition":
 				put(t, root, "plugins/orbit/skills/check/new.txt", "new", 0o644)
 			case "receipt-version":
-				put(t, root, ReceiptPath, strings.Replace(read(t, root, ReceiptPath), `"schemaVersion": 3`, `"schemaVersion": 99`, 1), 0o600)
-			case "receipt-trailing":
-				put(t, root, ReceiptPath, read(t, root, ReceiptPath)+"{}", 0o600)
+				put(t, root, ReceiptPath, strings.Replace(read(t, root, ReceiptPath), `"schemaVersion": 4`, `"schemaVersion": 99`, 1), 0o600)
 			case "receipt-json":
 				put(t, root, ReceiptPath, "invalid", 0o600)
 			}
 			before := treeAt(t, root)
 			receiptBefore := read(t, root, ReceiptPath)
-			_, err = Convert(opts)
+			report, err := Convert(opts)
 			var refusal *Error
-			if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" {
-				t.Fatalf("error=%v", err)
+			if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || report.Wrote || report.Current {
+				t.Fatalf("report=%+v error=%v", report, err)
 			}
 			var want string
 			switch change {
 			case "receipt-version":
-				want = "receipt schema version 99 is not supported; current schema version is 3. Restore the original receipt or source checkout."
+				want = "receipt schema version 99 is not supported; current schema version is 4. Restore the original receipt or source checkout."
 			case "options":
 				want = "receipt conversion options or required fields differ; restore the original source for a different migration"
 			}
 			if want != "" && refusal.Reason != want {
 				t.Fatalf("reason=%q; want %q", refusal.Reason, want)
 			}
-			if !matches(before, treeAt(t, root)) || read(t, root, ReceiptPath) != receiptBefore {
-				t.Fatal("refusal wrote state")
+			assertReceiptUnchanged(t, root, before, receiptBefore, 0o600)
+		})
+	}
+}
+
+func TestReceiptVersionSpecificDecoding(t *testing.T) {
+	for _, version := range []int{2, 3, 4} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			var root, canonical string
+			var opts Options
+			switch version {
+			case 2:
+				root, opts, canonical, _ = legacyReceiptFixture(t, 2)
+			case 3:
+				root, opts, canonical = schema3ReceiptFixture(t)
+			case 4:
+				root, opts = fixture(t)
+				if _, err := Convert(opts); err != nil {
+					t.Fatal(err)
+				}
+				canonical = read(t, root, ReceiptPath)
+			}
+			before := treeAt(t, root)
+			var snapshots struct {
+				Source map[string]json.RawMessage
+				Output map[string]json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(canonical), &snapshots); err != nil {
+				t.Fatal(err)
+			}
+			const sourcePath = `".github/workflows/publish.yml"`
+			const outputPath = `"agent-plugin.yaml"`
+			type receiptCase struct{ name, old, new string }
+			cases := []receiptCase{
+				{"unknown", "{", `{"unrecognized-receipt-member":null,`},
+				{"trailing-object", canonical, canonical + "{}"},
+				{"non-object", canonical, "[]"},
+				{"null-object", canonical, "null"},
+				{"invalid-utf8", "upstream/orbit", "\xff"},
+				{"absent-version", fmt.Sprintf(`"schemaVersion": %d,`, version), ""},
+				{"null-version", fmt.Sprintf(`"schemaVersion": %d`, version), `"schemaVersion": null`},
+				{"string-version", fmt.Sprintf(`"schemaVersion": %d`, version), fmt.Sprintf(`"schemaVersion": "%d"`, version)},
+				{"duplicate-version", "{", fmt.Sprintf(`{"schemaVersion":%d,`, version)},
+				{"case-aliased-version", `"schemaVersion"`, `"SchemaVersion"`},
+				{"escape-equivalent-version", "{", fmt.Sprintf(`{"schema\u0056ersion":%d,`, version)},
+				{"duplicate-options-member", `"options": {`, `"options": {"packageRoot":"plugins/orbit",`},
+				{"case-aliased-options-member", `"repository"`, `"Repository"`},
+				{"escape-equivalent-options-member", `"options": {`, `"options": {"package\u0052oot":"plugins/orbit",`},
+				{"duplicate-artifact-member", `"id": "check"`, `"id":"check", "id": "check"`},
+				{"case-aliased-artifact-member", `"id"`, `"ID"`},
+				{"escape-equivalent-fingerprint-member", `"mode": 420`, `"m\u006fde":420, "mode": 420`},
+				{"duplicate-source-path", sourcePath, sourcePath + ":" + string(snapshots.Source[".github/workflows/publish.yml"]) + "," + sourcePath},
+				{"duplicate-output-path", outputPath + ": {", outputPath + ":" + string(snapshots.Output["agent-plugin.yaml"]) + "," + outputPath + ": {"},
+			}
+			if version < 4 {
+				cases = append(cases, receiptCase{"cross-version-digest", "{", `{"conversionInputSha256":"",`})
+			} else {
+				cases = append(cases,
+					receiptCase{"empty-digest", "{", `{"conversionInputSha256":"",`},
+					receiptCase{"null-digest", "{", `{"conversionInputSha256":null,`},
+					receiptCase{"non-string-digest", "{", `{"conversionInputSha256":false,`},
+					receiptCase{"duplicate-digest", "{", `{"conversionInputSha256":"", "conversionInputSha256":"",`},
+					receiptCase{"case-aliased-digest", "{", `{"ConversionInputSha256":"",`},
+					receiptCase{"escape-equivalent-digest", "{", `{"conversionInputSha256":"", "conversionInputSha\u003256":"",`},
+				)
+			}
+			if version > 2 {
+				cases = append(cases, receiptCase{"legacy-agent", `"options": {`, `"options": {"agent":"",`})
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					data := strings.Replace(canonical, tc.old, tc.new, 1)
+					if data == canonical {
+						t.Fatal("case did not change receipt")
+					}
+					put(t, root, ReceiptPath, data, 0o640)
+					for _, dry := range []bool{true, false} {
+						opts.DryRun = dry
+						report, err := Convert(opts)
+						var refusal *Error
+						if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != ReceiptPath || refusal.Reason != "invalid receipt; restore the original receipt or source checkout" || report.Current || report.Wrote || len(report.Changes) != 0 {
+							t.Fatalf("dry=%v report=%+v error=%v", dry, report, err)
+						}
+						assertReceiptUnchanged(t, root, before, data, 0o640)
+					}
+				})
 			}
 		})
 	}
@@ -1313,7 +2012,7 @@ func TestDeterministicPublisherPermissions(t *testing.T) {
 				opts.DryRun = true
 				report, err := Convert(opts)
 				want := Blocker{Path: sourcePath, Reason: "unsupported Tessl workflow/review policy: explicit publication permissions must include contents: write"}
-				if err == nil || report.Wrote || !slices.Contains(report.Blockers, want) {
+				if err == nil || report.Wrote || !slices.ContainsFunc(report.Blockers, func(b Blocker) bool { return b.Path == want.Path && b.Reason == want.Reason }) {
 					t.Fatalf("want permissions refusal, got wrote=%v blockers=%+v err=%v", report.Wrote, report.Blockers, err)
 				}
 				if !matches(before, treeAt(t, root)) {
@@ -1336,6 +2035,30 @@ func TestDeterministicPublisherPermissions(t *testing.T) {
 				t.Fatalf("retained workflow changed: %s", got)
 			}
 		})
+	}
+}
+
+func TestReceiptReplayAcceptsJSONFormatting(t *testing.T) {
+	root, opts, canonical := schema3ReceiptFixture(t)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(upgradeOracle(canonical)), &members); err != nil {
+		t.Fatal(err)
+	}
+	// Marshal the object in a different member order and escape one name.
+	reordered, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := " \n" + strings.Replace(string(reordered), `"schemaVersion"`, `"schema\u0056ersion"`, 1) + "\n\t"
+	put(t, root, ReceiptPath, data, 0o640)
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+			t.Fatalf("dry=%t report=%+v error=%v", dry, report, err)
+		}
+		assertReceiptUnchanged(t, root, before, data, 0o640)
 	}
 }
 
@@ -1429,7 +2152,7 @@ func TestRootSelectedConversionRefusesLicenseRewrites(t *testing.T) {
 			want := []Blocker{{Path: name, Reason: "owned reference in license/notice text cannot be rewritten while preserving its bytes"}}
 			for _, dry := range []bool{true, false} {
 				report, err := Convert(Options{PackageRoot: root, Repository: "https://github.com/destination/nebula", DryRun: dry})
-				if err == nil || report.Wrote || !reflect.DeepEqual(report.Blockers, want) {
+				if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 					t.Fatalf("dry=%v: blockers=%+v, wrote=%v, err=%v; want %+v", dry, report.Blockers, report.Wrote, err, want)
 				}
 				if got := read(t, root, name); got != notice {
@@ -1454,7 +2177,7 @@ func TestCleanConversionRefusesUnpackagedNotices(t *testing.T) {
 			for _, dry := range []bool{true, false} {
 				opts.DryRun = dry
 				report, err := Convert(opts)
-				if err == nil || report.Wrote || !reflect.DeepEqual(report.Blockers, want) {
+				if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 					t.Fatalf("dry=%v: blockers=%+v, wrote=%v, err=%v; want %+v", dry, report.Blockers, report.Wrote, err, want)
 				}
 				if !matches(before, treeAt(t, root)) {
@@ -1487,7 +2210,7 @@ func TestSuffixedSourceRootNoticesRefuseCleanConversion(t *testing.T) {
 					want := []Blocker{{Path: source, Reason: reason}}
 					for _, dry := range []bool{true, false} {
 						report, err := Convert(Options{PackageRoot: filepath.Join(root, selected), Repository: "https://github.com/destination/nebula", DryRun: dry})
-						if err == nil || report.Wrote || !reflect.DeepEqual(report.Blockers, want) {
+						if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
 							t.Fatalf("dry=%v: %+v, %v", dry, report, err)
 						}
 						if !matches(before, treeAt(t, root)) || read(t, root, source) != notice {
@@ -2168,12 +2891,12 @@ func TestRuntimeScopedMarkdownPathRewriting(t *testing.T) {
 		const missing = ".tessl/plugins/upstream/orbit/rules/missing.md"
 		put(t, root, doc, "Read `"+missing+"`.\n", 0o644)
 		treeBefore := treeAt(t, root)
-		want := []Blocker{{Path: doc, Reason: fmt.Sprintf("owned reference %q%s", missing, incomplete)}}
+		want := []Blocker{{Path: doc, Reason: "owned reference" + incomplete}}
 		for _, dry := range []bool{true, false} {
 			opts.DryRun = dry
 			report, err := Convert(opts)
 			var refusal *Error
-			if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(report.Blockers, want) {
+			if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(report.Blockers), want) || len(report.Blockers[0].Lines) != 1 {
 				t.Fatalf("dry=%t: expected exact path refusal, got %+v, %v", dry, report.Blockers, err)
 			}
 			if report.Wrote || !matches(treeBefore, treeAt(t, root)) {
@@ -2219,4 +2942,13 @@ func TestSourceRootPrefixFilesAreOrdinaryInputs(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Compare the first blocker reason and ordering independently of presentation.
+func blockerReasons(blockers []Blocker) []Blocker {
+	projected := make([]Blocker, len(blockers))
+	for i, blocker := range blockers {
+		projected[i] = Blocker{Path: blocker.Path, Reason: blocker.Reason}
+	}
+	return projected
 }

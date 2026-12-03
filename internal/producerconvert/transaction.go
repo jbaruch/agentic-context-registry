@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"syscall"
 )
 
 // transactionHooks are deterministic fault/race boundaries, never CLI options.
@@ -42,6 +43,13 @@ func (p Plan) Apply() (Report, error) { return p.apply(transactionHooks{}) }
 func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	report = p.Report
 	report.DryRun = false
+	report.Wrote = false
+	receiptOnly := p.upgradeFrom != 0
+	if receiptOnly {
+		report.Current = false
+		report.Changes = []Change{}
+		report.Notes = []string{}
+	}
 	if p.Report.Current && p.receipt == nil {
 		return report, nil
 	}
@@ -62,8 +70,11 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = validateOutputModes(p.changes); err != nil {
 		return report, err
 	}
-	receiptOnly := len(p.changes) == 1 && p.changes[0].Path == ReceiptPath
-	if !receiptOnly {
+	if receiptOnly {
+		if _, err = verifyLegacyReceipt(root, ReceiptPath, p.changes[0]); err != nil {
+			return report, err
+		}
+	} else {
 		if _, err := root.Lstat(ReceiptPath); err == nil {
 			return report, refuse("receipt_conflict", ReceiptPath, "receipt appeared after planning; rerun the command")
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -81,17 +92,26 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			}
 		}
 	}()
+	changes := append([]Change(nil), p.changes...)
+	stagedReceipt := path.Join(transactionPath, "receipt.json")
+	var originalReceipt, stagedReceiptInfo fs.FileInfo
 	if receiptOnly {
-		// Replace only the receipt, without moving the live original away first.
-		// A process interruption leaves a complete old or new receipt and a claim
-		// that must be inspected before another invocation can proceed.
 		c := p.changes[0]
-		staged := path.Join(transactionPath, "receipt.json")
 		if err = hooks.call("stage", ReceiptPath); err != nil {
 			return report, err
 		}
-		if err = writeExclusive(root, staged, p.receipt, fs.FileMode(c.AfterMode)); err != nil {
-			return report, err
+		mode := fs.FileMode(c.AfterMode & 0o777)
+		if c.AfterMode&0o4000 != 0 {
+			mode |= fs.ModeSetuid
+		}
+		if c.AfterMode&0o2000 != 0 {
+			mode |= fs.ModeSetgid
+		}
+		if c.AfterMode&0o1000 != 0 {
+			mode |= fs.ModeSticky
+		}
+		if err = writeExclusive(root, stagedReceipt, p.receipt, mode); err != nil {
+			return report, fmt.Errorf("stage %s with mode %04o: %w", ReceiptPath, c.AfterMode, err)
 		}
 		if err = hooks.call("write", ReceiptPath); err != nil {
 			return report, err
@@ -99,39 +119,42 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = p.verifyBefore(root); err != nil {
 			return report, err
 		}
-		current, readErr := readState(root, ReceiptPath)
-		if readErr != nil || !bytes.Equal(current.Content, []byte(c.Before)) || current.Mode != c.BeforeMode {
-			return report, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
+		stagedReceiptInfo, err = root.Lstat(stagedReceipt)
+		if err != nil {
+			return report, fmt.Errorf("inspect staged %s (expected regular file with mode %04o): %w", ReceiptPath, c.AfterMode, err)
 		}
-		if err = root.Rename(staged, ReceiptPath); err != nil {
-			return report, fmt.Errorf("replace %s: %w", ReceiptPath, err)
+		if observed := receiptMode(stagedReceiptInfo.Mode()); !stagedReceiptInfo.Mode().IsRegular() || observed != c.AfterMode {
+			return report, refuse("unsupported_file_mode", ReceiptPath, fmt.Sprintf("expected a staged regular file with mode %04o, observed mode %04o (type %s); retain the original receipt and retry on a filesystem that preserves its mode", c.AfterMode, observed, stagedReceiptInfo.Mode().Type()))
 		}
-		report.Wrote = true
-		report.Current = true
-		report.Notes = []string{"Upgraded .acr-producer-migration.json from schema 2 to 3."}
-		return report, hooks.call("commit", ReceiptPath)
-	}
-	changes := append([]Change(nil), p.changes...)
-	changes = append(changes, makeChange(ReceiptPath, fileState{}, p.receipt, 0o600, false, false))
-	// A readable journal plus synced before-images survive an interruption. An
-	// interrupted claim refuses on the next invocation; it is never overwritten.
-	for i, c := range changes {
-		if c.Operation != "create" {
-			if err = writeExclusive(root, stageName("before", i), []byte(c.Before), fs.FileMode(c.BeforeMode)); err != nil {
-				return report, err
+		originalReceipt, err = verifyLegacyReceipt(root, ReceiptPath, c)
+		if err != nil {
+			return report, err
+		}
+		if !preservesReceiptOwnership(originalReceipt, stagedReceiptInfo) {
+			return report, refuse("unsupported_file_mode", ReceiptPath, "cannot preserve the receipt owner or required group on the staged receipt; retain the original receipt and retry where staging preserves the required ownership")
+		}
+	} else {
+		changes = append(changes, makeChange(ReceiptPath, fileState{}, p.receipt, 0o600, false, false))
+		// A readable journal plus synced before-images survive an interruption. An
+		// interrupted claim refuses on the next invocation; it is never overwritten.
+		for i, c := range changes {
+			if c.Operation != "create" {
+				if err = writeExclusive(root, stageName("before", i), []byte(c.Before), fs.FileMode(c.BeforeMode)); err != nil {
+					return report, err
+				}
+			}
+			if c.Operation != "remove" {
+				if err = writeExclusive(root, stageName("after", i), []byte(c.After), fs.FileMode(c.AfterMode)); err != nil {
+					return report, err
+				}
 			}
 		}
-		if c.Operation != "remove" {
-			if err = writeExclusive(root, stageName("after", i), []byte(c.After), fs.FileMode(c.AfterMode)); err != nil {
-				return report, err
-			}
+		if err = writeExclusive(root, stagedReceipt, p.receipt, 0o600); err != nil {
+			return report, err
 		}
-	}
-	if err = writeExclusive(root, path.Join(transactionPath, "receipt.json"), p.receipt, 0o600); err != nil {
-		return report, err
-	}
-	if err = p.verifyBefore(root); err != nil {
-		return report, err
+		if err = p.verifyBefore(root); err != nil {
+			return report, err
+		}
 	}
 	type progress struct {
 		index          int
@@ -171,10 +194,15 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 				}
 			}
 			if done.moved {
-				// Link is an exclusive restore: a racing/user-created destination is never
-				// overwritten. The moved original retains its exact executable mode.
-				if e := root.Link(stageName("original", done.index), c.Path); e != nil {
-					recordFailure(c.Path, fmt.Errorf("rollback restore %s: %w", c.Path, e))
+				saved := stageName("original", done.index)
+				var e error
+				if receiptOnly {
+					e = restoreClaimedReceipt(root, saved)
+				} else {
+					e = root.Link(saved, c.Path)
+				}
+				if e != nil {
+					recordFailure(c.Path, fmt.Errorf("rollback restore %s from %s without replacing the destination: %w", c.Path, saved, e))
 				}
 			}
 		}
@@ -194,45 +222,68 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = checkParents(root, c.Path); err != nil {
 			return report, rollback(err)
 		}
-		current, readErr := readState(root, c.Path)
-		if c.Operation == "create" {
-			if !errors.Is(readErr, fs.ErrNotExist) {
-				return report, rollback(refuse("source_changed", c.Path, "planned new path is occupied; rerun the dry-run"))
+		if !receiptOnly {
+			current, readErr := readState(root, c.Path)
+			if c.Operation == "create" {
+				if !errors.Is(readErr, fs.ErrNotExist) {
+					return report, rollback(refuse("source_changed", c.Path, "planned new path is occupied; rerun the dry-run"))
+				}
+			} else if readErr != nil || current.Digest != digest([]byte(c.Before)) || current.Mode != c.BeforeMode {
+				return report, rollback(refuse("source_changed", c.Path, "source bytes or mode changed after planning; rerun the dry-run"))
 			}
-		} else if readErr != nil || current.Digest != digest([]byte(c.Before)) || current.Mode != c.BeforeMode {
-			return report, rollback(refuse("source_changed", c.Path, "source bytes or mode changed after planning; rerun the dry-run"))
 		}
 		done := progress{index: i}
 		if c.Operation != "create" {
 			if err = root.Rename(c.Path, stageName("original", i)); err != nil {
-				return report, rollback(err)
+				return report, rollback(fmt.Errorf("save original %s: %w", c.Path, err))
 			}
 			done.moved = true
 		}
 		applied = append(applied, done)
 		if done.moved {
-			saved, e := readState(root, stageName("original", i))
-			if e != nil || saved.Digest != digest([]byte(c.Before)) || saved.Mode != c.BeforeMode {
-				return report, rollback(refuse("source_changed", c.Path, "source changed at the write boundary; rerun the dry-run"))
+			savedName := stageName("original", i)
+			if receiptOnly {
+				// Verify the claimed inode, not another read of the live path.
+				// Rollback restores the claimed object without replacing a later save.
+				saved, e := verifyLegacyReceipt(root, savedName, c)
+				if e != nil || !os.SameFile(originalReceipt, saved) || !preservesReceiptOwnership(saved, stagedReceiptInfo) {
+					return report, rollback(refuse("source_changed", c.Path, "receipt changed at the write boundary; rerun the dry-run"))
+				}
+			} else {
+				saved, e := readState(root, savedName)
+				if e != nil || saved.Digest != digest([]byte(c.Before)) || saved.Mode != c.BeforeMode {
+					return report, rollback(refuse("source_changed", c.Path, "source changed at the write boundary; rerun the dry-run"))
+				}
 			}
 		}
 		if c.Operation != "remove" {
-			if err = hooks.call("write", c.Path); err != nil {
+			staged, phase := stageName("after", i), "write"
+			if receiptOnly {
+				staged, phase = stagedReceipt, "install"
+			}
+			if err = hooks.call(phase, c.Path); err != nil {
 				return report, rollback(err)
 			}
 			if err = checkParents(root, c.Path); err != nil {
 				return report, rollback(err)
 			}
-			if err = root.Link(stageName("after", i), c.Path); err != nil {
+			if err = root.Link(staged, c.Path); err != nil {
 				return report, rollback(fmt.Errorf("exclusive create %s: %w", c.Path, err))
 			}
 			applied[len(applied)-1].created = true
 		}
 	}
+	if receiptOnly {
+		report.Current = true
+		report.Wrote = true
+		report.Changes = changes
+		report.Notes = []string{fmt.Sprintf("Upgraded %s from schema %d to %d.", ReceiptPath, p.upgradeFrom, currentReceiptVersion)}
+		return report, hooks.call("commit", ReceiptPath)
+	}
 	if err = hooks.call("commit", ""); err != nil {
 		return report, rollback(err)
 	}
-	current, e := snapshot(root, p.options.PackageRoot)
+	current, e := snapshot(root, p.options.PackageRoot, nil)
 	if e != nil {
 		return report, rollback(e)
 	}
@@ -246,8 +297,87 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	return report, nil
 }
 
+func restoreClaimedReceipt(root *os.Root, saved string) error {
+	info, err := root.Lstat(saved)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		// Directories cannot be hard linked. A normal rename could replace an
+		// empty directory, so retain the claim if an exclusive rename fails.
+		return restoreReceiptDirectory(root, path.Base(saved))
+	}
+	// Link preserves the object itself (including a symlink), not its target.
+	return root.Link(saved, ReceiptPath)
+}
+
+// Receipt deltas use POSIX modes rather than Go's high-bit chmod flags.
+func receiptMode(mode fs.FileMode) uint32 {
+	value := uint32(mode.Perm())
+	if mode&fs.ModeSetuid != 0 {
+		value |= 0o4000
+	}
+	if mode&fs.ModeSetgid != 0 {
+		value |= 0o2000
+	}
+	if mode&fs.ModeSticky != 0 {
+		value |= 0o1000
+	}
+	return value
+}
+
+func verifyLegacyReceipt(root *os.Root, name string, change Change) (fs.FileInfo, error) {
+	data, info, err := readRegular(root, name)
+	if err != nil || !bytes.Equal(data, []byte(change.Before)) || receiptMode(info.Mode()) != change.BeforeMode {
+		return nil, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
+	}
+	return info, nil
+}
+
+func preservesReceiptOwnership(original, staged fs.FileInfo) bool {
+	// Ownership grants control regardless of mode. Group identity matters when
+	// setgid selects it or a different group would change who gets which bits.
+	mode := staged.Mode()
+	perms := mode.Perm()
+	preserveGroup := mode&fs.ModeSetgid != 0 || (perms>>3)&0o7 != perms&0o7
+	before, beforeOK := original.Sys().(*syscall.Stat_t)
+	after, afterOK := staged.Sys().(*syscall.Stat_t)
+	return beforeOK && afterOK && before.Uid == after.Uid && (!preserveGroup || before.Gid == after.Gid)
+}
+
+// An excluded selection and its retired manifests may be invisible to the
+// output walk. Check confinement and absence without opening either manifest.
+func verifyHistoricalSelection(root *os.Root, selected string) error {
+	if err := checkParents(root, path.Join(selected, "placeholder")); err != nil {
+		return err
+	}
+	for _, marker := range []string{".tessl-plugin/plugin.json", "tile.json"} {
+		name := path.Join(selected, marker)
+		if err := checkParents(root, name); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if _, err := root.Lstat(name); err == nil {
+			return refuse("receipt_conflict", name, "retired producer manifest reappeared; restore the converted output before rerunning this migration")
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("inspect retired producer manifest %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 func (p Plan) verifyBefore(root *os.Root) error {
-	current, err := snapshot(root, p.options.PackageRoot)
+	var paths map[string]bool
+	if p.upgradeFrom != 0 {
+		if selected := p.options.PackageRoot; snapshotExclusion(selected) != "" {
+			if err := verifyHistoricalSelection(root, selected); err != nil {
+				return err
+			}
+		}
+		paths = legacySnapshotPaths(p.before)
+	}
+	current, err := snapshot(root, p.options.PackageRoot, paths)
 	if err != nil {
 		return err
 	}
@@ -293,15 +423,16 @@ func writeExclusive(root *os.Root, name string, data []byte, mode fs.FileMode) (
 	if err = checkParents(root, name); err != nil {
 		return err
 	}
-	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", name, err)
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	if err = file.Chmod(mode); err != nil {
+	if _, err = file.Write(data); err != nil {
 		return err
 	}
-	if _, err = file.Write(data); err != nil {
+	// Some filesystems clear set-ID bits on write.
+	if err = file.Chmod(mode); err != nil {
 		return err
 	}
 	return file.Sync()
