@@ -39,6 +39,7 @@ type sourceProblem struct {
 	spans           []sourceSpan
 	laterSpans      []sourceSpan // other reference failures needed to compare original findings
 	restriction     string
+	remedy          string
 }
 
 func (e *sourceProblem) Error() string { return e.reason }
@@ -428,7 +429,14 @@ func rewriteRuleActivation(header, metadata []byte, scope string, globs []string
 	}
 	for _, glob := range globs {
 		if reason := activationScopeProblem(glob); reason != "" {
-			return nil, &sourceProblem{reason: reason + " and requires a reviewed policy conversion", spans: fieldSpan(scopeLine), restriction: decodedScope}
+			return nil, &sourceProblem{
+				reason:      reason,
+				spans:       fieldSpan(scopeLine),
+				restriction: decodedScope,
+				remedy: "--conversion-input cannot edit rule activation frontmatter. " +
+					"If the rule author intends to match paths in the consumer checkout, revise this field in the source frontmatter to use supported checkout globs and rerun with --dry-run. " +
+					"Otherwise, leave the source unchanged. This activation cannot be migrated automatically.",
+			}
 		}
 	}
 	if scope == "" {

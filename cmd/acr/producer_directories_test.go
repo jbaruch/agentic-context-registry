@@ -169,10 +169,11 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"quoted-content", fixture, "text = \"\"\"\nmount = '" + directoryMount + "/skills/alpha'\n\"\"\"", "owned reference", 2},
 		{"native-boundary", fixture, `mount ="` + directoryMount + `/skills/alpha"`, "native rebasing boundary", 1},
 		{"native-comment-boundary", fixture, "# An unmatched \"\nmount = \"" + directoryMount + "/skills/alpha\"", "native rebasing boundary", 2},
-		{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "reviewed policy conversion", 3},
-		{"activation-mount-wildcard", rule, "---\nalwaysApply: false\napplyTo: \".tessl*/plugins/foreign/orbit/skills/alpha/** — when editing the helper\"\n---\n# Scope\n", "reviewed policy conversion", 3},
-		{"activation-root-globstar", rule, "---\nalwaysApply: false\napplyTo: \"**/*.py — only here\"\n---\n# Scope\n", "reviewed policy conversion", 3},
-		{"activation-unsupported-syntax", rule, "---\nalwaysApply: false\nglobs: \"[.]tessl/plugins/** — only here\"\n---\n# Scope\n", "reviewed policy conversion", 3},
+		{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
+		{"activation-mount-wildcard", rule, "---\nalwaysApply: false\napplyTo: \".tessl*/plugins/foreign/orbit/skills/alpha/** — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 3},
+		{"activation-root-globstar", rule, "---\nalwaysApply: false\napplyTo: \"**/*.py — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
+		{"activation-unsupported-syntax", rule, "---\nalwaysApply: false\nglobs: \"[.]tessl/plugins/** — only here\"\n---\n# Scope\n", "uses unsupported glob syntax", 3},
+		{"activation-mixed-checkout-and-installed-file", rule, "---\nalwaysApply: false\n# Keep this line in the field location.\npaths: \"skills/alpha/**, " + directoryMount + "/skills/alpha/bin/run.py — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := newJourneyProject(t, nil)
@@ -198,6 +199,15 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 					!slices.Equal(blockers[0].Lines, []int{tc.line}) || !strings.Contains(blockers[0].Reason, tc.reason) ||
 					strings.Contains(run.stderr, "SECRET_SAMPLE") {
 					t.Fatalf("unexpected refusal: %s", run.stderr)
+				}
+				if tc.file == rule {
+					const remedy = "--conversion-input cannot edit rule activation frontmatter. " +
+						"If the rule author intends to match paths in the consumer checkout, revise this field in the source frontmatter to use supported checkout globs and rerun with --dry-run. " +
+						"Otherwise, leave the source unchanged. This activation cannot be migrated automatically."
+					if len(blockers[0].InputFields) != 0 || blockers[0].Remedy != remedy ||
+						strings.Contains(blockers[0].Reason, "reviewed policy conversion") {
+						t.Fatalf("unexpected activation diagnostic: %+v", blockers[0])
+					}
 				}
 				assertTreeUnchanged(t, before, root, "unsupported directory operand")
 			}
