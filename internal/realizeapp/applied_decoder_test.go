@@ -86,7 +86,7 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 			return replaceAppliedField(t, data, "managedHash", `"invalid"`)
 		},
 		"duplicate-canonical-path": func(t *testing.T, data []byte) []byte {
-			ledger, err := decodeApplied(data)
+			ledger, err := realize.DecodeAppliedReceipt(data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,7 +151,7 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 				t.Fatal(err)
 			}
 			bad := corrupt(t, compact.Bytes())
-			if _, err := decodeApplied(bad); err == nil {
+			if _, err := realize.DecodeAppliedReceipt(bad); err == nil {
 				t.Fatalf("decoder accepted %s", name)
 			}
 			writeFixture(t, filepath.Join(a, appliedPath), bad, 0o644)
@@ -166,7 +166,7 @@ func TestAppliedReceiptOptionalOmissionAndEscapedNames(t *testing.T) {
 		`{"schema_version":2,"ledger":{"schemaVersion":1},"checkout":{"device":0,"inode":0},"files":[]}`,
 		`{"schema_vers\u0069on":2,"ledger":{"schemaVersion":1,"targets":[]},"checkout":{"device":0,"inode":0},"files":[]}`,
 	} {
-		if _, err := decodeApplied([]byte(data)); err != nil {
+		if _, err := realize.DecodeAppliedReceipt([]byte(data)); err != nil {
 			t.Fatalf("valid optional omission/escaped exact key rejected: %v", err)
 		}
 	}

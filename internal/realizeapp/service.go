@@ -306,7 +306,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	if appliedExists {
-		if decoded, decodeErr := boundApplied(root, appliedBefore.Content); decodeErr == nil {
+		if decoded, decodeErr := realize.BoundAppliedReceipt(root, appliedBefore.Content); decodeErr == nil {
 			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
 			if evidenceErr == nil {
 				applied = eligible
@@ -523,7 +523,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			// Recheck file-incarnation evidence under the mutation claim. A
 			// change during compilation requires a fresh committed comparison.
 			if len(applied.Targets) != 0 {
-				liveApplied, err := boundApplied(root, appliedBefore.Content)
+				liveApplied, err := realize.BoundAppliedReceipt(root, appliedBefore.Content)
 				if err != nil {
 					return nil, err
 				}
@@ -587,7 +587,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return append(files,
 			appliedIgnore(ignoreBefore, ignoreExists),
 			realize.StateFile{Path: appliedPath, Mode: 0o644, BeforeExists: appliedBefore.BeforeExists, BeforeContent: appliedBefore.BeforeContent, BeforeMode: appliedBefore.BeforeMode, AfterApply: func(root *os.Root) ([]byte, error) {
-				return encodeApplied(root, nextApplied)
+				return realize.EncodeAppliedReceipt(root, nextApplied)
 			}},
 		), nil
 	}

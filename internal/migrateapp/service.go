@@ -1005,7 +1005,18 @@ func (service *Service) buildReport(ctx context.Context, projectDirectory string
 		Plan: migrate.MigrationPlan{LedgerChanged: result.Plan.LedgerChanged},
 	}
 	for _, operation := range result.Plan.Operations {
-		report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(operation.Kind), Path: filepath.ToSlash(operation.Path)})
+		row := migrate.MigrationOperation{Kind: string(operation.Kind), Path: filepath.ToSlash(operation.Path)}
+		if operation.Kind == realize.OperationRemove {
+			switch {
+			case operation.DeletesFile():
+				row.Effect = "delete-file"
+			case operation.BeforeHash == operation.AfterHash:
+				row.Effect = "drop-ownership"
+			default:
+				row.Effect = "remove-managed-content"
+			}
+		}
+		report.Plan.Operations = append(report.Plan.Operations, row)
 		if operation.Kind != realize.OperationPreserve {
 			report.ToolOwned = appendOwnership(report.ToolOwned, migrate.OwnershipRecord{Path: filepath.ToSlash(operation.Path), Kind: "path"})
 		}

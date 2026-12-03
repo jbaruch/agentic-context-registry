@@ -188,8 +188,9 @@ type MigrationPlan struct {
 
 // MigrationOperation omits generated content while retaining reviewable intent.
 type MigrationOperation struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	Effect string `json:"effect,omitempty"`
 }
 
 // OwnershipRecord identifies one path or owned entry on the migration surface.
@@ -274,6 +275,28 @@ func FormatCoexistenceText(report MigrationReport) string {
 		fmt.Fprintf(&builder, "Tessl finalization %s. Removed: %d; retained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
 	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
+	}
+	if report.DryRun && len(report.Project.Agents) != 0 {
+		builder.WriteString("\nSelected agents\n")
+		for _, agent := range report.Project.Agents {
+			fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(agent))
+		}
+		builder.WriteString("\nPlanned realization effects\n")
+		if len(report.Plan.Operations) == 0 {
+			builder.WriteString("  (none)\n")
+		}
+		for _, operation := range report.Plan.Operations {
+			label := operation.Kind
+			switch operation.Effect {
+			case "delete-file":
+				label = "delete file"
+			case "drop-ownership":
+				label = "drop ownership (keep file unchanged)"
+			case "remove-managed-content":
+				label = "remove managed content (keep file)"
+			}
+			fmt.Fprintf(&builder, "  %s  %s\n", label, DiagnosticToken(operation.Path))
+		}
 	}
 	if len(report.Packages) != 0 {
 		builder.WriteString("\nPackage inventory\n")

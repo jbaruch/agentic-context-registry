@@ -26,6 +26,9 @@ func verifyAndSyncOwnerRollback(root *os.Root, journalName string, manifest jour
 		if entry.GitExclusion || entry.Operation == vendorCleanup {
 			continue // Neither shared Git metadata nor post-commit cleanup is rolled back here.
 		}
+		if entry.Path == appliedReceiptPath && manifest.AppliedRollback.isCompensating() {
+			continue // Receipt recovery follows this gate and syncs with its parent before retirement.
+		}
 		addParents(entry.Path)
 		switch entry.Operation {
 		case vendorPromotion:

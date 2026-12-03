@@ -123,11 +123,14 @@ func finishVendorCleanup(ctx context.Context, owner *transactionClaim, id string
 		if restoreErr := relocateVendorCleanup(owner, journalPath, manifest.Entries, true); restoreErr != nil {
 			return conflict(errors.Join(err, fmt.Errorf("restore vendor trees before ownership compensation: %w", restoreErr)))
 		}
-		// Keep the applied receipt and its ignore rule exactly as the forward
-		// command left them, including any edits made after publication.
+		// The ignore rule is independent of product rollback. The receipt only
+		// participates when the forward run displaced needed comparison proof.
 		manifest.Entries = slices.DeleteFunc(manifest.Entries, func(entry journalEntry) bool {
-			return entry.Path == ".agents/.acr-applied.json" || entry.Path == ".agents/.gitignore"
+			return entry.Path == ".agents/.gitignore" || entry.Path == appliedReceiptPath && manifest.AppliedRollback == nil
 		})
+		if manifest.AppliedRollback != nil {
+			manifest.AppliedRollback.Compensating = true
+		}
 		if writeErr := writeRootJournal(journal, manifest); writeErr != nil {
 			return conflict(errors.Join(err, writeErr))
 		}

@@ -168,6 +168,14 @@ type Operation struct {
 	physicalPath    string
 	exclusionChange *gitExclusionChange
 	stateFile       bool
+
+	// Set only on the writer's copy when a later cleanup may compensate it.
+	installedGeneration *fileGeneration
+}
+
+// DeletesFile distinguishes a removal of the path from relinquishing its ownership.
+func (operation Operation) DeletesFile() bool {
+	return operation.remove
 }
 
 // Plan is deterministic and safe to render for dry-run output. Content is kept

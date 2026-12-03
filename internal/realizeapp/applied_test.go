@@ -54,7 +54,7 @@ func appliedPullFixture(t *testing.T, git bool) (string, string, *Service, *Serv
 
 func readApplied(t *testing.T, project string) realize.Ledger {
 	t.Helper()
-	ledger, err := decodeApplied(readFile(t, filepath.Join(project, appliedPath)))
+	ledger, err := realize.DecodeAppliedReceipt(readFile(t, filepath.Join(project, appliedPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 			return []byte(strings.Replace(string(data), `"mode":`, `"unknown":true,"mode":`, 1))
 		},
 		"duplicate-path": func(data []byte) []byte {
-			ledger, err := decodeApplied(data)
+			ledger, err := realize.DecodeAppliedReceipt(data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +335,7 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 			return []byte(strings.Replace(string(data), `"schemaVersion": 2`, `"schemaVersion": 99`, 1))
 		},
 		"hash-mismatch": func(data []byte) []byte {
-			ledger, err := decodeApplied(data)
+			ledger, err := realize.DecodeAppliedReceipt(data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -348,7 +348,7 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeApplied(corrupt(append([]byte(nil), valid...))); err == nil {
+			if _, err := realize.DecodeAppliedReceipt(corrupt(append([]byte(nil), valid...))); err == nil {
 				t.Fatal("invalid evidence accepted")
 			}
 		})

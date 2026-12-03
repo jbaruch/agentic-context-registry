@@ -257,7 +257,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	if legacy == nil && stateFinalizer == nil {
 		return plan, errors.New("apply mode requires a transactional ledger finalizer")
 	}
-	if err := applyPlanJournaled(ctx, plan, legacy, vendors, claim); err != nil {
+	if err := applyPlanJournaled(ctx, plan, current, legacy, vendors, claim); err != nil {
 		return plan, err
 	}
 	return plan, nil
@@ -428,7 +428,7 @@ func writeOperation(root *os.Root, operation Operation) (bool, error) {
 			return false, fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation; delete it and retry", uncheckedCache)
 		}
 	}
-	if err := writeFileAtomic(root, operation.Path, operation.content, os.FileMode(operation.Mode)); err != nil {
+	if err := replaceFileAtomic(root, operation.Path, operation.content, os.FileMode(operation.Mode), nil, operation.installedGeneration); err != nil {
 		return false, err
 	}
 	return true, nil

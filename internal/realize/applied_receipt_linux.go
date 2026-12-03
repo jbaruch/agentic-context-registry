@@ -1,11 +1,12 @@
-package realizeapp
+package realize
 
 import (
 	"os"
 	"syscall"
 )
 
-func appliedMetadata(info os.FileInfo) (appliedFile, bool) {
+// AppliedFileMetadata captures the file incarnation stored in a receipt.
+func AppliedFileMetadata(info os.FileInfo) (appliedFile, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return appliedFile{}, false

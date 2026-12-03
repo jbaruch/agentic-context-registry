@@ -108,7 +108,7 @@ func applyJournaledTestPlan(projectDirectory string, plan Plan, finalize Finaliz
 			}
 		}
 	}
-	return applyPlanJournaled(context.Background(), plan, finalize, VendorTreeChanges{}, claim)
+	return applyPlanJournaled(context.Background(), plan, Ledger{}, finalize, VendorTreeChanges{}, claim)
 }
 
 func (fake fakeGitInspector) Inspect(_ context.Context, _ *os.Root, _ []string) (gitContext, error) {

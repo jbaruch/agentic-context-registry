@@ -283,3 +283,14 @@ func FailVendorCleanupSync(fail func() error) func() {
 	}
 	return func() { rootedJournalDirectorySync = original }
 }
+
+func FailRollbackParentSync(parent string) func() {
+	original := rootedJournalDirectorySync
+	rootedJournalDirectorySync = func(directory *os.File) error {
+		if filepath.Base(filepath.Clean(directory.Name())) == parent {
+			return syscall.EIO
+		}
+		return original(directory)
+	}
+	return func() { rootedJournalDirectorySync = original }
+}
