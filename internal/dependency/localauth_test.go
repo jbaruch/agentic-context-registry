@@ -6,10 +6,65 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
+
+func TestLocalAuthorizationCooperatingWritersContend(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	project := t.TempDir()
+	const source = "github:owner/plugin"
+	filename, _, err := localAuthorizationPath(project, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(filename), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	lockPath := filename + ".lock"
+	var originalLock os.FileInfo
+	calls := 0
+	operation := func() error {
+		calls++
+		return nil
+	}
+	// Compete while the first removal holds the lock and its record is pending.
+	if err := ChangeLocalRemoval(project, source, func() error {
+		lock, err := os.Stat(lockPath)
+		if err != nil {
+			return err
+		}
+		originalLock = lock
+		before := readTestFile(t, filename)
+		err = ChangeLocalRemoval(project, source, operation)
+		requireLocalCode(t, err, cli.CodeLocalAuthorizationUnwritable)
+		if !errors.Is(err, syscall.EWOULDBLOCK) || !strings.Contains(err.Error(), "local authorization is busy") {
+			t.Fatalf("contending writer error = %v, want busy", err)
+		}
+		if calls != 0 || readTestFile(t, filename) != before {
+			t.Fatal("contending writer ran the project operation or changed the pending record")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ChangeLocalRemoval(project, source, operation); err != nil {
+		t.Fatalf("retry after release: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("project operation calls = %d, want 1 after retry", calls)
+	}
+	lock, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(originalLock, lock) {
+		t.Fatalf("retry did not retain the coordination file: %v", err)
+	}
+	if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removal left a record or an unexpected stat error: %v", err)
+	}
+}
 
 func TestLocalAuthorizationFailureRollsBackOnlyItsOwnRecord(t *testing.T) {
 	project, source, service, _ := localFixture(t)
