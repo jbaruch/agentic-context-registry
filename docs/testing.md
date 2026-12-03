@@ -29,6 +29,45 @@ crossed because the journey crossed it. Everywhere else the composed stack
 reads `time.Now` exactly as the shipped binary does, and no assertion depends
 on what it returns. Git fixtures commit at fixed author and committer dates.
 
+## Native Go on Mini
+
+From any ACR checkout on Mini, use the repository entrypoint for full native
+test suites and the standalone CLI build. Run the race gate wherever required.
+
+```sh
+./scripts/mini-go.py test ./...
+./scripts/mini-go.py test -race ./...
+./scripts/mini-go.py build ./cmd/acr
+```
+
+The entrypoint uses the existing `/usr/local/libexec/mini-job run` lease for
+per-run `TMPDIR`, `GOTMPDIR` and `MINI_SCRATCH`. Tests and builds share two
+slots across ACR foremen and linked worktrees running under the Mini account.
+A third job waits for either slot. Each admitted command gets `-p 4`. Pass
+the original package patterns and flags, but do not pass another `-p`. Hosted
+CI and the required test scope stay unchanged.
+
+The Go process holds its kernel lock until it exits, even if the launcher
+exits first. On normal completion the wrapper returns Go's exit status,
+including a nonzero failure. Mini's job helper reports signal deaths as
+`128 + signal` when it observes them. No stale slot needs reclaiming.
+
+ACR owns the Mini account's `~/.local/state/acr-mini-go` directory. Its two
+empty slot files are permanent lock targets. Do not remove or replace them,
+even if a job only appears to be waiting. The same directory contains the
+shared warm `go-build` cache, which Go keys by toolchain and build inputs.
+To reclaim space, remove only that cache directory after all ACR Mini jobs
+have drained. Mini's normal sweep manages the leased scratch and cold caches,
+not the warm cache. For a new per-run cache, use `--cold-cache` before the
+subcommand.
+
+```sh
+./scripts/mini-go.py --cold-cache test -race ./...
+```
+
+To check admission and cache routing without starting Go, run
+`python3 -B scripts/test_mini_go.py`.
+
 ## Lanes
 
 Each lane proves a different thing, and one never stands in for another.
