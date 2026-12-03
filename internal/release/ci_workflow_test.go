@@ -487,7 +487,7 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 			"go env -json GOHOSTOS GOHOSTARCH GOOS GOARCH", "$hostArch -ne 'X64'", "$processArch -ne 'X64'",
 			"$platform.GOHOSTOS -ne 'windows'", "$platform.GOHOSTARCH -ne 'amd64'",
 			"$platform.GOOS -ne 'windows'", "$platform.GOARCH -ne 'amd64'",
-			"Get-Command git -CommandType Application", "'git.exe'", `\.windows\.`,
+			"$git = (Get-Command git -CommandType Application -TotalCount 1).Source", "'git.exe'", `\.windows\.`,
 			"Get-Volume -FilePath", "-ne [IO.DriveType]::Fixed", "-ne 'NTFS'", "$env:GITHUB_ENV", "TMP=", "TEMP=",
 		},
 		{`go build -trimpath -o "$env:RUNNER_TEMP/acr.exe" ./cmd/acr`},

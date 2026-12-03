@@ -201,7 +201,7 @@ jobs:
             throw 'Expected a native x64 Windows runner, PowerShell, and Go toolchain with no cross target.'
           }
 
-          $git = (Get-Command git -CommandType Application).Source
+          $git = (Get-Command git -CommandType Application -TotalCount 1).Source
           $gitVersion = & $git --version
           Write-Host "Git: $git ($gitVersion)"
           if ([IO.Path]::GetFileName($git) -ne 'git.exe' -or $gitVersion -notmatch '^git version \S+\.windows\.\d+$') {
