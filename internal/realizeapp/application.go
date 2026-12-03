@@ -9,6 +9,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -196,6 +197,11 @@ func realizationError(err error, command cli.Command) error {
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: adapter.CodeUnsupportedAdapterCapability, Message: err.Error(), Cause: err}
+	}
+	var compatibility *manifest.CompatibilityError
+	if errors.As(err, &compatibility) {
+		return cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "incompatible_package",
+			Field: compatibility.Field, Message: err.Error(), Remedy: compatibility.Remedy, Cause: err})
 	}
 	var graphConflict *preserve.GraphError
 	if errors.As(err, &graphConflict) {

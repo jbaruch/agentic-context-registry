@@ -251,7 +251,7 @@ Skills are directory artifacts. The digest is `sha256` over the sorted `(relativ
 
 Hooks come from `plugin.json` `hooks` and `nativeHooks`, never from native dispatcher entries. Command parsing is a closed two-form grammar: `{command, args[]}` whose `args[0]` is `${TESSL_PLUGIN_DIR}/<relpath>`, or `bash "${TESSL_PLUGIN_DIR}/<relpath>"`. Native event spellings map through the [adapter vocabulary](adapters.md). Entries identical across agents collapse to one logical hook. IDs are the script basename minus extension.
 
-The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename.
+The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename. The v2 package OS allowlist does not change a hook's effective identity. Hooks with the same event, arguments, and content compare the same across both manifest versions.
 
 ## Classification
 

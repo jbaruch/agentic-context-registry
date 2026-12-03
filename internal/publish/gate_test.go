@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,6 +71,78 @@ func TestPublishGateRejectsUnsupportedEvent(t *testing.T) {
 	var publishErr *Error
 	if !errors.As(err, &publishErr) || publishErr.Code != CodeAdapterRealization || !strings.Contains(err.Error(), "claude-code") {
 		t.Fatalf("gate error = %#v", err)
+	}
+}
+
+func TestPublishGateRejectsWindowsOnlyPackage(t *testing.T) {
+	const body = `schemaVersion: 2
+name: example/windows-only
+version: 1.0.0
+source:
+  repository: https://github.com/example/windows-only
+os: [windows]
+artifacts:
+  rules:
+    - id: guidance
+      path: guidance.md
+      activation:
+        mode: always
+`
+	root := t.TempDir()
+	for name, content := range map[string]string{manifest.Filename: body, "guidance.md": "Preserve project instructions.\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := NewGate()
+	workspace := t.TempDir()
+	err := gate.validateArchive(context.Background(), allAgentsAssets(t, root, gate), workspace)
+	var publishErr *Error
+	if !errors.As(err, &publishErr) || publishErr.Code != CodeAdapterRealization || !strings.Contains(err.Error(), "no supported consumer target") {
+		t.Fatalf("gate error = %v, want %s for no supported consumer target", err, CodeAdapterRealization)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "project")); !os.IsNotExist(err) {
+		t.Fatalf("gate created the paired project or stat failed: %v", err)
+	}
+}
+
+func TestPublishGateRejectsInvalidArchivedCompatibility(t *testing.T) {
+	const body = `schemaVersion: 2
+name: example/invalid-contract
+version: 1.0.0
+source:
+  repository: https://github.com/example/invalid-contract
+os: [%s]
+artifacts:
+  hooks:
+    - id: check
+      event: session-start
+      path: check.sh
+%s
+`
+	for _, tc := range []struct{ os, extra, diagnostic string }{
+		{"unknown", "", "os[0]"},
+		{"linux", "      runtime: powershell", "field runtime not found"},
+	} {
+		t.Run(tc.diagnostic, func(t *testing.T) {
+			archive, err := BuildArchive("invalid-contract", "1.0.0", []File{
+				{Path: manifest.Filename, Mode: 0o644, Content: fmt.Appendf(nil, body, tc.os, tc.extra)},
+				{Path: "check.sh", Mode: 0o755, Content: []byte("#!/bin/sh\nexit 0\n")},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			workspace := t.TempDir()
+			err = NewGate().validateArchive(context.Background(), ReleaseAssets{Archive: Asset{Bytes: archive.Bytes}}, workspace)
+			var publishErr *Error
+			if !errors.As(err, &publishErr) || publishErr.Code != CodeAdapterRealization ||
+				!strings.Contains(err.Error(), "load extracted package") || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("gate error = %v, want archive load failure mentioning %s", err, tc.diagnostic)
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "project")); !os.IsNotExist(err) {
+				t.Fatalf("gate created the paired project or stat failed: %v", err)
+			}
+		})
 	}
 }
 

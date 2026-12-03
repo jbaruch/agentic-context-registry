@@ -259,7 +259,7 @@ The following manual identity/version steps apply only to default dual-distribut
 
 `cmd/acr/producer_rename_test.go` runs both branches through the production commands against a local fake remote. `TestRenamedProducerPublishRoundtrip` covers the renamed branch, including the `invalid_source` refusal in step 2. `TestSameNameRepublishRoundtrip` publishes an old version first, then republishes over it: the earlier tag and release survive, the new version installs, and the commands the realized skills and rules instruct an agent to run all execute.
 
-Consumers on an ACR release older than `source.tesslIdentity` reject the field, because `manifest.Load` pins `schemaVersion: 1` and refuses unknown keys. Ship the CLI release before the package.
+The converter still emits `schemaVersion: 1`. Consumers on an ACR release older than `source.tesslIdentity` reject that field as unknown. Ship the CLI release before the package.
 
 ## Path preservation
 

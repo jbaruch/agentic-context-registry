@@ -22,7 +22,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	_, err = bindMarkdownOwnership(target, content, blocks)
+	owned, err := bindMarkdownOwnership(target, content, blocks)
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
@@ -50,6 +50,15 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		desired[insertion.BlockID] = insertion
 	}
 
+	kept := make(map[string]bool, len(target.Retained))
+	for _, entry := range target.Retained {
+		owner := adapter.OwnerRef{Source: entry.Source, ArtifactID: entry.ArtifactID}
+		block, ok := owned[adapter.CanonicalMarkdownBlockID(owner, entry.Adapter)]
+		if !ok {
+			return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, "missing retained Markdown block")
+		}
+		kept[block.id] = true
+	}
 	var candidate bytes.Buffer
 	managed := make([]adapter.ManagedResult, 0, len(desired))
 	used := make(map[string]bool, len(desired))
@@ -57,7 +66,9 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	for _, block := range blocks {
 		candidate.Write(content[cursor:block.start])
 		insertion, keep := desired[block.id]
-		if keep {
+		if kept[block.id] {
+			candidate.Write(content[block.start:block.end])
+		} else if keep {
 			raw, renderErr := renderMarkdownBlock(insertion, block.prefix, block.eol)
 			if renderErr != nil {
 				return adapter.SharedCompilation{}, renderErr
@@ -109,7 +120,7 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		mode = uint32(target.Observed.Mode.Perm())
 	}
 	action := realize.ActionEnsure
-	if len(request.Desired) == 0 && target.Previous != nil {
+	if len(request.Desired) == 0 && len(target.Retained) == 0 && target.Previous != nil {
 		action = realize.ActionRemove
 	}
 	// A final removal hands the target back: the ledger stops owning it, so

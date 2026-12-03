@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"reflect"
 	"sort"
 	"strings"
 	"syscall"
@@ -22,21 +23,28 @@ type VendorTreeRemovalPlan struct {
 	Files       int    `json:"files"`
 	edits       []FileTransactionEdit
 	directories []string
+	rootInfo    fs.FileInfo
 }
 
 // PlanVendorTreeRemoval snapshots one .agents/vendor/<workspace>/<package>
 // tree. Existing contents are accepted without comparing them to the vendor
 // lock because the whole tree is ACR-owned.
 func PlanVendorTreeRemoval(projectDirectory, relativeRoot string) (VendorTreeRemovalPlan, error) {
-	if err := validateVendorTreeRoot(relativeRoot); err != nil {
-		return VendorTreeRemovalPlan{}, err
-	}
-	plan := VendorTreeRemovalPlan{Path: relativeRoot}
 	projectRoot, err := os.OpenRoot(projectDirectory)
 	if err != nil {
 		return VendorTreeRemovalPlan{}, WrapProjectAccessError("open project directory for vendor tree removal planning", err)
 	}
 	defer projectRoot.Close()
+	plan, err := snapshotVendorTreeRemoval(projectRoot, relativeRoot)
+	plan.sortRemoval()
+	return plan, err
+}
+
+func snapshotVendorTreeRemoval(projectRoot *os.Root, relativeRoot string) (VendorTreeRemovalPlan, error) {
+	if err := validateVendorTreeRoot(relativeRoot); err != nil {
+		return VendorTreeRemovalPlan{}, err
+	}
+	plan := VendorTreeRemovalPlan{Path: relativeRoot}
 	if err := ValidateParentDirectories(projectRoot, relativeRoot); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return plan, nil
@@ -57,6 +65,16 @@ func PlanVendorTreeRemoval(projectDirectory, relativeRoot string) (VendorTreeRem
 	if err := walkVendorRemovalTree(projectRoot, relativeRoot, &plan, nil); err != nil {
 		return VendorTreeRemovalPlan{}, fmt.Errorf("snapshot vendor tree %q: %w", relativeRoot, err)
 	}
+	current, err := projectRoot.Lstat(relativeRoot)
+	if err != nil || !os.SameFile(info, current) || vendorTreeMetadataChanged(info, current) {
+		return VendorTreeRemovalPlan{}, fmt.Errorf("vendor tree %q changed while being read; keep it stable and retry", relativeRoot)
+	}
+	plan.rootInfo = info
+	plan.Files = len(plan.edits)
+	return plan, nil
+}
+
+func (plan *VendorTreeRemovalPlan) sortRemoval() {
 	sort.Slice(plan.edits, func(i, j int) bool { return plan.edits[i].Path < plan.edits[j].Path })
 	sort.Slice(plan.directories, func(i, j int) bool {
 		leftDepth := strings.Count(plan.directories[i], "/")
@@ -66,8 +84,36 @@ func PlanVendorTreeRemoval(projectDirectory, relativeRoot string) (VendorTreeRem
 		}
 		return plan.directories[i] > plan.directories[j]
 	})
-	plan.Files = len(plan.edits)
-	return plan, nil
+}
+
+// JournalCleanup binds cleanup to the exact package observed by the uninstall
+// plan. Run it under the ownership transaction's project claim.
+func (plan VendorTreeRemovalPlan) JournalCleanup(root *os.Root) (VendorTreeChanges, error) {
+	live, err := snapshotVendorTreeRemoval(root, plan.Path)
+	if err != nil {
+		return VendorTreeChanges{}, err
+	}
+	if plan.rootInfo == nil && live.rootInfo == nil {
+		return VendorTreeChanges{}, nil
+	}
+	changed := func() (VendorTreeChanges, error) {
+		return VendorTreeChanges{}, fmt.Errorf("vendor tree %q changed after uninstall planning; keep it stable and retry", plan.Path)
+	}
+	if plan.rootInfo == nil || live.rootInfo == nil {
+		return changed()
+	}
+	if !os.SameFile(plan.rootInfo, live.rootInfo) {
+		return changed()
+	}
+	hash, err := hashVendorTreeSnapshot(root, plan.Path, live.rootInfo, live, false)
+	if err != nil {
+		return VendorTreeChanges{}, err
+	}
+	live.sortRemoval()
+	if !reflect.DeepEqual(plan.edits, live.edits) || !reflect.DeepEqual(plan.directories, live.directories) {
+		return changed()
+	}
+	return VendorTreeChanges{Cleanups: []VendorTreeRetirement{{path: plan.Path, hash: hash}}}, nil
 }
 
 func walkVendorRemovalTree(root *os.Root, directory string, plan *VendorTreeRemovalPlan, expected *legacyVendorShape) error {
