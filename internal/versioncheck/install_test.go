@@ -14,7 +14,7 @@ func TestClassifyGoDirectoryPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := func(path string) string { return filepath.Join(root, filepath.FromSlash(path)) }
-	for _, path := range []string{"srv/gobin", "home/u/go/bin", "first/bin", "second/bin"} {
+	for _, path := range []string{"srv/gobin", "srv/bin", "bin", "home/u/go/bin", "first/bin", "second/bin"} {
 		if err := os.MkdirAll(local(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -23,6 +23,8 @@ func TestClassifyGoDirectoryPrecedence(t *testing.T) {
 	if err := os.Symlink(local("srv/gobin"), alias); err != nil {
 		t.Fatal(err)
 	}
+	// Keep ".." in the input so the classifier has to apply Go's lexical cleaning.
+	gobinWithParent := alias + filepath.FromSlash("/../bin")
 
 	tests := []struct {
 		name string
@@ -34,6 +36,8 @@ func TestClassifyGoDirectoryPrecedence(t *testing.T) {
 		{name: "GOBIN", env: Environment{Executable: local("srv/gobin/acr"), GOBIN: local("srv/gobin"), GOPATH: local("home/u/go"), Home: local("home/u")}, want: InstallationGo},
 		{name: "GOBIN with trailing separator", env: Environment{Executable: local("srv/gobin/acr"), GOBIN: local("srv/gobin") + string(filepath.Separator)}, want: InstallationGo},
 		{name: "symlinked GOBIN", env: Environment{Executable: local("srv/gobin/acr"), GOBIN: alias}, want: InstallationGo},
+		{name: "GOBIN cleans parent before resolving symlink", env: Environment{Executable: local("bin/acr"), GOBIN: gobinWithParent}, want: InstallationGo},
+		{name: "GOBIN excludes path reached by resolving symlink first", env: Environment{Executable: local("srv/bin/acr"), GOBIN: gobinWithParent}, want: InstallationDirect},
 		{name: "missing GOBIN does not fall through", env: Environment{Executable: local("first/bin/acr"), GOBIN: local("missing"), GOPATH: local("first")}, want: InstallationDirect},
 		{name: "GOBIN set excludes GOPATH bin", env: Environment{Executable: local("home/u/go/bin/acr"), GOBIN: local("srv/gobin"), GOPATH: local("home/u/go"), Home: local("home/u")}, want: InstallationDirect},
 		{name: "GOPATH bin", env: Environment{Executable: local("home/u/go/bin/acr"), GOPATH: local("home/u/go"), Home: local("home/u")}, want: InstallationGo},

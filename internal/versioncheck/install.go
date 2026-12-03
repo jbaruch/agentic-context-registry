@@ -136,7 +136,8 @@ func hasHomebrewReceipt(executable string) bool {
 // the precedence go itself applies, without running go env.
 func goBinDirectory(env Environment) (string, bool) {
 	if env.GOBIN != "" {
-		return env.GOBIN, true
+		// Go joins GOBIN with the binary name before accessing the filesystem.
+		return filepath.Clean(env.GOBIN), true
 	}
 	if entries := filepath.SplitList(env.GOPATH); len(entries) != 0 && entries[0] != "" {
 		return filepath.Join(entries[0], "bin"), true
