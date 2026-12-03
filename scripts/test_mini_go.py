@@ -22,23 +22,41 @@ ENTRY = Path(__file__).with_name("mini-go.py").resolve()
 FAKE_GO = """#!/bin/sh
 exec "$PILOT_PYTHON" -c '
 import json, os, sys
+from pathlib import Path
+if sys.argv[1] == "env":
+    args = sys.argv[2:]
+    if args[:1] == ["-C"]:
+        os.chdir(args[1])
+        args = args[2:]
+    assert args == ["GOCACHEPROG"], args
+    config = Path("fake-go-env")
+    print(os.environ["GOCACHEPROG"] or (config.read_text() if config.exists() else ""))
+    sys.exit(0)
 keys = ("TMPDIR", "GOTMPDIR", "MINI_SCRATCH", "GOCACHE")
 print(json.dumps([sys.argv[1:], *[os.environ[key] for key in keys]]), flush=True)
 sys.exit(int(sys.stdin.readline()))
 ' "$@"
 """
 RUN = """
-from pathlib import Path
 import runpy, sys, time
-run = runpy.run_path(sys.argv[1])["run_go"]
+from types import SimpleNamespace
+from unittest.mock import patch
+main = runpy.run_path(sys.argv[1])["main"]
 sleep = time.sleep
 def waiting(seconds):
     print("waiting", flush=True)
     time.sleep = sleep
     sleep(seconds)
 time.sleep = waiting
-run(Path(sys.argv[2]), sys.argv[4:], sys.argv[3] == "cold")
+with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=sys.argv[2])):
+    sys.exit(main(["--inside-mini-job", *sys.argv[3:]]))
 """
+
+
+def install_fake_go(root: Path) -> None:
+    fake_go = root / "go"
+    fake_go.write_text(FAKE_GO, encoding="utf-8")
+    fake_go.chmod(0o700)
 
 
 class MiniGoTest(unittest.TestCase):
@@ -51,32 +69,62 @@ class MiniGoTest(unittest.TestCase):
         launch.assert_called_once_with(
             helper, [helper, "run", "--", sys.executable, str(ENTRY), "--inside-mini-job", *arguments],
         )
-        for command in ("test", "build"):
-            with self.subTest(command=command), redirect_stderr(io.StringIO()) as stderr:
+        for args in (
+            ["test", "./...", "--p=9"],
+            ["build", "-p", "9", "./..."],
+            ["test", "-C=subdir", "-p=9", "./...", "-args", "-p=fixture"],
+            ["test", "-run", "-args", "./...", "-p=9"],
+            ["test", "./...", "-run", "--", "-p=9"],
+            ["test", "./...", "-buildvcs", "-p=9"],
+            ["test", "./...", "-fixture", "value", "-p=9"],
+        ):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()) as stderr:
                 with self.assertRaises(SystemExit) as failure:
-                    main([command, "./...", "--p=9"])
+                    main(args)
                 self.assertEqual(failure.exception.code, 2)
                 self.assertIn("fixes Go package parallelism at -p 4", stderr.getvalue())
+
+    def test_cold_cache_refuses_effective_external_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            install_fake_go(root)
+            subdir = root / "subdir"
+            subdir.mkdir()
+            for source in ("process", "persisted"):
+                with self.subTest(source=source):
+                    if source == "persisted":
+                        (subdir / "fake-go-env").write_text("fixture-cache", encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-c", RUN, str(ENTRY), str(root),
+                         "--cold-cache", "test", "-C", "subdir", "./..."],
+                        cwd=root, input=b"0\n", capture_output=True, timeout=5,
+                        env={
+                            **os.environ, "PATH": str(root), "PILOT_PYTHON": sys.executable,
+                            "TMPDIR": str(root), "MINI_SCRATCH": str(root), "GOCACHE": str(root),
+                            "GOCACHEPROG": "fixture-cache" if source == "process" else "",
+                        },
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(b"go env -u GOCACHEPROG", result.stderr)
 
     def test_two_shared_slots_and_lease_environment(self) -> None:
         with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
             root = Path(directory)
-            fake_go = root / "go"
-            fake_go.write_text(FAKE_GO, encoding="utf-8")
-            fake_go.chmod(0o700)
-            pool = root / "pool"
+            install_fake_go(root)
             for name in ("checkout-a", "checkout-b"):
                 (root / name).mkdir()
 
-            def start(name: str, checkout: str, mode: str, *args: str) -> subprocess.Popen[bytes]:
+            def start(name: str, checkout: str, *args: str) -> subprocess.Popen[bytes]:
                 scratch = root / name
                 for kind in ("tmp", "scratch", "cache"):
                     (scratch / kind).mkdir(parents=True)
                 process = cleanup.enter_context(subprocess.Popen(
-                    [sys.executable, "-c", RUN, str(ENTRY), str(pool), mode, *args],
+                    [sys.executable, "-c", RUN, str(ENTRY), str(root), *args],
                     cwd=root / checkout,
                     env={
                         **os.environ, "PATH": str(root), "PILOT_PYTHON": sys.executable,
+                        "GOCACHEPROG": "",
                         "TMPDIR": str(scratch / "tmp"),
                         "MINI_SCRATCH": str(scratch / "scratch"), "GOCACHE": str(scratch / "cache"),
                     },
@@ -85,11 +133,13 @@ class MiniGoTest(unittest.TestCase):
                 cleanup.callback(self.stop, process)
                 return process
 
-            first = start("first", "checkout-a", "warm", "test", "-race", "./...")
-            self.assert_run(first, root, "first", ["test", "-p", "4", "-race", "./..."])
-            second = start("second", "checkout-b", "warm", "test", "./...")
-            self.assert_run(second, root, "second", ["test", "-p", "4", "./..."])
-            third = start("third", "checkout-b", "cold", "build", "./cmd/acr")
+            test_args = ["-race", "./...", "-args", "-p=fixture"]
+            first = start("first", "checkout-a", "test", "-C", "subdir", *test_args)
+            self.assert_run(first, root, "first", ["test", "-C", "subdir", "-p", "4", *test_args])
+            test_args = ["./...", "--args", "--p", "fixture"]
+            second = start("second", "checkout-b", "test", "--C=subdir", *test_args)
+            self.assert_run(second, root, "second", ["test", "--C=subdir", "-p", "4", *test_args])
+            third = start("third", "checkout-b", "--cold-cache", "build", "./cmd/acr")
             self.assertEqual(self.line(third), b"waiting\n")
 
             assert first.stdin is not None
@@ -100,8 +150,9 @@ class MiniGoTest(unittest.TestCase):
             third.send_signal(signal.SIGTERM)
             self.assertEqual(third.wait(timeout=5), -signal.SIGTERM)
 
-            fourth = start("fourth", "checkout-a", "warm", "test", "./...")
-            self.assert_run(fourth, root, "fourth", ["test", "-p", "4", "./..."])
+            test_args = ["./...", "-short", "fixture", "-p=fixture"]
+            fourth = start("fourth", "checkout-a", "test", *test_args)
+            self.assert_run(fourth, root, "fourth", ["test", "-p", "4", *test_args])
             assert fourth.stdin is not None
             fourth.stdin.write(b"0\n")
             self.assertEqual(fourth.wait(timeout=5), 0)
@@ -123,7 +174,7 @@ class MiniGoTest(unittest.TestCase):
         self, process: subprocess.Popen[bytes], root: Path, name: str, args: list[str],
         cold: bool = False,
     ) -> None:
-        expected_cache = root / name / "cache" if cold else root / "pool/go-build"
+        expected_cache = root / name / "cache" if cold else root / ".local/state/acr-mini-go/go-build"
         self.assertEqual(json.loads(self.line(process)), [
             args, str(root / name / "tmp"), str(root / name / "tmp"), str(root / name / "scratch"),
             str(expected_cache),
