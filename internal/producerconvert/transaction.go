@@ -290,7 +290,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if !matches(p.after, current) {
 		return report, rollback(refuse("source_changed", p.root, "source changed during application; retry from a stable checkout"))
 	}
-	if err = p.verifyGitignore(root, current); err != nil {
+	if err = p.verifyCheckoutProofs(root, current); err != nil {
 		return report, rollback(err)
 	}
 	report.Wrote = true
@@ -384,7 +384,14 @@ func (p Plan) verifyBefore(root *os.Root) error {
 	if !matches(p.before, current) {
 		return refuse("source_changed", root.Name(), "source bytes, modes or paths changed since planning; rerun the dry-run")
 	}
-	return p.verifyGitignore(root, current)
+	return p.verifyCheckoutProofs(root, current)
+}
+
+func (p Plan) verifyCheckoutProofs(root *os.Root, current tree) error {
+	if err := p.verifyGitignore(root, current); err != nil {
+		return err
+	}
+	return p.verifyExampleIndex(root)
 }
 
 func (p Plan) verifyGitignore(root *os.Root, current tree) error {

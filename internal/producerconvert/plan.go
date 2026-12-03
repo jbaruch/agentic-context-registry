@@ -26,16 +26,17 @@ import (
 // Plan holds a complete delta and private fingerprint-bound source evidence.
 // Apply never trusts caller-edited report fields as filesystem operations.
 type Plan struct {
-	Report      Report
-	root        string
-	rootIgnore  string
-	options     Options
-	before      tree
-	after       tree
-	changes     []Change
-	receipt     []byte
-	inputDigest string
-	upgradeFrom int
+	Report             Report
+	root               string
+	rootIgnore         string
+	options            Options
+	before             tree
+	after              tree
+	changes            []Change
+	receipt            []byte
+	inputDigest        string
+	exampleIndexDigest string
+	upgradeFrom        int
 }
 
 const currentReceiptVersion = 4
@@ -201,6 +202,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		return plan, err
 	}
 	fleetWorkflow := ""
+	var bindings []publisherBinding
+	acceptBinding := func(name string, binding publisherBinding) {
+		if binding.field != "" {
+			binding.workflow = name
+			bindings = append(bindings, binding)
+		}
+	}
 	// Delivery files have their own translator and cannot be edited by input.
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
@@ -220,7 +228,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				switch publisherRoute(state.Content) {
 				case patchPublisher:
 				case fleetPublisher:
-					next, notes, e := translateFleet(state.Content, selected, plan.before)
+					next, notes, binding, e := translateFleet(state.Content, selected, plan.before)
 					if e != nil {
 						plan.block(name, "unsupported fleet publication workflow: "+e.Error())
 						continue
@@ -230,6 +238,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 						continue
 					}
 					plan.change(name, next, state.Mode)
+					acceptBinding(name, binding)
 					fleetWorkflow = name
 					plan.Report.Notes = append(plan.Report.Notes, append([]string{"Fleet publication moves to ACR publish-from-branch.yml with the original triggers, permissions, CHANGELOG stamping and auto-bump commit-back. Versions continue from the highest vX.Y.Z tag; the first ACR release uses the --package-version you chose above every Tessl release. Tessl plugin lint and skill review are not carried over; acr validate runs before every release."}, notes...)...)
 					continue
@@ -237,7 +246,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					plan.block(name, "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration")
 					continue
 				}
-				next, e := translateWorkflow(state.Content, selected)
+				next, binding, e := translateWorkflow(state.Content, selected)
 				if e != nil {
 					plan.block(name, "unsupported Tessl workflow/review policy: "+e.Error())
 					continue
@@ -256,6 +265,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					plan.change(name, next, state.Mode)
 				}
 				plan.change(publishWorkflowPath, []byte(publishWorkflow), 0o644)
+				acceptBinding(name, binding)
 				plan.Report.Notes = append(plan.Report.Notes, "Publication changes from patch releases on main to explicit v* version tags. Independent tests retain their original triggers. Update agent-plugin.yaml before tagging.")
 			} else {
 				plan.block(name, "Tessl-dependent file outside the recognized standalone publisher requires manual migration")
@@ -456,6 +466,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 		}
 	}
+	var exampleChecks func([]byte) (int, bool)
 	var automaticChangelog string
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
@@ -566,6 +577,23 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				}
 			}
 			return slices.Concat(header, prefix, next), false, problems
+		}
+		if name == envExample && (tokenName.Match(state.Content) || tokenName.Match(content)) {
+			if ok {
+				blockExample(&plan, name, 0, "reviewed replacements cannot be combined with proof-based TESSL_TOKEN retirement")
+			} else {
+				exampleChecks = func(remainder []byte) (int, bool) {
+					next, _, problems := inspect(remainder, nil, nil)
+					for _, issue := range problems {
+						var problem *sourceProblem
+						if errors.As(issue, &problem) && len(problem.spans) != 0 {
+							return sourceLine(remainder, problem.spans[0].start), false
+						}
+					}
+					return 0, len(problems) == 0 && bytes.Equal(remainder, next)
+				}
+			}
+			continue
 		}
 		next, autoArchived, problems := inspect(content, archives, automatic)
 		if len(problems) != 0 {
@@ -705,6 +733,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	rendered = append([]byte(provenance.String()), rendered...)
 	plan.change(manifest.Filename, rendered, 0o644)
+	if exampleChecks != nil {
+		plan.retireExample(root, exampleChecks, publishedSet[envExample], bindings)
+		if len(plan.Report.Blockers) > 0 {
+			return plan, plan.blocked()
+		}
+	}
 	plan.Report.Artifacts = artifactRecords(value)
 	sort.Slice(plan.changes, func(i, j int) bool { return plan.changes[i].Path < plan.changes[j].Path })
 	if err := plan.sealReceipt(); err != nil {
@@ -712,7 +746,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for i := range plan.Report.Changes {
 		change := &plan.Report.Changes[i]
-		if _, reviewed := replacements[change.Path]; reviewed || change.Path == automaticChangelog {
+		change.retiredExample = change.Path == envExample && plan.exampleIndexDigest != ""
+		change.automaticArchive = change.Path == automaticChangelog
+		if _, reviewed := replacements[change.Path]; reviewed || change.retiredExample || change.automaticArchive {
 			change.Before, change.After, change.Diff, change.Redacted = "", "", "", true
 		}
 	}
@@ -724,7 +760,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if !matches(plan.before, current) {
 		return plan, refuse("source_changed", boundary, "source changed during planning; rerun the dry-run")
 	}
-	return plan, plan.verifyGitignore(root, current)
+	return plan, plan.verifyCheckoutProofs(root, current)
 }
 
 func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (Plan, error) {
