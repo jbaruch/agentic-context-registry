@@ -9,5 +9,6 @@ require (
 	github.com/yuin/goldmark/v2 v2.1.16
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/mod v0.43.0
+	golang.org/x/sys v0.47.0
 	golang.org/x/text v0.44.0
 )

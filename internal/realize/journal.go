@@ -21,6 +21,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -1079,17 +1080,15 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 				removedState, inspectErr := snapshotJournalFile(journalRoot, item.entry.RemovedImage)
 				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget {
 					removedTarget := path.Join(transactionDirectory, id, item.entry.RemovedImage)
-					if renameErr := projectRoot.Rename(removedTarget, target); renameErr == nil {
-						continue
+					if err := fileTransactionRename(projectRoot, removedTarget, target); err != nil {
+						return fmt.Errorf("restore staged removal %s: %w", diagnostic.Token(target), diagnostic.FilesystemCause(err))
 					}
+					continue
 				}
 			}
 			if item.entry.SymlinkTarget != "" {
-				if err := item.root.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("remove %q before transaction symlink recovery: %w", item.entry.Path, err)
-				}
-				if err := item.root.Symlink(item.entry.SymlinkTarget, target); err != nil {
-					return fmt.Errorf("restore symlink %q from transaction journal: %w", item.entry.Path, err)
+				if err := restoreJournalSymlink(item.root, item.entry); err != nil {
+					return fmt.Errorf("restore symlink %s from transaction journal: %w", diagnostic.Token(target), diagnostic.FilesystemCause(err))
 				}
 			} else if err := writeFileAtomic(item.root, target, item.before, os.FileMode(item.entry.BeforeMode)); err != nil {
 				return fmt.Errorf("restore %q from transaction journal: %w", item.entry.Path, err)
@@ -1153,6 +1152,36 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		}
 	}
 	return retireJournal(owner, id)
+}
+
+// Prepare the link beside its destination so a failed mode change leaves the
+// recorded after-state available for the next recovery attempt.
+func restoreJournalSymlink(root *os.Root, entry journalEntry) error {
+	dir, err := root.Open(path.Dir(entry.Path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	temp, err := transactionTemporaryName(".")
+	if err != nil {
+		return err
+	}
+	if err := unix.Symlinkat(entry.SymlinkTarget, fd, temp); err != nil {
+		return err
+	}
+	defer unix.Unlinkat(fd, temp, 0)
+	var info unix.Stat_t
+	if err := unix.Fstatat(fd, temp, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	// Linux normally creates fixed-mode 0777 symlinks. macOS honors umask.
+	if uint32(info.Mode)&0o777 != entry.BeforeMode {
+		if err := unix.Fchmodat(fd, temp, entry.BeforeMode, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return fmt.Errorf("set recorded symlink mode: %w", err)
+		}
+	}
+	return unix.Renameat(fd, temp, fd, path.Base(entry.Path))
 }
 
 func applyPlanJournaled(ctx context.Context, plan Plan, finalize Finalizer, vendors VendorTreeChanges, owner *transactionClaim) error {
