@@ -55,6 +55,21 @@ func TestMarkdownDestinationFileLookup(t *testing.T) {
 	}
 }
 
+func TestBlockedMarkdownFileDestinationDoesNotFallThrough(t *testing.T) {
+	const file = "skills/check/data.txt"
+	const literal = file + "#literal"
+	const blocked = "skills/check/a`b.txt"
+	files := map[string]string{file: "pkg/" + file, literal: "", blocked: ""}
+	for _, raw := range []string{literal, blocked, blocked + "#entry"} {
+		ranges := []MarkdownRange{{End: len(raw), Kind: MarkdownDestination}}
+		got, err := RewriteMarkdownFiles([]byte(raw), files, []string{"skills/check/"}, ranges, nil)
+		var ref *ReferenceError
+		if got != nil || !errors.As(err, &ref) || ref.Reason != incompleteReference {
+			t.Errorf("destination %q: expected an owned-reference refusal, got %q, %v", raw, got, err)
+		}
+	}
+}
+
 func TestMarkdownDestinationBacktickFragmentLookup(t *testing.T) {
 	const file = "skills/check/a`b.txt"
 	const mapped = "plugins/demo/" + file

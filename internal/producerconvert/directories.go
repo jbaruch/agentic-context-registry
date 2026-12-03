@@ -295,7 +295,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 			raw := data[span.start:span.end]
 			value = string(raw)
 			if target, exact := packageref.MarkdownFileDestination(raw, files, roots); exact {
-				if target != value && span.start > 0 && data[span.start-1] == '<' &&
+				if target != "" && target != value && span.start > 0 && data[span.start-1] == '<' &&
 					(strings.HasPrefix(value, "./") || strings.HasPrefix(value, r.installed)) {
 					skillRoot := r.nativeSkillRoot(target)
 					if skillRoot == "" {

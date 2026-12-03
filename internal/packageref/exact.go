@@ -29,6 +29,7 @@ func (e referenceErrors) Unwrap() []error { return e }
 // boundaries used by native realization. Roots identify owned but unsupported
 // paths: missing files, directory references and dynamic suffixes must refuse.
 // Foreign paths and URLs retain every byte; unsupported owned positions refuse.
+// An empty destination in files marks an owned spelling that cannot be rewritten.
 func RewriteFiles(content []byte, files map[string]string, roots []string) ([]byte, error) {
 	return rewriteFiles(content, files, roots, nil, nil)
 }
@@ -54,9 +55,9 @@ type MarkdownRange struct {
 }
 
 // RewriteMarkdownFiles resolves exact code spans against declared. An empty
-// destination means the spelling maps to more than one file. Otherwise the
-// spelling and destination share the artifact path as a suffix. Link
-// destinations and their relative pre-fragment paths use only the skill-file map.
+// destination in declared means the spelling maps to more than one file.
+// Otherwise the spelling and destination share the artifact path as a suffix.
+// Link destinations and their pre-fragment paths use only the skill-file map.
 // Whole owned operands may start with one optional ./.
 func RewriteMarkdownFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string) ([]byte, error) {
 	return rewriteFiles(content, files, roots, ranges, declared)
@@ -96,9 +97,9 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 			continue
 		}
 		if token != nil {
-			next, exists := files[string(token[:width])]
+			next := files[string(token[:width])]
 			end := scanner.index + carried + width
-			if !exists || end < len(content) && !pathTerminator(content[end]) {
+			if next == "" || end < len(content) && !pathTerminator(content[end]) {
 				ref := unresolvedReference(rest, carried, incompleteReference)
 				ref.Offset += scanner.index
 				ref.End += scanner.index
@@ -127,6 +128,9 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		return append(result, raw...), nil
 	case MarkdownDestination:
 		if next, exists := MarkdownFileDestination(raw, files, roots); exists {
+			if next == "" {
+				return nil, unresolvedReference(content[:r.End], r.Start, incompleteReference)
+			}
 			return append(result, next...), nil
 		}
 		operand := markdownOperand(raw, roots)
@@ -151,7 +155,8 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		}
 		return spliceMarkdownPath(result, content, r, next)
 	}
-	if len(operand) != len(interior) {
+	next, owned := files[string(operand)]
+	if (owned && next == "") || len(operand) != len(interior) {
 		return nil, &ReferenceError{Offset: r.Start, End: r.End, token: boundedToken(interior), Reason: incompleteReference}
 	}
 	// Do not search multiline examples for embedded operands. An owned path
@@ -224,6 +229,7 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 
 // MarkdownFileDestination selects a declared file for a parser-confirmed
 // destination. A whole spelling takes precedence over a path with a fragment.
+// An empty target with a true match is owned but cannot be rewritten.
 func MarkdownFileDestination(raw []byte, files map[string]string, roots []string) (string, bool) {
 	operand := markdownOperand(raw, roots)
 	if next, exists := files[string(operand)]; exists {
@@ -233,6 +239,9 @@ func MarkdownFileDestination(raw []byte, files map[string]string, roots []string
 		path := string(operand[:fragment])
 		first, _, _ := strings.Cut(path, "/")
 		if next, exists := files[path]; exists && !strings.ContainsRune(first, ':') {
+			if next == "" {
+				return "", true
+			}
 			return next + string(operand[fragment:]), true
 		}
 	}

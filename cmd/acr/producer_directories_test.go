@@ -369,3 +369,53 @@ func TestCleanProducerDirectoryAndFileRequirePublishableSkillFiles(t *testing.T)
 		}
 	}
 }
+
+func TestCleanProducerFileOwnershipPrecedesPublication(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	const selected = "pkg"
+	const checkoutTarget = "pkg/skills/a/run.py"
+	const packageTarget = "pkg/pkg/skills/a/run.py"
+	const markdown = "skills/a/paths.md"
+	const reason = "owned reference has multiple declared file destinations; choose the intended path and migrate the file manually"
+	for _, tc := range []struct{ name, ignored, visible string }{
+		{"both-publishable", "", packageTarget + "\n" + checkoutTarget},
+		{"checkout-target-ignored", checkoutTarget, packageTarget},
+		{"package-target-ignored", packageTarget, checkoutTarget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			journeyGit(t, root, "init", "-q", "-b", "main")
+			source := filepath.Join(root, selected)
+			reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["skills/a","pkg/skills"]}`, 0o644)
+			reverify2Put(t, source, "skills/a/SKILL.md", "---\nname: a\ndescription: First synthetic skill.\n---\n# First\n", 0o644)
+			reverify2Put(t, source, "pkg/skills/SKILL.md", "---\nname: skills\ndescription: Second synthetic skill.\n---\n# Second\n", 0o644)
+			reverify2Put(t, root, checkoutTarget, "print('checkout target')\n", 0o644)
+			reverify2Put(t, root, packageTarget, "print('package target')\n", 0o644)
+			reverify2Put(t, source, markdown, "# Paths\n\nUse `"+checkoutTarget+"`.\n", 0o644)
+			if tc.ignored != "" {
+				reverify2Put(t, root, ".gitignore", "/"+tc.ignored+"\n", 0o644)
+			}
+			visible := strings.Split(journeyGit(t, root, "ls-files", "--others", "--exclude-standard", "--", checkoutTarget, packageTarget), "\n")
+			slices.Sort(visible)
+			if got := strings.Join(visible, "\n"); got != tc.visible {
+				t.Fatalf("fixture should expose %q to Git, got %q", tc.visible, got)
+			}
+			project := newJourneyProject(t, nil)
+			args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
+			before := snapshotProjectTree(t, root)
+			for _, flags := range [][]string{{"--dry-run"}, nil} {
+				run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
+				var refusal struct{ Result producerconvert.Report }
+				if err := json.Unmarshal([]byte(run.stderr), &refusal); err != nil {
+					t.Fatal(err)
+				}
+				blockers := refusal.Result.Blockers
+				if refusal.Result.Wrote || len(blockers) != 1 || blockers[0].Path != path.Join(selected, markdown) ||
+					!slices.Equal(blockers[0].Lines, []int{3}) || blockers[0].Reason != reason {
+					t.Fatalf("expected an ambiguous reference refusal: %s", run.stderr)
+				}
+				assertTreeUnchanged(t, before, root, "ambiguous file ownership refusal")
+			}
+		})
+	}
+}

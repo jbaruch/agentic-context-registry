@@ -320,26 +320,20 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	inlineFiles := map[string]string{}
 	installed := legacyMount + "/" + plan.Report.SourcePackage + "/"
 	directories := directoryReferences{selected: selected, installed: installed, retained: plan.after}
-	if mappingErr == nil {
-		directories.skills = original.Artifacts.Skills
-		if len(directories.skills) != 0 {
-			directories.published, err = publishableSkillFiles(packageRoot, published)
-			if err != nil {
-				return plan, err
-			}
+	addOwner := func(aliases map[string]string, spelling, target string) {
+		if previous, exists := aliases[spelling]; exists && previous != target {
+			aliases[spelling] = "" // No unique destination for this spelling.
+		} else {
+			aliases[spelling] = target
 		}
 	}
 	addFile := func(name string, skillFile bool) {
 		target := path.Join(selected, name)
 		for _, spelling := range []string{name, target, installed + name} {
 			if skillFile {
-				files[spelling] = target
+				addOwner(files, spelling, target)
 			}
-			if previous, exists := inlineFiles[spelling]; exists && previous != target {
-				inlineFiles[spelling] = "" // No unique destination for this spelling.
-			} else {
-				inlineFiles[spelling] = target
-			}
+			addOwner(inlineFiles, spelling, target)
 		}
 	}
 	roots := []string{installed}
@@ -375,15 +369,40 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		// An explicit canonical skill root with a trailing slash has a real
 		// native mount (for example, an assertion over all bundled scripts).
 		// A partial legacy mount or an arbitrary subdirectory still refuses.
-		files[relative], files[target] = target, target
-		inlineFiles[relative], inlineFiles[target] = target, target
+		for _, spelling := range []string{relative, target} {
+			addOwner(files, spelling, target)
+			addOwner(inlineFiles, spelling, target)
+		}
 	}
-	// A skill's directory and exact-file aliases require the same evidence:
-	// Git can publish the existing file, or this is a standalone package.
-	for _, name := range directories.published {
+	// First resolve each spelling against all owned targets in the package
+	// image. An ignored file is still a candidate and can make a path ambiguous.
+	for _, name := range published {
 		for _, skill := range original.Artifacts.Skills {
 			if strings.HasPrefix(name, skill.Path+"/") {
 				addFile(name, true)
+				break
+			}
+		}
+	}
+	if mappingErr == nil && len(original.Artifacts.Skills) != 0 {
+		directories.skills = original.Artifacts.Skills
+		directories.published, err = publishableSkillFiles(packageRoot, published)
+		if err != nil {
+			return plan, err
+		}
+		// Only a unique skill file can pass the publication check. Keep a
+		// blocked alias in files so link lookup cannot fall through to a fragment.
+		for spelling, target := range files {
+			if inlineFiles[spelling] == "" {
+				files[spelling] = ""
+				continue
+			}
+			if strings.HasSuffix(target, "/") { // Canonical skill root, not a file.
+				continue
+			}
+			if _, visible := slices.BinarySearch(directories.published, strings.TrimPrefix(target, selected+"/")); !visible {
+				files[spelling] = ""
+				delete(inlineFiles, spelling)
 			}
 		}
 	}
