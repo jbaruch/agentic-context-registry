@@ -270,7 +270,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = hooks.call("commit", ""); err != nil {
 		return report, rollback(err)
 	}
-	current, e := snapshot(root, p.options.PackageRoot)
+	current, e := snapshot(root, p.options.PackageRoot, nil)
 	if e != nil {
 		return report, rollback(e)
 	}
@@ -308,7 +308,11 @@ func verifyLegacyReceipt(root *os.Root, change Change) (fs.FileInfo, error) {
 }
 
 func (p Plan) verifyBefore(root *os.Root) error {
-	current, err := snapshot(root, p.options.PackageRoot)
+	var paths map[string]bool
+	if p.upgradeFrom != 0 {
+		paths = legacySnapshotPaths(p.before)
+	}
+	current, err := snapshot(root, p.options.PackageRoot, paths)
 	if err != nil {
 		return err
 	}

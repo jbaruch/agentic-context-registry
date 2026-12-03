@@ -117,7 +117,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return plan, err
 	}
-	plan.before, err = snapshot(root, selected)
+	plan.before, err = snapshot(root, selected, nil)
 	if err != nil {
 		return plan, err
 	}
@@ -131,7 +131,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	plan.rootIgnore = rootIgnore
 	if data, info, e := readRegular(root, ReceiptPath); e == nil {
-		return resume(plan, fileState{Mode: receiptMode(info.Mode()), Content: data})
+		return resume(root, plan, fileState{Mode: receiptMode(info.Mode()), Content: data})
 	} else if !errors.Is(e, fs.ErrNotExist) {
 		return plan, e
 	}
@@ -681,7 +681,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		}
 	}
 	// Recheck every input after all parser/inventory reads, before yielding a plan.
-	current, err := snapshot(root, selected)
+	current, err := snapshot(root, selected, nil)
 	if err != nil {
 		return plan, err
 	}
@@ -691,7 +691,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	return plan, plan.verifyGitignore(root, current)
 }
 
-func resume(plan Plan, state fileState) (Plan, error) {
+func resume(root *os.Root, plan Plan, state fileState) (Plan, error) {
 	const invalidReceipt = "invalid receipt; restore the original receipt or source checkout"
 	var header struct {
 		SchemaVersion *int           `json:"schemaVersion"`
@@ -748,6 +748,17 @@ func resume(plan Plan, state fileState) (Plan, error) {
 	}
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
 		return plan, refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ; restore the original source for a different migration")
+	}
+	// Upgraded schema-4 receipts remain unbound and retain their old output
+	// paths, so replay must verify the same evidence as the original upgrade.
+	if current.InputDigest == "" {
+		if paths := legacySnapshotPaths(rec.Output); len(paths) != 0 {
+			var err error
+			plan.before, err = snapshot(root, plan.options.PackageRoot, paths)
+			if err != nil {
+				return plan, err
+			}
+		}
 	}
 	if !matches(rec.Output, receiptFingerprints(plan.before)) {
 		return plan, refuse("receipt_conflict", ReceiptPath, "converted output was edited, added or removed; restore it before rerunning this migration")

@@ -235,7 +235,47 @@ func sensitiveFile(filename string) bool {
 	return base == ".env" || strings.HasPrefix(base, ".env.") && base != ".env.example"
 }
 
-func snapshot(root *os.Root, selected string) (tree, error) {
+// legacySnapshotPaths admits only recorded files that the old walk could see
+// and the fresh walk would skip. A false entry permits walking to a recorded
+// file, without admitting its siblings or adding directory fingerprints.
+func legacySnapshotPaths(output tree) map[string]bool {
+	var paths map[string]bool
+entries:
+	for name, state := range output {
+		if state.Directory || !fs.ValidPath(name) {
+			continue
+		}
+		first, _, _ := strings.Cut(name, "/")
+		switch first {
+		case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".gemini", ".vscode", ".openhands", transactionPath:
+			continue
+		}
+		top := ""
+		for ancestor := name; ancestor != "."; ancestor = path.Dir(ancestor) {
+			if ancestor == ReceiptPath || ancestor == ".github/mcp.json" {
+				continue entries
+			}
+			if excluded(ancestor) || sensitiveFile(ancestor) {
+				top = ancestor
+			}
+		}
+		if top == "" {
+			continue
+		}
+		if paths == nil {
+			paths = make(map[string]bool)
+		}
+		for ancestor := name; ; ancestor = path.Dir(ancestor) {
+			paths[ancestor] = paths[ancestor] || ancestor == name
+			if ancestor == top {
+				break
+			}
+		}
+	}
+	return paths
+}
+
+func snapshot(root *os.Root, selected string, legacyPaths map[string]bool) (tree, error) {
 	result := tree{}
 	err := fs.WalkDir(root.FS(), ".", func(filename string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -249,11 +289,20 @@ func snapshot(root *os.Root, selected string) (tree, error) {
 		if filename == "." {
 			return nil
 		}
-		if excluded(filename) || sensitiveFile(filename) {
+		// Match exact directory entries rather than opening receipt-provided paths.
+		parentFile, legacyParent := legacyPaths[path.Dir(filename)]
+		protected := excluded(filename) || sensitiveFile(filename) || legacyParent && !parentFile
+		if protected {
+			file, listed := legacyPaths[filename]
 			if entry.IsDir() {
+				if listed && !file {
+					return nil
+				}
 				return fs.SkipDir
 			}
-			return nil
+			if !file {
+				return nil
+			}
 		}
 		relevant := relevantPath(selected, filename)
 		marker := filename == ".tessl-plugin/plugin.json" || path.Base(filename) == "agent-plugin.yaml" || path.Base(filename) == "tile.json" || strings.HasSuffix(filename, "/.tessl-plugin/plugin.json")
@@ -306,6 +355,9 @@ func snapshot(root *os.Root, selected string) (tree, error) {
 		state, err := readState(root, filename)
 		if err != nil {
 			return err
+		}
+		if protected {
+			state.Content = nil
 		}
 		result[filename] = state
 		return nil

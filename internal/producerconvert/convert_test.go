@@ -790,6 +790,78 @@ func TestSchema3ReceiptUpgrade(t *testing.T) {
 	assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o644, 0o644)
 }
 
+func TestParentReceiptWithExcludedFiles(t *testing.T) {
+	const env = ".env"
+	const sample = ".env.samples/appearance.txt"
+	const drift = "converted output was edited, added or removed; restore it before rerunning this migration"
+	// Frozen schema-3 output from parent 62e738356c1c8faf7a49b7ef978064168dfe5cd2
+	// for this synthetic producer, independent of today's snapshot code.
+	data, err := os.ReadFile("testdata/receipt-v3-parent.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical := string(data)
+	for _, name := range []string{"upgrade-and-replay", "changed-bytes", "missing-file", "executable-bit", "changed-before-rename"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			opts := Options{PackageRoot: root, Repository: "https://github.com/destination/nebula"}
+			put(t, root, ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit colors","skills":["skills/colors"]}`+"\n", 0o644)
+			put(t, root, "skills/colors/SKILL.md", "---\nname: colors\ndescription: List sample colors.\n---\n# Colors\nList blue and green.\n", 0o644)
+			put(t, root, env, "SAMPLE_COLOR=blue\n", 0o644)
+			put(t, root, sample, "green\n", 0o644)
+			if report, err := Convert(opts); err != nil || !report.Wrote {
+				t.Fatalf("fresh conversion: %+v, %v", report, err)
+			}
+			fresh := read(t, root, ReceiptPath)
+			if strings.Contains(fresh, env) || strings.Contains(fresh, "SAMPLE_COLOR") {
+				t.Fatal("fresh receipt recorded an excluded file")
+			}
+			put(t, root, ReceiptPath, historical, 0o640)
+			put(t, root, ".env.local", "SAMPLE_COLOR=yellow\n", 0o600)
+			put(t, root, ".env.samples/unrecorded.txt", "orange\n", 0o600)
+
+			switch name {
+			case "upgrade-and-replay":
+				assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o640, 0o640)
+				// The upgraded receipt must still check the preserved evidence.
+				put(t, root, env, "SAMPLE_COLOR=red\n", 0o644)
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "changed-bytes":
+				put(t, root, env, "SAMPLE_COLOR=red\n", 0o644)
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "missing-file":
+				if err := os.Remove(filepath.Join(root, sample)); err != nil {
+					t.Fatal(err)
+				}
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "executable-bit":
+				if err := os.Chmod(filepath.Join(root, env), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				assertLegacyReceiptRefuses(t, root, opts, drift, 0o640)
+			case "changed-before-rename":
+				plan, err := Prepare(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var changed tree
+				report, err := plan.apply(transactionHooks{Before: func(phase, _ string) error {
+					if phase == "write" {
+						put(t, root, sample, "yellow\n", 0o644)
+						changed = treeAt(t, root)
+					}
+					return nil
+				}})
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+					t.Fatalf("apply after drift: %+v, %v", report, err)
+				}
+				assertReceiptUnchanged(t, root, changed, historical, 0o640)
+			}
+		})
+	}
+}
+
 func TestSchema2ReceiptCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, options, fields string
