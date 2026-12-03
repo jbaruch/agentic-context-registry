@@ -17,7 +17,7 @@ const appliedReceiptPath = ".agents/.acr-applied.json"
 // and the forward receipt generation, so recovery never replaces another edit.
 type journalAppliedRollback struct {
 	Forward      fileGeneration            `json:"forward"`
-	Targets      map[string]fileGeneration `json:"targets"`                // Keyed by the journal operation path.
+	Targets      map[string]fileGeneration `json:"targets"`                // Compared paths, including those without a file mutation.
 	ReceiptPaths map[string]string         `json:"receiptPaths,omitempty"` // Only when the original receipt used a different path.
 	Compensating bool                      `json:"compensating,omitempty"`
 }
@@ -39,17 +39,22 @@ func (file appliedFile) generation() fileGeneration {
 }
 
 func planAppliedRollback(root *os.Root, current Ledger, plan Plan, mutations []preparedOperation) (*journalAppliedRollback, error) {
-	var compared []preparedOperation
+	if len(plan.receiptCompared) == 0 {
+		return nil, nil
+	}
+	preparedTargets := make(map[string]fileSnapshot)
 	var data []byte
 	for _, mutation := range mutations {
-		if mutation.operation.Path == appliedReceiptPath {
+		name := mutation.operation.Path
+		if name == appliedReceiptPath {
 			data = mutation.snapshot.content
 		}
-		if plan.receiptCompared[mutation.operation.Path] {
-			compared = append(compared, mutation)
+		if plan.receiptCompared[name] {
+			preparedTargets[name] = mutation.snapshot
 		}
 	}
-	if len(compared) == 0 {
+	if data == nil && len(preparedTargets) == 0 {
+		// Neither the receipt nor any of its compared targets will change.
 		return nil, nil
 	}
 	unresolved := func(err error) error {
@@ -61,7 +66,7 @@ func planAppliedRollback(root *os.Root, current Ledger, plan Plan, mutations []p
 	}
 	// The planner sees eligible evidence normalized to the lock spelling.
 	// Resolve the original receipt paths with the same comparison rules before
-	// mutating anything, and bind them to the prepared target generations.
+	// mutating anything, and bind them to the current target generations.
 	receiptPaths := make(map[string]string)
 	comparison, _, err := rootComparisonLedger(root, current, bound, receiptPaths)
 	if err != nil {
@@ -82,12 +87,19 @@ func planAppliedRollback(root *os.Root, current Ledger, plan Plan, mutations []p
 		}
 	}
 	proof := &journalAppliedRollback{Targets: make(map[string]fileGeneration), ReceiptPaths: make(map[string]string)}
-	for _, mutation := range compared {
-		name := mutation.operation.Path
+	for _, name := range slices.Sorted(maps.Keys(plan.receiptCompared)) {
 		original, target := receiptPaths[name], tuples[name]
 		stamp := bindings[original]
-		if stamp == (fileGeneration{}) || stamp != mutation.snapshot.generation ||
-			mutation.snapshot.hash != target.OutputHash || uint32(mutation.snapshot.mode.Perm()) != target.Mode {
+		snapshot, prepared := preparedTargets[name]
+		if !prepared {
+			// An ownership-only operation may have no mutation snapshot.
+			snapshot, err = snapshotFile(root, name)
+			if err != nil {
+				return nil, unresolved(err)
+			}
+		}
+		if stamp == (fileGeneration{}) || stamp != snapshot.generation ||
+			snapshot.hash != target.OutputHash || uint32(snapshot.mode.Perm()) != target.Mode {
 			return nil, unresolved(fmt.Errorf("cannot verify the original receipt binding for %q", name))
 		}
 		proof.Targets[name] = stamp
@@ -110,6 +122,9 @@ func restoreAppliedReceipt(owner *transactionClaim, journal *os.Root, manifest j
 	for _, target := range slices.Sorted(maps.Keys(proof.Targets)) {
 		stamp := proof.Targets[target]
 		original := proof.receiptPath(target)
+		if err := ValidateParentDirectories(root, target); err != nil {
+			return fmt.Errorf("cannot verify restored file identity for %q; keep the file, receipt, and rollback journal intact and seek recovery assistance: %w", target, err)
+		}
 		live, ok := statAppliedFile(root, target)
 		if !ok || live.generation() != stamp {
 			return fmt.Errorf("cannot verify restored file identity for %q; keep the file, receipt, and rollback journal intact and seek recovery assistance", target)

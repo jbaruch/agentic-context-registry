@@ -39,6 +39,8 @@ const (
 	exclusionJournalSchemaVersion = 3
 	// Version 4 adds post-commit vendor cleanup, with or without exclusionEdit.
 	vendorCleanupJournalSchemaVersion = 4
+	// Version 5 adds last-applied receipt rollback proof to cleanup journals.
+	appliedRollbackJournalSchemaVersion = 5
 )
 
 var (
@@ -150,6 +152,10 @@ type journalManifest struct {
 	Entries         []journalEntry          `json:"entries"`
 	Directories     []journalDirectory      `json:"directories,omitempty"`
 	AppliedRollback *journalAppliedRollback `json:"appliedRollback,omitempty"`
+}
+
+func (manifest journalManifest) supportsVendorCleanup() bool {
+	return manifest.SchemaVersion == vendorCleanupJournalSchemaVersion || manifest.SchemaVersion == appliedRollbackJournalSchemaVersion
 }
 
 type journalDirectory struct {
@@ -789,8 +795,8 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		}
 		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback}
 		if committed {
-			if manifest.SchemaVersion != vendorCleanupJournalSchemaVersion {
-				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4"))
+			if !manifest.supportsVendorCleanup() {
+				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4 or 5"))
 			}
 			result.Phase = PendingCommittedCleanup
 			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
@@ -1379,6 +1385,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			if err != nil {
 				return recoverApplyFailure(owner, id, err)
 			}
+			manifest.SchemaVersion = appliedRollbackJournalSchemaVersion
 			manifest.AppliedRollback = appliedRollback
 			if err := writeRootJournal(journalRoot, manifest); err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("record forward receipt generation: %w", err))
@@ -1747,14 +1754,28 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
 		}
-	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion:
+	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion, appliedRollbackJournalSchemaVersion:
 	default:
 		return journalManifest{}, &UnsupportedJournalVersionError{Version: version}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var manifest journalManifest
-	if err := decoder.Decode(&manifest); err != nil {
+	if version == appliedRollbackJournalSchemaVersion {
+		err = decoder.Decode(&manifest)
+	} else {
+		// Shadow the newer field so even an explicit null cannot appear in an
+		// older format.
+		legacy := struct {
+			*journalManifest
+			AppliedRollback json.RawMessage `json:"appliedRollback"`
+		}{journalManifest: &manifest}
+		err = decoder.Decode(&legacy)
+		if err == nil && legacy.AppliedRollback != nil {
+			err = errors.New("appliedRollback requires schemaVersion 5")
+		}
+	}
+	if err != nil {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s manifest: %v", id, err)}
 	}
 	if err := requireJSONEOF(decoder); err != nil {
@@ -1767,7 +1788,7 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal directory disagrees with its manifest ID; restore the original journal before retrying"}
 	}
 	vendorJournal := manifest.SchemaVersion != journalSchemaVersion
-	cleanupJournal := manifest.SchemaVersion == vendorCleanupJournalSchemaVersion
+	cleanupJournal := manifest.supportsVendorCleanup()
 	supportsExclusionEdit := manifest.SchemaVersion == exclusionJournalSchemaVersion || cleanupJournal
 	hasExclusionEdit := false
 	cleanupTargets := make(map[string]bool)
@@ -1812,7 +1833,7 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		}
 		if entry.Operation == vendorCleanup {
 			if !cleanupJournal {
-				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "vendor cleanup requires schemaVersion 4"}
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "vendor cleanup requires schemaVersion 4 or 5"}
 			}
 			if validateVendorTreeRoot(entry.Path) != nil || entry.GitExclusion || !entry.BeforeExists || entry.AfterExists || !validHash(entry.BeforeHash) || cleanupTargets[entry.Path] {
 				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid or duplicate vendor cleanup for %q", entry.Path)}
@@ -1851,10 +1872,11 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 3 requires Git exclusion metadata"}
 	}
 	if cleanupJournal && len(cleanupTargets) == 0 {
-		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 4 requires vendor cleanup metadata"}
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("schemaVersion %d requires vendor cleanup metadata", version)}
 	}
-	if proof := manifest.AppliedRollback; proof != nil {
-		if !cleanupJournal || proof.Forward.Inode == 0 || proof.Forward.Ctime == 0 || len(proof.Targets) == 0 ||
+	if version == appliedRollbackJournalSchemaVersion {
+		proof := manifest.AppliedRollback
+		if proof == nil || proof.Forward.Inode == 0 || proof.Forward.Ctime == 0 || len(proof.Targets) == 0 ||
 			!slices.ContainsFunc(manifest.Entries, func(entry journalEntry) bool {
 				return entry.Path == appliedReceiptPath && entry.Operation == "" && entry.BeforeExists && entry.AfterExists && entry.SymlinkTarget == ""
 			}) {
@@ -1868,9 +1890,11 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		seenReceiptPaths := make(map[string]bool, len(proof.Targets))
 		for target, stamp := range proof.Targets {
 			original := proof.receiptPath(target)
+			// Paths without a mutation entry are verified by generation only.
+			// They must never be added to the rollback write set.
 			if ValidateRealizationPath(target) != nil || stamp.Inode == 0 || stamp.Ctime == 0 || seenReceiptPaths[original] ||
-				!slices.ContainsFunc(manifest.Entries, func(entry journalEntry) bool {
-					return entry.Path == target && entry.Operation == "" && !entry.GitExclusion && entry.BeforeExists && entry.SymlinkTarget == ""
+				slices.ContainsFunc(manifest.Entries, func(entry journalEntry) bool {
+					return entry.Path == target && (entry.Operation != "" || entry.GitExclusion || !entry.BeforeExists || entry.SymlinkTarget != "")
 				}) {
 				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal contains an invalid last-applied target binding"}
 			}

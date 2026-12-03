@@ -122,18 +122,28 @@ func TestVendoredMigrationRecoversFromSIGKILL(t *testing.T) {
 
 func TestVerify8SupersedeRemovesTheVendorTreeOnlyAfterTheCommit(t *testing.T) {
 	for _, test := range []struct {
+		name       string
 		point      string
 		vendorLive bool
 		rollsBack  bool
 		git        bool
+		proof      bool
 	}{
 		{point: "agents.yaml", vendorLive: true, rollsBack: true, git: true},
 		{point: "vendor-ownership-commit", vendorLive: true, git: true},
+		{name: "vendor-ownership-commit-with-receipt-proof", point: "vendor-ownership-commit", vendorLive: true, proof: true},
 		{point: vendorRoot + "alpha"},
 		{point: "retire"},
 	} {
-		t.Run(test.point, func(t *testing.T) {
+		name := test.name
+		if name == "" {
+			name = test.point
+		}
+		t.Run(name, func(t *testing.T) {
 			root := vendorSupersedeFixture(t, false)
+			if test.proof {
+				seedTrackedReceiptTarget(t, root)
+			}
 			if test.git {
 				if output, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
 					t.Fatalf("git init: %v: %s", err, output)
@@ -149,9 +159,12 @@ func TestVerify8SupersedeRemovesTheVendorTreeOnlyAfterTheCommit(t *testing.T) {
 			if !test.rollsBack && test.point != "retire" {
 				var pending *realize.PendingTransactionError
 				err := realize.CheckSetupMutation(root, false)
-				// Older readers inspect non-dot directories and refuse versions above 3.
-				if !errors.As(err, &pending) || pending.SchemaVersion != 4 || strings.HasPrefix(pending.ID, ".") {
-					t.Fatalf("setup did not see a visible pending v4 journal: %+v (%v)", pending, err)
+				version := 4
+				if test.proof {
+					version = 5
+				}
+				if !errors.As(err, &pending) || pending.SchemaVersion != version || strings.HasPrefix(pending.ID, ".") {
+					t.Fatalf("setup did not see a visible pending v%d journal: %+v (%v)", version, pending, err)
 				}
 			}
 			if test.point == "vendor-ownership-commit" {

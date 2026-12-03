@@ -67,6 +67,7 @@ func TestVersionTwoJournalStillRecovers(t *testing.T) {
 }
 
 func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
+	cleanup := `[{"path":".agents/vendor/zeta/alpha","operation":"vendor-cleanup","beforeExists":true,"beforeHash":"sha256:` + strings.Repeat("a", 64) + `"}]`
 	for _, fixture := range []struct {
 		name, manifest, want string
 		unsupported          bool
@@ -81,6 +82,9 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"v3 trailing JSON", `{"schemaVersion":3,"id":"fixture","entries":[]} {}`, "decode journal", false},
 		{"v3 cleanup", `{"schemaVersion":3,"id":"fixture","entries":[{"path":".agents/vendor/zeta/alpha","operation":"vendor-cleanup"}]}`, "requires schemaVersion 4", false},
 		{"v4 missing cleanup", `{"schemaVersion":4,"id":"fixture","entries":[]}`, "requires vendor cleanup metadata", false},
+		{"v4 with rollback proof", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"appliedRollback":{}}`, "appliedRollback requires schemaVersion 5", false},
+		{"v4 with null rollback proof", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"appliedRollback":null}`, "appliedRollback requires schemaVersion 5", false},
+		{"v5 missing rollback proof", `{"schemaVersion":5,"id":"fixture","entries":` + cleanup + `}`, "invalid last-applied rollback evidence", false},
 		{"old then future", `{"schemaVersion":1,"schemaVersion":4,"id":"fixture","entries":[]}`, "exactly one", false},
 		{"future then old", `{"schemaVersion":4,"schemaVersion":1,"id":"fixture","entries":[]}`, "exactly one", false},
 		{"equal versions", `{"schemaVersion":3,"schemaVersion":3,"id":"fixture","entries":[]}`, "exactly one", false},
@@ -94,7 +98,7 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"exponent version", `{"schemaVersion":3e0,"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"object version", `{"schemaVersion":{},"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"overflow version", `{"schemaVersion":123456789012345678901,"id":"fixture","entries":[]}`, "must be an integer", false},
-		{"future shape", `{"schemaVersion":5,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
+		{"future shape", `{"schemaVersion":6,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()

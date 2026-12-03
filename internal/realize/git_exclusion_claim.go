@@ -317,7 +317,7 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 			SchemaVersion: gitExclusionFenceVersion, Project: owner, Journal: manifest.ID,
 			Common: repo.common, Info: repo.info, Registration: repo.registration,
 		}
-		if manifest.SchemaVersion == vendorCleanupJournalSchemaVersion {
+		if manifest.supportsVendorCleanup() {
 			fence.SchemaVersion = vendorCleanupFenceVersion
 		}
 		before, err := snapshotFile(claim.root, "exclude")
