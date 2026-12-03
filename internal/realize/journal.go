@@ -714,7 +714,7 @@ func (claim *transactionClaim) removeEmptyDirectory(relative string, expected os
 		return nil
 	}
 	err = claim.ops.remove(claim.project, relative)
-	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+	if err == nil || errors.Is(err, os.ErrNotExist) || isDirectoryNotEmpty(err) {
 		return nil
 	}
 	return claimError("remove empty directory", relative, err)
@@ -1166,7 +1166,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		if !ok || !info.IsDir() || device != directory.Device || inode != directory.Inode {
 			continue
 		}
-		if err := root.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+		if err := root.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
 			return fmt.Errorf("remove transaction-created directory %q: %w", directory.Path, err)
 		}
 	}

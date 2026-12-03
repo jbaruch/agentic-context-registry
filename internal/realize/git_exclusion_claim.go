@@ -332,6 +332,11 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 			uint32(before.mode) != entry.BeforeMode || before.generation != entry.ExclusionEdit.BeforeGeneration {
 			return fmt.Errorf("%s changed before publishing the Git exclusion fence; keep it stable and retry", gitExcludePath)
 		}
+		if before.exists {
+			if err := preflightRollbackFile(claim.root, gitExcludeName, before.mode, before.generation, before.security); err != nil {
+				return fmt.Errorf("preflight %s: %w", gitExcludePath, err)
+			}
+		}
 		fence.Exclude = fenceImage(before)
 		if receipt := entry.ExclusionEdit.Receipt; receipt != nil {
 			before, err := snapshotFile(claim.root, gitExcludeReceipt)
@@ -340,6 +345,11 @@ func (claim *gitExclusionClaim) publishJournal(ctx context.Context, manifest jou
 			}
 			if !matchesReceiptBefore(receipt, before) {
 				return fmt.Errorf("%s changed before publishing the Git exclusion fence; keep it stable and retry", gitExcludeReceiptPath)
+			}
+			if before.exists {
+				if err := preflightRollbackFile(claim.root, gitExcludeReceipt, before.mode, before.generation, before.security); err != nil {
+					return fmt.Errorf("preflight %s: %w", gitExcludeReceiptPath, err)
+				}
 			}
 			fence.Receipt = fenceImage(before)
 		}

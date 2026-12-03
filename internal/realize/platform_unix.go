@@ -59,6 +59,10 @@ func isTransactionLockBusy(err error) bool {
 	return errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 }
 
+func isDirectoryNotEmpty(err error) bool {
+	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
+}
+
 func claimUnscopedProject(root *os.Root) (*ProjectClaim, error) { return ClaimRootProject(root) }
 
 func lockProjectDirectory(dir *os.File) error   { return setTransactionLock(dir.Fd(), true) }
@@ -185,6 +189,9 @@ func restoreJournalSymlink(root *os.Root, entry journalEntry) error {
 }
 
 func preflightPlanMutations([]preparedOperation) error { return nil }
+func preflightRollbackFile(*os.Root, string, os.FileMode, fileGeneration, string) error {
+	return nil
+}
 
 func gitWorktreeFileIdentity(info os.FileInfo) (string, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)

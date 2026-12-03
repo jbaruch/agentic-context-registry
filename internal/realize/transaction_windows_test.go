@@ -11,11 +11,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsTransactionRefusesPathsBeforeClaim(t *testing.T) {
@@ -283,6 +284,11 @@ func TestWindowsNativeRemovalRollbackKeepsOriginalObject(t *testing.T) {
 }
 
 func TestWindowsNativeReadOnlyRefusal(t *testing.T) {
+	t.Run("attribute", testWindowsNativeReadOnlyAttributeRefusal)
+	t.Run("DACL", testWindowsNativeReadOnlyDACLRefusal)
+}
+
+func testWindowsNativeReadOnlyAttributeRefusal(t *testing.T) {
 	dir := t.TempDir()
 	const target = "Notes.txt"
 	name := filepath.Join(dir, target)
@@ -316,22 +322,100 @@ func TestWindowsNativeReadOnlyRefusal(t *testing.T) {
 	}
 }
 
+func testWindowsNativeReadOnlyDACLRefusal(t *testing.T) {
+	dir := t.TempDir()
+	const target = "Notes.txt"
+	writeFile(t, dir, target, "ordinary notes\r\n")
+	user, err := windows.GetCurrentThreadEffectiveToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep read access and allow deleting this temporary fixture during
+	// cleanup. Do not set the Windows read-only attribute.
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FRSD;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(filepath.Join(dir, target), windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	before, err := snapshotFile(root, target)
+	if err != nil || !before.exists || before.mode != 0o666 {
+		t.Fatalf("expected a readable fixture with ordinary Windows mode bits, got mode %03o, err %v", before.mode, err)
+	}
+	assertRefused := func(err error) {
+		t.Helper()
+		if !errors.Is(err, syscall.ERROR_ACCESS_DENIED) || !strings.Contains(err.Error(), "verify durable Windows rollback access") {
+			t.Fatalf("wanted an ACL refusal before journal preparation, got %v", err)
+		}
+	}
+	assertRefused(preflightPlanMutations([]preparedOperation{{
+		operation: Operation{Path: target, Mode: 0o666}, root: root, path: target, snapshot: before,
+	}}))
+	edit := FileTransactionEdit{Path: target, Operation: "splice", Before: before.content,
+		BeforeMode: 0o666, After: []byte("updated notes\r\n"), AfterMode: 0o666}
+	// Even on regression the fixture stops before any journal or edit.
+	hooks := FileTransactionHooks{TransactionID: func() (string, error) {
+		return "", errors.New("fixture stops before journal preparation")
+	}}
+	assertRefused(ApplyFileTransactionWithHooks(dir, []FileTransactionEdit{edit}, nil, hooks))
+	if after, err := snapshotFile(root, target); err != nil || !matchesGitSnapshot(before, after) || before.security != after.security {
+		t.Fatalf("permission refusal changed the original bytes, identity, mode or ACL: %v", err)
+	}
+}
+
 func TestWindowsNativeNestedDirectoryRollback(t *testing.T) {
+	for _, name := range []string{"empty", "occupied"} {
+		t.Run(name, func(t *testing.T) { testWindowsNativeNestedDirectoryRollback(t, name == "occupied") })
+	}
+}
+
+func testWindowsNativeNestedDirectoryRollback(t *testing.T, occupied bool) {
 	project := t.TempDir()
 	writeFile(t, project, "existing/notes.txt", "retained")
-	const target = "existing/generated/nested/example.txt"
+	const parent = "existing/generated/nested"
+	const target = parent + "/example.txt"
+	const note = parent + "/unrelated.txt"
+	var originalParent os.FileInfo
 	intent := testIntent(target, "new content", OwnershipGenerated)
 	intent.Mode = 0o666
 	interrupted := errors.New("fixture stops after the nested file is installed")
 	_, err := NewEngine().Run(project, Ledger{SchemaVersion: BaselineLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error {
 		assertWindowsFixtureBytes(t, filepath.Join(project, target), intent.Content)
+		if occupied {
+			writeFile(t, project, note, "unrelated notes")
+			info, err := os.Stat(filepath.Join(project, parent))
+			if err != nil {
+				t.Fatal(err)
+			}
+			originalParent = info
+		}
 		return interrupted
 	})
 	var incomplete *IncompleteRecoveryError
 	if !errors.Is(err, interrupted) || errors.As(err, &incomplete) {
 		t.Fatalf("wanted rollback after the injected finalizer failure, got %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(project, "existing/generated")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(project, target)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rollback did not remove the generated file: %v", err)
+	}
+	if occupied {
+		info, err := os.Stat(filepath.Join(project, parent))
+		if err != nil || originalParent == nil || !os.SameFile(originalParent, info) {
+			t.Fatalf("rollback did not retain the occupied directory: %v", err)
+		}
+		assertWindowsFixtureBytes(t, filepath.Join(project, note), []byte("unrelated notes"))
+	} else if _, err := os.Lstat(filepath.Join(project, "existing/generated")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("rollback did not remove both transaction-created parents: %v", err)
 	}
 	assertWindowsFixtureBytes(t, filepath.Join(project, "existing/notes.txt"), []byte("retained"))

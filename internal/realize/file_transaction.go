@@ -234,6 +234,11 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 		if !matchesFileTransactionBefore(*edit, current) {
 			return fmt.Errorf("file transaction refused before applying edits: %w", &FileTransactionConflictError{Path: edit.Path})
 		}
+		if current.exists && current.symlinkTarget == "" && !edit.GitExclusion {
+			if err := preflightRollbackFile(editRoot, editPath, current.mode, current.generation, current.security); err != nil {
+				return err
+			}
+		}
 		if !allowsReconstructedRemoval && isFileTransactionRemoval(edit.Operation) {
 			if current.generation.Inode == 0 || current.security == "" {
 				return fmt.Errorf("cannot identify original Windows file and ACL for %q", edit.Path)

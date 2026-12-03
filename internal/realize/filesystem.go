@@ -237,24 +237,34 @@ func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
 	return nil
 }
 
-// Sync only the regular file that supplied the verified bytes and mode.
-func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (err error) {
+// Open the same regular file that supplied the verified before-state, with
+// the access required by the platform's durability check.
+func openMatchedFileForSync(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (*os.File, error) {
 	if err := ValidateParentDirectories(root, filename); err != nil {
-		return err
+		return nil, err
 	}
 	file, err := openRegular(root, filename, syncFileAccess)
 	if err != nil {
-		return fmt.Errorf("open %q before syncing: %w", filename, err)
+		return nil, fmt.Errorf("open %q before syncing: %w", filename, err)
 	}
-	defer func() { err = errors.Join(err, file.Close()) }()
 	opened, err := transactionFileInfo(file)
 	if err != nil {
-		return fmt.Errorf("inspect opened %q before syncing: %w", filename, err)
+		return nil, errors.Join(fmt.Errorf("inspect opened %q before syncing: %w", filename, err), file.Close())
 	}
 	if !opened.Mode().IsRegular() || opened.Mode().Perm() != mode ||
 		generation == (fileGeneration{}) || fileGenerationOf(opened) != generation || transactionSecurity(opened) != security {
-		return fmt.Errorf("%q changed before syncing; keep it stable and retry", filename)
+		return nil, errors.Join(fmt.Errorf("%q changed before syncing; keep it stable and retry", filename), file.Close())
 	}
+	return file, nil
+}
+
+// Sync only the regular file that supplied the verified bytes and mode.
+func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (err error) {
+	file, err := openMatchedFileForSync(root, filename, mode, generation, security)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("sync %q: %w", filename, err)
 	}

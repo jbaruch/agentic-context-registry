@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -203,6 +205,10 @@ func setTransactionLock(fd uintptr, acquire bool) error {
 
 func isTransactionLockBusy(err error) bool {
 	return errors.Is(err, syscall.Errno(33)) // ERROR_LOCK_VIOLATION
+}
+
+func isDirectoryNotEmpty(err error) bool {
+	return errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
 }
 
 // The collected Windows transactions take the journal file lock, not a
@@ -545,6 +551,24 @@ func preflightPlanMutations(mutations []preparedOperation) error {
 		if !supportedWindowsMode(os.FileMode(op.Mode)) {
 			return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o for %q", op.Mode, op.Path)
 		}
+		if mutation.snapshot.exists && !op.GitExclusion {
+			if err := preflightRollbackFile(mutation.root, mutation.path, mutation.snapshot.mode, mutation.snapshot.generation, mutation.snapshot.security); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func preflightRollbackFile(root *os.Root, name string, mode os.FileMode, generation fileGeneration, security string) error {
+	// Mode bits do not establish NTFS access. Probe the same open used by
+	// rollback, without writing the file or changing its ACL.
+	file, err := openMatchedFileForSync(root, name, mode, generation, security)
+	if err != nil {
+		return fmt.Errorf("cannot verify durable Windows rollback access for %s; keep the file stable and verify read/write access before retrying: %w", diagnostic.Token(name), diagnostic.FilesystemCause(err))
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close the Windows rollback access probe for %s: %w", diagnostic.Token(name), diagnostic.FilesystemCause(err))
 	}
 	return nil
 }
