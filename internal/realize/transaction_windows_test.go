@@ -3,9 +3,9 @@ package realize
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -117,15 +118,36 @@ func TestWindowsNativePrivateJournalAndGeneration(t *testing.T) {
 	if _, err := readRootJournalFile(root, ordinary); err == nil {
 		t.Fatal("ordinary inherited ACL supplied private journal evidence")
 	}
+	// Seed the NTFS change stamp explicitly so a real write can be
+	// distinguished even when it occurs within one filesystem clock tick.
+	mtime := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if err := root.Chtimes(ordinary, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	stamp := windows.NsecToFiletime(mtime.UnixNano())
+	fixedChange := int64(stamp.HighDateTime)<<32 | int64(stamp.LowDateTime)
+	basic := struct {
+		Creation, Access, Write, Change int64
+		Attributes                      uint32
+		_                               uint32
+	}{Change: fixedChange}
+	ordinaryFile, err := root.OpenFile(ordinary, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setErr := windows.SetFileInformationByHandle(windows.Handle(ordinaryFile.Fd()), windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic)))
+	if err := errors.Join(setErr, ordinaryFile.Close()); err != nil {
+		t.Fatal(err)
+	}
 	first, err := snapshotFile(root, ordinary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Wait for an ordinary clock tick before replacing bytes in place,
-	// then restore the user-visible mtime to test the NTFS change stamp.
-	time.Sleep(20 * time.Millisecond)
+	if first.generation.Ctime != fixedChange || first.generation.Mtime != mtime.UnixNano() {
+		t.Fatalf("fixture did not retain the seeded NTFS times: %+v", first.generation)
+	}
 	writeFile(t, dir, ordinary, "edited")
-	mtime := time.Unix(0, first.generation.Mtime)
 	if err := root.Chtimes(ordinary, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +254,7 @@ func TestWindowsNativeRemovalRollbackKeepsOriginalObject(t *testing.T) {
 	assertMissing(name)
 	assertOriginal(removed)
 	proof, err := loadJournal(dir, id)
-	if err != nil || len(proof.Entries) != 1 {
+	if err != nil || proof.SchemaVersion != originalRemovalJournalSchemaVersion || len(proof.Entries) != 1 {
 		t.Fatalf("load original-object proof: %v, %v", proof, err)
 	}
 	if original := proof.Entries[0].OriginalRemoval; original == nil || original.Device != before.generation.Device ||
@@ -629,27 +651,35 @@ func TestWindowsNativeGitDrainAfterLeaderExit(t *testing.T) {
 	const test = "-test.run=^TestWindowsNativeGitDrainAfterLeaderExit$"
 	switch os.Getenv(childRole) {
 	case "holder":
-		time.Sleep(4 * time.Second)
+		// Keep the inherited output pipes open until the parent releases us.
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
+		}
 		return
 	case "leader":
 		cmd := exec.Command(binary, test)
 		cmd.Env = append(cmd.Environ(), childRole+"=holder")
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		fmt.Fprintln(os.Stderr, "ordinary leader diagnostic")
 		os.Exit(7)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), gitInspectionTimeout)
-	defer cancel()
+	ctx := t.Context()
+	waitForRelease, release, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := errors.Join(release.Close(), waitForRelease.Close()); err != nil {
+			t.Error(err)
+		}
+	}()
 	cmd := exec.CommandContext(ctx, binary, test)
 	cmd.Env = append(cmd.Environ(), childRole+"=leader")
-	start := time.Now()
+	cmd.Stdin = waitForRelease
 	_, err = runPreparedInspectionGit(ctx, cmd, gitDiscoverOperation)
-	if elapsed := time.Since(start); elapsed >= 3500*time.Millisecond {
-		t.Fatalf("draining waited for the grandchild to exit: %v", elapsed)
-	}
 	var exit *exec.ExitError
 	if !errors.Is(err, exec.ErrWaitDelay) || !errors.As(err, &exit) || exit.ExitCode() != 7 ||
 		!bytes.Contains(exit.Stderr, []byte("ordinary leader diagnostic")) {

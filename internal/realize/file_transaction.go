@@ -480,7 +480,9 @@ func createFileTransactionJournal(ctx context.Context, claim *transactionClaim, 
 				ExclusionEdit:   edit.exclusionChange.journalEdit(),
 				OriginalRemoval: edit.originalRemoval,
 			}
-			if entry.ExclusionEdit != nil {
+			if entry.OriginalRemoval != nil {
+				manifest.SchemaVersion = originalRemovalJournalSchemaVersion
+			} else if entry.ExclusionEdit != nil && manifest.SchemaVersion == journalSchemaVersion {
 				manifest.SchemaVersion = exclusionJournalSchemaVersion
 			}
 			if entry.BeforeExists {

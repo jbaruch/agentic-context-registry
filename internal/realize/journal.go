@@ -38,6 +38,9 @@ const (
 	exclusionJournalSchemaVersion = 3
 	// Version 4 adds post-commit vendor cleanup, with or without exclusionEdit.
 	vendorCleanupJournalSchemaVersion = 4
+	// Version 5 is allocated to last-applied receipt rollback proof (PR 324).
+	// Version 6 adds original file identity and security to Windows removals.
+	originalRemovalJournalSchemaVersion = 6
 )
 
 var (
@@ -1701,16 +1704,17 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s manifest: %v", id, err)}
 	}
 	switch version {
-	case journalSchemaVersion, vendorJournalSchemaVersion:
-		var legacy struct {
-			Entries legacyJournalEntries `json:"entries"`
-		}
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
-		}
-	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion:
+	case journalSchemaVersion, vendorJournalSchemaVersion, exclusionJournalSchemaVersion,
+		vendorCleanupJournalSchemaVersion, originalRemovalJournalSchemaVersion:
 	default:
 		return journalManifest{}, &UnsupportedJournalVersionError{Version: version}
+	}
+	var fields struct {
+		Entries journalEntryFields `json:"entries"`
+	}
+	fields.Entries.version = version
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -1727,16 +1731,21 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 	if manifest.ID != id {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal directory disagrees with its manifest ID; restore the original journal before retrying"}
 	}
-	vendorJournal := manifest.SchemaVersion != journalSchemaVersion
+	removalJournal := version == originalRemovalJournalSchemaVersion
+	vendorJournal := version != journalSchemaVersion && !removalJournal
 	cleanupJournal := manifest.SchemaVersion == vendorCleanupJournalSchemaVersion
-	supportsExclusionEdit := manifest.SchemaVersion == exclusionJournalSchemaVersion || cleanupJournal
+	supportsExclusionEdit := manifest.SchemaVersion == exclusionJournalSchemaVersion || cleanupJournal || removalJournal
 	hasExclusionEdit := false
+	hasOriginalRemoval := false
 	cleanupTargets := make(map[string]bool)
 	for _, entry := range manifest.Entries {
-		if original := entry.OriginalRemoval; original != nil && (!isFileTransactionRemoval(entry.Operation) ||
-			!entry.BeforeExists || entry.AfterExists || entry.GitExclusion || entry.SymlinkTarget != "" ||
-			entry.RemovedImage == "" || original.Inode == 0 || original.Security == "") {
-			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid original removal identity for %q", entry.Path)}
+		if removalJournal && isFileTransactionRemoval(entry.Operation) {
+			original := entry.OriginalRemoval
+			if original == nil || !entry.BeforeExists || entry.AfterExists || entry.GitExclusion ||
+				entry.SymlinkTarget != "" || entry.RemovedImage == "" || original.Inode == 0 || original.Security == "" {
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid original removal identity for %q", entry.Path)}
+			}
+			hasOriginalRemoval = true
 		}
 		if entry.GitExclusion && (entry.Path != gitExcludePath || entry.PhysicalPath != "exclude" ||
 			!filepath.IsAbs(entry.PhysicalRoot) || filepath.Clean(entry.PhysicalRoot) != entry.PhysicalRoot ||
@@ -1819,6 +1828,9 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 	if cleanupJournal && len(cleanupTargets) == 0 {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 4 requires vendor cleanup metadata"}
 	}
+	if removalJournal && !hasOriginalRemoval {
+		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "schemaVersion 6 requires original removal identity"}
+	}
 	for _, directory := range manifest.Directories {
 		if directory.Path == "" || (!directory.GitExclusion && ValidateRealizationDirectoryPath(directory.Path) != nil && !isVendorPromotionParent(directory.Path, manifest.Entries)) {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid created directory %q", directory.Path)}
@@ -1869,20 +1881,38 @@ func journalVersion(data []byte) (int, error) {
 	return *version, nil
 }
 
-// Check every occurrence of entries in a legacy manifest, even one shadowed
-// by a duplicate key. RawMessage distinguishes absence from explicit null.
-type legacyJournalEntries struct{}
+// Check every occurrence of entries, even one shadowed by a duplicate key.
+// RawMessage distinguishes absence from explicit null.
+type journalEntryFields struct {
+	version int
+	seen    bool
+}
 
-func (*legacyJournalEntries) UnmarshalJSON(data []byte) error {
+func (fields *journalEntryFields) UnmarshalJSON(data []byte) error {
+	// A v6 entry cannot inherit identity evidence from a shadowed array.
+	if fields.version == originalRemovalJournalSchemaVersion && fields.seen {
+		return errors.New("schemaVersion 6 requires exactly one entries array")
+	}
+	fields.seen = true
 	var entries []struct {
-		ExclusionEdit json.RawMessage `json:"exclusionEdit"`
+		Operation       string          `json:"operation"`
+		ExclusionEdit   json.RawMessage `json:"exclusionEdit"`
+		OriginalRemoval json.RawMessage `json:"originalRemoval"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.ExclusionEdit != nil {
+		if fields.version < exclusionJournalSchemaVersion && entry.ExclusionEdit != nil {
 			return errors.New("exclusionEdit requires schemaVersion 3; drain draft journals with their matching safe ACR build")
+		}
+		if entry.OriginalRemoval != nil {
+			if fields.version != originalRemovalJournalSchemaVersion {
+				return errors.New("originalRemoval requires schemaVersion 6; drain draft journals with their matching ACR build")
+			}
+			if !isFileTransactionRemoval(entry.Operation) {
+				return errors.New("originalRemoval is only valid for file removal")
+			}
 		}
 	}
 	return nil
