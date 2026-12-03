@@ -65,7 +65,9 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		})
 	}
 
-	result, err := r.app.Execute(ctx, invocation)
+	var notices []Notice
+	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
+	result.Notices = append(result.Notices, notices...)
 	if err != nil {
 		if invocation.Output != OutputJSON {
 			if r.renderNotices(result.Notices) != ExitSuccess {
@@ -93,6 +95,18 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 	return exitCode
+}
+
+type noticeContextKey struct{}
+
+// ReportNotice adds a diagnostic from a nested operation to the running
+// command's result. It returns false when no CLI runner is collecting notices.
+func ReportNotice(ctx context.Context, notice Notice) bool {
+	notices, ok := ctx.Value(noticeContextKey{}).(*[]Notice)
+	if ok {
+		*notices = append(*notices, notice)
+	}
+	return ok
 }
 
 // installSourceError enriches only the refusal of the supplied bare source.
@@ -256,7 +270,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		}{
 			OK:      false,
 			Command: command,
-			Result:  result.Value,
+			Result:  valueWithNotices(result.Value, result.Notices),
 		}
 		envelope.Error.Code = err.Code
 		envelope.Error.Message = err.Message

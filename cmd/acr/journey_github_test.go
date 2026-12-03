@@ -198,13 +198,16 @@ func (fixture *journeyGitHub) Transport() http.RoundTripper {
 	if fixture.server != nil {
 		return &journeyTransport{endpoint: fixture.Endpoint()}
 	}
-	return selectedInstallTransport(func(request *http.Request) (*http.Response, error) {
-		recorder := httptest.NewRecorder()
-		routed := request.Clone(request.Context())
-		routed.Host = request.URL.Host
-		fixture.serve(recorder, routed)
-		return recorder.Result(), nil
-	})
+	return fixture
+}
+
+// RoundTrip dispatches requests in memory for journeys that run without sockets.
+func (fixture *journeyGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	routed := request.Clone(request.Context())
+	routed.Host = routed.URL.Host
+	fixture.serve(recorder, routed)
+	return recorder.Result(), nil
 }
 
 // Endpoint is the address a composed-subprocess journey routes to.

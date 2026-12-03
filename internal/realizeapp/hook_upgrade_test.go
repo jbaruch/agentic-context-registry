@@ -147,14 +147,7 @@ func TestHookAdapterRollbackBeforeRestoringLock(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = realize.NewEngine().Run(project, previous, intents, mode, func(next realize.Ledger) error {
-					encoded, err := realize.EncodeLedger(next)
-					if err != nil {
-						return err
-					}
-					live.Lock.Realization = encoded
-					return dependency.WriteState(project, live)
-				})
+				_, err = realize.NewEngine().RunStateFiles(t.Context(), project, previous, realize.Ledger{}, intents, mode, historicalStateFinalizer(project, live))
 				if err != nil {
 					t.Fatalf("historical %s: %v", mode, err)
 				}
@@ -242,5 +235,28 @@ func TestHookAdapterRollbackBeforeRestoringLock(t *testing.T) {
 				t.Fatal("repeated candidate realization changed bytes or modes")
 			}
 		})
+	}
+}
+
+// The historical fixtures retain their rendered output and ledger, but use
+// one transaction so a state writer does not reacquire the project claim.
+func historicalStateFinalizer(project string, state dependency.State) realize.StateFinalizer {
+	return func(next realize.Ledger) ([]realize.StateFile, error) {
+		encoded, err := realize.EncodeLedger(next)
+		if err != nil {
+			return nil, err
+		}
+		state.Lock.Realization = encoded
+		projectData, lockData, err := dependency.MarshalState(state)
+		if err != nil {
+			return nil, err
+		}
+		_, files, err := dependency.LoadStateFiles(project)
+		if err != nil {
+			return nil, err
+		}
+		files[0].Content, files[0].Mode = projectData, 0o644
+		files[1].Content, files[1].Mode = lockData, 0o644
+		return files, nil
 	}
 }

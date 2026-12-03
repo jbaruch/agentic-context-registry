@@ -230,8 +230,31 @@ func RecoverRootTransactions(ctx context.Context, project *os.Root) (bool, error
 	return recoverTransactionsWithOps(ctx, project, nil)
 }
 
-func recoverTransactionsWithOps(ctx context.Context, project *os.Root, ops *transactionClaimOps) (_ bool, err error) {
-	claim, err := claimRootTransactions(project, ops)
+func recoverTransactionsWithOps(ctx context.Context, root *os.Root, ops *transactionClaimOps) (_ bool, err error) {
+	project, err := ClaimRootProject(root)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	return project.recover(ctx, ops)
+}
+
+// Recover restores project journals before planning. Callers authorize any
+// recovery of local dependencies under this claim first. An absent or empty
+// transaction directory needs no journal claim while the project claim is held.
+// The returned status records a rollback independently of cleanup errors.
+func (project *ProjectClaim) Recover(ctx context.Context) (bool, error) {
+	return project.recover(ctx, nil)
+}
+
+func (project *ProjectClaim) recover(ctx context.Context, ops *transactionClaimOps) (_ bool, err error) {
+	if err := project.check(); err != nil {
+		return false, err
+	}
+	if _, idle := project.idleTransactions(); idle {
+		return false, project.check()
+	}
+	claim, err := project.claimJournal(ops)
 	if err != nil {
 		return false, err
 	}
@@ -277,14 +300,10 @@ func (claim *transactionClaim) retire(file *os.File) error {
 		claim.removeEmptyDirectory(".agents", claim.createdParent))
 }
 
-func claimTransactions(projectDirectory string) (*transactionClaim, error) {
-	return claimTransactionsWithOps(projectDirectory, nil)
-}
-
 // ClaimSetupMutation admits a setup write only when it cannot strand journal
 // recovery. The caller holds the returned claim through the state write. This
 // never recovers or cleans a pending transaction.
-func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (func() error, error) {
+func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (*os.Root, func() error, error) {
 	return claimSetupMutation(projectDirectory, requestsTracking, nil)
 }
 
@@ -298,37 +317,42 @@ func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
 	return checkSetupMutation(root, requestsTracking)
 }
 
-func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (func() error, error) {
-	projectDirectory, err := filepath.Abs(projectDirectory)
+func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (*os.Root, func() error, error) {
+	project, err := ClaimProject(projectDirectory)
 	if err != nil {
-		return nil, fmt.Errorf("locate the project before writing setup state: %w", err)
+		return nil, nil, err
 	}
-	// Refuse an existing incompatible journal without even retiring its stale
-	// lock. Recheck under the claim in case a transaction started in between.
-	if err := checkSetupMutation(projectDirectory, requestsTracking); err != nil {
-		return nil, err
+	// Refuse an incompatible journal before touching its lock.
+	if _, err := setupMutationPending(project.Root(), requestsTracking); err != nil {
+		return nil, nil, errors.Join(err, project.Close())
 	}
-	claim, err := claimTransactionsWithOps(projectDirectory, ops)
+	claim, err := project.claimJournal(ops)
 	if err != nil {
-		return nil, err
+		return nil, nil, errors.Join(err, project.Close())
 	}
+	release := func() error { return errors.Join(claim.Close(), project.Close()) }
 	if _, err := setupMutationPending(claim.project, requestsTracking); err != nil {
-		return nil, errors.Join(err, claim.Close())
+		return nil, nil, errors.Join(err, release())
 	}
-	return claim.Close, nil
+	return project.Root(), release, nil
 }
 
 // ClaimRootStateMutation fences an ordinary dependency state write in the
 // opened checkout. It admits disjoint journals without recovering them.
-func ClaimRootStateMutation(project *os.Root) (func() error, error) {
-	claim, err := claimRootTransactions(project, nil)
+func ClaimRootStateMutation(root *os.Root) (func() error, error) {
+	project, err := ClaimRootProject(root)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := setupMutationPending(claim.project, false); err != nil {
-		return nil, errors.Join(err, claim.Close())
+	claim, err := project.claimJournal(nil)
+	if err != nil {
+		return nil, errors.Join(err, project.Close())
 	}
-	return claim.Close, nil
+	release := func() error { return errors.Join(claim.Close(), project.Close()) }
+	if _, err := setupMutationPending(claim.project, false); err != nil {
+		return nil, errors.Join(err, release())
+	}
+	return release, nil
 }
 
 func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
@@ -404,14 +428,6 @@ func setupMutationPending(project *os.Root, requestsTracking bool) (*PendingTran
 const transactionClaimAttempts = 8
 
 var errTransactionClaimChanged = errors.New("transaction claim changed during acquisition")
-
-func claimTransactionsWithOps(projectDirectory string, injected *transactionClaimOps) (_ *transactionClaim, err error) {
-	project, err := os.OpenRoot(projectDirectory)
-	if err != nil {
-		return nil, claimError("open project directory for", transactionLockPath, err)
-	}
-	return acquireTransactions(project, injected)
-}
 
 func claimRootTransactions(root *os.Root, ops *transactionClaimOps) (*transactionClaim, error) {
 	project, err := root.OpenRoot(".")
@@ -544,10 +560,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if err := ops.flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		// Failed flock gives no authority to retire the pathname. A later
 		// acquisition can borrow any lock left here.
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return false, &TransactionBusyError{Path: transactionLockPath}
-		}
-		return false, &TransactionLockUnavailableError{Path: transactionLockPath, Err: err}
+		return false, transactionLockError(transactionLockPath, err)
 	}
 	locked = true
 	if err := claim.verifyProject(); err != nil {

@@ -448,7 +448,10 @@ func TestRunnerJSONOutputContract(t *testing.T) {
 			t.Fatalf("Run(check --json) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 		}
 		var envelope struct {
-			OK    bool `json:"ok"`
+			OK     bool `json:"ok"`
+			Result struct {
+				Notices []Notice `json:"notices"`
+			} `json:"result"`
 			Error struct {
 				Code string `json:"code"`
 			} `json:"error"`
@@ -456,7 +459,7 @@ func TestRunnerJSONOutputContract(t *testing.T) {
 		if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode one JSON error object from stderr %q: %v", stderr.String(), err)
 		}
-		if envelope.OK || envelope.Error.Code != "test_failure" || strings.Contains(stderr.String(), "test_notice") {
+		if envelope.OK || envelope.Error.Code != "test_failure" || !reflect.DeepEqual(envelope.Result.Notices, []Notice{{Code: "test_notice", Message: "separate diagnostic"}}) {
 			t.Fatalf("JSON error envelope = %#v, stderr = %q", envelope, stderr.String())
 		}
 	})

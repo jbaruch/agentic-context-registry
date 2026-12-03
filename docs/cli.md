@@ -134,7 +134,7 @@ Would remove github:example/alpha@v1.0.0; deleted 0 target(s) and spliced 0 shar
 
 ## Realization
 
-`acr realize` materializes each immutable lock, including GitHub commits and [exact npm versions](dependencies.md#public-npm-agent-skills), and verifies package identity, version, and content hash. It renders the selected native layouts and applies the plan transactionally. It updates the ownership ledger under `realization` in `.agents/registry.lock` only after all file operations succeed. `--dry-run` returns the plan without writing files or the ledger.
+`acr realize` materializes each immutable lock, including GitHub commits and [exact npm versions](dependencies.md#public-npm-agent-skills), and verifies package identity, version, and content hash. For GitHub commits, it checks the [verified package archive cache](dependencies.md#verified-package-archive-cache) before downloading the archive. It renders the selected native layouts and applies the plan transactionally. It updates the ownership ledger under `realization` in `.agents/registry.lock` only after all file operations succeed. `--dry-run` returns the plan without writing project files, the ledger, or the package cache.
 
 `acr check` runs the same materialization, rendering, preservation, and planning path in read-only mode. It exits `0` when current, `3` when a conflict-free plan has unapplied changes, and `4` for a refusal listed in the [exit-4 table](#exit-4-refusal-codes). Adapter validation completes before the transactional engine is invoked.
 
@@ -335,7 +335,7 @@ The notice is never printed, and no refresh runs, when the command carries `--js
 
 ## Output contract
 
-Human-readable results are written to stdout. Structured notices are written one per line to stderr. JSON mode echoes result notices in `result.notices`; if an application error replaces the result, the runner suppresses separate notice lines and writes one error object to stderr. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code, while stderr notices describe the fail-open domain outcome.
+Human-readable results are written to stdout. Structured notices are written one per line to stderr. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code, while stderr notices describe the fail-open domain outcome.
 
 Package resolution and migration errors in `acr install`, `acr update`, and `acr migrate tessl` escape non-printing characters so the message stays on one line. The message quotes release tags, versions, recorded commits, content hashes, and archive file names. Values longer than 128 bytes display with `...[truncated]`. Consumer validation shows the first issue and a count of any remaining issues. Run `acr validate` on the package to see every issue.
 

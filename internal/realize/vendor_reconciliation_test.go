@@ -20,26 +20,17 @@ func TestVendorPlanIsValidatedAfterRecoveryUnderClaim(t *testing.T) {
 	for _, point := range []string{vendorRoot + "bravo", vendorRoot + "charlie"} {
 		t.Run(point, func(t *testing.T) {
 			root := vendorMigrationFixture(t)
-			// Kill a rival apply after this apply's first recovery and preview,
-			// immediately before it claims the project to apply.
-			interrupted := false
-			realize.OnApplyClaim(t, func() {
-				if interrupted {
-					return
-				}
-				interrupted = true
-				killVendorMigration(t, root, point)
-			})
+			killVendorMigration(t, root, point)
 			report, err := runVendorMigration(root, false)
-			if err != nil || !interrupted || !report.Wrote {
-				t.Fatalf("apply after interleaved crash wrote=%t, interrupted=%t, error=%v", report.Wrote, interrupted, err)
+			if err != nil || !report.Wrote {
+				t.Fatalf("apply after interrupted vendor change wrote=%t, error=%v", report.Wrote, err)
 			}
 			assertVendorMigrationConverged(t, root, true)
 		})
 	}
 }
 
-func TestLegacyVendorRetirementIsReplannedUnderClaim(t *testing.T) {
+func TestLegacyVendorRetirementOnlyRunsUnderProjectClaim(t *testing.T) {
 	root := vendorMigrationFixture(t)
 	if _, err := runVendorMigration(root, false); err != nil {
 		t.Fatal(err)
@@ -49,24 +40,20 @@ func TestLegacyVendorRetirementIsReplannedUnderClaim(t *testing.T) {
 	if err := os.Chmod(filepath.Join(root, staged), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Both applies have planned the same retirement-only change. The rival
-	// commits it after this apply plans and before it takes the claim.
+	// The original apply has not yet taken the journal claim, but the rival
+	// cannot enter or retire this vendor tree while the project is claimed.
 	var rival migrate.MigrationReport
 	var rivalErr error
-	interleaved := false
 	realize.OnApplyClaim(t, func() {
-		if interleaved {
-			return
-		}
-		interleaved = true
 		rival, rivalErr = runVendorMigration(root, false)
 	})
 	report, err := runVendorMigration(root, false)
-	if !interleaved || rivalErr != nil || !rival.Wrote || !hasVendorNote(rival, legacyRetirementNote, staged) {
-		t.Fatalf("rival apply interleaved=%t wrote=%t notes=%+v error=%v", interleaved, rival.Wrote, rival.Notes, rivalErr)
+	var busy *realize.TransactionBusyError
+	if !errors.As(rivalErr, &busy) || rival.Wrote {
+		t.Fatalf("rival apply wrote=%t error=%v", rival.Wrote, rivalErr)
 	}
-	if err != nil || report.Wrote || hasVendorNote(report, legacyRetirementNote, staged) {
-		t.Fatalf("interleaved apply wrote=%t notes=%+v error=%v", report.Wrote, report.Notes, err)
+	if err != nil || !report.Wrote || !hasVendorNote(report, legacyRetirementNote, staged) {
+		t.Fatalf("apply wrote=%t notes=%+v error=%v", report.Wrote, report.Notes, err)
 	}
 	assertVendorPathExists(t, root, staged, false)
 	assertVendorMigrationConverged(t, root, false)

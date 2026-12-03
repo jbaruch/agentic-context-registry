@@ -71,7 +71,12 @@ func TestRealizationRejectsConcurrentDependencyStateChange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = NewService(noPackageLoader{}).ApplyStateFromWithVendorTrees(context.Background(), project, expected, expected, nil, nil)
+	claim, err := realize.ClaimProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claim.Close()
+	_, err = NewService(noPackageLoader{}).ApplyStateFromWithVendorTrees(context.Background(), claim, expected, expected, nil, nil)
 	var changed *ConcurrentStateChangeError
 	if !errors.As(err, &changed) {
 		t.Fatalf("state publication error = %v, want ConcurrentStateChangeError", err)

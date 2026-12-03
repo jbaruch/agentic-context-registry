@@ -32,13 +32,22 @@ func TestRealizationEnginePersistsLedgerThroughRegistryLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := realize.NewEngine().Run(root, current, []realize.Intent{intent}, realize.ModeApply, func(ledger realize.Ledger) error {
+	plan, err := realize.NewEngine().RunStateFiles(t.Context(), root, current, realize.Ledger{}, []realize.Intent{intent}, realize.ModeApply, func(ledger realize.Ledger) ([]realize.StateFile, error) {
 		encoded, err := realize.EncodeLedger(ledger)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		state.Lock.Realization = encoded
-		return WriteState(root, state)
+		_, data, err := MarshalState(state)
+		if err != nil {
+			return nil, err
+		}
+		file, _, err := realize.ReadStateFile(root, LockFilename)
+		if err != nil {
+			return nil, err
+		}
+		file.Content, file.Mode = data, 0o644
+		return []realize.StateFile{file}, nil
 	})
 	if err != nil || !plan.HasChanges() {
 		t.Fatalf("Run(apply) = %#v, %v", plan, err)
