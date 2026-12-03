@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/release"
 )
 
 func TestReleaseToolBindsNotesToTheExactTagObject(t *testing.T) {
@@ -43,6 +46,32 @@ func TestReleaseToolBindsNotesToTheExactTagObject(t *testing.T) {
 	git("tag", "-a", "v1.2.6", "--cleanup=verbatim", "-m", "acr v1.2.6\n\n \t\n")
 	git("tag", "-a", "v1.2.7", "HEAD^", "-m", "acr v1.2.7", "-m", "Notes for a different commit.")
 	git("tag", "-a", "v1.2.8/nested", "-m", "A different tag", "-m", "Notes for a different tag.")
+
+	t.Run("runGuard rejects missing notes before remote access", func(t *testing.T) {
+		var calls []string
+		remote := guardRemote{tagObject: git("rev-parse", "refs/tags/v1.2.5"), calls: &calls}
+
+		_, err := runGuard(t.Context(), []string{"--tag", "v1.2.5", "--commit", commit}, remote)
+		var refusal *release.Error
+		if !errors.As(err, &refusal) || refusal.Code != release.CodeReleaseNotes {
+			t.Errorf("runGuard error = %v, want %s", err, release.CodeReleaseNotes)
+		}
+		if len(calls) != 0 {
+			t.Errorf("remote calls = %v, want none", calls)
+		}
+	})
+
+	t.Run("runGuard checks the remote for an annotated tag with notes", func(t *testing.T) {
+		var calls []string
+		remote := guardRemote{tagObject: approvedObject, calls: &calls}
+		result, err := runGuard(t.Context(), []string{"--tag", "v1.2.3", "--commit", commit}, remote)
+		if err != nil || result.TagObjectSHA != approvedObject {
+			t.Errorf("runGuard = %+v, %v, want approved tag object %s", result, err, approvedObject)
+		}
+		if want := []string{"TagObject", "LookupRelease"}; !slices.Equal(calls, want) {
+			t.Errorf("remote calls = %v, want %v", calls, want)
+		}
+	})
 
 	for _, test := range []struct {
 		name   string
@@ -94,9 +123,13 @@ type guardRemote struct {
 	rejectingRemote
 	tagObject string
 	published bool
+	calls     *[]string
 }
 
 func (remote guardRemote) TagObject(context.Context, dependency.Repository, string) (string, bool, error) {
+	if remote.calls != nil {
+		*remote.calls = append(*remote.calls, "TagObject")
+	}
 	if remote.tagObject == "" {
 		panic("unexpected GitHub access before local tag validation")
 	}
@@ -104,6 +137,9 @@ func (remote guardRemote) TagObject(context.Context, dependency.Repository, stri
 }
 
 func (remote guardRemote) LookupRelease(context.Context, dependency.Repository, string) (dependency.Release, bool, error) {
+	if remote.calls != nil {
+		*remote.calls = append(*remote.calls, "LookupRelease")
+	}
 	return dependency.Release{}, remote.published, nil
 }
 
