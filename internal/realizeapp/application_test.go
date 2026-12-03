@@ -237,14 +237,17 @@ func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
 	t.Parallel()
 
 	t.Run("exact", func(t *testing.T) {
-		assertApplicationIncludesFromLinkedClaudeDirectory(t, "nested/child")
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "nested/child", "CLAUDE.md")
 	})
 	t.Run("case-only directory alias", func(t *testing.T) {
-		assertApplicationIncludesFromLinkedClaudeDirectory(t, "Nested/Child")
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "Nested/Child", "CLAUDE.md")
+	})
+	t.Run("mixed-case importer filename", func(t *testing.T) {
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "nested/child", "ClAuDe.md")
 	})
 }
 
-func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link string) {
+func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link, importerName string) {
 	t.Helper()
 
 	project, packageRoot, state, value := realizationFixture(t)
@@ -253,11 +256,12 @@ func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link strin
 	if err := dependency.WriteState(project, state); err != nil {
 		t.Fatal(err)
 	}
+	importer := "nested/child/" + importerName
 	unmanaged := map[string]string{
-		"nested/child/CLAUDE.md": "@../rules/style.md\n@notes.md\n",
-		"nested/child/notes.md":  "# Notes\n",
-		"nested/rules/style.md":  "# Real style\n@../../AGENTS.md\n",
-		"rules/style.md":         "# Different style at the lexical path\n",
+		importer:                "@../rules/style.md\n@notes.md\n",
+		"nested/child/notes.md": "# Notes\n",
+		"nested/rules/style.md": "# Real style\n@../../AGENTS.md\n",
+		"rules/style.md":        "# Different style at the lexical path\n",
 	}
 	for name, contents := range unmanaged {
 		writeFixture(t, filepath.Join(project, name), []byte(contents), 0o644)
@@ -269,6 +273,9 @@ func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link strin
 	if err := os.Symlink(link, filepath.Join(project, ".claude")); err != nil {
 		t.Fatal(err)
 	}
+	if importerName != "CLAUDE.md" {
+		requireApplicationCaseAlias(t, project, importer, ".claude/CLAUDE.md")
+	}
 
 	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 	// The linked importer must report a missing target in its real directory.
@@ -278,7 +285,7 @@ func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link strin
 	}
 	before := reverifyGuardTree(t, project)
 	if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitConflict ||
-		stdout != "" || !strings.Contains(stderr, "unresolved_include: nested/child/CLAUDE.md:1") ||
+		stdout != "" || !strings.Contains(stderr, "unresolved_include: "+importer+":1") ||
 		!strings.Contains(stderr, style) {
 		t.Fatalf("missing include exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
