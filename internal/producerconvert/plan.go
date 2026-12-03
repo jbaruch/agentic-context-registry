@@ -308,7 +308,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	// contract across all three agents.
 	files := map[string]string{}
 	inlineFiles := map[string]string{}
-	installed := ".tessl/plugins/" + plan.Report.SourcePackage + "/"
+	installed := legacyMount + "/" + plan.Report.SourcePackage + "/"
+	directories := directoryReferences{selected: selected, installed: installed, retained: plan.after}
+	if mappingErr == nil {
+		directories.skills, directories.published = original.Artifacts.Skills, published
+	}
 	addFile := func(name string, skillFile bool) {
 		target := path.Join(selected, name)
 		for _, spelling := range []string{name, target, installed + name} {
@@ -483,6 +487,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		case ".gitignore", "CHANGELOG.md", "README.md", "pyrightconfig.json":
 			checkoutData = state.Mode&0o111 == 0 && !slices.Contains(published, relative) && !slices.Contains(published, name)
 		}
+		// This exact-file alias exists only for a file shipped in a skill.
+		fixture := mappingErr == nil && files[installed+relative] == name &&
+			strings.HasPrefix(path.Base(name), "test_") && path.Ext(name) == ".py" && !notice
 		archives, notes, err := reviewed.changelogArchives(name, state.Content, checkoutData && relative == "CHANGELOG.md", plan.Report.SourceVersion)
 		if err != nil {
 			return plan, err
@@ -509,18 +516,25 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				return next, problems
 			}
 			checkoutIgnore := relative == ".gitignore" && checkoutData
-			var include sourceSpan
-			if relative == "pyrightconfig.json" && checkoutData {
-				var problem *sourceProblem
-				include, problem = checkPyrightInclude(content, selected, plan.after, roots)
-				if problem != nil {
-					problem.shift(len(header))
-					problems = append(problems, problem)
+			pyright := relative == "pyrightconfig.json" && checkoutData
+			var checked []sourceSpan
+			var edits []directoryEdit
+			var structuredProblem *sourceProblem
+			if pyright {
+				edits, checked, structuredProblem = directories.pyrightIncludes(content, roots)
+			} else if fixture && !isShellSource(name, content) {
+				edits, structuredProblem = directories.fixtureDirectories(content, files)
+				for _, edit := range edits {
+					checked = append(checked, edit.span)
 				}
+			}
+			if structuredProblem != nil {
+				structuredProblem.shift(len(header))
+				problems = append(problems, structuredProblem)
 			}
 			proposed := state
 			proposed.Content = content
-			instructions, problem := inspectInstructions(name, proposed, notice, selected == ".", checkoutIgnore, include)
+			instructions, problem := inspectInstructions(name, proposed, notice, selected == ".", checkoutIgnore, checked...)
 			if problem != nil {
 				problem.shift(len(header))
 				problems = append(problems, problem)
@@ -535,16 +549,31 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				}
 				return packageref.RewriteFiles(data, files, roots)
 			}
+			if fixture && len(edits) != 0 {
+				next, problem := rewriteFixtureDirectories(content, edits, files, roots)
+				if problem != nil {
+					problem.shift(len(header))
+					problems = append(problems, problem)
+				}
+				return next, problems
+			}
 			check := content
-			if include.end > 0 {
+			if pyright {
 				check = bytes.Clone(content)
-				mask(check[include.start:include.end])
+				for _, span := range checked {
+					mask(check[span.start:span.end])
+				}
+				if _, err := packageref.RewriteFiles(check, nil, roots); err != nil {
+					problems = append(problems, referenceProblem(err, len(header)))
+				}
+				next, _ := spliceDirectories(content, edits)
+				return next, problems
 			}
 			next, err := rewrite(check)
 			switch {
 			case err != nil:
 				problems = append(problems, referenceProblem(err, len(header)))
-			case include.end > 0 || checkoutIgnore:
+			case checkoutIgnore:
 				if !bytes.Equal(check, next) {
 					problems = append(problems, errors.New("owned reference in checkout configuration requires manual migration to preserve path semantics"))
 				}

@@ -1,0 +1,451 @@
+package producerconvert
+
+import (
+	"bytes"
+	"encoding/json/jsontext"
+	"io/fs"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
+)
+
+// Keep directory authority separate from the exact-file map. Only a successful
+// manifest mapping and its distribution inventory can populate this lookup.
+type directoryReferences struct {
+	selected, installed string
+	retained            tree
+	skills              []manifest.SkillArtifact
+	published           []string // sorted package-relative paths
+}
+
+// Name a single skill's complete tree or a materialized subdirectory. An
+// overlapping skill makes both the shared tree and an aggregate ambiguous,
+// even if byte-for-byte copies of some files would exist under both mounts.
+func (r directoryReferences) resolve(stem string) (relative, skillRoot, problem string) {
+	if stem == strings.TrimSuffix(r.installed, "/") {
+		return "", "", "Tessl package-wide installation root has no single skill destination"
+	}
+	relative, owned := strings.CutPrefix(stem, r.installed)
+	if !owned {
+		return "", "", "Tessl mount operand does not name the selected package's exact installation path"
+	}
+	if !literalDirectory(relative) || runtimeSemanticOperation([]byte(relative)) {
+		return "", "", "Tessl directory operand is not a supported static path"
+	}
+	for _, skill := range r.skills {
+		if strings.HasPrefix(skill.Path, relative+"/") {
+			return "", "", "Tessl directory operand aggregates a declared skill without an equivalent mount"
+		}
+		if relative == skill.Path || strings.HasPrefix(relative, skill.Path+"/") {
+			if skillRoot != "" {
+				return "", "", "Tessl directory operand has more than one declared skill owner"
+			}
+			skillRoot = skill.Path
+		}
+	}
+	prefix := relative + "/"
+	i, _ := slices.BinarySearch(r.published, prefix)
+	if skillRoot == "" || i == len(r.published) || !strings.HasPrefix(r.published[i], prefix) {
+		return "", "", "Tessl directory operand does not identify a single skill directory with published content"
+	}
+	for dir := path.Join(r.selected, relative); dir != r.selected; dir = path.Dir(dir) {
+		if state := r.retained[dir]; !state.Directory || state.Link != "" {
+			return "", "", "Tessl directory operand has no regular checkout directory destination"
+		}
+	}
+	return relative, skillRoot, ""
+}
+
+var staticDirectoryPath = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+var pyrightGlobPath = regexp.MustCompile(`^[A-Za-z0-9._/*?-]+$`)
+
+func literalDirectory(value string) bool {
+	return value != "." && fs.ValidPath(value) && staticDirectoryPath.MatchString(value)
+}
+
+// Split before the first glob component, leaving the suffix opaque to the
+// lookup. Pyright, not the conversion inventory, evaluates the pattern.
+func directoryStem(value string) (stem string, valid bool) {
+	literal := strings.TrimSuffix(value, "/")
+	if at := strings.IndexAny(value, "*?"); at >= 0 {
+		slash := strings.LastIndexByte(value[:at], '/')
+		if slash < 0 || !pyrightGlobPath.MatchString(literal) || !fs.ValidPath(literal) || checkoutGlobParts(literal) == nil {
+			return "", false
+		}
+		literal = value[:slash]
+	}
+	return literal, literalDirectory(literal)
+}
+
+type directoryEdit struct {
+	span      sourceSpan
+	value     string
+	skillRoot string // populated only for native fixture operands
+}
+
+// Check coordinates always refer to the original image. For shipped fixtures,
+// the output ranges preserve the proof across ordinary exact-file rewriting.
+func spliceDirectories(data []byte, edits []directoryEdit) ([]byte, []packageref.MarkdownRange) {
+	if len(edits) == 0 {
+		return data, nil
+	}
+	var out bytes.Buffer
+	var ranges []packageref.MarkdownRange
+	last := 0
+	for _, edit := range edits {
+		out.Write(data[last:edit.span.start])
+		start := out.Len()
+		out.WriteString(edit.value)
+		ranges = append(ranges, packageref.MarkdownRange{Start: start, End: out.Len(), Kind: packageref.MarkdownOpaque})
+		last = edit.span.end
+	}
+	out.Write(data[last:])
+	return out.Bytes(), ranges
+}
+
+func rewriteFixtureDirectories(data []byte, edits []directoryEdit, files map[string]string, roots []string) ([]byte, *sourceProblem) {
+	var opaque []packageref.MarkdownRange
+	for _, edit := range edits {
+		opaque = append(opaque, packageref.MarkdownRange{Start: edit.span.start, End: edit.span.end, Kind: packageref.MarkdownOpaque})
+	}
+	exact, err := packageref.RewriteMarkdownFiles(data, files, roots, opaque, nil)
+	if err != nil {
+		return nil, referenceProblem(err, 0)
+	}
+	revised, opaque := spliceDirectories(data, edits)
+	if bytes.Equal(data, exact) {
+		return revised, nil
+	}
+	// Exact-file edits may change the length of preceding lines. Repeat the
+	// scan on the revised image rather than applying stale source offsets.
+	next, err := packageref.RewriteMarkdownFiles(revised, files, roots, opaque, nil)
+	if err != nil {
+		return nil, directoryProblem("fixture rewrite changes the surrounding reference boundaries", edits[0].span)
+	}
+	return next, nil
+}
+
+func directoryProblem(reason string, span sourceSpan) *sourceProblem {
+	return &sourceProblem{reason: reason + "; review the operand and provide its intended checkout or native path", spans: []sourceSpan{span}}
+}
+
+// The document must be an unambiguous JSON object. Locate top-level include
+// elements through the decoder, never by matching their text elsewhere.
+func (r directoryReferences) pyrightIncludes(data []byte, roots []string) (edits []directoryEdit, checked []sourceSpan, problem *sourceProblem) {
+	d := jsontext.NewDecoder(bytes.NewReader(data))
+	if d.PeekKind() != '{' {
+		return nil, nil, nil
+	}
+	if !jsontext.Value(data).IsValid() {
+		// Detect mount operands even if JSON escapes hide them from the raw
+		// check. No duplicate-key document can authorize an edit.
+		if jsontext.Value(data).IsValid(jsontext.AllowDuplicateNames(true)) {
+			problem = configStringProblems(problem, data, 0, true, func(raw []byte, value string) string {
+				if namesLegacyMount(value) || namesLegacyMountGlob(value) {
+					return "duplicate JSON members make the Tessl mount operand ambiguous"
+				}
+				return ""
+			})
+		}
+		return nil, nil, problem // The original raw checks still apply.
+	}
+	// IsValid proved all the reads below, including uniqueness of object keys.
+	_, _ = d.ReadToken()
+	for d.PeekKind() != '}' {
+		keyStart := jsonTokenStart(data, int(d.InputOffset()))
+		key, _ := d.ReadToken()
+		if key.String() != "include" || d.PeekKind() != '[' {
+			problem = escapedConfigReferences(problem, data[keyStart:int(d.InputOffset())], keyStart, roots)
+			value, _ := d.ReadValue()
+			base := int(d.InputOffset()) - len(value)
+			problem = escapedConfigReferences(problem, value, base, roots)
+			continue
+		}
+		_, _ = d.ReadToken()
+		for d.PeekKind() != ']' {
+			kind := d.PeekKind()
+			if kind != '"' {
+				value, _ := d.ReadValue()
+				problem = escapedConfigReferences(problem, value, int(d.InputOffset())-len(value), roots)
+				continue
+			}
+			raw, _ := d.ReadValue()
+			span := sourceSpan{int(d.InputOffset()) - len(raw), int(d.InputOffset())}
+			token := jsontext.NewDecoder(bytes.NewReader(raw))
+			entry, _ := token.ReadToken()
+			value := entry.String()
+			local := strings.TrimPrefix(value, "./")
+			stem, validStem := directoryStem(local)
+			literalMount := namesLegacyMount(value)
+			if literalMount || namesLegacyMountGlob(value) {
+				reason := "Tessl include glob may select a mount without naming its exact installation path"
+				if literalMount {
+					reason = "Tessl include operand is not a static directory with a supported glob suffix"
+					if validStem && !runtimeSemanticOperation([]byte(local)) {
+						_, _, reason = r.resolve(stem)
+					}
+				}
+				if reason != "" {
+					if strings.HasPrefix(local, r.installed) {
+						reason = "owned reference: " + reason
+					}
+					problem = addDirectoryProblem(problem, reason, span)
+				} else {
+					// The target uses this configuration's own directory as its
+					// base. Delete just the decoded mount prefix, retaining the
+					// original path and glob bytes, even JSON escapes.
+					start := jsonASCIIEnd(raw, len(value)-len(local))
+					end := jsonASCIIEnd(raw, len(value)-len(local)+len(r.installed))
+					edits = append(edits, directoryEdit{span: sourceSpan{span.start + start, span.start + end}})
+				}
+				checked = append(checked, span)
+				continue
+			}
+			// Preserve the existing checkout-relative include contract. For
+			// a glob or trailing slash, check the literal directory, not matches.
+			first, _, _ := strings.Cut(local, "/")
+			if first != ".tessl" && first != ".tessl-plugin" {
+				if state, ok := r.retained[path.Join(r.selected, local)]; ok && state.Link == "" &&
+					fs.ValidPath(local) && !strings.ContainsAny(local, `*?[\`) {
+					checked = append(checked, span)
+					continue
+				}
+				if validStem && stem != local {
+					if state := r.retained[path.Join(r.selected, stem)]; state.Directory && state.Link == "" {
+						checked = append(checked, span)
+						continue
+					}
+				}
+			}
+			problem = escapedConfigReferences(problem, raw, span.start, roots)
+		}
+		_, _ = d.ReadToken()
+	}
+	return edits, checked, problem
+}
+
+func addDirectoryProblem(problem *sourceProblem, reason string, span sourceSpan) *sourceProblem {
+	if problem == nil {
+		return directoryProblem(reason, span)
+	}
+	problem.laterSpans = append(problem.laterSpans, span)
+	return problem
+}
+
+// The raw scanner still checks ordinary text. Check escaped JSON strings too,
+// so escaping the spelling cannot hide a reference outside the supported slot.
+func escapedConfigReferences(problem *sourceProblem, value []byte, base int, roots []string) *sourceProblem {
+	if !bytes.ContainsRune(value, '\\') {
+		return problem
+	}
+	return configStringProblems(problem, value, base, false, func(raw []byte, value string) string {
+		if !bytes.ContainsRune(raw, '\\') {
+			return ""
+		}
+		decoded := []byte(value)
+		if _, err := packageref.RewriteFiles(decoded, nil, roots); err != nil || runtimeSemanticOperation(decoded) {
+			return "escaped Tessl or owned reference is outside a supported Pyright include operand"
+		}
+		return ""
+	})
+}
+
+// The caller has already validated the input with the same decoder options.
+func configStringProblems(problem *sourceProblem, value []byte, base int, duplicates bool, check func([]byte, string) string) *sourceProblem {
+	d := jsontext.NewDecoder(bytes.NewReader(value), jsontext.AllowDuplicateNames(duplicates))
+	for d.PeekKind() != 0 {
+		start := jsonTokenStart(value, int(d.InputOffset()))
+		token, _ := d.ReadToken()
+		if token.Kind() != '"' {
+			continue
+		}
+		end := int(d.InputOffset())
+		if reason := check(value[start:end], token.String()); reason != "" {
+			problem = addDirectoryProblem(problem, reason, sourceSpan{base + start, base + end})
+		}
+	}
+	return problem
+}
+
+func jsonTokenStart(data []byte, i int) int {
+	return len(data) - len(bytes.TrimLeft(data[i:], " \t\r\n,:"))
+}
+
+// Called only for a validated string and a prefix known to decode as ASCII.
+func jsonASCIIEnd(raw []byte, count int) int {
+	i := 1 // opening quote
+	for range count {
+		if raw[i] == '\\' {
+			i++
+			if raw[i] == 'u' {
+				i += 4
+			}
+		}
+		i++
+	}
+	return i
+}
+
+var pythonAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*`)
+
+const pythonQuotedString = `"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'`
+
+var pythonString = regexp.MustCompile(`^(` + pythonQuotedString + `)[ \t]*(?:#.*)?$`)
+var pythonExpressionTokens = regexp.MustCompile(pythonQuotedString + `|#[^\r\n]*`)
+
+// Decode only simple escapes and bounded numeric escapes in an ordinary
+// single-line Python string. This is for refusal, never for rewriting. Do not
+// evaluate expressions, interpret prefixes, or resolve Unicode names.
+func decodePythonString(body string) (string, bool) {
+	var decoded strings.Builder
+	for {
+		before, tail, escaped := strings.Cut(body, "\\")
+		decoded.WriteString(before)
+		if !escaped {
+			return decoded.String(), true
+		}
+		if tail == "" {
+			return "", false
+		}
+		const simple = "\\'\"abfnrtv"
+		const values = "\\'\"\a\b\f\n\r\t\v"
+		if i := strings.IndexByte(simple, tail[0]); i >= 0 {
+			decoded.WriteByte(values[i])
+			body = tail[1:]
+			continue
+		}
+		digits, base := 0, 16
+		switch tail[0] {
+		case 'x':
+			digits = 2
+		case 'u':
+			digits = 4
+		case 'U':
+			digits = 8
+		default:
+			base = 8
+			for digits < len(tail) && digits < 3 && tail[digits] >= '0' && tail[digits] <= '7' {
+				digits++
+			}
+		}
+		if base == 16 {
+			tail = tail[1:]
+		}
+		if digits == 0 || len(tail) < digits {
+			return "", false
+		}
+		code, err := strconv.ParseUint(tail[:digits], base, 32)
+		if err != nil || !utf8.ValidRune(rune(code)) {
+			return "", false
+		}
+		decoded.WriteRune(rune(code))
+		body = tail[digits:]
+	}
+}
+
+// Only the leading block of top-level, single-line literal assignments is
+// proven. An unknown statement ends the proof rather than guessing whether a
+// later line is inside a string, continuation or computed expression.
+func (r directoryReferences) fixtureDirectories(data []byte, exact map[string]string) (edits []directoryEdit, problem *sourceProblem) {
+	if standaloneCR(data) >= 0 {
+		return nil, nil
+	}
+	lineStart := 0
+	for raw := range bytes.SplitSeq(data, []byte("\n")) {
+		offset := lineStart
+		lineStart += len(raw) + 1
+		line := bytes.TrimSuffix(raw, []byte("\r"))
+		trimmed := bytes.TrimLeft(line, " \t")
+		if len(trimmed) == 0 || trimmed[0] == '#' {
+			continue
+		}
+		head := pythonAssignment.FindIndex(line)
+		if head == nil {
+			break
+		}
+		rhs := line[head[1]:]
+		match := pythonString.FindSubmatchIndex(rhs)
+		if match == nil {
+			// Do not transform prefixed, concatenated, or computed strings,
+			// including a foreign mount the exact-file scanner does not own.
+			for _, token := range pythonExpressionTokens.FindAllIndex(rhs, -1) {
+				if rhs[token[0]] == '#' {
+					break
+				}
+				value := string(rhs[token[0]+1 : token[1]-1])
+				if namesLegacyMount(value) && exact[value] == "" {
+					start := offset + head[1] + token[0]
+					end := offset + head[1] + token[1]
+					problem = addDirectoryProblem(problem, "Tessl fixture mount is not a complete supported quoted assignment", sourceSpan{start, end})
+					break
+				}
+			}
+			break
+		}
+		start, end := match[2]+1, match[3]-1
+		value := string(rhs[start:end])
+		span := sourceSpan{offset + head[1] + start, offset + head[1] + end}
+		if strings.ContainsRune(value, '\\') {
+			decoded, ok := decodePythonString(value)
+			if namesLegacyMount(value) || (ok && namesLegacyMount(decoded)) {
+				problem = addDirectoryProblem(problem, "escaped Tessl fixture mount requires review before rewriting", span)
+			}
+			// The complete token proves the next line's boundary even when
+			// its value cannot be decoded. This operand never gets an edit.
+			continue
+		}
+		if !namesLegacyMount(value) || exact[value] != "" {
+			continue
+		}
+		local := strings.TrimPrefix(value, "./")
+		stem := strings.TrimSuffix(local, "/")
+		relative, skillRoot, reason := r.resolve(stem)
+		if reason != "" {
+			problem = addDirectoryProblem(problem, reason, span)
+			continue
+		}
+		target := path.Join(r.selected, relative)
+		if relative == skillRoot || strings.HasSuffix(local, "/") {
+			target += "/"
+		}
+		if !literalDirectory(strings.TrimSuffix(target, "/")) {
+			problem = addDirectoryProblem(problem, "fixture destination cannot be represented as a supported static path", span)
+			continue
+		}
+		edits = append(edits, directoryEdit{span: span, value: target, skillRoot: path.Join(r.selected, skillRoot)})
+	}
+	return edits, r.proveNativeDirectories(data, edits, problem)
+}
+
+// Check quote/assignment boundaries in the whole fixture, including preceding
+// comments. A marker of equal length lets us check the exact operand offset
+// even when other native references are present in the document.
+func (r directoryReferences) proveNativeDirectories(data []byte, edits []directoryEdit, problem *sourceProblem) *sourceProblem {
+	if len(edits) == 0 {
+		return problem
+	}
+	var refs packageref.SkillReferences
+	for _, skill := range r.skills {
+		source := path.Join(r.selected, skill.Path)
+		refs.Rebases = append(refs.Rebases, packageref.SkillRebase{SourceRoot: source, NativeRoot: strings.Repeat("~", len(source))})
+	}
+	sort.SliceStable(refs.Rebases, func(i, j int) bool {
+		return len(refs.Rebases[i].SourceRoot) > len(refs.Rebases[j].SourceRoot)
+	})
+	revised, bounds := spliceDirectories(data, edits)
+	native := packageref.RebasePackageReferences(revised, refs)
+	for i, edit := range edits {
+		marker := strings.Repeat("~", len(edit.skillRoot)) + strings.TrimPrefix(edit.value, edit.skillRoot)
+		if string(native[bounds[i].Start:bounds[i].End]) != marker {
+			problem = addDirectoryProblem(problem, "fixture assignment does not have a native rebasing boundary", edit.span)
+		}
+	}
+	return problem
+}
