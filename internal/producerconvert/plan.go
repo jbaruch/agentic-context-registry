@@ -460,6 +460,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 		}
 	}
+	var automaticChangelog string
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
 		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || rootIgnoreMetadata(name, state) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
@@ -490,12 +491,26 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		// This exact-file alias exists only for a file shipped in a skill.
 		fixture := mappingErr == nil && files[installed+relative] == name &&
 			strings.HasPrefix(path.Base(name), "test_") && path.Ext(name) == ".py" && !notice
-		archives, notes, err := reviewed.changelogArchives(name, state.Content, checkoutData && relative == "CHANGELOG.md", plan.Report.SourceVersion)
+		changelogEligible := checkoutData && relative == "CHANGELOG.md" && state.Link == ""
+		archives, notes, err := reviewed.changelogArchives(name, state.Content, changelogEligible, plan.Report.SourceVersion)
 		if err != nil {
 			return plan, err
 		}
 		plan.Report.Notes = append(plan.Report.Notes, notes...)
-		inspect := func(content []byte, archived []sourceSpan) ([]byte, []error) {
+		var changelog changelogConversion
+		var automatic []automaticArchive
+		if changelogEligible {
+			changelog = changelogConversion{plan.Report.SourceVersion, installed, files, inlineFiles, plan.changelogCheckoutPaths(), roots}
+			automatic = changelog.automaticArchives(state.Content, reviewed, archives)
+		}
+		inspect := func(content []byte, archived []reviewedChangelogArchive, records []automaticArchive) ([]byte, bool, []error) {
+			if changelogEligible {
+				next, automatic, err := changelog.rewrite(content, archived, records)
+				if err != nil {
+					return nil, false, []error{err}
+				}
+				return next, automatic, nil
+			}
 			var problems []error
 			var header, prefix []byte
 			if globs, declared := declaredRules[name]; declared {
@@ -507,13 +522,6 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					}
 					prefix = scope
 				}
-			}
-			if relative == "CHANGELOG.md" && checkoutData {
-				next, err := plan.rewriteChangelog(content, files, roots, inlineFiles, archived)
-				if err != nil {
-					problems = append(problems, err)
-				}
-				return next, problems
 			}
 			checkoutIgnore := relative == ".gitignore" && checkoutData
 			pyright := relative == "pyrightconfig.json" && checkoutData
@@ -555,7 +563,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					problem.shift(len(header))
 					problems = append(problems, problem)
 				}
-				return next, problems
+				return next, false, problems
 			}
 			check := content
 			if pyright {
@@ -567,7 +575,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					problems = append(problems, referenceProblem(err, len(header)))
 				}
 				next, _ := spliceDirectories(content, edits)
-				return next, problems
+				return next, false, problems
 			}
 			next, err := rewrite(check)
 			switch {
@@ -586,13 +594,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					problems = append(problems, referenceProblem(err, len(header)))
 				}
 			}
-			return slices.Concat(header, prefix, next), problems
+			return slices.Concat(header, prefix, next), false, problems
 		}
-		next, problems := inspect(content, archives)
+		next, autoArchived, problems := inspect(content, archives, automatic)
 		if len(problems) != 0 {
 			var originalSpans []sourceSpan
 			if ok {
-				_, originalProblems := inspect(state.Content, nil)
+				_, _, originalProblems := inspect(state.Content, nil, nil)
 				for _, err := range originalProblems {
 					var problem *sourceProblem
 					if errors.As(err, &problem) && problem.restriction == "" {
@@ -621,6 +629,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				continue
 			}
 			plan.change(name, next, state.Mode)
+			if autoArchived {
+				automaticChangelog = name
+				for _, record := range automatic {
+					plan.Report.Notes = append(plan.Report.Notes, fmt.Sprintf("Archived historical Tessl record at %s:%d.", name, record.originalLine))
+				}
+			}
 		}
 	}
 	for _, hook := range value.Artifacts.Hooks {
@@ -727,7 +741,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	for i := range plan.Report.Changes {
 		change := &plan.Report.Changes[i]
-		if _, reviewed := replacements[change.Path]; reviewed {
+		if _, reviewed := replacements[change.Path]; reviewed || change.Path == automaticChangelog {
 			change.Before, change.After, change.Diff, change.Redacted = "", "", "", true
 		}
 	}

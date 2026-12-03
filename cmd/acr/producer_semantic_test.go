@@ -304,7 +304,7 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 			t.Fatal("preview exposed replacement or protected file content")
 		}
 	}
-	if !strings.Contains(text, "Reviewed replacement content omitted.") || !strings.Contains(preview, `"redacted":true`) {
+	if !strings.Contains(text, "Change content omitted.") || !strings.Contains(preview, `"redacted":true`) {
 		t.Fatal("preview did not mark redaction")
 	}
 	assertTreeUnchanged(t, before, source, "redacted dry run")
