@@ -103,12 +103,13 @@ func assertStaleHookConflict(t *testing.T, err error) {
 
 func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 	for _, tc := range []struct {
-		name                                    string
-		obstructed, syncFailure, replaceReceipt bool
+		name                                                       string
+		obstructed, syncFailure, replaceReceipt, checkpointFailure bool
 	}{
 		{name: "immediate"},
 		{name: "retained-journal", obstructed: true},
 		{name: "retained-durability-gate", syncFailure: true},
+		{name: "retained-unrecorded-checkpoint", checkpointFailure: true},
 		{name: "independent-receipt", replaceReceipt: true},
 		{name: "independent-receipt-during-recovery", obstructed: true, replaceReceipt: true},
 	} {
@@ -176,7 +177,7 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var restoreSync func()
+			var restoreSync, restoreCheckpointWrite func()
 			t.Cleanup(realize.FailVendorCleanupSync(func() error {
 				assertVendorPathExists(t, root, staleCursorHook, false)
 				assertVendorPathExists(t, root, vendor, false)
@@ -196,6 +197,10 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 					restoreSync = realize.FailRollbackParentSync("hooks")
 					t.Cleanup(restoreSync)
 				}
+				if tc.checkpointFailure {
+					restoreCheckpointWrite = realize.FailRollbackCheckpointWrite()
+					t.Cleanup(restoreCheckpointWrite)
+				}
 				return syscall.EIO
 			}))
 			_, err = run(false)
@@ -203,6 +208,31 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 				t.Fatalf("migration with cleanup sync failure = %v, want EIO", err)
 			}
 			var incomplete *realize.IncompleteRecoveryError
+			if tc.checkpointFailure {
+				if !errors.As(err, &incomplete) || !errors.Is(incomplete.RecoveryErr, syscall.EIO) ||
+					!strings.Contains(incomplete.RecoveryErr.Error(), "record restored generation") || readState(staleCursorHook) != before[staleCursorHook] {
+					t.Fatalf("expected restored hook with an unrecorded generation: %v", err)
+				}
+				restoreCheckpointWrite()
+				journal := filepath.Join(incomplete.JournalDir, "manifest.json")
+				unchanged := map[string]fileState{staleCursorHook: readState(staleCursorHook), receipt: readState(receipt), journal: readState(journal)}
+				for range 2 {
+					rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), root)
+					if rolledBack || err == nil || !strings.Contains(err.Error(), "cannot verify restored file identity") ||
+						!strings.Contains(err.Error(), staleCursorHook) || !strings.Contains(err.Error(), incomplete.JournalDir) {
+						t.Fatalf("recovery without a recorded generation: rolledBack=%t, err=%v", rolledBack, err)
+					}
+				}
+				if report, err := run(true); report.Wrote || err == nil || !strings.Contains(err.Error(), "pending_transaction") {
+					t.Fatalf("dry run with retained checkpoint: wrote=%t, err=%v", report.Wrote, err)
+				}
+				for name, state := range unchanged {
+					if readState(name) != state {
+						t.Errorf("recovery or dry run changed %s", name)
+					}
+				}
+				return
+			}
 			if tc.obstructed || tc.syncFailure {
 				if !errors.As(err, &incomplete) {
 					t.Fatalf("migration with blocked restoration = %v, want retained rollback", err)

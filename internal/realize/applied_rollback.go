@@ -106,18 +106,21 @@ func restoreAppliedReceipt(owner *transactionClaim, journal *os.Root, manifest j
 		if checkout, ok := appliedCheckout(root); !ok || checkout != receipt.Checkout {
 			return nil
 		}
-		matched := false
+		matched := 0
 		for i, previous := range receipt.Files {
 			if stamp, ok := proof.Targets[previous.Path]; ok {
 				live, ok := statAppliedFile(root, previous.Path)
-				if ok && live.generation() == stamp {
-					receipt.Files[i] = live
-					matched = true
+				if !ok || live.generation() != stamp {
+					// A file rename can succeed before the journal records its
+					// new generation. Matching bytes cannot recover that proof.
+					return fmt.Errorf("cannot verify restored file identity for %q; keep the file, receipt, and rollback journal intact and seek recovery assistance", previous.Path)
 				}
+				receipt.Files[i] = live
+				matched++
 			}
 		}
-		if !matched {
-			return nil // Never invent a new binding for an unproven file generation.
+		if matched != len(proof.Targets) {
+			return errors.New("the previous receipt is missing required rollback bindings; keep the receipt and rollback journal intact and seek recovery assistance")
 		}
 		data, err = json.MarshalIndent(receipt, "", "  ")
 		if err != nil {
