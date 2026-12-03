@@ -270,7 +270,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		}{
 			OK:      false,
 			Command: command,
-			Result:  result.Value,
+			Result:  valueWithNotices(result.Value, result.Notices),
 		}
 		envelope.Error.Code = err.Code
 		envelope.Error.Message = err.Message

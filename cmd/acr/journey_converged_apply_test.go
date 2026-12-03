@@ -237,22 +237,22 @@ artifacts:
 			github.mutex.Unlock()
 			t.Setenv("ACR_STATE_HOME", filepath.Join(t.TempDir(), "absent"))
 			baseline := project.run(1, jsonRun...)
+			baselineText := project.run(1, dryRun...)
 			failure := journeyError(t, baseline.stderr)
 			message, _ := failure["message"].(string)
 			if failure["code"] != wantCode || !strings.Contains(message, "not found or is inaccessible") {
 				t.Fatalf("ordinary cache miss error = %v, want %s from the archive 404", failure, wantCode)
 			}
+			if _, ok := journeyEnvelope(t, baseline.stderr)["result"]; ok || baseline.stdout != "" ||
+				baselineText.stdout != "" || baselineText.stderr != "acr "+command+": "+message+"\n" {
+				t.Fatalf("unexpected output for an ordinary cache miss: JSON=%q text=%q", baseline.stderr, baselineText.stderr)
+			}
 
 			t.Setenv("ACR_STATE_HOME", badState)
 			failed := project.run(1, jsonRun...)
-			journeyError(t, failed.stderr)
-			if failed.stdout != "" || failed.stderr != baseline.stderr {
-				t.Fatalf("unusable cache changed the JSON error output: stdout=%q stderr=%q, want stderr=%q", failed.stdout, failed.stderr, baseline.stderr)
-			}
+			notice := assertCacheNoticeOnError(t, baseline, failed, badState)
 			text := project.run(1, dryRun...)
-			if strings.Count(text.stderr, "package_archive_cache_unavailable:") != 1 ||
-				!strings.Contains(text.stderr, "set ACR_STATE_HOME") || !strings.Contains(text.stderr, "not found or is inaccessible") ||
-				strings.Contains(text.stderr, badState) {
+			if text.stdout != "" || text.stderr != "package_archive_cache_unavailable: "+notice+"\n"+baselineText.stderr {
 				t.Fatalf("text failure did not report the sanitized warning and the original 404: %q", text.stderr)
 			}
 
@@ -282,12 +282,34 @@ artifacts:
 				}
 				t.Setenv("ACR_STATE_HOME", badState)
 				withWarning := project.run(4, finalize...)
-				if withWarning.stdout != ordinary.stdout || withWarning.stderr != ordinary.stderr {
-					t.Fatal("cache warning changed the finalization refusal or its report")
-				}
+				assertCacheNoticeOnError(t, ordinary, withWarning, badState)
 			}
 		})
 	}
+}
+
+func assertCacheNoticeOnError(t *testing.T, ordinary, warned journeyRun, privatePath string) string {
+	t.Helper()
+	got := journeyEnvelope(t, warned.stderr)
+	result, _ := got["result"].(map[string]any)
+	notices, _ := result["notices"].([]any)
+	if len(notices) != 1 {
+		t.Fatalf("want one cache notice in the error envelope, got %v", got)
+	}
+	notice, _ := notices[0].(map[string]any)
+	message, _ := notice["message"].(string)
+	if notice["code"] != "package_archive_cache_unavailable" || !strings.Contains(message, "set ACR_STATE_HOME") || strings.Contains(warned.stderr, privatePath) {
+		t.Fatalf("want a sanitized, actionable cache notice, got %v", notice)
+	}
+	want := journeyEnvelope(t, ordinary.stderr)
+	delete(result, "notices")
+	if len(result) == 0 && want["result"] == nil {
+		delete(got, "result")
+	}
+	if warned.stdout != "" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("cache warning changed the original error output: stdout=%q envelope=%v, want %v", warned.stdout, got, want)
+	}
+	return message
 }
 
 func TestApplyHandlesStagingResidueAndReceiptDrift(t *testing.T) {
