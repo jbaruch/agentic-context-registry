@@ -18,6 +18,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 const maxArchiveBytes = 100 << 20
@@ -27,7 +28,7 @@ var (
 	vendorSourcePattern = regexp.MustCompile(`^vendor:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$`)
 	pluginSlugPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	commitPattern       = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
-	fullCommitPattern   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	fullCommitPattern   = packageref.FullCommit
 	contentHashPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
@@ -35,9 +36,10 @@ var (
 type Scheme string
 
 const (
-	SchemeGitHub Scheme = "github"
-	SchemeVendor Scheme = "vendor"
-	SchemeNPM    Scheme = "npm"
+	SchemeGitHub   Scheme = "github"
+	SchemeVendor   Scheme = "vendor"
+	SchemeNPM      Scheme = "npm"
+	SchemeSkillsSH Scheme = "skills-sh"
 )
 
 // Repository is a parsed canonical github:owner/name source.
@@ -117,10 +119,13 @@ type SourceSchemeError struct {
 
 func (err *SourceSchemeError) Error() string {
 	if scheme, _, found := strings.Cut(err.Source, ":"); found && scheme != "github" && scheme != "vendor" {
+		if scheme == "skills-sh" {
+			return fmt.Sprintf("invalid skills-sh source %s; use skills-sh:owner/repository#slug with lowercase canonical names", cli.DiagnosticToken(err.Source))
+		}
 		if scheme == "npm" {
 			return fmt.Sprintf("invalid npm source %s; use npm:scope/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 		}
-		return fmt.Sprintf("unsupported source scheme %s; use github:owner/repository, npm:scope/package, or vendor:workspace/package", cli.DiagnosticToken(scheme))
+		return fmt.Sprintf("unsupported source scheme %s; use github:owner/repository, npm:scope/package, skills-sh:owner/repository#slug, or vendor:workspace/package", cli.DiagnosticToken(scheme))
 	}
 	return fmt.Sprintf("invalid source %s; use github:owner/repository or vendor:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 }
@@ -130,6 +135,9 @@ func (err *SourceSchemeError) Error() string {
 func SourceScheme(source string) (Scheme, error) {
 	if _, _, err := parseGitHubSource(source); err == nil {
 		return SchemeGitHub, nil
+	}
+	if packageref.SkillsSHSource.MatchString(source) {
+		return SchemeSkillsSH, nil
 	}
 	if vendorSourcePattern.MatchString(source) {
 		return SchemeVendor, nil
@@ -529,18 +537,8 @@ func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins m
 	downloadClient := *client.httpClient
 	configuredRedirect := downloadClient.CheckRedirect
 	downloadClient.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-		if len(via) == 0 {
-			return fmt.Errorf("refuse GitHub %s redirect without an originating request", resource)
-		}
-		if len(via) >= 10 {
-			return fmt.Errorf("stop after 10 GitHub %s redirects", resource)
-		}
-		origin := urlOrigin(request.URL)
-		previousOrigin := urlOrigin(via[len(via)-1].URL)
-		if origin != previousOrigin {
-			if _, trusted := trustedOrigins[origin]; !trusted {
-				return fmt.Errorf("refuse GitHub %s redirect from %s to untrusted origin %s", resource, previousOrigin, origin)
-			}
+		if err := checkGitHubRedirect(request, via, resource, trustedOrigins); err != nil {
+			return err
 		}
 		if configuredRedirect != nil {
 			if err := configuredRedirect(request, via); err != nil {
@@ -560,6 +558,23 @@ func (client *GitHubClient) redirectHTTPClient(resource string, trustedOrigins m
 		return nil
 	}
 	return &downloadClient
+}
+
+func checkGitHubRedirect(request *http.Request, via []*http.Request, resource string, trustedOrigins map[string]struct{}) error {
+	if len(via) == 0 {
+		return fmt.Errorf("refuse GitHub %s redirect without an originating request", resource)
+	}
+	if len(via) >= 10 {
+		return fmt.Errorf("stop after 10 GitHub %s redirects", resource)
+	}
+	origin := urlOrigin(request.URL)
+	previousOrigin := urlOrigin(via[len(via)-1].URL)
+	if origin != previousOrigin {
+		if _, trusted := trustedOrigins[origin]; !trusted {
+			return fmt.Errorf("refuse GitHub %s redirect from %s to untrusted origin %s", resource, previousOrigin, origin)
+		}
+	}
+	return nil
 }
 
 func urlOrigin(location *url.URL) string {
@@ -662,15 +677,18 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 		}
 	}
-	// GitHub documents that a secondary rate limit may answer 403 without
-	// rate-limit headers, identifying itself only by its error message.
-	rateLimited := response.StatusCode == http.StatusTooManyRequests ||
-		(response.StatusCode == http.StatusForbidden && (response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "" ||
-			strings.Contains(strings.ToLower(payload.Message), "secondary rate limit")))
 	return &RemoteError{
 		StatusCode: response.StatusCode,
-		Err:        &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: rateLimited},
+		Err:        &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)},
 	}
+}
+
+func gitHubRateLimited(response *http.Response, message string) bool {
+	// GitHub documents that a secondary rate limit may answer 403 without
+	// rate-limit headers, identifying itself only by its error message.
+	return response.StatusCode == http.StatusTooManyRequests ||
+		(response.StatusCode == http.StatusForbidden && (response.Header.Get("X-RateLimit-Remaining") == "0" || response.Header.Get("Retry-After") != "" ||
+			strings.Contains(strings.ToLower(message), "secondary rate limit")))
 }
 
 func discoverGitHubToken(ctx context.Context) string {

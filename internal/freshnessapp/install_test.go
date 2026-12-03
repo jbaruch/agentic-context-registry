@@ -53,14 +53,13 @@ func (github *heldGitHub) DownloadReleaseAsset(context.Context, dependency.Repos
 }
 
 type fakeReconciler struct {
-	calls  int
-	dryRun bool
-	err    error
+	calls int
+	err   error
 }
 
-func (reconciler *fakeReconciler) Reconcile(_ context.Context, _ string, dryRun bool) (dependency.ChangeResult, error) {
+func (reconciler *fakeReconciler) ReconcileForFreshness(_ context.Context, _ string, _ func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error) {
 	reconciler.calls++
-	reconciler.dryRun = dryRun
+
 	return dependency.ChangeResult{Changed: true}, reconciler.err
 }
 
@@ -69,6 +68,10 @@ type fakeRealizer struct {
 	mode   realize.Mode
 	result realizeapp.Result
 	err    error
+}
+
+func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error) {
+	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
 }
 
 func (realizer *fakeRealizer) Run(_ context.Context, _ string, _ []string, mode realize.Mode) (realizeapp.Result, error) {
@@ -92,7 +95,7 @@ func TestInstallModeReconcilesThenRealizesTransactionally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reconciler.calls != 1 || reconciler.dryRun || realizer.calls != 1 || realizer.mode != realize.ModeApply {
+	if reconciler.calls != 1 || realizer.calls != 1 || realizer.mode != realize.ModeApply {
 		t.Fatalf("reconcile calls = %d, realize calls = %d, mode = %q", reconciler.calls, realizer.calls, realizer.mode)
 	}
 	if !result.RestartRequired || len(result.Agents) != 1 || result.Agents[0] != "codex" || len(result.RestartAgents) != 1 || result.RestartAgents[0] != "codex" || result.Notices[0].Code != CodeRestartRequired {

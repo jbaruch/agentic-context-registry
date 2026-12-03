@@ -545,12 +545,12 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	sources, targets := fixture.sources, fixture.targets
 	baseline, err := fixture.baseline, fixture.err
 	// The static census includes the legacy exclusion and unsupported receipt
-	// notices, the package archive cache notice, the tracked realization codes, and
-	// the ordinary producer input refusals.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 91 || len(baseline.Codes["notice"]) != 19 || len(baseline.Diagnostics) != 0 {
+	// notices, the package archive cache notice, the tracked realization codes,
+	// the ordinary producer input refusals, and the public skill hold refusal.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 92 || len(baseline.Codes["notice"]) != 19 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
-	for _, code := range []string{"tracked_realization_unverified", "unsupported_adapter_capability", "invalid_plugin_manifest", "package_directory_not_found"} {
+	for _, code := range []string{"hold_unsupported", "tracked_realization_unverified", "unsupported_adapter_capability", "invalid_plugin_manifest", "package_directory_not_found"} {
 		if !slices.Contains(baseline.Codes["refusal"], code) {
 			t.Errorf("missing refusal %s", code)
 		}

@@ -19,6 +19,7 @@ import (
 // Resolver turns requested policies into immutable verified locks.
 type Resolver struct {
 	github        GitHub
+	skillsSH      skillsSHProvider
 	warningWriter io.Writer
 	previewMu     sync.RWMutex
 	vendorPreview map[string]MaterializedPackage
@@ -30,7 +31,8 @@ func NewResolver(github GitHub) *Resolver {
 }
 
 func newResolver(github GitHub, warningWriter io.Writer) *Resolver {
-	return &Resolver{github: github, warningWriter: warningWriter, vendorPreview: make(map[string]MaterializedPackage)}
+	skillsSH, _ := github.(skillsSHProvider)
+	return &Resolver{github: github, skillsSH: skillsSH, warningWriter: warningWriter, vendorPreview: make(map[string]MaterializedPackage)}
 }
 
 // Resolve selects and verifies one declaration through its source provider.
@@ -42,12 +44,45 @@ func (resolver *Resolver) Resolve(ctx context.Context, declaration Declaration) 
 	return resolver.resolveAt(ctx, declaration, candidate)
 }
 
+var errPublicSkillsUnavailable = errors.New("anonymous skills-sh provider unavailable in this build")
+
+// skillsSHProvider is the anonymous provider join. The materializer verifies
+// the selected tree at an exact commit and returns its canonical digest.
+type skillsSHProvider interface {
+	PublicDefaultCommit(context.Context, Repository) (string, error)
+	MaterializePublicSkill(ctx context.Context, locked LockedDependency) (MaterializedPackage, string, func() error, error)
+}
+
 type resolutionCandidate struct {
+	commit string
 	github Release
 	npm    npmVersion
 }
 
 func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration) (resolutionCandidate, error) {
+	if strings.HasPrefix(declaration.Source, "skills-sh:") {
+		if err := validateRequestedForScheme(SchemeSkillsSH, declaration.Requested); err != nil {
+			return resolutionCandidate{}, err
+		}
+		repository, _, err := parsePublicSkill(declaration.Source)
+		if err != nil {
+			return resolutionCandidate{}, err
+		}
+		commit := declaration.Requested
+		if commit == "latest" {
+			if resolver.skillsSH == nil {
+				return resolutionCandidate{}, errPublicSkillsUnavailable
+			}
+			commit, err = resolver.skillsSH.PublicDefaultCommit(ctx, repository)
+			if err != nil {
+				return resolutionCandidate{}, err
+			}
+			if !fullCommitPattern.MatchString(commit) {
+				return resolutionCandidate{}, fmt.Errorf("invalid default-branch commit for %s", declaration.Source)
+			}
+		}
+		return resolutionCandidate{commit: commit}, nil
+	}
 	if _, ok := npmPackageName(declaration.Source); ok {
 		version, err := npmCandidate(ctx, declaration.Source, declaration.Requested)
 		return resolutionCandidate{npm: version}, err
@@ -77,6 +112,24 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 }
 
 func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, error) {
+	if strings.HasPrefix(declaration.Source, "skills-sh:") {
+		if !fullCommitPattern.MatchString(candidate.commit) || declaration.Requested != "latest" && declaration.Requested != candidate.commit {
+			return LockedDependency{}, fmt.Errorf("invalid skills-sh commit candidate for %s", declaration.Source)
+		}
+		if resolver.skillsSH == nil {
+			return LockedDependency{}, errPublicSkillsUnavailable
+		}
+		locked := LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionCommit, Commit: candidate.commit}
+		_, digest, cleanup, err := resolver.skillsSH.MaterializePublicSkill(ctx, locked)
+		if err != nil {
+			return LockedDependency{}, err
+		}
+		locked.ContentHash = digest
+		if err := errors.Join(validateSkillsSHResolution(locked), cleanup()); err != nil {
+			return LockedDependency{}, err
+		}
+		return locked, nil
+	}
 	if name, ok := npmPackageName(declaration.Source); ok {
 		version := candidate.npm
 		if version.Name != name || !isNPMVersion(version.Version) || declaration.Requested != "latest" && declaration.Requested != version.Version {
@@ -214,9 +267,25 @@ type MaterializedPackage struct {
 	Manifest manifest.Manifest
 }
 
-// MaterializeLocked retrieves and verifies one lock without consulting
-// mutable release metadata. The caller must invoke cleanup after rendering.
+// MaterializeLocked verifies one exact lock without selecting a candidate.
+// The caller must invoke cleanup after rendering.
 func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (result MaterializedPackage, cleanup func() error, err error) {
+	if strings.HasPrefix(locked.Source, "skills-sh:") {
+		if err := validateSkillsSHResolution(locked); err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		if resolver.skillsSH == nil {
+			return MaterializedPackage{}, nil, errPublicSkillsUnavailable
+		}
+		pkg, digest, cleanup, err := resolver.skillsSH.MaterializePublicSkill(ctx, locked)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		if digest != locked.ContentHash {
+			return MaterializedPackage{}, nil, errors.Join(skillsSHDigestMismatch(locked), cleanup())
+		}
+		return pkg, cleanup, nil
+	}
 	if locked.Kind == ResolutionLocal {
 		return MaterializedPackage{}, nil, fmt.Errorf("local dependency %s requires its owning project root", locked.Source)
 	}
@@ -361,6 +430,9 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 	if err != nil {
 		return resolutionCandidate{}, "", err
 	}
+	if candidate.commit != "" {
+		return candidate, candidate.commit, nil
+	}
 	if candidate.npm.Version != "" {
 		return candidate, "", nil
 	}
@@ -370,6 +442,10 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, candidate.github.Tag)
 	return candidate, commit, err
+}
+
+func skillsSHDigestMismatch(lock LockedDependency) error {
+	return fmt.Errorf("content hash mismatch for %s at immutable commit %s; inspect the selected skill before retrying", lock.Source, lock.Commit)
 }
 
 // TagMatchesVersion reports whether tag names version with at most one

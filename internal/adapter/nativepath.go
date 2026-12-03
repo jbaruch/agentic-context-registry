@@ -50,7 +50,7 @@ func NativeArtifactName(source, artifactID string) (string, error) {
 	return NativeArtifactFilename(source, artifactID, "")
 }
 
-// NativeArtifactFilename bounds selected GitHub and npm names, including their suffix.
+// NativeArtifactFilename bounds selected GitHub, skills-sh, and npm names, including their suffix.
 func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 	scheme, identity, hasScheme := strings.Cut(source, ":")
 	owner, repository, found := strings.Cut(identity, "/")
@@ -58,7 +58,15 @@ func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 		return "", fmt.Errorf("source %q must use scheme:owner/repository syntax", source)
 	}
 	var name string
-	if bare, plugin, selected := strings.Cut(repository, "#"); selected {
+	compactPrefix := "acr____"
+	if scheme == "skills-sh" {
+		selection := packageref.SkillsSHSource.FindStringSubmatch(source)
+		if selection == nil {
+			return "", fmt.Errorf("source %q must use skills-sh:owner/repository#slug", source)
+		}
+		compactPrefix = "acr____skills-sh__"
+		name = compactPrefix + owner + "__" + selection[2] + "__" + selection[3] + "__" + artifactID + suffix
+	} else if bare, plugin, selected := strings.Cut(repository, "#"); selected {
 		if scheme != "github" || bare == "" || plugin == "" {
 			return "", fmt.Errorf("source %q must use github:owner/repository#plugin to select a plugin", source)
 		}
@@ -72,7 +80,7 @@ func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 	}
 	if len(name) > realize.MaxNativeComponentBytes {
 		digest := sha256.Sum256([]byte(source + "\x00" + artifactID))
-		return fmt.Sprintf("acr____%x%s", digest, suffix), nil
+		return fmt.Sprintf("%s%x%s", compactPrefix, digest, suffix), nil
 	}
 	return name, nil
 }

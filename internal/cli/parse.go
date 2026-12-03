@@ -5,6 +5,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 type commandSpec struct {
@@ -259,6 +261,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		invocation.Source, invocation.RequestedVersion, err = parseInstallSource(positionals[0])
 		if err != nil {
 			return Invocation{}, false, err
+		}
+		if flags.downgrade == DowngradeHold && packageref.SkillsSHSource.MatchString(invocation.Source) {
+			return Invocation{}, false, &Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
 		}
 		if flags.downgrade != DowngradeUnset && invocation.RequestedVersion == "latest" {
 			return Invocation{}, false, usageError("--%s requires an explicit version; SOURCE without @VERSION requests latest", flags.downgrade)
@@ -747,7 +752,11 @@ func parseInstallSource(value string) (string, string, error) {
 	if separator == 0 || separator == len(value)-1 {
 		return "", "", usageError("install source must use SOURCE@VERSION with non-empty values")
 	}
-	return value[:separator], value[separator+1:], nil
+	source, requested := value[:separator], value[separator+1:]
+	if strings.HasPrefix(source, "skills-sh:") && !packageref.FullCommit.MatchString(requested) {
+		return "", "", usageError("skills-sh requires a full lowercase commit after @; omit the suffix to track the default branch")
+	}
+	return source, requested, nil
 }
 
 func commandFor(value string) (Command, bool) {

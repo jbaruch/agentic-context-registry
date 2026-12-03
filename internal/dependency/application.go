@@ -255,19 +255,22 @@ func NotDeclaredCLIError(err error) *cli.Error {
 // confirmed.
 func outdatedMessage(report OutdatedReport) string {
 	actionable := 0
-	var held, barriers, vendored, local, npmUpdates []string
+	var held, barriers, vendored, local, updates []string
 	for _, item := range report.Dependencies {
 		if item.Actionable() {
 			actionable++
 		}
 		switch item.Status {
 		case OutdatedUpdate:
-			if _, ok := npmPackageName(item.Source); ok {
-				current := item.CurrentTag
+			if _, ok := npmPackageName(item.Source); ok || strings.HasPrefix(item.Source, "skills-sh:") {
+				current, latest := item.CurrentTag, item.LatestTag
+				if latest == "" {
+					current, latest = item.CurrentCommit, item.LatestCommit
+				}
 				if current == "" {
 					current = "not locked"
 				}
-				npmUpdates = append(npmUpdates, fmt.Sprintf("%s %s -> %s", item.Source, current, item.LatestTag))
+				updates = append(updates, fmt.Sprintf("%s %s -> %s", item.Source, current, latest))
 			}
 		case OutdatedHeld:
 			held = append(held, fmt.Sprintf("%s (pin %s, barrier %s)", item.Source, item.Hold.Pin, item.Hold.Rejected))
@@ -292,8 +295,8 @@ func outdatedMessage(report OutdatedReport) string {
 	case report.LatestTracked == 0:
 		message = "No dependencies track 'latest'; every declaration is pinned or vendored."
 	}
-	if len(npmUpdates) != 0 {
-		message += "\n" + strings.Join(npmUpdates, "\n")
+	if len(updates) != 0 {
+		message += "\n" + strings.Join(updates, "\n")
 	}
 	if len(held) != 0 {
 		message += "\nHeld behind a rollback barrier:\n" + strings.Join(held, "\n")

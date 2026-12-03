@@ -38,10 +38,13 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 			continue
 		}
 		current, latest := item.CurrentTag, item.LatestTag
-		if item.LatestCommit != "" {
+		if item.LatestCommit != "" && latest == "" {
+			current, latest = item.CurrentCommit, item.LatestCommit
+		} else if item.LatestCommit != "" {
 			current = fmt.Sprintf("%s (%s)", current, item.CurrentCommit)
 			latest = fmt.Sprintf("%s (%s)", latest, item.LatestCommit)
-		} else if current == "" {
+		}
+		if current == "" {
 			current = "not locked"
 		}
 		result.Notices = append(result.Notices, Notice{

@@ -61,6 +61,12 @@ func requiresDowngradeChoice(declaration Declaration, existing *LockedDependency
 // the declaration to persist. It reports whether the declaration must be
 // re-resolved even though its requested policy may be unchanged.
 func applyDowngradeChoice(previous Declaration, existing *LockedDependency, declaration Declaration, choice DowngradeChoice) (Declaration, bool, error) {
+	if strings.HasPrefix(declaration.Source, "skills-sh:") && previous.Requested == "latest" && declaration.Requested != "latest" {
+		if choice != DowngradePin {
+			return Declaration{}, false, &cli.Error{Code: "usage", ExitCode: cli.ExitUsage, Message: fmt.Sprintf("pass --pin to replace latest for %s with commit %s", declaration.Source, declaration.Requested)}
+		}
+		return declaration, true, nil
+	}
 	if !requiresDowngradeChoice(previous, existing, declaration.Requested) {
 		if choice != DowngradeUnset {
 			return Declaration{}, false, fmt.Errorf("--%s applies only to a rollback, and %s@%s does not roll %s back from its current resolution; rerun without --%s",
