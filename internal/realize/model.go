@@ -185,6 +185,9 @@ type Plan struct {
 	NextLedger       Ledger            `json:"ledger"`
 	LedgerChanged    bool              `json:"ledgerChanged"`
 	TransactionNotes []TransactionNote `json:"transactionNotes,omitempty"`
+
+	// Paths whose observed bytes and mode matched the receipt, not the lock.
+	receiptCompared map[string]bool
 }
 
 // TransactionNote reports local transaction state that does not block a plan.

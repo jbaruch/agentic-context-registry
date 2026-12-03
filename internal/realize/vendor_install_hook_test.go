@@ -296,12 +296,16 @@ func FailRollbackParentSync(parent string) func() {
 }
 
 // Install after cleanup starts. The committed manifest still has to record
-// compensation before rollback writes the restored file's generation.
-func FailRollbackCheckpointWrite() func() {
+// compensation before rollback writes any restored generation. Allow after
+// checkpoint writes before returning EIO.
+func FailRollbackCheckpointWrite(after int) func() {
 	original := rootedJournalFileWriter
 	rootedJournalFileWriter = func(root *os.Root, name string, data []byte, mode os.FileMode) error {
 		if name == journalManifestFilename && !strings.HasPrefix(filepath.Base(filepath.Clean(root.Name())), committedVendorPrefix) {
-			return syscall.EIO
+			if after == 0 {
+				return syscall.EIO
+			}
+			after--
 		}
 		return original(root, name, data, mode)
 	}

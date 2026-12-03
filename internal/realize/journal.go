@@ -1279,7 +1279,11 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 	}
 	var appliedRollback *journalAppliedRollback
 	if len(vendors.Cleanups) != 0 {
-		appliedRollback = planAppliedRollback(projectRoot, current, plan, mutations)
+		var err error
+		appliedRollback, err = planAppliedRollback(projectRoot, current, plan, mutations)
+		if err != nil {
+			return err
+		}
 	}
 	id, err := createJournal(ctx, owner, mutations, vendors)
 	if err != nil {
@@ -1856,10 +1860,21 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 			}) {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal contains invalid last-applied rollback evidence"}
 		}
+		for target, original := range proof.ReceiptPaths {
+			if _, ok := proof.Targets[target]; !ok || target == original || ValidateRealizationPath(original) != nil {
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal contains an invalid last-applied receipt path association"}
+			}
+		}
+		seenReceiptPaths := make(map[string]bool, len(proof.Targets))
 		for target, stamp := range proof.Targets {
-			if ValidateRealizationPath(target) != nil || stamp.Inode == 0 || stamp.Ctime == 0 {
+			original := proof.receiptPath(target)
+			if ValidateRealizationPath(target) != nil || stamp.Inode == 0 || stamp.Ctime == 0 || seenReceiptPaths[original] ||
+				!slices.ContainsFunc(manifest.Entries, func(entry journalEntry) bool {
+					return entry.Path == target && entry.Operation == "" && !entry.GitExclusion && entry.BeforeExists && entry.SymlinkTarget == ""
+				}) {
 				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal contains an invalid last-applied target binding"}
 			}
+			seenReceiptPaths[original] = true
 		}
 	}
 	for _, directory := range manifest.Directories {
