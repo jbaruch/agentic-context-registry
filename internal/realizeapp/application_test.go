@@ -233,6 +233,160 @@ func TestApplicationGraphErrorsUseConflictExit(t *testing.T) {
 	}
 }
 
+func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
+	t.Parallel()
+
+	project, packageRoot, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"claude-code", "codex"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	unmanaged := map[string]string{
+		"nested/child/CLAUDE.md": "@../rules/style.md\n@notes.md\n",
+		"nested/child/notes.md":  "# Notes\n",
+		"nested/rules/style.md":  "# Real style\n@../../AGENTS.md\n",
+		"rules/style.md":         "# Different style at the lexical path\n",
+	}
+	for name, contents := range unmanaged {
+		writeFixture(t, filepath.Join(project, name), []byte(contents), 0o644)
+	}
+	writeFixture(t, filepath.Join(project, "AGENTS.md"), []byte("# Agents\n"), 0o644)
+	const link = "nested/child"
+	if err := os.Symlink(link, filepath.Join(project, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	// The linked importer must report a missing target in its real directory.
+	const style = "nested/rules/style.md"
+	if err := os.Remove(filepath.Join(project, style)); err != nil {
+		t.Fatal(err)
+	}
+	before := reverifyGuardTree(t, project)
+	if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitConflict ||
+		stdout != "" || !strings.Contains(stderr, "unresolved_include: nested/child/CLAUDE.md:1") ||
+		!strings.Contains(stderr, style) {
+		t.Fatalf("missing include exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+		t.Fatal("unresolved include changed project bytes or modes")
+	}
+	writeFixture(t, filepath.Join(project, style), []byte(unmanaged[style]), 0o644)
+
+	for _, step := range []struct {
+		command string
+		want    int
+	}{{"check", cli.ExitChanges}, {"realize", cli.ExitSuccess}, {"check", cli.ExitSuccess}} {
+		stdout, stderr, code := runCLI(t, application, step.command, "--project", project)
+		if code != step.want {
+			t.Fatalf("%s exit = %d, want %d; stdout = %q, stderr = %q", step.command, code, step.want, stdout, stderr)
+		}
+	}
+	for name, want := range unmanaged {
+		got, err := os.ReadFile(filepath.Join(project, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v; want unchanged %q", name, got, err, want)
+		}
+	}
+	if got, err := os.Readlink(filepath.Join(project, ".claude")); err != nil || got != link {
+		t.Errorf(".claude link = %q, %v; want %q", got, err, link)
+	}
+	if content, err := os.ReadFile(filepath.Join(project, "AGENTS.md")); err != nil ||
+		!bytes.HasPrefix(content, []byte("# Agents\n")) || bytes.Count(content, []byte("<!-- acr:begin")) != 1 ||
+		!bytes.Contains(content, []byte("adapter=codex")) {
+		t.Fatalf("AGENTS.md did not get one shared block while preserving existing content: %q, %v", content, err)
+	}
+	loaded, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
+	if err != nil || len(ledger.Targets) != 1 || !ledgerHasTarget(ledger, "AGENTS.md") {
+		t.Fatalf("ownership ledger = %+v, %v; want only AGENTS.md", ledger.Targets, err)
+	}
+}
+
+func TestApplicationCaseOnlyIncludeOffersRoundTrippableCorrection(t *testing.T) {
+	t.Parallel()
+
+	for _, scenario := range []string{"relative", "absolute", "absolute project prefix", "target with whitespace"} {
+		t.Run(scenario, func(t *testing.T) {
+			parent, packageRoot, state, value := realizationFixture(t)
+			parent, err := filepath.EvalSymlinks(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			project := filepath.Join(parent, "project")
+			const importer = ".claude/CLAUDE.md"
+			const exact = "rules/style.md"
+			const corrected = "../" + exact
+			writeFixture(t, filepath.Join(project, exact), []byte("# Style\n"), 0o644)
+			if _, err := os.Stat(filepath.Join(project, "RULES", "style.md")); errors.Is(err, os.ErrNotExist) {
+				t.Skip("filesystem does not resolve case-only aliases")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+
+			token, spelling := "../RULES/style.md", exact
+			switch scenario {
+			case "absolute":
+				token = filepath.Join(project, "RULES", "style.md")
+				spelling = filepath.Join(project, exact)
+			case "absolute project prefix":
+				token = filepath.Join(parent, "PROJECT", exact)
+				spelling = filepath.Join(project, exact)
+			case "target with whitespace":
+				const withSpace = "rules/style guide.md"
+				writeFixture(t, filepath.Join(project, withSpace), []byte("# Style guide\n"), 0o644)
+				if err := os.Symlink(withSpace, filepath.Join(project, "style-link.md")); err != nil {
+					t.Fatal(err)
+				}
+				token = filepath.Join(parent, "PROJECT", "style-link.md")
+				spelling = filepath.Join(project, withSpace)
+			}
+			instruction := filepath.Join(project, importer)
+			writeFixture(t, instruction, []byte("@"+token+"\n"), 0o644)
+			state.Project.Agents = []string{"claude-code"}
+			state.Project.Freshness = "none"
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+			before := reverifyGuardTree(t, project)
+			var replacement string
+			for _, command := range []string{"check", "realize"} {
+				stdout, stderr, code := runCLI(t, application, command, "--project", project)
+				if code != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, importer+":1:") ||
+					!strings.Contains(stderr, token) || !strings.Contains(stderr, spelling) {
+					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, code, stdout, stderr)
+				}
+				if scenario == "target with whitespace" {
+					if strings.Contains(stderr, "replace the import with @") || !strings.Contains(stderr, "rename or move the target") {
+						t.Fatalf("unsupported target spelling got a literal replacement or no repair: %q", stderr)
+					}
+				} else {
+					_, suggestion, found := strings.Cut(stderr, "replace the import with ")
+					replacement, _, _ = strings.Cut(suggestion, " on its own line")
+					if !found || replacement != "@"+corrected {
+						t.Fatalf("no round-trippable correction: %q", stderr)
+					}
+				}
+			}
+			if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+				t.Fatal("case-only refusal changed project bytes or modes")
+			}
+			if scenario == "target with whitespace" {
+				return
+			}
+			writeFixture(t, instruction, []byte(replacement+"\n"), 0o644)
+			if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitSuccess {
+				t.Fatalf("corrected import exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestApplicationMixedIncludeGuidance(t *testing.T) {
 	t.Parallel()
 

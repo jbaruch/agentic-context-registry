@@ -17,13 +17,10 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-// claudeInstructionAlias is the only instruction path whose symlink is an
-// alias of the regular file it resolves to. Other instruction roots share
-// readInstructionCandidate and keep refusing when they are symlinks.
-// GEMINI.md is not an instruction root of detection or realization, and a
-// nested AGENTS.md is discovered by the include-graph walk, which skips
-// symlinks instead of inspecting them here, so neither gets this alias.
-const claudeInstructionAlias = "CLAUDE.md"
+const (
+	claudeInstructionAlias  = "CLAUDE.md"
+	claudeNestedInstruction = ".claude/CLAUDE.md"
+)
 
 const (
 	CodeInvalidNativeEvent    = "invalid_native_event"
@@ -181,9 +178,8 @@ type symlinkClassifier interface {
 }
 
 // readInstructionCandidate reads one detection or instruction-root path.
-// A project-root CLAUDE.md symlink whose final target is a regular file inside
-// the project is reported as alias of that file. Every other symlink is refused
-// with the path, the canonical or literal target, and the reason.
+// The two supported Claude instruction aliases return their real file path
+// inside the project. Other instruction symlinks stay refused.
 func readInstructionCandidate(project Snapshot, filename string) (ObservedFile, string, error) {
 	if classifier, ok := project.(symlinkClassifier); ok {
 		isLink, resolved, linkErr := classifier.classifySymlink(filename)
@@ -191,7 +187,7 @@ func readInstructionCandidate(project Snapshot, filename string) (ObservedFile, 
 			return ObservedFile{}, "", linkErr
 		}
 		if isLink {
-			if filename == claudeInstructionAlias && linkErr == nil && acceptedInstructionAlias(resolved) {
+			if (filename == claudeInstructionAlias || filename == claudeNestedInstruction) && linkErr == nil && acceptedInstructionAlias(resolved) {
 				return ObservedFile{}, resolved, nil
 			}
 			var refusal *NonRegularFileError
@@ -226,45 +222,60 @@ func acceptedInstructionAlias(resolved string) bool {
 	return resolved == path.Clean(resolved)
 }
 
-// classifySymlink reports whether filename's leaf is a symlink. Parents that
-// are symlinks are rejected before the leaf is inspected. Only project-root
-// CLAUDE.md can alias a regular file whose canonical final target is inside the
-// project. Intermediate links may leave and reenter the project. Resolution is
-// metadata-only; instruction bytes are read through RootSnapshot.ReadFile.
+// classifySymlink resolves the project-root CLAUDE.md link or a regular
+// .claude/CLAUDE.md under a linked .claude directory. It never reads through
+// these aliases. Other paths keep the existing no-symlink-parent boundary.
 func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, resolved string, err error) {
-	if err := realize.ValidateParentDirectories(snapshot.root, filename); err != nil {
-		return false, "", err
+	link := filename
+	if filename == claudeNestedInstruction {
+		parent, err := snapshot.root.Lstat(".claude")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, "", err
+		}
+		if err == nil && parent.Mode()&fs.ModeSymlink != 0 {
+			link = ".claude"
+		}
 	}
-	info, err := snapshot.root.Lstat(filename)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, "", nil
-	}
-	if err != nil {
-		return false, "", err
-	}
-	if info.Mode()&fs.ModeSymlink == 0 {
-		return false, "", nil
+	linkedParent := link != filename
+	var info fs.FileInfo
+	if !linkedParent {
+		if err := realize.ValidateParentDirectories(snapshot.root, filename); err != nil {
+			return false, "", err
+		}
+		info, err = snapshot.root.Lstat(filename)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return false, "", nil
+		}
 	}
 
-	// Once a link exists, ENOENT must not look like an absent instruction root
-	// to detection or host planning. Keep a named refusal even if it disappears.
-	target := filename
+	// A missing link target is a refusal, not an absent instruction root.
+	target := link
 	defer func() {
-		if err == nil {
+		if err == nil || !isSymlink {
 			return
 		}
+		cause := symlinkEvalError(err)
 		remedy := "replace the link with a regular file"
 		if filename == claudeInstructionAlias {
 			remedy = "point project-root CLAUDE.md to a regular file inside the project"
+		} else if linkedParent {
+			cause = fmt.Errorf("parent %q must be a directory inside the project or a symlink to one: %w", link, cause)
+			remedy = "point .claude to a directory inside the project with a regular CLAUDE.md"
 		}
-		err = fmt.Errorf("%w: %w; %s", &NonRegularFileError{Path: filename, Target: target}, symlinkEvalError(err), remedy)
+		err = fmt.Errorf("%w: %w; %s", &NonRegularFileError{Path: filename, Target: target}, cause, remedy)
 	}()
-	raw, err := snapshot.root.Readlink(filename)
+	raw, err := snapshot.root.Readlink(link)
 	if err != nil {
 		return true, "", err
 	}
 	target = raw
-	if filename != claudeInstructionAlias {
+	if filename != claudeInstructionAlias && !linkedParent {
 		return true, "", errors.New("symlinks are not supported at this instruction host")
 	}
 
@@ -277,18 +288,22 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 		return true, "", err
 	}
 	alias := filepath.Join(project, filename)
-	// Stat applies the OS's own ELOOP and ENOTDIR limits without opening a
-	// possible FIFO. EvalSymlinks alone has a different link limit.
-	info, err = os.Stat(alias)
+	if !linkedParent {
+		// Stat enforces the OS's symlink and non-directory traversal limits.
+		info, err = os.Stat(alias)
+		if err != nil {
+			return true, "", err
+		}
+		if !info.Mode().IsRegular() {
+			return true, "", errSymlinkNotRegular
+		}
+	}
+	canonical, err := filepath.EvalSymlinks(filepath.Join(project, link))
 	if err != nil {
 		return true, "", err
 	}
-	if !info.Mode().IsRegular() {
-		return true, "", errSymlinkNotRegular
-	}
-	canonical, err := filepath.EvalSymlinks(alias)
-	if err != nil {
-		return true, "", err
+	if linkedParent {
+		canonical = filepath.Join(canonical, filepath.Base(filename))
 	}
 	target = canonical
 	rootInfo, err := snapshot.root.Stat(".")
@@ -312,10 +327,22 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 		relative = filepath.Join(filepath.Base(ancestor), relative)
 	}
 	resolved = filepath.ToSlash(relative)
-	if err := realize.ValidateParentDirectories(snapshot.root, resolved); err != nil {
+	if err := realize.ValidateTargetLocation(snapshot.root, resolved); err != nil {
 		return true, "", err
 	}
 	leaf, err := snapshot.root.Lstat(resolved)
+	if linkedParent {
+		// Only the parent may be linked. Compare native metadata with the
+		// confined destination before publishing its path to the graph.
+		var aliasErr error
+		info, aliasErr = os.Lstat(alias)
+		if errors.Is(err, fs.ErrNotExist) && errors.Is(aliasErr, fs.ErrNotExist) {
+			return false, "", fs.ErrNotExist
+		}
+		if aliasErr != nil {
+			return true, "", aliasErr
+		}
+	}
 	if err != nil {
 		return true, "", err
 	}
@@ -325,23 +352,31 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 	if !os.SameFile(info, leaf) {
 		return true, "", errors.New("symlink target changed during inspection")
 	}
-	if err := realize.ValidateTargetLocation(snapshot.root, resolved); err != nil {
-		return true, "", err
-	}
 	// The graph and writer use directory-entry names. Refuse layouts that
 	// require case-equivalent destinations rather than recovering spellings or
 	// merging hardlinks, which must remain separate rename destinations.
 	paths := []string{resolved}
-	for _, host := range []string{"CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "AGENTS.override.md"} {
-		info, err := snapshot.root.Lstat(host)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return true, "", err
-		}
-		if info.Mode().IsRegular() {
-			paths = append(paths, host)
+	if filename == claudeInstructionAlias {
+		for _, host := range []string{"CLAUDE.md", claudeNestedInstruction, "AGENTS.md", "AGENTS.override.md"} {
+			if host == claudeNestedInstruction {
+				parent, err := snapshot.root.Lstat(".claude")
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return true, "", err
+				}
+				if err == nil && parent.Mode()&fs.ModeSymlink != 0 {
+					continue // Its own alias classification checks the resolved path.
+				}
+			}
+			info, err := snapshot.root.Lstat(host)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return true, "", err
+			}
+			if info.Mode().IsRegular() {
+				paths = append(paths, host)
+			}
 		}
 	}
 	for _, filename := range paths {

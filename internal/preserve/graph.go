@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -622,18 +623,73 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 			// Use it only to locate a failed in-project directory, not as an edge.
 			return failedComponent, errors.New("cannot resolve include path; check path components, symlinks, and access permissions")
 		}
-		resolved, err = filepath.Rel(realRoot, realTarget)
-		if err != nil {
-			return "", errors.New("cannot resolve include path relative to the project root")
-		}
-		if resolved == ".." || strings.HasPrefix(filepath.ToSlash(resolved), "../") {
-			return "", errors.New("include path escapes the project")
+		resolved = relativeInProject(realRoot, realTarget)
+		caseAliasedRoot := false
+		if resolved == "" {
+			// Recognize a case-only root spelling for a refusal, never as
+			// permission to publish an edge. Compare directories, not leaves.
+			for ancestor := filepath.Dir(realTarget); ancestor != filepath.Dir(ancestor); ancestor = filepath.Dir(ancestor) {
+				if !strings.EqualFold(ancestor, realRoot) {
+					continue
+				}
+				rootInfo, rootErr := os.Stat(realRoot)
+				ancestorInfo, ancestorErr := os.Stat(ancestor)
+				if rootErr == nil && ancestorErr == nil && os.SameFile(rootInfo, ancestorInfo) {
+					resolved = relativeInProject(ancestor, realTarget)
+					caseAliasedRoot = true
+				}
+				break
+			}
+			if !caseAliasedRoot {
+				return "", errors.New("include path escapes the project")
+			}
 		}
 		// A missing directory cannot be traversed, even if .. would cancel it.
 		for _, component := range strings.Split(missingSuffix, string(filepath.Separator)) {
 			if component == ".." {
 				return "", fmt.Errorf("include %w", errUnresolvedInclude)
 			}
+		}
+		if _, indexed := files[resolved]; missingSuffix == "" && (caseAliasedRoot || !indexed) {
+			best := ""
+			for exact, indexed := range files {
+				if !indexed.mode.IsRegular() || !strings.EqualFold(exact, resolved) || realize.ValidateTargetPath(exact) != nil {
+					continue
+				}
+				targetInfo, targetErr := os.Lstat(realTarget)
+				exactInfo, exactErr := os.Lstat(filepath.Join(realRoot, filepath.FromSlash(exact)))
+				if targetErr != nil || exactErr != nil || !exactInfo.Mode().IsRegular() || !os.SameFile(targetInfo, exactInfo) {
+					continue
+				}
+				if exact == resolved {
+					best = exact
+					break
+				}
+				if best == "" || exact < best {
+					best = exact
+				}
+			}
+			if best != "" {
+				spelling := best
+				if filepath.IsAbs(token) {
+					spelling = filepath.Join(realRoot, filepath.FromSlash(best))
+				}
+				correction := "use the exact on-disk spelling relative to the importing file"
+				relative, err := filepath.Rel(filepath.FromSlash(path.Dir(source)), filepath.FromSlash(best))
+				if err == nil {
+					if !utf8.ValidString(relative) || strings.ContainsFunc(relative, func(r rune) bool {
+						return unicode.IsSpace(r) || !unicode.IsPrint(r)
+					}) {
+						correction = "rename or move the target so its path relative to the importing file is a single printable UTF-8 token, then use its exact spelling"
+					} else {
+						correction = "replace the import with @" + filepath.ToSlash(relative) + " on its own line"
+					}
+				}
+				return "", fmt.Errorf("include %q uses a case-only alias for %q; %s", token, spelling, correction)
+			}
+		}
+		if caseAliasedRoot {
+			return "", fmt.Errorf("include %q does not use the project root spelling %q; use an exact project-relative path from the importing file", token, realRoot)
 		}
 		resolved = filepath.Join(resolved, missingSuffix)
 	}
