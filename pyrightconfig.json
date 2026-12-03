@@ -1,5 +1,10 @@
 {
-  "include": ["internal/adapter/acr-hook.py", "scripts/publish-from-branch.py"],
+  "include": [
+    "internal/adapter/acr-hook.py",
+    "scripts/mini-go.py",
+    "scripts/publish-from-branch.py",
+    "scripts/test_mini_go.py"
+  ],
   "pythonVersion": "3.9",
   "typeCheckingMode": "strict",
   "analyzeUnannotatedFunctions": true

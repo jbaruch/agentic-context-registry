@@ -77,6 +77,9 @@ package through ACR, run
    go build ./cmd/acr
    ```
 
+   On Mini, run the native Go test and build steps through the
+   [shared capacity entrypoint](docs/testing.md#native-go-on-mini).
+
 9. Update user-facing documentation when behavior changes.
 10. Open a focused pull request and complete its contribution declaration.
 
