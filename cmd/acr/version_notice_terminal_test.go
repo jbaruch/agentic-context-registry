@@ -161,7 +161,12 @@ func TestReleaseNoticeDetectsInstallationInRealProcess(t *testing.T) {
 			}
 			command := exec.CommandContext(t.Context(), executable, "-test.run=^TestReleaseNoticeInstallationProcess$")
 			command.Dir = root
-			command.Env = []string{"ACR_TEST_INSTALLATION_PROCESS=1", "HOME=" + root, "GOBIN=" + gobin}
+			command.Env = []string{
+				"ACR_TEST_INSTALLATION_PROCESS=1",
+				"HOME=" + root,
+				"GOBIN=" + gobin,
+				"GOCOVERDIR=" + t.TempDir(),
+			}
 			output, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("installation subprocess: %v\n%s", err, output)
