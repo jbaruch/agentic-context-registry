@@ -52,6 +52,22 @@ exits first. On normal completion the wrapper returns Go's exit status,
 including a nonzero failure. Mini's job helper reports signal deaths as
 `128 + signal` when it observes them. No stale slot needs reclaiming.
 
+For agent callers, put `--json` before the Go subcommand:
+
+```sh
+./scripts/mini-go.py --json test -race ./...
+./scripts/mini-go.py --json build ./cmd/acr
+```
+
+Each invocation runs one gate. On completion, stdout contains one JSON object
+with integer `exit_code` (the process exit status) and string fields `stdout`
+and `stderr` (the captured command streams, decoded as UTF-8 with replacement).
+A failed run also emits a diagnostic on stderr, even if Go wrote its details
+only to stdout. Usage, capture setup, and abrupt termination can leave no
+result and do not pass the gate. JSON mode forwards HUP, INT, and TERM to the
+Mini job group and reports a signal death as `128 + signal`. Omit `--json` for
+the original live output.
+
 ACR owns the Mini account's `~/.local/state/acr-mini-go` directory. Its two
 empty slot files are permanent lock targets. Do not remove or replace them,
 even if a job only appears to be waiting. The same directory contains the

@@ -1,17 +1,25 @@
 #!/usr/bin/python3
-"""Run native Go tests or a build in the ACR Mini capacity pool."""
+"""Run native Go tests or a build in the ACR Mini capacity pool.
+
+--json emits one result on stdout with exit_code (integer), stdout and stderr
+(UTF-8 text, replacing invalid bytes). A nonzero exit has a stderr diagnostic.
+Usage or capture setup errors may exit nonzero without a result.
+"""
 
 import argparse
 from contextlib import contextmanager
 import fcntl
+import json
 import os
 from pathlib import Path
 import pwd
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
-from typing import Generator
+from typing import Generator, Optional
 
 
 MINI_JOB = "/usr/local/libexec/mini-job"
@@ -135,12 +143,58 @@ def run_go(pool: Path, command: str, chdir: list[str], args: list[str], cold: bo
         os.execvp("go", ["go", command, *chdir, "-p", "4", *args])
 
 
+def run_json(command: list[str]) -> int:
+    # Capture outside the lease so mini-job and Go retain their existing exec
+    # and lock lifetimes. Regular files don't wait for a detached writer's EOF.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        job: Optional[subprocess.Popen[bytes]] = None
+        pending: list[int] = []
+
+        def relay(signum: int, _frame: object) -> None:
+            if job is None:
+                pending.append(signum)
+                return
+            try:
+                os.killpg(job.pid, signum)
+            except ProcessLookupError:
+                return  # The job group has already exited.
+
+        previous = {
+            sig: signal.signal(sig, relay)
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+        }
+        try:
+            with subprocess.Popen(
+                command, stdout=stdout, stderr=stderr, start_new_session=True,
+            ) as job:
+                for signum in pending:
+                    relay(signum, None)
+                status = job.wait()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        exit_code = status if status >= 0 else 128 - status
+        stdout.seek(0)
+        stderr.seek(0)
+        output = stdout.read().decode("utf-8", errors="replace")
+        diagnostic = stderr.read().decode("utf-8", errors="replace")
+        if exit_code:
+            print(
+                diagnostic or f"mini-go: exited {exit_code}; inspect the JSON stdout field for Go output.",
+                file=sys.stderr,
+                end="" if diagnostic.endswith("\n") else "\n",
+            )
+        print(json.dumps({"exit_code": exit_code, "stdout": output, "stderr": diagnostic}))
+        return exit_code
+
+
 def main(argv: list[str]) -> int:
     leased = argv[:1] == [LEASED]
     if leased:
         argv = argv[1:]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cold-cache", action="store_true", help="use Mini's per-run Go cache")
+    parser.add_argument("--json", action="store_true", help="emit a structured result for agents")
     parser.add_argument("command", choices=("test", "build"))
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments to go test or go build")
     options = parser.parse_args(argv)
@@ -161,10 +215,12 @@ def main(argv: list[str]) -> int:
             home = Path(pwd.getpwuid(os.getuid()).pw_dir)
             run_go(home / ".local/state/acr-mini-go", options.command, chdir, args, options.cold_cache)
         else:
-            os.execv(
-                MINI_JOB,
-                [MINI_JOB, "run", "--", sys.executable, str(Path(__file__).resolve()), LEASED, *argv],
-            )
+            command = [
+                MINI_JOB, "run", "--", sys.executable, str(Path(__file__).resolve()), LEASED, *argv,
+            ]
+            if options.json:
+                return run_json(command)
+            os.execv(MINI_JOB, command)
     except (OSError, ValueError) as error:
         print(
             f"mini-go: {error}. Check the Mini job helper, Go on PATH, and pool permissions.",

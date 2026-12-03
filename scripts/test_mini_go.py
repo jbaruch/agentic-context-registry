@@ -51,6 +51,12 @@ time.sleep = waiting
 with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=sys.argv[2])):
     sys.exit(main(["--inside-mini-job", *sys.argv[3:]]))
 """
+RUN_JSON = """
+import runpy, sys
+main = runpy.run_path(sys.argv[1])["main"]
+main.__globals__["MINI_JOB"] = sys.argv[2]
+sys.exit(main(sys.argv[3:]))
+"""
 
 
 def install_fake_go(root: Path) -> None:
@@ -60,6 +66,48 @@ def install_fake_go(root: Path) -> None:
 
 
 class MiniGoTest(unittest.TestCase):
+    def test_json_result_keeps_status_and_streams_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / "mini-job"
+            helper.write_text(
+                '#!/bin/sh\nexec "$PILOT_PYTHON" -c \'\n'
+                'import os, signal, sys\n'
+                'assert sys.argv[1:3] == ["run", "--"]\n'
+                'assert sys.argv[-4:-2] == ["--inside-mini-job", "--json"]\n'
+                'mode = sys.argv[-1]\n'
+                'if mode == "signal":\n'
+                '    os.kill(os.getppid(), signal.SIGTERM)\n'
+                '    signal.pause()\n'
+                'print("fixture output")\n'
+                'if mode == "stderr":\n'
+                '    print("fixture diagnostic", file=sys.stderr)\n'
+                'sys.exit(0 if mode == "pass" else 23)\n'
+                '\' "$@"\n',
+                encoding="utf-8",
+            )
+            helper.chmod(0o700)
+            for mode, status, stdout, stderr in (
+                ("pass", 0, "fixture output\n", ""),
+                ("stderr", 23, "fixture output\n", "fixture diagnostic\n"),
+                ("stdout", 23, "fixture output\n", ""),
+                ("signal", 143, "", ""),
+            ):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, "-c", RUN_JSON, str(ENTRY), str(helper),
+                         "--json", "test", mode],
+                        env={**os.environ, "PILOT_PYTHON": sys.executable},
+                        capture_output=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, status)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "exit_code": status, "stdout": stdout, "stderr": stderr,
+                    })
+                    if status and not stderr:
+                        self.assertIn(f"mini-go: exited {status}".encode(), result.stderr)
+                    else:
+                        self.assertEqual(result.stderr.decode(), stderr)
+
     def test_public_entry_uses_mini_job(self) -> None:
         main = runpy.run_path(str(ENTRY))["main"]
         arguments = ["--cold-cache", "test", "-race", "./..."]
@@ -155,7 +203,9 @@ class MiniGoTest(unittest.TestCase):
                 ("fifth", ["--", "-p=fixture"]),
             ):
                 with self.subTest(args=test_args):
-                    process = start(name, "checkout-a", "test", *test_args)
+                    # JSON capture belongs outside Mini. Its leased re-entry
+                    # still execs the same Go command with the same slot.
+                    process = start(name, "checkout-a", "--json", "test", *test_args)
                     self.assert_run(process, root, name, ["test", "-p", "4", *test_args])
                     assert process.stdin is not None
                     process.stdin.write(b"0\n")
