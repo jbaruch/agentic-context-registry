@@ -493,10 +493,13 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 		{`go build -trimpath -o "$env:RUNNER_TEMP/acr.exe" ./cmd/acr`},
 		{`& "$env:RUNNER_TEMP/acr.exe" version`},
 		{
-			`git.exe -C $project.FullName init`, `$env:ACR_STATE_HOME =`, `Get-FileHash`,
+			`git.exe -C $project.FullName init`, `$env:ACR_STATE_HOME =`,
+			`Get-Item -LiteralPath $fixture.FullName`, `Get-ChildItem -LiteralPath $fixture.FullName -Force -Recurse`,
+			`$_.Refresh()`, `$_.LastWriteTimeUtc.Ticks`, `$_.Attributes`, `Get-FileHash -LiteralPath $_.FullName`,
+			`[IO.Directory]::SetLastWriteTimeUtc($_.FullName, $seed)`, `[IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)`,
+			`$ticks -ne $expectedDirectoryTicks`, `[StringComparer]::Ordinal`, `[StringComparison]::Ordinal`,
 			`$stderr = Join-Path $env:RUNNER_TEMP`,
-			`$stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr`,
-			`$exitCode = $LASTEXITCODE`, `$null -ne $stdout`, `Get-Content -LiteralPath $stderr -Raw`,
+			`$null -ne $stdout`, `Get-Content -LiteralPath $stderr -Raw`,
 			`ConvertFrom-Json -NoEnumerate`, `Compare-Object`, `$exitCode -ne 1`, `-ne 'not_implemented'`,
 		},
 		{
@@ -517,6 +520,18 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 				t.Errorf("native Windows step %q is missing %q", step.Name, required)
 			}
 		}
+	}
+	refusal := job.Steps[5].Run
+	window := strings.Join([]string{
+		`$before = Get-FixtureSnapshot $fixture $seed.Ticks`,
+		`$stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr`,
+		`$exitCode = $LASTEXITCODE`,
+		`$after = Get-FixtureSnapshot $fixture`,
+	}, "\n")
+	setup, after, found := strings.Cut(refusal, window)
+	if !found || !strings.Contains(setup, `[IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)`) ||
+		strings.Contains(after, `SetLastWriteTimeUtc`) || strings.Count(refusal, `Get-FixtureSnapshot $fixture`) != 2 {
+		t.Error("native refusal must seed before the baseline and bracket exactly one ACR invocation with no reseeding or resnapshotting")
 	}
 }
 

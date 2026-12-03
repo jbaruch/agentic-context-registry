@@ -241,52 +241,47 @@ jobs:
             $project
           }
 
-          function Get-FixtureSnapshot($fixture) {
+          function Get-FixtureSnapshot($fixture, $expectedDirectoryTicks) {
             $items = @(Get-Item -LiteralPath $fixture.FullName; Get-ChildItem -LiteralPath $fixture.FullName -Force -Recurse)
-            $items | Sort-Object FullName | ForEach-Object {
-              $metadata = "$($_.FullName) $($_.Attributes) $($_.LastWriteTimeUtc.Ticks)"
+            [string[]]$snapshot = @($items | ForEach-Object {
+              # Read fresh metadata rather than the copy returned by enumeration.
+              $_.Refresh()
+              if (-not $_.Exists) { throw "Fixture entry vanished during snapshot: $($_.FullName)" }
+              $ticks = $_.LastWriteTimeUtc.Ticks
+              if ($_.PSIsContainer -and $null -ne $expectedDirectoryTicks -and $ticks -ne $expectedDirectoryTicks) {
+                throw "Fixture directory seed did not take for $($_.FullName): expected $expectedDirectoryTicks ticks, got $ticks."
+              }
+              $metadata = "$($_.FullName) $($_.Attributes) $ticks"
               if ($_.PSIsContainer) { return "dir $metadata" }
               "file $metadata $((Get-FileHash -LiteralPath $_.FullName).Hash)"
-            }
+            })
+            [Array]::Sort($snapshot, [StringComparer]::Ordinal)
+            $snapshot
           }
 
           $fixture = New-Item -ItemType Directory -Path (Join-Path $fixtureBase 'refusal')
           $project = New-RefusalProject $fixture
-          Set-Location -LiteralPath $project.FullName
-          $before = Get-FixtureSnapshot $fixture
+          # Git and file creation have finished. Set directory times from leaves to root
+          # so any parent metadata updates from setup precede that parent's explicit time.
+          $seed = [datetime]::new(2020, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+          Get-ChildItem -LiteralPath $fixture.FullName -Force -Directory -Recurse |
+            Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
+              [IO.Directory]::SetLastWriteTimeUtc($_.FullName, $seed)
+            }
+          [IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)
+
           # The executable must fail on purpose. Check the exit and structured refusal ourselves.
           $PSNativeCommandUseErrorActionPreference = $false
           $stderr = Join-Path $env:RUNNER_TEMP 'acr-refusal-stderr.json'
+          # Keep the shell in the checkout, outside the fixture. Only acr.exe runs between snapshots.
+          $before = Get-FixtureSnapshot $fixture $seed.Ticks
           $stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr
           $exitCode = $LASTEXITCODE
           $after = Get-FixtureSnapshot $fixture
-          $changes = Compare-Object -ReferenceObject $before -DifferenceObject $after -CaseSensitive
-          if ($changes) {
+          if (-not [string]::Equals(($before -join "`n"), ($after -join "`n"), [StringComparison]::Ordinal)) {
             Write-Host 'Refusal fixture differences across acr.exe:'
-            $changes | Format-Table -AutoSize | Out-String | Write-Host
-
-            # Run once on a fresh sibling so the control cannot warm or rebaseline the refusal fixture.
-            $PSNativeCommandUseErrorActionPreference = $true
-            $control = New-Item -ItemType Directory -Path (Join-Path $fixtureBase 'control')
-            $controlProject = New-RefusalProject $control
-            Set-Location -LiteralPath $controlProject.FullName
-            $controlBefore = Get-FixtureSnapshot $control
-            $PSNativeCommandUseErrorActionPreference = $false
-            $controlStderr = Join-Path $env:RUNNER_TEMP 'acr-control-stderr.txt'
-            $controlStdout = & "$env:SystemRoot/System32/cmd.exe" /d /c 'echo refusal-control 1>&2 & exit /b 1' 2> $controlStderr
-            $controlExit = $LASTEXITCODE
-            $controlAfter = Get-FixtureSnapshot $control
-            if ($controlExit -ne 1 -or $null -ne $controlStdout -or
-                (Get-Content -LiteralPath $controlStderr -Raw) -notmatch '^refusal-control\s*$') {
-              throw "Refusal fixture changed and the no-ACR control did not produce its expected exit and stderr (exit $controlExit)."
-            }
-            $controlChanges = Compare-Object -ReferenceObject $controlBefore -DifferenceObject $controlAfter -CaseSensitive
-            if ($controlChanges) {
-              Write-Host 'No-ACR control differences across cmd.exe:'
-              $controlChanges | Format-Table -AutoSize | Out-String | Write-Host
-            } else {
-              Write-Host 'No-ACR control snapshots matched.'
-            }
+            Compare-Object -ReferenceObject $before -DifferenceObject $after -CaseSensitive |
+              Format-Table -AutoSize | Out-String | Write-Host
             throw 'The disposable Windows refusal tree changed across acr realize.'
           }
           if ($null -ne $stdout) { throw 'Expected no stdout from the Windows project refusal.' }
