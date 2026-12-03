@@ -52,6 +52,7 @@ type MarkdownRange struct {
 	Decoded    []byte
 	Offsets    []int
 	TableCell  bool
+	attached   bool // the Markdown opener is embedded in an ordinary word
 }
 
 // RewriteMarkdownFiles resolves exact code spans against declared. An empty

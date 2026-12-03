@@ -5,28 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yuin/goldmark/v2/ast"
-
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
-
-func TestMarkdownFileParserEmailAutolinks(t *testing.T) {
-	const bare = "reviewer.team+check@example.test"
-	const angle = "docs@example.test"
-	data := []byte("Contact " + bare + ", or <" + angle + ">.")
-	var www markdownWWWObserver
-	doc, _, _ := parseMarkdown(data, nil, &www)
-	var links []string
-	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if link, ok := node.(*ast.AutoLink); entering && ok {
-			links = append(links, link.Destination.Value(data))
-		}
-		return ast.WalkContinue, nil
-	})
-	if want := []string{"mailto:" + bare, "mailto:" + angle}; !slices.Equal(links, want) {
-		t.Fatalf("email autolinks = %q, want %q", links, want)
-	}
-}
 
 func TestMarkdownURLCandidateSourceRange(t *testing.T) {
 	const code = "`rules/context.md`"
@@ -54,7 +34,7 @@ func TestMarkdownURLCandidateSourceRange(t *testing.T) {
 				}
 				end = len(body)
 			}
-			ranges := markdownFileRanges([]byte(body))
+			ranges := packageref.MarkdownFileRanges([]byte(body))
 			if len(ranges) != 1 || ranges[0].Kind != kind || ranges[0].Start != start || ranges[0].End != end {
 				t.Fatalf("ranges = %+v, want kind %v at [%d,%d)", ranges, kind, start, end)
 			}
@@ -269,7 +249,7 @@ func TestMarkdownFenceSourceMapping(t *testing.T) {
 		if span != wantSpan || string(logical.data) != "  a\n  b\r\n" || !slices.Equal(logical.offsets, wantOffsets) {
 			t.Fatalf("got span %v, logical %q, offsets %v; want span %v, logical %q, offsets %v", span, logical.data, logical.offsets, wantSpan, "  a\n  b\r\n", wantOffsets)
 		}
-	})
+	}, nil)
 	if count != 1 || string(source) != body {
 		t.Fatalf("got %d shell fences and source %q; want one fence and unchanged source %q", count, source, body)
 	}
@@ -383,7 +363,7 @@ func TestScanMarkdownProjectsRawParagraphEvidence(t *testing.T) {
 
 func markdownSpans(body string) (code, root []sourceSpan, shell []shellSpan) {
 	scanMarkdown([]byte(body), func(markdownInline, shellSource, bool) {}, func(span sourceSpan) { code = append(code, span) },
-		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan, _ shellSource) { shell = append(shell, span) })
+		func(span sourceSpan) { root = append(root, span) }, func(span shellSpan, _ shellSource) { shell = append(shell, span) }, nil)
 	return code, root, shell
 }
 
@@ -452,7 +432,7 @@ func TestMarkdownCodeSpanInertRewrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			content := []byte(tc.body)
-			ranges := markdownFileRanges(content)
+			ranges := packageref.MarkdownFileRanges(content)
 			got, err := packageref.RewriteMarkdownFiles(content, files, roots, ranges, declared)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -491,8 +471,9 @@ func TestMarkdownInlineSourceMapping(t *testing.T) {
 		{"unmatched opener", "Use `cat operand", "", "", nil, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.body)
 			var count int
-			scanMarkdown([]byte(tc.body), func(span markdownInline, logical shellSource, runnable bool) {
+			scanMarkdown(data, func(span markdownInline, logical shellSource, runnable bool) {
 				count++
 				start := strings.Index(tc.body, tc.span)
 				want := sourceSpan{start, start + len(tc.span)}
@@ -501,8 +482,8 @@ func TestMarkdownInlineSourceMapping(t *testing.T) {
 					content = append(content, tc.body[part.Start:part.Stop])
 				}
 				if span.sourceSpan != want || !slices.Equal(content, tc.content) || string(logical.data) != tc.logical ||
-					runnable != tc.runnable || quotedMarkdown(span.node) != tc.quoted {
-					t.Fatalf("span %v content %q logical %q runnable %v quoted %v", span.sourceSpan, content, logical.data, runnable, quotedMarkdown(span.node))
+					runnable != tc.runnable || span.quoted != tc.quoted {
+					t.Fatalf("span %v content %q logical %q runnable %v quoted %v", span.sourceSpan, content, logical.data, runnable, span.quoted)
 				}
 				var offsets []int
 				for _, raw := range tc.mapped {
@@ -519,7 +500,7 @@ func TestMarkdownInlineSourceMapping(t *testing.T) {
 				if !slices.Equal(logical.offsets, offsets) {
 					t.Fatalf("logical byte offsets %v, want %v", logical.offsets, offsets)
 				}
-			}, func(sourceSpan) {}, func(sourceSpan) {}, func(shellSpan, shellSource) {})
+			}, func(sourceSpan) {}, func(sourceSpan) {}, func(shellSpan, shellSource) {}, nil)
 			if (tc.span == "" && count != 0) || (tc.span != "" && count != 1) {
 				t.Fatalf("visited %d spans", count)
 			}

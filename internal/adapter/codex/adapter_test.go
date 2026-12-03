@@ -36,6 +36,9 @@ func TestCodexDescriptorDetectionAndNativeProjection(t *testing.T) {
 	writeFixtureFile(t, projectRoot, "AGENTS.md", []byte("User instructions\n"), 0o644)
 	snapshot := adapter.NewFSSnapshot(os.DirFS(projectRoot))
 	native := codex.New()
+	if got := native.Descriptor(); got.ID != "codex" || got.Version != "1.1.1" || got.Boundary != adapter.CurrentBoundaryVersion {
+		t.Fatalf("Descriptor() = %#v", got)
+	}
 	detection, err := native.Detect(context.Background(), adapter.DetectRequest{Project: snapshot})
 	if err != nil || !detection.Detected || len(detection.Evidence) != 1 || detection.Evidence[0] != "AGENTS.md" {
 		t.Fatalf("Detect() = %#v, %v", detection, err)

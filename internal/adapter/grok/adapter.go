@@ -17,7 +17,7 @@ import (
 
 const (
 	adapterID      = "grok"
-	adapterVersion = "1.0.0"
+	adapterVersion = "1.0.1"
 	// SkillsRoot is Grok's own skill tree.
 	SkillsRoot = ".grok/skills"
 	// configPath is the project marker grok inspect reported as a config layer.
@@ -125,7 +125,7 @@ func (candidate Adapter) skillFiles(packages []adapter.Package) ([]skillFile, er
 					owner:   adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
 					target:  path.Join(SkillsRoot, name, relative),
 					mode:    mode,
-					content: adapter.RebasePackageReferences(file.Content, references),
+					content: adapter.RebasePackageFileReferences(file, references),
 				})
 			}
 		}

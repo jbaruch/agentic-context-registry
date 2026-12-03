@@ -18,20 +18,20 @@ import (
 // mode and content except the checkout-local receipt, which contains inode metadata.
 func TestLegacyAgentOutputs(t *testing.T) {
 	expected := map[string]string{
-		"claude-code/shared=false":              "038dd3736c8e06ac3539a9a2943546b46a71bcd581c9be762016b179a8b45e9b",
-		"claude-code/shared=true":               "9da3730daaabaad203eec7abf97c7acc2fd7ad6fd3732a0785c8e4e1220b9bcd",
-		"codex/shared=false":                    "4b9158ea8aa0167adf096ecfdabb32ec83dfb2e6a6d648f9ad81e5cd3d056527",
-		"codex/shared=true":                     "d3973f4fa22be9b79cf687bad9c78033b5d7aae9402bffd6464a9a444e58852e",
-		"claude-code+codex/shared=false":        "fe24e84424ded6b036204bf678b547b658fd59c7e810f4fea045f2877e155d44",
-		"claude-code+codex/shared=true":         "3bb3c2c30b8bdf0fe8d778015427bba6f9d50b64d1a4cfb8c383401fe963d903",
-		"cursor/shared=false":                   "cecfcdc01203f5d3cd697e3330620d272db5de5b5f28b48f34032d2c876a6e72",
-		"cursor/shared=true":                    "da4e46bb79b34d3c84a20f7e31004736240f973f0f3fbca0a6108822cf769099",
-		"claude-code+cursor/shared=false":       "abbb0ade59615668e53b7ab8dede8dc370732943454a38620be509c3d5a01a6a",
-		"claude-code+cursor/shared=true":        "09ef2ada45392ec8e3d24c9d9e3c0b22b0e32c8590d093ce166899ad04871eac",
-		"codex+cursor/shared=false":             "0a4e62d33adebeb0a0e9ad345b17f683dbda5a0d6f2c9573d1b8f0166650bc1c",
-		"codex+cursor/shared=true":              "2e0539752496fcd0de50cab21c092f1da9e41899f95e9bbfc00a1f419e1266e0",
-		"claude-code+codex+cursor/shared=false": "9586727fa77bd8c236de2ba65b1ddc376dca54708fbf042751acd23ce9cb2f18",
-		"claude-code+codex+cursor/shared=true":  "11928ae8fe78fe96aa0fd8a1c605c8aee4ab4fbba66d9d5162d74a471e8ae7be",
+		"claude-code/shared=false":              "d8a6f2084cdfddf5b3369abaafeb4f942b0b35a54f6feede8c0d205e6a3c515a",
+		"claude-code/shared=true":               "d7eb19e248db27b0af86c0e344e877dbb496c2b70f160691ef170e750e5bffe0",
+		"codex/shared=false":                    "24116b07d3171323052e8481462bc397c78e60349557da076b243df2d45b4861",
+		"codex/shared=true":                     "498139301cca18f23a59d958df360e6e572af5d9d8f779f0f3928794e68f4b04",
+		"claude-code+codex/shared=false":        "b591f6af54ec25b4a86af189d9fa5fd9e31f9ef64d29a721258e11b3c518a894",
+		"claude-code+codex/shared=true":         "431afeb637306d7c8f91c3c94629ee725a3172310ca95784461bfc3f75872240",
+		"cursor/shared=false":                   "20cde557f996aaa4e7aca52e40eeffe2cf445f4642144ca0a697b16487210630",
+		"cursor/shared=true":                    "55beae5b52bd4918f10395227562c326f5615f8ae0dec40713f3832fee3a1cf2",
+		"claude-code+cursor/shared=false":       "109b7f9d05cf7c0a240cf9dfb3dced138aaf923ec219a43f40b5a97a258db96f",
+		"claude-code+cursor/shared=true":        "3ed5ccae32e04e5029db515bb133250c50461902359611952c667ab2063b5542",
+		"codex+cursor/shared=false":             "2d85be4b4d842fb8440aea368aa0defb5c09afc435435b9a057a982ab2ce0fb0",
+		"codex+cursor/shared=true":              "6f05aa6a33b7bcfa3cbe8bf60bb16fdd08ba5aa82fc006e5580d5833be0aa10a",
+		"claude-code+codex+cursor/shared=false": "44a9d8c892586117f1e5f5e3febd134b705b7e35a0a0c17aca276964e73db55c",
+		"claude-code+codex+cursor/shared=true":  "1e962bc2e39e7dd263f9d2d0bb741ae8de5f64eb16d0388165c751a58c442813",
 	}
 	for mask := 1; mask < 8; mask++ {
 		var agents []string

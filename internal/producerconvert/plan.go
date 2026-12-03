@@ -310,11 +310,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	original := value
 	var published []string
+	var selfInstall instructionReplacement
 	if mappingErr == nil {
 		published, err = manifest.PlannedPackageFilesFS(packageHandle.FS(), original)
 		if err != nil {
 			return plan, err
 		}
+		selfInstall = bindSelfInstall(options.Repository, original)
 	}
 	// Outside an exact Markdown mention, only skill trees have a native path
 	// contract across all three agents.
@@ -536,6 +538,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		fixture := mappingErr == nil && files[installed+relative] == name &&
 			strings.HasPrefix(path.Base(name), "test_") && path.Ext(name) == ".py" && !notice
 		changelogEligible := checkoutData && relative == "CHANGELOG.md" && state.Link == ""
+		var readmeInstall instructionReplacement
+		if selected == "." && name == "README.md" && state.Link == "" {
+			readmeInstall = selfInstall
+		}
 		archives, notes, err := reviewed.changelogArchives(name, state.Content, changelogEligible, plan.Report.SourceVersion)
 		if err != nil {
 			return plan, err
@@ -557,7 +563,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			var problems []error
 			var header, prefix []byte
-			if globs, declared := declaredRules[name]; declared {
+			globs, rule := declaredRules[name]
+			if rule {
 				if metadata, body, hasHeader := tesslplugin.SplitRuleFrontmatter(content); hasHeader {
 					header, content = content[:len(content)-len(body)], body
 					scope, err := rewriteRuleActivation(header, metadata, scopeProse[name], globs, files, roots)
@@ -586,18 +593,19 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			proposed := state
 			proposed.Content = content
-			instructions, problem := inspectInstructions(name, proposed, notice, selected == ".", checkoutIgnore, checked...)
+			instructions, problem := inspectInstructionsWithInstall(name, proposed, notice, selected == ".", checkoutIgnore, readmeInstall, checked...)
 			if problem != nil {
 				problem.shift(len(header))
 				problems = append(problems, problem)
 			}
 			rewrite := func(data []byte) ([]byte, error) {
-				if state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md") {
+				// Native renderers parse declared rule bodies as Markdown regardless
+				// of the source mode. Other Markdown files still use their mode.
+				if rule || (state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md")) {
 					var localLinks map[string]bool
 					if relative == "README.md" && checkoutData {
 						localLinks = checkoutLinks
 					}
-					_, rule := declaredRules[name]
 					shippedMarkdown := rule || files[installed+relative] == name
 					if mappingErr == nil && shippedMarkdown && !notice {
 						return directories.rewriteMarkdownPaths(data, prefix, files, roots, inlineFiles, localLinks, semanticScope(name) == "instructions")

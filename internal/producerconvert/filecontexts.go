@@ -247,7 +247,7 @@ func rewriteMarkdown(data []byte, files map[string]string, roots []string, inlin
 }
 
 func markdownRewriteRanges(data []byte, checkoutLinks map[string]bool) []packageref.MarkdownRange {
-	ranges := markdownFileRanges(data)
+	ranges := packageref.MarkdownFileRanges(data)
 	if len(checkoutLinks) != 0 {
 		for i := range ranges {
 			r := &ranges[i]

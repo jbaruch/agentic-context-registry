@@ -602,3 +602,17 @@ func RebaseSkillReferences(content []byte, sourceRoot, nativeRoot string) []byte
 func RebasePackageReferences(content []byte, references SkillReferences) []byte {
 	return packageref.RebasePackageReferences(content, references)
 }
+
+// RebasePackageFileReferences selects the Markdown operand contract for
+// non-executable Markdown skill files, as producer conversion does.
+func RebasePackageFileReferences(file PackageFile, references SkillReferences) []byte {
+	if file.Mode&0o111 == 0 && strings.EqualFold(path.Ext(file.Path), ".md") {
+		return packageref.RebaseMarkdownReferences(file.Content, references)
+	}
+	return RebasePackageReferences(file.Content, references)
+}
+
+// RebaseMarkdownReferences applies Markdown boundaries to a rendered rule body.
+func RebaseMarkdownReferences(content []byte, references SkillReferences) []byte {
+	return packageref.RebaseMarkdownReferences(content, references)
+}
