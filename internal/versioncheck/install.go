@@ -1,10 +1,12 @@
 package versioncheck
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"strings"
+	"syscall"
 )
 
 // Installation classifies where the running executable came from, which
@@ -12,7 +14,7 @@ import (
 type Installation string
 
 const (
-	// InstallationHomebrew is a binary Homebrew linked out of its cellar.
+	// InstallationHomebrew is a binary in a keg with a receipt for our tap.
 	InstallationHomebrew Installation = "homebrew"
 	// InstallationGo is a binary go install wrote into the Go bin directory.
 	InstallationGo Installation = "go"
@@ -35,10 +37,8 @@ const (
 	InstallDocURL = "https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md"
 )
 
-// Environment is everything install detection reads. Detection is pure path
-// inspection over these values, so it runs offline, spawns no brew or go
-// process, and is tested with injected paths rather than the developer's own
-// machine layout.
+// Environment supplies the paths for install detection. Detection uses only
+// local filesystem evidence and spawns no brew or go process.
 type Environment struct {
 	// Executable is the running binary's path with symlinks resolved, or ""
 	// when it could not be resolved.
@@ -67,11 +67,10 @@ func ProcessEnvironment() Environment {
 
 // Classify decides the installation from the resolved executable path.
 //
-// A path with a Cellar directory component is Homebrew's. A binary sitting
+// A keg layout and a receipt from our tap take precedence. Otherwise a binary
 // directly in the one directory go install writes to — GOBIN, else the first
-// GOPATH entry's bin, else $HOME/go/bin — is a go install. The comparison is
-// on the whole parent directory, so a sibling directory that merely shares
-// the prefix, or a nested directory beneath the bin directory, is not one.
+// GOPATH entry's bin, else $HOME/go/bin — is a go install. Both paths are
+// resolved before comparing the whole parent directory.
 // Anything else resolvable is a direct install, and an unresolvable path is
 // unknown, which the notice answers with no command rather than a guess.
 func Classify(env Environment) Installation {
@@ -82,31 +81,62 @@ func Classify(env Environment) Installation {
 	if !filepath.IsAbs(executable) {
 		return InstallationUnknown
 	}
-	if hasDirectoryComponent(executable, "Cellar") {
+	if hasHomebrewReceipt(executable) {
 		return InstallationHomebrew
 	}
-	if bin, known := goBinDirectory(env); known && filepath.Dir(executable) == bin {
-		return InstallationGo
+	if bin, known := goBinDirectory(env); known && filepath.IsAbs(bin) {
+		if resolved, err := filepath.EvalSymlinks(bin); err == nil && filepath.Dir(executable) == resolved {
+			return InstallationGo
+		}
 	}
 	return InstallationDirect
 }
 
-// hasDirectoryComponent reports whether any directory on the path is named
-// component. The basename is excluded: a binary called Cellar is not a cellar.
-func hasDirectoryComponent(path, component string) bool {
-	for _, element := range strings.Split(filepath.ToSlash(filepath.Dir(path)), "/") {
-		if element == component {
-			return true
-		}
+// hasHomebrewReceipt checks only the receipt in the candidate keg. The tap
+// is evidence for choosing guidance, not verification of the binary.
+func hasHomebrewReceipt(executable string) bool {
+	bin := filepath.Dir(executable)
+	keg := filepath.Dir(bin)
+	formula := filepath.Dir(keg)
+	if filepath.Base(executable) != "acr" || filepath.Base(bin) != "bin" ||
+		filepath.Base(formula) != "acr" || filepath.Base(filepath.Dir(formula)) != "Cellar" {
+		return false
 	}
-	return false
+
+	const maxReceiptBytes = 64 * 1024
+	path := filepath.Join(keg, "INSTALL_RECEIPT.json")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxReceiptBytes {
+		return false
+	}
+	// A replacement between Lstat and Open must not turn this into a
+	// blocking FIFO open or cause us to read a different file.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxReceiptBytes+1))
+	if err != nil || len(data) > maxReceiptBytes {
+		return false
+	}
+	var receipt struct {
+		Source struct {
+			Tap string `json:"tap"`
+		} `json:"source"`
+	}
+	return json.Unmarshal(data, &receipt) == nil && receipt.Source.Tap == "jbaruch/agentic-context-registry"
 }
 
 // goBinDirectory returns the directory go install writes executables to, in
 // the precedence go itself applies, without running go env.
 func goBinDirectory(env Environment) (string, bool) {
 	if env.GOBIN != "" {
-		return filepath.Clean(env.GOBIN), true
+		return env.GOBIN, true
 	}
 	if entries := filepath.SplitList(env.GOPATH); len(entries) != 0 && entries[0] != "" {
 		return filepath.Join(entries[0], "bin"), true

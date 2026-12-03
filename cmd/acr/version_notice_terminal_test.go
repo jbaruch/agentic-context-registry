@@ -4,10 +4,14 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
 )
 
 // terminalCapture drains a pseudo-terminal's master side into a buffer, so a
@@ -103,5 +107,79 @@ func TestReleaseNoticeReachesARealTerminalAndNothingElse(t *testing.T) {
 	}
 	if harness.source.count() != 1 {
 		t.Fatalf("the release source was reached %d times; only the eligible text run refreshes", harness.source.count())
+	}
+}
+
+func TestReleaseNoticeDetectsInstallationInShippedBinary(t *testing.T) {
+	build := filepath.Join(t.TempDir(), "acr")
+	command := exec.Command("go", "build", "-ldflags", "-X main.version="+noticeRunningVersion+" -X main.commit="+noticeRunningCommit, "-o", build, ".")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("build ACR: %v\n%s", err, output)
+	}
+	binary, err := os.ReadFile(build)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		binDir string
+		link   bool
+		want   string
+	}{
+		{"symlinked GOBIN", "real-bin", true, "go install github.com/jbaruch/agentic-context-registry/cmd/acr@latest"},
+		{"unrelated Cellar", "manual/Cellar/acr/1.2.3/bin", false, "download https://github.com/jbaruch/agentic-context-registry/releases/latest and verify it as described in https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, test.binDir)
+			executable := filepath.Join(bin, "acr")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(executable, binary, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			gobin := filepath.Join(root, "go-bin")
+			if test.link {
+				if err := os.Symlink(bin, gobin); err != nil {
+					t.Fatal(err)
+				}
+				executable = filepath.Join(gobin, "acr")
+			}
+			store := versioncheck.Store{BaseDirectory: filepath.Join(root, "state")}
+			now := time.Now()
+			if err := store.WriteCache(now, noticeLatest); err != nil {
+				t.Fatal(err)
+			}
+			// A fresh attempt keeps the runtime probe entirely offline.
+			if err := store.WriteAttempt(now); err != nil {
+				t.Fatal(err)
+			}
+
+			outMaster, stdout := openTerminalPair(t)
+			errMaster, stderr := openTerminalPair(t)
+			outCapture, errCapture := captureTerminal(t, outMaster), captureTerminal(t, errMaster)
+			command := exec.Command(executable, "version")
+			command.Dir = root
+			command.Env = []string{"ACR_STATE_HOME=" + store.BaseDirectory, "HOME=" + root, "GOBIN=" + gobin, "PATH=" + root}
+			command.Stdout, command.Stderr = stdout, stderr
+			if err := command.Run(); err != nil {
+				t.Fatalf("acr version: %v", err)
+			}
+			const sentinel = "<<acr-terminal-end>>"
+			for _, terminal := range []*os.File{stdout, stderr} {
+				if _, err := terminal.WriteString(sentinel); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := outCapture.text(t, sentinel); got != noticeVersionOutput {
+				t.Fatalf("stdout = %q, want %q", got, noticeVersionOutput)
+			}
+			want := "acr 9.9.9 is available (you have 1.2.3). Upgrade: " + test.want + "\n"
+			if got := errCapture.text(t, sentinel); got != want {
+				t.Fatalf("stderr = %q, want %q", got, want)
+			}
+		})
 	}
 }
