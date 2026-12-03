@@ -144,7 +144,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("command", choices=("test", "build"))
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments to go test or go build")
     options = parser.parse_args(argv)
-    args: list[str] = options.args
+    # Wrapper options take no values, so the first command token marks the
+    # boundary. argparse can consume an immediate "--" even with REMAINDER.
+    args = argv[argv.index(options.command) + 1:]
     chdir: list[str] = []
     if args and args[0].partition("=")[0] in CHDIR_FLAGS:
         width = 2 if args[0] in CHDIR_FLAGS else 1

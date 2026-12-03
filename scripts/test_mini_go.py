@@ -150,12 +150,16 @@ class MiniGoTest(unittest.TestCase):
             third.send_signal(signal.SIGTERM)
             self.assertEqual(third.wait(timeout=5), -signal.SIGTERM)
 
-            test_args = ["./...", "-short", "fixture", "-p=fixture"]
-            fourth = start("fourth", "checkout-a", "test", *test_args)
-            self.assert_run(fourth, root, "fourth", ["test", "-p", "4", *test_args])
-            assert fourth.stdin is not None
-            fourth.stdin.write(b"0\n")
-            self.assertEqual(fourth.wait(timeout=5), 0)
+            for name, test_args in (
+                ("fourth", ["./...", "-short", "fixture", "-p=fixture"]),
+                ("fifth", ["--", "-p=fixture"]),
+            ):
+                with self.subTest(args=test_args):
+                    process = start(name, "checkout-a", "test", *test_args)
+                    self.assert_run(process, root, name, ["test", "-p", "4", *test_args])
+                    assert process.stdin is not None
+                    process.stdin.write(b"0\n")
+                    self.assertEqual(process.wait(timeout=5), 0)
 
     @staticmethod
     def stop(process: subprocess.Popen[bytes]) -> None:
