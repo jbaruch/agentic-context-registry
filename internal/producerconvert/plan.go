@@ -262,6 +262,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			continue
 		}
+		// Only the root producer owns these delivery scripts. Keep workflow
+		// classification above separate from the shell scan of script bodies.
+		if selected == "." && strings.HasPrefix(name, ".github/") && isShellSource(name, state.Content) {
+			if _, problem := inspectInstructions(name, state, false, false, false, sourceSpan{}); problem != nil {
+				plan.blockText(name, reviewedFile{content: state.Content}, problem, editRestriction(name, selected, state, true, retired), nil)
+			}
+		}
 	}
 	if err := validateOutputModes(plan.changes); err != nil {
 		return plan, err
@@ -504,7 +511,12 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			checkoutIgnore := relative == ".gitignore" && checkoutData
 			var include sourceSpan
 			if relative == "pyrightconfig.json" && checkoutData {
-				include = stablePyrightInclude(content, selected, plan.after)
+				var problem *sourceProblem
+				include, problem = checkPyrightInclude(content, selected, plan.after, roots)
+				if problem != nil {
+					problem.shift(len(header))
+					problems = append(problems, problem)
+				}
 			}
 			proposed := state
 			proposed.Content = content

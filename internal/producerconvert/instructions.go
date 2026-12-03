@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"io/fs"
 	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 // Mask only for checking. Preserve newlines and byte offsets for refusals.
@@ -18,6 +21,13 @@ func mask(data []byte) {
 			data[i] = ' '
 		}
 	}
+}
+
+func isShellSource(name string, data []byte) bool {
+	firstLine, _, terminated := bytes.Cut(data, []byte("\n"))
+	header := string(bytes.TrimSuffix(firstLine, []byte("\r")))
+	return path.Ext(name) == ".sh" || terminated &&
+		(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
 }
 
 func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, *sourceProblem) {
@@ -54,11 +64,7 @@ func inspectInstructions(name string, state fileState, notice, rootPackage, chec
 	case notice:
 	case runtime:
 		metadata = []sourceSpan{{0, len(data)}}
-		firstLine, _, terminated := bytes.Cut(data, []byte("\n"))
-		header := string(bytes.TrimSuffix(firstLine, []byte("\r")))
-		shell := path.Ext(name) == ".sh" || terminated &&
-			(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
-		if shell {
+		if isShellSource(name, data) {
 			shellCommandRefusals(data, check, true, true, findings)
 			proseStart = len(data)
 		} else if path.Ext(name) == ".py" {
@@ -180,29 +186,56 @@ func allowLiteralURL(raw []byte, start int, findings map[int]string) {
 	}
 }
 
-// A uniquely located, decoded include array whose entries are existing
-// checkout paths is data, not an invocation or a native installation mount.
-func stablePyrightInclude(data []byte, selected string, retained tree) sourceSpan {
+// Only an entirely stable include array can be masked in the raw scan. Check
+// unstable entries in decoded form first, and locate refusals on the JSON values.
+func checkPyrightInclude(data []byte, selected string, retained tree, roots []string) (sourceSpan, *sourceProblem) {
 	var config map[string]jsontext.Value
 	if json.Unmarshal(data, &config) != nil {
-		return sourceSpan{}
+		return sourceSpan{}, nil // Invalid JSON still goes through the raw scan.
 	}
 	include := config["include"]
 	if len(include) == 0 || include[0] != '[' || bytes.Count(data, include) != 1 {
-		return sourceSpan{}
+		return sourceSpan{}, nil
 	}
-	var entries []string
-	if json.Unmarshal(include, &entries) != nil {
-		return sourceSpan{}
+	start := bytes.Index(data, include)
+	decoder := jsontext.NewDecoder(bytes.NewReader(include))
+	if _, err := decoder.ReadToken(); err != nil {
+		return sourceSpan{}, nil
 	}
-	for _, entry := range entries {
+	stable := true
+	var problem *sourceProblem
+	for decoder.PeekKind() != ']' {
+		raw, err := decoder.ReadValue()
+		if err != nil {
+			return sourceSpan{}, problem
+		}
+		var entry string
+		if json.Unmarshal(raw, &entry) != nil {
+			stable = false
+			continue
+		}
 		entry = strings.TrimPrefix(entry, "./")
 		state, exists := retained[path.Join(selected, entry)]
 		first, _, _ := strings.Cut(entry, "/")
-		if !exists || state.Link != "" || !fs.ValidPath(entry) || strings.ContainsAny(entry, `*?[\`) || first == ".tessl" || first == ".tessl-plugin" {
-			return sourceSpan{}
+		if exists && state.Link == "" && fs.ValidPath(entry) && !strings.ContainsAny(entry, `*?[\`) && first != ".tessl" && first != ".tessl-plugin" {
+			continue
+		}
+		stable = false
+		// Even a mapped native mount is not a checkout-relative include path.
+		_, err = packageref.RewriteFiles([]byte(entry), nil, roots)
+		var ref *packageref.ReferenceError
+		if errors.As(err, &ref) {
+			end := start + int(decoder.InputOffset())
+			span := sourceSpan{end - len(raw), end}
+			if problem == nil {
+				problem = &sourceProblem{reason: "owned reference " + ref.Reason, spans: []sourceSpan{span}}
+			} else {
+				problem.laterSpans = append(problem.laterSpans, span)
+			}
 		}
 	}
-	start := bytes.Index(data, include)
-	return sourceSpan{start, start + len(include)}
+	if !stable {
+		return sourceSpan{}, problem
+	}
+	return sourceSpan{start, start + len(include)}, nil
 }

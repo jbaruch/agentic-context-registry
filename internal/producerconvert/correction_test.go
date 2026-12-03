@@ -5,9 +5,52 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestCorrectionMigrationRefusals(t *testing.T) {
+	const pyright = `{
+  "include": [
+    "skills/check",
+    "\u002etessl\u002fplugins\u002fexample\u002forbit\u002fmissing.py"
+  ]
+}
+`
+	for _, tc := range []struct {
+		name, path, body, reason string
+		mode                     os.FileMode
+		line                     int
+	}{
+		{"decoded Pyright include", "pyrightconfig.json", pyright, "owned reference", 0o644, 4},
+		{"delivery shell substitution", ".github/setup.sh", "#!/bin/sh\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"]}`, 0o644)
+			put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
+			put(t, root, tc.path, tc.body, tc.mode)
+			before := treeAt(t, root)
+			opts := Options{PackageRoot: root, Repository: "https://github.com/destination/nebula"}
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				refusedInstruction(t, root, tc.path, before, report, err)
+				if len(report.Blockers) != 1 || !strings.Contains(report.Blockers[0].Reason, tc.reason) || !slices.Equal(report.Blockers[0].Lines, []int{tc.line}) {
+					t.Fatalf("dry=%t: expected %s on line %d, got %+v", dry, tc.reason, tc.line, report.Blockers)
+				}
+			}
+			if tc.path == "pyrightconfig.json" {
+				stable := "{\n  \"include\": [\"skills/check\"]\n}\n"
+				put(t, root, tc.path, stable, tc.mode)
+				if report, err := Convert(opts); err != nil || !report.Wrote || read(t, root, tc.path) != stable {
+					t.Fatalf("stable checkout include did not survive conversion unchanged: %+v, %v", report.Blockers, err)
+				}
+			}
+		})
+	}
+}
 
 func TestCorrectionOwnedReferencePositionsRefuseBeforeWrites(t *testing.T) {
 	for _, owned := range []string{"skills/check/check.sh", ".tessl/plugins/upstream/orbit/skills/check/check.sh", "rules/context.md", "hooks/start.sh", ".tessl/plugins/upstream/orbit/rules/context.md", ".tessl/plugins/upstream/orbit/hooks/start.sh"} {
