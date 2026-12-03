@@ -27,17 +27,18 @@ import (
 // Plan holds a complete delta and private fingerprint-bound source evidence.
 // Apply never trusts caller-edited report fields as filesystem operations.
 type Plan struct {
-	Report             Report
-	root               string
-	rootIgnore         string
-	options            Options
-	before             tree
-	after              tree
-	changes            []Change
-	receipt            []byte
-	inputDigest        string
-	exampleIndexDigest string
-	upgradeFrom        int
+	Report              Report
+	root                string
+	rootIgnore          string
+	options             Options
+	before              tree
+	after               tree
+	changes             []Change
+	receipt             []byte
+	inputDigest         string
+	exampleIndexDigest  string
+	absentCheckoutPaths map[string]bool
+	upgradeFrom         int
 }
 
 const currentReceiptVersion = 4
@@ -320,7 +321,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	files := map[string]string{}
 	inlineFiles := map[string]string{}
 	installed := legacyMount + "/" + plan.Report.SourcePackage + "/"
-	directories := directoryReferences{selected: selected, installed: installed, retained: plan.after}
+	plan.absentCheckoutPaths = make(map[string]bool)
+	directories := directoryReferences{
+		selected: selected, installed: installed, retained: plan.after,
+		checkout: root, absentCheckoutPaths: plan.absentCheckoutPaths,
+	}
 	addOwner := func(aliases map[string]string, spelling, target string) {
 		if previous, exists := aliases[spelling]; exists && previous != target {
 			aliases[spelling] = "" // No unique destination for this spelling.
