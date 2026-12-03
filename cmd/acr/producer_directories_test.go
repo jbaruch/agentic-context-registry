@@ -61,10 +61,13 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			const markdown = "skills/alphabet/references/paths.md"
 			const markdownBody = "# Cross-skill references\r\n\r\n" +
 				"Exact file first: [runner](" + directoryMount + "/skills/alpha/bin/run.py#entry).\r\n" +
+				"Prefixed exact file: [runner](./" + directoryMount + "/skills/alpha/bin/run.py#entry \"Keep this title\").\r\n" +
+				"Prefixed code file: \x60\x60 ./" + directoryMount + "/skills/alpha/bin/run.py \x60\x60.\r\n" +
 				"Subdirectory: \x60\x60 " + directoryMount + "/skills/alpha/bin \x60\x60.\r\n" +
 				"Skill root: \x60" + directoryMount + "/skills/alpha\x60.\r\n" +
 				"Foreign file: \x60.tessl/plugins/foreign/orbit/skills/alpha/bin/run.py\x60.\r\n" +
-				"[Directory](" + directoryMount + "/skills/alpha/ \"Retain this title\").\r\n"
+				"Prefixed foreign file: [runner](./.tessl/plugins/legacy/orbital/skills/alpha/bin/run.py#entry).\r\n" +
+				"[Directory](./" + directoryMount + "/skills/alpha/ \"Retain this title\").\r\n"
 			reverify2Put(t, source, markdown, markdownBody, 0o644)
 			const fixture = "skills/alphabet/tests/test_mount.py"
 			const fixtureBody = "# Literal fixture operands\r\n" +
@@ -121,6 +124,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			assertFileBody(t, source, fixture, wantFixture)
 			assertCleanMode(t, source, fixture, 0o755)
 			wantMarkdown := strings.NewReplacer(
+				"./"+directoryMount+"/skills/alpha/", canonical+"/",
 				directoryMount+"/skills/alpha\x60", canonical+"/\x60",
 				directoryMount+"/skills/alpha", canonical,
 			).Replace(markdownBody)
@@ -152,7 +156,16 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 				alpha := nativeSkillDirectory(agent, target, "alpha")
 				alphabet := nativeSkillDirectory(agent, target, "alphabet")
 				assertProjectFile(t, consumer, alphabet+"/tests/test_mount.py", strings.ReplaceAll(wantFixture, canonical+"/", alpha+"/"), 0o755)
-				assertProjectFile(t, consumer, alphabet+"/references/paths.md", strings.ReplaceAll(wantMarkdown, canonical+"/", alpha+"/"), 0o644)
+				wantNativeMarkdown := "# Cross-skill references\r\n\r\n" +
+					"Exact file first: [runner](" + alpha + "/bin/run.py#entry).\r\n" +
+					"Prefixed exact file: [runner](" + alpha + "/bin/run.py#entry \"Keep this title\").\r\n" +
+					"Prefixed code file: \x60\x60 " + alpha + "/bin/run.py \x60\x60.\r\n" +
+					"Subdirectory: \x60\x60 " + alpha + "/bin \x60\x60.\r\n" +
+					"Skill root: \x60" + alpha + "/\x60.\r\n" +
+					"Foreign file: \x60.tessl/plugins/foreign/orbit/skills/alpha/bin/run.py\x60.\r\n" +
+					"Prefixed foreign file: [runner](./.tessl/plugins/legacy/orbital/skills/alpha/bin/run.py#entry).\r\n" +
+					"[Directory](" + alpha + "/ \"Retain this title\").\r\n"
+				assertProjectFile(t, consumer, alphabet+"/references/paths.md", wantNativeMarkdown, 0o644)
 				assertProjectFile(t, consumer, alpha+"/bin/run.py", "print('orbital test')\n", 0o755)
 			}
 			assertTreeUnchanged(t, settled, root, "local install and realization")
@@ -225,6 +238,8 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"markdown-command", markdown, "Try \x60ls " + directoryMount + "/skills/alpha/bin\x60.", "owned reference", 1},
 		{"markdown-angle", markdown, "# Paths\n\n[Directory](<" + directoryMount + "/skills/alpha/> \"Keep this title\").", "native rebasing boundary", 3},
 		{"markdown-native-boundary", markdown, "Use\x60" + directoryMount + "/skills/alpha/bin\x60.", "native rebasing boundary", 1},
+		{"markdown-prefixed-missing-destination", markdown, "# Paths\r\n\r\n[Directory](./" + directoryMount + "/skills/alpha/missing)", "require manual migration", 3},
+		{"markdown-prefixed-missing-code", markdown, "# Paths\r\n\r\nUse \x60\x60 ./" + directoryMount + "/skills/alpha/missing \x60\x60.", "require manual migration", 3},
 		{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
 		{"activation-mount-wildcard", rule, "---\nalwaysApply: false\napplyTo: \".tessl*/plugins/foreign/orbit/skills/alpha/** — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 3},
 		{"activation-root-globstar", rule, "---\nalwaysApply: false\napplyTo: \"**/*.py — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
@@ -266,6 +281,55 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 					}
 				}
 				assertTreeUnchanged(t, before, root, "unsupported directory operand")
+			}
+		})
+	}
+}
+
+func TestCleanProducerDirectoryRequiresPublishableDescendant(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	const selected = "packages/orbit"
+	const markdown = "skills/alphabet/references/paths.md"
+	const support = "skills/alpha/cache/helper.txt"
+	for _, name := range []string{"ignored-untracked", "ignored-but-tracked"} {
+		t.Run(name, func(t *testing.T) {
+			project := newJourneyProject(t, nil)
+			root, source := directoryProducer(t, selected)
+			reverify2Put(t, root, ".gitignore", "/packages/orbit/skills/alpha/cache/\n", 0o644)
+			reverify2Put(t, source, support, "Synthetic support file.\n", 0o644)
+			reverify2Put(t, source, markdown, "# Paths\n\n[Cache]("+directoryMount+"/skills/alpha/cache/)\n", 0o644)
+			tracked := name == "ignored-but-tracked"
+			if tracked {
+				journeyGit(t, root, "add", "-f", "--", path.Join(selected, support))
+			}
+			args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
+			before := snapshotProjectTree(t, root)
+			for _, flags := range [][]string{{"--dry-run"}, nil} {
+				if tracked {
+					project.runBinary(binary, 0, append(slices.Clone(args), flags...)...)
+					if len(flags) != 0 {
+						assertTreeUnchanged(t, before, root, "publishable directory dry-run")
+					}
+					continue
+				}
+				run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
+				var refusal struct{ Result producerconvert.Report }
+				if err := json.Unmarshal([]byte(run.stderr), &refusal); err != nil {
+					t.Fatal(err)
+				}
+				blockers := refusal.Result.Blockers
+				if refusal.Result.Wrote || len(blockers) != 1 || blockers[0].Path != path.Join(selected, markdown) ||
+					!slices.Equal(blockers[0].Lines, []int{3}) || !strings.Contains(blockers[0].Reason, "published content") {
+					t.Fatalf("unexpected refusal: %s", run.stderr)
+				}
+				assertTreeUnchanged(t, before, root, "ignored-only directory refusal")
+			}
+			if tracked {
+				assertFileBody(t, source, markdown, "# Paths\n\n[Cache](packages/orbit/skills/alpha/cache/)\n")
+				validation := project.runBinary(binary, 0, "validate", root, "--json")
+				if !strings.Contains(validation.stdout, `"packages/orbit/skills/alpha/cache/helper.txt"`) {
+					t.Fatalf("tracked support file missing from validation inventory: %s", validation.stdout)
+				}
 			}
 		})
 	}

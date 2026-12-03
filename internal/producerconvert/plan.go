@@ -321,7 +321,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	installed := legacyMount + "/" + plan.Report.SourcePackage + "/"
 	directories := directoryReferences{selected: selected, installed: installed, retained: plan.after}
 	if mappingErr == nil {
-		directories.skills, directories.published = original.Artifacts.Skills, published
+		directories.skills = original.Artifacts.Skills
+		if len(directories.skills) != 0 {
+			directories.published, err = publishableDirectoryFiles(packageRoot, published)
+			if err != nil {
+				return plan, err
+			}
+		}
 	}
 	addFile := func(name string, skillFile bool) {
 		target := path.Join(selected, name)

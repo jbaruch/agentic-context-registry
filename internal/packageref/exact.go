@@ -57,6 +57,7 @@ type MarkdownRange struct {
 // destination means the spelling maps to more than one file. Otherwise the
 // spelling and destination share the artifact path as a suffix. Link
 // destinations and their relative pre-fragment paths use only the skill-file map.
+// Whole owned operands may start with one optional ./.
 func RewriteMarkdownFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string) ([]byte, error) {
 	return rewriteFiles(content, files, roots, ranges, declared)
 }
@@ -125,28 +126,31 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 	case MarkdownOpaque:
 		return append(result, raw...), nil
 	case MarkdownDestination:
-		if next, exists := files[string(raw)]; exists {
+		operand := markdownOperand(raw, roots)
+		if next, exists := files[string(operand)]; exists {
 			return append(result, next...), nil
 		}
-		if fragment := bytes.IndexByte(raw, '#'); fragment > 0 {
-			path := string(raw[:fragment])
+		if fragment := bytes.IndexByte(operand, '#'); fragment > 0 {
+			path := string(operand[:fragment])
 			first, _, _ := strings.Cut(path, "/")
 			if next, exists := files[path]; exists && !strings.ContainsRune(first, ':') {
 				result = append(result, next...)
-				return append(result, raw[fragment:]...), nil
+				return append(result, operand[fragment:]...), nil
 			}
 		}
-		// Unmapped destinations with backticks remain opaque URL text.
-		if bytes.ContainsRune(raw, '`') {
+		// Keep the opaque backtick fallback unless the leading ./ identified
+		// an explicitly checkout-relative owned path.
+		if len(operand) == len(raw) && bytes.ContainsRune(raw, '`') {
 			return append(result, raw...), nil
 		}
-		if ownedPrefix(raw, roots) {
+		if ownedPrefix(operand, roots) {
 			return nil, unresolvedReference(content[:r.End], r.Start, incompleteReference)
 		}
 		return append(result, raw...), nil
 	}
 	interior := r.Decoded
-	if next, exists := declared[string(interior)]; exists {
+	operand := markdownOperand(interior, roots)
+	if next, exists := declared[string(operand)]; exists {
 		if next == "" {
 			return nil, &ReferenceError{Offset: r.Start, End: r.End, token: string(interior), Reason: "has multiple declared file destinations; choose the intended path and migrate the file manually"}
 		}
@@ -154,6 +158,9 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 			return append(result, raw...), nil
 		}
 		return spliceMarkdownPath(result, content, r, next)
+	}
+	if len(operand) != len(interior) {
+		return nil, &ReferenceError{Offset: r.Start, End: r.End, token: boundedToken(interior), Reason: incompleteReference}
 	}
 	// Do not search multiline examples for embedded operands. An owned path
 	// at the start still needs a diagnosis if the entire value did not resolve.
@@ -221,6 +228,15 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		return nil, problems
 	}
 	return append(result, content[last:r.End]...), nil
+}
+
+// Normalize one checkout-relative prefix only for an owned Markdown operand.
+// Keep original bytes for foreign paths and for source positions.
+func markdownOperand(raw []byte, roots []string) []byte {
+	if local, prefixed := bytes.CutPrefix(raw, []byte("./")); prefixed && ownedPrefix(local, roots) {
+		return local
+	}
+	return raw
 }
 
 func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([]byte, error) {

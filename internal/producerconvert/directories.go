@@ -2,6 +2,7 @@ package producerconvert
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"io/fs"
 	"path"
@@ -10,10 +11,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
+	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
 
 // Keep directory authority separate from the exact-file map. Only a successful
@@ -23,6 +26,26 @@ type directoryReferences struct {
 	retained            tree
 	skills              []manifest.SkillArtifact
 	published           []string // sorted package-relative paths
+}
+
+// A planned regular file only proves retention if publication would see it too.
+// Intersect with the worktree listing so index-only paths are not evidence.
+func publishableDirectoryFiles(packageRoot string, planned []string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	list, err := publish.PackageListing(ctx, packageRoot)
+	if err != nil || list == nil {
+		return planned, err
+	}
+	names, err := list(".", true)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]bool, len(names))
+	for _, name := range names {
+		visible[name] = true
+	}
+	return slices.DeleteFunc(slices.Clone(planned), func(name string) bool { return !visible[name] }), nil
 }
 
 // Name a single skill's complete tree or a materialized subdirectory. An
@@ -258,7 +281,7 @@ func (r directoryReferences) markdownDirectories(data []byte, ranges []packagere
 		switch slot.Kind {
 		case packageref.MarkdownCode:
 			value = string(slot.Decoded)
-			if _, exact := inlineFiles[value]; exact || !r.markdownDirectoryCandidate(value) {
+			if _, exact := inlineFiles[strings.TrimPrefix(value, "./")]; exact || !r.markdownDirectoryCandidate(value) {
 				continue
 			}
 			span = sourceSpan{slot.Offsets[0], slot.Offsets[len(value)-1] + 1}
@@ -268,8 +291,9 @@ func (r directoryReferences) markdownDirectories(data []byte, ranges []packagere
 			}
 		case packageref.MarkdownDestination:
 			value = string(data[span.start:span.end])
-			beforeFragment, _, _ := strings.Cut(value, "#")
-			if files[value] != "" || files[beforeFragment] != "" || !r.markdownDirectoryCandidate(value) {
+			local := strings.TrimPrefix(value, "./")
+			beforeFragment, _, _ := strings.Cut(local, "#")
+			if files[local] != "" || files[beforeFragment] != "" || !r.markdownDirectoryCandidate(value) {
 				continue
 			}
 		default:
