@@ -25,9 +25,16 @@ Locked materialization separately requires matching manifest identity, version
 and inventory hash. Canonical directory and record bindings are rechecked each run.
 Reusing the same project/source locations retains the grant.
 
-Writers take a nonblocking advisory lock at `<record>.lock`. They atomically
-replace the record with an inactive pending record, run the checked project
-operation, then activate or delete the record. A crash leaves the record inactive.
+Cooperating writers for the same record serialize on the persistent
+`<record>.lock` file. The advisory lock is nonblocking. A busy writer stops
+before changing the record or running the project operation. Readers do not
+take the lock and reject pending records. ACR validates the lock entry at
+acquisition. Later checks cover the authorization directory and record, not
+the lock pathname. Do not remove or replace the lock file during an operation.
+
+Writers atomically replace the record with an inactive pending record, run the
+checked project operation, then activate or delete the record. A crash leaves
+the record inactive.
 Writers retain verified handles for the authorization directory and every
 ancestor, recheck their identity at operation boundaries, and mutate relative
 to the opened directory. Replacing an ancestor cannot redirect finalization
@@ -42,8 +49,7 @@ Explicit reinstall repairs malformed records and recovers an interrupted
 project journal before deriving state or taking an unchanged shortcut; readers
 never rewrite records or recover journals.
 Temporary snapshot and authorization staging files are removed on success/failure.
-The `.lock` file is persistent coordination state, contains no authority, and is
-never unlinked during a writer operation.
+ACR leaves the lock file in place. It is coordination state and grants no access.
 
 Before promotion, a closed staging pathname must still name the writer’s retained
 file identity, intended bytes and 0600 permissions. A replacement or in-place

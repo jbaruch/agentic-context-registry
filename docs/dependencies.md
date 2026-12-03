@@ -268,7 +268,12 @@ skill directory. Implicit root notices are excluded regardless of type, along
 with undeclared READMEs and other repository content. Explicitly declared
 licenses remain validated and hashed artifacts.
 The snapshot normalizes executable permissions exactly as release extraction
-does. Adapters read that snapshot, which is removed after each operation.
+does. ACR hashes the copied inventory, and adapters read the temporary copy
+instead of the live plugin. Locked operations require the copy's manifest
+identity, version, and inventory hash to match the lock. Keep declared content
+unchanged while ACR copies it. The copy is not a point-in-time filesystem
+snapshot, and ACR does not guarantee detection of edits made during copying.
+ACR removes the copy after each operation.
 There is no persistent vendor copy or symlink, and ACR does not edit the plugin.
 
 Explicit path installation authorizes the canonical directory for this project
