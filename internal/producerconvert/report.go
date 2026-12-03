@@ -133,7 +133,11 @@ func FormatText(r Report) string {
 	for _, c := range r.Changes {
 		fmt.Fprintf(&b, "%s %s (mode %04o → %04o)\n%s", c.Operation, c.Path, c.BeforeMode, c.AfterMode, c.Diff)
 		if c.Redacted {
-			b.WriteString("Reviewed replacement content omitted.\n")
+			if c.Path == envExample {
+				b.WriteString("Environment example content omitted.\n")
+			} else {
+				b.WriteString("Reviewed replacement content omitted.\n")
+			}
 		}
 	}
 	b.WriteString("Published files:\n")

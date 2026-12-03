@@ -240,14 +240,14 @@ func TestPublisherRoutingIgnoresCommentsAndStrings(t *testing.T) {
 // would lose or corrupt an independent job.
 func TestPatchTranslatorFlowStyleJobs(t *testing.T) {
 	flow := "name: Publish\npermissions:\n  contents: write\non:\n  push:\n    branches: [main]\njobs: {publish: {runs-on: ubuntu-latest, steps: [{uses: actions/checkout@v4}, {uses: tesslio/patch-version-publish@v1, with: {token: '${{ secrets.TESSL_TOKEN }}', path: plugins/orbit}}]}, test: {runs-on: ubuntu-latest, steps: [{run: ./tests/run.sh}]}}\n"
-	if out, err := translateWorkflow([]byte(flow), "plugins/orbit"); err == nil {
+	if out, _, err := translateWorkflow([]byte(flow), "plugins/orbit"); err == nil {
 		t.Fatalf("flow-style jobs accepted: %s", out)
 	}
 	root, opts := fixture(t)
 	put(t, root, ".github/workflows/publish.yml", flow, 0o644)
 	refusedBeforeWrites(t, root, opts, ".github/workflows/publish.yml", "unsupported Tessl workflow")
 	// Block style keeps the sibling job byte for byte.
-	out, err := translateWorkflow([]byte(fixturePublisher+independentTestJob), "plugins/orbit")
+	out, _, err := translateWorkflow([]byte(fixturePublisher+independentTestJob), "plugins/orbit")
 	if err != nil || !strings.HasSuffix(string(out), "jobs:\n"+independentTestJob) {
 		t.Fatalf("block sibling=%s %v", out, err)
 	}
