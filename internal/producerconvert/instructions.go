@@ -2,16 +2,10 @@ package producerconvert
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
-	"errors"
-	"io/fs"
 	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 // Mask only for checking. Preserve newlines and byte offsets for refusals.
@@ -41,14 +35,16 @@ func isShellSource(name string, data []byte) bool {
 	}
 }
 
-func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, *sourceProblem) {
+func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, checked ...sourceSpan) ([]byte, *sourceProblem) {
 	data := state.Content
 	if checkoutIgnore {
 		return data, nil // Git interprets this file as comments and ignore patterns.
 	}
 	check := bytes.Clone(data)
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
-	mask(check[include.start:include.end])
+	for _, span := range checked {
+		mask(check[span.start:span.end])
+	}
 	findings := make(map[int]string)
 	var metadata, edits []sourceSpan
 	allowURLs := func(span sourceSpan) {
@@ -195,58 +191,4 @@ func allowLiteralURL(raw []byte, start int, findings map[int]string) {
 	for _, e := range shellWordEvidence(word.value, offsets) {
 		clear(e.at, literalShellReason(e.reason))
 	}
-}
-
-// Only an entirely stable include array can be masked in the raw scan. Check
-// unstable entries in decoded form first, and locate refusals on the JSON values.
-func checkPyrightInclude(data []byte, selected string, retained tree, roots []string) (sourceSpan, *sourceProblem) {
-	var config map[string]jsontext.Value
-	if json.Unmarshal(data, &config) != nil {
-		return sourceSpan{}, nil // Invalid JSON still goes through the raw scan.
-	}
-	include := config["include"]
-	if len(include) == 0 || include[0] != '[' || bytes.Count(data, include) != 1 {
-		return sourceSpan{}, nil
-	}
-	start := bytes.Index(data, include)
-	decoder := jsontext.NewDecoder(bytes.NewReader(include))
-	if _, err := decoder.ReadToken(); err != nil {
-		return sourceSpan{}, nil
-	}
-	stable := true
-	var problem *sourceProblem
-	for decoder.PeekKind() != ']' {
-		raw, err := decoder.ReadValue()
-		if err != nil {
-			return sourceSpan{}, problem
-		}
-		var entry string
-		if json.Unmarshal(raw, &entry) != nil {
-			stable = false
-			continue
-		}
-		entry = strings.TrimPrefix(entry, "./")
-		state, exists := retained[path.Join(selected, entry)]
-		first, _, _ := strings.Cut(entry, "/")
-		if exists && state.Link == "" && fs.ValidPath(entry) && !strings.ContainsAny(entry, `*?[\`) && first != ".tessl" && first != ".tessl-plugin" {
-			continue
-		}
-		stable = false
-		// Even a mapped native mount is not a checkout-relative include path.
-		_, err = packageref.RewriteFiles([]byte(entry), nil, roots)
-		var ref *packageref.ReferenceError
-		if errors.As(err, &ref) {
-			end := start + int(decoder.InputOffset())
-			span := sourceSpan{end - len(raw), end}
-			if problem == nil {
-				problem = &sourceProblem{reason: "owned reference " + ref.Reason, spans: []sourceSpan{span}}
-			} else {
-				problem.laterSpans = append(problem.laterSpans, span)
-			}
-		}
-	}
-	if !stable {
-		return sourceSpan{}, problem
-	}
-	return sourceSpan{start, start + len(include)}, nil
 }
