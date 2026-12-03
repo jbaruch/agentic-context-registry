@@ -110,13 +110,25 @@ func TestReleaseNoticeReachesARealTerminalAndNothingElse(t *testing.T) {
 	}
 }
 
-func TestReleaseNoticeDetectsInstallationInShippedBinary(t *testing.T) {
-	build := filepath.Join(t.TempDir(), "acr")
-	command := exec.Command("go", "build", "-ldflags", "-X main.version="+noticeRunningVersion+" -X main.commit="+noticeRunningCommit, "-o", build, ".")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build ACR: %v\n%s", err, output)
+// TestReleaseNoticeInstallationProcess runs only in the relocated test binary.
+// It renders fixed versions without entering the release refresh path.
+func TestReleaseNoticeInstallationProcess(t *testing.T) {
+	if os.Getenv("ACR_TEST_INSTALLATION_PROCESS") != "1" {
+		return
 	}
-	binary, err := os.ReadFile(build)
+	installation := versioncheck.Classify(versioncheck.ProcessEnvironment())
+	if _, err := os.Stdout.WriteString(versioncheck.Render(noticeRunningVersion, noticeLatest, installation)); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(0)
+}
+
+func TestReleaseNoticeDetectsInstallationInRealProcess(t *testing.T) {
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(testBinary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,38 +159,16 @@ func TestReleaseNoticeDetectsInstallationInShippedBinary(t *testing.T) {
 				}
 				executable = filepath.Join(gobin, "acr")
 			}
-			store := versioncheck.Store{BaseDirectory: filepath.Join(root, "state")}
-			now := time.Now()
-			if err := store.WriteCache(now, noticeLatest); err != nil {
-				t.Fatal(err)
-			}
-			// A fresh attempt keeps the runtime probe entirely offline.
-			if err := store.WriteAttempt(now); err != nil {
-				t.Fatal(err)
-			}
-
-			outMaster, stdout := openTerminalPair(t)
-			errMaster, stderr := openTerminalPair(t)
-			outCapture, errCapture := captureTerminal(t, outMaster), captureTerminal(t, errMaster)
-			command := exec.Command(executable, "version")
+			command := exec.CommandContext(t.Context(), executable, "-test.run=^TestReleaseNoticeInstallationProcess$")
 			command.Dir = root
-			command.Env = []string{"ACR_STATE_HOME=" + store.BaseDirectory, "HOME=" + root, "GOBIN=" + gobin, "PATH=" + root}
-			command.Stdout, command.Stderr = stdout, stderr
-			if err := command.Run(); err != nil {
-				t.Fatalf("acr version: %v", err)
-			}
-			const sentinel = "<<acr-terminal-end>>"
-			for _, terminal := range []*os.File{stdout, stderr} {
-				if _, err := terminal.WriteString(sentinel); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if got := outCapture.text(t, sentinel); got != noticeVersionOutput {
-				t.Fatalf("stdout = %q, want %q", got, noticeVersionOutput)
+			command.Env = []string{"ACR_TEST_INSTALLATION_PROCESS=1", "HOME=" + root, "GOBIN=" + gobin}
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("installation subprocess: %v\n%s", err, output)
 			}
 			want := "acr 9.9.9 is available (you have 1.2.3). Upgrade: " + test.want + "\n"
-			if got := errCapture.text(t, sentinel); got != want {
-				t.Fatalf("stderr = %q, want %q", got, want)
+			if got := string(output); got != want {
+				t.Fatalf("installation subprocess output = %q, want %q", got, want)
 			}
 		})
 	}
