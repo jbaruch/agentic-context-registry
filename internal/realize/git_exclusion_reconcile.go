@@ -408,7 +408,7 @@ func (claim *gitExclusionClaim) verifyFenceBefore(fence gitExclusionFence, sync 
 			return snapshots, fmt.Errorf("info/%s does not match the fence before-state; preserve the live files and resolve the exact bytes and mode or original absence as described in docs/realization.md", target.name)
 		}
 		if sync && current.exists {
-			if err := syncMatchedFile(claim.root, target.name, current.mode, current.generation); err != nil {
+			if err := syncMatchedFile(claim.root, target.name, current.mode, current.generation, current.security); err != nil {
 				return snapshots, gitMetadata("sync the Git exclusion before-state", gitComponent("info/"+target.name), "", err)
 			}
 		}

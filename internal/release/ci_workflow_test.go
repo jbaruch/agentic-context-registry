@@ -475,8 +475,9 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 			t.Errorf("native Windows step %q must not be conditional, allowed to fail or override the environment", step.Name)
 		}
 	}
-	if step := job.Steps[0]; !strings.HasPrefix(step.Uses, "actions/checkout@") {
-		t.Errorf("native Windows must check out the repository, got %q", step.Uses)
+	if step := job.Steps[0]; !strings.HasPrefix(step.Uses, "actions/checkout@") ||
+		step.With["ref"] != "${{ github.event.pull_request.head.sha || github.sha }}" {
+		t.Errorf("native Windows must check out the exact candidate revision, got %q %v", step.Uses, step.With)
 	}
 	if step := job.Steps[1]; !strings.HasPrefix(step.Uses, "actions/setup-go@") || step.With["go-version-file"] != "go.mod" {
 		t.Errorf("native Windows must set up Go from go.mod, got %q %v", step.Uses, step.With)
@@ -493,13 +494,16 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 		{`& "$env:RUNNER_TEMP/acr.exe" version`},
 		{
 			`git.exe -C $project.FullName init`, `$env:ACR_STATE_HOME =`, `Get-FileHash`,
-			`& "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json`,
-			`Compare-Object`, `$exitCode -ne 1`, `-ne 'not_implemented'`,
+			`$stderr = Join-Path $env:RUNNER_TEMP`,
+			`$stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr`,
+			`$exitCode = $LASTEXITCODE`, `$null -ne $stdout`, `Get-Content -LiteralPath $stderr -Raw`,
+			`ConvertFrom-Json -NoEnumerate`, `Compare-Object`, `$exitCode -ne 1`, `-ne 'not_implemented'`,
 		},
 		{
 			`go test -count=1 -json`, `-run $selector ./internal/realize`,
 			`TestWindowsTransactionRefusesPathsBeforeClaim`, `TestWindowsNativeJunctionRefusal`, `TestWindowsNativePrivateJournalAndGeneration`,
 			`TestWindowsNativeSharingViolationRollsBack`, `TestWindowsNativeRemovalRollbackKeepsOriginalObject`,
+			`TestWindowsNativeReadOnlyRefusal`, `TestWindowsNativeNestedDirectoryRollback`,
 			`TestWindowsNativeSharedTransaction`, `TestWindowsNativeGitDrainAfterLeaderExit`,
 			`$LASTEXITCODE -ne 0`, `$event.Action -eq 'skip'`, `-not $passed.ContainsKey($test)`,
 		},

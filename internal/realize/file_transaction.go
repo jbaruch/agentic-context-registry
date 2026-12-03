@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -35,6 +36,7 @@ type FileTransactionEdit struct {
 	PhysicalPath    string
 	exclusionChange *gitExclusionChange
 	layout          gitLayout
+	originalRemoval *journalRemovalIdentity
 	// BeforeAbsent records that the target does not exist yet, so a splice
 	// creates it. Recovery removes it again.
 	BeforeAbsent bool
@@ -198,6 +200,9 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 	if err := preflightFileEdits(root, edits); err != nil {
 		return err
 	}
+	if !allowsReconstructedRemoval {
+		edits = slices.Clone(edits) // The original object binding belongs to this attempt.
+	}
 	locate := func(edit FileTransactionEdit) (*os.Root, string) {
 		if edit.GitExclusion {
 			return claim.exclusion.root, edit.PhysicalPath
@@ -228,6 +233,12 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 		}
 		if !matchesFileTransactionBefore(*edit, current) {
 			return fmt.Errorf("file transaction refused before applying edits: %w", &FileTransactionConflictError{Path: edit.Path})
+		}
+		if !allowsReconstructedRemoval && isFileTransactionRemoval(edit.Operation) {
+			if current.generation.Inode == 0 || current.security == "" {
+				return fmt.Errorf("cannot identify original Windows file and ACL for %q", edit.Path)
+			}
+			edit.originalRemoval = &journalRemovalIdentity{Device: current.generation.Device, Inode: current.generation.Inode, Security: current.security}
 		}
 		if edit.exclusionChange != nil {
 			if err := edit.exclusionChange.recheck(editRoot, editPath); err != nil {
@@ -303,6 +314,12 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 			}
 			if err != nil {
 				return recoverApplyFailure(claim, id, fmt.Errorf("remove %s: %w", edit.Path, err))
+			}
+			if edit.originalRemoval != nil {
+				staged, err := snapshotJournalFile(root, removed)
+				if err != nil || !matchesFileTransactionBefore(edit, staged) {
+					return recoverApplyFailure(claim, id, fmt.Errorf("verify original Windows file and ACL at staging: %w", &FileTransactionConflictError{Path: edit.Path, Err: err}))
+				}
 			}
 			if err := syncRootDirectory(journalRoot, "removed"); err != nil {
 				return recoverApplyFailure(claim, id, WrapProjectAccessError("sync "+path.Dir(removed), err))
@@ -436,7 +453,7 @@ func matchesFileTransactionBefore(edit FileTransactionEdit, current journalFileS
 	if !current.exists || current.hash != fileTransactionBeforeHash(edit) || uint32(current.mode.Perm()) != edit.BeforeMode {
 		return false
 	}
-	return current.symlinkTarget == edit.LinkTarget
+	return current.symlinkTarget == edit.LinkTarget && edit.originalRemoval.matches(current)
 }
 
 func fileTransactionBeforeHash(edit FileTransactionEdit) string {
@@ -455,7 +472,8 @@ func createFileTransactionJournal(ctx context.Context, claim *transactionClaim, 
 				BeforeMode: edit.BeforeMode, SymlinkTarget: edit.LinkTarget,
 				AfterExists: edit.Operation == "splice", AfterMode: edit.AfterMode,
 				GitExclusion: edit.GitExclusion, PhysicalRoot: edit.PhysicalRoot, PhysicalPath: edit.PhysicalPath,
-				ExclusionEdit: edit.exclusionChange.journalEdit(),
+				ExclusionEdit:   edit.exclusionChange.journalEdit(),
+				OriginalRemoval: edit.originalRemoval,
 			}
 			if entry.ExclusionEdit != nil {
 				manifest.SchemaVersion = exclusionJournalSchemaVersion
@@ -516,6 +534,7 @@ type journalFileSnapshot struct {
 	hash          string
 	symlinkTarget string
 	generation    fileGeneration
+	security      string
 }
 
 func snapshotJournalFile(root *os.Root, filename string) (journalFileSnapshot, error) {
@@ -543,5 +562,5 @@ func snapshotJournalFile(root *os.Root, filename string) (journalFileSnapshot, e
 	if err != nil {
 		return journalFileSnapshot{}, err
 	}
-	return journalFileSnapshot{exists: snapshot.exists, content: snapshot.content, mode: snapshot.mode, hash: snapshot.hash, generation: snapshot.generation}, nil
+	return journalFileSnapshot{exists: snapshot.exists, content: snapshot.content, mode: snapshot.mode, hash: snapshot.hash, generation: snapshot.generation, security: snapshot.security}, nil
 }

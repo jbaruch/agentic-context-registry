@@ -32,6 +32,7 @@ type fileSnapshot struct {
 	mode       os.FileMode
 	hash       string
 	generation fileGeneration
+	security   string
 }
 
 // OpenProjectRoot binds realization to the checkout selected at entry.
@@ -195,7 +196,11 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 		opened.Size() != openedAfter.Size() || !opened.ModTime().Equal(openedAfter.ModTime()) || opened.Mode() != openedAfter.Mode() || openedAfter.Mode() != current.Mode() {
 		return fileSnapshot{}, fmt.Errorf("target %q changed while being read; keep it stable and retry", filename)
 	}
-	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation}, nil
+	security := transactionSecurity(current)
+	if transactionSecurity(opened) != security || transactionSecurity(openedAfter) != security {
+		return fileSnapshot{}, fmt.Errorf("security metadata for %q changed while being read; keep it stable and retry", filename)
+	}
+	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation, security: security}, nil
 }
 
 // VerifyLedgerFiles checks all committed inventory entries using the same
@@ -233,7 +238,7 @@ func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
 }
 
 // Sync only the regular file that supplied the verified bytes and mode.
-func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generation fileGeneration) (err error) {
+func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (err error) {
 	if err := ValidateParentDirectories(root, filename); err != nil {
 		return err
 	}
@@ -247,7 +252,7 @@ func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generatio
 		return fmt.Errorf("inspect opened %q before syncing: %w", filename, err)
 	}
 	if !opened.Mode().IsRegular() || opened.Mode().Perm() != mode ||
-		generation == (fileGeneration{}) || fileGenerationOf(opened) != generation {
+		generation == (fileGeneration{}) || fileGenerationOf(opened) != generation || transactionSecurity(opened) != security {
 		return fmt.Errorf("%q changed before syncing; keep it stable and retry", filename)
 	}
 	if err := file.Sync(); err != nil {
@@ -258,7 +263,7 @@ func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generatio
 		return fmt.Errorf("inspect %q after syncing: %w", filename, err)
 	}
 	if !current.Mode().IsRegular() || current.Mode().Perm() != mode ||
-		fileGenerationOf(current) != generation {
+		fileGenerationOf(current) != generation || transactionSecurity(current) != security {
 		return fmt.Errorf("%q changed during sync; keep it stable and retry", filename)
 	}
 	return nil

@@ -37,6 +37,7 @@ type windowsFileInfo struct {
 	device, inode uint64
 	change        int64
 	mode          os.FileMode
+	security      string
 }
 
 func (info windowsFileInfo) Mode() os.FileMode { return info.mode }
@@ -49,6 +50,11 @@ func filesystemIdentity(info os.FileInfo) (uint64, uint64, bool) {
 func fileChangeTime(info os.FileInfo) int64 {
 	stat, _ := info.(windowsFileInfo)
 	return stat.change
+}
+
+func transactionSecurity(info os.FileInfo) string {
+	stat, _ := info.(windowsFileInfo)
+	return stat.security
 }
 
 func sameTransactionFile(a, b os.FileInfo) bool {
@@ -92,8 +98,14 @@ func transactionFileInfo(file *os.File) (os.FileInfo, error) {
 		return nil, errors.New("Windows filesystem did not supply a file identity and change stamp")
 	}
 	mode := info.Mode()
+	var security string
 	if mode.IsRegular() {
-		private, err := isWindowsPrivate(file)
+		owner, sddl, err := windowsSecurity(file)
+		if err != nil {
+			return nil, err
+		}
+		security = sddl
+		private, err := isWindowsPrivate(owner, security)
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +113,7 @@ func transactionFileInfo(file *os.File) (os.FileInfo, error) {
 			mode = mode&^0o777 | mode.Perm()&0o600
 		}
 	}
-	return windowsFileInfo{info, uint64(id.VolumeSerialNumber), inode, basic.Change, mode}, nil
+	return windowsFileInfo{info, uint64(id.VolumeSerialNumber), inode, basic.Change, mode, security}, nil
 }
 
 func rootTransactionInfo(root *os.Root, name string) (_ os.FileInfo, err error) {
@@ -367,6 +379,9 @@ func preflightFileEdits(root *os.Root, edits []FileTransactionEdit) error {
 		if edit.LinkTarget != "" {
 			return fmt.Errorf("Windows transaction cannot mutate link %q", edit.Path)
 		}
+		if !edit.BeforeAbsent && !supportedWindowsMode(os.FileMode(edit.BeforeMode)) {
+			return fmt.Errorf("Windows transaction cannot safely roll back existing file mode %03o for %q", edit.BeforeMode, edit.Path)
+		}
 		if edit.Operation == "splice" && !supportedWindowsMode(os.FileMode(edit.AfterMode)) {
 			return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o for %q", edit.AfterMode, edit.Path)
 		}
@@ -403,6 +418,9 @@ func preflightEnginePaths(root *os.Root, current, applied Ledger, intents []Inte
 func preflightRecoveryPaths(root *os.Root, manifest journalManifest) error {
 	paths := make([]string, 0, len(manifest.Entries)+len(manifest.Directories))
 	for _, entry := range manifest.Entries {
+		if isFileTransactionRemoval(entry.Operation) && entry.OriginalRemoval == nil {
+			return fmt.Errorf("Windows recovery cannot verify the original object and ACL for %q; preserve the journal", entry.Path)
+		}
 		if entry.SymlinkTarget != "" || entry.BeforeExists && !entry.AfterExists &&
 			entry.RemovedImage == "" && entry.Operation != vendorPromotion && entry.Operation != vendorRetirement && entry.Operation != vendorCleanup {
 			return fmt.Errorf("Windows recovery cannot reconstruct the original object and ACL for %q", entry.Path)
@@ -520,6 +538,9 @@ func preflightPlanMutations(mutations []preparedOperation) error {
 		op := mutation.operation
 		if op.remove {
 			return fmt.Errorf("Windows realization cannot prune %q without preserving its original ACL", op.Path)
+		}
+		if mutation.snapshot.exists && !supportedWindowsMode(mutation.snapshot.mode.Perm()) {
+			return fmt.Errorf("Windows transaction cannot safely roll back existing file mode %03o for %q", mutation.snapshot.mode.Perm(), op.Path)
 		}
 		if !supportedWindowsMode(os.FileMode(op.Mode)) {
 			return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o for %q", op.Mode, op.Path)

@@ -159,23 +159,38 @@ type journalDirectory struct {
 	Inode        uint64 `json:"inode"`
 }
 
+// Windows removals retain the original NTFS object. A rename can change the
+// generation timestamps, so only its volume, file ID and owner/group/DACL
+// are recorded here in addition to the existing before-content and mode.
+type journalRemovalIdentity struct {
+	Device   uint64 `json:"device"`
+	Inode    uint64 `json:"inode"`
+	Security string `json:"security"`
+}
+
+func (id *journalRemovalIdentity) matches(current journalFileSnapshot) bool {
+	return id == nil || current.exists && id.Device == current.generation.Device &&
+		id.Inode == current.generation.Inode && id.Security == current.security
+}
+
 type journalEntry struct {
-	Path          string                   `json:"path"`
-	Operation     string                   `json:"operation,omitempty"`
-	BeforeExists  bool                     `json:"beforeExists"`
-	BeforeHash    string                   `json:"beforeHash,omitempty"`
-	BeforeSize    int64                    `json:"beforeSize,omitempty"`
-	BeforeMode    uint32                   `json:"beforeMode,omitempty"`
-	SymlinkTarget string                   `json:"symlinkTarget,omitempty"`
-	BeforeImage   string                   `json:"beforeImage,omitempty"`
-	RemovedImage  string                   `json:"removedImage,omitempty"`
-	AfterExists   bool                     `json:"afterExists"`
-	AfterHash     string                   `json:"afterHash,omitempty"`
-	AfterMode     uint32                   `json:"afterMode,omitempty"`
-	GitExclusion  bool                     `json:"gitExclusion,omitempty"`
-	PhysicalRoot  string                   `json:"physicalRoot,omitempty"`
-	PhysicalPath  string                   `json:"physicalPath,omitempty"`
-	ExclusionEdit *gitExclusionJournalEdit `json:"exclusionEdit,omitempty"`
+	Path            string                   `json:"path"`
+	Operation       string                   `json:"operation,omitempty"`
+	BeforeExists    bool                     `json:"beforeExists"`
+	BeforeHash      string                   `json:"beforeHash,omitempty"`
+	BeforeSize      int64                    `json:"beforeSize,omitempty"`
+	BeforeMode      uint32                   `json:"beforeMode,omitempty"`
+	SymlinkTarget   string                   `json:"symlinkTarget,omitempty"`
+	BeforeImage     string                   `json:"beforeImage,omitempty"`
+	RemovedImage    string                   `json:"removedImage,omitempty"`
+	OriginalRemoval *journalRemovalIdentity  `json:"originalRemoval,omitempty"`
+	AfterExists     bool                     `json:"afterExists"`
+	AfterHash       string                   `json:"afterHash,omitempty"`
+	AfterMode       uint32                   `json:"afterMode,omitempty"`
+	GitExclusion    bool                     `json:"gitExclusion,omitempty"`
+	PhysicalRoot    string                   `json:"physicalRoot,omitempty"`
+	PhysicalPath    string                   `json:"physicalPath,omitempty"`
+	ExclusionEdit   *gitExclusionJournalEdit `json:"exclusionEdit,omitempty"`
 }
 
 // transactionClaimOps is copied into each acquisition and its retirement.
@@ -1014,6 +1029,9 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 			}
 		}
 		matchesBefore := current.exists == entry.BeforeExists && (!current.exists || current.hash == entry.BeforeHash && uint32(current.mode.Perm()) == entry.BeforeMode && current.symlinkTarget == entry.SymlinkTarget)
+		if matchesBefore && !entry.OriginalRemoval.matches(current) {
+			return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("cannot verify the original Windows file and ACL for %q; preserve the journal", entry.Path)}
+		}
 		matchesAfter := current.exists == entry.AfterExists && (!current.exists || current.hash == entry.AfterHash && uint32(current.mode.Perm()) == entry.AfterMode && current.symlinkTarget == "")
 		if entry.GitExclusion {
 			edit := entry.ExclusionEdit
@@ -1096,7 +1114,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 			}
 			if isFileTransactionRemoval(item.entry.Operation) && item.entry.RemovedImage != "" {
 				removedState, inspectErr := snapshotJournalFile(journalRoot, item.entry.RemovedImage)
-				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget {
+				if inspectErr == nil && removedState.exists && removedState.hash == item.entry.BeforeHash && uint32(removedState.mode.Perm()) == item.entry.BeforeMode && removedState.symlinkTarget == item.entry.SymlinkTarget && item.entry.OriginalRemoval.matches(removedState) {
 					removedTarget := path.Join(transactionDirectory, id, item.entry.RemovedImage)
 					inspectErr = fileTransactionRename(projectRoot, removedTarget, target)
 					if inspectErr == nil {
@@ -1137,7 +1155,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		if err != nil {
 			return &RecoveryConflictError{ID: id, Detail: err.Error()}
 		}
-		info, err := root.Lstat(target)
+		info, err := rootTransactionInfo(root, target)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -1715,6 +1733,11 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 	hasExclusionEdit := false
 	cleanupTargets := make(map[string]bool)
 	for _, entry := range manifest.Entries {
+		if original := entry.OriginalRemoval; original != nil && (!isFileTransactionRemoval(entry.Operation) ||
+			!entry.BeforeExists || entry.AfterExists || entry.GitExclusion || entry.SymlinkTarget != "" ||
+			entry.RemovedImage == "" || original.Inode == 0 || original.Security == "") {
+			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid original removal identity for %q", entry.Path)}
+		}
 		if entry.GitExclusion && (entry.Path != gitExcludePath || entry.PhysicalPath != "exclude" ||
 			!filepath.IsAbs(entry.PhysicalRoot) || filepath.Clean(entry.PhysicalRoot) != entry.PhysicalRoot ||
 			(entry.Operation != "" && entry.Operation != "splice") || entry.SymlinkTarget != "" ||

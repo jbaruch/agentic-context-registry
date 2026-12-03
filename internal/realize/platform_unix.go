@@ -94,6 +94,12 @@ func prepareTransactionReplacement(_ *os.Root, _ string, file *os.File, mode os.
 	return file.Chmod(mode)
 }
 
+func createTransactionTemporary(root *os.Root, name string, _ os.FileMode) (*os.File, error) {
+	return root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+}
+
+func transactionSecurity(os.FileInfo) string { return "" }
+
 func validateNativePath(string) error  { return nil }
 func nativePathKey(path string) string { return path }
 
@@ -110,7 +116,14 @@ func syncClaimAncestors(*os.Root) error { return nil }
 
 func preflightFileEdits(*os.Root, []FileTransactionEdit) error                { return nil }
 func preflightEnginePaths(*os.Root, Ledger, Ledger, []Intent, []Ledger) error { return nil }
-func preflightRecoveryPaths(*os.Root, journalManifest) error                  { return nil }
+func preflightRecoveryPaths(_ *os.Root, manifest journalManifest) error {
+	for _, entry := range manifest.Entries {
+		if entry.OriginalRemoval != nil {
+			return fmt.Errorf("recover the original file for %q on the Windows volume where its journal was created", entry.Path)
+		}
+	}
+	return nil
+}
 
 func replacementIdentity(_ *os.Root, _ string, file *os.File) (*os.File, error) { return file, nil }
 

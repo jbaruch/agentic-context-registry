@@ -175,6 +175,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The native evidence must describe the candidate, not the PR merge preview.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -247,17 +250,20 @@ jobs:
           $before = Get-FixtureSnapshot
           # The executable must fail on purpose. Check the exit and structured refusal ourselves.
           $PSNativeCommandUseErrorActionPreference = $false
-          $reply = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json
+          $stderr = Join-Path $env:RUNNER_TEMP 'acr-refusal-stderr.json'
+          $stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr
           $exitCode = $LASTEXITCODE
-          Write-Host ($reply -join "`n")
           $after = Get-FixtureSnapshot
           $changes = Compare-Object -ReferenceObject $before -DifferenceObject $after -CaseSensitive
           if ($changes) {
             $changes | Format-Table -AutoSize | Out-String | Write-Host
             throw 'acr realize changed the disposable project, temporary files, or ACR state on Windows.'
           }
-          $result = $reply | ConvertFrom-Json
-          if ($exitCode -ne 1 -or $result.ok -ne $false -or $result.command -ne 'realize' -or
+          if ($null -ne $stdout) { throw 'Expected no stdout from the Windows project refusal.' }
+          $reply = Get-Content -LiteralPath $stderr -Raw
+          Write-Host $reply
+          $result = $reply | ConvertFrom-Json -NoEnumerate
+          if ($exitCode -ne 1 -or $result -isnot [pscustomobject] -or $result.ok -ne $false -or $result.command -ne 'realize' -or
               $result.error.code -ne 'not_implemented' -or $result.error.message -notmatch 'supported Unix host') {
             throw "Expected the Windows platform refusal from acr realize, got exit $exitCode."
           }
@@ -273,6 +279,8 @@ jobs:
             'TestWindowsNativePrivateJournalAndGeneration'
             'TestWindowsNativeSharingViolationRollsBack'
             'TestWindowsNativeRemovalRollbackKeepsOriginalObject'
+            'TestWindowsNativeReadOnlyRefusal'
+            'TestWindowsNativeNestedDirectoryRollback'
             'TestWindowsNativeSharedTransaction'
             'TestWindowsNativeGitDrainAfterLeaderExit'
           )

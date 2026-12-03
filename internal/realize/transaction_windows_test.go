@@ -84,12 +84,32 @@ func TestWindowsNativePrivateJournalAndGeneration(t *testing.T) {
 	if err := preflightTransactionRoot(root); err != nil {
 		t.Fatal(err)
 	}
+	// Inspect the empty file returned by the creation primitive, before the
+	// replacement writer has called any preparation or written any bytes.
+	const stage = "empty-stage"
+	file, err := createTransactionTemporary(root, stage, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, statErr := transactionFileInfo(file)
+	if err := errors.Join(statErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 || verifyPrivateJournalFile(info) != nil {
+		t.Fatalf("new empty stage has size %d and mode %v, want size zero and a private ACL", info.Size(), info.Mode())
+	}
+	if err := root.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
 	const name = "before-image"
 	if err := writeFileAtomic(root, name, []byte("private"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := readRootJournalFile(root, name); err != nil || string(data) != "private" {
 		t.Fatalf("read verified private before-image: %q, %v", data, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != name {
+		t.Fatalf("only the published before-image should remain: %v, %v", entries, err)
 	}
 	const ordinary = "ordinary"
 	writeFile(t, dir, ordinary, "before")
@@ -210,6 +230,14 @@ func TestWindowsNativeRemovalRollbackKeepsOriginalObject(t *testing.T) {
 	}
 	assertMissing(name)
 	assertOriginal(removed)
+	proof, err := loadJournal(dir, id)
+	if err != nil || len(proof.Entries) != 1 {
+		t.Fatalf("load original-object proof: %v, %v", proof, err)
+	}
+	if original := proof.Entries[0].OriginalRemoval; original == nil || original.Device != before.generation.Device ||
+		original.Inode != before.generation.Inode || original.Security != acl {
+		t.Fatal("published journal did not bind the original NTFS identity and owner, group and DACL")
+	}
 	manifest := readFile(t, dir, journal+"/"+journalManifestFilename)
 
 	fileTransactionRename = rename
@@ -251,6 +279,64 @@ func TestWindowsNativeRemovalRollbackKeepsOriginalObject(t *testing.T) {
 	assertMissing(journal)
 	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), dir); rolledBack || err != nil {
 		t.Fatalf("repeat after retirement: rollback %t, err %v", rolledBack, err)
+	}
+}
+
+func TestWindowsNativeReadOnlyRefusal(t *testing.T) {
+	dir := t.TempDir()
+	const target = "Notes.txt"
+	name := filepath.Join(dir, target)
+	writeFile(t, dir, target, "original\r\n")
+	if err := os.Chmod(name, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mode().Perm() != 0o444 {
+		t.Fatalf("fixture is not read-only: %v", before.Mode())
+	}
+	acl := windowsFixtureACL(t, name)
+	edit := FileTransactionEdit{Path: target, Operation: "splice", Before: []byte("original\r\n"),
+		BeforeMode: 0o444, After: []byte("updated\r\n"), AfterMode: 0o666}
+	if err := ApplyFileTransaction(dir, []FileTransactionEdit{edit}); err == nil || !strings.Contains(err.Error(), "roll back existing file mode 444") {
+		t.Fatalf("wanted read-only refusal before publication, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".agents")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only refusal created claim or journal state: %v", err)
+	}
+	assertWindowsFixtureBytes(t, name, edit.Before)
+	after, err := os.Stat(name)
+	if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("read-only refusal changed file metadata: %v, %v", after, err)
+	}
+	if windowsFixtureACL(t, name) != acl {
+		t.Fatal("read-only refusal changed the original ACL")
+	}
+}
+
+func TestWindowsNativeNestedDirectoryRollback(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, project, "existing/notes.txt", "retained")
+	const target = "existing/generated/nested/example.txt"
+	intent := testIntent(target, "new content", OwnershipGenerated)
+	intent.Mode = 0o666
+	interrupted := errors.New("fixture stops after the nested file is installed")
+	_, err := NewEngine().Run(project, Ledger{SchemaVersion: BaselineLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error {
+		assertWindowsFixtureBytes(t, filepath.Join(project, target), intent.Content)
+		return interrupted
+	})
+	var incomplete *IncompleteRecoveryError
+	if !errors.Is(err, interrupted) || errors.As(err, &incomplete) {
+		t.Fatalf("wanted rollback after the injected finalizer failure, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "existing/generated")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rollback did not remove both transaction-created parents: %v", err)
+	}
+	assertWindowsFixtureBytes(t, filepath.Join(project, "existing/notes.txt"), []byte("retained"))
+	if rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project); rolledBack || err != nil {
+		t.Fatalf("nested rollback did not retire its journal: rollback %t, err %v", rolledBack, err)
 	}
 }
 

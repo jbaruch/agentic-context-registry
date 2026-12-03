@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
 	"io/fs"
 	"os"
+	"path"
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -17,16 +19,12 @@ const (
 	ownerSecurity = 1
 	groupSecurity = 2
 	daclSecurity  = 4
-	protectedDACL = 0x80000000
 )
 
 var (
-	advapi32             = syscall.NewLazyDLL("advapi32.dll")
-	getSecurityInfo      = advapi32.NewProc("GetSecurityInfo")
-	setSecurityInfo      = advapi32.NewProc("SetSecurityInfo")
-	getDACL              = advapi32.NewProc("GetSecurityDescriptorDacl")
-	toSecurityDescriptor = advapi32.NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
-	toSecurityString     = advapi32.NewProc("ConvertSecurityDescriptorToStringSecurityDescriptorW")
+	advapi32         = syscall.NewLazyDLL("advapi32.dll")
+	getSecurityInfo  = advapi32.NewProc("GetSecurityInfo")
+	toSecurityString = advapi32.NewProc("ConvertSecurityDescriptorToStringSecurityDescriptorW")
 )
 
 func windowsSecurity(file *os.File) (string, string, error) {
@@ -58,44 +56,28 @@ func windowsSecurityString(descriptor *byte, flags uintptr) (string, error) {
 	return syscall.UTF16ToString(unsafe.Slice(sddl, length)), nil
 }
 
-func withPrivateDACL(owner string, fn func(*byte) error) error {
+func privateWindowsDescriptor(owner string) (*windows.SECURITY_DESCRIPTOR, error) {
 	if owner == "" {
-		return errors.New("Windows file has no usable owner SID")
+		return nil, errors.New("Windows file has no usable owner SID")
 	}
-	sddl, err := syscall.UTF16PtrFromString("D:P(A;;FA;;;" + owner + ")(A;;FA;;;SY)")
-	if err != nil {
-		return err
-	}
-	var descriptor *byte
-	ok, _, err := toSecurityDescriptor.Call(uintptr(unsafe.Pointer(sddl)), 1, uintptr(unsafe.Pointer(&descriptor)), 0)
-	if ok == 0 {
-		return fmt.Errorf("construct private transaction ACL: %w", err)
-	}
-	defer syscall.LocalFree(syscall.Handle(unsafe.Pointer(descriptor)))
-	return fn(descriptor)
+	return windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + owner + ")(A;;FA;;;SY)")
 }
 
-func isWindowsPrivate(file *os.File) (bool, error) {
-	owner, security, err := windowsSecurity(file)
+func isWindowsPrivate(owner, security string) (bool, error) {
+	expected, err := privateWindowsDescriptor(owner)
 	if err != nil {
 		return false, err
 	}
-	var private bool
-	err = withPrivateDACL(owner, func(expected *byte) error {
-		dacl, err := windowsSecurityString(expected, daclSecurity)
-		if err == nil {
-			// The complete descriptor ends with its DACL. A null,
-			// inherited, or extended ACL must never count as private.
-			_, actual, hasDACL := strings.Cut(security, "D:")
-			flags, aces, hasACE := strings.Cut(actual, "(")
-			// ACL auto-inheritance history can survive protection. It
-			// does not grant access when the protected ACEs are exact.
-			flags = strings.ReplaceAll(strings.ReplaceAll(flags, "AI", ""), "AR", "")
-			private = hasDACL && hasACE && "D:"+flags+"("+aces == dacl
-		}
-		return err
-	})
-	return private, err
+	dacl, err := windowsSecurityString((*byte)(unsafe.Pointer(expected)), daclSecurity)
+	if err != nil {
+		return false, err
+	}
+	// A null, inherited, or extended DACL must never count as private.
+	_, actual, hasDACL := strings.Cut(security, "D:")
+	flags, aces, hasACE := strings.Cut(actual, "(")
+	// ACL auto-inheritance history does not grant access when the protected ACEs are exact.
+	flags = strings.ReplaceAll(strings.ReplaceAll(flags, "AI", ""), "AR", "")
+	return hasDACL && hasACE && "D:"+flags+"("+aces == dacl, nil
 }
 
 func verifyPrivateJournalFile(info os.FileInfo) error {
@@ -105,45 +87,66 @@ func verifyPrivateJournalFile(info os.FileInfo) error {
 	return nil
 }
 
-func setWindowsPrivate(file *os.File) error {
-	owner, _, err := windowsSecurity(file)
+func createTransactionTemporary(root *os.Root, name string, mode os.FileMode) (file *os.File, err error) {
+	if mode != 0o600 {
+		return root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	}
+	parent, err := openRegular(root, path.Dir(name), os.O_RDONLY)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	const writeDAC = 0x40000
-	handle, err := reopenTransactionHandle(file, writeDAC)
+	defer func() {
+		if closeErr := parent.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+			if file != nil {
+				err = errors.Join(err, file.Close(), root.Remove(name))
+				file = nil
+			}
+		}
+	}()
+	info, err := transactionFileInfo(parent)
 	if err != nil {
-		return fmt.Errorf("open Windows journal image for ACL protection: %w", err)
+		return nil, err
 	}
-	err = withPrivateDACL(owner, func(descriptor *byte) error {
-		var present, defaulted int32
-		var dacl *byte
-		ok, _, err := getDACL.Call(uintptr(unsafe.Pointer(descriptor)), uintptr(unsafe.Pointer(&present)),
-			uintptr(unsafe.Pointer(&dacl)), uintptr(unsafe.Pointer(&defaulted)))
-		if ok == 0 {
-			return fmt.Errorf("get private transaction ACL: %w", err)
-		}
-		if present == 0 || dacl == nil {
-			return errors.New("constructed private transaction ACL is missing")
-		}
-		code, _, _ := setSecurityInfo.Call(uintptr(handle), fileObject, daclSecurity|protectedDACL,
-			0, 0, uintptr(unsafe.Pointer(dacl)), 0)
-		if code != 0 {
-			return fmt.Errorf("set private transaction ACL: %w", syscall.Errno(code))
-		}
-		return nil
-	})
-	if err := errors.Join(err, syscall.CloseHandle(handle)); err != nil {
-		return err
+	if !info.IsDir() {
+		return nil, fmt.Errorf("temporary file parent %q is not a directory", path.Dir(name))
 	}
-	private, err := isWindowsPrivate(file)
+	// TOKEN_OWNER returns a pointer to the default owner SID within the buffer.
+	var tokenOwner struct {
+		SID *windows.SID
+		_   [8 + 15*4]byte // Maximum SID size, including its 15 subauthorities.
+	}
+	var size uint32
+	if err := windows.GetTokenInformation(windows.GetCurrentThreadEffectiveToken(), windows.TokenOwner,
+		(*byte)(unsafe.Pointer(&tokenOwner)), uint32(unsafe.Sizeof(tokenOwner)), &size); err != nil {
+		return nil, fmt.Errorf("query Windows default file owner: %w", err)
+	}
+	if tokenOwner.SID == nil {
+		return nil, errors.New("Windows access token has no default owner SID")
+	}
+	descriptor, err := privateWindowsDescriptor(tokenOwner.SID.String())
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("construct private transaction ACL: %w", err)
 	}
-	if !private {
-		return errors.New("Windows did not retain the private transaction ACL")
+	base, err := windows.NewNTUnicodeString(path.Base(name))
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	// Create relative to the held directory. The DACL applies to the new
+	// object before it has a name that another handle can open.
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: windows.Handle(parent.Fd()), ObjectName: base,
+		Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: descriptor,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var handle windows.Handle
+	const access = windows.FILE_GENERIC_WRITE | windows.FILE_READ_ATTRIBUTES | windows.FILE_READ_EA
+	if err := windows.NtCreateFile(&handle, access, &attrs, &windows.IO_STATUS_BLOCK{}, nil,
+		windows.FILE_ATTRIBUTE_NORMAL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
+		return nil, fmt.Errorf("create private Windows transaction file: %w", err)
+	}
+	return os.NewFile(uintptr(handle), name), nil
 }
 
 func prepareTransactionReplacement(root *os.Root, filename string, stage *os.File, mode os.FileMode) (err error) {
@@ -151,7 +154,11 @@ func prepareTransactionReplacement(root *os.Root, filename string, stage *os.Fil
 		return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o", mode)
 	}
 	if mode == 0o600 {
-		if err := setWindowsPrivate(stage); err != nil {
+		info, err := transactionFileInfo(stage)
+		if err != nil {
+			return err
+		}
+		if err := verifyPrivateJournalFile(info); err != nil {
 			return err
 		}
 	}
@@ -188,15 +195,7 @@ func prepareTransactionReplacement(root *os.Root, filename string, stage *os.Fil
 	if err := verifyWindowsReplacementMetadata(live, stage); err != nil {
 		return err
 	}
-	_, liveACL, err := windowsSecurity(live)
-	if err != nil {
-		return err
-	}
-	_, stageACL, err := windowsSecurity(stage)
-	if err != nil {
-		return err
-	}
-	if liveACL != stageACL {
+	if transactionSecurity(liveInfo) != transactionSecurity(stageInfo) {
 		return errors.New("Windows transaction replacement would change the existing owner, group or DACL")
 	}
 	return nil

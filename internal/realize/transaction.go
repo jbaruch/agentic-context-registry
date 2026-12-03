@@ -497,7 +497,7 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 	if err != nil {
 		return err
 	}
-	temporary, err := root.OpenFile(temporaryName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	temporary, err := createTransactionTemporary(root, temporaryName, mode.Perm())
 	if err != nil {
 		return fmt.Errorf("create temporary file for %s: %w", diagnostic.Token(filename), diagnostic.PathCause(err))
 	}
@@ -646,7 +646,7 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 			continue
 		}
 		created = append(created, rootedDirectory{root: root, path: current})
-		info, err = root.Lstat(current)
+		info, err = rootTransactionInfo(root, current)
 		if err != nil {
 			return created, fmt.Errorf("inspect created parent %q: %w", current, err)
 		}
