@@ -1132,19 +1132,15 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 			return &RecoveryConflictError{ID: id, Detail: err.Error()}
 		}
 	}
+	if err := verifyAndSyncOwnerRollback(projectRoot, id, manifest); err != nil {
+		return fmt.Errorf("rollback was not confirmed for journal %q: verify and sync restored state: %w", journalDir, err)
+	}
 	if err := removeEmptyVendorRecoveryDirectory(projectRoot, id); err != nil {
 		return err
 	}
-	// First selected install records these two splices in state-file order,
-	// using schema 1. Its before-images need the barrier even on retry.
-	entries := manifest.Entries
-	firstInstall := manifest.SchemaVersion == journalSchemaVersion && len(entries) == 2 &&
-		entries[0].Path == "agents.yaml" && entries[0].Operation == "splice" && !entries[0].BeforeExists &&
-		entries[1].Path == ".agents/registry.lock" && entries[1].Operation == "splice"
-	if firstInstall || manifest.hasExclusionEdit() {
-		if err := verifyAndSyncOwnerRollback(projectRoot, id, manifest); err != nil {
-			return fmt.Errorf("rollback was not confirmed for journal %q: verify and sync restored state: %w", journalDir, err)
-		}
+	// A previous attempt may have removed the directory but failed to sync its parent.
+	if err := syncRootDirectory(projectRoot, ".agents"); err != nil {
+		return fmt.Errorf("rollback was not confirmed for journal %q: sync .agents after vendor recovery directory cleanup: %w", journalDir, err)
 	}
 	if claim.preparing != nil {
 		if _, err := claim.verifyFenceBefore(*claim.preparing, true); err != nil {

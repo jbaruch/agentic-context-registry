@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -29,6 +30,28 @@ func TestVersionTwoJournalStillRecovers(t *testing.T) {
 		{Path: "agents.yaml", BeforeExists: true, BeforeHash: contentHash(before), BeforeSize: int64(len(before)), BeforeMode: 0o644,
 			BeforeImage: "before/000000", AfterExists: true, AfterHash: contentHash([]byte("agents: [cursor]\n")), AfterMode: 0o644},
 	}}, before)
+	// The live tree may already have moved when syncing its old parent fails.
+	syncDir := rootedJournalDirectorySync
+	t.Cleanup(func() { rootedJournalDirectorySync = syncDir })
+	rootedJournalDirectorySync = func(dir *os.File) error {
+		if filepath.Clean(dir.Name()) == filepath.Join(project, filepath.Dir(vendor)) {
+			return syscall.EIO
+		}
+		return syncDir(dir)
+	}
+	for attempt := range 2 {
+		rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
+		if rolledBack || !errors.Is(err, syscall.EIO) {
+			t.Fatalf("attempt %d with vendor parent EIO: rolledBack=%t, err=%v", attempt+1, rolledBack, err)
+		}
+		if got := readFile(t, project, recoveredVendorPath("released-vendor", 0)+"/rules/rule.md"); got != "vendor rule\n" {
+			t.Fatalf("attempt %d lost promoted tree: %q", attempt+1, got)
+		}
+		if got := readFile(t, project, filepath.Join(transactionDirectory, "released-vendor", "before/000000")); got != string(before) {
+			t.Fatalf("attempt %d lost journal before-image: %q", attempt+1, got)
+		}
+	}
+	rootedJournalDirectorySync = syncDir
 	if err := RecoverTransactions(t.Context(), project); err != nil {
 		t.Fatal(err)
 	}

@@ -127,12 +127,16 @@ func TestRemovalRecoveryRestoresSymlinkFromRemovedArea(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
+	original, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
 	claim, err := claimTransactions(project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	setFileTransactionID(t, "tx-link")
-	edit := FileTransactionEdit{Path: ".agents/skills/tessl__review", Operation: "remove", BeforeMode: 0o777, LinkTarget: target}
+	edit := FileTransactionEdit{Path: ".agents/skills/tessl__review", Operation: "remove", BeforeMode: uint32(original.Mode().Perm()), LinkTarget: target}
 	id, err := createFileTransactionJournal(t.Context(), claim, []FileTransactionEdit{edit}, transactionID)
 	if err != nil {
 		t.Fatal(err)
@@ -153,5 +157,9 @@ func TestRemovalRecoveryRestoresSymlinkFromRemovedArea(t *testing.T) {
 	restored, err := os.Readlink(link)
 	if err != nil || restored != target {
 		t.Fatalf("restored link = %q, %v", restored, err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || !os.SameFile(original, info) || original.Mode() != info.Mode() {
+		t.Fatalf("recovery did not return the staged symlink with its original mode: %v", err)
 	}
 }
