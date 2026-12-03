@@ -24,7 +24,13 @@ func TestCorrectionMigrationRefusals(t *testing.T) {
 		line                     int
 	}{
 		{"decoded Pyright include", "pyrightconfig.json", pyright, "owned reference", 0o644, 4},
-		{"delivery shell substitution", ".github/setup.sh", "#!/bin/sh\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+		{"delivery shell suffix", ".github/setup.sh", "result=`tessl`\n", unknownInvocation, 0o644, 1},
+		{"delivery bin sh", ".github/setup", "#!/bin/sh\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+		{"delivery usr bin sh", ".github/setup", "#!/usr/bin/sh\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+		{"delivery env sh", ".github/setup", "#!/usr/bin/env sh\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+		{"delivery bin bash", ".github/setup", "#!/bin/bash\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+		{"delivery usr bin bash", ".github/setup", "#!/usr/bin/bash\nresult=`tessl`\n", unknownInvocation, 0o755, 2},
+		{"delivery env bash", ".github/setup", "#! /usr/bin/env\tbash\r\nresult=`tessl`\r\n", unknownInvocation, 0o755, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

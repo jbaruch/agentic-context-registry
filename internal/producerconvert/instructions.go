@@ -24,10 +24,21 @@ func mask(data []byte) {
 }
 
 func isShellSource(name string, data []byte) bool {
-	firstLine, _, terminated := bytes.Cut(data, []byte("\n"))
-	header := string(bytes.TrimSuffix(firstLine, []byte("\r")))
-	return path.Ext(name) == ".sh" || terminated &&
-		(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
+	if path.Ext(name) == ".sh" {
+		return true
+	}
+	firstLine, _, _ := bytes.Cut(data, []byte("\n"))
+	declaration, ok := bytes.CutPrefix(firstLine, []byte("#!"))
+	if !ok {
+		return false
+	}
+	// Match the sh and bash declarations historically recognized by migration.
+	switch strings.Join(strings.Fields(string(declaration)), " ") {
+	case "/bin/sh", "/usr/bin/sh", "/usr/bin/env sh", "/bin/bash", "/usr/bin/bash", "/usr/bin/env bash":
+		return true
+	default:
+		return false
+	}
 }
 
 func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, *sourceProblem) {
