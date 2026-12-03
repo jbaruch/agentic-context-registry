@@ -1470,7 +1470,7 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 	want := []Blocker{{Path: "plugins/orbit/.tessl-plugin/plugin.json", Reason: `private: true cannot be honored because visibility of "https://github.com/destination/nebula" could not be read; confirm the repository is private or internal on GitHub, then retry`}}
 	const noticeReason = "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion"
 	want = append(want, Blocker{Path: "NOTICE", Reason: noticeReason}, Blocker{Path: "plugins/orbit/LICENSE", Reason: noticeReason})
-	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "line 3: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"})
+	want = append(want, Blocker{Path: "plugins/orbit/rules/scoped.md", Reason: "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)", Lines: []int{3}})
 	for _, name := range []string{"one", "two"} {
 		want = append(want, Blocker{Path: "plugins/orbit/hooks/" + name + ".sh", Reason: "nativeHooks for hooks/" + name + ".sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"})
 	}
@@ -1483,7 +1483,10 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		opts.DryRun = dry
 		report, err := Convert(opts)
 		var refusal *Error
-		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
+		match := slices.EqualFunc(report.Blockers, want, func(got, want Blocker) bool {
+			return got.Path == want.Path && got.Reason == want.Reason && slices.Equal(got.Lines, want.Lines)
+		})
+		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !match {
 			t.Fatalf("dry=%t: blockers=%+v error=%v; want %+v", dry, report.Blockers, err, want)
 		}
 		if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
