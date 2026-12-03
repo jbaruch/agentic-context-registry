@@ -76,7 +76,11 @@ func TestGrokDetectsConfigTomlOnly(t *testing.T) {
 
 func TestGrokRealizeRulesAndSkills(t *testing.T) {
 	project := t.TempDir()
-	intents, notices := runRealize(t, project, []adapter.Adapter{New()}, []adapter.Package{ruleSkillPackage(t)})
+	native := New()
+	if got := native.Descriptor(); got.ID != "grok" || got.Version != "1.0.1" || got.Boundary != adapter.CurrentBoundaryVersion {
+		t.Fatalf("Descriptor() = %#v", got)
+	}
+	intents, notices := runRealize(t, project, []adapter.Adapter{native}, []adapter.Package{ruleSkillPackage(t)})
 	if len(notices) != 0 {
 		t.Fatalf("notices = %#v", notices)
 	}

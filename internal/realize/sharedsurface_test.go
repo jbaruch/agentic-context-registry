@@ -18,7 +18,7 @@ func sharedTarget(path string) Target {
 		OutputHash: contentHash([]byte("managed\n")),
 		Entries: []Entry{{
 			Source: "vendor:example/pkg", ArtifactID: "review", ArtifactKind: ArtifactFile,
-			SourcePath: "skills/review/SKILL.md", Adapter: "coordinator", AdapterVersion: "2",
+			SourcePath: "skills/review/SKILL.md", Adapter: "coordinator", AdapterVersion: "4",
 			ManagedHash: contentHash([]byte("managed\n")),
 		}},
 	}

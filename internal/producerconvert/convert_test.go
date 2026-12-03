@@ -18,6 +18,7 @@ import (
 	"testing/fstest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
@@ -349,7 +350,7 @@ func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
 	const doc = "plugins/orbit/skills/check/reference.md"
 	const fileBody = "sample data\n"
 	const prefix = "Résumé: [*data*]("
-	// Only the two declared-file destinations rebase: the exact whole-destination
+	// Conversion moves only two declared-file destinations: the exact whole-destination
 	// [*data*] link and the [fragment] link whose pre-fragment path is the declared
 	// backtick-named file. The identity link already names the mapped path and the
 	// external URL stays opaque, so both are byte-identical before and after.
@@ -391,7 +392,18 @@ func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
 	if file := after[mapped]; string(file.Content) != fileBody || file.Mode != 0o640 {
 		t.Fatalf("mapped file is missing or differs: %q, %o", file.Content, file.Mode)
 	}
+	const native = ".codex/skills/check/a`b.txt"
+	wantNative := prefix + native + " \"Keep this title\")—``" + native + "``.\r\n" +
+		"Keep [identity](<" + native + ">), [fragment](" + native + "#entry), and [external](https://example.test/" + path + ").\r\n" +
+		"Contact reviewer.team+check@example.test or see https://example.test/guide.\r\n"
+	if got := packageref.RebaseMarkdownReferences(after[doc].Content, markdownSkillRebase("plugins/orbit/skills/check")); string(got) != wantNative {
+		t.Fatalf("native Markdown = %q, want %q", got, wantNative)
+	}
 	absent(t, root, transactionPath)
+}
+
+func markdownSkillRebase(source string) packageref.SkillReferences {
+	return packageref.SkillReferences{Rebases: []packageref.SkillRebase{{SourceRoot: source, NativeRoot: ".codex/skills/check"}}}
 }
 
 func TestMarkdownInlineURLBoundaries(t *testing.T) {
@@ -568,6 +580,16 @@ func TestMarkdownInlineURLBoundaries(t *testing.T) {
 					after := treeAt(t, root)[docs]
 					if string(after.Content) != want || after.Mode != 0o640 {
 						t.Fatalf("apply did not preserve surrounding bytes and mode: %q, %o", after.Content, after.Mode)
+					}
+					if mapping.name == "identity" {
+						wantNative := input
+						if !form.ignored {
+							wantNative = fmt.Sprintf(body, ".codex/skills/check/data.txt")
+						}
+						native := packageref.RebaseMarkdownReferences(after.Content, markdownSkillRebase(plugin+"skills/check"))
+						if string(native) != wantNative {
+							t.Fatalf("native Markdown = %q, want %q", native, wantNative)
+						}
 					}
 					absent(t, root, transactionPath)
 				})

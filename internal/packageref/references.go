@@ -57,14 +57,38 @@ func RebaseSkillReferences(content []byte, sourceRoot, nativeRoot string) []byte
 // is preserved unchanged rather than rewritten into a path that resolves
 // nowhere; see docs/adapters.md for the boundary.
 func RebasePackageReferences(content []byte, references SkillReferences) []byte {
+	return rebasePackageReferences(content, references, nil)
+}
+
+// RebaseMarkdownReferences uses the same parsed operand ranges as producer
+// conversion. The ordinary scanner still handles prose and shell examples.
+func RebaseMarkdownReferences(content []byte, references SkillReferences) []byte {
+	if len(references.Rebases) == 0 {
+		return bytes.Clone(content)
+	}
+	return rebasePackageReferences(content, references, MarkdownFileRanges(content))
+}
+
+func rebasePackageReferences(content []byte, references SkillReferences, ranges []MarkdownRange) []byte {
 	if len(references.Rebases) == 0 {
 		return append([]byte(nil), content...)
 	}
 	result := make([]byte, 0, len(content))
 	scanner := newReferenceScanner(content)
 	for scanner.index < len(content) {
+		limit := len(content)
+		if len(ranges) != 0 {
+			r := ranges[0]
+			if scanner.index == r.Start {
+				result = references.appendMarkdownRange(result, content, r, scanner.inArgument(r.Start))
+				scanner.consume(r.End - r.Start)
+				ranges = ranges[1:]
+				continue
+			}
+			limit = r.Start
+		}
 		if scanner.atReferenceStart() {
-			if carried, width, native, matched := references.match(content[scanner.index:]); matched {
+			if carried, width, native, matched := references.match(content[scanner.index:limit]); matched {
 				result = append(result, content[scanner.index:scanner.index+carried]...)
 				result = append(result, native...)
 				scanner.consume(carried + width)
@@ -75,6 +99,49 @@ func RebasePackageReferences(content []byte, references SkillReferences) []byte 
 		scanner.consume(1)
 	}
 	return result
+}
+
+func (references SkillReferences) appendMarkdownRange(result, content []byte, r MarkdownRange, quoted bool) []byte {
+	raw := content[r.Start:r.End]
+	if quoted {
+		return append(result, raw...)
+	}
+	switch r.Kind {
+	case MarkdownDestination:
+		// A destination begins at the parser's source index, after any
+		// angle bracket. Shell assignment and escape prefixes do not apply.
+		if carried, width, native, matched := references.match(raw); !r.attached && matched && carried == 0 {
+			result = append(result, native...)
+			return append(result, raw[width:]...)
+		}
+	case MarkdownCode:
+		// Scan the copyable content. Apply only prefix edits to the raw
+		// source so delimiters, line folds and table escapes stay put.
+		scanner := newReferenceScanner(r.Decoded)
+		firstOperand := len(r.Decoded) - len(bytes.TrimLeft(r.Decoded, markdownReferenceSpace))
+		last := r.Start
+		for scanner.index < len(r.Decoded) {
+			if scanner.atReferenceStart() {
+				carried, width, native, matched := references.match(r.Decoded[scanner.index:])
+				if matched {
+					first := scanner.index + carried
+					start, end := r.Offsets[first], r.Offsets[first+width-1]+1
+					// An attached opener does not introduce the first operand,
+					// but whitespace can still separate later command arguments.
+					if (!r.attached || scanner.index != firstOperand) && bytes.Equal(content[start:end], r.Decoded[first:first+width]) {
+						result = append(result, content[last:start]...)
+						result = append(result, native...)
+						last = end
+					}
+					scanner.consume(carried + width)
+					continue
+				}
+			}
+			scanner.consume(1)
+		}
+		return append(result, content[last:r.End]...)
+	}
+	return append(result, raw...)
 }
 
 // referenceScanner walks content once and reports the offsets at which a

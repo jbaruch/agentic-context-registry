@@ -552,7 +552,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			var problems []error
 			var header, prefix []byte
-			if globs, declared := declaredRules[name]; declared {
+			globs, rule := declaredRules[name]
+			if rule {
 				if metadata, body, hasHeader := tesslplugin.SplitRuleFrontmatter(content); hasHeader {
 					header, content = content[:len(content)-len(body)], body
 					scope, err := rewriteRuleActivation(header, metadata, scopeProse[name], globs, files, roots)
@@ -587,12 +588,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				problems = append(problems, problem)
 			}
 			rewrite := func(data []byte) ([]byte, error) {
-				if state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md") {
+				// Native renderers parse declared rule bodies as Markdown regardless
+				// of the source mode. Other Markdown files still use their mode.
+				if rule || (state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md")) {
 					var localLinks map[string]bool
 					if relative == "README.md" && checkoutData {
 						localLinks = checkoutLinks
 					}
-					_, rule := declaredRules[name]
 					shippedMarkdown := rule || files[installed+relative] == name
 					if mappingErr == nil && shippedMarkdown && !notice {
 						return directories.rewriteMarkdownPaths(data, prefix, files, roots, inlineFiles, localLinks, semanticScope(name) == "instructions")

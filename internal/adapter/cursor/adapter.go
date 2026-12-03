@@ -18,7 +18,7 @@ import (
 
 const (
 	adapterID      = "cursor"
-	adapterVersion = "1.1.0"
+	adapterVersion = "1.1.1"
 	hooksPath      = ".cursor/hooks.json"
 )
 
