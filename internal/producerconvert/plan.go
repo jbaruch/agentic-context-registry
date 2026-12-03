@@ -946,6 +946,9 @@ func (p *Plan) blockText(name string, file reviewedFile, problem *sourceProblem,
 	if restriction != "" {
 		remedy = "Reviewed input cannot resolve this because " + restriction + "; address the reported issue separately."
 	}
+	if problem.remedy != "" {
+		remedy = problem.remedy
+	}
 	reason := problem.reason
 	if len(file.origins) != 0 && problem.unlocatedReason != "" {
 		reason = problem.unlocatedReason
