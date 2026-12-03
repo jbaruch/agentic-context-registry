@@ -1,11 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -37,14 +37,35 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 		t.Run(selected, func(t *testing.T) {
 			root, source := directoryProducer(t, selected)
 			const target = "example/renamed"
-			const checkoutRule = "---\nalwaysApply: false\napplyTo: \"skills/alpha/**, skills/tessl-helper/**, docs/**/guide?.md, docs/release!/*.md, *.go, samples/? — when checking the sample\"\n---\n"
-			reverify2Put(t, source, "rules/scope.md", checkoutRule+"# Scope\n", 0o644)
+			checkoutRule := "---\nalwaysApply: false\npaths: \"skills/alpha/**, samples/? — when checking the sample\"\n---\n"
+			wantActivation := []string{"skills/alpha/**", "samples/?"}
+			if selected == "." {
+				wantActivation = []string{"skills/alpha/**", "skills/tessl-helper/**", "docs/**/guide?.md", "docs/release!/*.md", "*.go", "samples/?"}
+				checkoutRule = "---\nalwaysApply: false\napplyTo: \"" + strings.Join(wantActivation, ", ") +
+					" — when checking the sample\"\n---\n"
+			}
+			const ruleBody = "# Scope\n\nUse \x60" + directoryMount + "/skills/alpha/bin\x60.\n"
+			reverify2Put(t, source, "rules/scope.md", checkoutRule+ruleBody, 0o644)
 			const config = "{\r\n  \"include\" : [\"skills/alpha/bin\", \"skills/alphabet/**\", \"skills/tessl-helper/**\",\r\n" +
 				`    "./.tessl/plugins/legacy/orbit/skills/alpha/", "\u002etessl\/plugins/legacy/orbit/skills\/alpha/bin/\u002a\u002a/*.py",` + "\r\n" +
 				`    "https://example.org/.tessl*/plugins/foreign/orbit/**"],` +
-				"\r\n  \"pythonVersion\" : \"3.12\", \"comment\": \"https://example.org/" + directoryMount + "\"\r\n}\r\n"
+				"\r\n  \"exclude\" : [\"./" + directoryMount + "/skills/alpha/bin/**/gen?.py\"],\r\n" +
+				"  \"ignore\": [\"\\u002etessl\\/plugins/legacy\\/orbit/skills\\/alpha/bin/**/gen\\u003f.py\"],\r\n" +
+				"  \"str\\u0069ct\": [\"\\u002e\\/.tessl/plugins/legacy/orbit\\/skills/alpha/bin/\\u002a\\u002a/*.py\"],\r\n" +
+				"  \"pythonVersion\" : \"3.12\", \"comment\": \"https://example.org/" + directoryMount + "\"\r\n}\r\n"
 			wantConfig := strings.Replace(config, "./"+directoryMount+"/", "./", 1)
 			wantConfig = strings.Replace(wantConfig, `\u002etessl\/plugins/legacy/orbit/`, "", 1)
+			wantConfig = strings.Replace(wantConfig, "./"+directoryMount+"/", "./", 1)
+			wantConfig = strings.Replace(wantConfig, "\\u002etessl\\/plugins/legacy\\/orbit/", "", 1)
+			wantConfig = strings.Replace(wantConfig, ".tessl/plugins/legacy/orbit\\/", "", 1)
+			const markdown = "skills/alphabet/references/paths.md"
+			const markdownBody = "# Cross-skill references\r\n\r\n" +
+				"Exact file first: [runner](" + directoryMount + "/skills/alpha/bin/run.py#entry).\r\n" +
+				"Subdirectory: \x60\x60 " + directoryMount + "/skills/alpha/bin \x60\x60.\r\n" +
+				"Skill root: \x60" + directoryMount + "/skills/alpha\x60.\r\n" +
+				"Foreign file: \x60.tessl/plugins/foreign/orbit/skills/alpha/bin/run.py\x60.\r\n" +
+				"[Directory](" + directoryMount + "/skills/alpha/ \"Retain this title\").\r\n"
+			reverify2Put(t, source, markdown, markdownBody, 0o644)
 			const fixture = "skills/alphabet/tests/test_mount.py"
 			const fixtureBody = "# Literal fixture operands\r\n" +
 				`note = "Previously described\x20the sample directory"` + "\r\n" +
@@ -62,13 +83,27 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			project := newJourneyProject(t, nil)
 			args := acceptanceCleanArgs(source, "https://github.com/"+target)
 			before := snapshotProjectTree(t, root)
-			dry := journeyResult(t, project.runBinary(binary, 0, append(slices.Clone(args), "--dry-run")...).stdout)
+			dry := project.runBinary(binary, 0, append(slices.Clone(args), "--dry-run")...).stdout
 			assertTreeUnchanged(t, before, root, "directory dry-run")
-			applied := journeyResult(t, project.runBinary(binary, 0, args...).stdout)
-			if dry["wrote"] != false || applied["wrote"] != true || !reflect.DeepEqual(dry["changes"], applied["changes"]) {
+			applied := project.runBinary(binary, 0, args...).stdout
+			report := func(stream string) (wrote bool, changes json.RawMessage) {
+				var envelope struct {
+					Result struct {
+						Wrote   bool
+						Changes json.RawMessage
+					}
+				}
+				if err := json.Unmarshal([]byte(stream), &envelope); err != nil {
+					t.Fatal(err)
+				}
+				return envelope.Result.Wrote, envelope.Result.Changes
+			}
+			dryWrote, dryChanges := report(dry)
+			appliedWrote, appliedChanges := report(applied)
+			if dryWrote || !appliedWrote || !bytes.Equal(dryChanges, appliedChanges) {
 				t.Fatal("directory preview and apply report different changes")
 			}
-			for _, change := range applied["changes"].([]any) {
+			for _, change := range journeyResult(t, applied)["changes"].([]any) {
 				fields := change.(map[string]any)
 				if fields["operation"] != "remove" {
 					name := fields["path"].(string)
@@ -85,15 +120,21 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			).Replace(fixtureBody)
 			assertFileBody(t, source, fixture, wantFixture)
 			assertCleanMode(t, source, fixture, 0o755)
+			wantMarkdown := strings.NewReplacer(
+				directoryMount+"/skills/alpha\x60", canonical+"/\x60",
+				directoryMount+"/skills/alpha", canonical,
+			).Replace(markdownBody)
+			assertFileBody(t, source, markdown, wantMarkdown)
 			assertFileBody(t, source, "rules/scope.md", checkoutRule+
-				"Apply this rule only under the following condition.\n\nwhen checking the sample\n\n# Scope\n")
+				"Apply this rule only under the following condition.\n\nwhen checking the sample\n\n"+
+				strings.ReplaceAll(ruleBody, directoryMount+"/skills/alpha", canonical))
 			m, err := manifest.Load(root)
 			if err != nil {
 				t.Fatal(err)
 			}
 			rule := m.Artifacts.Rules[0]
 			if rule.Path != path.Join(selected, "rules/scope.md") || rule.Activation.Mode != manifest.ActivationPaths ||
-				!slices.Equal(rule.Activation.Paths, []string{"skills/alpha/**", "skills/tessl-helper/**", "docs/**/guide?.md", "docs/release!/*.md", "*.go", "samples/?"}) {
+				!slices.Equal(rule.Activation.Paths, wantActivation) {
 				t.Fatalf("rule activation changed: %+v", rule)
 			}
 			settled := snapshotProjectTree(t, root)
@@ -111,6 +152,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 				alpha := nativeSkillDirectory(agent, target, "alpha")
 				alphabet := nativeSkillDirectory(agent, target, "alphabet")
 				assertProjectFile(t, consumer, alphabet+"/tests/test_mount.py", strings.ReplaceAll(wantFixture, canonical+"/", alpha+"/"), 0o755)
+				assertProjectFile(t, consumer, alphabet+"/references/paths.md", strings.ReplaceAll(wantMarkdown, canonical+"/", alpha+"/"), 0o644)
 				assertProjectFile(t, consumer, alpha+"/bin/run.py", "print('orbital test')\n", 0o755)
 			}
 			assertTreeUnchanged(t, settled, root, "local install and realization")
@@ -122,6 +164,7 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	const config = "pyrightconfig.json"
 	const fixture = "skills/alpha/tests/test_mount.py"
+	const markdown = "skills/alphabet/references/paths.md"
 	const rule = "rules/scope.md"
 	for _, tc := range []struct {
 		name, file, body, reason string
@@ -158,8 +201,13 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"not-a-directory", config, `{"include":["` + directoryMount + `/skills/alpha/bin/run.py"]}`, "single skill directory", 1},
 		{"traversal", config, `{"include":["` + directoryMount + `/skills/alpha/bin/../**"]}`, "supported glob suffix", 1},
 		{"dynamic-config", config, `{"include":["` + directoryMount + `/skills/alpha/${SECRET_SAMPLE}"]}`, "static directory", 1},
-		{"unsupported-field", config, "{\n  \"exclude\":[\"" + directoryMount + "/skills/alpha/bin/run.py\"]\n}", "owned reference", 2},
-		{"escaped-unsupported-field", config, "{\n  \"exclude\":[\"" + `\u002etessl/plugins/legacy/orbit/skills/alpha/bin` + "\"]\n}", "outside a supported", 2},
+		{"exclude-exact-file", config, "{\n  \"exclude\":[\"" + directoryMount + "/skills/alpha/bin/run.py\"]\n}", "single skill directory", 2},
+		{"unsupported-field", config, "{\n  \"stubPath\":\"" + directoryMount + "/skills/alpha/bin\"\n}", "owned reference", 2},
+		{"escaped-unsupported-field", config, "{\n  \"stubPath\":\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"\n}", "outside a supported", 2},
+		{"nested-selector", config, "{\n  \"executionEnvironments\":[{\"ignore\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]}]\n}", "outside a supported", 2},
+		{"non-array-selector", config, "{\n  \"strict\":\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"\n}", "outside a supported", 2},
+		{"non-string-selector-element", config, "{\n  \"ignore\":[{\"include\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]}]\n}", "outside a supported", 2},
+		{"duplicate-exclude", config, "{\n  \"exclude\":[],\n  \"excl\\u0075de\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]\n}", "ambiguous", 3},
 		{"duplicate-include", config, "{\n  \"include\":[],\n  \"include\":[\"" + `\u002etessl/plugins/legacy/orbit/skills/alpha` + "\"]\n}", "ambiguous", 3},
 		{"duplicate-wildcard-include", config, "{\n  \"include\":[],\n  \"include\":[\"/tmp/example/.tessl*/plugins/foreign/orbit/**\"]\n}", "ambiguous", 3},
 		{"interpolation", fixture, `mount = f"` + directoryMount + `/skills/alpha/{SECRET_SAMPLE}"`, "not a complete supported quoted assignment", 1},
@@ -169,17 +217,25 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"quoted-content", fixture, "text = \"\"\"\nmount = '" + directoryMount + "/skills/alpha'\n\"\"\"", "owned reference", 2},
 		{"native-boundary", fixture, `mount ="` + directoryMount + `/skills/alpha"`, "native rebasing boundary", 1},
 		{"native-comment-boundary", fixture, "# An unmatched \"\nmount = \"" + directoryMount + "/skills/alpha\"", "native rebasing boundary", 2},
+		{"markdown-package-root", markdown, "# Paths\n\nUse \x60" + directoryMount + "\x60.", "no single skill destination", 3},
+		{"markdown-aggregate", markdown, "Use \x60" + directoryMount + "/skills/**\x60.", "owned reference", 1},
+		{"markdown-overlapping-skills", markdown, "Use \x60" + directoryMount + "/skills/alpha/bin\x60.", "more than one declared skill owner", 1},
+		{"markdown-foreign", markdown, "[Directory](.tessl/plugins/foreign/orbit/skills/alpha/bin)", "exact installation path", 1},
+		{"markdown-dynamic", markdown, "Use \x60" + directoryMount + "/skills/alpha/\x24{TARGET}\x60.", "owned reference", 1},
+		{"markdown-command", markdown, "Try \x60ls " + directoryMount + "/skills/alpha/bin\x60.", "owned reference", 1},
+		{"markdown-angle", markdown, "# Paths\n\n[Directory](<" + directoryMount + "/skills/alpha/> \"Keep this title\").", "native rebasing boundary", 3},
+		{"markdown-native-boundary", markdown, "Use\x60" + directoryMount + "/skills/alpha/bin\x60.", "native rebasing boundary", 1},
 		{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
 		{"activation-mount-wildcard", rule, "---\nalwaysApply: false\napplyTo: \".tessl*/plugins/foreign/orbit/skills/alpha/** — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 3},
 		{"activation-root-globstar", rule, "---\nalwaysApply: false\napplyTo: \"**/*.py — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
 		{"activation-unsupported-syntax", rule, "---\nalwaysApply: false\nglobs: \"[.]tessl/plugins/** — only here\"\n---\n# Scope\n", "uses unsupported glob syntax", 3},
-		{"activation-mixed-checkout-and-installed-file", rule, "---\nalwaysApply: false\n# Keep this line in the field location.\npaths: \"skills/alpha/**, " + directoryMount + "/skills/alpha/bin/run.py — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 4},
+		{"activation-mixed-checkout-and-installed-file", rule, "---\nalwaysApply: false\n# Keep this line in the field location.\npaths: \"skills/alpha/**, " + directoryMount + "/skills/alpha/bin/run.py — when checking the sample\"\n---\n# Scope\n\nUse \x60" + directoryMount + "/skills/alpha/bin\x60.\n", "may select Tessl state", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := newJourneyProject(t, nil)
 			root, source := directoryProducer(t, "packages/orbit")
-			if tc.name == "overlapping-skills" {
-				reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["skills/alpha","skills/alpha/bin"],"rules":["rules/scope.md"]}`, 0o644)
+			if tc.name == "overlapping-skills" || tc.name == "markdown-overlapping-skills" {
+				reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["skills/alpha","skills/alpha/bin","skills/alphabet"],"rules":["rules/scope.md"]}`, 0o644)
 				reverify2Put(t, source, "skills/alpha/bin/SKILL.md", "---\nname: bin\ndescription: Overlapping synthetic skill.\n---\n# Example\n", 0o644)
 			}
 			if err := os.Mkdir(filepath.Join(source, "skills/alpha/empty"), 0o755); err != nil {

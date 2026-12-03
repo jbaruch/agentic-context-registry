@@ -243,6 +243,10 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 // instructions. A local README link to a declared rule still opens the source
 // file, but the allowance is not a mounted path or a shell operand.
 func rewriteMarkdown(data []byte, files map[string]string, roots []string, inlineFiles map[string]string, checkoutLinks map[string]bool) ([]byte, error) {
+	return packageref.RewriteMarkdownFiles(data, files, roots, markdownRewriteRanges(data, checkoutLinks), inlineFiles)
+}
+
+func markdownRewriteRanges(data []byte, checkoutLinks map[string]bool) []packageref.MarkdownRange {
 	ranges := markdownFileRanges(data)
 	if len(checkoutLinks) != 0 {
 		for i := range ranges {
@@ -252,7 +256,7 @@ func rewriteMarkdown(data []byte, files map[string]string, roots []string, inlin
 			}
 		}
 	}
-	return packageref.RewriteMarkdownFiles(data, files, roots, ranges, inlineFiles)
+	return ranges
 }
 
 func (plan *Plan) changelogCheckoutPaths() map[string]string {
@@ -364,6 +368,9 @@ func (p *sourceProblem) shift(base int) {
 	}
 	for i, span := range p.spans {
 		p.spans[i] = sourceSpan{base + span.start, base + span.end}
+	}
+	for i, span := range p.laterSpans {
+		p.laterSpans[i] = sourceSpan{base + span.start, base + span.end}
 	}
 }
 

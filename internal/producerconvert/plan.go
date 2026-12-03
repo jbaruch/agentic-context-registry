@@ -540,7 +540,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			var edits []directoryEdit
 			var structuredProblem *sourceProblem
 			if pyright {
-				edits, checked, structuredProblem = directories.pyrightIncludes(content, roots)
+				edits, checked, structuredProblem = directories.pyrightSelectors(content, roots)
 			} else if fixture && !isShellSource(name, content) {
 				edits, structuredProblem = directories.fixtureDirectories(content, files)
 				for _, edit := range edits {
@@ -563,6 +563,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					var localLinks map[string]bool
 					if relative == "README.md" && checkoutData {
 						localLinks = checkoutLinks
+					}
+					_, rule := declaredRules[name]
+					shippedMarkdown := rule || files[installed+relative] == name
+					if mappingErr == nil && shippedMarkdown && !notice && semanticScope(name) == "instructions" {
+						return directories.rewriteMarkdownDirectories(data, prefix, files, roots, inlineFiles, localLinks)
 					}
 					return rewriteMarkdown(data, files, roots, inlineFiles, localLinks)
 				}
@@ -589,9 +594,18 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				return next, false, problems
 			}
 			next, err := rewrite(check)
+			addRewriteProblem := func(err error) {
+				var problem *sourceProblem
+				if errors.As(err, &problem) {
+					problem.shift(len(header))
+				} else {
+					problem = referenceProblem(err, len(header))
+				}
+				problems = append(problems, problem)
+			}
 			switch {
 			case err != nil:
-				problems = append(problems, referenceProblem(err, len(header)))
+				addRewriteProblem(err)
 			case checkoutIgnore:
 				if !bytes.Equal(check, next) {
 					problems = append(problems, errors.New("owned reference in checkout configuration requires manual migration to preserve path semantics"))
@@ -602,7 +616,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				// reference offsets used for reviewed-input diagnostics.
 				next, err = rewrite(instructions)
 				if err != nil {
-					problems = append(problems, referenceProblem(err, len(header)))
+					addRewriteProblem(err)
 				}
 			}
 			return slices.Concat(header, prefix, next), false, problems
