@@ -468,6 +468,34 @@ func TestGitHubClientRejectsUntrustedArchiveRedirect(t *testing.T) {
 	}
 }
 
+func TestGitHubArchiveAccessUsesCurrentCredential(t *testing.T) {
+	t.Parallel()
+	repository := Repository{Owner: "owner", Name: "plugin"}
+	commit := strings.Repeat("a", 40)
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host != "api.github.com" || request.URL.Path != "/repos/owner/plugin/tarball/"+commit {
+			t.Fatalf("unexpected archive probe %s", request.URL)
+		}
+		response := httptest.NewRecorder()
+		if request.Header.Get("Authorization") == "Bearer placeholder" {
+			http.Redirect(response, request, "https://codeload.github.com/owner/plugin/tar.gz/"+commit, http.StatusFound)
+		} else {
+			http.NotFound(response, request)
+		}
+		return response.Result(), nil
+	})
+	for _, test := range []struct {
+		token string
+		want  bool
+	}{{"placeholder", true}, {"unrecognized", false}} {
+		client := NewGitHubClient(WithHTTPClient(&http.Client{Transport: transport}))
+		client.tokenProvider = func(context.Context) string { return test.token }
+		if got := client.ArchiveAccessible(context.Background(), repository, commit); got != test.want {
+			t.Errorf("archive access check = %t, want %t", got, test.want)
+		}
+	}
+}
+
 func TestGitHubClientConfiguredRedirectErrors(t *testing.T) {
 	t.Parallel()
 	for _, resource := range []string{"archive", "release asset"} {

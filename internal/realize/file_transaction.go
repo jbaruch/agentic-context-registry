@@ -62,7 +62,12 @@ func ApplyFileTransaction(projectDirectory string, edits []FileTransactionEdit) 
 // ApplyRootFileTransaction is ApplyFileTransaction for a checkout already
 // opened by the caller that prepared the edits.
 func ApplyRootFileTransaction(ctx context.Context, project *os.Root, edits []FileTransactionEdit) (err error) {
-	claim, err := claimRootTransactions(project, nil)
+	owner, err := ClaimRootProject(project)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, owner.Close()) }()
+	claim, err := owner.claimJournal(nil)
 	if err != nil {
 		return err
 	}
@@ -107,7 +112,12 @@ func CommitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 }
 
 func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracking bool, edits []FileTransactionEdit, hooks FileTransactionHooks) (err error) {
-	claim, err := claimRootTransactions(project, hooks.claimOps)
+	owner, err := ClaimRootProject(project)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, owner.Close()) }()
+	claim, err := owner.claimJournal(hooks.claimOps)
 	if err != nil {
 		return err
 	}
@@ -136,7 +146,12 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 }
 
 func applyFileTransaction(ctx context.Context, projectDirectory string, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
-	claim, err := claimTransactionsWithOps(projectDirectory, hooks.claimOps)
+	project, err := ClaimProject(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	claim, err := project.claimJournal(hooks.claimOps)
 	if err != nil {
 		return err
 	}

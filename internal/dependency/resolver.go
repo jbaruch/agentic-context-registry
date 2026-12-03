@@ -13,6 +13,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // Resolver turns requested policies into immutable verified locks.
@@ -196,7 +197,7 @@ func (resolver *Resolver) warnIgnoredReleaseMetadata(tag, reason string) error {
 	return nil
 }
 
-// VerifyLocked downloads an immutable locked commit without resolving a tag or
+// VerifyLocked materializes an immutable locked commit without resolving a tag or
 // release and verifies both its package version and canonical content hash.
 func (resolver *Resolver) VerifyLocked(ctx context.Context, locked LockedDependency) error {
 	_, cleanup, err := resolver.MaterializeLocked(ctx, locked)
@@ -213,9 +214,9 @@ type MaterializedPackage struct {
 	Manifest manifest.Manifest
 }
 
-// MaterializeLocked verifies one exact lock without selecting a candidate.
-// The caller must invoke cleanup after rendering.
-func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (MaterializedPackage, func() error, error) {
+// MaterializeLocked retrieves and verifies one lock without consulting
+// mutable release metadata. The caller must invoke cleanup after rendering.
+func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (result MaterializedPackage, cleanup func() error, err error) {
 	if locked.Kind == ResolutionLocal {
 		return MaterializedPackage{}, nil, fmt.Errorf("local dependency %s requires its owning project root", locked.Source)
 	}
@@ -246,10 +247,57 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 	if len(locked.Commit) != 40 || !isCommitRequest(locked.Commit) {
 		return MaterializedPackage{}, nil, fmt.Errorf("locked commit %q for %s is invalid; run 'acr install' to regenerate %s", locked.Commit, locked.Source, LockFilename)
 	}
+	cache, enabled := ctx.Value(archiveCacheContextKey{}).(*archiveCache)
+	access, canCheck := resolver.github.(interface {
+		ArchiveAccessible(context.Context, Repository, string) bool
+	})
+	useCache := enabled && canCheck && contentHashPattern.MatchString(locked.ContentHash)
+	var key archiveKey
+	var cacheErr error
+	if useCache {
+		defer func() {
+			if cacheErr == nil {
+				return
+			}
+			if bindingErr := realize.VerifyProjectRoot(cache.project); bindingErr != nil {
+				err = bindingErr
+			} else {
+				cache.warnOnce.Do(func() {
+					message := diagnostic.Escape(cacheErr.Error()) + "; check cache permissions or set ACR_STATE_HOME to a writable directory outside the project"
+					if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeArchiveCacheUnavailable, Message: message}) {
+						return
+					}
+					if _, writeErr := fmt.Fprintf(resolver.warningWriter, "warning: package archive cache: %s\n", message); writeErr != nil {
+						err = errors.Join(err, fmt.Errorf("write package archive cache warning: %w", diagnostic.FilesystemCause(writeErr)))
+					}
+				})
+			}
+			if err != nil && cleanup != nil {
+				err = errors.Join(err, cleanup())
+				result, cleanup = MaterializedPackage{}, nil
+			}
+		}()
+		key = lockedArchiveKey(locked)
+		var archive []byte
+		archive, cacheErr = cache.read(key)
+		if cacheErr == nil && archive != nil && access.ArchiveAccessible(ctx, repository, locked.Commit) {
+			if result, cleanup, err := materializeVerifiedLock(archive, repository, plugin, locked); err == nil {
+				return result, cleanup, nil
+			}
+		}
+	}
 	archive, err := resolver.github.DownloadArchive(ctx, repository, locked.Commit)
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
+	result, cleanup, err = materializeVerifiedLock(archive, repository, plugin, locked)
+	if err == nil && useCache && cacheErr == nil {
+		cacheErr = cache.publish(key, archive)
+	}
+	return result, cleanup, err
+}
+
+func materializeVerifiedLock(archive []byte, repository Repository, plugin string, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	pkg, contentHash, remove, err := materializePackageArchive(archive, repository, plugin, cli.DiagnosticToken(locked.Source), "materialization")
 	if err != nil {
 		return MaterializedPackage{}, nil, err

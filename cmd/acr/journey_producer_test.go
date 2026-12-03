@@ -472,7 +472,6 @@ func journeyTesslConsumer(t *testing.T, project *journeyProject, mapped *journey
 		project.path(".codex/skills/tessl__review-orphan")); err != nil {
 		t.Fatal(err)
 	}
-	verify8GitCommit(t, root)
 }
 
 // journeyMigrateConsumerSuccess maps one Tessl package onto its published ACR
@@ -484,6 +483,7 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 
 	project := newJourneyProject(t, github)
 	journeyTesslConsumer(t, project, alpha)
+	verify8GitCommit(t, project.root)
 	before := project.snapshot()
 
 	dry := project.run(0, "migrate", "tessl", "--map", "example/alpha="+alpha.source+"@"+alpha.tag,
@@ -577,6 +577,7 @@ func journeyMigrateConsumerRefusals(t *testing.T) int {
 	github := newJourneyGitHub(t)
 	project := newJourneyProject(t, github)
 	journeyTesslConsumer(t, project, newJourneySmallPackage(t, "example/alpha", "1.0.0"))
+	verify8GitCommit(t, project.root)
 	before := project.snapshot()
 
 	unmapped := project.run(1, "migrate", "tessl", "--non-interactive", "--json")

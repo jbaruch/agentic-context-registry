@@ -30,7 +30,9 @@ const (
 
 // Finalizer persists the planned ledger and any related project state. It must
 // be transactional itself: returning an error means it left persistent state
-// unchanged. Filesystem changes are rolled back when it fails.
+// unchanged. Filesystem changes are rolled back when it fails. It runs under
+// the project claim and must not start another project transaction. Use
+// RunStateFiles to persist dependency state with the native outputs.
 type Finalizer func(Ledger) error
 
 // StateFile is project state journaled with native outputs.
@@ -55,7 +57,7 @@ type StateFile struct {
 // The applied receipt may defer rendering until native writes finish.
 type StateFinalizer func(Ledger) ([]StateFile, error)
 
-// beforeApplyClaim lets tests finish a rival apply after this one has planned.
+// beforeApplyClaim lets tests coordinate a rival before authoritative planning.
 var beforeApplyClaim = func() {}
 
 // Engine owns planning and transactional application.
@@ -103,16 +105,26 @@ func (engine *Engine) run(ctx context.Context, projectDirectory string, current,
 		return Plan{}, err
 	}
 	defer root.Close()
-	return engine.runRoot(ctx, root, current, applied, intents, mode, legacy, stateFinalizer, planVendors, retained...)
+	return engine.runRoot(ctx, root, nil, current, applied, intents, mode, legacy, stateFinalizer, planVendors, retained...)
 }
 
 // RunRootStateFiles keeps planning, recovery and publication in the checkout
 // whose state and native instructions supplied these intents.
-func (engine *Engine) RunRootStateFiles(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, mode Mode, finalize StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (Plan, error) {
-	return engine.runRoot(ctx, root, current, applied, intents, mode, nil, finalize, planVendors, retained...)
+func (engine *Engine) RunRootStateFiles(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, mode Mode, finalize StateFinalizer, retained ...Ledger) (Plan, error) {
+	return engine.runRoot(ctx, root, nil, current, applied, intents, mode, nil, finalize, nil, retained...)
 }
 
-func (engine *Engine) runRoot(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
+// ApplyClaimed uses the same live project and claim that guarded authorized
+// recovery and the construction of the apply inputs. A fully converged plan
+// needs no journal claim.
+func (engine *Engine) ApplyClaimed(ctx context.Context, project *ProjectClaim, current, applied Ledger, intents []Intent, finalize StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (Plan, error) {
+	if err := project.check(); err != nil {
+		return Plan{}, err
+	}
+	return engine.runRoot(ctx, project.Root(), project, current, applied, intents, ModeApply, nil, finalize, planVendors, retained...)
+}
+
+func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *ProjectClaim, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
 	if mode != ModeDryRun && mode != ModeCheck && mode != ModeApply {
 		return Plan{}, fmt.Errorf("unsupported realization mode %q", mode)
 	}
@@ -152,43 +164,95 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, current, appli
 		return plan, nil
 	}
 
+	prepare := func(claim *transactionClaim, exclusion *gitExclusionClaim) (Plan, VendorTreeChanges, error) {
+		var vendors VendorTreeChanges
+		if planVendors != nil {
+			var err error
+			if vendors, err = planVendors(); err != nil {
+				return Plan{}, vendors, err
+			}
+		}
+		plan, err := engine.planner.plan(ctx, root, current, applied, intents, exclusion, retained...)
+		if err != nil {
+			return Plan{}, vendors, err
+		}
+		if plan.HasConflicts() {
+			return plan, vendors, conflictError(plan)
+		}
+		if stateFinalizer != nil {
+			if err := appendStateOperations(root, &plan, stateFinalizer, claim); err != nil {
+				return plan, vendors, err
+			}
+		}
+		if tesslManifest {
+			if err := ValidateTesslOwnedTargets(plan); err != nil {
+				return plan, vendors, err
+			}
+		}
+		return plan, vendors, nil
+	}
+	hasWork := func(plan Plan, vendors VendorTreeChanges) bool {
+		return plan.HasChanges() || len(vendors.Installs) != 0 || len(vendors.Retirements) != 0 || len(vendors.Cleanups) != 0
+	}
+
 	beforeApplyClaim()
-	claim, err := claimRootTransactions(root, engine.claimOps)
+	scoped := project != nil
+	if !scoped {
+		project, err = ClaimRootProject(root)
+		if err != nil {
+			return Plan{}, err
+		}
+		defer func() { err = errors.Join(err, project.Close()) }()
+	} else if scaffold, idle := project.idleTransactions(); idle {
+		probe := gitExclusionClaim{probeOnly: true}
+		plan, vendors, err := prepare(nil, &probe)
+		guarded := errors.Is(err, errGitExclusionNeedsRecovery)
+		if guarded {
+			err = nil
+		} else if err == nil {
+			guarded = hasWork(plan, vendors)
+			if !guarded {
+				named, stillIdle := project.idleTransactions()
+				sameScaffold := scaffold == nil && named == nil ||
+					os.SameFile(scaffold, named) && scaffold.ModTime().Equal(named.ModTime())
+				guarded = !stillIdle || !sameScaffold
+			}
+			if !guarded {
+				err = project.check()
+				if err == nil && probe.root != nil {
+					err = probe.layout.verifyExclusion(root, probe.root)
+				}
+			}
+		}
+		// Never take the journal claim underneath the shared Git lock.
+		if err = errors.Join(err, probe.close()); err != nil || !guarded {
+			return plan, err
+		}
+	}
+
+	claim, err := project.claimJournal(engine.claimOps)
 	if err != nil {
 		return Plan{}, err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := recoverPendingTransaction(ctx, claim); err != nil {
+	if scoped {
+		// Recovery was authorized and completed before loading the inputs. Do
+		// not recover a journal that appeared afterward against this plan.
+		if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+			return Plan{}, err
+		}
+	} else if _, err := recoverPendingTransaction(ctx, claim); err != nil {
 		return Plan{}, err
 	}
 	if err := cleanStagingTransactions(claim); err != nil {
 		return Plan{}, err
 	}
-	var vendors VendorTreeChanges
-	if planVendors != nil {
-		if vendors, err = planVendors(); err != nil {
-			return Plan{}, err
-		}
-	}
-	plan, err := engine.planner.plan(ctx, root, current, applied, intents, claim, retained...)
+	plan, vendors, err := prepare(claim, &claim.exclusion)
 	if err != nil {
-		return Plan{}, err
+		return plan, err
 	}
-	if plan.HasConflicts() {
-		return plan, conflictError(plan)
-	}
-	if stateFinalizer != nil {
-		if err := appendStateOperations(root, &plan, stateFinalizer, claim); err != nil {
-			return plan, err
-		}
-	}
-	if tesslManifest {
-		if err := ValidateTesslOwnedTargets(plan); err != nil {
-			return plan, err
-		}
-	}
-	if !plan.HasChanges() && len(vendors.Installs) == 0 && len(vendors.Retirements) == 0 && len(vendors.Cleanups) == 0 {
-		return plan, claim.verifyProject()
+	if err := claim.verifyProject(); err != nil || !hasWork(plan, vendors) {
+		return plan, err
 	}
 	if legacy == nil && stateFinalizer == nil {
 		return plan, errors.New("apply mode requires a transactional ledger finalizer")

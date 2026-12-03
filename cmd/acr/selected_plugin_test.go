@@ -248,9 +248,10 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 	github.ResetRequests()
 	project.run(0, "realize")
 	project.assertUnchanged(settled, "locked realization after a new release")
-	if github.RequestCount("/releases") != 0 || github.RequestCount("/commits") != 0 || github.RequestCount("/tar.gz/"+second.Target) != 0 ||
-		github.RequestCount("/tar.gz/"+first.Target) == 0 {
-		t.Fatalf("realize did not use only the locked commit: %v", github.Requests())
+	// Each selected source must authorize its warm hit against the locked commit.
+	probe := "GET https://api.github.com/repos/" + repository + "/tarball/" + first.Target
+	if requests := github.Requests(); !reflect.DeepEqual(requests, []string{probe, probe, probe}) {
+		t.Fatalf("warm realize requests = %v, want only three authorization probes for the locked commit", requests)
 	}
 
 	project.run(0, "update", alpha)

@@ -139,7 +139,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, befor
 	if dryRun {
 		mode = realize.ModeDryRun
 	}
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, true, nil)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, true, nil, nil)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {

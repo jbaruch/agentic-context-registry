@@ -14,7 +14,12 @@ import (
 // and records durable retirement before an operator removes its worktree.
 // authorize checks local recovery consent under both claims before rollback.
 func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize func(string) error) (err error) {
-	projectClaim, err := claimTransactions(projectDirectory)
+	project, err := ClaimProject(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	projectClaim, err := project.claimJournal(nil)
 	if err != nil {
 		return err
 	}
