@@ -143,6 +143,14 @@ func TestSelectPanicExit(t *testing.T) {
 	}
 }
 
+var recoveryFixtures = []struct {
+	file string
+	run  func(chan int, chan int, bool) selectflow.NestedReturn
+}{
+	{"nested_var.go", selectflow.NestedRecovery},
+	{"nested_short.go", selectflow.NestedRecoveryShort},
+}
+
 func TestSelectNestedRecovery(t *testing.T) {
 	ready := make(chan int)
 	close(ready)
@@ -158,8 +166,10 @@ func TestSelectNestedRecovery(t *testing.T) {
 		{nil, nil, true, "continued"},
 		{nil, nil, false, "default"},
 	} {
-		if got := selectflow.NestedRecovery(test.always, test.optional, test.local); got.Code != test.want {
-			t.Errorf("always=%t optional=%t local=%t: got %q, want %q", test.always != nil, test.optional != nil, test.local, got.Code, test.want)
+		for _, fixture := range recoveryFixtures {
+			if got := fixture.run(test.always, test.optional, test.local); got.Code != test.want {
+				t.Errorf("%s always=%t optional=%t local=%t: got %q, want %q", fixture.file, test.always != nil, test.optional != nil, test.local, got.Code, test.want)
+			}
 		}
 	}
 }
@@ -206,30 +216,37 @@ func TestSelectCensus(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		for _, layout := range []string{"original", "moved"} {
-			t.Run(variant.file+"/"+layout, func(t *testing.T) {
-				sources := []Source{
-					{Package: "selectflow", Filename: "flow.go", Content: data},
-					{Package: "selectflow", Filename: variant.file, Content: variantData},
-					{Package: "selectflow", Filename: "notice.go", Content: []byte("package selectflow\ntype Notice struct{Code string}; var n=Notice{Code:\"notice\"}")},
-				}
-				if layout == "moved" {
-					for i := range sources {
-						sources[i].Filename = "moved/renamed-" + sources[i].Filename
-						sources[i].Content = []byte("// relocated\n" + strings.ReplaceAll(string(sources[i].Content), "state", "phase"))
+		for _, fixture := range recoveryFixtures {
+			nestedData, err := os.ReadFile("testdata/selectflow/" + fixture.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, layout := range []string{"original", "moved"} {
+				t.Run(fixture.file+"/"+variant.file+"/"+layout, func(t *testing.T) {
+					sources := []Source{
+						{Package: "selectflow", Filename: "flow.go", Content: data},
+						{Package: "selectflow", Filename: fixture.file, Content: nestedData},
+						{Package: "selectflow", Filename: variant.file, Content: variantData},
+						{Package: "selectflow", Filename: "notice.go", Content: []byte("package selectflow\ntype Notice struct{Code string}; var n=Notice{Code:\"notice\"}")},
 					}
-					slices.Reverse(sources)
-				}
-				got, err := Analyze(sources, nil, targets)
-				if err != nil || len(got.Diagnostics) != 0 {
-					t.Fatalf("analyze: %v, diagnostics %v", err, got.Diagnostics)
-				}
-				for name, codes := range want {
-					if !slices.Equal(got.Codes[name], codes) {
-						t.Errorf("%s = %q, want %q", name, got.Codes[name], codes)
+					if layout == "moved" {
+						for i := range sources {
+							sources[i].Filename = "moved/renamed-" + sources[i].Filename
+							sources[i].Content = []byte("// relocated\n" + strings.ReplaceAll(string(sources[i].Content), "state", "phase"))
+						}
+						slices.Reverse(sources)
 					}
-				}
-			})
+					got, err := Analyze(sources, nil, targets)
+					if err != nil || len(got.Diagnostics) != 0 {
+						t.Fatalf("analyze: %v, diagnostics %v", err, got.Diagnostics)
+					}
+					for name, codes := range want {
+						if !slices.Equal(got.Codes[name], codes) {
+							t.Errorf("%s = %q, want %q", name, got.Codes[name], codes)
+						}
+					}
+				})
+			}
 		}
 	}
 }

@@ -760,6 +760,15 @@ func (c *census) handlerFlow(n ast.Node, state recovery, exits *recovery) recove
 		return 0
 	case *ast.ExprStmt:
 		return c.handlerFlow(n.X, state, exits)
+	case *ast.DeclStmt:
+		if decl, ok := n.Decl.(*ast.GenDecl); ok && decl.Tok == token.VAR {
+			for _, spec := range decl.Specs {
+				for _, expr := range spec.(*ast.ValueSpec).Values {
+					state = c.handlerFlow(expr, state, exits)
+				}
+			}
+			return state
+		}
 	case *ast.AssignStmt:
 		if n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
 			simple := true
