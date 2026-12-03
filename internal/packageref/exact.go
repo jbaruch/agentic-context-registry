@@ -6,6 +6,25 @@ import (
 	"strings"
 )
 
+// ReferenceError locates an unresolved owned path. Reason is safe to display
+// without reproducing the source token.
+type ReferenceError struct {
+	Offset int
+	End    int
+	Reason string
+	token  string
+}
+
+func (e *ReferenceError) Error() string {
+	return fmt.Sprintf("owned reference %q %s", e.token, e.Reason)
+}
+
+// Keep the first-error diagnostic for callers that don't need positions.
+type referenceErrors []error
+
+func (e referenceErrors) Error() string   { return e[0].Error() }
+func (e referenceErrors) Unwrap() []error { return e }
+
 // RewriteFiles rewrites only complete, declared file paths at the same token
 // boundaries used by native realization. Roots identify owned but unsupported
 // paths: missing files, directory references and dynamic suffixes must refuse.
@@ -44,6 +63,7 @@ func RewriteMarkdownFiles(content []byte, files map[string]string, roots []strin
 
 func rewriteFiles(content []byte, files map[string]string, roots []string, ranges []MarkdownRange, declared map[string]string) ([]byte, error) {
 	result := make([]byte, 0, len(content))
+	var problems referenceErrors
 	scanner := newReferenceScanner(content)
 	for scanner.index < len(content) {
 		limit := len(content)
@@ -53,7 +73,11 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 				var err error
 				result, err = appendMarkdownFileRange(result, content, r, files, roots, declared)
 				if err != nil {
-					return nil, err
+					if refs, ok := err.(referenceErrors); ok {
+						problems = append(problems, refs...)
+					} else {
+						problems = append(problems, err)
+					}
 				}
 				// Advance on the original bytes so a range does not create a new token start.
 				scanner.consume(r.End - r.Start)
@@ -65,13 +89,21 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 		rest := content[scanner.index:limit]
 		token, carried, width, err := ownedFileToken(scanner, rest, roots)
 		if err != nil {
-			return nil, err
+			ref := err
+			problems = append(problems, ref)
+			scanner.consume(ref.End - scanner.index)
+			continue
 		}
 		if token != nil {
 			next, exists := files[string(token[:width])]
 			end := scanner.index + carried + width
 			if !exists || end < len(content) && !pathTerminator(content[end]) {
-				return nil, incompleteFileReference(boundedToken(token))
+				ref := unresolvedReference(rest, carried, incompleteReference)
+				ref.Offset += scanner.index
+				ref.End += scanner.index
+				problems = append(problems, ref)
+				scanner.consume(ref.End - scanner.index)
+				continue
 			}
 			result = append(result, rest[:carried]...)
 			result = append(result, next...)
@@ -80,6 +112,9 @@ func rewriteFiles(content []byte, files map[string]string, roots []string, range
 		}
 		result = append(result, rest[0])
 		scanner.consume(1)
+	}
+	if len(problems) != 0 {
+		return nil, problems
 	}
 	return result, nil
 }
@@ -106,14 +141,14 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 			return append(result, raw...), nil
 		}
 		if ownedPrefix(raw, roots) {
-			return nil, incompleteFileReference(boundedToken(raw))
+			return nil, unresolvedReference(content[:r.End], r.Start, incompleteReference)
 		}
 		return append(result, raw...), nil
 	}
 	interior := r.Decoded
 	if next, exists := declared[string(interior)]; exists {
 		if next == "" {
-			return nil, fmt.Errorf("owned reference %q has multiple declared file destinations; choose the intended path and migrate the file manually", interior)
+			return nil, &ReferenceError{Offset: r.Start, End: r.End, token: string(interior), Reason: "has multiple declared file destinations; choose the intended path and migrate the file manually"}
 		}
 		if next == string(interior) {
 			return append(result, raw...), nil
@@ -127,10 +162,19 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 		return append(result, raw...), nil
 	}
 	scanner := newReferenceScanner(interior)
+	last := r.Start
+	var problems referenceErrors
+	locate := func(ref *ReferenceError) {
+		ref.Offset, ref.End = r.Offsets[ref.Offset], r.Offsets[ref.End-1]+1
+		problems = append(problems, ref)
+	}
 	for scanner.index < len(interior) {
 		token, carried, width, err := ownedFileToken(scanner, interior[scanner.index:], roots)
 		if err != nil {
-			return nil, err
+			advance := err.End - scanner.index
+			locate(err)
+			scanner.consume(advance)
+			continue
 		}
 		if token != nil {
 			old := string(token[:width])
@@ -142,17 +186,41 @@ func appendMarkdownFileRange(result, content []byte, r MarkdownRange, files map[
 				scanner.consume(carried + width)
 				continue
 			}
+			start := scanner.index + carried
+			end := start + width
+			// A complete installed skill operand already has a native mount.
+			// Keep the rest of the code span, and refuse compound non-skill paths.
+			if !multiline && complete && width > 0 && strings.HasPrefix(old, ".tessl/plugins/") &&
+				destination != "" && files[old] == destination && r.Offsets[end-1]-r.Offsets[start] == width-1 &&
+				!strings.ContainsAny(destination, " \t\r\n`") {
+				result = append(result, content[last:r.Offsets[start]]...)
+				if r.TableCell {
+					destination = strings.ReplaceAll(destination, "|", `\|`)
+				}
+				result = append(result, destination...)
+				last = r.Offsets[end-1] + 1
+				scanner.consume(carried + width)
+				continue
+			}
+			reason := incompleteReference
 			if destination != "" {
-				return nil, fmt.Errorf("owned reference %q does not occupy the entire Markdown code span; migrate the compound reference manually", boundedToken(token))
+				reason = "does not occupy the entire Markdown code span; migrate the compound reference manually"
 			}
-			if scanner.index == 0 && carried == 0 && bytes.ContainsRune(interior, ' ') {
-				return nil, incompleteFileReference(string(interior))
+			ref := unresolvedReference(interior, start, reason)
+			if destination == "" && scanner.index == 0 && carried == 0 && bytes.ContainsRune(interior, ' ') {
+				ref.token = string(interior)
 			}
-			return nil, incompleteFileReference(boundedToken(token))
+			advance := ref.End - scanner.index
+			locate(ref)
+			scanner.consume(advance)
+			continue
 		}
 		scanner.consume(1)
 	}
-	return append(result, raw...), nil
+	if len(problems) != 0 {
+		return nil, problems
+	}
+	return append(result, content[last:r.End]...), nil
 }
 
 func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([]byte, error) {
@@ -192,7 +260,7 @@ func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([
 		rest = trimmed
 	}
 	if unsafe {
-		return nil, fmt.Errorf("owned reference %q maps to %q, which cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually", old, next)
+		return nil, &ReferenceError{Offset: r.Start, End: r.End, token: string(old), Reason: "cannot be represented with the existing Markdown code delimiters and padding; migrate the file manually"}
 	}
 	if r.TableCell {
 		prefix = strings.ReplaceAll(prefix, "|", `\|`)
@@ -202,12 +270,12 @@ func spliceMarkdownPath(result, content []byte, r MarkdownRange, next string) ([
 	return append(result, content[end:r.End]...), nil
 }
 
-func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string) (token []byte, carried, width int, err error) {
+func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string) (token []byte, carried, width int, err *ReferenceError) {
 	if !scanner.atReferenceStart() {
 		// Refuse owned paths in unsupported positions such as redirections,
 		// emphasis and quoted interiors, but not longer foreign paths or URLs.
 		if scanner.index > 0 && !pathByte(scanner.content[scanner.index-1]) && ownedPrefix(rest, roots) && !inURL(scanner.content, scanner.index) {
-			return nil, 0, 0, fmt.Errorf("owned reference %q is in an unsupported context; the file requires manual migration", boundedToken(rest))
+			return nil, 0, 0, unresolvedReference(scanner.content[:scanner.index+len(rest)], scanner.index, "is in an unsupported context; the file requires manual migration")
 		}
 		return nil, 0, 0, nil
 	}
@@ -225,8 +293,16 @@ func ownedFileToken(scanner *referenceScanner, rest []byte, roots []string) (tok
 	return token, carried, width, nil
 }
 
-func incompleteFileReference(path string) error {
-	return fmt.Errorf("owned reference %q is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration", path)
+const incompleteReference = "is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
+
+func unresolvedReference(content []byte, start int, reason string) *ReferenceError {
+	// An owned path can begin with punctuation that is normally a token
+	// terminator. Include that byte so the scanner always makes progress.
+	end := start + 1
+	for end < len(content) && (pathByte(content[end]) || !pathTerminator(content[end])) {
+		end++
+	}
+	return &ReferenceError{Offset: start, End: end, Reason: reason, token: boundedToken(content[start:])}
 }
 
 func pathByte(b byte) bool {
@@ -248,7 +324,7 @@ func boundedToken(token []byte) string {
 func ownedPrefix(token []byte, roots []string) bool {
 	for _, root := range roots {
 		root = strings.TrimSuffix(root, "/")
-		if bytes.HasPrefix(token, []byte(root)) && (len(token) == len(root) || token[len(root)] == '/' || !pathByte(token[len(root)])) {
+		if root != "" && bytes.HasPrefix(token, []byte(root)) && (len(token) == len(root) || token[len(root)] == '/' || !pathByte(token[len(root)])) {
 			return true
 		}
 	}

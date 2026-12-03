@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"syscall"
 )
 
 // transactionHooks are deterministic fault/race boundaries, never CLI options.
@@ -42,6 +43,13 @@ func (p Plan) Apply() (Report, error) { return p.apply(transactionHooks{}) }
 func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	report = p.Report
 	report.DryRun = false
+	report.Wrote = false
+	receiptOnly := p.upgradeFrom != 0
+	if receiptOnly {
+		report.Current = false
+		report.Changes = []Change{}
+		report.Notes = []string{}
+	}
 	if p.Report.Current && p.receipt == nil {
 		return report, nil
 	}
@@ -62,8 +70,11 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	if err = validateOutputModes(p.changes); err != nil {
 		return report, err
 	}
-	receiptOnly := len(p.changes) == 1 && p.changes[0].Path == ReceiptPath
-	if !receiptOnly {
+	if receiptOnly {
+		if _, err = verifyLegacyReceipt(root, p.changes[0]); err != nil {
+			return report, err
+		}
+	} else {
 		if _, err := root.Lstat(ReceiptPath); err == nil {
 			return report, refuse("receipt_conflict", ReceiptPath, "receipt appeared after planning; rerun the command")
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -90,8 +101,18 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = hooks.call("stage", ReceiptPath); err != nil {
 			return report, err
 		}
-		if err = writeExclusive(root, staged, p.receipt, fs.FileMode(c.AfterMode)); err != nil {
-			return report, err
+		mode := fs.FileMode(c.AfterMode & 0o777)
+		if c.AfterMode&0o4000 != 0 {
+			mode |= fs.ModeSetuid
+		}
+		if c.AfterMode&0o2000 != 0 {
+			mode |= fs.ModeSetgid
+		}
+		if c.AfterMode&0o1000 != 0 {
+			mode |= fs.ModeSticky
+		}
+		if err = writeExclusive(root, staged, p.receipt, mode); err != nil {
+			return report, fmt.Errorf("stage %s with mode %04o: %w", ReceiptPath, c.AfterMode, err)
 		}
 		if err = hooks.call("write", ReceiptPath); err != nil {
 			return report, err
@@ -99,16 +120,33 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = p.verifyBefore(root); err != nil {
 			return report, err
 		}
-		current, readErr := readState(root, ReceiptPath)
-		if readErr != nil || !bytes.Equal(current.Content, []byte(c.Before)) || current.Mode != c.BeforeMode {
-			return report, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
+		stagedInfo, err := root.Lstat(staged)
+		if err != nil {
+			return report, fmt.Errorf("inspect staged %s (expected regular file with mode %04o): %w", ReceiptPath, c.AfterMode, err)
+		}
+		if observed := receiptMode(stagedInfo.Mode()); !stagedInfo.Mode().IsRegular() || observed != c.AfterMode {
+			return report, refuse("unsupported_file_mode", ReceiptPath, fmt.Sprintf("expected a staged regular file with mode %04o, observed mode %04o (type %s); retain the original receipt and retry on a filesystem that preserves its mode", c.AfterMode, observed, stagedInfo.Mode().Type()))
+		}
+		original, err := verifyLegacyReceipt(root, c)
+		if err != nil {
+			return report, err
+		}
+		// Ownership grants control regardless of mode. Group identity matters when
+		// setgid selects it or a different group would change who gets which bits.
+		perms := mode.Perm()
+		preserveGroup := mode&fs.ModeSetgid != 0 || (perms>>3)&0o7 != perms&0o7
+		before, beforeOK := original.Sys().(*syscall.Stat_t)
+		after, afterOK := stagedInfo.Sys().(*syscall.Stat_t)
+		if !beforeOK || !afterOK || before.Uid != after.Uid || preserveGroup && before.Gid != after.Gid {
+			return report, refuse("unsupported_file_mode", ReceiptPath, "cannot preserve the receipt owner or required group on the staged receipt; retain the original receipt and retry where staging preserves the required ownership")
 		}
 		if err = root.Rename(staged, ReceiptPath); err != nil {
 			return report, fmt.Errorf("replace %s: %w", ReceiptPath, err)
 		}
-		report.Wrote = true
 		report.Current = true
-		report.Notes = []string{"Upgraded .acr-producer-migration.json from schema 2 to 3."}
+		report.Wrote = true
+		report.Changes = append([]Change(nil), p.changes...)
+		report.Notes = []string{fmt.Sprintf("Upgraded %s from schema %d to %d.", ReceiptPath, p.upgradeFrom, currentReceiptVersion)}
 		return report, hooks.call("commit", ReceiptPath)
 	}
 	changes := append([]Change(nil), p.changes...)
@@ -246,6 +284,29 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 	return report, nil
 }
 
+// Receipt deltas use POSIX modes rather than Go's high-bit chmod flags.
+func receiptMode(mode fs.FileMode) uint32 {
+	value := uint32(mode.Perm())
+	if mode&fs.ModeSetuid != 0 {
+		value |= 0o4000
+	}
+	if mode&fs.ModeSetgid != 0 {
+		value |= 0o2000
+	}
+	if mode&fs.ModeSticky != 0 {
+		value |= 0o1000
+	}
+	return value
+}
+
+func verifyLegacyReceipt(root *os.Root, change Change) (fs.FileInfo, error) {
+	data, info, err := readRegular(root, ReceiptPath)
+	if err != nil || !bytes.Equal(data, []byte(change.Before)) || receiptMode(info.Mode()) != change.BeforeMode {
+		return nil, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
+	}
+	return info, nil
+}
+
 func (p Plan) verifyBefore(root *os.Root) error {
 	current, err := snapshot(root, p.options.PackageRoot)
 	if err != nil {
@@ -293,15 +354,16 @@ func writeExclusive(root *os.Root, name string, data []byte, mode fs.FileMode) (
 	if err = checkParents(root, name); err != nil {
 		return err
 	}
-	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", name, err)
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	if err = file.Chmod(mode); err != nil {
+	if _, err = file.Write(data); err != nil {
 		return err
 	}
-	if _, err = file.Write(data); err != nil {
+	// Some filesystems clear set-ID bits on write.
+	if err = file.Chmod(mode); err != nil {
 		return err
 	}
 	return file.Sync()

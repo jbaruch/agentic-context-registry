@@ -159,7 +159,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandMigrate: {
 		command:             CommandMigrate,
-		usage:               "acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER]]",
+		usage:               "acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]",
 		summary:             "Migrate a Tessl consumer project or plugin package",
 		minimumArguments:    1,
 		maximumArguments:    2,
@@ -186,6 +186,7 @@ type parsedFlags struct {
 	repository        string
 	acrOnly           bool
 	packageVersion    string
+	conversionInput   string
 	mappingFile       string
 	mappings          []string
 	finalize          bool
@@ -298,6 +299,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			if flags.acrOnly || flags.packageVersion != "" {
 				return Invocation{}, false, usageError("--acr-only and --package-version are only supported by acr migrate tessl-plugin")
 			}
+			if flags.conversionInput != "" {
+				return Invocation{}, false, usageError("--conversion-input is only supported by acr migrate tessl-plugin --acr-only")
+			}
 			if flags.repository != "" {
 				return Invocation{}, false, usageError("--repository is only supported by acr migrate tessl-plugin")
 			}
@@ -317,10 +321,14 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			if flags.packageVersion != "" && !flags.acrOnly {
 				return Invocation{}, false, usageError("--package-version requires --acr-only")
 			}
+			if flags.conversionInput != "" && !flags.acrOnly {
+				return Invocation{}, false, usageError("--conversion-input requires --acr-only")
+			}
 			if flags.acrOnly && flags.repository == "" {
 				return Invocation{}, false, usageError("--acr-only requires explicit --repository https://github.com/OWNER/REPO")
 			}
 			invocation.ACROnly, invocation.PackageVersion = flags.acrOnly, flags.packageVersion
+			invocation.ConversionInput = flags.conversionInput
 			invocation.Subcommand = "tessl-plugin"
 			invocation.PublicationPath = "."
 			if len(positionals) == 2 {
@@ -682,6 +690,18 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--package-version may be specified only once")
 			}
 			index, flags.packageVersion = next, value
+		case "--conversion-input":
+			if spec.command != CommandMigrate {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
+			if err != nil {
+				return parsedFlags{}, nil, err
+			}
+			if value == "" || flags.conversionInput != "" {
+				return parsedFlags{}, nil, usageError("--conversion-input requires one non-empty file path")
+			}
+			index, flags.conversionInput = next, value
 		case "--repository":
 			if !spec.allowRepository {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -791,6 +811,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --repository URL    Target identity in --acr-only mode; otherwise fill omitted source.repository\n")
 		builder.WriteString("  --acr-only          Plan a clean producer conversion; requires explicit --repository\n")
 		builder.WriteString("  --package-version SEMVER  Override source version in --acr-only mode\n")
+		builder.WriteString("  --conversion-input PATH   Apply reviewed, source-bound replacements in --acr-only mode\n")
 	}
 	if spec.allowMigration {
 		builder.WriteString("  --mapping-file PATH Load Tessl-to-GitHub mappings from YAML\n")

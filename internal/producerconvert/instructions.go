@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -19,10 +20,10 @@ func mask(data []byte) {
 	}
 }
 
-func producerInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, string) {
+func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, *sourceProblem) {
 	data := state.Content
 	if checkoutIgnore {
-		return data, "" // Git interprets this file as comments and ignore patterns.
+		return data, nil // Git interprets this file as comments and ignore patterns.
 	}
 	check := bytes.Clone(data)
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
@@ -124,10 +125,29 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	}
 	literalStateRefusals(check, metadata, findings)
 	if reason := formatRefusals(data, findings); reason != "" {
-		return data, reason
+		problem := &sourceProblem{reason: reason}
+		for start := range findings {
+			// Keep the actual occurrence for comparing reviewed and original
+			// text. Stop before surrounding prose or a shell command separator.
+			end := start
+			for end < len(data) && !bytes.ContainsRune([]byte("\r\n`\"';&|<>"), rune(data[end])) {
+				end++
+			}
+			end = start + len(bytes.TrimRight(data[start:end], " \t"))
+			problem.spans = append(problem.spans, sourceSpan{start, max(start+1, end)})
+		}
+		slices.SortFunc(problem.spans, func(a, b sourceSpan) int { return a.start - b.start })
+		var reasons []string
+		for _, span := range problem.spans {
+			if reason := findings[span.start]; !slices.Contains(reasons, reason) {
+				reasons = append(reasons, reason)
+			}
+		}
+		problem.unlocatedReason = strings.Join(reasons, "; ")
+		return data, problem
 	}
 	if len(edits) == 0 {
-		return data, ""
+		return data, nil
 	}
 	var next bytes.Buffer
 	last := 0
@@ -137,7 +157,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		last = edit.end
 	}
 	next.Write(data[last:])
-	return next.Bytes(), ""
+	return next.Bytes(), nil
 }
 
 // A provenance URL can cover an occurrence also found by the inline shell

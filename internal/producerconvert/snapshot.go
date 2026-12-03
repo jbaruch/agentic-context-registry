@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/tarball"
 )
@@ -175,50 +176,63 @@ func checkParents(root *os.Root, filename string) error {
 }
 
 func readState(root *os.Root, filename string) (fileState, error) {
-	if err := checkParents(root, filename); err != nil {
+	data, info, err := readRegular(root, filename)
+	if err != nil {
 		return fileState{}, err
+	}
+	return fileState{Digest: digest(data), Mode: uint32(info.Mode().Perm()), Content: data}, nil
+}
+
+func readRegular(root *os.Root, filename string) ([]byte, fs.FileInfo, error) {
+	if err := checkParents(root, filename); err != nil {
+		return nil, nil, err
 	}
 	info, err := root.Lstat(filename)
 	if err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return fileState{}, refuse("unsafe_path", filename, "only regular files can be converted; replace the symlink or special file")
+		return nil, nil, refuse("unsafe_path", filename, "only regular files can be converted; replace the symlink or special file")
 	}
-	f, err := root.Open(filename)
+	f, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	opened, err := f.Stat()
 	if err != nil {
-		return fileState{}, errors.Join(err, f.Close())
+		return nil, nil, errors.Join(err, f.Close())
 	}
 	if !os.SameFile(info, opened) {
-		return fileState{}, errors.Join(refuse("source_changed", filename, "file changed while opening; rerun the dry-run"), f.Close())
+		return nil, nil, errors.Join(refuse("source_changed", filename, "file changed while opening; rerun the dry-run"), f.Close())
 	}
 	data, readErr := io.ReadAll(f)
 	if err := errors.Join(readErr, f.Close()); err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	again, err := root.Lstat(filename)
 	if err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	if !os.SameFile(info, again) || info.Mode() != again.Mode() {
-		return fileState{}, refuse("source_changed", filename, "file changed while reading; rerun the dry-run")
+		return nil, nil, refuse("source_changed", filename, "file changed while reading; rerun the dry-run")
 	}
-	return fileState{Digest: digest(data), Mode: uint32(info.Mode().Perm()), Content: data}, nil
+	return data, again, nil
 }
 
 // Consumer surfaces are outside producer ownership. They are neither followed
 // nor edited; Git internals likewise are not source files or receipt inputs.
 func excluded(filename string) bool {
-	first := strings.Split(filename, "/")[0]
+	first, _, _ := strings.Cut(strings.ToLower(filename), "/")
 	switch first {
-	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor":
+	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".grok", ".gemini", ".vscode", ".openhands":
 		return true
 	}
-	return filename == ReceiptPath || first == transactionPath
+	return strings.EqualFold(filename, ReceiptPath) || first == transactionPath || strings.EqualFold(filename, ".github/mcp.json")
+}
+
+func sensitiveFile(filename string) bool {
+	base := strings.ToLower(path.Base(filename))
+	return base == ".env" || strings.HasPrefix(base, ".env.") && base != ".env.example"
 }
 
 func snapshot(root *os.Root, selected string) (tree, error) {
@@ -235,13 +249,7 @@ func snapshot(root *os.Root, selected string) (tree, error) {
 		if filename == "." {
 			return nil
 		}
-		if otherConsumerPath(filename) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if excluded(filename) {
+		if excluded(filename) || sensitiveFile(filename) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -340,9 +348,4 @@ func receiptFingerprints(value tree) tree {
 		result[name] = state
 	}
 	return result
-}
-
-func otherConsumerPath(name string) bool {
-	first := strings.Split(name, "/")[0]
-	return first == ".gemini" || first == ".vscode" || first == ".openhands" || name == ".github/mcp.json"
 }
