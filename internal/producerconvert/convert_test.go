@@ -402,6 +402,53 @@ func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
 	absent(t, root, transactionPath)
 }
 
+func TestNestedProducerReadmePreservesAttachedMarkdownOperands(t *testing.T) {
+	const readme = "plugins/orbit/README.md"
+	const attached = "# Orbit\r\n\r\n" +
+		"Read prefix[data](skills/check/data.txt).\r\n" +
+		"Read préfixe`` skills/check/data.txt ``.\r\n" +
+		"Read prefix`\"plugins/orbit/skills/check/data.txt\"`.\r\n"
+	const input = attached +
+		"Read `skills/check/data.txt`.\r\n" +
+		"Compare prefix`` skills/check/data.txt\t.tessl/plugins/upstream/orbit/skills/check/data.txt ``.\r\n" +
+		"Compare prefix`` \"plugins/orbit/skills/check/data.txt\"\t\".tessl/plugins/upstream/orbit/skills/check/data.txt\" ``.\r\n"
+	const want = attached +
+		"Read `plugins/orbit/skills/check/data.txt`.\r\n" +
+		"Compare prefix`` skills/check/data.txt\tplugins/orbit/skills/check/data.txt ``.\r\n" +
+		"Compare prefix`` \"plugins/orbit/skills/check/data.txt\"\t\"plugins/orbit/skills/check/data.txt\" ``.\r\n"
+	root, opts := fixture(t)
+	put(t, root, readme, input, 0o644)
+	before := treeAt(t, root)
+
+	opts.DryRun = true
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+		t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+	}
+	if !slices.ContainsFunc(preview.Changes, func(change Change) bool {
+		return change.Path == readme && change.Before == input && change.After == want
+	}) {
+		t.Fatalf("preview did not preserve attached README operands and rewrite the later argument: %+v", preview.Changes)
+	}
+
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote {
+		t.Fatalf("apply must succeed: %+v, %v", applied.Blockers, err)
+	}
+	if got := read(t, root, readme); got != want {
+		t.Fatalf("README = %q, want %q", got, want)
+	}
+	const wantNative = attached +
+		"Read `.codex/skills/check/data.txt`.\r\n" +
+		"Compare prefix`` skills/check/data.txt\t.codex/skills/check/data.txt ``.\r\n" +
+		"Compare prefix`` \"plugins/orbit/skills/check/data.txt\"\t\".codex/skills/check/data.txt\" ``.\r\n"
+	native := packageref.RebaseMarkdownReferences([]byte(read(t, root, readme)), markdownSkillRebase("plugins/orbit/skills/check"))
+	if string(native) != wantNative {
+		t.Fatalf("native Markdown = %q, want %q", native, wantNative)
+	}
+}
+
 func markdownSkillRebase(source string) packageref.SkillReferences {
 	return packageref.SkillReferences{Rebases: []packageref.SkillRebase{{SourceRoot: source, NativeRoot: ".codex/skills/check"}}}
 }

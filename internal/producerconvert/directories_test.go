@@ -114,6 +114,153 @@ func TestCanonicalExactMarkdownSkillFilesRequirePublicationAndNativeBoundaries(t
 	}
 }
 
+func TestMarkdownSkillOperandPublicationAndAttachment(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	const selected = "plugins/orbit"
+	const skill = selected + "/skills/check"
+	const target = skill + "/data.txt"
+	const header = "# Check\r\n\r\n"
+	const mounted = ".tessl/plugins/upstream/orbit/skills/check/data.txt"
+	const native = ".codex/skills/check/data.txt"
+	const invalid = "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
+	const boundary = "Markdown operand does not have a native rebasing boundary; review the operand and provide its intended checkout or native path"
+	for _, content := range []struct {
+		name, doc string
+		shipped   bool
+	}{
+		{"shipped", skill + "/SKILL.md", true},
+		{"checkout-only", selected + "/README.md", false},
+	} {
+		for _, publication := range []string{"published", "absent", "unpublished"} {
+			for _, tc := range []struct {
+				name, body, operand string
+				attached            bool
+			}{
+				{"attached-link", "Read prefix[data](@).\r\n", target, true},
+				{"attached-bare", "Read prefix`@`.\r\n", target, true},
+				{"attached-double-quoted", "Read prefix`\"@\"`.\r\n", target, true},
+				{"attached-single-quoted", "Read prefix`'@'`.\r\n", target, true},
+				{"later-bare", "Read prefix`` cat\t@ ``.\r\n", mounted, false},
+				{"later-double-quoted", "Read prefix`` cat\t\"@\" ``.\r\n", mounted, false},
+				{"later-single-quoted", "Read prefix`` cat\t'@' ``.\r\n", target, false},
+			} {
+				t.Run(content.name+"/"+publication+"/"+tc.name, func(t *testing.T) {
+					doc := content.doc
+					root := t.TempDir()
+					producerGit(t, root, "init", "-q", "--template=")
+					put(t, root, selected+"/.tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/check"]}`, 0o644)
+					put(t, root, skill+"/SKILL.md", "# Check\n", 0o644)
+					original := header + strings.Replace(tc.body, "@", tc.operand, 1)
+					put(t, root, doc, original, 0o644)
+					if publication != "absent" {
+						put(t, root, target, "fixed data\n", 0o644)
+					}
+					if publication == "unpublished" {
+						put(t, root, ".gitignore", "/"+target+"\n", 0o644)
+					}
+					var reason string
+					switch {
+					case publication != "published":
+						reason = invalid
+					case content.shipped && tc.attached:
+						reason = boundary
+					}
+					want := header + strings.Replace(tc.body, "@", target, 1)
+					before := treeAt(t, root)
+					opts := Options{PackageRoot: filepath.Join(root, selected), Repository: "https://github.com/destination/nebula"}
+					for _, dry := range []bool{true, false} {
+						opts.DryRun = dry
+						report, err := Convert(opts)
+						if reason != "" {
+							refusedInstruction(t, root, doc, before, report, err)
+							if len(report.Blockers) != 1 || report.Blockers[0].Path != doc || report.Blockers[0].Reason != reason || !slices.Equal(report.Blockers[0].Lines, []int{3}) {
+								t.Fatalf("dry=%t: expected %q at %s:3, got %+v", dry, reason, doc, report.Blockers)
+							}
+							continue
+						}
+						if err != nil || report.Wrote == dry || !slices.Contains(report.PublishedFiles, target) {
+							t.Fatalf("dry=%t: expected conversion with published target %q, got %+v, %v", dry, target, report, err)
+						}
+						for _, change := range report.Changes {
+							if change.Path == doc && (original == want || change.Before != original || change.After != want) {
+								t.Fatalf("dry=%t: unexpected change to %s: %+v", dry, doc, change)
+							}
+						}
+						if original != want && !slices.ContainsFunc(report.Changes, func(change Change) bool { return change.Path == doc }) {
+							t.Fatalf("dry=%t: missing exact change to %s", dry, doc)
+						}
+						if dry {
+							if !matches(before, treeAt(t, root)) {
+								t.Fatal("preview changed the checkout")
+							}
+							continue
+						}
+						if got := read(t, root, doc); got != want {
+							t.Fatalf("applied Markdown = %q, want %q", got, want)
+						}
+						if content.shipped {
+							got := packageref.RebaseMarkdownReferences([]byte(want), markdownSkillRebase(skill))
+							if wantNative := header + strings.Replace(tc.body, "@", native, 1); string(got) != wantNative {
+								t.Fatalf("native Markdown = %q, want %q", got, wantNative)
+							}
+						}
+						absent(t, root, transactionPath)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestNestedReadmeQuotedPathRequiresPublishedFullValue(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	const selected = "plugins/orbit"
+	const readme = selected + "/README.md"
+	const prefix = "skills/check/data.txt"
+	const full = prefix + " missing"
+	const input = "Read prefix`\"" + full + "\"`.\n"
+	const invalid = "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
+	for _, publication := range []string{"absent", "ignored", "published"} {
+		t.Run(publication, func(t *testing.T) {
+			root := t.TempDir()
+			producerGit(t, root, "init", "-q", "--template=")
+			put(t, root, selected+"/.tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"2.3.4","skills":["skills/check"]}`, 0o644)
+			put(t, root, selected+"/skills/check/SKILL.md", "# Check\n", 0o644)
+			put(t, root, selected+"/"+prefix, "published prefix\n", 0o644)
+			put(t, root, readme, input, 0o644)
+			if publication != "absent" {
+				put(t, root, selected+"/"+full, "full quoted value\n", 0o644)
+			}
+			if publication == "ignored" {
+				put(t, root, ".gitignore", "/"+selected+"/"+full+"\n", 0o644)
+			}
+			before := treeAt(t, root)
+			opts := Options{PackageRoot: filepath.Join(root, selected), Repository: "https://github.com/destination/nebula"}
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				if publication != "published" {
+					refusedInstruction(t, root, readme, before, report, err)
+					if len(report.Blockers) != 1 || report.Blockers[0].Path != readme || report.Blockers[0].Reason != invalid || !slices.Equal(report.Blockers[0].Lines, []int{1}) {
+						t.Fatalf("dry=%t: expected refusal for the full quoted value, got %+v", dry, report.Blockers)
+					}
+					continue
+				}
+				if err != nil || report.Wrote == dry || !slices.Contains(report.PublishedFiles, selected+"/"+prefix) || !slices.Contains(report.PublishedFiles, selected+"/"+full) {
+					t.Fatalf("dry=%t: expected successful conversion with both published paths, got %+v, %v", dry, report, err)
+				}
+				if got := read(t, root, readme); got != input || slices.ContainsFunc(report.Changes, func(change Change) bool { return change.Path == readme }) {
+					t.Fatalf("dry=%t: README changed to %q, changes %+v", dry, got, report.Changes)
+				}
+			}
+		})
+	}
+}
+
 func TestMovedExactMarkdownSkillFilesRequireNativeBoundaries(t *testing.T) {
 	const file = "skills/check/data.txt"
 	const mount = ".tessl/plugins/upstream/orbit/"

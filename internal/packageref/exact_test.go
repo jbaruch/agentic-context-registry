@@ -55,6 +55,72 @@ func TestMarkdownDestinationFileLookup(t *testing.T) {
 	}
 }
 
+func TestShippedMarkdownQuotedAttachmentUsesRawPathOffsets(t *testing.T) {
+	const path = "plugins/orbit/skills/check/data.txt"
+	const source = "Read prefix``\r\n\"./" + path + "\" ``.\r\n"
+	content := []byte(source)
+	ranges := MarkdownFileRanges(content)
+	files := map[string]string{path: path}
+	roots := []string{"plugins/orbit/skills/check/"}
+	got, err := RewriteMarkdownFiles(content, files, roots, ranges, files)
+	if err != nil || string(got) != source {
+		t.Fatalf("checkout Markdown = %q, %v; want original bytes", got, err)
+	}
+	got, err = RewriteShippedMarkdownFiles(content, files, roots, ranges, files)
+	var ref *ReferenceError
+	start := strings.Index(source, path)
+	if got != nil || !errors.As(err, &ref) || ref.Reason != MarkdownNativeBoundary || ref.Offset != start || ref.End != start+len(path) {
+		t.Fatalf("shipped Markdown = %q, %v; want boundary refusal at path offset %d", got, err, start)
+	}
+}
+
+func TestFoldedAttachedQuotedPathUsesFullValueAndRawOffsets(t *testing.T) {
+	const prefix = "skills/check/data.txt"
+	const full = prefix + " other"
+	const raw = prefix + "\r\nother"
+	const opener = "Read préfixe`` \"./"
+	roots := []string{"skills/check/"}
+	for _, tc := range []struct {
+		name, publication, tail, checkoutReason, shippedReason string
+	}{
+		{"absent", "absent", "", incompleteReference, incompleteReference},
+		{"ignored", "ignored", "", incompleteReference, incompleteReference},
+		{"published", "published", "", "", MarkdownNativeBoundary},
+		{"joined-suffix", "published", "suffix", compoundReference, compoundReference},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := opener + raw + "\"" + tc.tail + " ``.\r\n"
+			content := []byte(source)
+			ranges := MarkdownFileRanges(content)
+			files := map[string]string{prefix: prefix}
+			declared := map[string]string{prefix: prefix}
+			switch tc.publication {
+			case "published":
+				files[full], declared[full] = full, full
+			case "ignored":
+				files[full] = ""
+			}
+			check := func(got []byte, err error, reason string) {
+				t.Helper()
+				if reason == "" {
+					if err != nil || string(got) != source {
+						t.Fatalf("Markdown = %q, %v; want original bytes", got, err)
+					}
+					return
+				}
+				var ref *ReferenceError
+				if got != nil || !errors.As(err, &ref) || ref.Reason != reason || ref.Offset != len(opener) || ref.End != len(opener)+len(raw) {
+					t.Fatalf("Markdown = %q, %v; want %q at raw byte range [%d, %d), got %+v", got, err, reason, len(opener), len(opener)+len(raw), ref)
+				}
+			}
+			got, err := RewriteMarkdownFiles(content, files, roots, ranges, declared)
+			check(got, err, tc.checkoutReason)
+			got, err = RewriteShippedMarkdownFiles(content, files, roots, ranges, declared)
+			check(got, err, tc.shippedReason)
+		})
+	}
+}
+
 func TestBlockedMarkdownFileDestinationDoesNotFallThrough(t *testing.T) {
 	const file = "skills/check/data.txt"
 	const literal = file + "#literal"
