@@ -126,6 +126,31 @@ func TestEnvExampleRetirement(t *testing.T) {
 	}
 }
 
+func TestEnvExampleProofIncludesPlannedChangelogArchive(t *testing.T) {
+	const example = "TESSL_TOKEN=REPLACE_ME\nREGION=fictional-west\n"
+	const changelog = "## 1.2.3 — 2026-01-09\n\nAn old release used `tessl update`.\n"
+	root, opts := exampleProducer(t, exampleFleet, example)
+	put(t, root, "CHANGELOG.md", changelog, 0o644)
+	producerGit(t, root, "add", "--", "CHANGELOG.md")
+
+	// The archive's text fence is inert for migration, but fenced material
+	// is outside the narrower inventory proof for placeholder retirement.
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err == nil || report.Wrote || len(report.Blockers) != 1 ||
+			report.Blockers[0].Path != "CHANGELOG.md" || len(report.Blockers[0].Lines) != 0 ||
+			!strings.HasPrefix(report.Blockers[0].Reason, "planned line ") || !strings.HasSuffix(report.Blockers[0].Reason, inputUnknown) {
+			t.Fatalf("dry=%t: expected the planned archive to block retirement, got err=%v blockers=%+v", dry, err, report.Blockers)
+		}
+		assertExample(t, root, example)
+		if read(t, root, "CHANGELOG.md") != changelog || read(t, root, examplePublisherPath) != exampleFleet {
+			t.Fatal("refusal changed the changelog or publisher")
+		}
+		absent(t, root, ReceiptPath)
+	}
+}
+
 func assertExample(t *testing.T, root, want string) {
 	t.Helper()
 	if read(t, root, envExample) != want {

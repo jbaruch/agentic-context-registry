@@ -152,20 +152,45 @@ decision for the package owner.
 
 #### Archive an obsolete CHANGELOG record
 
-Update or remove any guidance that readers should still follow. To keep an
-obsolete record verbatim, use the same digest-bound replacement, selecting
-complete original lines within one stamped release. Do not include the release
-heading or cross a top-level level-one or level-two heading, including an
-indented or underlined Unreleased heading.
-Only a non-executable `CHANGELOG.md` at the selected package root that is not
-part of the published inventory supports this form.
+ACR can archive an identifiable historical record without `--conversion-input`.
+This applies only to a regular, non-executable `CHANGELOG.md` at the selected
+package root outside the published inventory. The record must be a one-line
+top-level paragraph or simple unordered list item within a top-level stamped
+release at or below the source manifest version. Supported forms are
+`` Used `<reference>` in that release. `` and
+`` An old release used `<reference>`. `` The reference must be a simple literal
+Tessl command or an unresolved mount owned by the legacy package, and the
+ordinary checks must have flagged it. Automatic archiving requires the release
+body to consist only of records in these forms and blank lines. Simple path
+records that the ordinary checks leave alone can share the section. Other
+content in the same section, including prose that sounds retrospective, makes
+its relationship to the record indeterminate. Use the usual reviewed workflow
+for those records. Text in another top-level H1 or H2 section does not affect
+eligibility.
+
+The automatic archive has a visible historical label and a `~~~text` fence.
+To recover the exact record from an unmodified archive, remove the fixed wrapper
+and exactly one separator line ending immediately before its closing fence.
+That separator uses the release heading's line ending. The payload retains its
+original line ending, if any. Preview and apply report the original location
+but omit the changelog's before, after and diff content. Replay verifies the
+archive against the receipt without changing or executing it.
+
+Update or remove guidance that readers should still follow. For other obsolete
+records, use a digest-bound replacement to select complete original lines
+within one stamped release. Do not include the release heading or cross a
+top-level level-one or level-two heading, including an indented or underlined
+Unreleased heading. Reviewed edits take precedence and cannot create automatic
+archive eligibility. A validated reviewed archive can share a release section
+with records that were already eligible and still meet the surrounding
+context requirement after the edit.
 
 For example, one entry in `replace` could be:
 
 ```json
 {
-  "before": "Used `tessl update` in that release.\n",
-  "after": "\nHistorical Tessl record — not current instructions\n\n```text\nUsed `tessl update` in that release.\n```\n\n"
+  "before": "In the old release, we tested `tessl update` twice.\n",
+  "after": "\nHistorical Tessl record — not current instructions\n\n```text\nIn the old release, we tested `tessl update` twice.\n```\n\n"
 }
 ```
 
