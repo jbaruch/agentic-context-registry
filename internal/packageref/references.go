@@ -118,7 +118,7 @@ func (references SkillReferences) appendMarkdownRange(result, content []byte, r 
 		// Scan the copyable content. Apply only prefix edits to the raw
 		// source so delimiters, line folds and table escapes stay put.
 		scanner := newReferenceScanner(r.Decoded)
-		firstOperand := len(r.Decoded) - len(bytes.TrimLeft(r.Decoded, markdownReferenceSpace))
+		scanner.consume(r.attachedCodeOperandEnd())
 		last := r.Start
 		for scanner.index < len(r.Decoded) {
 			if scanner.atReferenceStart() {
@@ -126,9 +126,7 @@ func (references SkillReferences) appendMarkdownRange(result, content []byte, r 
 				if matched {
 					first := scanner.index + carried
 					start, end := r.Offsets[first], r.Offsets[first+width-1]+1
-					// An attached opener does not introduce the first operand,
-					// but whitespace can still separate later command arguments.
-					if (!r.attached || scanner.index != firstOperand) && bytes.Equal(content[start:end], r.Decoded[first:first+width]) {
+					if bytes.Equal(content[start:end], r.Decoded[first:first+width]) {
 						result = append(result, content[last:start]...)
 						result = append(result, native...)
 						last = end
@@ -142,6 +140,24 @@ func (references SkillReferences) appendMarkdownRange(result, content []byte, r 
 		return append(result, content[last:r.End]...)
 	}
 	return append(result, raw...)
+}
+
+// An attached opener does not introduce the first operand. Skip Markdown
+// padding and use the first non-quoted whitespace after that operand to
+// separate later arguments.
+func (r MarkdownRange) attachedCodeOperandEnd() int {
+	if !r.attached {
+		return 0
+	}
+	first := bytes.TrimLeft(r.Decoded, markdownReferenceSpace)
+	scanner := newReferenceScanner(first)
+	for scanner.index < len(first) {
+		if isReferenceSpace(first[scanner.index]) && !scanner.inArgument(scanner.index) {
+			break
+		}
+		scanner.step()
+	}
+	return len(r.Decoded) - len(first) + scanner.index
 }
 
 // referenceScanner walks content once and reports the offsets at which a

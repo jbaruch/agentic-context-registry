@@ -393,7 +393,7 @@ func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map
 	if problem != nil {
 		return nil, problem
 	}
-	exact, err := packageref.RewriteMarkdownFiles(data, files, roots, ranges, inlineFiles)
+	exact, err := packageref.RewriteShippedMarkdownFiles(data, files, roots, ranges, inlineFiles)
 	if err != nil || len(original) == 0 {
 		return exact, err
 	}
@@ -411,7 +411,7 @@ func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map
 	}
 	revised, bounds := spliceOperands(exact, edits)
 	for _, i := range r.unrebasedOperands(slices.Concat(prefix, revised), edits, bounds, len(prefix), packageref.RebaseMarkdownReferences) {
-		problem = addDirectoryProblem(problem, "Markdown operand does not have a native rebasing boundary", original[i].span)
+		problem = addDirectoryProblem(problem, packageref.MarkdownNativeBoundary, original[i].span)
 	}
 	if problem != nil {
 		return nil, problem

@@ -51,8 +51,12 @@ func referenceProblem(err error, base int) *sourceProblem {
 		if errors.As(err, &ref) {
 			span := sourceSpan{base + ref.Offset, base + ref.End}
 			if problem.reason == "" {
-				problem.reason = "owned reference " + ref.Reason
-				problem.spans = append(problem.spans, span)
+				if ref.Reason == packageref.MarkdownNativeBoundary {
+					problem = *directoryProblem(ref.Reason, span)
+				} else {
+					problem.reason = "owned reference " + ref.Reason
+					problem.spans = append(problem.spans, span)
+				}
 			} else {
 				// Keep the first-reference diagnostic. A reviewed edit can
 				// clear it and leave a subsequent reference unchanged.
