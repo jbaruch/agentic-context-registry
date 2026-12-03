@@ -67,18 +67,28 @@ package through ACR, run
    go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
    ```
 
-8. Run the local gates (CI also requires diagnostics to pass before its test jobs):
+8. Run the local diagnostics on every host. CI also requires them to pass before its test jobs.
 
    ```shell
    test -z "$(gofmt -l .)"
    go vet ./...
    pyright --project pyrightconfig.json --warnings
+   ```
+
+   On Mini, use the [shared capacity entrypoint](docs/testing.md#native-go-on-mini)
+   for the full native race suite and CLI build:
+
+   ```shell
+   ./scripts/mini-go.py test -race ./...
+   ./scripts/mini-go.py build ./cmd/acr
+   ```
+
+   On other hosts, run the race suite and CLI build directly:
+
+   ```shell
    go test -race ./...
    go build ./cmd/acr
    ```
-
-   On Mini, run the native Go test and build steps through the
-   [shared capacity entrypoint](docs/testing.md#native-go-on-mini).
 
 9. Update user-facing documentation when behavior changes.
 10. Open a focused pull request and complete its contribution declaration.

@@ -108,8 +108,11 @@ protocol change.
    what `journeyGitHubArchive` builds. Compare structure, never compressed bytes.
 4. A difference is a finding about ACR, not about the fixture. Fix the builder
    or the production code, then update this file in the same change.
-5. Run `go test -race ./...` before proposing the change, and land the fixture
-   edit and the provenance edit together through review.
+5. Run the full native race suite before proposing the change. On Mini, you
+   must use `./scripts/mini-go.py test -race ./...` as described in the
+   [repository test guidance](../../docs/testing.md#native-go-on-mini). On
+   other hosts, run `go test -race ./...`. Land the fixture edit and the
+   provenance edit together through review.
 
 Never regenerate an expected value from the code under test, and never make a
 red test green by refreshing a fixture. A refresh changes recorded observations;
