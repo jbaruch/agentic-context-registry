@@ -99,6 +99,9 @@ func (plan VendorTreeRemovalPlan) JournalCleanup(root *os.Root) (VendorTreeChang
 	changed := func() (VendorTreeChanges, error) {
 		return VendorTreeChanges{}, fmt.Errorf("vendor tree %q changed after uninstall planning; keep it stable and retry", plan.Path)
 	}
+	if plan.rootInfo == nil || live.rootInfo == nil {
+		return changed()
+	}
 	if !os.SameFile(plan.rootInfo, live.rootInfo) {
 		return changed()
 	}

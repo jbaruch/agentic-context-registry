@@ -723,6 +723,53 @@ func TestVendorUninstallWithIncompatibleSurvivorRetainsOwnership(t *testing.T) {
 	}
 }
 
+func TestVendorUninstallWithIncompatibleSurvivorRejectsChangedTreePresence(t *testing.T) {
+	const vendorPath = ".agents/vendor/example/orphan"
+	for _, test := range []struct {
+		name            string
+		absentInitially bool
+	}{
+		{name: "absent-to-present", absentInitially: true},
+		{name: "present-to-absent"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, application, loader := incompatibleVendorUninstallFixture(t)
+			live := filepath.Join(project, vendorPath)
+			parked := filepath.Join(project, "parked-vendor")
+			if test.absentInitially {
+				if err := os.Rename(live, parked); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var afterChange map[string]string
+			application.service.loader = appliedChangingLoader{packageLoader: loader, change: func() {
+				from, to := live, parked
+				if test.absentInitially {
+					from, to = parked, live
+				}
+				if err := os.Rename(from, to); err != nil {
+					t.Fatal(err)
+				}
+				afterChange = reverifyGuardTree(t, project)
+			}}
+
+			_, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
+			want := fmt.Sprintf("vendor tree %q changed after uninstall planning; keep it stable and retry", vendorPath)
+			if err == nil || err.Error() != want {
+				t.Fatalf("uninstall error = %v, want %q", err, want)
+			}
+			if !reverifyTreesEqual(afterChange, reverifyGuardTree(t, project)) {
+				t.Fatal("refused uninstall changed project paths, modes, or contents")
+			}
+
+			application.service.loader = loader
+			if _, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false); err != nil {
+				t.Fatalf("retry with stable vendor tree: %v", err)
+			}
+		})
+	}
+}
+
 func TestVendorUninstallWithIncompatibleSurvivorRollsBackCleanupFailure(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
