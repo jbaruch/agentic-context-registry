@@ -285,7 +285,8 @@ func addDirectoryProblem(problem *sourceProblem, reason string, span sourceSpan)
 
 // Select whole, parser-confirmed operands before exact-file rewriting.
 // Checkout links are already opaque. A declared file wins over a directory
-// candidate. A moved skill-file operand must also prove a native boundary.
+// candidate. Exact skill-file operands must prove a native boundary even
+// when their checkout spelling is already canonical.
 func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.MarkdownRange, files map[string]string, roots []string, inlineFiles map[string]string, allowDirectories bool) (edits []operandEdit, problem *sourceProblem) {
 	for i := range ranges {
 		slot := &ranges[i]
@@ -295,7 +296,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 		case packageref.MarkdownCode:
 			value = string(slot.Decoded)
 			if target, exact := inlineFiles[strings.TrimPrefix(value, "./")]; exact {
-				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" && target != value {
+				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" {
 					start, end, replacement, err := packageref.MarkdownCodePathEdit(data, *slot, target)
 					if err != nil {
 						if problem == nil {
@@ -322,7 +323,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 			raw := data[span.start:span.end]
 			value = string(raw)
 			if target, exact := packageref.MarkdownFileDestination(raw, files, roots); exact {
-				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" && target != value {
+				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" {
 					edits = append(edits, operandEdit{span: span, value: target, skillRoot: skillRoot})
 					slot.Kind = packageref.MarkdownOpaque
 				}
