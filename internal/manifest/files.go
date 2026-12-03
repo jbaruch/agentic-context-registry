@@ -273,21 +273,10 @@ func (occupied DistributionPaths) Add(leaf string, directory bool) error {
 	if err := tarball.ValidateName(leaf); err != nil {
 		return invalid(err.Error())
 	}
-	fold := cases.Fold()
 	for start := 0; start < len(leaf); {
 		name, _, hasChild := strings.Cut(leaf[start:], "/")
 		isDir := hasChild || directory
-		// Go's simple-fold tables cover case pairs newer than x/text's tables.
-		simple := strings.Map(func(r rune) rune {
-			representative := r
-			for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-				if next < representative {
-					representative = next
-				}
-			}
-			return representative
-		}, norm.NFD.String(name))
-		key := norm.NFC.String(fold.String(simple))
+		key := PortableComponentKey(name)
 		entry, exists := occupied[key]
 		if !exists {
 			// Retain only this component, even when the strings slice a longer path.
@@ -303,6 +292,22 @@ func (occupied DistributionPaths) Add(leaf string, directory bool) error {
 		start += len(name) + 1
 	}
 	return nil
+}
+
+// PortableComponentKey compares one path component using the distribution's
+// normalization and case-folding rules, without changing the staged spelling.
+func PortableComponentKey(name string) string {
+	// Go's simple-fold tables cover case pairs newer than x/text's tables.
+	simple := strings.Map(func(r rune) rune {
+		representative := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < representative {
+				representative = next
+			}
+		}
+		return representative
+	}, norm.NFD.String(name))
+	return norm.NFC.String(cases.Fold().String(simple))
 }
 
 func collectContentFilesFS(packageFS fs.FS, value Manifest) ([]string, error) {

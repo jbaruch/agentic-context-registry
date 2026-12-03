@@ -9,9 +9,12 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"go.yaml.in/yaml/v4"
 )
@@ -52,9 +55,11 @@ const (
 	SelectedSourceProjectSchemaVersion = 9
 	SelectedSourceLockSchemaVersion    = 7
 	// NPMProjectSchemaVersion and NPMLockSchemaVersion introduce npm sources.
-	NPMProjectSchemaVersion = 10
-	NPMLockSchemaVersion    = 8
-	RequestedLocal          = "local"
+	NPMProjectSchemaVersion      = 10
+	NPMLockSchemaVersion         = 8
+	SkillsSHProjectSchemaVersion = 11
+	SkillsSHLockSchemaVersion    = 9
+	RequestedLocal               = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -138,10 +143,89 @@ type LockedDependency struct {
 	ReleaseID      int64          `yaml:"releaseId,omitempty" json:"releaseId,omitempty"`
 	Tag            string         `yaml:"tag,omitempty" json:"tag,omitempty"`
 	Commit         string         `yaml:"commit,omitempty" json:"commit,omitempty"`
-	PackageVersion string         `yaml:"packageVersion" json:"packageVersion"`
+	PackageVersion string         `yaml:"packageVersion,omitempty" json:"packageVersion,omitempty"`
 	ContentHash    string         `yaml:"contentHash" json:"contentHash"`
 	Hold           *LockHold      `yaml:"hold,omitempty" json:"hold,omitempty"`
 	Extra          map[string]any `yaml:",inline" json:"-"`
+}
+
+// A decimal with an exponent outside float64 can resolve to !!str in go-yaml.
+// Match the token itself before a number can be mistaken for a commit.
+var plainDecimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+
+// Check skills-sh fields before decoding their scalars into Go strings.
+// Decoding the mapping also checks fields inherited through YAML merges.
+func checkSkillsSHFields(node *yaml.Node, allowed ...string) error {
+	var identity struct {
+		Source string `yaml:"source"`
+	}
+	if err := node.Decode(&identity); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(identity.Source, "skills-sh:") {
+		return nil
+	}
+	var fields map[string]yaml.Node
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	for field, value := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("skills-sh source %q cannot contain field %q; remove it", identity.Source, field)
+		}
+		if value.Kind == yaml.AliasNode {
+			value = *value.Alias
+		}
+		if value.ShortTag() != "!!str" || value.Style == 0 && plainDecimal.MatchString(value.Value) {
+			return fmt.Errorf("skills-sh source %q requires a string for %q; quote the value", identity.Source, field)
+		}
+	}
+	return nil
+}
+
+func (decl *Declaration) UnmarshalYAML(node *yaml.Node) error {
+	type wire Declaration
+	if err := checkSkillsSHFields(node, "source", "requested"); err != nil {
+		return err
+	}
+	return node.Decode((*wire)(decl))
+}
+
+func (locked *LockedDependency) UnmarshalYAML(node *yaml.Node) error {
+	type wire LockedDependency
+	if err := checkSkillsSHFields(node, "source", "requested", "kind", "commit", "contentHash"); err != nil {
+		return err
+	}
+	return node.Decode((*wire)(locked))
+}
+
+// The YAML encoder can emit an out-of-range number as plain text even when
+// its Go value is a string. Quote numeric pins so a saved row reloads exactly.
+func marshalSkillsSHRow(source string, row any) (any, error) {
+	if !strings.HasPrefix(source, "skills-sh:") {
+		return row, nil
+	}
+	var node yaml.Node
+	if err := node.Encode(row); err != nil {
+		return nil, err
+	}
+	for i := 1; i < len(node.Content); i += 2 {
+		value := node.Content[i]
+		if plainDecimal.MatchString(value.Value) {
+			value.Style = yaml.DoubleQuotedStyle
+		}
+	}
+	return &node, nil
+}
+
+func (decl Declaration) MarshalYAML() (any, error) {
+	type wire Declaration
+	return marshalSkillsSHRow(decl.Source, wire(decl))
+}
+
+func (locked LockedDependency) MarshalYAML() (any, error) {
+	type wire LockedDependency
+	return marshalSkillsSHRow(locked.Source, wire(locked))
 }
 
 // Reference names the resolution an operator reads as this dependency's
@@ -517,10 +601,10 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, NPMProjectSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, SkillsSHProjectSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, NPMLockSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, SkillsSHLockSchemaVersion); err != nil {
 		return err
 	}
 	if required, feature := requiredProjectSchema(project); required >= SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
@@ -575,6 +659,9 @@ func validateState(project Project, lock Lockfile) error {
 		if err := validateHold(declaration.Hold, declaration.Requested, scheme); err != nil {
 			return fmt.Errorf("dependencies[%d]: %w", index, err)
 		}
+		if scheme == SchemeSkillsSH && (declaration.Hold != nil || declaration.Path != "" || len(declaration.Extra) != 0) {
+			return fmt.Errorf("skills-sh declaration %q supports only source and requested", declaration.Source)
+		}
 		if scheme == SchemeNPM {
 			for _, field := range []string{"artifacts", "replaces"} {
 				if _, present := declaration.Extra[field]; present {
@@ -606,6 +693,12 @@ func validateState(project Project, lock Lockfile) error {
 		}
 		if dependency.Requested != declaration.Requested {
 			return fmt.Errorf("locked dependency %q requests %q but %s requests %q; delete %s and run 'acr install' to resolve the declaration", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested, LockFilename)
+		}
+		if scheme == SchemeSkillsSH {
+			if err := validateSkillsSHResolution(dependency); err != nil {
+				return err
+			}
+			continue
 		}
 		if validateRequestedForScheme(scheme, dependency.Requested) != nil || dependency.PackageVersion == "" || !contentHashPattern.MatchString(dependency.ContentHash) {
 			return fmt.Errorf("locked dependency %q is incomplete; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
@@ -652,6 +745,11 @@ func validateState(project Project, lock Lockfile) error {
 
 func validateRequestedForScheme(scheme Scheme, requested string) error {
 	switch scheme {
+	case SchemeSkillsSH:
+		if requested != "latest" && !fullCommitPattern.MatchString(requested) {
+			return errors.New("skills-sh requested must be latest or a full lowercase commit")
+		}
+		return nil
 	case SchemeNPM:
 		if requested != "latest" && !isNPMVersion(requested) {
 			return errors.New("npm requested version must be latest or an exact stable version such as 1.2.3")
@@ -673,6 +771,15 @@ func validateRequestedForScheme(scheme Scheme, requested string) error {
 	default:
 		return fmt.Errorf("unsupported source scheme %q", scheme)
 	}
+}
+
+func validateSkillsSHResolution(lock LockedDependency) error {
+	if !packageref.SkillsSHSource.MatchString(lock.Source) || lock.Kind != ResolutionCommit || !fullCommitPattern.MatchString(lock.Commit) ||
+		lock.Requested != "latest" && lock.Requested != lock.Commit || !contentHashPattern.MatchString(lock.ContentHash) ||
+		lock.PackageVersion != "" || lock.ReleaseID != 0 || lock.Tag != "" || lock.Path != "" || lock.Hold != nil || len(lock.Extra) != 0 {
+		return fmt.Errorf("locked skills-sh dependency %q has inconsistent commit metadata or requested policy; run 'acr install' to regenerate %s", lock.Source, LockFilename)
+	}
+	return nil
 }
 
 func validateNPMResolution(lock LockedDependency, resolved string) error {

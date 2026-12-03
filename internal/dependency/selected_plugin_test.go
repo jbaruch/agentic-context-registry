@@ -215,7 +215,7 @@ func TestSelectedSourceVersionFloors(t *testing.T) {
 			SchemaVersion: 2, Realization: map[string]any{"schemaVersion": 3},
 		}}, "", "")
 	})
-	for _, v := range []int{1, 2, 3, 4, 5} {
+	for _, v := range []int{1, 2, 3, 4, 5, 6} {
 		t.Run(fmt.Sprintf("ledger-v%d", v), func(t *testing.T) {
 			sample := state
 			sample.Lock.Realization = mapsClone(ledger)
@@ -223,20 +223,20 @@ func TestSelectedSourceVersionFloors(t *testing.T) {
 			switch v {
 			case 1, 2:
 				check(t, sample, LockFilename, fmt.Sprintf("realization records a selected plugin source under schemaVersion %d; set schemaVersion 3 in the realization ledger", v))
-			case 3, 4:
+			case 3, 4, 5:
 				check(t, sample, "", "")
-			case 5:
-				check(t, sample, LockFilename, "unsupported realization schemaVersion 5; upgrade acr")
+			case 6:
+				check(t, sample, LockFilename, "unsupported realization schemaVersion 6; upgrade acr")
 			}
 		})
 	}
 
 	t.Run("future project or lock", func(t *testing.T) {
 		sample := state
-		sample.Project.SchemaVersion = 11
-		check(t, sample, ProjectFilename, "unsupported agents.yaml schemaVersion 11; upgrade acr")
-		sample.Project.SchemaVersion, sample.Lock.SchemaVersion = 9, 9
-		check(t, sample, LockFilename, "unsupported .agents/registry.lock schemaVersion 9; upgrade acr")
+		sample.Project.SchemaVersion = 12
+		check(t, sample, ProjectFilename, "unsupported agents.yaml schemaVersion 12; upgrade acr")
+		sample.Project.SchemaVersion, sample.Lock.SchemaVersion = 9, 10
+		check(t, sample, LockFilename, "unsupported .agents/registry.lock schemaVersion 10; upgrade acr")
 	})
 }
 

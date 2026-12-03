@@ -265,6 +265,15 @@ func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generatio
 	return nil
 }
 
+// NonDirectoryParentError identifies the ancestor obstructing a target.
+type NonDirectoryParentError struct {
+	Path string
+}
+
+func (err *NonDirectoryParentError) Error() string {
+	return fmt.Sprintf("parent %q must be a directory, not a symlink or special file", err.Path)
+}
+
 // ValidateParentDirectories rejects a symlink or special file at any parent
 // path component of filename within root, even one that stays inside root
 // (os.Root follows in-root symlinks by design). It is exported so callers
@@ -290,7 +299,7 @@ func ValidateParentDirectories(root *os.Root, filename string) error {
 			return fmt.Errorf("inspect parent %s: %w", diagnostic.Token(current), diagnostic.PathCause(err))
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("parent %q must be a directory, not a symlink or special file", current)
+			return &NonDirectoryParentError{Path: current}
 		}
 	}
 	return nil

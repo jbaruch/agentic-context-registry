@@ -123,49 +123,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{}, err
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
-		// Check live and recovered local rows before recovery creates even its
-		// claim paths, including individually readable but inconsistent state.
-		if err := dependency.AuthorizeRootRecovery(root); err != nil {
-			return Result{}, err
-		}
-		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
-			// Only rollback can repair unreadable state. Refuse before
-			// recovery claims the project or cleans abandoned staging.
-			journal, committed, err := realize.RootRecoveryBeforeImages(root)
-			if err != nil {
-				return Result{}, err
-			}
-			if journal == nil {
-				var decodeErr *dependency.LockDecodeError
-				if errors.As(loadErr, &decodeErr) {
-					if conflict := committed.CommittedLockDecodeConflict(decodeErr.Contents, decodeErr.Err); conflict != nil {
-						return Result{}, conflict
-					}
-				}
-				return Result{}, loadErr
-			}
-		} else {
-			// Valid locked local content still has to match before any mutation.
-			for _, locked := range state.Lock.Dependencies {
-				if locked.Kind == dependency.ResolutionLocal {
-					loader, ok := service.loader.(projectPackageLoader)
-					if !ok {
-						return Result{}, &MaterializationError{Source: locked.Source, Err: fmt.Errorf("local sources require a project-aware materializer")}
-					}
-					_, cleanup, err := loader.MaterializeLockedAt(ctx, root.Name(), locked)
-					if err != nil {
-						if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
-							return Result{}, bindingErr
-						}
-						return Result{}, &MaterializationError{Source: locked.Source, Err: err}
-					}
-					if err := cleanup(); err != nil {
-						return Result{}, err
-					}
-				}
-			}
-		}
-		rolledBack, err = project.Recover(ctx)
+		rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
 		if err != nil {
 			return Result{RolledBack: rolledBack}, err
 		}
@@ -193,6 +151,89 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		desired.Project.EnableTrackedRealization()
 	}
 	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, true, project, nil)
+	result.RolledBack = rolledBack
+	return result, err
+}
+
+func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
+	root := project.Root()
+	// Check live and recovered local rows before journal recovery can write.
+	if err := dependency.AuthorizeRootRecovery(root); err != nil {
+		return false, err
+	}
+	if state, files, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
+		// Only rollback can repair unreadable state. Refuse before recovery
+		// can clean abandoned staging.
+		journal, committed, err := realize.RootRecoveryBeforeImages(root)
+		if err != nil {
+			return false, err
+		}
+		if journal == nil {
+			var decodeErr *dependency.LockDecodeError
+			if errors.As(loadErr, &decodeErr) {
+				if conflict := committed.CommittedLockDecodeConflict(decodeErr.Contents, decodeErr.Err); conflict != nil {
+					return false, conflict
+				}
+			}
+			return false, loadErr
+		}
+	} else {
+		// During freshness install, an authorized local source may have changed
+		// since its last lock. Verify the proposed refresh against the same
+		// observed state. Pending recovery still validates the live lock.
+		if before != nil {
+			if !reflect.DeepEqual(before, files) {
+				return false, &ConcurrentStateChangeError{}
+			}
+			if _, err := realize.InspectRootTransactions(root); err == nil {
+				state.Lock.Dependencies = proposed
+			} else {
+				var pending *realize.PendingTransactionError
+				if !errors.As(err, &pending) {
+					return false, err
+				}
+			}
+		}
+		// Valid locked local content still has to match before any mutation.
+		for _, locked := range state.Lock.Dependencies {
+			if locked.Kind == dependency.ResolutionLocal {
+				loader, ok := service.loader.(projectPackageLoader)
+				if !ok {
+					return false, &MaterializationError{Source: locked.Source, Err: fmt.Errorf("local sources require a project-aware materializer")}
+				}
+				_, cleanup, err := loader.MaterializeLockedAt(ctx, root.Name(), locked)
+				if err != nil {
+					if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
+						return false, bindingErr
+					}
+					return false, &MaterializationError{Source: locked.Source, Err: err}
+				}
+				if err := cleanup(); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+	return project.Recover(ctx)
+}
+
+// ApplyReconciled replays a proposed lock and publishes it with native outputs
+// only if the exact project and lock observed before resolution still match.
+func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, state dependency.State, before []realize.StateFile) (result Result, err error) {
+	if state.Project.TrackRealized {
+		ctx = realize.WithoutGitExclusion(ctx)
+	}
+	ctx = dependency.WithPackageCache(ctx, root, false)
+	project, err := realize.ClaimRootProject(root)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	rolledBack, err := service.recoverForApply(ctx, project, before, state.Lock.Dependencies)
+	if err != nil {
+		return Result{RolledBack: rolledBack}, err
+	}
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, true, project, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }

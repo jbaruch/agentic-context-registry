@@ -219,24 +219,8 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 				return fmt.Errorf("create package directory %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return fmt.Errorf("create parent for package file %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
-			}
-			file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-			if err != nil {
-				return fmt.Errorf("create package file %s: %w; retry with a valid archive", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
-			}
-			_, copyErr := io.CopyN(file, tarReader, header.Size)
-			chmodErr := file.Chmod(packagemode.Normalize(os.FileMode(header.Mode)))
-			closeErr := file.Close()
-			if copyErr != nil {
-				return fmt.Errorf("extract package file %s: %w; retry the download", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr))
-			}
-			if chmodErr != nil {
-				return fmt.Errorf("set package file mode %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr))
-			}
-			if closeErr != nil {
-				return fmt.Errorf("close package file %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr))
+			if err := extractRegularFile(target, relative, header, tarReader); err != nil {
+				return err
 			}
 		}
 	}
@@ -247,23 +231,58 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		return fmt.Errorf("downloaded archive is missing the selected plugin manifest %s. Retry with a commit or release that contains a regular file at plugins/<selector>/%s. Use the full selector from your install command in place of <selector>", cli.DiagnosticToken(selectedRoot+"/"+manifest.Filename), manifest.Filename)
 	}
 	if limit != nil {
-		// Finish the gzip checksum and permit only tar's zero padding.
-		var padding [4096]byte
-		for {
-			n, err := limit.Read(padding[:])
-			if limit.N == 0 {
-				return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
-			}
-			if len(bytes.Trim(padding[:n], "\x00")) != 0 {
-				return errors.New("npm archive contains unexpected data after the tar stream")
-			}
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				return fmt.Errorf("finish downloaded npm archive: %w", diagnostic.OpaqueError(err))
-			}
+		return finishArchiveStream(limit, "npm")
+	}
+	return nil
+}
+
+func checkArchiveStreamSize(size int64) error {
+	if size < 0 || size > maxExtractedBytes {
+		return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+	}
+	return nil
+}
+
+func finishArchiveStream(limit *io.LimitedReader, kind string) error {
+	// Finish the gzip checksum and permit only tar's zero padding.
+	var padding [4096]byte
+	for {
+		n, err := limit.Read(padding[:])
+		if err := checkArchiveStreamSize(maxExtractedBytes + 1 - limit.N); err != nil {
+			return err
 		}
+		if len(bytes.Trim(padding[:n], "\x00")) != 0 {
+			return fmt.Errorf("%s archive contains unexpected data after the tar stream", kind)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("finish downloaded %s archive: %w", kind, diagnostic.OpaqueError(err))
+		}
+	}
+	return nil
+}
+
+func extractRegularFile(target, relative string, header *tar.Header, tarReader *tar.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("create parent for package file %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+	}
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create package file %s: %w; retry with a valid archive", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+	}
+	_, copyErr := io.CopyN(file, tarReader, header.Size)
+	chmodErr := file.Chmod(packagemode.Normalize(os.FileMode(header.Mode)))
+	closeErr := file.Close()
+	if copyErr != nil {
+		return fmt.Errorf("extract package file %s: %w; retry the download", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr))
+	}
+	if chmodErr != nil {
+		return fmt.Errorf("set package file mode %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr))
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close package file %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr))
 	}
 	return nil
 }
@@ -318,6 +337,10 @@ func HashPackageFiles(root string, value manifest.Manifest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("enumerate package content: %w; fix the package and publish a new release", err)
 	}
+	return hashFileInventory(root, files)
+}
+
+func hashFileInventory(root string, files []string) (string, error) {
 	sort.Strings(files)
 	hash := sha256.New()
 	if _, err := io.WriteString(hash, "acr-package-content-v1\x00"); err != nil {

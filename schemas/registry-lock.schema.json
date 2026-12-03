@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6, 7, 8]
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9]
     },
     "dependencies": {
       "type": "array",
@@ -23,6 +23,13 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"maximum": 8}}},
+      "then": {"properties": {
+        "dependencies": {"items": {"$ref": "#/$defs/nonSkillsSHSource"}},
+        "realization": {"$ref": "#/$defs/nonSkillsSHLedger"}
+      }}
+    },
     {
       "if": {"properties": {"schemaVersion": {"maximum": 7}}},
       "then": {"properties": {
@@ -102,6 +109,14 @@
   ],
   "additionalProperties": true,
   "$defs": {
+    "nonSkillsSHSource": {
+      "properties": {"source": {"not": {"pattern": "^skills-sh:"}}}
+    },
+    "nonSkillsSHLedger": {
+      "properties": {"targets": {"items": {
+        "properties": {"entries": {"items": {"$ref": "#/$defs/nonSkillsSHSource"}}}
+      }}}
+    },
     "nonNpmSource": {
       "properties": {"source": {"not": {"pattern": "^npm:"}}}
     },
@@ -120,7 +135,7 @@
     },
     "source": {
       "type": "string",
-      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|skills-sh:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?#[a-z][a-z0-9]*(?:-[a-z0-9]+)*|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
       "if": {"pattern": "^npm:"},
       "then": {"maxLength": 217}
     },
@@ -211,13 +226,17 @@
       "type": "object",
       "required": ["schemaVersion"],
       "properties": {
-        "schemaVersion": {"enum": [1, 2, 3, 4]},
+        "schemaVersion": {"enum": [1, 2, 3, 4, 5]},
         "targets": {
           "type": "array",
           "items": {"$ref": "#/$defs/realizationTarget"}
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"schemaVersion": {"maximum": 4}}},
+          "then": {"$ref": "#/$defs/nonSkillsSHLedger"}
+        },
         {
           "if": {"properties": {"schemaVersion": {"maximum": 3}}},
           "then": {"$ref": "#/$defs/nonNpmLedger"}
@@ -239,7 +258,7 @@
     },
     "lockedDependency": {
       "type": "object",
-      "required": ["source", "requested", "kind", "packageVersion", "contentHash"],
+      "required": ["source", "requested", "kind", "contentHash"],
       "properties": {
         "path": {"type": "string", "minLength": 1, "allOf": [
           {"not": {"pattern": "[\\\\\\x00\\r\\n]"}},
@@ -280,6 +299,17 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"source": {"pattern": "^skills-sh:"}}},
+          "then": {
+            "propertyNames": {"enum": ["source", "requested", "kind", "commit", "contentHash"]},
+            "properties": {
+              "kind": {"const": "commit"},
+              "requested": {"pattern": "^(?:latest|[0-9a-f]{40})$"}
+            }
+          },
+          "else": {"required": ["packageVersion"]}
+        },
         {
           "if": {"properties": {"source": {"pattern": "^npm:"}}},
           "then": {"properties": {"kind": {"const": "version"}}}
@@ -372,7 +402,8 @@
                 "properties": {
                   "kind": {
                     "const": "commit"
-                  }
+                  },
+                  "source": {"pattern": "^github:"}
                 }
               },
               {"not": {"required": ["hold"]}}
@@ -414,7 +445,7 @@
           "then": {
             "required": ["commit"],
             "properties": {
-              "source": {"pattern": "^github:"},
+              "source": {"pattern": "^(?:github|skills-sh):"},
               "requested": {"not": {"const": "vendored"}}
             }
           }

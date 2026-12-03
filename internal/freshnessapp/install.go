@@ -3,6 +3,7 @@ package freshnessapp
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -15,10 +16,11 @@ import (
 const CodeRestartRequired = "restart_required"
 
 type dependencyReconciler interface {
-	Reconcile(context.Context, string, bool) (dependency.ChangeResult, error)
+	ReconcileForFreshness(context.Context, string, func(*os.Root, dependency.State, []realize.StateFile) error) (dependency.ChangeResult, error)
 }
 
 type realizationService interface {
+	ApplyReconciled(context.Context, *os.Root, dependency.State, []realize.StateFile) (realizeapp.Result, error)
 	Run(context.Context, string, []string, realize.Mode) (realizeapp.Result, error)
 }
 
@@ -36,13 +38,22 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	reconciled, err := executor.reconciler.Reconcile(ctx, root, false)
+	var realized realizeapp.Result
+	applied := false
+	reconciled, err := executor.reconciler.ReconcileForFreshness(ctx, root, func(project *os.Root, state dependency.State, before []realize.StateFile) error {
+		applied = true
+		var err error
+		realized, err = executor.realizer.ApplyReconciled(ctx, project, state, before)
+		return err
+	})
 	if err != nil {
 		return Result{}, fmt.Errorf("reconcile latest dependencies: %w", err)
 	}
-	realized, err := executor.realizer.Run(ctx, root, nil, realize.ModeApply)
-	if err != nil {
-		return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
+	if !applied {
+		realized, err = executor.realizer.Run(ctx, root, nil, realize.ModeApply)
+		if err != nil {
+			return Result{}, fmt.Errorf("realize reconciled dependencies: %w", err)
+		}
 	}
 	result := Result{Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
 	for _, notice := range reconciled.Notices {

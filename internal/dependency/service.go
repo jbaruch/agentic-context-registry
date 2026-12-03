@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -142,7 +144,7 @@ func validateInstallSource(source, requested string) error {
 	if scheme == SchemeVendor {
 		return vendorMutationError(source, "install")
 	}
-	if scheme == SchemeNPM {
+	if scheme == SchemeNPM || scheme == SchemeSkillsSH {
 		if err := validateRequestedForScheme(scheme, requested); err != nil {
 			return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), Cause: err}
 		}
@@ -155,6 +157,9 @@ func validateInstallSource(source, requested string) error {
 func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, selectedSetup *cli.InstallSetup) (ChangeResult, error) {
 	if err := validateInstallSource(source, requested); err != nil {
 		return ChangeResult{}, err
+	}
+	if strings.HasPrefix(source, "skills-sh:") && choice == DowngradeHold {
+		return ChangeResult{}, &cli.Error{Code: cli.CodeHoldUnsupported, ExitCode: cli.ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
 	}
 	project, err := openStateRoot(root)
 	if err != nil {
@@ -249,6 +254,16 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 
 // Reconcile refreshes every latest declaration and preserves immutable pins.
 func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool) (ChangeResult, error) {
+	return service.reconcile(ctx, root, dryRun, nil)
+}
+
+// ReconcileForFreshness gives skills-sh replay and native validation the same
+// state-file transaction as the proposed lock, including when only ownership remains.
+func (service *Service) ReconcileForFreshness(ctx context.Context, root string, apply func(*os.Root, State, []realize.StateFile) error) (ChangeResult, error) {
+	return service.reconcile(ctx, root, false, apply)
+}
+
+func (service *Service) reconcile(ctx context.Context, root string, dryRun bool, apply func(*os.Root, State, []realize.StateFile) error) (ChangeResult, error) {
 	project, err := openStateRoot(root)
 	if err != nil {
 		return ChangeResult{}, err
@@ -270,7 +285,11 @@ func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool)
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
-	if changed && !dryRun {
+	if apply != nil && (state.Project.SchemaVersion == SkillsSHProjectSchemaVersion || state.Lock.SchemaVersion == SkillsSHLockSchemaVersion) {
+		if err := apply(project, state, beforeFiles); err != nil {
+			return ChangeResult{}, err
+		}
+	} else if changed && !dryRun {
 		if hasLocalDeclarations(state) {
 			if err := authorizeRootRecovery(project, true); err != nil {
 				return ChangeResult{}, err
@@ -486,6 +505,17 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, LatestLookup: true, Err: err}
 		}
 		existing := lockFor(state, declaration.Source)
+		if candidate.commit != "" {
+			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestCommit: candidate.commit}
+			if existing != nil {
+				if existing.Commit == candidate.commit {
+					continue
+				}
+				item.CurrentCommit = existing.Commit
+			}
+			result = append(result, item)
+			continue
+		}
 		if version := candidate.npm.Version; version != "" {
 			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: version}
 			if existing != nil {
@@ -639,7 +669,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 					} else {
 						err = checkNPMRegression(existing, version)
 					}
-				} else {
+				} else if candidate.commit == "" {
 					decision, err = service.holds.Resolve(ctx, declaration, existing, candidate.github)
 				}
 				if decision.Notice != "" {
@@ -680,6 +710,9 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				err = &ResolutionError{Source: declaration.Source, LatestLookup: latestLookup, Err: err}
 			}
 			return State{}, resolveOutcome{}, fmt.Errorf("resolve %s@%s: %w", declaration.Source, declaration.Requested, err)
+		}
+		if existing != nil && strings.HasPrefix(locked.Source, "skills-sh:") && existing.Commit == locked.Commit && existing.ContentHash != locked.ContentHash {
+			return State{}, resolveOutcome{}, skillsSHDigestMismatch(locked)
 		}
 		if locked.Kind == ResolutionVersion && existing != nil && locked.PackageVersion == existing.PackageVersion && locked.ContentHash != existing.ContentHash {
 			return State{}, resolveOutcome{}, npmContentHashMismatch(locked.Source, locked.PackageVersion)

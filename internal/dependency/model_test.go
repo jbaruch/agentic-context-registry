@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -462,7 +463,7 @@ func TestAdapterProjectSchema(t *testing.T) {
 			t.Fatalf("MarshalState() = %q, %v; want baseline project version", projectData, err)
 		}
 	})
-	for _, version := range []int{9, 10} {
+	for _, version := range []int{10, 11} {
 		t.Run("lock rejects project-only version "+strconv.Itoa(version), func(t *testing.T) {
 			root := t.TempDir()
 			writeStateFixture(t, root, "schemaVersion: 7\nagents: [grok]\n", "schemaVersion: "+strconv.Itoa(version)+"\n")
@@ -702,8 +703,8 @@ func validateDependencySchema(t *testing.T, schema *jsonschema.Schema, value any
 	if err != nil {
 		t.Fatal(err)
 	}
-	var instance any
-	if err := json.Unmarshal(encoded, &instance); err != nil {
+	instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return schema.Validate(instance)

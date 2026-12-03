@@ -1,5 +1,13 @@
 package packageref
 
+import "regexp"
+
+// SkillsSHSourcePattern selects one skill within a canonical GitHub repository.
+const SkillsSHSourcePattern = `skills-sh:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)#([a-z][a-z0-9]*(?:-[a-z0-9]+)*)`
+
+var SkillsSHSource = regexp.MustCompile("^" + SkillsSHSourcePattern + "$")
+var FullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
 // NPMSourcePattern matches the supported scoped npm identity without anchors.
 // The components cannot contain the "__" delimiter used in native paths.
 const NPMSourcePattern = `npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*`

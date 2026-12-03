@@ -20,7 +20,7 @@ import (
 const (
 	// CurrentLedgerSchemaVersion is the newest ownership-ledger format ACR
 	// writes. It is not the only version ACR reads: see SupportedLedgerSchemaVersions.
-	CurrentLedgerSchemaVersion = NPMLedgerSchemaVersion
+	CurrentLedgerSchemaVersion = SkillsSHLedgerSchemaVersion
 	// BaselineLedgerSchemaVersion records ordinary per-adapter ownership.
 	BaselineLedgerSchemaVersion = 1
 	// SharedSurfaceLedgerSchemaVersion is the first ledger format that records
@@ -29,7 +29,8 @@ const (
 	// SelectedSourceLedgerSchemaVersion records ownership by a selected GitHub plugin.
 	SelectedSourceLedgerSchemaVersion = 3
 	// NPMLedgerSchemaVersion records ownership by an npm package.
-	NPMLedgerSchemaVersion = 4
+	NPMLedgerSchemaVersion      = 4
+	SkillsSHLedgerSchemaVersion = 5
 	// LedgerKey is the registry.lock property containing realization ownership.
 	LedgerKey = "realization"
 	// OwnerCoordinator marks a target the coordinator compiles directly rather
@@ -46,11 +47,11 @@ const (
 // unchanged; the target-level owner is absent and defaults to the per-adapter
 // meaning.
 func SupportedLedgerSchemaVersions() []int {
-	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion, NPMLedgerSchemaVersion}
+	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion, NPMLedgerSchemaVersion, SkillsSHLedgerSchemaVersion}
 }
 
 var (
-	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `|` + packageref.NPMSourcePattern + `)$`)
+	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `|` + packageref.NPMSourcePattern + `|` + packageref.SkillsSHSourcePattern + `)$`)
 	artifactIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	adapterIDPattern    = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 )
@@ -336,6 +337,9 @@ func ValidateLedger(ledger Ledger) error {
 		return fmt.Errorf("unsupported realization schemaVersion %d; upgrade acr to a version that supports it or restore the reviewed ledger", ledger.SchemaVersion)
 	}
 	if required := ledger.RequiredSchemaVersion(); ledger.SchemaVersion < required {
+		if required == SkillsSHLedgerSchemaVersion {
+			return fmt.Errorf("realization records a skills-sh source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+		}
 		if required == NPMLedgerSchemaVersion {
 			return fmt.Errorf("realization records an npm source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
 		}
@@ -460,11 +464,14 @@ func (ledger Ledger) RequiredSchemaVersion() int {
 			version = max(version, SharedSurfaceLedgerSchemaVersion)
 		}
 		for _, entry := range target.Entries {
+			if strings.HasPrefix(entry.Source, "skills-sh:") {
+				return SkillsSHLedgerSchemaVersion
+			}
 			if strings.HasPrefix(entry.Source, "npm:") {
-				return NPMLedgerSchemaVersion
+				version = max(version, NPMLedgerSchemaVersion)
 			}
 			if strings.Contains(entry.Source, "#") {
-				version = SelectedSourceLedgerSchemaVersion
+				version = max(version, SelectedSourceLedgerSchemaVersion)
 			}
 		}
 	}

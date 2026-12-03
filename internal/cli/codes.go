@@ -10,6 +10,7 @@ const (
 	CodeLocalAuthorizationUnwritable = "local_authorization_unwritable"
 	CodeAmbiguousTesslVersion        = "ambiguous_tessl_version"
 	CodeDependencyHoldResumable      = "dependency_hold_resumable"
+	CodeHoldUnsupported              = "hold_unsupported"
 	CodeEffectiveMismatch            = "effective_mismatch"
 	CodeFinalizationConflict         = "finalization_conflict"
 	CodeFinalizationFailed           = "finalization_failed"
@@ -55,6 +56,7 @@ var RefusalCodes = []string{
 	"dependency_operation_failed",
 	"dirty_worktree",
 	"downgrade_cancelled",
+	CodeHoldUnsupported,
 	CodeDowngradeChoiceRequired,
 	"duplicate_activation_path",
 	"duplicate_artifact_id",
