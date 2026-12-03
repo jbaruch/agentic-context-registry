@@ -89,8 +89,8 @@ type scanFailure struct {
 // DiscoverIncludeGraph walks projectRoot without following symlinks and
 // builds its native instruction include graph. Structural findings are
 // returned on the graph; filesystem failures return an error.
-func DiscoverIncludeGraph(projectRoot string) (*IncludeGraph, error) {
-	projectRoot, err := filepath.Abs(projectRoot)
+func DiscoverIncludeGraph(projectRoot string) (_ *IncludeGraph, err error) {
+	projectRoot, err = filepath.Abs(projectRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve project root: %w", err)
 	}
@@ -102,7 +102,11 @@ func DiscoverIncludeGraph(projectRoot string) (*IncludeGraph, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rooted.Close()
+	defer func() {
+		if closeErr := rooted.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close project snapshot: %w", closeErr))
+		}
+	}()
 	return discoverIncludeGraph(projectRoot, rooted, files, roots, nil, nil, func(relative string) ([]byte, error) {
 		observed, err := rooted.ReadFile(relative)
 		return observed.Content, err
