@@ -1420,7 +1420,7 @@ func testLegacyReceiptFailure(t *testing.T, version int, kind string) {
 		if restoreErr := os.Chmod(root, 0o700); restoreErr != nil {
 			t.Fatal(restoreErr)
 		}
-		if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "remove transaction staging") || strings.Contains(err.Error(), "replace "+ReceiptPath) != (kind == "rename-fault") {
+		if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "remove transaction staging") || strings.Contains(err.Error(), "save original "+ReceiptPath) != (kind == "rename-fault") {
 			t.Fatalf("unexpected %s error: %v", kind, err)
 		}
 		if removeErr := os.Remove(filepath.Join(root, transactionPath)); removeErr != nil {
@@ -1507,6 +1507,71 @@ func testLegacyReceiptFailure(t *testing.T, version int, kind string) {
 	absent(t, root, transactionPath)
 }
 
+func TestLegacyReceiptWriteBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		identical   bool
+	}{
+		{name: "replacement", phase: "edit"},
+		{name: "same bytes and mode", phase: "edit", identical: true},
+		{name: "new destination", phase: "install"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts, legacy, _ := legacyReceiptFixture(t, 3)
+			before := treeAt(t, root)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			independent, mode := "independently saved receipt\n", os.FileMode(0o640)
+			if tc.identical {
+				independent, mode = legacy, 0o644
+			}
+			var savedInfo fs.FileInfo
+			report, err := plan.apply(transactionHooks{Before: func(current, name string) error {
+				if current != tc.phase || name != ReceiptPath {
+					return nil
+				}
+				if tc.phase == "install" {
+					absent(t, root, ReceiptPath)
+				}
+				save := transactionPath + "/editor-save"
+				put(t, root, save, independent, mode)
+				var err error
+				savedInfo, err = os.Lstat(filepath.Join(root, save))
+				if err != nil {
+					return err
+				}
+				return os.Rename(filepath.Join(root, save), filepath.Join(root, ReceiptPath))
+			}})
+			if err == nil || report.Wrote || report.Current || len(report.Changes) != 0 || len(report.Notes) != 0 {
+				t.Fatalf("independent save was not refused: %+v, %v", report, err)
+			}
+			info, statErr := os.Lstat(filepath.Join(root, ReceiptPath))
+			if statErr != nil || savedInfo == nil || !os.SameFile(savedInfo, info) {
+				t.Fatalf("independent receipt did not retain its identity: %v", statErr)
+			}
+			if tc.phase == "edit" {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != ReceiptPath {
+					t.Fatalf("expected receipt change refusal: %v", err)
+				}
+				assertReceiptUnchanged(t, root, before, independent, mode)
+				return
+			}
+			var recovery *IncompleteRollbackError
+			if !errors.As(err, &recovery) || !errors.Is(err, fs.ErrExist) ||
+				!slices.Equal(recovery.AffectedOutputs, []string{ReceiptPath}) || recovery.BackupDirectory != filepath.Join(root, transactionPath) {
+				t.Fatalf("expected retained receipt backup: %v", err)
+			}
+			if info.Mode() != mode || read(t, root, ReceiptPath) != independent ||
+				read(t, root, stageName("original", 0)) != legacy || !reflect.DeepEqual(before, treeAt(t, root)) {
+				t.Fatal("installation collision did not preserve both receipts and conversion output")
+			}
+		})
+	}
+}
+
 func TestLegacyReceiptInterruption(t *testing.T) {
 	// The child exits at an actual publication boundary, bypassing all defers.
 	if phase := os.Getenv("ACR_RECEIPT_INTERRUPT_PHASE"); phase != "" {
@@ -1523,7 +1588,7 @@ func TestLegacyReceiptInterruption(t *testing.T) {
 		t.Fatalf("did not interrupt at %s: %v", phase, err)
 	}
 	for _, version := range []int{2, 3} {
-		for _, phase := range []string{"write", "commit"} {
+		for _, phase := range []string{"write", "install", "commit"} {
 			t.Run(fmt.Sprintf("schema-%d/%s", version, phase), func(t *testing.T) {
 				root, opts, legacy, upgraded := legacyReceiptFixture(t, version)
 				before := treeAt(t, root)
@@ -1538,11 +1603,16 @@ func TestLegacyReceiptInterruption(t *testing.T) {
 				if phase == "commit" {
 					want = upgraded
 				}
-				info, err := os.Lstat(filepath.Join(root, ReceiptPath))
-				if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 || read(t, root, ReceiptPath) != want || !reflect.DeepEqual(before, treeAt(t, root)) {
-					t.Fatal("interruption left missing, partial or changed receipt/output")
+				receipt := ReceiptPath
+				if phase == "install" {
+					absent(t, root, ReceiptPath)
+					receipt = stageName("original", 0)
 				}
-				if phase == "write" {
+				info, err := os.Lstat(filepath.Join(root, receipt))
+				if err != nil || info.Mode() != 0o644 || read(t, root, receipt) != want || !reflect.DeepEqual(before, treeAt(t, root)) {
+					t.Fatal("interruption failed to preserve the complete receipt or made changes to output")
+				}
+				if phase != "commit" {
 					if read(t, root, transactionPath+"/receipt.json") != upgraded {
 						t.Fatal("staged receipt is incomplete")
 					}
@@ -1551,17 +1621,21 @@ func TestLegacyReceiptInterruption(t *testing.T) {
 					opts.DryRun = dry
 					report, err := Convert(opts)
 					var refusal *Error
-					if !errors.As(err, &refusal) || refusal.Code != "transaction_conflict" || report.Wrote || read(t, root, ReceiptPath) != want {
+					if !errors.As(err, &refusal) || refusal.Code != "transaction_conflict" || report.Wrote || read(t, root, receipt) != want {
 						t.Fatalf("interrupted claim not preserved: %v", err)
 					}
 				}
-				// Simulate inspection and recovery: output and the complete live
-				// receipt above are intact, so only the abandoned claim is removed.
+				if phase == "install" {
+					if err := os.Link(filepath.Join(root, receipt), filepath.Join(root, ReceiptPath)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Remove the abandoned claim only once the complete receipt is live.
 				if err := os.RemoveAll(filepath.Join(root, transactionPath)); err != nil {
 					t.Fatal(err)
 				}
 				opts.DryRun = false
-				if report, err := Convert(opts); err != nil || !report.Current || report.Wrote != (phase == "write") || read(t, root, ReceiptPath) != upgraded {
+				if report, err := Convert(opts); err != nil || !report.Current || report.Wrote != (phase != "commit") || read(t, root, ReceiptPath) != upgraded {
 					t.Fatalf("recovered rerun: wrote=%v error=%v", report.Wrote, err)
 				}
 				if report, err := Convert(opts); err != nil || !report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {

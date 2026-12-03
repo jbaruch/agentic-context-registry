@@ -71,7 +71,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		return report, err
 	}
 	if receiptOnly {
-		if _, err = verifyLegacyReceipt(root, p.changes[0]); err != nil {
+		if _, err = verifyLegacyReceipt(root, ReceiptPath, p.changes[0]); err != nil {
 			return report, err
 		}
 	} else {
@@ -92,12 +92,11 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			}
 		}
 	}()
+	changes := append([]Change(nil), p.changes...)
+	stagedReceipt := path.Join(transactionPath, "receipt.json")
+	var originalReceipt, stagedReceiptInfo fs.FileInfo
 	if receiptOnly {
-		// Replace only the receipt, without moving the live original away first.
-		// A process interruption leaves a complete old or new receipt and a claim
-		// that must be inspected before another invocation can proceed.
 		c := p.changes[0]
-		staged := path.Join(transactionPath, "receipt.json")
 		if err = hooks.call("stage", ReceiptPath); err != nil {
 			return report, err
 		}
@@ -111,7 +110,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if c.AfterMode&0o1000 != 0 {
 			mode |= fs.ModeSticky
 		}
-		if err = writeExclusive(root, staged, p.receipt, mode); err != nil {
+		if err = writeExclusive(root, stagedReceipt, p.receipt, mode); err != nil {
 			return report, fmt.Errorf("stage %s with mode %04o: %w", ReceiptPath, c.AfterMode, err)
 		}
 		if err = hooks.call("write", ReceiptPath); err != nil {
@@ -120,56 +119,42 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = p.verifyBefore(root); err != nil {
 			return report, err
 		}
-		stagedInfo, err := root.Lstat(staged)
+		stagedReceiptInfo, err = root.Lstat(stagedReceipt)
 		if err != nil {
 			return report, fmt.Errorf("inspect staged %s (expected regular file with mode %04o): %w", ReceiptPath, c.AfterMode, err)
 		}
-		if observed := receiptMode(stagedInfo.Mode()); !stagedInfo.Mode().IsRegular() || observed != c.AfterMode {
-			return report, refuse("unsupported_file_mode", ReceiptPath, fmt.Sprintf("expected a staged regular file with mode %04o, observed mode %04o (type %s); retain the original receipt and retry on a filesystem that preserves its mode", c.AfterMode, observed, stagedInfo.Mode().Type()))
+		if observed := receiptMode(stagedReceiptInfo.Mode()); !stagedReceiptInfo.Mode().IsRegular() || observed != c.AfterMode {
+			return report, refuse("unsupported_file_mode", ReceiptPath, fmt.Sprintf("expected a staged regular file with mode %04o, observed mode %04o (type %s); retain the original receipt and retry on a filesystem that preserves its mode", c.AfterMode, observed, stagedReceiptInfo.Mode().Type()))
 		}
-		original, err := verifyLegacyReceipt(root, c)
+		originalReceipt, err = verifyLegacyReceipt(root, ReceiptPath, c)
 		if err != nil {
 			return report, err
 		}
-		// Ownership grants control regardless of mode. Group identity matters when
-		// setgid selects it or a different group would change who gets which bits.
-		perms := mode.Perm()
-		preserveGroup := mode&fs.ModeSetgid != 0 || (perms>>3)&0o7 != perms&0o7
-		before, beforeOK := original.Sys().(*syscall.Stat_t)
-		after, afterOK := stagedInfo.Sys().(*syscall.Stat_t)
-		if !beforeOK || !afterOK || before.Uid != after.Uid || preserveGroup && before.Gid != after.Gid {
+		if !preservesReceiptOwnership(originalReceipt, stagedReceiptInfo) {
 			return report, refuse("unsupported_file_mode", ReceiptPath, "cannot preserve the receipt owner or required group on the staged receipt; retain the original receipt and retry where staging preserves the required ownership")
 		}
-		if err = root.Rename(staged, ReceiptPath); err != nil {
-			return report, fmt.Errorf("replace %s: %w", ReceiptPath, err)
-		}
-		report.Current = true
-		report.Wrote = true
-		report.Changes = append([]Change(nil), p.changes...)
-		report.Notes = []string{fmt.Sprintf("Upgraded %s from schema %d to %d.", ReceiptPath, p.upgradeFrom, currentReceiptVersion)}
-		return report, hooks.call("commit", ReceiptPath)
-	}
-	changes := append([]Change(nil), p.changes...)
-	changes = append(changes, makeChange(ReceiptPath, fileState{}, p.receipt, 0o600, false, false))
-	// A readable journal plus synced before-images survive an interruption. An
-	// interrupted claim refuses on the next invocation; it is never overwritten.
-	for i, c := range changes {
-		if c.Operation != "create" {
-			if err = writeExclusive(root, stageName("before", i), []byte(c.Before), fs.FileMode(c.BeforeMode)); err != nil {
-				return report, err
+	} else {
+		changes = append(changes, makeChange(ReceiptPath, fileState{}, p.receipt, 0o600, false, false))
+		// A readable journal plus synced before-images survive an interruption. An
+		// interrupted claim refuses on the next invocation; it is never overwritten.
+		for i, c := range changes {
+			if c.Operation != "create" {
+				if err = writeExclusive(root, stageName("before", i), []byte(c.Before), fs.FileMode(c.BeforeMode)); err != nil {
+					return report, err
+				}
+			}
+			if c.Operation != "remove" {
+				if err = writeExclusive(root, stageName("after", i), []byte(c.After), fs.FileMode(c.AfterMode)); err != nil {
+					return report, err
+				}
 			}
 		}
-		if c.Operation != "remove" {
-			if err = writeExclusive(root, stageName("after", i), []byte(c.After), fs.FileMode(c.AfterMode)); err != nil {
-				return report, err
-			}
+		if err = writeExclusive(root, stagedReceipt, p.receipt, 0o600); err != nil {
+			return report, err
 		}
-	}
-	if err = writeExclusive(root, path.Join(transactionPath, "receipt.json"), p.receipt, 0o600); err != nil {
-		return report, err
-	}
-	if err = p.verifyBefore(root); err != nil {
-		return report, err
+		if err = p.verifyBefore(root); err != nil {
+			return report, err
+		}
 	}
 	type progress struct {
 		index          int
@@ -232,40 +217,63 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		if err = checkParents(root, c.Path); err != nil {
 			return report, rollback(err)
 		}
-		current, readErr := readState(root, c.Path)
-		if c.Operation == "create" {
-			if !errors.Is(readErr, fs.ErrNotExist) {
-				return report, rollback(refuse("source_changed", c.Path, "planned new path is occupied; rerun the dry-run"))
+		if !receiptOnly {
+			current, readErr := readState(root, c.Path)
+			if c.Operation == "create" {
+				if !errors.Is(readErr, fs.ErrNotExist) {
+					return report, rollback(refuse("source_changed", c.Path, "planned new path is occupied; rerun the dry-run"))
+				}
+			} else if readErr != nil || current.Digest != digest([]byte(c.Before)) || current.Mode != c.BeforeMode {
+				return report, rollback(refuse("source_changed", c.Path, "source bytes or mode changed after planning; rerun the dry-run"))
 			}
-		} else if readErr != nil || current.Digest != digest([]byte(c.Before)) || current.Mode != c.BeforeMode {
-			return report, rollback(refuse("source_changed", c.Path, "source bytes or mode changed after planning; rerun the dry-run"))
 		}
 		done := progress{index: i}
 		if c.Operation != "create" {
 			if err = root.Rename(c.Path, stageName("original", i)); err != nil {
-				return report, rollback(err)
+				return report, rollback(fmt.Errorf("save original %s: %w", c.Path, err))
 			}
 			done.moved = true
 		}
 		applied = append(applied, done)
 		if done.moved {
-			saved, e := readState(root, stageName("original", i))
-			if e != nil || saved.Digest != digest([]byte(c.Before)) || saved.Mode != c.BeforeMode {
-				return report, rollback(refuse("source_changed", c.Path, "source changed at the write boundary; rerun the dry-run"))
+			savedName := stageName("original", i)
+			if receiptOnly {
+				// Verify the claimed inode, not another read of the live path.
+				// Rollback restores the claimed file without replacing a later save.
+				saved, e := verifyLegacyReceipt(root, savedName, c)
+				if e != nil || !os.SameFile(originalReceipt, saved) || !preservesReceiptOwnership(saved, stagedReceiptInfo) {
+					return report, rollback(refuse("source_changed", c.Path, "receipt changed at the write boundary; rerun the dry-run"))
+				}
+			} else {
+				saved, e := readState(root, savedName)
+				if e != nil || saved.Digest != digest([]byte(c.Before)) || saved.Mode != c.BeforeMode {
+					return report, rollback(refuse("source_changed", c.Path, "source changed at the write boundary; rerun the dry-run"))
+				}
 			}
 		}
 		if c.Operation != "remove" {
-			if err = hooks.call("write", c.Path); err != nil {
+			staged, phase := stageName("after", i), "write"
+			if receiptOnly {
+				staged, phase = stagedReceipt, "install"
+			}
+			if err = hooks.call(phase, c.Path); err != nil {
 				return report, rollback(err)
 			}
 			if err = checkParents(root, c.Path); err != nil {
 				return report, rollback(err)
 			}
-			if err = root.Link(stageName("after", i), c.Path); err != nil {
+			if err = root.Link(staged, c.Path); err != nil {
 				return report, rollback(fmt.Errorf("exclusive create %s: %w", c.Path, err))
 			}
 			applied[len(applied)-1].created = true
 		}
+	}
+	if receiptOnly {
+		report.Current = true
+		report.Wrote = true
+		report.Changes = changes
+		report.Notes = []string{fmt.Sprintf("Upgraded %s from schema %d to %d.", ReceiptPath, p.upgradeFrom, currentReceiptVersion)}
+		return report, hooks.call("commit", ReceiptPath)
 	}
 	if err = hooks.call("commit", ""); err != nil {
 		return report, rollback(err)
@@ -299,12 +307,23 @@ func receiptMode(mode fs.FileMode) uint32 {
 	return value
 }
 
-func verifyLegacyReceipt(root *os.Root, change Change) (fs.FileInfo, error) {
-	data, info, err := readRegular(root, ReceiptPath)
+func verifyLegacyReceipt(root *os.Root, name string, change Change) (fs.FileInfo, error) {
+	data, info, err := readRegular(root, name)
 	if err != nil || !bytes.Equal(data, []byte(change.Before)) || receiptMode(info.Mode()) != change.BeforeMode {
 		return nil, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
 	}
 	return info, nil
+}
+
+func preservesReceiptOwnership(original, staged fs.FileInfo) bool {
+	// Ownership grants control regardless of mode. Group identity matters when
+	// setgid selects it or a different group would change who gets which bits.
+	mode := staged.Mode()
+	perms := mode.Perm()
+	preserveGroup := mode&fs.ModeSetgid != 0 || (perms>>3)&0o7 != perms&0o7
+	before, beforeOK := original.Sys().(*syscall.Stat_t)
+	after, afterOK := staged.Sys().(*syscall.Stat_t)
+	return beforeOK && afterOK && before.Uid == after.Uid && (!preserveGroup || before.Gid == after.Gid)
 }
 
 // An excluded selection and its retired manifests may be invisible to the
