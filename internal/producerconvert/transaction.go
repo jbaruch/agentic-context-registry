@@ -307,13 +307,33 @@ func verifyLegacyReceipt(root *os.Root, change Change) (fs.FileInfo, error) {
 	return info, nil
 }
 
+// An excluded selection and its retired manifests may be invisible to the
+// output walk. Check confinement and absence without opening either manifest.
+func verifyHistoricalSelection(root *os.Root, selected string) error {
+	if err := checkParents(root, path.Join(selected, "placeholder")); err != nil {
+		return err
+	}
+	for _, marker := range []string{".tessl-plugin/plugin.json", "tile.json"} {
+		name := path.Join(selected, marker)
+		if err := checkParents(root, name); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if _, err := root.Lstat(name); err == nil {
+			return refuse("receipt_conflict", name, "retired producer manifest reappeared; restore the converted output before rerunning this migration")
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("inspect retired producer manifest %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 func (p Plan) verifyBefore(root *os.Root) error {
 	var paths map[string]bool
 	if p.upgradeFrom != 0 {
-		// A protected selection can have no remaining recorded files inside it.
-		// Verify the original directory even when the inventory cannot detect it.
 		if selected := p.options.PackageRoot; snapshotExclusion(selected) != "" {
-			if err := checkParents(root, path.Join(selected, "placeholder")); err != nil {
+			if err := verifyHistoricalSelection(root, selected); err != nil {
 				return err
 			}
 		}

@@ -96,7 +96,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	exclusion := snapshotExclusion(selected)
 	const excludedSelectionReason = "installed consumer and reserved paths cannot be selected as authored producers"
 	// Only the newly excluded producer paths can have historical selections.
-	if exclusion != "" && !sensitiveFile(exclusion) && !strings.EqualFold(exclusion, ".grok") {
+	if exclusion != "" && legacySnapshotExcluded(selected) {
 		return plan, refuse("unsafe_path", selected, excludedSelectionReason)
 	}
 	plan.root = boundary
@@ -771,7 +771,7 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 		if current.InputDigest != "" || !rec.Output[manifest.Filename].regularFingerprint() || !hasSource || pluginRemains || tileRemains {
 			return plan, refuse("receipt_conflict", ReceiptPath, "receipt does not record a historical conversion of the selected producer; restore the original receipt and source selection")
 		}
-		if err := checkParents(root, path.Join(selected, "placeholder")); err != nil {
+		if err := verifyHistoricalSelection(root, selected); err != nil {
 			return plan, err
 		}
 	}

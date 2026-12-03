@@ -254,21 +254,23 @@ func (state fileState) regularFingerprint() bool {
 	return err == nil
 }
 
+// legacySnapshotExcluded preserves the old walk's exact-case exclusions.
+func legacySnapshotExcluded(name string) bool {
+	first, _, _ := strings.Cut(name, "/")
+	switch first {
+	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".gemini", ".vscode", ".openhands", transactionPath:
+		return true
+	}
+	return name == ReceiptPath || within(ReceiptPath, name) || name == ".github/mcp.json" || within(".github/mcp.json", name)
+}
+
 // legacySnapshotPaths admits only recorded files that the old walk could see
 // and the fresh walk would skip. A false entry permits walking to a recorded
 // file, without admitting its siblings or adding directory fingerprints.
 func legacySnapshotPaths(output tree) map[string]bool {
 	var paths map[string]bool
 	for name, state := range output {
-		if state.Directory || !fs.ValidPath(name) {
-			continue
-		}
-		first, _, _ := strings.Cut(name, "/")
-		switch first {
-		case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".gemini", ".vscode", ".openhands", transactionPath:
-			continue
-		}
-		if name == ReceiptPath || within(ReceiptPath, name) || name == ".github/mcp.json" || within(".github/mcp.json", name) {
+		if state.Directory || !fs.ValidPath(name) || legacySnapshotExcluded(name) {
 			continue
 		}
 		top := snapshotExclusion(name)

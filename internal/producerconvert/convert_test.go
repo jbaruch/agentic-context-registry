@@ -864,12 +864,14 @@ func TestParentReceiptWithExcludedFiles(t *testing.T) {
 
 func TestParentReceiptWithExcludedSelection(t *testing.T) {
 	const sourceMetadata = ".tessl-plugin/plugin.json"
+	const sourcePlugin = `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit colors","skills":["skills/colors"]}` + "\n"
 	const skill = "skills/colors/SKILL.md"
-	for _, tc := range []struct{ fixture, selected string }{
-		{"sample", "modules/.env.samples"},
-		{"grok", ".grok"},
+	for _, tc := range []struct{ name, fixture, selected string }{
+		{"sample", "sample", "modules/.env.samples"},
+		{"grok", "grok", ".grok"},
+		{"mixed case", "grok", ".VSCODE"},
 	} {
-		t.Run(tc.fixture, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			// Frozen receipts written by 62e738356c1c8faf7a49b7ef978064168dfe5cd2
 			// for these inert producer fixtures, not by the code under test.
 			data, err := os.ReadFile("testdata/receipt-v3-selected-" + tc.fixture + ".json")
@@ -877,13 +879,21 @@ func TestParentReceiptWithExcludedSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			historical := string(data)
+			if tc.selected == ".VSCODE" {
+				// The mixed-case fixture changes only the selected path and the
+				// independently hashed YAML containing that path.
+				historical = strings.ReplaceAll(historical, ".grok", tc.selected)
+				historical = strings.Replace(historical,
+					"fb2edf0f272d035a7246ab6ca7125c0f83f076c82a5efcb4d0d3d2bc97370e49",
+					"7f60582b2a22f2c7b116deab32be0354aa4e6d785f242dcbd3ca78ddf1f85424", 1)
+			}
 			root := t.TempDir()
 			if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			selected := filepath.Join(root, tc.selected)
 			opts := Options{PackageRoot: selected, Repository: "https://github.com/destination/nebula"}
-			put(t, selected, sourceMetadata, `{"name":"upstream/orbit","version":"2.3.4","description":"Orbit colors","skills":["skills/colors"]}`+"\n", 0o644)
+			put(t, selected, sourceMetadata, sourcePlugin, 0o644)
 			put(t, selected, skill, "---\nname: colors\ndescription: List sample colors.\n---\n# Colors\nList blue and green.\n", 0o644)
 			before := treeAt(t, root)
 			beforeSelected := treeAt(t, selected)
@@ -922,13 +932,80 @@ artifacts:
 			different.PackageRoot = root
 			assertLegacyReceiptRefuses(t, root, different, "receipt conversion options or required fields differ; restore the original source for a different migration", 0o640)
 			beforeSelected = treeAt(t, selected)
-			assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o640, 0o640)
+			if tc.selected == ".grok" {
+				// A restored but unreadable manifest must not enter the snapshot.
+				before = treeAt(t, root)
+				plan, err := Prepare(opts)
+				if err != nil || !plan.Report.Current || len(plan.Report.Changes) != 1 {
+					t.Fatalf("prepare upgrade: %+v, %v", plan.Report, err)
+				}
+				report, err := plan.apply(transactionHooks{Before: func(phase, _ string) error {
+					if phase == "write" {
+						put(t, selected, sourceMetadata, sourcePlugin, 0)
+					}
+					return nil
+				}})
+				assertRestoredManifestRefusal(t, report, err, tc.selected+"/"+sourceMetadata)
+				assertReceiptUnchanged(t, root, before, historical, 0o640)
+				assertReplayRefusesRestoredManifest(t, root, opts, tc.selected+"/"+sourceMetadata, historical)
+			}
+			upgraded := upgradeOracle(historical)
+			assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgraded, 0o640, 0o640)
 			if !reflect.DeepEqual(beforeSelected, treeAt(t, selected)) {
 				t.Fatal("receipt upgrade changed the selected producer")
+			}
+			if tc.selected == ".grok" {
+				// A dangling manifest entry still counts as output drift.
+				if err := os.Symlink("missing-inert-fixture", filepath.Join(selected, sourceMetadata)); err != nil {
+					t.Fatal(err)
+				}
+				assertReplayRefusesRestoredManifest(t, root, opts, tc.selected+"/"+sourceMetadata, upgraded)
 			}
 			put(t, selected, skill, "different colors\n", 0o644)
 			assertLegacyReceiptRefuses(t, root, opts, "converted output was edited, added or removed; restore it before rerunning this migration", 0o640)
 		})
+	}
+}
+
+func TestParentReceiptCannotOpenHistoricallyExcludedSelection(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".git", ".vscode"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const receiptBytes = "inert malformed test receipt\n"
+	put(t, root, ReceiptPath, receiptBytes, 0o640)
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		report, err := Convert(Options{PackageRoot: filepath.Join(root, ".vscode"), Repository: "https://github.com/destination/nebula", DryRun: dry})
+		var refusal *Error
+		if !errors.As(err, &refusal) || refusal.Code != "unsafe_path" || refusal.Path != ".vscode" || report.Current || report.Wrote || len(report.Changes) != 0 {
+			t.Fatalf("dry=%t: historically excluded selection: %+v, %v", dry, report, err)
+		}
+		assertReceiptUnchanged(t, root, before, receiptBytes, 0o640)
+	}
+}
+
+func assertReplayRefusesRestoredManifest(t *testing.T, root string, opts Options, name, receiptBytes string) {
+	t.Helper()
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		assertRestoredManifestRefusal(t, report, err, name)
+		assertReceiptUnchanged(t, root, before, receiptBytes, 0o640)
+	}
+	if err := os.Remove(filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRestoredManifestRefusal(t *testing.T, report Report, err error, name string) {
+	t.Helper()
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Code != "receipt_conflict" || refusal.Path != name || !strings.Contains(refusal.Reason, "retired producer manifest reappeared") || report.Current || report.Wrote || len(report.Changes) != 0 || len(report.Notes) != 0 {
+		t.Fatalf("restored manifest %s: report=%+v error=%v", name, report, err)
 	}
 }
 
