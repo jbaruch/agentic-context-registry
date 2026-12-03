@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,9 +18,89 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+func TestCompleteExampleRendersAndRuns(t *testing.T) {
+	packageRoot := filepath.Join("..", "..", "examples", "complete")
+	value, err := manifest.Load(packageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.SchemaVersion != 2 || !reflect.DeepEqual(value.OS, []string{"darwin", "linux"}) {
+		t.Fatalf("complete example must demonstrate the Unix allowlist in v2: %#v", value)
+	}
+	current := adapter.Package{Source: "github:" + value.Name, Root: os.DirFS(packageRoot), Manifest: value}
+	legacy := current
+	legacy.Manifest.SchemaVersion = manifest.SchemaVersionV1
+	legacy.Manifest.OS = nil
+	if err := manifest.Validate(packageRoot, legacy.Manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		natives []adapter.Adapter
+	}{
+		{"claude-code", []adapter.Adapter{claudecode.New()}},
+		{"codex", []adapter.Adapter{codex.New()}},
+		{"cursor", []adapter.Adapter{cursor.New()}},
+		{"codex-and-antigravity", []adapter.Adapter{codex.New(), antigravity.Adapter{Rules: true, Skills: true, Scripts: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
+			v1, _ := planNativePackages(t, root, []adapter.Package{legacy}, previous, tc.natives...)
+			v2, _ := planNativePackages(t, root, []adapter.Package{current}, previous, tc.natives...)
+			if !v2.HasChanges() || !reflect.DeepEqual(v1, v2) {
+				t.Fatal("the complete example must plan the same nonempty native output in v1 and v2")
+			}
+		})
+	}
+
+	root := t.TempDir()
+	applyNativePackages(t, root, []adapter.Package{current},
+		realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, claudecode.New())
+	mustHookWrite(t, filepath.Join(root, "go.mod"), "module example.test/complete-smoke\n\ngo 1.18\n", 0o644)
+	mustHookWrite(t, filepath.Join(root, "sample.go"), "package sample\n", 0o644)
+	content, err := os.ReadFile(filepath.Join(root, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings claudeHookSettings
+	if err := json.Unmarshal(content, &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ event, want string }{
+		{"SessionStart", ""},
+		{"Stop", "example.test/complete-smoke"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			matchers := settings.Hooks[tc.event]
+			if len(matchers) != 1 || len(matchers[0].Hooks) != 1 {
+				t.Fatalf("expected one native %s hook, got %#v", tc.event, matchers)
+			}
+			hook := matchers[0].Hooks[0]
+			cmd := exec.Command(strings.ReplaceAll(hook.Command, "${CLAUDE_PROJECT_DIR}", root), hook.Args...)
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			if err != nil || (tc.want == "" && len(out) != 0) || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("hook output = %q, error = %v, want %q and success", out, err, tc.want)
+			}
+		})
+	}
+}
+
+type claudeHookSettings struct {
+	Hooks map[string][]struct {
+		Hooks []struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"hooks"`
+	} `json:"hooks"`
+}
 
 func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 	for _, native := range []adapter.Adapter{claudecode.New(), codex.New(), cursor.New(), antigravity.Adapter{}} {
@@ -124,14 +205,7 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var document struct {
-					Hooks map[string][]struct {
-						Hooks []struct {
-							Command string   `json:"command"`
-							Args    []string `json:"args"`
-						} `json:"hooks"`
-					} `json:"hooks"`
-				}
+				var document claudeHookSettings
 				if err := json.Unmarshal(content, &document); err != nil {
 					t.Fatal(err)
 				}

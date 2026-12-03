@@ -63,7 +63,7 @@ func SynthesizeVendorManifest(packageFS fs.FS, identity, version string) (manife
 	// Recording it keeps the package's own `.tessl/plugins/<identity>/...`
 	// references resolvable once ACR owns the tree.
 	value := manifest.Manifest{
-		SchemaVersion: manifest.CurrentSchemaVersion, Name: identity, Version: version,
+		SchemaVersion: manifest.SchemaVersionV1, Name: identity, Version: version,
 		Source: manifest.Source{TesslIdentity: identity},
 	}
 	pluginContent, err := fs.ReadFile(packageFS, pluginManifestRel)

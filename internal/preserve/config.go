@@ -75,11 +75,26 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 			return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, err.Error())
 		}
 	}
+	retained := make(map[string]*configLocation, len(request.Target.Retained))
+	for _, entry := range request.Target.Retained {
+		key := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
+		location, ok := previous[key]
+		if !ok {
+			return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, "missing retained config entry")
+		}
+		retained[key] = location
+		delete(previous, key)
+	}
 	candidate, rawByIdentity, err := document.apply(request.Desired, previous)
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
 
+	if len(retained) != 0 {
+		if err := verifyRetainedConfig(request, candidate, retained); err != nil {
+			return adapter.SharedCompilation{}, err
+		}
+	}
 	unmanaged := document.unmanagedFragments(previous, request.Desired)
 	managedIntact := true
 	if request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
@@ -119,7 +134,7 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	sort.Slice(managed, func(left, right int) bool { return managed[left].Identity < managed[right].Identity })
 
 	action := realize.ActionEnsure
-	if len(request.Desired) == 0 && request.Target.Previous != nil {
+	if len(request.Desired) == 0 && len(retained) == 0 && request.Target.Previous != nil {
 		action = realize.ActionRemove
 	}
 	proof := adapter.PreservationProof{ManagedIntact: managedIntact, PreservedContent: cloneFragments(proofFragments)}
@@ -144,6 +159,25 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 		}}
 	}
 	return compilation, nil
+}
+
+func verifyRetainedConfig(request adapter.ConfigCompileRequest, candidate []byte, retained map[string]*configLocation) error {
+	target := request.Target
+	target.Previous = &realize.Target{Entries: target.Retained}
+	document, err := parseConfigDocument(request.Format, target.Path, candidate, false)
+	if err != nil {
+		return err
+	}
+	after, err := bindConfigOwnership(target, request.Format, document.locations(), nil)
+	if err != nil {
+		return err
+	}
+	for key, before := range retained {
+		if !bytes.Equal(before.raw, after[key].raw) {
+			return conflict(CodeConfigConflict, target.Path, "removal would change a retained config entry")
+		}
+	}
+	return nil
 }
 
 func validateDesiredConfig(path string, format adapter.ConfigFormat, desired []adapter.ConfigEntry) error {

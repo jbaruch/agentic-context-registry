@@ -230,7 +230,8 @@ func npmManifest(root, source string, identity npmIdentity) (manifest.Manifest, 
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("npm package must contain skills/<id>/SKILL.md: %w", diagnostic.PathCause(err))
 	}
-	value := manifest.Manifest{SchemaVersion: manifest.CurrentSchemaVersion, Name: source, Version: identity.Version}
+	// The synthesized descriptor is part of the existing npm lock digest.
+	value := manifest.Manifest{SchemaVersion: manifest.SchemaVersionV1, Name: source, Version: identity.Version}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			value.Artifacts.Skills = append(value.Artifacts.Skills, manifest.SkillArtifact{ID: entry.Name(), Path: path.Join("skills", entry.Name())})

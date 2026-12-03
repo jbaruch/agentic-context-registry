@@ -36,7 +36,8 @@ func TestEffectiveSetFieldCoverageIsExhaustive(t *testing.T) {
 	assertFields("EffectiveItem", EffectiveItem{}, "EffectiveKey", "Digest", "Activation", "Event", "Lossy", "Natives")
 	// These are the complete declared ACR artifact surfaces. ID/path feed the
 	// effective key and digest; activation/event/args feed their normalized
-	// fields or digest. Standalone scripts are supporting payload, not a Tessl
+	// fields or digest.
+	// Standalone scripts are supporting payload, not a Tessl
 	// configuration item, but their bytes are included when a hook names them.
 	assertFields("RuleArtifact", manifest.RuleArtifact{}, "ID", "Path", "Activation")
 	assertFields("RuleActivation", manifest.RuleActivation{}, "Mode", "Paths")
@@ -69,6 +70,32 @@ func TestWrapperDifferenceIsNotEffectiveDiff(t *testing.T) {
 	}
 	if diffs := CompareEffective(tessl, acr); len(diffs) != 0 {
 		t.Fatalf("wrapper-only differences = %#v, want none", diffs)
+	}
+}
+
+func TestOSAllowlistDoesNotChangeEffectiveHookIdentity(t *testing.T) {
+	t.Parallel()
+	pkg := adapter.Package{
+		Source: "github:example/pkg",
+		Root: fstest.MapFS{
+			"hooks/start.sh": {Data: []byte("same hook bytes\n")},
+		},
+		Manifest: manifest.Manifest{SchemaVersion: manifest.SchemaVersionV1, Artifacts: manifest.Artifacts{
+			Hooks: []manifest.HookArtifact{{ID: "start", Path: "hooks/start.sh", Event: manifest.HookSessionStart, Args: []string{"--check"}}},
+		}},
+	}
+	legacy, err := FromPackage("example/pkg", pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg.Manifest.SchemaVersion = manifest.CurrentSchemaVersion
+	pkg.Manifest.OS = []string{"darwin", "linux"}
+	restricted, err := FromPackage("example/pkg", pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := CompareEffective(legacy, restricted); len(diff) != 0 {
+		t.Fatalf("v2 OS allowlist changed the effective hook: %#v", diff)
 	}
 }
 

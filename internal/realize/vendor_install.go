@@ -26,7 +26,7 @@ type VendorTreeInstall struct {
 	Files []VendorTreeFile
 }
 
-// VendorTreeChanges are the package directory changes in a migration apply.
+// VendorTreeChanges are package directory changes in an ownership transaction.
 type VendorTreeChanges struct {
 	Installs    []VendorTreeInstall
 	Retirements []VendorTreeRetirement
@@ -102,13 +102,20 @@ func fingerprintVendorTree(root *os.Root, filename string, sync bool, expected *
 	if expected != nil && !isPrivateVendorDirectory(info.Mode()) {
 		return "", errLegacyVendorMismatch
 	}
-	device, inode, known := filesystemIdentity(info)
-	if !known || !info.IsDir() {
+	if !info.IsDir() {
 		return "", fmt.Errorf("vendor tree %q must be an identifiable directory", filename)
 	}
 	var tree VendorTreeRemovalPlan
 	if err := walkVendorRemovalTree(root, filename, &tree, expected); err != nil {
 		return "", err
+	}
+	return hashVendorTreeSnapshot(root, filename, info, tree, sync)
+}
+
+func hashVendorTreeSnapshot(root *os.Root, filename string, info fs.FileInfo, tree VendorTreeRemovalPlan, sync bool) (string, error) {
+	device, inode, known := filesystemIdentity(info)
+	if !known {
+		return "", fmt.Errorf("vendor tree %q must be an identifiable directory", filename)
 	}
 	var signature bytes.Buffer
 	fmt.Fprintf(&signature, "%d %d\n", device, inode)

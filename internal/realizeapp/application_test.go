@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -604,6 +605,40 @@ func TestApplicationDryRunAndConflictExitContracts(t *testing.T) {
 	stdout, stderr, exitCode = runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
 	if exitCode != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) {
 		t.Fatalf("conflict exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+}
+
+func TestApplicationRefusesPackageForOtherOS(t *testing.T) {
+	t.Parallel()
+
+	projectRoot, packageRoot, state, value := realizationFixture(t)
+	value.SchemaVersion = manifest.CurrentSchemaVersion
+	value.OS = []string{"windows"}
+	value.Artifacts.Hooks = []manifest.HookArtifact{{
+		ID: "stop", Event: manifest.HookStop, Path: "hooks/stop.sh",
+	}}
+	writeFixture(t, filepath.Join(packageRoot, "hooks", "stop.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	if err := dependency.WriteState(projectRoot, state); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
+	var result struct {
+		OK    bool
+		Error struct{ Code, Field, Message, Remedy string }
+	}
+	if err := json.Unmarshal([]byte(stderr), &result); err != nil {
+		t.Fatalf("decode realize refusal %q: %v", stderr, err)
+	}
+	refusal := result.Error
+	if exitCode != cli.ExitConflict || stdout != "" || result.OK || refusal.Code != "incompatible_package" ||
+		refusal.Field != "os" || refusal.Remedy == "" ||
+		!strings.Contains(refusal.Message, state.Lock.Dependencies[0].Source) ||
+		!strings.Contains(refusal.Message, runtime.GOOS) {
+		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q, want a structured compatibility refusal", exitCode, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(projectRoot, ".cursor", "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("realize created hooks.json or stat failed: %v", err)
 	}
 }
 

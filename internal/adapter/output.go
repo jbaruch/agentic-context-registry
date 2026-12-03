@@ -131,9 +131,11 @@ type TargetOptions struct {
 // and Force are coordinator/user options compileOutputs sets from its own
 // caller-facing surface (TargetOptions), never from adapter-supplied data.
 type SharedTarget struct {
-	Path             string
-	Observed         *ObservedFile
-	Previous         *realize.Target
+	Path     string
+	Observed *ObservedFile
+	Previous *realize.Target
+	// Retained keeps these previous contributions verbatim during removal.
+	Retained         []realize.Entry
 	ExplicitDemotion bool
 	Force            bool
 }

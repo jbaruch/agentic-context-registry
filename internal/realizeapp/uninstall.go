@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -139,7 +141,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, befor
 	if dryRun {
 		mode = realize.ModeDryRun
 	}
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, true, nil, nil)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, true, nil, nil, &uninstallRecovery{source: source, vendor: vendorRemoval})
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
@@ -149,8 +151,81 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, befor
 	}
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()
+	if realized.vendorJournaled {
+		return result, nil
+	}
 	// The engine's finalizer already settled the pruned state.
 	return result, service.applyVendorRemoval(ctx, root, state, agents, vendorRemoval, dryRun, realized)
+}
+
+// uninstallRecovery permits removal without rendering when a locked survivor
+// cannot run on the current OS. It does not waive materialization failures.
+type uninstallRecovery struct {
+	source string
+	vendor *realize.VendorTreeRemovalPlan
+}
+
+func removedEntry(entry realize.Entry, source string) bool {
+	return entry.Source == source &&
+		!(entry.Source == freshness.Source && entry.ArtifactID == freshness.ArtifactID && entry.SourcePath == freshness.SourcePath)
+}
+
+func scopeUninstallRecovery(scoped, carried, applied, appliedCarried realize.Ledger, source string) (realize.Ledger, realize.Ledger, realize.Ledger) {
+	affected := realize.Ledger{SchemaVersion: scoped.SchemaVersion}
+	keep := make(map[string]bool, len(scoped.Targets))
+	for _, target := range scoped.Targets {
+		if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source) }) {
+			affected.Targets = append(affected.Targets, target)
+		} else {
+			keep[target.Path] = true
+			carried.Targets = append(carried.Targets, target)
+		}
+	}
+	for _, target := range applied.Targets {
+		if keep[target.Path] {
+			appliedCarried.Targets = append(appliedCarried.Targets, target)
+		}
+	}
+	return affected, carried, appliedCarried
+}
+
+func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affected realize.Ledger, source string) ([]realize.Intent, []adapter.Notice, error) {
+	compiler := preserve.NewCompiler()
+	var roots []string
+	for _, target := range affected.Targets {
+		if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.ArtifactKind == realize.ArtifactManagedBlock }) {
+			roots = append(roots, target.Path)
+		}
+	}
+	if len(roots) != 0 {
+		graph, err := compiler.DiscoverIncludeGraph(snapshot, roots)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := graph.ValidateSelected(roots); err != nil {
+			return nil, nil, err
+		}
+	}
+	options := priorConfigOptions(affected)
+	var intents []realize.Intent
+	var notices []adapter.Notice
+	for _, target := range affected.Targets {
+		var retained []realize.Entry
+		for _, entry := range target.Entries {
+			if !removedEntry(entry, source) {
+				retained = append(retained, entry)
+			}
+		}
+		intent, targetNotices, err := adapter.CompilePackageRemoval(ctx, snapshot, compiler, target, retained, options[target.Path])
+		if err != nil {
+			return nil, nil, err
+		}
+		if intent != nil {
+			intents = append(intents, *intent)
+		}
+		notices = append(notices, targetNotices...)
+	}
+	return intents, notices, nil
 }
 
 func (service *Service) applyVendorRemoval(ctx context.Context, root *os.Root, state dependency.State, agents []string, plan *realize.VendorTreeRemovalPlan, dryRun bool, forward Result) error {

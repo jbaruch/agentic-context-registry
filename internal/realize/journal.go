@@ -41,6 +41,9 @@ const (
 	vendorCleanupJournalSchemaVersion = 4
 	// Version 5 adds last-applied receipt rollback proof to cleanup journals.
 	appliedRollbackJournalSchemaVersion = 5
+	// Version 6 is reserved for originalRemoval evidence in Windows file journals.
+	// Version 7 binds cleanup to a retained lock and a declaration change.
+	retainedLockJournalSchemaVersion = 7
 )
 
 var (
@@ -152,10 +155,16 @@ type journalManifest struct {
 	Entries         []journalEntry          `json:"entries"`
 	Directories     []journalDirectory      `json:"directories,omitempty"`
 	AppliedRollback *journalAppliedRollback `json:"appliedRollback,omitempty"`
+	RetainedLock    *cleanupLockProof       `json:"retainedLock,omitempty"`
 }
 
 func (manifest journalManifest) supportsVendorCleanup() bool {
-	return manifest.SchemaVersion == vendorCleanupJournalSchemaVersion || manifest.SchemaVersion == appliedRollbackJournalSchemaVersion
+	switch manifest.SchemaVersion {
+	case vendorCleanupJournalSchemaVersion, appliedRollbackJournalSchemaVersion, retainedLockJournalSchemaVersion:
+		return true
+	default:
+		return false
+	}
 }
 
 type journalDirectory struct {
@@ -796,19 +805,23 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback}
 		if committed {
 			if !manifest.supportsVendorCleanup() {
-				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4 or 5"))
+				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4, 5, or 7"))
 			}
 			result.Phase = PendingCommittedCleanup
 			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
-				for _, entry := range manifest.Entries {
-					if entry.Path != ".agents/registry.lock" {
-						continue
+				if manifest.RetainedLock != nil {
+					result.committedLockHash = manifest.RetainedLock.Hash
+				} else {
+					for _, entry := range manifest.Entries {
+						if entry.Path != ".agents/registry.lock" {
+							continue
+						}
+						if result.committedLockHash != "" || !entry.AfterExists || !validHash(entry.AfterHash) {
+							result.committedLockHash = ""
+							break
+						}
+						result.committedLockHash = entry.AfterHash
 					}
-					if result.committedLockHash != "" || !entry.AfterExists || !validHash(entry.AfterHash) {
-						result.committedLockHash = ""
-						break
-					}
-					result.committedLockHash = entry.AfterHash
 				}
 			}
 			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching fence, then run 'acr realize' in the owning project with a CLI that supports the recorded journal and fence to finish vendor cleanup"
@@ -1291,7 +1304,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			return err
 		}
 	}
-	id, err := createJournal(ctx, owner, mutations, vendors)
+	id, err := createJournal(ctx, owner, mutations, vendors, plan.retainedCleanupLock)
 	if err != nil {
 		return err
 	}
@@ -1385,7 +1398,9 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			if err != nil {
 				return recoverApplyFailure(owner, id, err)
 			}
-			manifest.SchemaVersion = appliedRollbackJournalSchemaVersion
+			if manifest.RetainedLock == nil {
+				manifest.SchemaVersion = appliedRollbackJournalSchemaVersion
+			}
 			manifest.AppliedRollback = appliedRollback
 			if err := writeRootJournal(journalRoot, manifest); err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("record forward receipt generation: %w", err))
@@ -1423,6 +1438,15 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 		}
 	}
 	if len(vendors.Cleanups) != 0 {
+		if plan.retainedCleanupLock != nil {
+			manifest, err := loadRootJournal(journalRoot, id, id)
+			if err != nil {
+				return recoverApplyFailure(owner, id, err)
+			}
+			if err := requireRetainedCleanupOwnership(projectRoot, manifest); err != nil {
+				return recoverApplyFailure(owner, id, err)
+			}
+		}
 		return commitVendorCleanup(ctx, owner, id)
 	}
 	return retireJournal(owner, id)
@@ -1509,7 +1533,7 @@ func (err *IncompleteRecoveryError) Error() string {
 // transaction conflict still finds it.
 func (err *IncompleteRecoveryError) Unwrap() error { return err.ApplyErr }
 
-func createJournal(ctx context.Context, owner *transactionClaim, mutations []preparedOperation, vendors VendorTreeChanges) (string, error) {
+func createJournal(ctx context.Context, owner *transactionClaim, mutations []preparedOperation, vendors VendorTreeChanges, retainedLock *cleanupLockProof) (string, error) {
 	return owner.publishJournal(ctx, transactionID, func(staging *os.Root, manifest *journalManifest) error {
 		if len(vendors.Installs)+len(vendors.Retirements) != 0 {
 			manifest.SchemaVersion = vendorJournalSchemaVersion
@@ -1566,10 +1590,21 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 			manifest.Entries = append(manifest.Entries, entry)
 		}
 		if len(vendors.Cleanups) != 0 {
-			if !writesOwnership {
+			switch {
+			case retainedLock != nil:
+				manifest.SchemaVersion = retainedLockJournalSchemaVersion
+				manifest.RetainedLock = retainedLock
+				if _, err := manifest.retainedCleanupDeclaration(); err != nil {
+					return err
+				}
+				if err := retainedLock.require(owner.project); err != nil {
+					return err
+				}
+			case writesOwnership:
+				manifest.SchemaVersion = vendorCleanupJournalSchemaVersion
+			default:
 				return errors.New("vendor cleanup requires a registry lock update in the ownership transaction")
 			}
-			manifest.SchemaVersion = vendorCleanupJournalSchemaVersion
 		}
 		return nil
 	})
@@ -1754,25 +1789,36 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("decode journal %s entries: %v", id, err)}
 		}
-	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion, appliedRollbackJournalSchemaVersion:
+	case exclusionJournalSchemaVersion, vendorCleanupJournalSchemaVersion, appliedRollbackJournalSchemaVersion, retainedLockJournalSchemaVersion:
 	default:
 		return journalManifest{}, &UnsupportedJournalVersionError{Version: version}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var manifest journalManifest
-	if version == appliedRollbackJournalSchemaVersion {
+	if version == retainedLockJournalSchemaVersion {
 		err = decoder.Decode(&manifest)
 	} else {
-		// Shadow the newer field so even an explicit null cannot appear in an
-		// older format.
-		legacy := struct {
+		// Shadow newer fields so even explicit nulls cannot appear in an older format.
+		type beforeRetainedLock struct {
 			*journalManifest
-			AppliedRollback json.RawMessage `json:"appliedRollback"`
-		}{journalManifest: &manifest}
-		err = decoder.Decode(&legacy)
-		if err == nil && legacy.AppliedRollback != nil {
-			err = errors.New("appliedRollback requires schemaVersion 5")
+			RetainedLock json.RawMessage `json:"retainedLock"`
+		}
+		older := beforeRetainedLock{journalManifest: &manifest}
+		if version == appliedRollbackJournalSchemaVersion {
+			err = decoder.Decode(&older)
+		} else {
+			legacy := struct {
+				*beforeRetainedLock
+				AppliedRollback json.RawMessage `json:"appliedRollback"`
+			}{beforeRetainedLock: &older}
+			err = decoder.Decode(&legacy)
+			if err == nil && legacy.AppliedRollback != nil {
+				err = errors.New("appliedRollback requires schemaVersion 5 or 7")
+			}
+		}
+		if err == nil && older.RetainedLock != nil {
+			err = errors.New("retainedLock requires schemaVersion 7")
 		}
 	}
 	if err != nil {
@@ -1833,7 +1879,7 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		}
 		if entry.Operation == vendorCleanup {
 			if !cleanupJournal {
-				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "vendor cleanup requires schemaVersion 4 or 5"}
+				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "vendor cleanup requires schemaVersion 4, 5, or 7"}
 			}
 			if validateVendorTreeRoot(entry.Path) != nil || entry.GitExclusion || !entry.BeforeExists || entry.AfterExists || !validHash(entry.BeforeHash) || cleanupTargets[entry.Path] {
 				return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid or duplicate vendor cleanup for %q", entry.Path)}
@@ -1874,7 +1920,12 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 	if cleanupJournal && len(cleanupTargets) == 0 {
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("schemaVersion %d requires vendor cleanup metadata", version)}
 	}
-	if version == appliedRollbackJournalSchemaVersion {
+	if version == retainedLockJournalSchemaVersion {
+		if _, err := manifest.retainedCleanupDeclaration(); err != nil {
+			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: err.Error()}
+		}
+	}
+	if version == appliedRollbackJournalSchemaVersion || manifest.AppliedRollback != nil {
 		proof := manifest.AppliedRollback
 		if proof == nil || proof.Forward.Inode == 0 || proof.Forward.Ctime == 0 || len(proof.Targets) == 0 ||
 			!slices.ContainsFunc(manifest.Entries, func(entry journalEntry) bool {

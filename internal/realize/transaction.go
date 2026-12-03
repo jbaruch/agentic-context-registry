@@ -114,6 +114,12 @@ func (engine *Engine) RunRootStateFiles(ctx context.Context, root *os.Root, curr
 	return engine.runRoot(ctx, root, nil, current, applied, intents, mode, nil, finalize, nil, retained...)
 }
 
+// ApplyRootStateFilesWithVendorTrees binds the vendor changes to the same
+// opened checkout as the state and native targets.
+func (engine *Engine) ApplyRootStateFilesWithVendorTrees(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, finalize StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (Plan, error) {
+	return engine.runRoot(ctx, root, nil, current, applied, intents, ModeApply, nil, finalize, planVendors, retained...)
+}
+
 // ApplyClaimed uses the same live project and claim that guarded authorized
 // recovery and the construction of the apply inputs. A fully converged plan
 // needs no journal claim.
@@ -146,7 +152,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return plan, conflictError(plan)
 		}
 		if stateFinalizer != nil {
-			if err := appendStateOperations(root, &plan, stateFinalizer, nil); err != nil {
+			if err := appendStateOperations(root, &plan, stateFinalizer, nil, false); err != nil {
 				return plan, err
 			}
 		}
@@ -180,7 +186,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return plan, vendors, conflictError(plan)
 		}
 		if stateFinalizer != nil {
-			if err := appendStateOperations(root, &plan, stateFinalizer, claim); err != nil {
+			if err := appendStateOperations(root, &plan, stateFinalizer, claim, len(vendors.Cleanups) != 0); err != nil {
 				return plan, vendors, err
 			}
 		}
@@ -263,7 +269,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	return plan, nil
 }
 
-func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, claim *transactionClaim) error {
+func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, claim *transactionClaim, bindCleanupLock bool) error {
 	nativeChanges := plan.HasChanges()
 	files, err := finalize(plan.NextLedger)
 	if err != nil {
@@ -323,6 +329,9 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 		}
 		afterHash := contentHash(state.Content)
 		if state.AfterApply == nil && snapshot.exists && snapshot.hash == afterHash && uint32(snapshot.mode.Perm()) == state.Mode {
+			if bindCleanupLock && state.Path == ".agents/registry.lock" {
+				plan.retainedCleanupLock = &cleanupLockProof{Hash: afterHash, Mode: state.Mode}
+			}
 			continue
 		}
 		kind := OperationCreate
