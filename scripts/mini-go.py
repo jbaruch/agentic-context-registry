@@ -143,6 +143,16 @@ def run_go(pool: Path, command: str, chdir: list[str], args: list[str], cold: bo
         os.execvp("go", ["go", command, *chdir, "-p", "4", *args])
 
 
+def read_capture(fd: int, size: int) -> str:
+    data = bytearray()
+    while len(data) < size:
+        chunk = os.pread(fd, min(size - len(data), 64 * 1024), len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data.decode("utf-8", errors="replace")
+
+
 def run_json(command: list[str]) -> int:
     # Capture outside the lease so mini-job and Go retain their existing exec
     # and lock lifetimes. Regular files don't wait for a detached writer's EOF.
@@ -174,10 +184,13 @@ def run_json(command: list[str]) -> int:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
         exit_code = status if status >= 0 else 128 - status
-        stdout.seek(0)
-        stderr.seek(0)
-        output = stdout.read().decode("utf-8", errors="replace")
-        diagnostic = stderr.read().decode("utf-8", errors="replace")
+        # Snapshot both lengths before reading. A remaining writer can append
+        # to either file, and pread leaves its shared file offset untouched.
+        stdout_fd, stderr_fd = stdout.fileno(), stderr.fileno()
+        stdout_size = os.fstat(stdout_fd).st_size
+        stderr_size = os.fstat(stderr_fd).st_size
+        output = read_capture(stdout_fd, stdout_size)
+        diagnostic = read_capture(stderr_fd, stderr_size)
         if exit_code:
             print(
                 diagnostic or f"mini-go: exited {exit_code}; inspect the JSON stdout field for Go output.",

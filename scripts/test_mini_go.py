@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from typing import BinaryIO
 import unittest
 from unittest.mock import patch
 
@@ -66,6 +67,46 @@ def install_fake_go(root: Path) -> None:
 
 
 class MiniGoTest(unittest.TestCase):
+    def test_json_capture_preserves_shared_offset_and_bounds_late_output(self) -> None:
+        diagnostic = b"fixture diagnostic\n"
+        late = b"late output\n"
+        stderr_fd = -1
+        pread = os.pread
+
+        def read(fd: int, size: int, offset: int) -> bytes:
+            if fd != stderr_fd:
+                # Model a writer sharing the open file offset while stdout is read.
+                self.assertEqual(os.lseek(stderr_fd, 0, os.SEEK_CUR), len(diagnostic))
+                os.write(stderr_fd, late)
+            result = pread(fd, size, offset)
+            self.assertEqual(os.lseek(stderr_fd, 0, os.SEEK_CUR), len(diagnostic + late))
+            return result
+
+        run_json = runpy.run_path(str(ENTRY))["run_json"]
+        with ExitStack() as stack:
+            launch = stack.enter_context(patch("subprocess.Popen"))
+            job = launch.return_value.__enter__.return_value
+
+            def wait() -> int:
+                nonlocal stderr_fd
+                stdout_file: BinaryIO = launch.call_args.kwargs["stdout"]
+                stderr_file: BinaryIO = launch.call_args.kwargs["stderr"]
+                os.write(stdout_file.fileno(), b"fixture output\n")
+                stderr_fd = stderr_file.fileno()
+                os.write(stderr_fd, diagnostic)
+                return 23
+
+            job.wait.side_effect = wait
+            reads = stack.enter_context(patch("os.pread", side_effect=read))
+            stdout = stack.enter_context(redirect_stdout(io.StringIO()))
+            stderr = stack.enter_context(redirect_stderr(io.StringIO()))
+            self.assertEqual(run_json(["inert fixture"]), 23)
+        self.assertTrue(reads.called)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "exit_code": 23, "stdout": "fixture output\n", "stderr": diagnostic.decode(),
+        })
+        self.assertEqual(stderr.getvalue(), diagnostic.decode())
+
     def test_json_result_keeps_status_and_streams_separate(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             helper = Path(directory) / "mini-job"
