@@ -84,7 +84,7 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		`test -z "$(gofmt -l .)"`,
 		"go vet ./...",
 		// The same package budget as checks.yml; the default ten minutes killed v0.3.0's gate.
-		"go test -race -timeout=30m ./...",
+		"go test -race -timeout=45m ./...",
 		"go build ./cmd/acr",
 		"go mod verify",
 	} {
@@ -563,7 +563,7 @@ case "$*" in
    printf 'vet\n' >> "$TEST_LOG"
    if [[ "$TEST_FAILURE" == vet-failure ]]; then exit 21; fi
    ;;
- 'test -race -timeout=30m ./...') printf 'test\n' >> "$TEST_LOG" ;;
+ 'test -race -timeout=45m ./...') printf 'test\n' >> "$TEST_LOG" ;;
  'build ./cmd/acr') printf 'build\n' >> "$TEST_LOG" ;;
  'mod verify') printf 'modules\n' >> "$TEST_LOG" ;;
  *) echo "unexpected Go command: $*" >&2; exit 1 ;;
