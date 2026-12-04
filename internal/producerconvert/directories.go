@@ -67,7 +67,7 @@ func skillInventoryError(root, action string, err error) error {
 // Name a single skill's complete tree or a materialized subdirectory. An
 // overlapping skill makes both the shared tree and an aggregate ambiguous,
 // even if byte-for-byte copies of some files would exist under both mounts.
-func (r directoryReferences) resolve(stem string) (relative, skillRoot, problem string) {
+func (r directoryReferences) resolve(stem string, isLiteralDirectory func(string) bool) (relative, skillRoot, problem string) {
 	if stem == strings.TrimSuffix(r.installed, "/") {
 		return "", "", "Tessl package-wide installation root has no single skill destination"
 	}
@@ -75,15 +75,15 @@ func (r directoryReferences) resolve(stem string) (relative, skillRoot, problem 
 	if !owned {
 		return "", "", "Tessl mount operand does not name the selected package's exact installation path"
 	}
-	skillRoot, problem = r.retainedDirectoryOwner(relative)
+	skillRoot, problem = r.retainedDirectoryOwner(relative, isLiteralDirectory)
 	if problem != "" {
 		return "", "", "Tessl " + problem
 	}
 	return relative, skillRoot, ""
 }
 
-func (r directoryReferences) retainedDirectoryOwner(relative string) (skillRoot, problem string) {
-	if !literalDirectory(relative) || runtimeSemanticOperation([]byte(relative)) {
+func (r directoryReferences) retainedDirectoryOwner(relative string, isLiteralDirectory func(string) bool) (skillRoot, problem string) {
+	if !isLiteralDirectory(relative) || runtimeSemanticOperation([]byte(relative)) {
 		return "", "directory operand is not a supported static path"
 	}
 	for _, skill := range r.skills {
@@ -111,10 +111,17 @@ func (r directoryReferences) retainedDirectoryOwner(relative string) (skillRoot,
 }
 
 var staticDirectoryPath = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// Spaces are literal in quoted Pyright directories. Keep glob syntax unchanged.
+var pyrightDirectoryPath = regexp.MustCompile(`^[A-Za-z0-9 ._/-]+$`)
 var pyrightGlobPath = regexp.MustCompile(`^[A-Za-z0-9._/*?-]+$`)
 
 func literalDirectory(value string) bool {
 	return value != "." && fs.ValidPath(value) && staticDirectoryPath.MatchString(value)
+}
+
+func pyrightLiteralDirectory(value string) bool {
+	return value != "." && fs.ValidPath(value) && pyrightDirectoryPath.MatchString(value)
 }
 
 // Split before the first glob component, leaving the suffix opaque to the
@@ -128,7 +135,7 @@ func directoryStem(value string) (stem string, valid bool) {
 		}
 		literal = value[:slash]
 	}
-	return literal, literalDirectory(literal)
+	return literal, pyrightLiteralDirectory(literal)
 }
 
 type operandEdit struct {
@@ -303,7 +310,7 @@ func (r directoryReferences) pyrightSelectors(data []byte, roots []string) (edit
 				if literalMount {
 					reason = "Tessl " + field + " operand is not a static directory with a supported glob suffix"
 					if validStem && !runtimeSemanticOperation([]byte(local)) {
-						_, _, reason = r.resolve(stem)
+						_, _, reason = r.resolve(stem, pyrightLiteralDirectory)
 					}
 				}
 				if reason != "" {
@@ -386,7 +393,7 @@ func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles
 	if _, file := inlineFiles[value]; file {
 		return "", kind + " also names a declared file"
 	}
-	if _, reason := r.retainedDirectoryOwner(relative); reason != "" {
+	if _, reason := r.retainedDirectoryOwner(relative, literalDirectory); reason != "" {
 		return "", reason
 	}
 	if _, published := slices.BinarySearch(r.published, relative+"/SKILL.md"); !published {
@@ -514,7 +521,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 		}
 		local := strings.TrimPrefix(value, "./")
 		if relative == "" {
-			relative, skillRoot, reason = r.resolve(strings.TrimSuffix(local, "/"))
+			relative, skillRoot, reason = r.resolve(strings.TrimSuffix(local, "/"), literalDirectory)
 		}
 		if reason != "" {
 			problem = addDirectoryProblem(problem, reason, span)

@@ -728,7 +728,7 @@ func pythonEmbeddedMount(data string, base int, token pythonToken, problem *sour
 
 func (r directoryReferences) fixtureDirectoryEdit(value string, span sourceSpan) (operandEdit, string) {
 	local := strings.TrimPrefix(value, "./")
-	relative, skillRoot, reason := r.resolve(strings.TrimSuffix(local, "/"))
+	relative, skillRoot, reason := r.resolve(strings.TrimSuffix(local, "/"), literalDirectory)
 	if reason != "" {
 		return operandEdit{}, reason
 	}
