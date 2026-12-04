@@ -639,8 +639,8 @@ func TestUninstallPreservesBytecodeAfterManagedSkillFilesAreMissing(t *testing.T
 			}
 		}
 	}
-	// No cache or parent removal is authorized, even when the retired root
-	// cannot be written after all managed files have already gone missing.
+	// The read-only roots must retain the caches and their ancestors.
+	// Optional cleanup of other owned parents can report a permission notice.
 	for _, root := range roots {
 		filename := filepath.Join(projectRoot, filepath.FromSlash(root))
 		if err := os.Chmod(filename, 0o555); err != nil {
@@ -662,8 +662,15 @@ func TestUninstallPreservesBytecodeAfterManagedSkillFilesAreMissing(t *testing.T
 	}
 	assertCaches()
 	stdout, stderr, code = runCLI(t, application, "uninstall", firstSource, "--project", projectRoot)
-	if code != cli.ExitSuccess || stderr != "" {
+	if code != cli.ExitSuccess {
 		t.Fatalf("uninstall = %d, %q, %q", code, stdout, stderr)
+	}
+	if stderr != "" {
+		for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
+			if !strings.HasPrefix(line, "directory_cleanup_skipped: ") {
+				t.Fatalf("unexpected uninstall diagnostic: %q", line)
+			}
+		}
 	}
 	for _, root := range roots {
 		assertRetiredSkill(t, projectRoot, root)

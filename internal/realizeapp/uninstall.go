@@ -108,16 +108,22 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 		}
 	}
 	removal := uninstallRecovery{source: source}
+	var result UninstallResult
 	if localSource && !dryRun {
-		var result UninstallResult
-		err := dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
+		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
 			var runErr error
-			result, runErr = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, removal)
+			result, runErr = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, &removal)
 			return runErr
 		})
-		return result, err
+	} else {
+		result, err = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, &removal)
 	}
-	return service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, removal)
+	if err == nil && !dryRun {
+		for _, note := range removal.cleanup.Prune(project) {
+			result.Notices = append(result.Notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
+		}
+	}
+	return result, err
 }
 
 func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme) (bool, error) {
@@ -155,7 +161,7 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 	return project.Recover(ctx)
 }
 
-func (service *Service) uninstallState(ctx context.Context, root *os.Root, project *realize.ProjectClaim, before []realize.StateFile, dryRun bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency, removal uninstallRecovery) (UninstallResult, error) {
+func (service *Service) uninstallState(ctx context.Context, root *os.Root, project *realize.ProjectClaim, before []realize.StateFile, dryRun bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency, removal *uninstallRecovery) (UninstallResult, error) {
 	source := removal.source
 	var vendorRemoval *realize.VendorTreeRemovalPlan
 	if scheme == dependency.SchemeVendor {
@@ -207,7 +213,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		mode = realize.ModeDryRun
 	}
 	removal.vendor = vendorRemoval
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, &removal)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, removal)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
@@ -223,8 +229,9 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 // uninstallRecovery permits removal without rendering when a locked survivor
 // cannot run on the current OS. It does not waive materialization failures.
 type uninstallRecovery struct {
-	source string
-	vendor *realize.VendorTreeRemovalPlan
+	source  string
+	vendor  *realize.VendorTreeRemovalPlan
+	cleanup realize.DirectoryCleanup
 }
 
 func removedEntry(entry realize.Entry, source string) bool {
