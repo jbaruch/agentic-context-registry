@@ -547,8 +547,9 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	// The static census includes the legacy exclusion and unsupported receipt
 	// notices, the package archive cache notice, the tracked realization codes,
 	// the producer input, public skill hold, missing selected skill, and v2
-	// manifest compatibility refusals, and the retained-incompatible uninstall notice.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 95 || len(baseline.Codes["notice"]) != 20 || len(baseline.Diagnostics) != 0 {
+	// manifest compatibility refusals, and the uninstall notices for retained
+	// incompatible packages and skipped directory cleanup.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 95 || len(baseline.Codes["notice"]) != 21 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
 	for _, code := range []string{"hold_unsupported", "tracked_realization_unverified", "unsupported_adapter_capability", "invalid_plugin_manifest", "package_directory_not_found", "incompatible_package", "invalid_os", "artifact_not_in_package"} {
@@ -556,7 +557,7 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 			t.Errorf("missing refusal %s", code)
 		}
 	}
-	for _, code := range []string{"adapter_hook_skipped", "ambiguous_legacy_git_exclusion", "package_archive_cache_unavailable", "stage_tracked_realization", "stale_transaction_staging", "uninstall_retained_incompatible", "unsupported_git_exclusion_receipt_version"} {
+	for _, code := range []string{"adapter_hook_skipped", "ambiguous_legacy_git_exclusion", "directory_cleanup_skipped", "package_archive_cache_unavailable", "stage_tracked_realization", "stale_transaction_staging", "uninstall_retained_incompatible", "unsupported_git_exclusion_receipt_version"} {
 		if !slices.Contains(baseline.Codes["notice"], code) {
 			t.Errorf("missing notice %s", code)
 		}

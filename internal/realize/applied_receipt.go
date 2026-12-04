@@ -11,10 +11,11 @@ import (
 // AppliedReceipt belongs to this service, not the dependency lock. It records
 // what this checkout applied before Git can replace the committed ledger.
 type AppliedReceipt struct {
-	SchemaVersion int              `json:"schema_version"`
-	Ledger        Ledger           `json:"ledger"`
-	Checkout      checkoutIdentity `json:"checkout"`
-	Files         []appliedFile    `json:"files"`
+	SchemaVersion int                `json:"schema_version"`
+	Ledger        Ledger             `json:"ledger"`
+	Checkout      checkoutIdentity   `json:"checkout"`
+	Files         []appliedFile      `json:"files"`
+	Directories   []directoryBinding `json:"directories,omitempty"`
 }
 
 type checkoutIdentity struct {
@@ -47,7 +48,16 @@ func DecodeAppliedReceipt(data []byte) (Ledger, error) {
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return Ledger{}, err
 	}
-	if receipt.SchemaVersion != 2 {
+	switch receipt.SchemaVersion {
+	case 2:
+		if receipt.Directories != nil {
+			return Ledger{}, fmt.Errorf("version 2 receipts cannot contain directory bindings")
+		}
+	case 3:
+		if !validDirectoryBindings(receipt.Directories) {
+			return Ledger{}, fmt.Errorf("invalid or missing receipt directory bindings")
+		}
+	default:
 		return Ledger{}, fmt.Errorf("unsupported or missing schema_version %d", receipt.SchemaVersion)
 	}
 	if err := ValidateLedger(receipt.Ledger); err != nil {
@@ -89,18 +99,20 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 	var fields map[string]string
 	switch shape {
 	case "receipt":
-		fields = map[string]string{"schema_version": "number", "ledger": "ledger", "checkout": "checkout", "files": "files"}
+		fields = map[string]string{"schema_version": "number", "ledger": "ledger", "checkout": "checkout", "files": "files", "directories": "directories"}
 	case "checkout":
 		fields = map[string]string{"device": "number", "inode": "number"}
 	case "file":
 		fields = map[string]string{"path": "string", "device": "number", "inode": "number", "size": "number", "mtime_seconds": "number", "mtime_nanos": "number", "ctime_seconds": "number", "ctime_nanos": "number"}
+	case "directory":
+		fields = map[string]string{"path": "string", "device": "number", "inode": "number", "birth_seconds": "number", "birth_nanos": "number"}
 	case "ledger":
 		fields = map[string]string{"schemaVersion": "number", "targets": "targets"}
 	case "target":
 		fields = map[string]string{"path": "string", "owner": "string", "mode": "number", "ownership": "string", "outputHash": "string", "excluded": "bool", "entries": "entries"}
 	case "entry":
 		fields = map[string]string{"source": "string", "artifactId": "string", "artifactKind": "string", "sourcePath": "string", "adapter": "string", "adapterVersion": "string", "managedHash": "string"}
-	case "targets", "entries", "files":
+	case "targets", "entries", "files", "directories":
 		if token != json.Delim('[') {
 			return fmt.Errorf("%s must be an array", shape)
 		}
@@ -109,6 +121,8 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 			item = "entry"
 		} else if shape == "files" {
 			item = "file"
+		} else if shape == "directories" {
+			item = "directory"
 		}
 		for decoder.More() {
 			if err := walkApplied(decoder, item); err != nil {
@@ -155,7 +169,7 @@ func walkApplied(decoder *json.Decoder, shape string) error {
 		return err
 	}
 	for name := range fields {
-		optional := (shape == "ledger" && name == "targets") || (shape == "target" && (name == "owner" || name == "excluded"))
+		optional := (shape == "receipt" && name == "directories") || (shape == "ledger" && name == "targets") || (shape == "target" && (name == "owner" || name == "excluded"))
 		if !optional && !seen[name] {
 			return fmt.Errorf("missing %s key %q", shape, name)
 		}
@@ -218,9 +232,16 @@ func statAppliedFile(root *os.Root, name string) (appliedFile, bool) {
 
 // EncodeAppliedReceipt records the current bindings for matching generated targets.
 func EncodeAppliedReceipt(root *os.Root, ledger Ledger) ([]byte, error) {
+	return encodeAppliedReceipt(root, ledger, nil)
+}
+
+func encodeAppliedReceipt(root *os.Root, ledger Ledger, directories []directoryBinding) ([]byte, error) {
 	checkout, available := appliedCheckout(root)
 	receipt := AppliedReceipt{SchemaVersion: 2, Checkout: checkout, Files: []appliedFile{}}
 	if available {
+		if len(directories) != 0 {
+			receipt.SchemaVersion, receipt.Directories = 3, directories
+		}
 		for _, target := range ledger.Targets {
 			before, ok := statAppliedFile(root, target.Path)
 			if !ok {

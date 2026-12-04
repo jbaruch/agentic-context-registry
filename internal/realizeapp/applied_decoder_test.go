@@ -61,8 +61,8 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 		"boolean-as-string": func(t *testing.T, data []byte) []byte {
 			return replaceAppliedField(t, data, "excluded", `"true"`)
 		},
-		"duplicate-version-99-then-1": func(_ *testing.T, data []byte) []byte {
-			return bytes.Replace(data, []byte(`"schema_version":2`), []byte(`"schema_version":99,"schema_version":2`), 1)
+		"duplicate-version-99-then-valid": func(_ *testing.T, data []byte) []byte {
+			return bytes.Replace(data, []byte(`"schema_version":`), []byte(`"schema_version":99,"schema_version":`), 1)
 		},
 		"duplicate-ledger-object-then-null": func(_ *testing.T, data []byte) []byte {
 			return append(append([]byte(nil), data[:len(data)-1]...), []byte(`,"ledger":null}`)...)
@@ -150,7 +150,10 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 			if err := json.Compact(&compact, readFile(t, filepath.Join(a, appliedPath))); err != nil {
 				t.Fatal(err)
 			}
-			bad := corrupt(t, compact.Bytes())
+			bad := corrupt(t, bytes.Clone(compact.Bytes()))
+			if bytes.Equal(bad, compact.Bytes()) {
+				t.Fatal("mutation did not change the fixture")
+			}
 			if _, err := realize.DecodeAppliedReceipt(bad); err == nil {
 				t.Fatalf("decoder accepted %s", name)
 			}

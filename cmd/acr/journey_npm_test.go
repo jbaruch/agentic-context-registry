@@ -318,16 +318,15 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 			return
 		}
 		var receipt struct {
-			Version int `json:"schema_version"`
-			Ledger  struct {
+			Ledger struct {
 				Version int `json:"schemaVersion"`
 			} `json:"ledger"`
 		}
 		if err := json.Unmarshal([]byte(readProjectFile(t, project, ".agents/.acr-applied.json")), &receipt); err != nil {
 			t.Fatal(err)
 		}
-		if receipt.Version != 2 || receipt.Ledger.Version != wantLedger {
-			t.Fatalf("receipt versions = %d/%d, want 2/%d", receipt.Version, receipt.Ledger.Version, wantLedger)
+		if receipt.Ledger.Version != wantLedger {
+			t.Fatalf("receipt ledger version = %d, want %d", receipt.Ledger.Version, wantLedger)
 		}
 	}
 	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)

@@ -62,7 +62,7 @@ var (
 	rootedJournalDirectorySync                        = (*os.File).Sync
 	rootedJournalFileWriter                           = writeFileAtomic
 	transactionWriter          operationWriter        = writeOperation
-	transactionParents         parentDirectoryCreator = ensureParentDirectories
+	transactionParents         parentDirectoryCreator = ensureTransactionParents
 )
 
 // PendingTransactionPhase identifies the recovery path recorded by a validated journal.
@@ -1288,6 +1288,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 	}
 	projectRoot, claim := owner.project, &owner.exclusion
 	var mutations []preparedOperation
+	captureDirectories := false
 	for _, operation := range plan.Operations {
 		if operation.Kind == OperationPreserve {
 			continue
@@ -1329,6 +1330,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 		}
 		if operation.afterApply != nil || (!operation.remove && needsWrite(snapshot, operation)) || (operation.remove && snapshot.exists) {
 			mutations = append(mutations, preparedOperation{operation: operation, root: root, path: target, snapshot: snapshot})
+			captureDirectories = captureDirectories || (operation.Path == appliedReceiptPath && operation.afterApply != nil)
 		}
 	}
 	for _, vendor := range vendors.Retirements {
@@ -1371,7 +1373,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			return recoverApplyFailure(owner, id, err)
 		}
 		prepared := preparedOperation{operation: Operation{Path: vendor.Path}, root: projectRoot, path: vendor.Path}
-		created, err := transactionParents(projectRoot, vendor.Path)
+		created, err := transactionParents(projectRoot, vendor.Path, false)
 		if err != nil {
 			return recoverApplyFailure(owner, id, fmt.Errorf("create vendor parents for %q: %w", vendor.Path, err))
 		}
@@ -1389,12 +1391,13 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 		}
 		transactionRenameHook(vendor.Path)
 	}
+	var createdDirectories []directoryBinding
 	for _, prepared := range mutations {
 		if err := owner.verifyProject(); err != nil {
 			return recoverApplyFailure(owner, id, err)
 		}
 		if prepared.operation.afterApply != nil {
-			content, err := prepared.operation.afterApply(projectRoot)
+			content, err := prepared.operation.afterApply(projectRoot, createdDirectories)
 			if err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("capture applied evidence: %w", err))
 			}
@@ -1419,9 +1422,17 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			}
 		}
 		if !prepared.operation.remove {
-			created, err := transactionParents(prepared.root, prepared.path)
+			capture := captureDirectories && !prepared.operation.stateFile && !prepared.operation.GitExclusion && prepared.operation.OwnershipAfter == OwnershipGenerated
+			created, err := transactionParents(prepared.root, prepared.path, capture)
 			if err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("create parents for %s: %w", diagnostic.Token(prepared.operation.Path), err))
+			}
+			if capture {
+				for _, dir := range created {
+					if binding, ok := createdDirectoryBinding(projectRoot, dir); ok {
+						createdDirectories = append(createdDirectories, binding)
+					}
+				}
 			}
 			if err := recordCreatedDirectories(journalRoot, id, prepared, created); err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("record parents for %q: %w", prepared.operation.Path, err))
