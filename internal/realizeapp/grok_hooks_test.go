@@ -50,8 +50,9 @@ printf '%s\n' "$#" "$1" "$2" "$(pwd -P)" > "$CLAUDE_PROJECT_DIR/argv"
 /bin/cat > "$CLAUDE_PROJECT_DIR/input.json"
 case "$(/bin/cat "$CLAUDE_PROJECT_DIR/reply-mode")" in
   exit2) printf '%s\n' 'fixture exit two' >&2; exit 2 ;;
+  exit2-empty) exit 2 ;;
   crash) exit 7 ;;
-  timeout) exec /bin/sleep 30 ;;
+  timeout) printf '%s\n' '{"decision":"block","reason":"partial reply"}'; exec /bin/sleep 30 ;;
   reply) exec /bin/cat "$CLAUDE_PROJECT_DIR/reply" ;;
   *) exit 9 ;;
 esac
@@ -61,7 +62,10 @@ esac
 	value.Artifacts.Hooks = []manifest.HookArtifact{
 		{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/fixture.sh", Args: args},
 		{ID: "gate", Event: manifest.HookPreToolUse, Path: "hooks/fixture.sh", Args: args},
-		{ID: "unverified", Event: manifest.HookPostToolUse, Path: "hooks/fixture.sh"},
+		{ID: "prompt", Event: manifest.HookUserPromptSubmit, Path: "hooks/fixture.sh", Args: args},
+		{ID: "end", Event: manifest.HookSessionEnd, Path: "hooks/fixture.sh", Args: args},
+		{ID: "after", Event: manifest.HookPostToolUse, Path: "hooks/fixture.sh", Args: args},
+		{ID: "unverified", Event: manifest.HookStop, Path: "hooks/fixture.sh"},
 	}
 	state.Project.Agents, state.Project.Freshness = []string{"grok"}, "none"
 	if err := dependency.WriteState(project, state); err != nil {
@@ -76,7 +80,7 @@ esac
 		if status != cli.ExitSuccess {
 			t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", operation, status, stdout, stderr)
 		}
-		if notices := grokNotices(t, stdout); len(notices) != 1 || notices[0].Code != "adapter_hook_skipped" || !strings.Contains(notices[0].Message, "post-tool-use") {
+		if notices := grokNotices(t, stdout); len(notices) != 1 || notices[0].Code != "adapter_hook_skipped" || !strings.Contains(notices[0].Message, "(stop)") {
 			t.Fatalf("%s notices = %#v", operation, notices)
 		}
 	}
@@ -99,17 +103,17 @@ esac
 	if err := json.Unmarshal(config, &document); err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []string{"SessionStart", "PreToolUse"} {
+	for _, event := range []string{"SessionStart", "PreToolUse", "UserPromptSubmit", "SessionEnd", "PostToolUse"} {
 		groups := document.Hooks[event]
 		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
 			t.Fatalf("%s has unexpected handlers: %#v", event, groups)
 		}
 		hook := groups[0].Hooks[0]
-		if hook.Type != "command" || hook.Timeout != 5 || hook.FailClosed != (event == "PreToolUse") {
+		if hook.Type != "command" || hook.Timeout != 5 || hook.FailClosed != (event == "PreToolUse" || event == "UserPromptSubmit") {
 			t.Fatalf("%s handler = %#v", event, hook)
 		}
 	}
-	if len(document.Hooks) != 2 {
+	if len(document.Hooks) != 5 {
 		t.Fatalf("unexpected events: %v", document.Hooks)
 	}
 	if subdir != "" {
@@ -220,6 +224,146 @@ esac
 	writeFixture(t, filepath.Join(brokenPath, "python3"), []byte("#!/bin/bash\nprintf 'not a native reply'\nexit 7\n"), 0o755)
 	reply, _ = run("PreToolUse", toolInput, workspace, brokenPath)
 	assertDenial(reply, "translator failed")
+	if subdir != "" {
+		common := func(event string) map[string]any {
+			return map[string]any{
+				"hookEventName": event, "sessionId": "test-session", "cwd": project, "workspaceRoot": workspace,
+				"transcriptPath": nil, "permissionMode": "fixture",
+			}
+		}
+		assertCanonical := func(event string) map[string]any {
+			t.Helper()
+			fields := input()
+			transcript, hasTranscript := fields["transcript_path"]
+			if fields["hook_event_name"] != event || fields["session_id"] != "test-session" || fields["cwd"] != project ||
+				fields["workspaceRoot"] != workspace || fields["permissionMode"] != "fixture" || !hasTranscript || transcript != nil {
+				t.Fatalf("%s common canonical fields = %v", event, fields)
+			}
+			return fields
+		}
+		prompt := common("user_prompt_submit")
+		prompt["prompt"], prompt["promptId"] = "fixture prompt", "test-prompt"
+		end := common("session_end")
+		end["reason"] = "shutdown"
+		after := common("post_tool_use")
+		after["toolName"], after["toolInput"], after["toolUseId"] = "read_file", wantArgs, "test-call"
+		writeReply("reply", "")
+		if reply, diagnostic := run("UserPromptSubmit", prompt, workspace, searchPath); reply != "{}" || diagnostic != "" {
+			t.Fatalf("neutral prompt reply = %q, diagnostic = %q", reply, diagnostic)
+		}
+		if fields := assertCanonical("UserPromptSubmit"); fields["prompt"] != "fixture prompt" || fields["promptId"] != "test-prompt" {
+			t.Fatalf("canonical prompt fields = %v", fields)
+		}
+		if reply, diagnostic := run("SessionEnd", end, workspace, searchPath); reply != "{}" || diagnostic != "" {
+			t.Fatalf("neutral shutdown reply = %q, diagnostic = %q", reply, diagnostic)
+		}
+		if fields := assertCanonical("SessionEnd"); fields["reason"] != "shutdown" {
+			t.Fatalf("canonical shutdown fields = %v", fields)
+		}
+		for _, result := range []struct {
+			key  string
+			data any
+		}{
+			{"toolResult", map[string]any{"content": []any{"fixture", float64(42)}}},
+			{"tool_response", []any{false, "fixture"}},
+			{"toolResult", nil},
+		} {
+			after[result.key] = result.data
+			if reply, diagnostic := run("PostToolUse", after, workspace, searchPath); reply != "{}" || diagnostic != "" {
+				t.Fatalf("neutral post-tool reply = %q, diagnostic = %q", reply, diagnostic)
+			}
+			fields := assertCanonical("PostToolUse")
+			toolResponse, present := fields["tool_response"]
+			if fields["tool_name"] != "read_file" || fields["tool_use_id"] != "test-call" ||
+				!reflect.DeepEqual(fields["tool_input"], wantArgs) || !present || !reflect.DeepEqual(toolResponse, result.data) ||
+				!reflect.DeepEqual(fields[result.key], result.data) {
+				t.Fatalf("canonical post-tool fields = %v", fields)
+			}
+			delete(after, result.key)
+		}
+		assertBlock := func(reply, reason string) {
+			t.Helper()
+			var block struct{ Decision, Reason string }
+			if err := json.Unmarshal([]byte(reply), &block); err != nil || block.Decision != "block" ||
+				!strings.Contains(block.Reason, reason) || strings.Contains(block.Reason, "partial reply") || strings.Contains(block.Reason, "drop this context") {
+				t.Fatalf("expected native block mentioning %q, got %q (%v)", reason, reply, err)
+			}
+		}
+		for _, test := range []struct{ mode, output, reason string }{
+			{"reply", `{"decision":"block","reason":"fixture policy","hookSpecificOutput":{"additionalContext":"drop this context"}}`, "fixture policy"},
+			{"reply", `{"decision":"block","reason":"  "}`, "blocked the prompt"},
+			{"exit2", "", "fixture exit two"},
+			{"exit2-empty", "", "blocked the prompt"},
+			{"reply", "{", "invalid hook response"},
+			{"reply", `[{"decision":"block"}]`, "invalid hook response"},
+			{"reply", `[{"decision":"block"}`, "invalid hook response"},
+			{"reply", `{"decision":"approve"}`, "invalid hook response"},
+			{"crash", "", "exited 7"},
+			{"timeout", "", "timed out"},
+		} {
+			writeReply(test.mode, test.output)
+			reply, diagnostic := run("UserPromptSubmit", prompt, workspace, searchPath)
+			assertBlock(reply, test.reason)
+			if strings.Contains(test.output, "additionalContext") && !strings.Contains(diagnostic, "dropped unsupported hook output") {
+				t.Fatalf("missing unsupported context diagnostic: %q", diagnostic)
+			}
+		}
+		for _, text := range []string{"plain prompt feedback", "[info] prompt feedback", `{"hookSpecificOutput":{"additionalContext":"fixture context"}}`} {
+			writeReply("reply", text)
+			if reply, diagnostic := run("UserPromptSubmit", prompt, workspace, searchPath); reply != "{}" || !strings.Contains(diagnostic, "dropped unsupported hook output") {
+				t.Fatalf("prompt context reply = %q, diagnostic = %q", reply, diagnostic)
+			}
+		}
+		reply, _ = run("UserPromptSubmit", common("user_prompt_submit"), workspace, searchPath)
+		assertBlock(reply, "invalid native stdin")
+		reply, _ = run("UserPromptSubmit", prompt, "", searchPath)
+		assertBlock(reply, "GROK_WORKSPACE_ROOT")
+		missingPython := t.TempDir()
+		reply, _ = run("UserPromptSubmit", prompt, workspace, missingPython)
+		assertBlock(reply, "Python >= 3.9 is unavailable")
+		reply, _ = run("UserPromptSubmit", prompt, workspace, brokenPath)
+		assertBlock(reply, "translator failed")
+		for _, passive := range []struct {
+			event string
+			data  map[string]any
+		}{{"SessionEnd", end}, {"PostToolUse", after}} {
+			for _, test := range []struct{ mode, output, diagnostic string }{
+				{"reply", `{"decision":"block","hookSpecificOutput":{"additionalContext":"fixture context","updatedMCPToolOutput":{"rewritten":true}}}`, "dropped unsupported hook output"},
+				{"exit2", "", "ignored exit 2"},
+				{"reply", "{", "invalid hook response"},
+				{"crash", "", "exited 7"},
+				{"timeout", "", "timed out"},
+			} {
+				writeReply(test.mode, test.output)
+				if reply, diagnostic := run(passive.event, passive.data, workspace, searchPath); reply != "{}" ||
+					!strings.Contains(diagnostic, test.diagnostic) || strings.Contains(diagnostic, "partial reply") {
+					t.Fatalf("%s %s reply = %q, diagnostic = %q", passive.event, test.mode, reply, diagnostic)
+				}
+			}
+			if reply, diagnostic := run(passive.event, passive.data, workspace, missingPython); reply != "{}" || !strings.Contains(diagnostic, "Python >= 3.9 is unavailable") {
+				t.Fatalf("%s missing interpreter reply = %q, diagnostic = %q", passive.event, reply, diagnostic)
+			}
+			if reply, diagnostic := run(passive.event, startInput, workspace, searchPath); reply != "{}" || !strings.Contains(diagnostic, "invalid native stdin") {
+				t.Fatalf("%s malformed input reply = %q, diagnostic = %q", passive.event, reply, diagnostic)
+			}
+		}
+		executables, err := filepath.Glob(filepath.Join(project, ".grok/hooks/*/fixture.sh"))
+		if err != nil || len(executables) != 5 {
+			t.Fatalf("generated executables = %q (%v)", executables, err)
+		}
+		for _, executable := range executables {
+			if err := os.Remove(executable); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reply, _ = run("UserPromptSubmit", prompt, workspace, searchPath)
+		assertBlock(reply, "cannot run hook")
+		for event, data := range map[string]map[string]any{"SessionEnd": end, "PostToolUse": after} {
+			if reply, diagnostic := run(event, data, workspace, searchPath); reply != "{}" || !strings.Contains(diagnostic, "cannot run hook") {
+				t.Fatalf("%s missing executable reply = %q, diagnostic = %q", event, reply, diagnostic)
+			}
+		}
+	}
 	if err := os.Remove(filepath.Join(project, ".grok/hooks/acr-hook.py")); err != nil {
 		t.Fatal(err)
 	}

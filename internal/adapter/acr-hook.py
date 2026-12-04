@@ -660,15 +660,24 @@ def grok_input(raw: bytes, event: str) -> bytes:
         if not isinstance(source, str) or not source:
             raise ValueError("invalid startup source")
         value["source"] = source
+    elif event == "user-prompt-submit":
+        if not isinstance(value.get("prompt"), str):
+            raise ValueError("missing prompt text")
+    elif event == "session-end":
+        reason = value.get("reason")
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("missing session end reason")
     else:
         name = value.get("toolName")
         arguments: Any = value.get("toolInput")
         call = value.get("toolUseId")
         if not isinstance(name, str) or not name or not isinstance(arguments, dict) or not isinstance(call, str) or not call:
             raise ValueError("missing tool name, complete object input, or tool use ID")
-        if value.get("toolInputTruncated", False) is not False:
+        if event == "pre-tool-use" and value.get("toolInputTruncated", False) is not False:
             raise ValueError("incomplete native tool input")
         value.update(tool_name=name, tool_input=cast(dict[str, Any], arguments), tool_use_id=call)
+        if event == "post-tool-use" and "toolResult" in value:
+            value["tool_response"] = value["toolResult"]
     return json.dumps(value, allow_nan=False).encode("utf-8")
 
 
@@ -676,19 +685,33 @@ def grok_result(event: str, message: str = "") -> int:
     if message:
         print(message, file=sys.stderr, flush=True)
     # An empty reply never expresses permission to bypass the native decision.
-    reply = {"decision": "deny", "reason": message} if event == "pre-tool-use" and message else {}
+    decision = {"pre-tool-use": "deny", "user-prompt-submit": "block"}.get(event)
+    reply = {"decision": decision, "reason": message} if decision and message else {}
     print(json.dumps(reply))
     return 0
 
 
 def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> int:
+    side_effect_only = event in ("session-end", "post-tool-use")
     if code == 2:
+        if side_effect_only:
+            note(path, f"Grok {EVENTS[event]} is side-effect-only; ignored exit 2. Use exit 0 for success.")
+            return grok_result(event)
         message = hook_message(path, event, "intentional", stderr.decode("utf-8", errors="replace"),
                                "Review this hook's policy before retrying.")
         return grok_result(event, message)
     text = raw.decode("utf-8").strip()
     structured = text.startswith(("{", "["))
-    value = antigravity_object(text) if structured else {}
+    try:
+        value = antigravity_object(text) if structured else {}
+    except json.JSONDecodeError:
+        # Only known status tags followed by prose are exempt from JSON parsing.
+        prefix, _, prose = text.partition("]")
+        status_tags = ("[debug", "[info", "[warn", "[warning", "[error")
+        if event != "user-prompt-submit" or prefix.lower() not in status_tags or not prose.startswith((" ", "\t")):
+            raise
+        structured = False
+        value = {}
     raw_specific: Any = value.get("hookSpecificOutput", {})
     if not isinstance(raw_specific, dict):
         raise ValueError("hookSpecificOutput must be an object")
@@ -706,8 +729,24 @@ def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> i
         raise ValueError("hook response event does not match")
     decision = value.get("decision")
     permission = specific.get("permissionDecision")
-    if decision not in (None, "block", "approve") or permission not in (None, "deny", "ask", "allow", "defer"):
+    allowed_decisions = (None, "block") if event == "user-prompt-submit" else (None, "block", "approve")
+    if decision not in allowed_decisions or permission not in (None, "deny", "ask", "allow", "defer"):
         raise ValueError("invalid hook decision")
+    if side_effect_only or event == "user-prompt-submit":
+        prompt_block = not side_effect_only and (decision == "block" or value.get("continue") is False)
+        supported = {"hookSpecificOutput"}
+        if prompt_block:
+            supported.update(("decision", "reason", "continue"))
+        if (text and not structured) or value.keys() - supported or specific.keys() - {"hookEventName"}:
+            note(path, f"Grok {EVENTS[event]} dropped unsupported hook output; remove it from the hook reply.")
+        if prompt_block:
+            detail = value.get("reason", "").strip() or stderr.decode("utf-8", errors="replace").strip()
+            message = hook_message(path, event, "intentional", detail, "Review this hook's policy before retrying.")
+            return grok_result(event, message)
+        if stderr:
+            sys.stderr.buffer.write(stderr)
+            sys.stderr.buffer.flush()
+        return grok_result(event)
     if decision == "block" or value.get("continue") is False or permission == "deny":
         detail = specific.get("permissionDecisionReason") or value.get("reason") or value.get("stopReason") or ""
         message = hook_message(path, event, "intentional", detail, "Review this hook's policy before retrying.")
@@ -733,8 +772,9 @@ def main() -> int:
         print("ACR hook: expected <codex|cursor> <event> <project-relative-hook-path> [args...]", file=sys.stderr)
         return 1
 # acr:end
-# acr:grok     if len(sys.argv) < 4 or sys.argv[1] != "grok" or sys.argv[2] not in ("session-start", "pre-tool-use"):
-# acr:grok         print("ACR hook: expected grok <session-start|pre-tool-use> <project-relative-hook-path> [args...]", file=sys.stderr)
+# acr:grok     grok_events = ("session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "session-end")
+# acr:grok     if len(sys.argv) < 4 or sys.argv[1] != "grok" or sys.argv[2] not in grok_events:
+# acr:grok         print(f"ACR hook: expected grok <{'|'.join(grok_events)}> <project-relative-hook-path> [args...]", file=sys.stderr)
 # acr:grok         return 1
 # acr:antigravity
     if len(sys.argv) < 4 or sys.argv[1] not in ("codex", "cursor", "antigravity") or sys.argv[2] not in EVENTS:

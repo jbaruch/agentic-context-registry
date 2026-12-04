@@ -188,7 +188,7 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `no-version-control` | Finalization tracking checks do not apply outside a Git worktree. |
 | `package_archive_cache_unavailable` | The verified archive cache could not be used. Check cache permissions or set `ACR_STATE_HOME` to a writable directory outside the project. Package downloads still require verification. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. |
-| `adapter_hook_skipped` | Antigravity skipped a hook event with no native equivalent. Select Claude Code, Codex or Cursor to deliver that event. If both Claude Code and Cursor are configured, remove one before the full realization. ACR writes no Grok hook because no Grok session has been seen running a project hook. Rules and skills from that package still realize. Beside Claude Code or Cursor, Grok refuses package hooks instead; see [Grok](adapters.md#grok). |
+| `adapter_hook_skipped` | Antigravity skipped an event it cannot deliver. Select a compatible adapter to deliver it. Grok skips `Stop`, the built-in freshness advisory, and all hooks outside a Linux or macOS Git checkout. Rules and skills still realize. Grok refuses package hooks beside Claude Code or Cursor. See [Grok](adapters.md#grok). |
 | `shared_file_requires_commit` | A generated target became authoritative shared source and should be committed. |
 | `stale_transaction_staging` | An incomplete staging directory exists; only a mutating command under the project claim removes it. |
 | `tessl_not_installed` | No Tessl installation remains; migration has nothing to change. |

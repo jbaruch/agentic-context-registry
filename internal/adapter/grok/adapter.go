@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,7 +62,7 @@ func (candidate Adapter) SupportedEvents() []manifest.HookEvent {
 	if candidate.GitPrefix == nil {
 		return nil
 	}
-	return []manifest.HookEvent{manifest.HookPreToolUse, manifest.HookSessionStart}
+	return slices.Sorted(maps.Keys(nativeEvents))
 }
 
 func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (adapter.NativePlan, error) {
