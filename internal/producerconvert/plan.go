@@ -823,7 +823,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			continue
 		}
 		line, reason := workflowTokenDependency(state.Content)
-		if reason == "" {
+		// Keep the earlier migration reason for this path, not for other workflows.
+		if reason == "" || slices.ContainsFunc(plan.Report.Blockers, func(blocker Blocker) bool {
+			return blocker.Path == name
+		}) {
 			continue
 		}
 		var lines []int

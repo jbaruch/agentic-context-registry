@@ -531,6 +531,15 @@ func TestEnvExampleSurvivingOrIndeterminateUse(t *testing.T) {
 	}
 }
 
+func TestSurvivingWorkflowReferenceWithOtherBlockedWorkflow(t *testing.T) {
+	root, opts := exampleProducer(t, exampleFleet, "")
+	const review = ".github/workflows/review.yml"
+	const test = ".github/workflows/test.yml"
+	put(t, root, review, "jobs:\n  review:\n    steps:\n      - run: tessl review\n", 0o644)
+	put(t, root, test, "jobs:\n  test:\n    env:\n      KEY: ${{ secrets.tessl_token }}\n", 0o644)
+	refusedBeforeWrites(t, root, opts, test, tokenUnknown)
+}
+
 func TestEnvExampleRetainsOnUnprovenProcessInput(t *testing.T) {
 	const script = "import os\nprint(getattr(os, 'get' + 'env')('TES' + 'SL_TOKEN'))\n"
 	const example = "TESSL_TOKEN=\n"
