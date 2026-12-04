@@ -84,6 +84,78 @@ func TestCleanProducerPythonDocstringDirectory(t *testing.T) {
 	}
 }
 
+const combinedPythonOperands = "def describe():\r\n" +
+	"    \"\"\"See @DOC@ for the schema.\"\"\"\r\n" +
+	"    mount = \"@MOUNT@\"  # Keep this comment.\r\n"
+
+func TestCleanProducerPythonDocstringAndFixtureAssignment(t *testing.T) {
+	const selected = "packages/orbit"
+	const target = "example/renamed"
+	const mode = 0o751
+	const template = "\xef\xbb\xbf#!/usr/bin/env python3\r\n# coding: utf-8\r\n" +
+		combinedPythonOperands +
+		"    label = 'café'\r\n" +
+		"    return mount, label"
+	image := func(doc, mount string) string {
+		return strings.NewReplacer("@DOC@", doc, "@MOUNT@", mount).Replace(template)
+	}
+	original := image("skills/alpha", directoryMount+"/skills/alpha")
+	const canonical = selected + "/skills/alpha/"
+	want := image(canonical, canonical)
+	root, source := directoryProducer(t, selected)
+	reverify2Put(t, source, pythonFixturePath, original, mode)
+	cli := newJourneyProject(t, nil)
+	args := acceptanceCleanArgs(source, "https://github.com/"+target)
+	run := func(flags ...string) producerconvert.Report {
+		t.Helper()
+		out := cli.runExact(0, append(slices.Clone(args), flags...)...)
+		var result struct{ Result producerconvert.Report }
+		if err := json.Unmarshal([]byte(out.stdout), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Result
+	}
+
+	before := snapshotProjectTree(t, root)
+	dry := run("--dry-run")
+	assertTreeUnchanged(t, before, root, "combined Python preview")
+	applied := run()
+	if dry.Wrote || !applied.Wrote || !reflect.DeepEqual(dry.Changes, applied.Changes) ||
+		!slices.Equal(dry.PublishedFiles, applied.PublishedFiles) ||
+		!slices.ContainsFunc(dry.Changes, func(c producerconvert.Change) bool {
+			return c.Path == path.Join(selected, pythonFixturePath) && c.Before == original &&
+				c.After == want && c.BeforeMode == mode && c.AfterMode == mode
+		}) {
+		t.Fatalf("expected identical preview and apply with both Python edits: dry=%+v apply=%+v", dry, applied)
+	}
+	assertFileBody(t, source, pythonFixturePath, want)
+	assertCleanMode(t, source, pythonFixturePath, mode)
+
+	cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	cli.run(0, "realize")
+	for _, agent := range []string{".codex", ".claude", ".cursor"} {
+		mount := nativeSkillDirectory(agent, target, "alpha") + "/"
+		assertProjectFile(t, cli, mount+"SKILL.md", "---\nname: alpha\ndescription: Synthetic directory fixture.\n---\n# Example\n", 0o644)
+		realized := nativeSkillDirectory(agent, target, "alphabet") + "/tests/test_paths.py"
+		assertProjectFile(t, cli, realized, image(mount, mount), 0o755)
+	}
+}
+
+func TestCleanProducerPythonDocstringAndFixtureRefusals(t *testing.T) {
+	const selected = "packages/orbit"
+	prefix := strings.NewReplacer("@DOC@", "skills/alpha", "@MOUNT@", directoryMount+"/skills/alpha").Replace(combinedPythonOperands)
+	for _, tc := range []struct{ name, extra, reason string }{
+		{"exact-file fallback", "    return '" + directoryMount + "/skills/alpha/bin/run.py'\r\n", "requires additional Python string rewrites"},
+		{"native collateral", "ordinary = 'packages/orbit/skills/alpha/'\r\n", "without collateral edits"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, source := directoryProducer(t, selected)
+			reverify2Put(t, source, pythonFixturePath, prefix+tc.extra, 0o644)
+			assertPythonRefusal(t, root, source, selected, pythonFixturePath, tc.reason, 2)
+		})
+	}
+}
+
 // Python compiles only the synthetic source. It checks the AST as well as the
 // observed values, including the later standalone string (optimized away at runtime).
 func assertPythonDocstringOracle(t *testing.T, before, after, old, new string) {

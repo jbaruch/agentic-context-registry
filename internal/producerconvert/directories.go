@@ -208,7 +208,9 @@ func (r directoryReferences) rewritePythonDirectories(file adapter.PackageFile, 
 	}
 	if i := slices.IndexFunc(edits, func(e operandEdit) bool { return e.docstring }); i >= 0 {
 		span := edits[i].span
-		if !bytes.Equal(data, exact) || slices.ContainsFunc(edits, func(e operandEdit) bool { return !e.docstring && !e.comment }) {
+		// Allow all proof-backed operands in the native comparison, but
+		// keep refusing exact-file fallback edits outside those spans.
+		if !bytes.Equal(data, exact) {
 			return nil, directoryProblem(pythonDocstringOperand+" requires additional Python string rewrites", span)
 		}
 		file.Content, opaque = spliceOperands(data, edits)
