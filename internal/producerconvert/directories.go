@@ -26,6 +26,7 @@ import (
 // manifest mapping and its distribution inventory can populate this lookup.
 type directoryReferences struct {
 	selected, installed string
+	nativeIdentity      string // converted manifest name (Tessl identity is retired)
 	retained            tree
 	skills              []manifest.SkillArtifact
 	published           []string // sorted package-relative paths
@@ -35,25 +36,25 @@ type directoryReferences struct {
 
 // A planned regular file only proves retention if publication would see it too.
 // Intersect with the worktree listing so index-only paths are not evidence.
-func publishableSkillFiles(ctx context.Context, packageRoot string, planned []string) ([]string, error) {
+func publishableSkillFiles(ctx context.Context, packageRoot string, planned []string) (visibleFiles []string, fromGit bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	list, err := publish.PackageListing(ctx, packageRoot)
 	if err != nil {
-		return nil, skillInventoryError(packageRoot, "identify the Git worktree with git rev-parse", err)
+		return nil, false, skillInventoryError(packageRoot, "identify the Git worktree with git rev-parse", err)
 	}
 	if list == nil {
-		return planned, nil
+		return planned, false, nil
 	}
 	names, err := list(".", true)
 	if err != nil {
-		return nil, skillInventoryError(packageRoot, "list package files with git ls-files", err)
+		return nil, false, skillInventoryError(packageRoot, "list package files with git ls-files", err)
 	}
 	visible := make(map[string]bool, len(names))
 	for _, name := range names {
 		visible[name] = true
 	}
-	return slices.DeleteFunc(slices.Clone(planned), func(name string) bool { return !visible[name] }), nil
+	return slices.DeleteFunc(slices.Clone(planned), func(name string) bool { return !visible[name] }), true, nil
 }
 
 func skillInventoryError(root, action string, err error) error {
@@ -134,6 +135,7 @@ type operandEdit struct {
 	span      sourceSpan
 	value     string
 	skillRoot string // populated only for operands that require native rebasing
+	comment   bool
 }
 
 // Check coordinates always refer to the original image. For shipped fixtures,
@@ -156,8 +158,11 @@ func spliceOperands(data []byte, edits []operandEdit) ([]byte, []packageref.Mark
 	return out.Bytes(), ranges
 }
 
-func (r directoryReferences) rewriteFixtureDirectories(data []byte, edits []operandEdit, quoted []pythonQuotedSpan, files map[string]string, roots []string) ([]byte, *sourceProblem) {
+func (r directoryReferences) rewritePythonDirectories(data []byte, edits []operandEdit, quoted []pythonQuotedSpan, cookie sourceSpan, files map[string]string, roots []string) ([]byte, *sourceProblem) {
 	var opaque []packageref.MarkdownRange
+	if cookie.end != 0 {
+		opaque = append(opaque, packageref.MarkdownRange{Start: cookie.start, End: cookie.end, Kind: packageref.MarkdownOpaque})
+	}
 	for _, edit := range edits {
 		opaque = append(opaque, packageref.MarkdownRange{Start: edit.span.start, End: edit.span.end, Kind: packageref.MarkdownOpaque})
 	}
@@ -200,10 +205,27 @@ func (r directoryReferences) rewriteFixtureDirectories(data []byte, edits []oper
 		}
 	}
 	revised, bounds := spliceOperands(exact, shifted)
-	for _, i := range r.unrebasedOperands(revised, edits, bounds, 0, packageref.RebasePackageReferences) {
+	if cookie.end != 0 {
+		// Identity-prefixed references can change output offsets. Locate the
+		// active cookie again after rebasing with the converted identity.
+		native := r.nativePathWitness(revised, packageref.RebasePackageReferences, r.nativeIdentity)
+		active := activePythonEncoding(native)
+		if active.end == 0 || !bytes.Equal(data[cookie.start:cookie.end], native[active.start:active.end]) {
+			problem = addDirectoryProblem(problem, "native rebasing would change the active Python encoding declaration", cookie)
+		}
+	}
+	if len(edits) == 0 {
+		return revised, problem
+	}
+	native := r.nativePathWitness(revised, packageref.RebasePackageReferences)
+	for _, i := range unrebasedOperands(native, edits, bounds, 0) {
 		span := edits[i].span
 		span.end = min(span.end, pythonLineEnd(string(data), span.start))
-		problem = addDirectoryProblem(problem, "fixture assignment does not have a native rebasing boundary", span)
+		kind := "fixture assignment"
+		if edits[i].comment {
+			kind = "Python comment operand"
+		}
+		problem = addDirectoryProblem(problem, kind+" does not have a native rebasing boundary", span)
 	}
 	return revised, problem
 }
@@ -324,9 +346,9 @@ func addDirectoryProblem(problem *sourceProblem, reason string, span sourceSpan)
 	return problem
 }
 
-// A whole code span can describe a skill by its exact checkout directory.
+// A whole operand can describe a skill by its exact checkout directory.
 // Neither a bare skill name nor a suffix of a declared path is an alias.
-func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles map[string]string) (relative, problem string) {
+func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles map[string]string, kind string) (relative, problem string) {
 	if !strings.ContainsRune(value, '/') {
 		return "", ""
 	}
@@ -335,7 +357,7 @@ func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles
 			continue
 		}
 		if relative != "" && relative != skill.Path {
-			return "", "Markdown directory operand has more than one checkout destination"
+			return "", kind + " has more than one checkout destination"
 		}
 		relative = skill.Path
 	}
@@ -351,27 +373,27 @@ func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles
 	// destination. It need not be a declared skill to make the intent unclear.
 	if alternate != target {
 		if _, retained := r.retained[alternate]; retained {
-			return "", "Markdown directory operand has more than one checkout destination"
+			return "", kind + " has more than one checkout destination"
 		}
 	}
 	if _, file := inlineFiles[value]; file {
-		return "", "Markdown directory operand also names a declared file"
+		return "", kind + " also names a declared file"
 	}
 	if _, reason := r.retainedDirectoryOwner(relative); reason != "" {
 		return "", reason
 	}
 	if _, published := slices.BinarySearch(r.published, relative+"/SKILL.md"); !published {
-		return "", "Markdown directory operand has no published skill entrypoint"
+		return "", kind + " has no published skill entrypoint"
 	}
 	if alternate != target {
 		// Snapshot keys are exact, but the filesystem may resolve other case
 		// spellings. Probe the alternate path without adding publication inputs.
 		absent, err := absentCheckoutOperand(r.checkout, alternate)
 		if err != nil {
-			return "", "cannot prove Markdown directory operand is unique in the checkout"
+			return "", "cannot prove " + kind + " is unique in the checkout"
 		}
 		if !absent {
-			return "", "Markdown directory operand has more than one checkout destination"
+			return "", kind + " has more than one checkout destination"
 		}
 		r.absentCheckoutPaths[alternate] = true
 	}
@@ -436,7 +458,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 		case packageref.MarkdownCode:
 			value = string(slot.Decoded)
 			if allowDirectories {
-				relative, reason = r.descriptiveSkillDirectory(value, inlineFiles)
+				relative, reason = r.descriptiveSkillDirectory(value, inlineFiles, "Markdown directory operand")
 				if reason != "" {
 					problem = addDirectoryProblem(problem, reason, span)
 					continue
@@ -585,7 +607,8 @@ func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map
 		bounds = append(bounds, packageref.MarkdownRange{Start: start, End: end})
 	}
 	if len(proofs) != 0 {
-		for _, i := range r.unrebasedOperands(slices.Concat(prefix, revised), proofs, bounds, len(prefix), packageref.RebaseMarkdownReferences) {
+		native := r.nativePathWitness(slices.Concat(prefix, revised), packageref.RebaseMarkdownReferences)
+		for _, i := range unrebasedOperands(native, proofs, bounds, len(prefix)) {
 			failed = append(failed, proofs[i].span)
 		}
 	}
@@ -703,26 +726,27 @@ func decodePythonString(body string) (string, bool) {
 	}
 }
 
-// Equal-length witnesses preserve the operand offsets even when other native
-// references are rewritten. NUL cannot occur in a published path, so unchanged
-// path bytes can never masquerade as a successful rebase.
-func (r directoryReferences) unrebasedOperands(data []byte, edits []operandEdit, bounds []packageref.MarkdownRange, base int, rebase func([]byte, packageref.SkillReferences) []byte) []int {
-	if len(edits) == 0 {
-		return nil
-	}
-	const witnessByte = "\x00"
-	var refs packageref.SkillReferences
+// Equal-length witnesses preserve operand offsets for direct paths. Callers
+// that supply identities must account for removal of matched identity prefixes.
+// NUL cannot occur in a published path, so an unchanged path never matches.
+const pathWitnessByte = "\x00"
+
+func (r directoryReferences) nativePathWitness(data []byte, rebase func([]byte, packageref.SkillReferences) []byte, identities ...string) []byte {
+	refs := packageref.SkillReferences{Identities: identities}
 	for _, skill := range r.skills {
 		source := path.Join(r.selected, skill.Path)
-		refs.Rebases = append(refs.Rebases, packageref.SkillRebase{SourceRoot: source, NativeRoot: strings.Repeat(witnessByte, len(source))})
+		refs.Rebases = append(refs.Rebases, packageref.SkillRebase{SourceRoot: source, NativeRoot: strings.Repeat(pathWitnessByte, len(source))})
 	}
 	sort.SliceStable(refs.Rebases, func(i, j int) bool {
 		return len(refs.Rebases[i].SourceRoot) > len(refs.Rebases[j].SourceRoot)
 	})
-	native := rebase(data, refs)
+	return rebase(data, refs)
+}
+
+func unrebasedOperands(native []byte, edits []operandEdit, bounds []packageref.MarkdownRange, base int) []int {
 	var unrebased []int
 	for i, edit := range edits {
-		witness := strings.Repeat(witnessByte, len(edit.skillRoot)) + strings.TrimPrefix(edit.value, edit.skillRoot)
+		witness := strings.Repeat(pathWitnessByte, len(edit.skillRoot)) + strings.TrimPrefix(edit.value, edit.skillRoot)
 		if !strings.HasPrefix(edit.value, edit.skillRoot+"/") || string(native[base+bounds[i].Start:base+bounds[i].End]) != witness {
 			unrebased = append(unrebased, i)
 		}

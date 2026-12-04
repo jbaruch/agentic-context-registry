@@ -132,7 +132,7 @@ func TestCleanProducerFunctionFixtureRefusals(t *testing.T) {
 				reverify2Put(t, source, "skills/alpha/bin/SKILL.md", "---\nname: bin\ndescription: Overlapping synthetic skill.\n---\n# Example\n", 0o644)
 			}
 			reverify2Put(t, source, pythonFixturePath, "def example():\n"+tc.body, 0o640)
-			assertPythonFixtureRefusal(t, root, source, selected, tc.reason, tc.line)
+			assertPythonRefusal(t, root, source, selected, pythonFixturePath, tc.reason, tc.line)
 		})
 	}
 }
@@ -164,7 +164,7 @@ func TestCleanProducerPythonFixtureLexicalCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, source := directoryProducer(t, selected)
 			reverify2Put(t, source, pythonFixturePath, tc.body, 0o640)
-			assertPythonFixtureRefusal(t, root, source, selected, tc.reason, tc.line)
+			assertPythonRefusal(t, root, source, selected, pythonFixturePath, tc.reason, tc.line)
 		})
 	}
 }
@@ -206,7 +206,7 @@ func TestCleanProducerPythonFixtureScopeRecovery(t *testing.T) {
 	})
 }
 
-func assertPythonFixtureRefusal(t *testing.T, root, source, selected, reason string, line int) {
+func assertPythonRefusal(t *testing.T, root, source, selected, file, reason string, line int) {
 	t.Helper()
 	cli := newJourneyProject(t, nil)
 	args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
@@ -220,7 +220,7 @@ func assertPythonFixtureRefusal(t *testing.T, root, source, selected, reason str
 		}
 		blockers := result.Result.Blockers
 		if result.Result.Wrote || len(blockers) != 1 ||
-			blockers[0].Path != path.Join(selected, pythonFixturePath) ||
+			blockers[0].Path != path.Join(selected, file) ||
 			!slices.Equal(blockers[0].Lines, []int{line}) ||
 			!strings.Contains(blockers[0].Reason, reason) {
 			t.Fatalf("unexpected Python fixture refusal: %s", out.stderr)

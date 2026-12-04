@@ -38,6 +38,8 @@ type Plan struct {
 	inputDigest         string
 	exampleIndexDigest  string
 	absentCheckoutPaths map[string]bool
+	pythonCommentFiles  map[string]bool // package-relative source files and target entrypoints
+	skillListingFromGit bool
 	upgradeFrom         int
 }
 
@@ -326,7 +328,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	plan.absentCheckoutPaths = make(map[string]bool)
 	directories := directoryReferences{
 		selected: selected, installed: installed, retained: plan.after,
-		checkout: root, absentCheckoutPaths: plan.absentCheckoutPaths,
+		nativeIdentity: value.Name, checkout: root, absentCheckoutPaths: plan.absentCheckoutPaths,
 	}
 	addOwner := func(aliases map[string]string, spelling, target string) {
 		if previous, exists := aliases[spelling]; exists && previous != target {
@@ -394,7 +396,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	if mappingErr == nil && len(original.Artifacts.Skills) != 0 {
 		directories.skills = original.Artifacts.Skills
-		directories.published, err = publishableSkillFiles(context.Background(), packageRoot, published)
+		directories.published, plan.skillListingFromGit, err = publishableSkillFiles(context.Background(), packageRoot, published)
 		if err != nil {
 			return plan, err
 		}
@@ -535,8 +537,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			checkoutData = state.Mode&0o111 == 0 && !slices.Contains(published, relative) && !slices.Contains(published, name)
 		}
 		// This exact-file alias exists only for a file shipped in a skill.
-		fixture := mappingErr == nil && files[installed+relative] == name &&
-			strings.HasPrefix(path.Base(name), "test_") && path.Ext(name) == ".py" && !notice
+		python := mappingErr == nil && files[installed+relative] == name &&
+			path.Ext(name) == ".py" && !notice && state.Link == ""
+		fixture := python && strings.HasPrefix(path.Base(name), "test_")
 		changelogEligible := checkoutData && relative == "CHANGELOG.md" && state.Link == ""
 		var readmeInstall instructionReplacement
 		if selected == "." && name == "README.md" && state.Link == "" {
@@ -579,14 +582,30 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			var checked []sourceSpan
 			var quoted []pythonQuotedSpan
 			var edits []operandEdit
+			var cookie pythonEncoding
 			var structuredProblem *sourceProblem
 			covered := true
+			unsupportedInterpreter := path.Ext(name) == ".py" && !hasSupportedPythonInterpreter(content)
 			if pyright {
 				edits, checked, structuredProblem = directories.pyrightSelectors(content, roots)
-			} else if fixture && !isShellSource(name, content) {
-				edits, quoted, structuredProblem, covered = directories.fixtureDirectories(content, files)
+			} else if python && !unsupportedInterpreter {
+				cookie = activePythonEncoding(content)
+				edits, quoted, structuredProblem, covered = directories.pythonDirectories(content, files, inlineFiles, fixture, cookie)
+				if !fixture && !covered {
+					// Unproven source grants no comment edit. Keep the existing
+					// checks for ordinary Python files without requiring fixture coverage.
+					structuredProblem, covered = nil, true
+				}
 				for _, edit := range edits {
 					checked = append(checked, edit.span)
+					if edit.comment {
+						if plan.pythonCommentFiles == nil {
+							plan.pythonCommentFiles = make(map[string]bool)
+						}
+						plan.pythonCommentFiles[relative] = true
+						entrypoint := path.Join(edit.skillRoot, "SKILL.md")
+						plan.pythonCommentFiles[strings.TrimPrefix(entrypoint, selected+"/")] = true
+					}
 				}
 			}
 			if structuredProblem != nil {
@@ -604,6 +623,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				problems = append(problems, problem)
 			}
 			rewrite := func(data []byte) ([]byte, error) {
+				if unsupportedInterpreter {
+					// Keep checking for owned paths, but an unknown interpreter
+					// cannot authorize either a Python or a generic path edit.
+					return packageref.RewriteFiles(data, nil, roots)
+				}
 				// Native renderers parse declared rule bodies as Markdown regardless
 				// of the source mode. Other Markdown files still use their mode.
 				if rule || (state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md")) {
@@ -619,8 +643,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				}
 				return packageref.RewriteFiles(data, files, roots)
 			}
-			if fixture && (len(edits) != 0 || len(quoted) != 0) {
-				next, problem := directories.rewriteFixtureDirectories(content, edits, quoted, files, roots)
+			if python && !unsupportedInterpreter && (len(edits) != 0 || len(quoted) != 0 || cookie.end != 0) {
+				next, problem := directories.rewritePythonDirectories(content, edits, quoted, cookie.sourceSpan, files, roots)
 				if problem != nil {
 					problem.shift(len(header))
 					problems = append(problems, problem)

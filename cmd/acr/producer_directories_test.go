@@ -328,7 +328,6 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"descriptive-root-ambiguous-repository-root", markdown, "`skills/alpha` owns the schema.", "more than one checkout destination", 1},
 		{"descriptive-root-symlink-parent", markdown, "`skills/alpha` owns the schema.", "cannot prove Markdown directory operand is unique", 1},
 		{"descriptive-root-unpublished-entrypoint", markdown, "`skills/alpha` owns the schema.", "no published skill entrypoint", 1},
-		{"descriptive-python-comment", "skills/alphabet/tracker.py", "# Bump only alongside a migration in\n# skills/alpha — see its state-schema.md.", "owned reference", 2},
 		{"descriptive-python-string", "skills/alphabet/tracker.py", "text = \"\"\"\n# skills/alpha — see its state-schema.md.\n\"\"\"", "owned reference", 2},
 		{"markdown-prefixed-missing-destination", markdown, "# Paths\r\n\r\n[Directory](./" + directoryMount + "/skills/alpha/missing)", "require manual migration", 3},
 		{"markdown-prefixed-missing-code", markdown, "# Paths\r\n\r\nUse \x60\x60 ./" + directoryMount + "/skills/alpha/missing \x60\x60.", "require manual migration", 3},
