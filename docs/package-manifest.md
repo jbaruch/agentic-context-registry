@@ -38,6 +38,8 @@ V2 accepts an optional top-level `os` allowlist. If present, it must be a non-em
 
 Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field, and ACR does not select an interpreter from a filename or PATH. Direct hooks are incompatible with native Windows even if the allowlist includes `windows` or the entrypoint ends in `.ps1`.
 
+ACR passes leading `~` and `#` in hook arguments literally. Quote tokens such as `"~"`, `"~/literal"`, and `"#literal"` in YAML so they are read as strings.
+
 A declaration can be valid on any authoring host. Publication requires compatibility with at least one currently supported consumer target, macOS (`darwin`) or Linux. Listing `windows` does not make a Windows-only package publishable or establish support for a Windows agent. Native Windows and PowerShell hook support remain open in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
 
 Consumer realization checks compatibility against the host OS before adapter planning, but not yet before dependency writes or transaction recovery. A mismatch reports the package source, target OS, offending field or hook, and a remedy. See [Removing a dependency](cli.md#removing-a-dependency) for recovery on an incompatible host.

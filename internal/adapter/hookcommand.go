@@ -20,7 +20,7 @@ func CanonicalConfigOwnerKey(owner OwnerRef, adapterID, target, nativeEvent stri
 
 // ShellQuote quotes one argument for a POSIX shell command string.
 func ShellQuote(value string) string {
-	if value != "" && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
+	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
 		return value
 	}
 	return SingleQuote(value)
