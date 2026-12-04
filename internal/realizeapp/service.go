@@ -44,11 +44,10 @@ type projectPackageLoader interface {
 
 // Service realizes immutable dependency locks through selected native adapters.
 type Service struct {
-	loader           packageLoader
-	engine           *realize.Engine
-	writeState       stateWriter
-	marshalState     stateMarshaler
-	removeVendorTree func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error
+	loader       packageLoader
+	engine       *realize.Engine
+	writeState   stateWriter
+	marshalState stateMarshaler
 
 	publicationLayout bool
 }
@@ -58,7 +57,6 @@ func NewService(loader packageLoader) *Service {
 	return &Service{
 		loader: loader, engine: realize.NewEngine(),
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
-		removeVendorTree: realize.ApplyRootVendorTreeRemoval,
 	}
 }
 
@@ -106,10 +104,6 @@ type Result struct {
 	Plan       realize.Plan     `json:"plan"`
 	Notices    []adapter.Notice `json:"notices,omitempty"`
 	RolledBack bool             `json:"rolledBack,omitempty"`
-
-	publishedState  []realize.StateFile
-	publishedLedger map[string]any
-	vendorJournaled bool
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -163,7 +157,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, true, project, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, project, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -246,7 +240,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
 	}
-	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, true, project, nil, nil)
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -264,35 +258,17 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, true, nil, nil, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, nil, nil, nil)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, true, project, planVendors, nil)
+	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, project, planVendors, nil)
 }
 
-// restoreRootStateFrom restores native outputs and dependency state after a
-// successful realization without rewriting checkout-local evidence.
-func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (_ Result, err error) {
-	if len(forward.publishedState) == 0 {
-		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")
-	}
-	project, err := realize.ClaimRootProject(root)
-	if err != nil {
-		return Result{}, err
-	}
-	defer func() { err = errors.Join(err, project.Close()) }()
-	if _, err := realize.InspectRootTransactions(root); err != nil {
-		return Result{}, err
-	}
-	state.Lock.Realization = forward.publishedLedger
-	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, project, nil, nil)
-}
-
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -344,26 +320,24 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var appliedBefore, ignoreBefore realize.StateFile
 	var appliedExists, ignoreExists bool
 	var receiptProblem string
-	if maintainApplied {
-		if err := refuseTrackedApplied(ctx, root); err != nil {
+	if err := refuseTrackedApplied(ctx, root); err != nil {
+		return Result{}, err
+	}
+	appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
+	if err != nil {
+		var oversized *realize.FileTooLargeError
+		if !errors.As(err, &oversized) {
 			return Result{}, err
 		}
-		appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
-		if err != nil {
-			var oversized *realize.FileTooLargeError
-			if !errors.As(err, &oversized) {
-				return Result{}, err
-			}
-			if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-				return Result{}, fmt.Errorf("%w; back up/remove the named local receipt and retry 'acr realize'; preserve .agents/registry.lock", err)
-			}
-			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
+		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
+			return Result{}, fmt.Errorf("%w; back up/remove the named local receipt and retry 'acr realize'; preserve .agents/registry.lock", err)
 		}
-		if !tracked {
-			ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
-			if err != nil {
-				return Result{}, err
-			}
+		receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
+	}
+	if !tracked {
+		ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
+		if err != nil {
+			return Result{}, err
 		}
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
@@ -378,7 +352,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		} else {
 			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, decodeErr)
 		}
-	} else if maintainApplied && receiptProblem == "" {
+	} else if receiptProblem == "" {
 		receiptProblem = appliedPath + " is missing last-applied evidence"
 	}
 	if receiptProblem != "" {
@@ -443,14 +417,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	snapshot := adapter.SnapshotFromRoot(root)
 	var intents []realize.Intent
 	var notices []adapter.Notice
-	var vendorJournaled bool
+	if removal != nil && removal.vendor != nil && mode == realize.ModeApply {
+		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
+	}
 	if incompatible != nil {
-		if removal.vendor != nil && mode == realize.ModeApply {
-			// Journal the tree with the ownership changes. Recovery must use
-			// the recorded before-images, not re-render the original lock.
-			vendorJournaled = true
-			planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
-		}
 		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source)
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
@@ -608,8 +578,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &realize.ConflictError{Operations: conflicts}
 		}
 	}
-	var publishedLedger map[string]any
-	var publishedState []realize.StateFile
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
 		live, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
@@ -635,10 +603,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
-			if maintainApplied {
-				if err := refuseTrackedApplied(ctx, root); err != nil {
-					return nil, err
-				}
+			if err := refuseTrackedApplied(ctx, root); err != nil {
+				return nil, err
 			}
 		}
 		merged, err := realize.MergeLedgers(next, carried)
@@ -646,7 +612,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return nil, err
 		}
 		nextState := state
-		completeTracked := tracked && len(selected) == 0 && maintainApplied
+		completeTracked := tracked && len(selected) == 0
 		if completeTracked || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
@@ -671,14 +637,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		files[0].Content, files[0].Mode = projectData, 0o644
 		files[1].Content, files[1].Mode = lockData, 0o644
-		if incompatible != nil && removal.vendor != nil && files[1].BeforeExists && reflect.DeepEqual(nextState.Lock, live.Lock) {
+		if removal != nil && removal.vendor != nil && files[1].BeforeExists && reflect.DeepEqual(nextState.Lock, live.Lock) {
 			// Pruning a declaration without a lock row or realized ownership
 			// need not normalize the surviving lock's bytes or permissions.
 			files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
 		}
-		publishedState = dependency.PublishedStateFiles(files)
-		publishedLedger = nextState.Lock.Realization
-		if mode != realize.ModeApply || !maintainApplied || tracked {
+		if mode != realize.ModeApply || tracked {
 			return files, nil
 		}
 		nextApplied, err := realize.MergeLedgers(generatedLedger(next), appliedCarried)
@@ -696,8 +660,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var runErr error
 	if project != nil {
 		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
-	} else if vendorJournaled {
-		plan, runErr = service.engine.ApplyRootStateFilesWithVendorTrees(ctx, root, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
 		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
 	}
@@ -713,7 +675,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: receiptProblem})
 	}
-	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && maintainApplied && plan.HasChanges() {
+	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
 		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
@@ -721,12 +683,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	result = Result{Agents: agentIDs, Plan: plan, Notices: notices, vendorJournaled: vendorJournaled}
-	if mode == realize.ModeApply && runErr == nil {
-		result.publishedState = publishedState
-		result.publishedLedger = publishedLedger
-	}
-	return result, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes

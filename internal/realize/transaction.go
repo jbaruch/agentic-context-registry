@@ -130,6 +130,35 @@ func (engine *Engine) ApplyClaimed(ctx context.Context, project *ProjectClaim, c
 	return engine.runRoot(ctx, project.Root(), project, current, applied, intents, ModeApply, nil, finalize, planVendors, retained...)
 }
 
+// ApplyClaimedVendorState publishes dependency state and uninstall cleanup
+// without planning native outputs or touching Git exclusions.
+func (engine *Engine) ApplyClaimedVendorState(ctx context.Context, project *ProjectClaim, files []StateFile, removal VendorTreeRemovalPlan) (err error) {
+	if len(files) != 2 || files[0].Path != "agents.yaml" || files[1].Path != ".agents/registry.lock" {
+		return errors.New("vendor state transaction requires agents.yaml and .agents/registry.lock")
+	}
+	claim, err := project.claimJournal(engine.claimOps)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		return err
+	}
+	if err := cleanStagingTransactions(claim); err != nil {
+		return err
+	}
+	root := project.Root()
+	vendors, err := removal.JournalCleanup(root)
+	if err != nil {
+		return err
+	}
+	plan := Plan{}
+	if err := appendStateOperations(root, &plan, func(Ledger) ([]StateFile, error) { return files, nil }, claim, len(vendors.Cleanups) != 0); err != nil {
+		return err
+	}
+	return applyPlanJournaled(ctx, plan, Ledger{}, nil, vendors, claim)
+}
+
 func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *ProjectClaim, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
 	if mode != ModeDryRun && mode != ModeCheck && mode != ModeApply {
 		return Plan{}, fmt.Errorf("unsupported realization mode %q", mode)

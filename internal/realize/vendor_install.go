@@ -32,6 +32,8 @@ type VendorTreeChanges struct {
 	Retirements []VendorTreeRetirement
 	// Cleanups remove verified packages only after the ownership commit.
 	Cleanups []VendorTreeRetirement
+	// Uninstall never compensates after committing the declaration prune.
+	uninstall bool
 }
 
 // VendorTreeRetirement binds a package removal to its observed directory and contents.

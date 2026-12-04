@@ -53,8 +53,8 @@ func (err *RemainingPackagesError) Unwrap() error {
 // Uninstall drops one declaration and its lock row, then realizes the pruned
 // state. Removal is the planner's ordinary work: a generated-only target the
 // pruned intent set no longer wants is deleted, and a shared target keeps its
-// other owners and loses only this package's entries. No code here deletes a
-// file.
+// other owners and loses only this package's entries. A vendor tree is
+// cleaned up only after the journal commits the dependency prune.
 //
 // Removal keys on the declaration, never on a ledger source match: the
 // session-start hook is contributed under this repository's own source, so
@@ -130,6 +130,9 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		return false, project.FinishCommittedVendorCleanup(ctx, committed.ID)
 	}
 	if images == nil {
+		if scheme == dependency.SchemeVendor {
+			return false, project.CleanTransactionStaging()
+		}
 		return false, nil
 	}
 	// Check before staging our own revocation and while the project claim
@@ -173,20 +176,20 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval}
 	if len(agents) == 0 {
-		// Nothing selects an adapter and nothing was ever realized, so the prune
-		// is the whole operation and it reaches no network at all.
+		// No adapter work is needed. Publish the prune and any vendor cleanup
+		// intent without rendering, writing a receipt, or inspecting Git.
 		if dryRun {
 			return result, nil
 		}
 		if vendorRemoval != nil {
-			published, err := dependency.WriteClaimedRootStateFrom(project, before, settledState(pruned))
+			files, err := service.uninstallStateFiles(before, state, settledState(pruned))
 			if err != nil {
 				return UninstallResult{}, err
 			}
-			if err := project.Close(); err != nil {
+			if err := service.engine.ApplyClaimedVendorState(ctx, project, files, *vendorRemoval); err != nil {
 				return UninstallResult{}, err
 			}
-			return result, service.applyVendorRemoval(ctx, root, state, agents, vendorRemoval, dryRun, Result{publishedState: published})
+			return result, nil
 		}
 		// The direct writer rechecks the observed state and permits a disjoint journal.
 		if err := project.Close(); err != nil {
@@ -204,7 +207,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		mode = realize.ModeDryRun
 	}
 	removal.vendor = vendorRemoval
-	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, true, project, nil, &removal)
+	realized, err := service.runRootStateFrom(ctx, root, state, before, pruned, agents, mode, project, nil, &removal)
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
@@ -214,17 +217,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	}
 	result.Plan, result.Notices = realized.Plan, realized.Notices
 	result.Changed = result.Changed || realized.Plan.HasChanges()
-	if realized.vendorJournaled {
-		return result, nil
-	}
-	if project != nil && vendorRemoval != nil {
-		// Standalone vendor cleanup and compensation take their own claims.
-		if err := project.Close(); err != nil {
-			return result, err
-		}
-	}
-	// The engine's finalizer already settled the pruned state.
-	return result, service.applyVendorRemoval(ctx, root, state, agents, vendorRemoval, dryRun, realized)
+	return result, nil
 }
 
 // uninstallRecovery permits removal without rendering when a locked survivor
@@ -297,40 +290,19 @@ func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affec
 	return intents, notices, nil
 }
 
-func (service *Service) applyVendorRemoval(ctx context.Context, root *os.Root, state dependency.State, agents []string, plan *realize.VendorTreeRemovalPlan, dryRun bool, forward Result) error {
-	if plan == nil || dryRun {
-		return nil
-	}
-	if len(forward.publishedState) == 0 {
-		return errors.New("no confirmed forward dependency state for vendor removal; inspect current project state before retrying")
-	}
-	// Publication has committed. Finish vendor removal or compensate even if
-	// the caller cancels after the commit boundary.
-	followUpCtx := context.WithoutCancel(ctx)
-	removeErr := service.removeVendorTree(followUpCtx, root, *plan)
-	if removeErr == nil {
-		return nil
-	}
-	var restoreErr error
-	if len(agents) == 0 {
-		restoreErr = restoreUnrealizedState(root, forward, state)
-	} else {
-		_, restoreErr = service.restoreRootStateFrom(followUpCtx, root, forward, state, agents)
-	}
-	if restoreErr != nil {
-		restoreErr = fmt.Errorf("restore dependency state and realized outputs after vendor removal failed: %w", restoreErr)
-	}
-	return errors.Join(removeErr, restoreErr)
-}
-
-func restoreUnrealizedState(root *os.Root, forward Result, state dependency.State) (err error) {
-	project, err := realize.ClaimRootProject(root)
+func (service *Service) uninstallStateFiles(before []realize.StateFile, live, next dependency.State) ([]realize.StateFile, error) {
+	projectData, lockData, err := service.marshalState(next)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { err = errors.Join(err, project.Close()) }()
-	_, err = dependency.WriteClaimedRootStateFrom(project, forward.publishedState, settledState(state))
-	return err
+	files := append([]realize.StateFile(nil), before...)
+	files[0].Content, files[0].Mode = projectData, 0o644
+	files[1].Content, files[1].Mode = lockData, 0o644
+	if files[1].BeforeExists && reflect.DeepEqual(next.Lock, live.Lock) {
+		// A declaration-only prune need not rewrite the unchanged lock.
+		files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
+	}
+	return files, nil
 }
 
 func settledState(state dependency.State) dependency.State {

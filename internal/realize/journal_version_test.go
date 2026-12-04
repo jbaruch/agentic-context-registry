@@ -108,7 +108,7 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"exponent version", `{"schemaVersion":3e0,"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"object version", `{"schemaVersion":{},"id":"fixture","entries":[]}`, "must be an integer", false},
 		{"overflow version", `{"schemaVersion":123456789012345678901,"id":"fixture","entries":[]}`, "must be an integer", false},
-		{"future shape", `{"schemaVersion":8,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
+		{"future shape", `{"schemaVersion":9,"id":"fixture","entries":{"new":"shape"},"newField":true}`, "run the matching ACR version", true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()

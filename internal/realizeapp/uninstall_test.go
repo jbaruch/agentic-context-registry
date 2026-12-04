@@ -640,10 +640,6 @@ func incompatibleVendorUninstallFixture(t *testing.T) (string, *Application, *mu
 	}
 	setOtherUnixOS(loader, firstSource)
 	loader.failures[vendorUninstallSource] = errors.New("the removed package must not be materialized")
-	application.service.removeVendorTree = func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error {
-		t.Fatal("incompatible uninstall used the separate vendor removal transaction")
-		return nil
-	}
 	return project, application, loader
 }
 
@@ -770,7 +766,7 @@ func TestVendorUninstallWithIncompatibleSurvivorRejectsChangedTreePresence(t *te
 	}
 }
 
-func TestVendorUninstallWithIncompatibleSurvivorRollsBackCleanupFailure(t *testing.T) {
+func TestVendorUninstallWithIncompatibleSurvivorRefusesKnownCleanupFailureBeforeCommit(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("directory permissions do not deny cleanup as root")
@@ -786,23 +782,21 @@ func TestVendorUninstallWithIncompatibleSurvivorRollsBackCleanupFailure(t *testi
 		}
 	})
 	before := reverifyGuardTree(t, project)
-	delete(before, appliedPath) // The receipt is independent of product rollback.
 	calls := loader.calls
 	_, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
-	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "recorded changes were rolled back") || loader.calls != calls+1 {
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "restore write and search access") || loader.calls != calls+1 {
 		t.Fatalf("cleanup failure = %v, materializations = %d", err, loader.calls-calls)
 	}
 	after := reverifyGuardTree(t, project)
-	delete(after, appliedPath)
 	if !reverifyTreesEqual(before, after) {
-		t.Fatal("cleanup rollback changed the lock, native outputs, or vendor tree")
+		t.Fatal("cleanup preflight changed state, native outputs, or the vendor tree")
 	}
 	if err := os.Chmod(readOnly, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	result, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
 	if err != nil || !result.Changed || !hasRecoveryNotice(result) || loader.calls != calls+2 {
-		t.Fatalf("retry after cleanup rollback = %+v, %v, materializations = %d", result, err, loader.calls-calls)
+		t.Fatalf("retry after restoring permissions = %+v, %v, materializations = %d", result, err, loader.calls-calls)
 	}
 }
 

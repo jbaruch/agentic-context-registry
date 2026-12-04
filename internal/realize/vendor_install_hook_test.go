@@ -214,6 +214,21 @@ func OnVendorMigrationRename(t *testing.T, hook func(string)) {
 	transactionRenameHook = hook
 }
 
+// OnVendorCleanupCommit observes the rename that commits ownership.
+func OnVendorCleanupCommit(t *testing.T, hook func()) {
+	original := rootedJournalRename
+	t.Cleanup(func() { rootedJournalRename = original })
+	rootedJournalRename = func(root *os.Root, from, to string) error {
+		if err := original(root, from, to); err != nil {
+			return err
+		}
+		if strings.HasPrefix(to, committedVendorPrefix) {
+			hook()
+		}
+		return nil
+	}
+}
+
 // OnApplyClaim is visible only to the external test package.
 func OnApplyClaim(t *testing.T, hook func()) {
 	original := beforeApplyClaim

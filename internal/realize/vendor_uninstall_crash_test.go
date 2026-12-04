@@ -33,21 +33,284 @@ type uninstallSurvivorLoader struct {
 	other bool
 }
 
+type ordinaryVendorUninstallLoader struct {
+	project, survivor string
+}
+
+func (loader ordinaryVendorUninstallLoader) MaterializeLocked(ctx context.Context, lock dependency.LockedDependency) (dependency.MaterializedPackage, func() error, error) {
+	if loader.survivor == "" {
+		return dependency.MaterializedPackage{}, nil, errors.New("state-only uninstall must not materialize a package")
+	}
+	if lock.Source == orphanSource {
+		pkg := uninstallRulePackage(filepath.Join(loader.project, orphanVendor))
+		return pkg, func() error { return nil }, nil
+	}
+	return (uninstallSurvivorLoader{root: loader.survivor}).MaterializeLocked(ctx, lock)
+}
+
+func ordinaryVendorUninstallFixture(t *testing.T, agents bool) (project, survivor string) {
+	t.Helper()
+	project = t.TempDir()
+	writeVendorFixture(t, project, orphanVendor+"/notes.md", "Vendored package guidance.\n", 0o644)
+	writeVendorFixture(t, project, vendorRoot+"neighbor/notes.md", "Keep the neighboring tree.\n", 0o644)
+	writeVendorFixture(t, project, "AGENTS.md", "# Operator notes\n", 0o644)
+	hash, err := dependency.HashVendorTree(filepath.Join(project, orphanVendor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.VendorSchemaVersion, Freshness: "none", Dependencies: []dependency.Declaration{
+			{Source: orphanSource, Requested: "vendored"}, {Source: survivorSource, Requested: "latest"},
+		}},
+		Lock: dependency.Lockfile{SchemaVersion: dependency.VendorSchemaVersion, Dependencies: []dependency.LockedDependency{
+			{Source: orphanSource, Requested: "vendored", Kind: dependency.ResolutionVendor, PackageVersion: "legacy", ContentHash: hash},
+			{Source: survivorSource, Requested: "latest", Kind: dependency.ResolutionRelease, ReleaseID: 1,
+				Tag: "v1.0.0", PackageVersion: "1.0.0", Commit: strings.Repeat("a", 40), ContentHash: "sha256:" + strings.Repeat("b", 64)},
+		}},
+	}
+	if agents {
+		state.Project.Agents = []string{"codex"}
+		survivor = t.TempDir()
+		writeVendorFixture(t, survivor, "notes.md", "Keep the survivor guidance.\n", 0o644)
+	}
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	if agents {
+		svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
+		if _, err := svc.Run(t.Context(), project, nil, realize.ModeApply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return project, survivor
+}
+
+func assertOrdinaryVendorUninstallState(t *testing.T, project string, removed bool) {
+	t.Helper()
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 2
+	if removed {
+		want = 1
+	}
+	if len(state.Project.Dependencies) != want || len(state.Lock.Dependencies) != want ||
+		(removed && (state.Project.Dependencies[0].Source != survivorSource || state.Lock.Dependencies[0].Source != survivorSource)) {
+		t.Fatalf("expected only the requested dependency to be pruned (removed=%t): %+v", removed, state)
+	}
+}
+
+func TestOrdinaryVendorUninstallInterruption(t *testing.T) {
+	if point := os.Getenv("ACR_TEST_UNINSTALL_CRASH_POINT"); point != "" {
+		project := os.Getenv("ACR_TEST_UNINSTALL_PROJECT")
+		svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: os.Getenv("ACR_TEST_UNINSTALL_SURVIVOR")})
+		realize.ArmVendorMigrationCrash(point)
+		_, err := svc.Uninstall(t.Context(), project, orphanSource, false)
+		t.Fatalf("uninstall returned before reaching %s: %v", point, err)
+	}
+	for _, agents := range []bool{false, true} {
+		for _, point := range []string{dependency.ProjectFilename, "vendor-ownership-commit", orphanVendor, "retire"} {
+			t.Run(fmt.Sprintf("agents=%t/%s", agents, point), func(t *testing.T) {
+				project, survivor := ordinaryVendorUninstallFixture(t, agents)
+				const exclude = ".git/info/exclude"
+				const excludeContents = "# Operator exclusions\n/operator-local/\n"
+				if !agents {
+					if output, err := exec.Command("git", "init", "-q", project).CombinedOutput(); err != nil {
+						t.Fatalf("git init: %v: %s", err, output)
+					}
+					writeVendorFixture(t, project, exclude, excludeContents, 0o644)
+				}
+				beforeProject := readVendorContents(t, project, dependency.ProjectFilename)
+				beforeLock := readVendorContents(t, project, dependency.LockFilename)
+				beforeRules := readVendorContents(t, project, "AGENTS.md")
+				svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
+				cmd := exec.Command(os.Args[0], "-test.run=^TestOrdinaryVendorUninstallInterruption$")
+				cmd.Env = append(os.Environ(), "ACR_TEST_UNINSTALL_CRASH_POINT="+point, "ACR_TEST_UNINSTALL_PROJECT="+project, "ACR_TEST_UNINSTALL_SURVIVOR="+survivor)
+				output, err := cmd.CombinedOutput()
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+					t.Fatalf("uninstall did not reach %s: %v\n%s", point, err, output)
+				}
+				assertOrdinaryVendorUninstallState(t, project, true)
+				preCommit := point == dependency.ProjectFilename
+				assertVendorPathExists(t, project, orphanVendor, preCommit || point == "vendor-ownership-commit")
+				if point != "retire" {
+					phase := realize.PendingCommittedCleanup
+					if preCommit {
+						phase = realize.PendingRollback
+					}
+					_, err := svc.Uninstall(t.Context(), project, orphanSource, true)
+					var pending *realize.PendingTransactionError
+					if !errors.As(err, &pending) || pending.Phase != phase || pending.SchemaVersion != 8 {
+						t.Fatalf("dry-run did not report the expected pending uninstall journal: %v", err)
+					}
+				}
+				result, err := svc.Uninstall(t.Context(), project, orphanSource, false)
+				if preCommit {
+					if err == nil || !strings.Contains(err.Error(), "Uninstall was not applied") || result.Changed {
+						t.Fatalf("interrupted prune was not reported as rolled back: %+v, %v", result, err)
+					}
+					assertVendorContents(t, project, dependency.ProjectFilename, beforeProject)
+					assertVendorContents(t, project, dependency.LockFilename, beforeLock)
+					assertVendorContents(t, project, "AGENTS.md", beforeRules)
+					assertVendorPathExists(t, project, orphanVendor, true)
+					if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					var notDeclared *dependency.NotDeclaredError
+					if !errors.As(err, &notDeclared) || result.Changed {
+						t.Fatalf("committed cleanup did not finish before checking the declaration: %+v, %v", result, err)
+					}
+				}
+				assertOrdinaryVendorUninstallState(t, project, true)
+				assertVendorPathExists(t, project, orphanVendor, false)
+				assertVendorContents(t, project, vendorRoot+"neighbor/notes.md", "Keep the neighboring tree.\n")
+				if agents {
+					rules := readVendorContents(t, project, "AGENTS.md")
+					if !strings.Contains(rules, "Keep the survivor guidance.") || strings.Contains(rules, "Vendored package guidance.") {
+						t.Fatalf("wrong surviving rules: %s", rules)
+					}
+				} else {
+					assertVendorContents(t, project, "AGENTS.md", beforeRules)
+					assertVendorPathExists(t, project, ".agents/.acr-applied.json", false)
+					assertVendorPathExists(t, project, ".agents/.gitignore", false)
+					assertVendorContents(t, project, exclude, excludeContents)
+					assertVendorPathExists(t, project, ".git/info/acr-exclusion-journal", false)
+				}
+				root, err := os.OpenRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				if notes, err := realize.InspectRootTransactions(root); err != nil || len(notes) != 0 {
+					t.Fatalf("cleanup left transaction residue: %v, %v", notes, err)
+				}
+			})
+		}
+	}
+}
+
+func TestOrdinaryVendorUninstallCancellationAfterCommit(t *testing.T) {
+	for _, agents := range []bool{false, true} {
+		t.Run(fmt.Sprintf("agents=%t", agents), func(t *testing.T) {
+			project, survivor := ordinaryVendorUninstallFixture(t, agents)
+			svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			realize.OnVendorCleanupCommit(t, cancel)
+			if _, err := svc.Uninstall(ctx, project, orphanSource, false); err != nil || ctx.Err() == nil {
+				t.Fatalf("uninstall did not complete after commit and cancellation: %v (context %v)", err, ctx.Err())
+			}
+			assertOrdinaryVendorUninstallState(t, project, true)
+			assertVendorPathExists(t, project, orphanVendor, false)
+		})
+	}
+}
+
+func TestOrdinaryVendorUninstallResumesAfterCleanupError(t *testing.T) {
+	for _, agents := range []bool{false, true} {
+		t.Run(fmt.Sprintf("agents=%t", agents), func(t *testing.T) {
+			project, survivor := ordinaryVendorUninstallFixture(t, agents)
+			svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
+			injected := errors.New("sync interrupted during vendor cleanup")
+			t.Cleanup(realize.FailVendorCleanupSync(func() error { return injected }))
+			if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); !errors.Is(err, injected) {
+				t.Fatalf("uninstall did not report the cleanup error: %v", err)
+			}
+			assertOrdinaryVendorUninstallState(t, project, true)
+			var pending *realize.PendingTransactionError
+			if _, err := svc.Uninstall(t.Context(), project, orphanSource, true); !errors.As(err, &pending) || pending.Phase != realize.PendingCommittedCleanup {
+				t.Fatalf("uninstall did not leave committed cleanup pending: %v", err)
+			}
+			rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), project)
+			if err != nil || rolledBack {
+				t.Fatalf("committed cleanup did not roll forward: rolledBack=%t, err=%v", rolledBack, err)
+			}
+			assertOrdinaryVendorUninstallState(t, project, true)
+			assertVendorPathExists(t, project, orphanVendor, false)
+		})
+	}
+}
+
+func TestOrdinaryVendorUninstallSyncsPrunedParents(t *testing.T) {
+	for _, syncParent := range []string{"vendor", ".agents"} {
+		t.Run(syncParent, func(t *testing.T) {
+			project, survivor := ordinaryVendorUninstallFixture(t, false)
+			neighbor := "neighbor"
+			if syncParent == "vendor" {
+				neighbor = ".agents/vendor/other"
+			}
+			if err := os.Rename(filepath.Join(project, vendorRoot+"neighbor"), filepath.Join(project, neighbor)); err != nil {
+				t.Fatal(err)
+			}
+			pruned := strings.TrimSuffix(vendorRoot, "/")
+			if syncParent == ".agents" {
+				pruned = ".agents/vendor"
+			}
+			var restoreSync func()
+			realize.OnVendorMigrationRename(t, func(target string) {
+				if target == orphanVendor && restoreSync == nil {
+					restoreSync = realize.FailRollbackParentSync(syncParent)
+					t.Cleanup(restoreSync)
+				}
+			})
+			svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
+			if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); !errors.Is(err, syscall.EIO) {
+				t.Fatalf("uninstall error = %v, want parent sync failure", err)
+			}
+			assertVendorPathExists(t, project, pruned, false)
+
+			rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), project)
+			if rolledBack || !errors.Is(err, syscall.EIO) {
+				t.Fatalf("recovery after parent removal = %t, %v, want forward cleanup and EIO", rolledBack, err)
+			}
+			var pending *realize.PendingTransactionError
+			if _, err := svc.Uninstall(t.Context(), project, orphanSource, true); !errors.As(err, &pending) || pending.Phase != realize.PendingCommittedCleanup {
+				t.Fatalf("uninstall did not leave committed cleanup pending: %v", err)
+			}
+
+			restoreSync()
+			if rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), project); rolledBack || err != nil {
+				t.Fatalf("recovery after clearing sync failure = %t, %v, want successful forward cleanup", rolledBack, err)
+			}
+			assertOrdinaryVendorUninstallState(t, project, true)
+			assertVendorPathExists(t, project, pruned, false)
+			assertVendorContents(t, project, neighbor+"/notes.md", "Keep the neighboring tree.\n")
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if notes, err := realize.InspectRootTransactions(root); err != nil || len(notes) != 0 {
+				t.Fatalf("cleanup left transaction residue: %v, %v", notes, err)
+			}
+		})
+	}
+}
+
 func (loader uninstallSurvivorLoader) MaterializeLocked(_ context.Context, lock dependency.LockedDependency) (dependency.MaterializedPackage, func() error, error) {
 	if lock.Source != survivorSource {
 		return dependency.MaterializedPackage{}, nil, fmt.Errorf("unexpected materialization of %q", lock.Source)
 	}
-	pkg := manifest.Manifest{SchemaVersion: manifest.CurrentSchemaVersion, Artifacts: manifest.Artifacts{
-		Rules: []manifest.RuleArtifact{{ID: "notes", Path: "notes.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}},
-	}}
+	pkg := uninstallRulePackage(loader.root)
 	if loader.other {
 		other := "darwin"
 		if runtime.GOOS == other {
 			other = "linux"
 		}
-		pkg.OS = []string{other}
+		pkg.Manifest.OS = []string{other}
 	}
-	return dependency.MaterializedPackage{Root: loader.root, Manifest: pkg}, func() error { return nil }, nil
+	return pkg, func() error { return nil }, nil
+}
+
+func uninstallRulePackage(root string) dependency.MaterializedPackage {
+	return dependency.MaterializedPackage{Root: root, Manifest: manifest.Manifest{
+		SchemaVersion: manifest.CurrentSchemaVersion, Artifacts: manifest.Artifacts{
+			Rules: []manifest.RuleArtifact{{ID: "notes", Path: "notes.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}},
+		},
+	}}
 }
 
 func TestUninstallVendorDeclarationWithoutLockRow(t *testing.T) {

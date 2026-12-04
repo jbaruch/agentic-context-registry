@@ -100,7 +100,9 @@ func (plan VendorTreeRemovalPlan) JournalCleanup(root *os.Root) (VendorTreeChang
 		return VendorTreeChanges{}, err
 	}
 	if plan.rootInfo == nil && live.rootInfo == nil {
-		return VendorTreeChanges{}, nil
+		// Still journal empty-parent cleanup. The empty fingerprint records
+		// absence and never authorizes removing a package that appears later.
+		return VendorTreeChanges{Cleanups: []VendorTreeRetirement{{path: plan.Path}}, uninstall: true}, nil
 	}
 	changed := func() (VendorTreeChanges, error) {
 		return VendorTreeChanges{}, fmt.Errorf("vendor tree %q changed after uninstall planning; keep it stable and retry", plan.Path)
@@ -119,7 +121,7 @@ func (plan VendorTreeRemovalPlan) JournalCleanup(root *os.Root) (VendorTreeChang
 	if !reflect.DeepEqual(plan.edits, live.edits) || !reflect.DeepEqual(plan.directories, live.directories) {
 		return changed()
 	}
-	return VendorTreeChanges{Cleanups: []VendorTreeRetirement{{path: plan.Path, hash: hash}}}, nil
+	return VendorTreeChanges{Cleanups: []VendorTreeRetirement{{path: plan.Path, hash: hash}}, uninstall: true}, nil
 }
 
 func walkVendorRemovalTree(root *os.Root, directory string, plan *VendorTreeRemovalPlan, expected *legacyVendorShape) error {
