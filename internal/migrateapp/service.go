@@ -284,7 +284,22 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			if options.Finalize {
 				return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: err.Error(), Cause: err, Actionable: true}
 			}
-			return migrate.MigrationReport{}, &Error{Code: cli.CodeUnmappedPackage, Message: err.Error(), Cause: err, Actionable: true}
+			// The mapping refusal still stops migration. Only carry forward
+			// hook guidance already collected by inventory.
+			var notes []migrate.CoexistenceNote
+			for _, pkg := range inventory.Packages {
+				for _, artifact := range pkg.Artifacts {
+					if artifact.Kind == "hook" && artifact.Classification == "unsupported" {
+						notes = append(notes, artifactClassificationNote(pkg.TesslIdentity, artifact))
+					}
+				}
+			}
+			if len(notes) != 0 {
+				report = emptyMigrationReport(options)
+				report.Notes = notes
+				migrate.SortMigrationReport(&report)
+			}
+			return report, &Error{Code: cli.CodeUnmappedPackage, Message: err.Error(), Cause: err, Actionable: true}
 		case errors.As(err, &conflict):
 			return migrate.MigrationReport{}, &Error{Code: cli.CodeMappingConflict, Message: err.Error(), Cause: err, Actionable: true}
 		default:
@@ -1276,15 +1291,18 @@ func addFinalizationNotes(report *migrate.MigrationReport, inventory migrate.Rep
 				report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "lossy", Path: pkg.TesslIdentity + "/" + artifact.Kind + "/" + artifact.ID, Detail: strings.Join(artifact.Lossy, ", ")})
 			}
 			if artifact.Classification == "ambiguous" || artifact.Classification == "unsupported" {
-				code := artifact.Classification
-				report.Notes = append(report.Notes, migrate.CoexistenceNote{
-					Code:   code,
-					Path:   pkg.TesslIdentity + "/" + artifact.Kind + "/" + artifact.ID,
-					Detail: artifact.Reason,
-					Remedy: artifact.Remedy,
-				})
+				report.Notes = append(report.Notes, artifactClassificationNote(pkg.TesslIdentity, artifact))
 			}
 		}
+	}
+}
+
+func artifactClassificationNote(packageID string, artifact migrate.ArtifactReport) migrate.CoexistenceNote {
+	return migrate.CoexistenceNote{
+		Code:   artifact.Classification,
+		Path:   packageID + "/" + artifact.Kind + "/" + artifact.ID,
+		Detail: artifact.Reason,
+		Remedy: artifact.Remedy,
 	}
 }
 
