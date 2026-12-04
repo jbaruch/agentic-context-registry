@@ -203,7 +203,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		refresh = true
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)
 	}
-	selection := resolveSelection{installSource: source, ifMissing: ifMissing}
+	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
 		return ChangeResult{}, err
@@ -608,6 +608,7 @@ type resolveOutcome struct {
 type resolveSelection struct {
 	installSource     string
 	ifMissing         bool
+	explicitHold      bool
 	allowTesslUpdates bool // Only explicit update or resume, and only for refresh entries.
 }
 
@@ -689,8 +690,14 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		var latestLookup bool
 		if declaration.Requested == "latest" {
 			var candidate resolutionCandidate
-			candidate, err = service.resolver.candidate(ctx, declaration)
-			latestLookup = err != nil
+			if tesslInstall && selection.explicitHold && declaration.Hold != nil {
+				// The rollback already has a barrier from the lock. Resolve the
+				// exact held pin without looking for a new stable candidate.
+				candidate.tesslVersion = declaration.Hold.Rejected
+			} else {
+				candidate, err = service.resolver.candidate(ctx, declaration)
+				latestLookup = err != nil
+			}
 			if err == nil {
 				var decision HoldDecision
 				if version := candidate.packageVersion(); version != "" {

@@ -25,11 +25,12 @@ const (
 )
 
 type tesslJourneyRegistry struct {
-	archive   []byte
-	calls     []string
-	status    int
-	pages     map[string]string
-	byVersion map[string][]byte
+	archive       []byte
+	calls         []string
+	status        int
+	listingStatus int
+	pages         map[string]string
+	byVersion     map[string][]byte
 }
 
 func newTesslJourneyRegistry(t *testing.T) *tesslJourneyRegistry {
@@ -56,6 +57,10 @@ func (registry *tesslJourneyRegistry) RoundTrip(req *http.Request) (*http.Respon
 		query := req.URL.Query()
 		if query.Get("sort") != "-version" || query.Has("includeArchived") || query.Has("page[before]") {
 			return nil, fmt.Errorf("unexpected Tessl listing query: %s", req.URL.RawQuery)
+		}
+		if registry.listingStatus != 0 {
+			status = registry.listingStatus
+			break
 		}
 		body, ok := registry.pages[query.Get("page[after]")]
 		if !ok {
@@ -372,6 +377,28 @@ func TestCLITesslMissingLockRequiresTargetedInstall(t *testing.T) {
 	project.run(0, "install", tesslFixturePin)
 }
 
+func TestCLITesslFreshnessReportsLockedArchiveDenial(t *testing.T) {
+	registry := newTesslJourneyRegistry(t)
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: none\n", 0o644)
+	project.run(0, "install", tesslFixturePin)
+	project.run(0, "realize", "--track")
+	settled := project.snapshot()
+
+	registry.status = http.StatusForbidden
+	calls := len(registry.calls)
+	got := project.run(cli.ExitOperational, "freshness", "run", "--policy", "install").output()
+	for _, want := range []string{tesslFixturePin, "HTTP 403", "check that this exact version is public", "acr check --project "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("freshness replay diagnostic lacks %q: %s", want, got)
+		}
+	}
+	if len(registry.calls) != calls+1 || registry.calls[calls] != "application/gzip "+tesslFixtureURL {
+		t.Fatalf("freshness must replay the locked archive without listing versions: %v", registry.calls[calls:])
+	}
+	project.assertUnchanged(settled, "refused Tessl freshness replay")
+}
+
 func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	registry := newTesslJourneyRegistry(t)
 	project := newJourneyProject(t, nil)
@@ -461,10 +488,16 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	const good = "2.10.0-rc.1+observed"
 	registry.seedVersion(t, good)
 	project.run(cli.ExitUsage, "install", tesslFixtureSource+"@"+good, "--json")
+	registry.listingStatus = http.StatusServiceUnavailable
+	calls = len(registry.calls)
 	project.run(0, "install", tesslFixtureSource+"@"+good, "--hold")
+	if len(registry.calls) != calls+1 || registry.calls[calls] != "application/gzip "+tesslVersionURL+"/"+good+"/files" {
+		t.Fatalf("explicit hold must fetch only the exact rollback archive when listing returns 503: %v", registry.calls[calls:])
+	}
 	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != good || row.Hold == nil || row.Hold.RejectedTag != next {
 		t.Fatalf("rollback did not keep latest behind its barrier: %+v", row)
 	}
+	registry.listingStatus = 0
 	settled = project.snapshot()
 	registry.pages[""] = tesslStablePage("3.0.0+other-build", "4.0.0-rc.1")
 	if got := project.run(0, "outdated").stdout; strings.Contains(got, "acr resume") {

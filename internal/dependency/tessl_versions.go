@@ -3,6 +3,7 @@ package dependency
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -107,7 +108,7 @@ func tesslNextCursor(endpoint url.URL, raw json.RawMessage) (string, error) {
 	return cursors[0], nil
 }
 
-func readTesslVersionPage(ctx context.Context, client *http.Client, endpoint url.URL) (tesslVersionPage, error) {
+func readTesslVersionPage(ctx context.Context, client *http.Client, endpoint url.URL) (_ tesslVersionPage, err error) {
 	var page tesslVersionPage
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -118,7 +119,11 @@ func readTesslVersionPage(ctx context.Context, client *http.Client, endpoint url
 	if err != nil {
 		return page, fmt.Errorf("request metadata: %w; check network access and retry", diagnostic.OpaqueError(err))
 	}
-	defer response.Body.Close()
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close version listing response: %w; retry the lookup", diagnostic.OpaqueError(closeErr)))
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return page, fmt.Errorf("HTTP %d; check that the package is public and the registry is available", response.StatusCode)
 	}

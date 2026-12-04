@@ -1,11 +1,52 @@
 package dependency
 
 import (
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+type tesslListingCloseErrorBody struct {
+	io.Reader
+	err error
+}
+
+func (body tesslListingCloseErrorBody) Close() error { return body.err }
+
+func TestTesslVersionListingReportsResponseCloseFailure(t *testing.T) {
+	t.Parallel()
+	closeErr := errors.New("fixture close failure")
+	endpoint := url.URL{Scheme: "https", Host: tesslHost, Path: "/v1/plugins/acme/demo/versions"}
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"successful response", http.StatusOK},
+		{"failed response", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       tesslListingCloseErrorBody{strings.NewReader(`{"links":{"next":null},"data":[]}`), closeErr},
+				}, nil
+			})}
+			_, err := readTesslVersionPage(t.Context(), client, endpoint)
+			if !errors.Is(err, closeErr) || !strings.Contains(err.Error(), "close version listing response") || !strings.Contains(err.Error(), "retry the lookup") {
+				t.Fatalf("listing did not report actionable close failure: %v", err)
+			}
+			if tc.status == http.StatusServiceUnavailable && !strings.HasPrefix(err.Error(), "HTTP 503") {
+				t.Errorf("close failure displaced earlier HTTP error: %v", err)
+			}
+		})
+	}
+}
 
 func TestTesslExactStateAndSchema(t *testing.T) {
 	t.Parallel()

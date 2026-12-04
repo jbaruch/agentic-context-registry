@@ -277,6 +277,11 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		message := fmt.Sprintf("Freshness found a realization conflict%s. Inspect the plan with `acr realize --dry-run --project %s`.", target, adapter.SingleQuote(root))
 		return Notice{Code: failure.Code, Message: message}
 	}
+	var replay *realizeapp.MaterializationError
+	if errors.As(failure.Err, &replay) && strings.HasPrefix(replay.Source, "tessl:") {
+		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `acr check --project %s`.", replay, adapter.SingleQuote(root))
+		return Notice{Code: failure.Code, Message: message}
+	}
 	if failure.Code != CodeOffline {
 		return failureNotice(failure.Code, root, policy)
 	}
