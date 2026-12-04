@@ -460,7 +460,7 @@ func (r directoryReferences) fixtureDirectories(raw []byte, exact map[string]str
 	for i, line := range strings.SplitN(data, "\n", 3) {
 		if match := pythonEncodingCookie.FindStringSubmatch(line); len(match) != 0 {
 			switch strings.ToLower(match[1]) {
-			case "utf-8", "utf8", "ascii":
+			case "utf-8", "utf8", "utf_8", "ascii":
 			default:
 				span := sourceSpan{offset, offset + len(line)}
 				return nil, nil, directoryProblem("cannot check Python fixture with an unsupported source encoding", span), false

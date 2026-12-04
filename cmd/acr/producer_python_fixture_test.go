@@ -18,7 +18,7 @@ func TestCleanProducerFunctionFixturePaths(t *testing.T) {
 	const target = "example/renamed"
 	root, source := directoryProducer(t, selected)
 	cli := newJourneyProject(t, nil)
-	const beforeLF = "import os\n\n" +
+	const beforeLF = "# coding: utf_8\nimport os\n\n" +
 		"def café():\n    pass\n\n" +
 		"def earlier_example(value):\n" +
 		"    return f\"label {{example}} {value!r:>{4}}\"\n\n" +
