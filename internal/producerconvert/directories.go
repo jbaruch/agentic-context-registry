@@ -2,7 +2,10 @@ package producerconvert
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
@@ -10,10 +13,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
+	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
 
 // Keep directory authority separate from the exact-file map. Only a successful
@@ -23,6 +28,36 @@ type directoryReferences struct {
 	retained            tree
 	skills              []manifest.SkillArtifact
 	published           []string // sorted package-relative paths
+}
+
+// A planned regular file only proves retention if publication would see it too.
+// Intersect with the worktree listing so index-only paths are not evidence.
+func publishableSkillFiles(ctx context.Context, packageRoot string, planned []string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	list, err := publish.PackageListing(ctx, packageRoot)
+	if err != nil {
+		return nil, skillInventoryError(packageRoot, "identify the Git worktree with git rev-parse", err)
+	}
+	if list == nil {
+		return planned, nil
+	}
+	names, err := list(".", true)
+	if err != nil {
+		return nil, skillInventoryError(packageRoot, "list package files with git ls-files", err)
+	}
+	visible := make(map[string]bool, len(names))
+	for _, name := range names {
+		visible[name] = true
+	}
+	return slices.DeleteFunc(slices.Clone(planned), func(name string) bool { return !visible[name] }), nil
+}
+
+func skillInventoryError(root, action string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("Git skill inventory timed out trying to %s in %q; verify Git responds in that checkout, then retry: %w", action, root, err)
+	}
+	return err
 }
 
 // Name a single skill's complete tree or a materialized subdirectory. An
@@ -84,15 +119,15 @@ func directoryStem(value string) (stem string, valid bool) {
 	return literal, literalDirectory(literal)
 }
 
-type directoryEdit struct {
+type operandEdit struct {
 	span      sourceSpan
 	value     string
-	skillRoot string // populated only for native fixture operands
+	skillRoot string // populated only for operands that require native rebasing
 }
 
 // Check coordinates always refer to the original image. For shipped fixtures,
 // the output ranges preserve the proof across ordinary exact-file rewriting.
-func spliceDirectories(data []byte, edits []directoryEdit) ([]byte, []packageref.MarkdownRange) {
+func spliceOperands(data []byte, edits []operandEdit) ([]byte, []packageref.MarkdownRange) {
 	if len(edits) == 0 {
 		return data, nil
 	}
@@ -110,7 +145,7 @@ func spliceDirectories(data []byte, edits []directoryEdit) ([]byte, []packageref
 	return out.Bytes(), ranges
 }
 
-func rewriteFixtureDirectories(data []byte, edits []directoryEdit, files map[string]string, roots []string) ([]byte, *sourceProblem) {
+func rewriteFixtureDirectories(data []byte, edits []operandEdit, files map[string]string, roots []string) ([]byte, *sourceProblem) {
 	var opaque []packageref.MarkdownRange
 	for _, edit := range edits {
 		opaque = append(opaque, packageref.MarkdownRange{Start: edit.span.start, End: edit.span.end, Kind: packageref.MarkdownOpaque})
@@ -119,7 +154,7 @@ func rewriteFixtureDirectories(data []byte, edits []directoryEdit, files map[str
 	if err != nil {
 		return nil, referenceProblem(err, 0)
 	}
-	revised, opaque := spliceDirectories(data, edits)
+	revised, opaque := spliceOperands(data, edits)
 	if bytes.Equal(data, exact) {
 		return revised, nil
 	}
@@ -136,9 +171,17 @@ func directoryProblem(reason string, span sourceSpan) *sourceProblem {
 	return &sourceProblem{reason: reason + "; review the operand and provide its intended checkout or native path", spans: []sourceSpan{span}}
 }
 
-// The document must be an unambiguous JSON object. Locate top-level include
-// elements through the decoder, never by matching their text elsewhere.
-func (r directoryReferences) pyrightIncludes(data []byte, roots []string) (edits []directoryEdit, checked []sourceSpan, problem *sourceProblem) {
+func pyrightPathSelector(field string) bool {
+	switch field {
+	case "include", "exclude", "ignore", "strict":
+		return true
+	}
+	return false
+}
+
+// Only these top-level arrays in an unambiguous JSON object share the path
+// base and wildcard grammar. Find their elements through the decoder.
+func (r directoryReferences) pyrightSelectors(data []byte, roots []string) (edits []operandEdit, checked []sourceSpan, problem *sourceProblem) {
 	d := jsontext.NewDecoder(bytes.NewReader(data))
 	if d.PeekKind() != '{' {
 		return nil, nil, nil
@@ -161,7 +204,8 @@ func (r directoryReferences) pyrightIncludes(data []byte, roots []string) (edits
 	for d.PeekKind() != '}' {
 		keyStart := jsonTokenStart(data, int(d.InputOffset()))
 		key, _ := d.ReadToken()
-		if key.String() != "include" || d.PeekKind() != '[' {
+		field := key.String()
+		if !pyrightPathSelector(field) || d.PeekKind() != '[' {
 			problem = escapedConfigReferences(problem, data[keyStart:int(d.InputOffset())], keyStart, roots)
 			value, _ := d.ReadValue()
 			base := int(d.InputOffset()) - len(value)
@@ -185,9 +229,9 @@ func (r directoryReferences) pyrightIncludes(data []byte, roots []string) (edits
 			stem, validStem := directoryStem(local)
 			literalMount := namesLegacyMount(value)
 			if literalMount || namesLegacyMountGlob(value) {
-				reason := "Tessl include glob may select a mount without naming its exact installation path"
+				reason := "Tessl " + field + " glob may select a mount without naming its exact installation path"
 				if literalMount {
-					reason = "Tessl include operand is not a static directory with a supported glob suffix"
+					reason = "Tessl " + field + " operand is not a static directory with a supported glob suffix"
 					if validStem && !runtimeSemanticOperation([]byte(local)) {
 						_, _, reason = r.resolve(stem)
 					}
@@ -203,12 +247,12 @@ func (r directoryReferences) pyrightIncludes(data []byte, roots []string) (edits
 					// original path and glob bytes, even JSON escapes.
 					start := jsonASCIIEnd(raw, len(value)-len(local))
 					end := jsonASCIIEnd(raw, len(value)-len(local)+len(r.installed))
-					edits = append(edits, directoryEdit{span: sourceSpan{span.start + start, span.start + end}})
+					edits = append(edits, operandEdit{span: sourceSpan{span.start + start, span.start + end}})
 				}
 				checked = append(checked, span)
 				continue
 			}
-			// Preserve the existing checkout-relative include contract. For
+			// Preserve the checkout-relative selector contract. For
 			// a glob or trailing slash, check the literal directory, not matches.
 			first, _, _ := strings.Cut(local, "/")
 			if first != ".tessl" && first != ".tessl-plugin" {
@@ -239,6 +283,172 @@ func addDirectoryProblem(problem *sourceProblem, reason string, span sourceSpan)
 	return problem
 }
 
+// Select whole, parser-confirmed operands before exact-file rewriting.
+// Checkout links are already opaque. A declared file wins over a directory
+// candidate. Exact skill-file operands must prove a native boundary even
+// when their checkout spelling is already canonical.
+func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.MarkdownRange, files map[string]string, roots []string, inlineFiles map[string]string, allowDirectories bool) (edits []operandEdit, problem *sourceProblem) {
+	for i := range ranges {
+		slot := &ranges[i]
+		span := sourceSpan{slot.Start, slot.End}
+		var value string
+		switch slot.Kind {
+		case packageref.MarkdownCode:
+			value = string(slot.Decoded)
+			if target, exact := inlineFiles[strings.TrimPrefix(value, "./")]; exact {
+				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" {
+					start, end, replacement, err := packageref.MarkdownCodePathEdit(data, *slot, target)
+					if err != nil {
+						if problem == nil {
+							problem = referenceProblem(err, 0)
+						} else {
+							problem.laterSpans = append(problem.laterSpans, span)
+						}
+						continue
+					}
+					edits = append(edits, operandEdit{span: sourceSpan{start, end}, value: replacement, skillRoot: skillRoot})
+					slot.Kind = packageref.MarkdownOpaque
+				}
+				continue
+			}
+			if !allowDirectories || !r.markdownDirectoryCandidate(value) {
+				continue
+			}
+			span = sourceSpan{slot.Offsets[0], slot.Offsets[len(value)-1] + 1}
+			if string(data[span.start:span.end]) != value {
+				problem = addDirectoryProblem(problem, "Markdown directory operand is not a contiguous literal path", span)
+				continue
+			}
+		case packageref.MarkdownDestination:
+			raw := data[span.start:span.end]
+			value = string(raw)
+			if target, exact := packageref.MarkdownFileDestination(raw, files, roots); exact {
+				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" {
+					edits = append(edits, operandEdit{span: span, value: target, skillRoot: skillRoot})
+					slot.Kind = packageref.MarkdownOpaque
+				}
+				continue
+			}
+			if !allowDirectories || !r.markdownDirectoryCandidate(value) {
+				continue
+			}
+		default:
+			continue
+		}
+		local := strings.TrimPrefix(value, "./")
+		relative, skillRoot, reason := r.resolve(strings.TrimSuffix(local, "/"))
+		if reason != "" {
+			problem = addDirectoryProblem(problem, reason, span)
+			continue
+		}
+		// Angle brackets are supported for exact files, not directory
+		// operands, whose output is restricted to the static path form.
+		if slot.Kind == packageref.MarkdownDestination && span.start > 0 && data[span.start-1] == '<' {
+			problem = addDirectoryProblem(problem, "angle-bracket Markdown directory destination is not a supported static path", span)
+			continue
+		}
+		target := path.Join(r.selected, relative)
+		if !literalDirectory(target) {
+			problem = addDirectoryProblem(problem, "Markdown destination cannot be represented as a supported static path", span)
+			continue
+		}
+		if relative == skillRoot || strings.HasSuffix(local, "/") {
+			target += "/"
+		}
+		edits = append(edits, operandEdit{span: span, value: target, skillRoot: path.Join(r.selected, skillRoot)})
+		slot.Kind = packageref.MarkdownOpaque
+	}
+	return edits, problem
+}
+
+// Native adapters try the longest declared skill prefix first.
+func (r directoryReferences) nativeSkillRoot(target string) (root string) {
+	for _, skill := range r.skills {
+		source := path.Join(r.selected, skill.Path)
+		if len(source) > len(root) && strings.HasPrefix(target, source+"/") {
+			root = source
+		}
+	}
+	return root
+}
+
+// Do not reinterpret unknown or foreign file mentions as directories.
+// A same-suffix foreign mount reaches resolve only so it can refuse ownership.
+func (r directoryReferences) markdownDirectoryCandidate(value string) bool {
+	stem := strings.TrimSuffix(strings.TrimPrefix(value, "./"), "/")
+	if stem == strings.TrimSuffix(r.installed, "/") {
+		return true
+	}
+	tail, ok := strings.CutPrefix(stem, legacyMount+"/")
+	if !ok {
+		return false
+	}
+	parts := strings.SplitN(tail, "/", 3)
+	return len(parts) == 3 && literalDirectory(stem) && r.retained[path.Join(r.selected, parts[2])].Directory
+}
+
+func (r directoryReferences) rewriteMarkdownPaths(data, prefix []byte, files map[string]string, roots []string, inlineFiles map[string]string, checkoutLinks map[string]bool, allowDirectories bool) ([]byte, error) {
+	ranges := markdownRewriteRanges(data, checkoutLinks)
+	original, problem := r.markdownPathEdits(data, ranges, files, roots, inlineFiles, allowDirectories)
+	if problem != nil {
+		return nil, problem
+	}
+	exact, fallback, err := packageref.RewriteShippedMarkdownFiles(data, files, roots, ranges, inlineFiles)
+	if err != nil {
+		return nil, err
+	}
+	edits := original
+	if len(original) != 0 && !bytes.Equal(data, exact) {
+		// Other file edits can shift offsets. Reparse the Markdown before
+		// splicing, and refuse if a previously confirmed operand changed.
+		edits, problem = r.markdownPathEdits(exact, markdownRewriteRanges(exact, checkoutLinks), files, roots, inlineFiles, allowDirectories)
+		if problem != nil || !slices.EqualFunc(original, edits, func(a, b operandEdit) bool {
+			return a.value == b.value && a.skillRoot == b.skillRoot &&
+				bytes.Equal(data[a.span.start:a.span.end], exact[b.span.start:b.span.end])
+		}) {
+			return nil, directoryProblem("exact-file rewrite changes the selected Markdown operands", original[0].span)
+		}
+	}
+	revised, bounds := spliceOperands(exact, edits)
+	// Structured edits are measured in the fallback output. Translate fallback
+	// evidence through those edits, but keep both kinds of source spans in data.
+	proofs := slices.Clone(original)
+	var failed []sourceSpan
+	for _, operand := range fallback {
+		skillRoot := r.nativeSkillRoot(operand.Destination)
+		if skillRoot == "" {
+			continue // This is not a native-mounted skill operand.
+		}
+		source := sourceSpan{operand.SourceStart, operand.SourceEnd}
+		start, end := operand.OutputStart, operand.OutputEnd
+		i := sort.Search(len(edits), func(i int) bool { return edits[i].span.end > start })
+		if i < len(edits) && edits[i].span.start < end {
+			failed = append(failed, source)
+			continue
+		}
+		if i > 0 {
+			delta := bounds[i-1].End - edits[i-1].span.end
+			start += delta
+			end += delta
+		}
+		proofs = append(proofs, operandEdit{span: source, value: string(revised[start:end]), skillRoot: skillRoot})
+		bounds = append(bounds, packageref.MarkdownRange{Start: start, End: end})
+	}
+	if len(proofs) != 0 {
+		for _, i := range r.unrebasedOperands(slices.Concat(prefix, revised), proofs, bounds, len(prefix), packageref.RebaseMarkdownReferences) {
+			failed = append(failed, proofs[i].span)
+		}
+	}
+	slices.SortFunc(failed, func(a, b sourceSpan) int { return a.start - b.start })
+	for _, span := range failed {
+		problem = addDirectoryProblem(problem, packageref.MarkdownNativeBoundary, span)
+	}
+	if problem != nil {
+		return nil, problem
+	}
+	return revised, nil
+}
+
 // The raw scanner still checks ordinary text. Check escaped JSON strings too,
 // so escaping the spelling cannot hide a reference outside the supported slot.
 func escapedConfigReferences(problem *sourceProblem, value []byte, base int, roots []string) *sourceProblem {
@@ -251,7 +461,7 @@ func escapedConfigReferences(problem *sourceProblem, value []byte, base int, roo
 		}
 		decoded := []byte(value)
 		if _, err := packageref.RewriteFiles(decoded, nil, roots); err != nil || runtimeSemanticOperation(decoded) {
-			return "escaped Tessl or owned reference is outside a supported Pyright include operand"
+			return "escaped Tessl or owned reference is outside a supported Pyright path selector operand"
 		}
 		return ""
 	})
@@ -353,7 +563,7 @@ func decodePythonString(body string) (string, bool) {
 // Only the leading block of top-level, single-line literal assignments is
 // proven. An unknown statement ends the proof rather than guessing whether a
 // later line is inside a string, continuation or computed expression.
-func (r directoryReferences) fixtureDirectories(data []byte, exact map[string]string) (edits []directoryEdit, problem *sourceProblem) {
+func (r directoryReferences) fixtureDirectories(data []byte, exact map[string]string) (edits []operandEdit, problem *sourceProblem) {
 	if standaloneCR(data) >= 0 {
 		return nil, nil
 	}
@@ -419,33 +629,38 @@ func (r directoryReferences) fixtureDirectories(data []byte, exact map[string]st
 			problem = addDirectoryProblem(problem, "fixture destination cannot be represented as a supported static path", span)
 			continue
 		}
-		edits = append(edits, directoryEdit{span: span, value: target, skillRoot: path.Join(r.selected, skillRoot)})
+		edits = append(edits, operandEdit{span: span, value: target, skillRoot: path.Join(r.selected, skillRoot)})
 	}
-	return edits, r.proveNativeDirectories(data, edits, problem)
+	revised, bounds := spliceOperands(data, edits)
+	for _, i := range r.unrebasedOperands(revised, edits, bounds, 0, packageref.RebasePackageReferences) {
+		problem = addDirectoryProblem(problem, "fixture assignment does not have a native rebasing boundary", edits[i].span)
+	}
+	return edits, problem
 }
 
-// Check quote/assignment boundaries in the whole fixture, including preceding
-// comments. A marker of equal length lets us check the exact operand offset
-// even when other native references are present in the document.
-func (r directoryReferences) proveNativeDirectories(data []byte, edits []directoryEdit, problem *sourceProblem) *sourceProblem {
+// Equal-length witnesses preserve the operand offsets even when other native
+// references are rewritten. NUL cannot occur in a published path, so unchanged
+// path bytes can never masquerade as a successful rebase.
+func (r directoryReferences) unrebasedOperands(data []byte, edits []operandEdit, bounds []packageref.MarkdownRange, base int, rebase func([]byte, packageref.SkillReferences) []byte) []int {
 	if len(edits) == 0 {
-		return problem
+		return nil
 	}
+	const witnessByte = "\x00"
 	var refs packageref.SkillReferences
 	for _, skill := range r.skills {
 		source := path.Join(r.selected, skill.Path)
-		refs.Rebases = append(refs.Rebases, packageref.SkillRebase{SourceRoot: source, NativeRoot: strings.Repeat("~", len(source))})
+		refs.Rebases = append(refs.Rebases, packageref.SkillRebase{SourceRoot: source, NativeRoot: strings.Repeat(witnessByte, len(source))})
 	}
 	sort.SliceStable(refs.Rebases, func(i, j int) bool {
 		return len(refs.Rebases[i].SourceRoot) > len(refs.Rebases[j].SourceRoot)
 	})
-	revised, bounds := spliceDirectories(data, edits)
-	native := packageref.RebasePackageReferences(revised, refs)
+	native := rebase(data, refs)
+	var unrebased []int
 	for i, edit := range edits {
-		marker := strings.Repeat("~", len(edit.skillRoot)) + strings.TrimPrefix(edit.value, edit.skillRoot)
-		if string(native[bounds[i].Start:bounds[i].End]) != marker {
-			problem = addDirectoryProblem(problem, "fixture assignment does not have a native rebasing boundary", edit.span)
+		witness := strings.Repeat(witnessByte, len(edit.skillRoot)) + strings.TrimPrefix(edit.value, edit.skillRoot)
+		if !strings.HasPrefix(edit.value, edit.skillRoot+"/") || string(native[base+bounds[i].Start:base+bounds[i].End]) != witness {
+			unrebased = append(unrebased, i)
 		}
 	}
-	return problem
+	return unrebased
 }

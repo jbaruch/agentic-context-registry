@@ -18,6 +18,7 @@ import (
 	"testing/fstest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
@@ -271,7 +272,7 @@ func TestDeclaredMarkdownPathsPreviewAndApply(t *testing.T) {
 	const beforeDoc = "Résumé: (`` " + rule + " ``) and `.tessl/plugins/upstream/orbit/" + rule + "`.\r\n\r\n" +
 		"> Read ```" + rule + "``` for details.\r\n\r\n" +
 		"See [`" + rule + "`](assets/`" + rule + "`) and [data](skills/check/data.txt).\r\n\r\n" +
-		"Before [*fragment*](skills/check/data.txt#entry \"Keep this title\") and [encoded](<skills/check/data.txt#part%20one#tail>) after.\r\n" +
+		"Before [*fragment*](skills/check/data.txt#entry \"Keep this title\") and [encoded]( <skills/check/data.txt#part%20one#tail>) after.\r\n" +
 		"Read `` " + spaceSkillFile + " ``.\r\n\r\n" + keep
 	const structuralBefore = "See [site](https://example.test/)—`" + rule + "` and <https://example.test/>—`" + rule + "`.\r\n\r\n" +
 		"See prefix=https://example.test/[`" + rule + "`](assets/note.md)—`" + rule + "`.\r\n" +
@@ -287,7 +288,7 @@ func TestDeclaredMarkdownPathsPreviewAndApply(t *testing.T) {
 	const afterDoc = "Résumé: (`` " + plugin + rule + " ``) and `" + plugin + rule + "`.\r\n\r\n" +
 		"> Read ```" + plugin + rule + "``` for details.\r\n\r\n" +
 		"See [`" + plugin + rule + "`](assets/`" + rule + "`) and [data](" + plugin + "skills/check/data.txt).\r\n\r\n" +
-		"Before [*fragment*](" + plugin + "skills/check/data.txt#entry \"Keep this title\") and [encoded](<" + plugin + "skills/check/data.txt#part%20one#tail>) after.\r\n" +
+		"Before [*fragment*](" + plugin + "skills/check/data.txt#entry \"Keep this title\") and [encoded]( <" + plugin + "skills/check/data.txt#part%20one#tail>) after.\r\n" +
 		"Read `` " + plugin + spaceSkillFile + " ``.\r\n\r\n" + keep
 	const structuralAfter = "See [site](https://example.test/)—`" + plugin + rule + "` and <https://example.test/>—`" + plugin + rule + "`.\r\n\r\n" +
 		"See prefix=https://example.test/[`" + plugin + rule + "`](assets/note.md)—`" + plugin + rule + "`.\r\n" +
@@ -349,7 +350,7 @@ func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
 	const doc = "plugins/orbit/skills/check/reference.md"
 	const fileBody = "sample data\n"
 	const prefix = "Résumé: [*data*]("
-	// Only the two declared-file destinations rebase: the exact whole-destination
+	// Conversion moves only two declared-file destinations: the exact whole-destination
 	// [*data*] link and the [fragment] link whose pre-fragment path is the declared
 	// backtick-named file. The identity link already names the mapped path and the
 	// external URL stays opaque, so both are byte-identical before and after.
@@ -391,7 +392,65 @@ func TestMarkdownLinkDestinationWithLiteralBacktick(t *testing.T) {
 	if file := after[mapped]; string(file.Content) != fileBody || file.Mode != 0o640 {
 		t.Fatalf("mapped file is missing or differs: %q, %o", file.Content, file.Mode)
 	}
+	const native = ".codex/skills/check/a`b.txt"
+	wantNative := prefix + native + " \"Keep this title\")—``" + native + "``.\r\n" +
+		"Keep [identity](<" + native + ">), [fragment](" + native + "#entry), and [external](https://example.test/" + path + ").\r\n" +
+		"Contact reviewer.team+check@example.test or see https://example.test/guide.\r\n"
+	if got := packageref.RebaseMarkdownReferences(after[doc].Content, markdownSkillRebase("plugins/orbit/skills/check")); string(got) != wantNative {
+		t.Fatalf("native Markdown = %q, want %q", got, wantNative)
+	}
 	absent(t, root, transactionPath)
+}
+
+func TestNestedProducerReadmePreservesAttachedMarkdownOperands(t *testing.T) {
+	const readme = "plugins/orbit/README.md"
+	const attached = "# Orbit\r\n\r\n" +
+		"Read prefix[data](skills/check/data.txt).\r\n" +
+		"Read préfixe`` skills/check/data.txt ``.\r\n" +
+		"Read prefix`\"plugins/orbit/skills/check/data.txt\"`.\r\n"
+	const input = attached +
+		"Read `skills/check/data.txt`.\r\n" +
+		"Compare prefix`` skills/check/data.txt\t.tessl/plugins/upstream/orbit/skills/check/data.txt ``.\r\n" +
+		"Compare prefix`` \"plugins/orbit/skills/check/data.txt\"\t\".tessl/plugins/upstream/orbit/skills/check/data.txt\" ``.\r\n"
+	const want = attached +
+		"Read `plugins/orbit/skills/check/data.txt`.\r\n" +
+		"Compare prefix`` skills/check/data.txt\tplugins/orbit/skills/check/data.txt ``.\r\n" +
+		"Compare prefix`` \"plugins/orbit/skills/check/data.txt\"\t\"plugins/orbit/skills/check/data.txt\" ``.\r\n"
+	root, opts := fixture(t)
+	put(t, root, readme, input, 0o644)
+	before := treeAt(t, root)
+
+	opts.DryRun = true
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !matches(before, treeAt(t, root)) {
+		t.Fatalf("preview must succeed without writes: %+v, %v", preview.Blockers, err)
+	}
+	if !slices.ContainsFunc(preview.Changes, func(change Change) bool {
+		return change.Path == readme && change.Before == input && change.After == want
+	}) {
+		t.Fatalf("preview did not preserve attached README operands and rewrite the later argument: %+v", preview.Changes)
+	}
+
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote {
+		t.Fatalf("apply must succeed: %+v, %v", applied.Blockers, err)
+	}
+	if got := read(t, root, readme); got != want {
+		t.Fatalf("README = %q, want %q", got, want)
+	}
+	const wantNative = attached +
+		"Read `.codex/skills/check/data.txt`.\r\n" +
+		"Compare prefix`` skills/check/data.txt\t.codex/skills/check/data.txt ``.\r\n" +
+		"Compare prefix`` \"plugins/orbit/skills/check/data.txt\"\t\".codex/skills/check/data.txt\" ``.\r\n"
+	native := packageref.RebaseMarkdownReferences([]byte(read(t, root, readme)), markdownSkillRebase("plugins/orbit/skills/check"))
+	if string(native) != wantNative {
+		t.Fatalf("native Markdown = %q, want %q", native, wantNative)
+	}
+}
+
+func markdownSkillRebase(source string) packageref.SkillReferences {
+	return packageref.SkillReferences{Rebases: []packageref.SkillRebase{{SourceRoot: source, NativeRoot: ".codex/skills/check"}}}
 }
 
 func TestMarkdownInlineURLBoundaries(t *testing.T) {
@@ -568,6 +627,16 @@ func TestMarkdownInlineURLBoundaries(t *testing.T) {
 					after := treeAt(t, root)[docs]
 					if string(after.Content) != want || after.Mode != 0o640 {
 						t.Fatalf("apply did not preserve surrounding bytes and mode: %q, %o", after.Content, after.Mode)
+					}
+					if mapping.name == "identity" {
+						wantNative := input
+						if !form.ignored {
+							wantNative = fmt.Sprintf(body, ".codex/skills/check/data.txt")
+						}
+						native := packageref.RebaseMarkdownReferences(after.Content, markdownSkillRebase(plugin+"skills/check"))
+						if string(native) != wantNative {
+							t.Fatalf("native Markdown = %q, want %q", native, wantNative)
+						}
 					}
 					absent(t, root, transactionPath)
 				})
@@ -2074,7 +2143,7 @@ func TestRefuseUnsupportedBeforeWrites(t *testing.T) {
 		{"compact-json", "plugins/orbit/skills/check/paths.json", `{"path":".tessl/plugins/upstream/orbit/skills/check/check.sh"}`},
 		{"opaque-call", "plugins/orbit/skills/check/custom.py", `open("skills/check/data.txt")`},
 		{"missing", "plugins/orbit/skills/check/SKILL.md", "Run `skills/check/missing.sh`.\n"},
-		{"directory", "plugins/orbit/skills/check/SKILL.md", "Read `.tessl/plugins/upstream/orbit/skills/check/`.\n"},
+		{"aggregate-directory", "plugins/orbit/skills/check/SKILL.md", "Read `.tessl/plugins/upstream/orbit/skills/`.\n"},
 		{"review", ".github/workflows/review.yml", "on: pull_request\njobs:\n  review:\n    steps:\n      - run: tessl review run --threshold 85\n"},
 		{"mixed", ".github/workflows/publish.yml", strings.Replace(fixturePublisher, "      - uses: tesslio/patch-version-publish@v1", "      - run: ./custom.sh\n      - uses: tesslio/patch-version-publish@v1", 1)},
 		{"notice", "NOTICE", "Upstream notice must be distributed.\n"},

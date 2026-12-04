@@ -15,7 +15,7 @@ import (
 
 const (
 	adapterID      = "claude-code"
-	adapterVersion = "1.0.4"
+	adapterVersion = "1.0.5"
 	settingsPath   = ".claude/settings.json"
 )
 

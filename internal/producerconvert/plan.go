@@ -2,6 +2,7 @@ package producerconvert
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -322,20 +323,20 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	inlineFiles := map[string]string{}
 	installed := legacyMount + "/" + plan.Report.SourcePackage + "/"
 	directories := directoryReferences{selected: selected, installed: installed, retained: plan.after}
-	if mappingErr == nil {
-		directories.skills, directories.published = original.Artifacts.Skills, published
+	addOwner := func(aliases map[string]string, spelling, target string) {
+		if previous, exists := aliases[spelling]; exists && previous != target {
+			aliases[spelling] = "" // No unique destination for this spelling.
+		} else {
+			aliases[spelling] = target
+		}
 	}
 	addFile := func(name string, skillFile bool) {
 		target := path.Join(selected, name)
 		for _, spelling := range []string{name, target, installed + name} {
 			if skillFile {
-				files[spelling] = target
+				addOwner(files, spelling, target)
 			}
-			if previous, exists := inlineFiles[spelling]; exists && previous != target {
-				inlineFiles[spelling] = "" // No unique destination for this spelling.
-			} else {
-				inlineFiles[spelling] = target
-			}
+			addOwner(inlineFiles, spelling, target)
 		}
 	}
 	roots := []string{installed}
@@ -371,13 +372,40 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		// An explicit canonical skill root with a trailing slash has a real
 		// native mount (for example, an assertion over all bundled scripts).
 		// A partial legacy mount or an arbitrary subdirectory still refuses.
-		files[relative], files[target] = target, target
-		inlineFiles[relative], inlineFiles[target] = target, target
+		for _, spelling := range []string{relative, target} {
+			addOwner(files, spelling, target)
+			addOwner(inlineFiles, spelling, target)
+		}
 	}
+	// First resolve each spelling against all owned targets in the package
+	// image. An ignored file is still a candidate and can make a path ambiguous.
 	for _, name := range published {
 		for _, skill := range original.Artifacts.Skills {
 			if strings.HasPrefix(name, skill.Path+"/") {
 				addFile(name, true)
+				break
+			}
+		}
+	}
+	if mappingErr == nil && len(original.Artifacts.Skills) != 0 {
+		directories.skills = original.Artifacts.Skills
+		directories.published, err = publishableSkillFiles(context.Background(), packageRoot, published)
+		if err != nil {
+			return plan, err
+		}
+		// Only a unique skill file can pass the publication check. Keep a
+		// blocked alias in files so link lookup cannot fall through to a fragment.
+		for spelling, target := range files {
+			if inlineFiles[spelling] == "" {
+				files[spelling] = ""
+				continue
+			}
+			if strings.HasSuffix(target, "/") { // Canonical skill root, not a file.
+				continue
+			}
+			if _, visible := slices.BinarySearch(directories.published, strings.TrimPrefix(target, selected+"/")); !visible {
+				files[spelling] = ""
+				delete(inlineFiles, spelling)
 			}
 		}
 	}
@@ -530,7 +558,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			var problems []error
 			var header, prefix []byte
-			if globs, declared := declaredRules[name]; declared {
+			globs, rule := declaredRules[name]
+			if rule {
 				if metadata, body, hasHeader := tesslplugin.SplitRuleFrontmatter(content); hasHeader {
 					header, content = content[:len(content)-len(body)], body
 					scope, err := rewriteRuleActivation(header, metadata, scopeProse[name], globs, files, roots)
@@ -543,10 +572,10 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			checkoutIgnore := relative == ".gitignore" && checkoutData
 			pyright := relative == "pyrightconfig.json" && checkoutData
 			var checked []sourceSpan
-			var edits []directoryEdit
+			var edits []operandEdit
 			var structuredProblem *sourceProblem
 			if pyright {
-				edits, checked, structuredProblem = directories.pyrightIncludes(content, roots)
+				edits, checked, structuredProblem = directories.pyrightSelectors(content, roots)
 			} else if fixture && !isShellSource(name, content) {
 				edits, structuredProblem = directories.fixtureDirectories(content, files)
 				for _, edit := range edits {
@@ -565,10 +594,16 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				problems = append(problems, problem)
 			}
 			rewrite := func(data []byte) ([]byte, error) {
-				if state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md") {
+				// Native renderers parse declared rule bodies as Markdown regardless
+				// of the source mode. Other Markdown files still use their mode.
+				if rule || (state.Mode&0o111 == 0 && strings.EqualFold(path.Ext(name), ".md")) {
 					var localLinks map[string]bool
 					if relative == "README.md" && checkoutData {
 						localLinks = checkoutLinks
+					}
+					shippedMarkdown := rule || files[installed+relative] == name
+					if mappingErr == nil && shippedMarkdown && !notice {
+						return directories.rewriteMarkdownPaths(data, prefix, files, roots, inlineFiles, localLinks, semanticScope(name) == "instructions")
 					}
 					return rewriteMarkdown(data, files, roots, inlineFiles, localLinks)
 				}
@@ -591,13 +626,22 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				if _, err := packageref.RewriteFiles(check, nil, roots); err != nil {
 					problems = append(problems, referenceProblem(err, len(header)))
 				}
-				next, _ := spliceDirectories(content, edits)
+				next, _ := spliceOperands(content, edits)
 				return next, false, problems
 			}
 			next, err := rewrite(check)
+			addRewriteProblem := func(err error) {
+				var problem *sourceProblem
+				if errors.As(err, &problem) {
+					problem.shift(len(header))
+				} else {
+					problem = referenceProblem(err, len(header))
+				}
+				problems = append(problems, problem)
+			}
 			switch {
 			case err != nil:
-				problems = append(problems, referenceProblem(err, len(header)))
+				addRewriteProblem(err)
 			case checkoutIgnore:
 				if !bytes.Equal(check, next) {
 					problems = append(problems, errors.New("owned reference in checkout configuration requires manual migration to preserve path semantics"))
@@ -608,7 +652,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				// reference offsets used for reviewed-input diagnostics.
 				next, err = rewrite(instructions)
 				if err != nil {
-					problems = append(problems, referenceProblem(err, len(header)))
+					addRewriteProblem(err)
 				}
 			}
 			return slices.Concat(header, prefix, next), false, problems

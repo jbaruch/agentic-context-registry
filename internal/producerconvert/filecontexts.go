@@ -51,8 +51,12 @@ func referenceProblem(err error, base int) *sourceProblem {
 		if errors.As(err, &ref) {
 			span := sourceSpan{base + ref.Offset, base + ref.End}
 			if problem.reason == "" {
-				problem.reason = "owned reference " + ref.Reason
-				problem.spans = append(problem.spans, span)
+				if ref.Reason == packageref.MarkdownNativeBoundary {
+					problem = *directoryProblem(ref.Reason, span)
+				} else {
+					problem.reason = "owned reference " + ref.Reason
+					problem.spans = append(problem.spans, span)
+				}
 			} else {
 				// Keep the first-reference diagnostic. A reviewed edit can
 				// clear it and leave a subsequent reference unchanged.
@@ -243,16 +247,25 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 // instructions. A local README link to a declared rule still opens the source
 // file, but the allowance is not a mounted path or a shell operand.
 func rewriteMarkdown(data []byte, files map[string]string, roots []string, inlineFiles map[string]string, checkoutLinks map[string]bool) ([]byte, error) {
-	ranges := markdownFileRanges(data)
+	return packageref.RewriteMarkdownFiles(data, files, roots, markdownRewriteRanges(data, checkoutLinks), inlineFiles)
+}
+
+func markdownRewriteRanges(data []byte, checkoutLinks map[string]bool) []packageref.MarkdownRange {
+	ranges := packageref.MarkdownFileRanges(data)
 	if len(checkoutLinks) != 0 {
 		for i := range ranges {
 			r := &ranges[i]
-			if r.Kind == packageref.MarkdownDestination && checkoutLinks[string(data[r.Start:r.End])] {
+			if r.Kind != packageref.MarkdownDestination {
+				continue
+			}
+			local := strings.TrimPrefix(string(data[r.Start:r.End]), "./")
+			beforeFragment, _, _ := strings.Cut(local, "#")
+			if checkoutLinks[local] || checkoutLinks[beforeFragment] {
 				r.Kind = packageref.MarkdownOpaque
 			}
 		}
 	}
-	return packageref.RewriteMarkdownFiles(data, files, roots, ranges, inlineFiles)
+	return ranges
 }
 
 func (plan *Plan) changelogCheckoutPaths() map[string]string {
@@ -364,6 +377,9 @@ func (p *sourceProblem) shift(base int) {
 	}
 	for i, span := range p.spans {
 		p.spans[i] = sourceSpan{base + span.start, base + span.end}
+	}
+	for i, span := range p.laterSpans {
+		p.laterSpans[i] = sourceSpan{base + span.start, base + span.end}
 	}
 }
 
