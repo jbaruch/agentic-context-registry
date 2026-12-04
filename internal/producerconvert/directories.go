@@ -161,6 +161,13 @@ func spliceOperands(data []byte, edits []operandEdit) ([]byte, []packageref.Mark
 func (r directoryReferences) rewritePythonDirectories(data []byte, edits []operandEdit, quoted []pythonQuotedSpan, cookie sourceSpan, files map[string]string, roots []string) ([]byte, *sourceProblem) {
 	var opaque []packageref.MarkdownRange
 	if cookie.end != 0 {
+		// The native witness below uses the converted identity, so check
+		// the retired Tessl installation root before making this line opaque.
+		line := data[cookie.start:cookie.end]
+		rewritten, err := packageref.RewriteFiles(line, files, []string{r.installed})
+		if err != nil || !bytes.Equal(line, rewritten) {
+			return nil, directoryProblem("owned Tessl source path in the active Python encoding declaration cannot be preserved", cookie)
+		}
 		opaque = append(opaque, packageref.MarkdownRange{Start: cookie.start, End: cookie.end, Kind: packageref.MarkdownOpaque})
 	}
 	for _, edit := range edits {

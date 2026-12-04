@@ -138,6 +138,27 @@ func TestCleanProducerPythonCommentRefusesNativeEncodingChange(t *testing.T) {
 	}
 }
 
+func TestCleanProducerPythonCommentRefusesSourceIdentityInEncodingCookie(t *testing.T) {
+	for _, operand := range []string{"skills/alpha/", "skills/alpha/bin/run.py"} {
+		t.Run(operand, func(t *testing.T) {
+			root, source := directoryProducer(t, ".")
+			body := "# coding: utf-8 " + directoryMount + "/" + operand + "\nvalue = 'sample'\n"
+			reverify2Put(t, source, pythonCommentFile, body, 0o644)
+			assertPythonRefusal(t, root, source, ".", pythonCommentFile, "owned Tessl source path in the active Python encoding declaration", 1)
+		})
+	}
+}
+
+func TestCleanProducerPythonCommentPreservesOrdinaryEncodingCookie(t *testing.T) {
+	const body = "\xef\xbb\xbf#!/usr/bin/env python3\r\n# -*- coding: utf-8 -*-\t\r\nvalue = 'café'\r\n"
+	_, source := directoryProducer(t, ".")
+	reverify2Put(t, source, pythonCommentFile, body, 0o644)
+
+	cli := newJourneyProject(t, nil)
+	cli.runExact(0, acceptanceCleanArgs(source, "https://github.com/example/renamed")...)
+	assertFileBody(t, source, pythonCommentFile, body)
+}
+
 func TestCleanProducerPythonCommentPreservesBareCREncodingCookie(t *testing.T) {
 	const selected = "packages/orbit"
 	const body = "\r# coding: utf-8/cookie-sample/\nvalue = 'café'\n"
