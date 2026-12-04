@@ -491,9 +491,9 @@ func TestGitSkillInventoryDeadlineIsActionable(t *testing.T) {
 	root := t.TempDir()
 	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
 	defer cancel()
-	files, err := publishableSkillFiles(ctx, root, []string{"skills/check/data.txt"})
-	if files != nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected inventory to fail with the deadline cause, got %v, %v", files, err)
+	files, fromGit, err := publishableSkillFiles(ctx, root, []string{"skills/check/data.txt"})
+	if files != nil || fromGit || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected inventory to fail with the deadline cause, got files=%v, fromGit=%v, err=%v", files, fromGit, err)
 	}
 	for _, want := range []string{"Git skill inventory timed out", "git rev-parse", root, "then retry"} {
 		if !strings.Contains(err.Error(), want) {

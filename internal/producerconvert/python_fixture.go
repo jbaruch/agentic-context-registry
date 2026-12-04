@@ -12,6 +12,7 @@ import (
 
 var pythonName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var pythonEncodingCookie = regexp.MustCompile(`^[ \t\f]*#.*?coding[:=][ \t]*([-_.A-Za-z0-9]+)`)
+var pythonShebang = regexp.MustCompile(`^[ \t]*(?:/bin/|/usr/bin/|/usr/local/bin/|/usr/bin/env[ \t]+)python(?:3(?:\.[0-9]+)?)?[ \t]*$`)
 var pythonEmbeddedAssignment = regexp.MustCompile(`^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*("[^"\\\r\n]*"|'[^'\\\r\n]*')[ \t]*\r?(#|$)`)
 
 type pythonToken struct {
@@ -31,7 +32,7 @@ type pythonStatement struct {
 
 // pythonFixtureStatements is a lexical proof, not a Python parser. It never
 // treats physical lines inside a string or a continued statement as statements.
-func pythonFixtureStatements(data string) iter.Seq[pythonStatement] {
+func pythonFixtureStatements(data string, comment func(sourceSpan)) iter.Seq[pythonStatement] {
 	return func(yield func(pythonStatement) bool) {
 		var stmt pythonStatement
 		var closers []byte
@@ -55,6 +56,7 @@ func pythonFixtureStatements(data string) iter.Seq[pythonStatement] {
 				continue
 			case '#':
 				i = pythonLineEnd(data, i)
+				comment(sourceSpan{start, i})
 				continue
 			case '\r', '\n':
 				i++
@@ -442,9 +444,54 @@ type pythonQuotedSpan struct {
 
 const pythonUnknownBoundary = "cannot prove Python lexical boundaries to check the remaining fixture"
 
-// The leading top-level literal block remains supported. New edits need a
-// complete assignment in a proven function suite, but inspection does not.
-func (r directoryReferences) fixtureDirectories(raw []byte, exact map[string]string) (edits []operandEdit, quoted []pythonQuotedSpan, problem *sourceProblem, covered bool) {
+const pythonBOM = "\xef\xbb\xbf"
+
+func hasSupportedPythonInterpreter(raw []byte) bool {
+	line, _ := pythonPhysicalLine(bytes.TrimPrefix(raw, []byte(pythonBOM)))
+	interpreter, hasShebang := bytes.CutPrefix(line, []byte("#!"))
+	// Require a direct Python invocation, without interpreter or env options.
+	return !hasShebang || pythonShebang.Match(interpreter)
+}
+
+type pythonEncoding struct {
+	sourceSpan
+	name string
+}
+
+// Python recognizes LF, CRLF and bare CR as physical line endings.
+func pythonPhysicalLine(data []byte) (line []byte, width int) {
+	end := bytes.IndexAny(data, "\r\n")
+	if end < 0 {
+		return data, len(data)
+	}
+	width = end + 1
+	if bytes.HasPrefix(data[end:], []byte("\r\n")) {
+		width++
+	}
+	return data[:end], width
+}
+
+func activePythonEncoding(raw []byte) pythonEncoding {
+	offset := len(raw) - len(bytes.TrimPrefix(raw, []byte(pythonBOM)))
+	for i := 0; i < 2 && offset < len(raw); i++ {
+		line, width := pythonPhysicalLine(raw[offset:])
+		// The first declaration wins. A second-line declaration is active
+		// only when the first line was blank or a comment without a cookie.
+		if match := pythonEncodingCookie.FindSubmatch(line); match != nil {
+			return pythonEncoding{sourceSpan{offset, offset + width}, strings.ToLower(string(match[1]))}
+		}
+		text := bytes.TrimLeft(line, " \t\f")
+		if len(text) != 0 && text[0] != '#' {
+			break
+		}
+		offset += width
+	}
+	return pythonEncoding{}
+}
+
+// Only shipped test fixtures may use the existing executable operand rules.
+// Other shipped Python files can authorize descriptive comment edits only.
+func (r directoryReferences) pythonDirectories(raw []byte, exact, inlineFiles map[string]string, fixture bool, cookie pythonEncoding) (edits []operandEdit, quoted []pythonQuotedSpan, problem *sourceProblem, covered bool) {
 	if at := standaloneCR(raw); at >= 0 {
 		return nil, nil, directoryProblem(pythonUnknownBoundary, sourceSpan{at, at + 1}), false
 	}
@@ -454,27 +501,24 @@ func (r directoryReferences) fixtureDirectories(raw []byte, exact map[string]str
 	if !utf8.Valid(raw) {
 		return nil, nil, directoryProblem("cannot check Python fixture with non-UTF-8 source", sourceSpan{0, 0}), false
 	}
-	data := string(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")))
-	base := len(raw) - len(data)
-	offset := base
-	for i, line := range strings.SplitN(data, "\n", 3) {
-		if match := pythonEncodingCookie.FindStringSubmatch(line); len(match) != 0 {
-			switch strings.ToLower(match[1]) {
-			case "utf-8", "utf8", "utf_8", "ascii":
-			default:
-				span := sourceSpan{offset, offset + len(line)}
-				return nil, nil, directoryProblem("cannot check Python fixture with an unsupported source encoding", span), false
-			}
-		}
-		text := strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t\f")
-		if i == 1 || text != "" && text[0] != '#' {
-			break // a coding cookie can only follow a blank or comment first line
-		}
-		offset += len(line) + 1
+	switch cookie.name {
+	case "", "utf-8", "utf8", "utf_8", "ascii":
+	default:
+		return nil, nil, directoryProblem("cannot check Python fixture with an unsupported source encoding", cookie.sourceSpan), false
 	}
+	data := string(bytes.TrimPrefix(raw, []byte(pythonBOM)))
+	base := len(raw) - len(data)
 	leading := true
 	var proof pythonSuiteProof
-	for stmt := range pythonFixtureStatements(data) {
+	var comments []sourceSpan
+	for stmt := range pythonFixtureStatements(data, func(span sourceSpan) {
+		switch {
+		case span.start == 0 && strings.HasPrefix(data, "#!"):
+		case span.start+base >= cookie.start && span.start+base < cookie.end:
+		default:
+			comments = append(comments, span)
+		}
+	}) {
 		t := stmt.tokens
 		if !stmt.complete {
 			reason := pythonUnknownBoundary
@@ -484,6 +528,9 @@ func (r directoryReferences) fixtureDirectories(raw []byte, exact map[string]str
 			at := base + stmt.boundary
 			problem = addDirectoryProblem(problem, reason, sourceSpan{at, min(at+1, len(raw))})
 			return nil, nil, problem, false
+		}
+		if !fixture {
+			continue
 		}
 		scope := proof.enter(stmt, data)
 		for _, token := range t {
@@ -560,7 +607,87 @@ func (r directoryReferences) fixtureDirectories(raw []byte, exact map[string]str
 		}
 		leading = false
 	}
+	for _, comment := range comments {
+		edits, problem = r.pythonCommentDirectories(data, base, comment, inlineFiles, edits, problem)
+	}
+	slices.SortFunc(edits, func(a, b operandEdit) int { return a.span.start - b.span.start })
 	return edits, quoted, problem, true
+}
+
+// Inspect whole whitespace-delimited words. A paired quote or backtick may
+// delimit one path, but a multiword quoted fragment is not a path operand.
+// No escapes, fragments, or neighboring words contribute to a lookup.
+func (r directoryReferences) pythonCommentDirectories(data string, base int, comment sourceSpan, inlineFiles map[string]string, edits []operandEdit, problem *sourceProblem) ([]operandEdit, *sourceProblem) {
+	const spaces = " \t\f\r"
+	const kind = "Python comment operand"
+	for i := comment.start + 1; i < comment.end; {
+		tail := strings.TrimLeft(data[i:comment.end], spaces)
+		start := comment.end - len(tail)
+		if tail == "" {
+			break
+		}
+		end := comment.end
+		if n := strings.IndexAny(tail, spaces); n >= 0 {
+			end = start + n
+		}
+		first, last := start, end
+		if quote := tail[0]; quote == '\'' || quote == '"' || quote == '`' {
+			width := 1
+			if quote == '`' {
+				width = len(tail) - len(strings.TrimLeft(tail, "`"))
+			}
+			close := pythonCommentQuoteEnd(tail, width)
+			if close < 0 {
+				break
+			}
+			first, last = start+width, start+close
+			end = comment.end
+			if n := strings.IndexAny(data[last+width:comment.end], spaces); n >= 0 {
+				end = last + width + n
+			}
+			if strings.Trim(data[last+width:end], ".,;:") != "" {
+				i = end
+				continue
+			}
+		}
+		i = end
+		value := strings.TrimSuffix(data[first:last], "/")
+		if !literalDirectory(value) {
+			continue
+		}
+		relative, reason := r.descriptiveSkillDirectory(value, inlineFiles, kind)
+		span := sourceSpan{base + first, base + last}
+		if reason != "" {
+			problem = addDirectoryProblem(problem, reason, span)
+		} else if relative != "" {
+			target := path.Join(r.selected, relative)
+			if !literalDirectory(target) {
+				problem = addDirectoryProblem(problem, kind+" cannot be represented as a supported static path", span)
+				continue
+			}
+			edits = append(edits, operandEdit{span: span, value: target + "/", skillRoot: target, comment: true})
+		}
+	}
+	return edits, problem
+}
+
+func pythonCommentQuoteEnd(word string, width int) int {
+	quote := word[0]
+	for i := width; i < len(word); i++ {
+		if quote != '`' && word[i] == '\\' {
+			i++
+		} else if word[i] == quote {
+			if quote != '`' {
+				return i
+			}
+			run := len(word[i:]) - len(strings.TrimLeft(word[i:], "`"))
+			if run == width {
+				return i
+			}
+			i += run - 1
+		}
+	}
+	return -1
 }
 
 func pythonReplacementMount(data string, base int, token pythonToken) (sourceSpan, bool) {

@@ -2,12 +2,14 @@ package producerconvert
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"syscall"
 )
@@ -396,10 +398,35 @@ func (p Plan) verifyCheckoutProofs(root *os.Root, current tree) error {
 	for _, name := range slices.Sorted(maps.Keys(p.absentCheckoutPaths)) {
 		absent, err := absentCheckoutOperand(root, name)
 		if err != nil || !absent {
-			return refuse("source_changed", name, "Markdown directory operand is no longer provably unique in the checkout; rerun the dry-run")
+			return refuse("source_changed", name, "descriptive directory operand is no longer provably unique in the checkout; rerun the dry-run")
 		}
 	}
+	if err := p.verifyPythonCommentPublication(root); err != nil {
+		return err
+	}
 	return p.verifyExampleIndex(root)
+}
+
+func (p Plan) verifyPythonCommentPublication(root *os.Root) error {
+	if len(p.pythonCommentFiles) == 0 {
+		return nil
+	}
+	selected := p.options.PackageRoot
+	packageRoot := filepath.Join(root.Name(), filepath.FromSlash(selected))
+	paths := slices.Sorted(maps.Keys(p.pythonCommentFiles))
+	visible, fromGit, err := publishableSkillFiles(context.Background(), packageRoot, paths)
+	if err != nil {
+		return err
+	}
+	if p.skillListingFromGit && !fromGit {
+		return refuse("source_changed", selected, "Git publication evidence for Python comments is no longer available; rerun the dry-run")
+	}
+	for _, name := range paths {
+		if _, ok := slices.BinarySearch(visible, name); !ok {
+			return refuse("source_changed", path.Join(selected, name), "Python comment publication input is no longer visible to Git; rerun the dry-run")
+		}
+	}
+	return nil
 }
 
 func (p Plan) verifyGitignore(root *os.Root, current tree) error {
