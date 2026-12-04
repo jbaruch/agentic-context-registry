@@ -130,7 +130,8 @@ func (r directoryReferences) pythonDocstringDirectories(data string, base int, d
 
 // Compare the whole shipped file using the adapter's file renderer and the
 // converted manifest's identity set. Construct the expected image only from
-// the authorized source spans and the adapter's exact destinations.
+// the authorized docstring, comment, and fixture operands and the adapter's
+// exact destinations.
 func (r directoryReferences) verifyNativePythonDocstring(file adapter.PackageFile, edits []operandEdit, bounds []packageref.MarkdownRange) string {
 	mapped := manifest.Manifest{Name: r.nativeIdentity, Artifacts: manifest.Artifacts{Skills: slices.Clone(r.skills)}}
 	prefixArtifacts(&mapped, r.selected)
