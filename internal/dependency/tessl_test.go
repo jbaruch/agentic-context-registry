@@ -16,7 +16,7 @@ func TestTesslExactStateAndSchema(t *testing.T) {
 		valid bool
 	}{
 		{"1.2.3", true}, {"1.2.3-beta.1+test.3", true}, {"1.2.3-0", true},
-		{"latest", false}, {"1.2", false}, {"1.2.03", false}, {"1.2.3-01", false}, {"1.2.3+bad/segment", false},
+		{"1.2", false}, {"1.2.03", false}, {"1.2.3-01", false}, {"1.2.3+bad/segment", false},
 	} {
 		t.Run(version.value, func(t *testing.T) {
 			project := Project{SchemaVersion: TesslProjectSchemaVersion, Dependencies: []Declaration{
@@ -33,6 +33,50 @@ func TestTesslExactStateAndSchema(t *testing.T) {
 			} {
 				if (err == nil) != version.valid {
 					t.Errorf("%s validity for %q, error = %v, want valid %t", label, version.value, err, version.valid)
+				}
+			}
+		})
+	}
+}
+
+func TestTesslLatestStateAndSchema(t *testing.T) {
+	t.Parallel()
+	projectSchema := compileDependencySchema(t, "agents.schema.json")
+	lockSchema := compileDependencySchema(t, "registry-lock.schema.json")
+	const source, stable, preview = "tessl:acme/demo", "2.0.0+build-1", "2.0.0-rc.1"
+	for _, tc := range []struct {
+		name, version                       string
+		hold                                *Hold
+		lockHold                            *LockHold
+		projectValid, lockValid, stateValid bool
+	}{
+		{"stable", stable, nil, nil, true, true, true},
+		{"unheld prerelease", preview, nil, nil, true, false, false},
+		{"floating lock version", "latest", nil, nil, true, false, false},
+		{"held prerelease", preview, &Hold{Pin: preview, Rejected: stable}, &LockHold{RejectedTag: stable}, true, true, true},
+		{"missing pin barrier", preview, &Hold{Pin: preview, Rejected: stable}, nil, true, false, false},
+		{"wrong pin resolution", "1.0.0", &Hold{Pin: preview, Rejected: stable}, &LockHold{RejectedTag: stable}, true, true, false},
+		{"equal precedence", "2.0.0", &Hold{Pin: "2.0.0", Rejected: stable}, &LockHold{RejectedTag: stable}, true, true, false},
+		{"prerelease barrier", "1.0.0", &Hold{Pin: "1.0.0", Rejected: preview}, &LockHold{RejectedTag: preview}, false, false, false},
+		{"GitHub metadata", preview, &Hold{Pin: preview, Rejected: stable}, &LockHold{RejectedTag: stable, RejectedReleaseID: 42}, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := Project{SchemaVersion: TesslProjectSchemaVersion, Dependencies: []Declaration{{Source: source, Requested: "latest", Hold: tc.hold}}}
+			lock := Lockfile{SchemaVersion: TesslLockSchemaVersion, Dependencies: []LockedDependency{{
+				Source: source, Requested: "latest", Kind: ResolutionVersion, PackageVersion: tc.version,
+				ContentHash: "sha256:" + strings.Repeat("a", 64), Hold: tc.lockHold,
+			}}}
+			for _, check := range []struct {
+				label string
+				err   error
+				valid bool
+			}{
+				{"project schema", validateDependencySchema(t, projectSchema, project), tc.projectValid},
+				{"lock schema", validateDependencySchema(t, lockSchema, lock), tc.lockValid},
+				{"runtime state", validateState(project, lock), tc.stateValid},
+			} {
+				if (check.err == nil) != check.valid {
+					t.Errorf("%s: error = %v, want valid %t", check.label, check.err, check.valid)
 				}
 			}
 		})

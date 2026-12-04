@@ -263,6 +263,11 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	if errors.As(failure.Err, &local) {
 		return Notice{Code: failure.Code, Message: failure.Err.Error()}
 	}
+	var pinRequired *dependency.TesslPinRequiredError
+	if errors.As(failure.Err, &pinRequired) {
+		packageRef := pinRequired.Source + "@" + pinRequired.Requested
+		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `acr install %s --project %s`.", packageRef, packageRef, adapter.SingleQuote(root))}
+	}
 	if failure.Code == CodeConflict {
 		target := ""
 		var malformed *adapter.MalformedOutputError

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -18,19 +19,22 @@ import (
 const (
 	tesslFixtureSource = "tessl:acme/demo"
 	tesslFixturePin    = tesslFixtureSource + "@1.2.3"
-	tesslFixtureURL    = "https://api.tessl.io/v1/plugins/acme/demo/versions/1.2.3/files"
+	tesslVersionURL    = "https://api.tessl.io/v1/plugins/acme/demo/versions"
+	tesslFixtureURL    = tesslVersionURL + "/1.2.3/files"
 	tesslNativeSkill   = ".codex/skills/acr____tessl__acme__demo__advocate/"
 )
 
 type tesslJourneyRegistry struct {
-	archive []byte
-	calls   []string
-	status  int
+	archive   []byte
+	calls     []string
+	status    int
+	pages     map[string]string
+	byVersion map[string][]byte
 }
 
 func newTesslJourneyRegistry(t *testing.T) *tesslJourneyRegistry {
 	t.Helper()
-	registry := &tesslJourneyRegistry{}
+	registry := &tesslJourneyRegistry{pages: make(map[string]string), byVersion: make(map[string][]byte)}
 	original := http.DefaultTransport
 	http.DefaultTransport = registry
 	t.Cleanup(func() { http.DefaultTransport = original })
@@ -41,18 +45,58 @@ func newTesslJourneyRegistry(t *testing.T) *tesslJourneyRegistry {
 func (registry *tesslJourneyRegistry) RoundTrip(req *http.Request) (*http.Response, error) {
 	media := req.Header.Get("Accept")
 	registry.calls = append(registry.calls, media+" "+req.URL.String())
-	if req.URL.String() != tesslFixtureURL || media != "application/gzip" ||
-		req.Method != http.MethodGet || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
+	if req.Method != http.MethodGet || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
 		return nil, fmt.Errorf("unexpected public Tessl request: %s %s (Accept %q)", req.Method, req.URL, media)
 	}
 	status := http.StatusOK
-	if registry.status != 0 {
-		status = registry.status
+	endpoint, _, _ := strings.Cut(req.URL.String(), "?")
+	var contents []byte
+	switch {
+	case endpoint == tesslVersionURL && media == "application/json":
+		query := req.URL.Query()
+		if query.Get("sort") != "-version" || query.Has("includeArchived") || query.Has("page[before]") {
+			return nil, fmt.Errorf("unexpected Tessl listing query: %s", req.URL.RawQuery)
+		}
+		body, ok := registry.pages[query.Get("page[after]")]
+		if !ok {
+			return nil, fmt.Errorf("no Tessl page fixture for %s", req.URL)
+		}
+		contents = []byte(body)
+	case req.URL.String() == tesslFixtureURL && media == "application/gzip":
+		contents = registry.archive
+		if registry.status != 0 {
+			status = registry.status
+		}
+	case strings.HasPrefix(req.URL.String(), tesslVersionURL+"/") && strings.HasSuffix(req.URL.Path, "/files") && media == "application/gzip":
+		version := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/v1/plugins/acme/demo/versions/"), "/files")
+		contents = registry.byVersion[version]
+		if contents == nil {
+			status = http.StatusForbidden
+		}
+	default:
+		return nil, fmt.Errorf("unexpected public Tessl request: %s %s (Accept %q)", req.Method, req.URL, media)
 	}
 	return &http.Response{
-		StatusCode: status, Body: io.NopCloser(bytes.NewReader(registry.archive)),
+		StatusCode: status, Body: io.NopCloser(bytes.NewReader(contents)),
 		Header: http.Header{"Content-Type": []string{media}},
 	}, nil
+}
+
+func (registry *tesslJourneyRegistry) seedVersion(t *testing.T, version string) {
+	t.Helper()
+	files := tesslJourneyFiles()
+	for index := range 2 {
+		files[index].body = strings.Replace(files[index].body, "1.2.3", version, 1)
+	}
+	registry.byVersion[version] = ffaArchive(t, files)
+}
+
+func tesslStablePage(versions ...string) string {
+	entries := make([]string, 0, len(versions))
+	for _, version := range versions {
+		entries = append(entries, fmt.Sprintf(`{"attributes":{"version":%q,"prerelease":null,"archived":false}}`, version))
+	}
+	return `{"links":{"next":null},"data":[` + strings.Join(entries, ",") + `]}`
 }
 
 func (registry *tesslJourneyRegistry) seed(t *testing.T, files []ffaTarEntry) {
@@ -233,10 +277,10 @@ func TestCLITesslRefusesInvalidOrIncompletePublications(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: none\n", 0o644)
 	before := project.snapshot()
-	for _, source := range []string{tesslFixtureSource, tesslFixtureSource + "@latest", tesslFixtureSource + "@^1.2.3", tesslFixtureSource + "@1.2"} {
+	for _, source := range []string{tesslFixtureSource + "@^1.2.3", tesslFixtureSource + "@1.2"} {
 		project.run(cli.ExitUsage, "install", source)
 	}
-	project.run(cli.ExitUsage, "install", tesslFixturePin, "--hold")
+	project.run(cli.ExitUsage, "install", tesslFixtureSource+"@latest", "--hold")
 	if len(registry.calls) != 0 {
 		t.Fatalf("invalid requests contacted registry: %v", registry.calls)
 	}
@@ -326,4 +370,176 @@ func TestCLITesslMissingLockRequiresTargetedInstall(t *testing.T) {
 		t.Fatalf("missing pin triggered a network request: %v", registry.calls)
 	}
 	project.run(0, "install", tesslFixturePin)
+}
+
+func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
+	registry := newTesslJourneyRegistry(t)
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: none\n", 0o644)
+	const first, next, later = "2.10.0", "3.0.0+build-1", "3.1.0"
+	const cursor = "next+= /"
+	link := tesslVersionURL + "?" + url.Values{"page[after]": {cursor}}.Encode()
+	registry.pages[""] = fmt.Sprintf(`{"links":{"next":%q},"data":[
+		{"attributes":{"version":"9.0.0-rc.1","prerelease":null,"archived":false}},
+		{"attributes":{"version":"8.0.0","prerelease":"flagged","archived":false}},
+		{"attributes":{"version":"7.0.0","prerelease":null,"archived":true}}]}`, link)
+	registry.pages[cursor] = strings.Replace(tesslStablePage(first+"+build.1", "2.9.0"), `"next":null`, `"next":"?page%5Bafter%5D=last"`, 1)
+	registry.pages["last"] = tesslStablePage(first)
+	registry.seedVersion(t, first)
+	project.run(0, "install", tesslFixtureSource)
+	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != first || row.Kind != dependency.ResolutionVersion {
+		t.Fatalf("install did not lock the highest stable version: %+v", row)
+	}
+	if len(registry.calls) != 4 || !strings.HasSuffix(registry.calls[3], "/"+first+"/files") {
+		t.Fatalf("install should follow the cursor then fetch only the selected archive: %v", registry.calls)
+	}
+	project.run(0, "realize", "--track")
+	settled := project.snapshot()
+	registry.pages[""] = tesslStablePage(first, next)
+	registry.seedVersion(t, next)
+	calls := len(registry.calls)
+	if got := project.run(0, "outdated").stdout; !strings.Contains(got, tesslFixtureSource+" "+first+" -> "+next) {
+		t.Fatalf("outdated did not report the newer stable publication: %s", got)
+	}
+	if got := project.run(0, "freshness", "run", "--policy", "outdated").output(); !strings.Contains(got, "acr update "+tesslFixtureSource) {
+		t.Fatalf("freshness did not recommend explicit update: %s", got)
+	}
+	project.run(0, "install")
+	project.run(0, "install", tesslFixtureSource, "--if-missing")
+	if len(registry.calls) != calls+2 || !strings.HasPrefix(registry.calls[calls], "application/json ") || !strings.HasPrefix(registry.calls[calls+1], "application/json ") {
+		t.Fatalf("expected metadata only from outdated and no install requests: %v", registry.calls[calls:])
+	}
+	project.run(0, "freshness", "run", "--policy", "install")
+	for _, call := range registry.calls[calls+2:] {
+		if call != "application/gzip "+tesslVersionURL+"/"+first+"/files" {
+			t.Fatalf("install freshness did not replay the original pin: %s", call)
+		}
+	}
+	project.assertUnchanged(settled, "metadata-only and unattended operations")
+	if got := project.run(0, "update", tesslFixtureSource, "--dry-run").output(); !strings.Contains(got, "Would pin the observed public Tessl snapshot") {
+		t.Fatalf("update preview did not report the proposed snapshot: %s", got)
+	}
+	project.assertUnchanged(settled, "Tessl update preview")
+	project.run(0, "update")
+	if row := npmJourneyLock(t, project, tesslFixtureSource); row.PackageVersion != next {
+		t.Fatalf("explicit update did not move the lock: %+v", row)
+	}
+	settled = project.snapshot()
+	registry.pages[""] = tesslStablePage("3.0.0+build-2")
+	if got := project.run(0, "outdated").stdout; !strings.Contains(got, "are current") {
+		t.Fatalf("equal precedence counted as a newer version: %s", got)
+	}
+	project.run(0, "update", tesslFixtureSource)
+	project.run(0, "install", tesslFixtureSource+"@latest")
+	project.assertUnchanged(settled, "build-metadata-only version change")
+	registry.pages[""] = tesslStablePage(first)
+	for _, args := range [][]string{{"outdated"}, {"update", tesslFixtureSource}, {"install", tesslFixtureSource + "@latest"}} {
+		if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "older than locked") {
+			t.Fatalf("%v did not refuse the regression: %s", args, got)
+		}
+		project.assertUnchanged(settled, "registry version regression")
+	}
+	registry.pages[""] = tesslStablePage(first, next, later)
+	calls = len(registry.calls)
+	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(got, "not anonymously available") {
+		t.Fatalf("missing selected archive did not fail: %s", got)
+	}
+	if len(registry.calls) != calls+2 || !strings.HasSuffix(registry.calls[calls+1], "/"+later+"/files") {
+		t.Fatalf("update must not try any older archive: %v", registry.calls[calls:])
+	}
+	project.assertUnchanged(settled, "refused Tessl archive")
+	registry.pages[""] = tesslStablePage(next)
+	registry.byVersion[next] = ffaArchive(t, []ffaTarEntry{
+		{name: ".tessl-plugin/plugin.json", kind: tar.TypeReg, body: fmt.Sprintf(`{"name":"acme/demo","version":%q,"rules":["rules/drift.md"]}`, next)},
+		{name: "rules/drift.md", kind: tar.TypeReg, body: "Different rule at the same version.\n"},
+	})
+	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(got, "same-version Tessl content drift") {
+		t.Fatalf("latest update replaced a same-version digest: %s", got)
+	}
+	project.assertUnchanged(settled, "refused Tessl drift")
+
+	const good = "2.10.0-rc.1+observed"
+	registry.seedVersion(t, good)
+	project.run(cli.ExitUsage, "install", tesslFixtureSource+"@"+good, "--json")
+	project.run(0, "install", tesslFixtureSource+"@"+good, "--hold")
+	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != good || row.Hold == nil || row.Hold.RejectedTag != next {
+		t.Fatalf("rollback did not keep latest behind its barrier: %+v", row)
+	}
+	settled = project.snapshot()
+	registry.pages[""] = tesslStablePage("3.0.0+other-build", "4.0.0-rc.1")
+	if got := project.run(0, "outdated").stdout; strings.Contains(got, "acr resume") {
+		t.Fatalf("equal precedence or prerelease crossed the barrier: %s", got)
+	}
+	registry.pages[""] = tesslStablePage(later)
+	project.run(0, "outdated")
+	if got := project.run(0, "update", tesslFixtureSource).output(); !strings.Contains(got, "acr resume "+tesslFixtureSource) {
+		t.Fatalf("held update did not suggest resume: %s", got)
+	}
+	project.assertUnchanged(settled, "hold preserved despite newer stable release")
+	project.run(cli.ExitOperational, "resume", tesslFixtureSource)
+	project.assertUnchanged(settled, "resume with unavailable archive")
+	registry.seedVersion(t, later)
+	if got := project.run(0, "resume", tesslFixtureSource).output(); !strings.Contains(got, "Pinned the observed public Tessl snapshot") {
+		t.Fatalf("resume did not report the accepted snapshot: %s", got)
+	}
+	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != later || row.Hold != nil {
+		t.Fatalf("resume did not restore latest tracking: %+v", row)
+	}
+	project.run(0, "install", tesslFixturePin, "--pin")
+	settled = project.snapshot()
+	calls = len(registry.calls)
+	project.run(0, "update", tesslFixtureSource)
+	project.run(0, "outdated")
+	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "1.2.3" || row.PackageVersion != row.Requested || row.Hold != nil || len(registry.calls) != calls {
+		t.Fatalf("permanent pin was not preserved: %+v, later calls %v", row, registry.calls[calls:])
+	}
+	project.assertUnchanged(settled, "permanent Tessl pin")
+}
+
+func TestCLITesslLatestRefusesIncompleteVersionListings(t *testing.T) {
+	registry := newTesslJourneyRegistry(t)
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: none\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n", 0o644)
+	before := project.snapshot()
+	for _, args := range [][]string{{"install"}, {"install", tesslFixtureSource, "--if-missing"}, {"freshness", "run", "--policy", "install"}} {
+		if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin") {
+			t.Fatalf("%v did not require explicit snapshot acceptance: %s", args, got)
+		}
+		project.assertUnchanged(before, "no initial pin from unattended flows")
+	}
+	if len(registry.calls) != 0 {
+		t.Fatalf("unattended flows attempted Tessl requests: %v", registry.calls)
+	}
+	linkPage := func(link string) string {
+		return strings.Replace(tesslStablePage("1.2.3"), `"next":null`, fmt.Sprintf(`"next":%q`, link), 1)
+	}
+	for _, tc := range []struct {
+		name, page, want string
+		requests         int
+	}{
+		{"no eligible versions", tesslStablePage("2.0.0-beta.1", "1.2"), "no stable version", 1},
+		{"missing continuation marker", `{"links":{},"data":[]}`, "invalid pagination", 1},
+		{"cross-origin next", linkPage("https://example.net/v1/plugins/acme/demo/versions?page%5Bafter%5D=cursor"), "invalid pagination", 1},
+		{"different package", linkPage("/v1/plugins/acme/other/versions?page%5Bafter%5D=cursor"), "invalid pagination", 1},
+		{"repeated cursor", linkPage("?page%5Bafter%5D=cycle"), "invalid pagination", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subproject := *project
+			subproject.t = t
+			registry.pages[""], registry.pages["cycle"] = tc.page, tc.page
+			calls := len(registry.calls)
+			if got := subproject.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(got, tc.want) {
+				t.Fatalf("expected %q: %s", tc.want, got)
+			}
+			if len(registry.calls) != calls+tc.requests {
+				t.Fatalf("unexpected requests after unusable listing: %v", registry.calls[calls:])
+			}
+			subproject.assertUnchanged(before, "invalid version listing")
+		})
+	}
+	registry.pages[""] = tesslStablePage("1.2.3")
+	project.run(0, "update", tesslFixtureSource)
+	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != "1.2.3" {
+		t.Fatalf("explicit update did not establish the first tracked lock: %+v", row)
+	}
 }

@@ -3,6 +3,8 @@ package dependency
 import (
 	"fmt"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 // Hold is the reviewable rollback intent recorded on a latest declaration. A
@@ -31,6 +33,9 @@ func validateHold(hold *Hold, requested string, scheme Scheme) error {
 	}
 	if scheme == SchemeNPM && (!isNPMVersion(hold.Pin) || !isNPMVersion(hold.Rejected) || !tagStrictlyNewer(hold.Rejected, hold.Pin)) {
 		return fmt.Errorf("npm hold.pin and hold.rejected must be exact stable versions and hold.pin must precede hold.rejected")
+	}
+	if scheme == SchemeTessl && (!packageref.TesslVersion.MatchString(hold.Pin) || !isStableTesslVersion(hold.Rejected) || !tagStrictlyNewer(hold.Rejected, hold.Pin)) {
+		return fmt.Errorf("Tessl hold.pin must be an exact version that precedes the stable hold.rejected version")
 	}
 	if err := validateHeldReference("pin", hold.Pin); err != nil {
 		return err

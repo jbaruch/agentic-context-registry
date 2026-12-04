@@ -54,16 +54,33 @@ type skillsSHProvider interface {
 }
 
 type resolutionCandidate struct {
-	commit string
-	github Release
-	npm    npmVersion
+	commit       string
+	github       Release
+	npm          npmVersion
+	tesslVersion string
+}
+
+func (candidate resolutionCandidate) packageVersion() string {
+	if candidate.tesslVersion != "" {
+		return candidate.tesslVersion
+	}
+	return candidate.npm.Version
 }
 
 func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration) (resolutionCandidate, error) {
 	if strings.HasPrefix(declaration.Source, "tessl:") {
-		// The declaration is already an exact version. No metadata lookup
-		// or mutable registry alias participates in candidate selection.
-		return resolutionCandidate{}, validateInstallSource(declaration.Source, declaration.Requested)
+		if err := validateInstallSource(declaration.Source, declaration.Requested); err != nil {
+			return resolutionCandidate{}, err
+		}
+		version := declaration.Requested
+		if version == "latest" {
+			var err error
+			version, err = latestTesslVersion(ctx, declaration.Source)
+			if err != nil {
+				return resolutionCandidate{}, err
+			}
+		}
+		return resolutionCandidate{tesslVersion: version}, nil
 	}
 	if strings.HasPrefix(declaration.Source, "skills-sh:") {
 		if err := validateRequestedForScheme(SchemeSkillsSH, declaration.Requested); err != nil {
@@ -118,7 +135,11 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 
 func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, error) {
 	if strings.HasPrefix(declaration.Source, "tessl:") {
-		_, digest, cleanup, err := materializeTessl(ctx, declaration.Source, declaration.Requested)
+		version := candidate.tesslVersion
+		if declaration.Requested == "latest" && !isStableTesslVersion(version) || declaration.Requested != "latest" && declaration.Requested != version {
+			return LockedDependency{}, fmt.Errorf("invalid Tessl version candidate for %s; resolve the declared version again", declaration.Source)
+		}
+		_, digest, cleanup, err := materializeTessl(ctx, declaration.Source, version)
 		if err != nil {
 			return LockedDependency{}, err
 		}
@@ -127,7 +148,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 		}
 		return LockedDependency{
 			Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion,
-			PackageVersion: declaration.Requested, ContentHash: digest,
+			PackageVersion: version, ContentHash: digest,
 		}, nil
 	}
 	if strings.HasPrefix(declaration.Source, "skills-sh:") {
@@ -455,7 +476,7 @@ func (resolver *Resolver) ClearVendorPreviews() {
 }
 
 // latestIdentity consults metadata only, including the commit a GitHub
-// release currently names. npm versions need no GitHub identity.
+// release currently names. Registry versions need no GitHub identity.
 func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (resolutionCandidate, string, error) {
 	candidate, err := resolver.candidate(ctx, Declaration{Source: source, Requested: "latest"})
 	if err != nil {
@@ -464,7 +485,7 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 	if candidate.commit != "" {
 		return candidate, candidate.commit, nil
 	}
-	if candidate.npm.Version != "" {
+	if candidate.packageVersion() != "" {
 		return candidate, "", nil
 	}
 	repository, _, err := parseGitHubSource(source)

@@ -179,6 +179,17 @@ func tagProvenNotNewer(left, right string) bool {
 	return semverComparable(left, right) && semver.Compare(semverForm(left), semverForm(right)) <= 0
 }
 
+func checkVersionRegression(existing *LockedDependency, latest string) error {
+	if existing != nil && semver.Compare(semverForm(existing.PackageVersion), semverForm(latest)) > 0 {
+		return fmt.Errorf("%s latest available version %s is older than locked %s; keep the lock or explicitly install a known-good version", existing.Source, latest, existing.PackageVersion)
+	}
+	return nil
+}
+
+func sameVersionPrecedence(left, right string) bool {
+	return semverComparable(left, right) && semver.Compare(semverForm(left), semverForm(right)) == 0
+}
+
 func semverComparable(left, right string) bool {
 	return semver.IsValid(semverForm(left)) && semver.IsValid(semverForm(right))
 }

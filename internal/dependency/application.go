@@ -77,15 +77,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				return cli.Result{}, dependencyError(err)
 			}
 		}
-		notices := dependencyNotices(result.Notices)
-		if result.tesslPin != "" {
-			action := "Pinned"
-			if invocation.DryRun {
-				action = "Would pin"
-			}
-			notices = append(notices, cli.Notice{Code: cli.CodeTesslSnapshotPin, Message: fmt.Sprintf(
-				"%s the observed public Tessl snapshot for %s. Tessl did not provide an authenticated content digest. ACR will refuse different content for this locked version.", action, result.tesslPin)})
-		}
+		notices := dependencyNotices(result, invocation.DryRun)
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
 				message := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
@@ -119,13 +111,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage("update", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result.Notices)}, nil
+		return cli.Result{Message: changeMessage("update", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage("resume", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result.Notices)}, nil
+		return cli.Result{Message: changeMessage("resume", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
@@ -154,10 +146,19 @@ func persistFreshness(invocation cli.Invocation) error {
 	return err
 }
 
-func dependencyNotices(notices []string) []cli.Notice {
-	result := make([]cli.Notice, len(notices))
-	for index, notice := range notices {
-		result[index] = cli.Notice{Code: cli.CodeDependencyHoldResumable, Message: notice}
+func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
+	result := make([]cli.Notice, 0, len(change.Notices)+len(change.tesslPins))
+	for _, notice := range change.Notices {
+		result = append(result, cli.Notice{Code: cli.CodeDependencyHoldResumable, Message: notice})
+	}
+	action := "Pinned"
+	if dryRun {
+		action = "Would pin"
+	}
+	for _, pin := range change.tesslPins {
+		result = append(result, cli.Notice{Code: cli.CodeTesslSnapshotPin, Message: fmt.Sprintf(
+			"%s the observed public Tessl snapshot for %s (%s). Tessl did not provide an authenticated content digest. ACR will refuse different content for this locked version.",
+			action, cli.DiagnosticToken(pin.Source+"@"+pin.PackageVersion), pin.ContentHash)})
 	}
 	return result
 }
@@ -274,7 +275,7 @@ func outdatedMessage(report OutdatedReport) string {
 		}
 		switch item.Status {
 		case OutdatedUpdate:
-			if _, ok := npmPackageName(item.Source); ok || strings.HasPrefix(item.Source, "skills-sh:") {
+			if _, ok := npmPackageName(item.Source); ok || strings.HasPrefix(item.Source, "skills-sh:") || strings.HasPrefix(item.Source, "tessl:") {
 				current, latest := item.CurrentTag, item.LatestTag
 				if latest == "" {
 					current, latest = item.CurrentCommit, item.LatestCommit

@@ -169,6 +169,9 @@ func checkRegistryFields(node *yaml.Node, lock bool) error {
 		return nil
 	}
 	allowed := []string{"source", "requested"}
+	if scheme == "tessl" {
+		allowed = append(allowed, "hold")
+	}
 	if lock {
 		allowed = append(allowed, "kind", "contentHash")
 		if scheme == "skills-sh" {
@@ -188,8 +191,40 @@ func checkRegistryFields(node *yaml.Node, lock bool) error {
 		if value.Kind == yaml.AliasNode {
 			value = *value.Alias
 		}
+		if field == "hold" {
+			if err := checkTesslHoldFields(value, lock); err != nil {
+				return fmt.Errorf("Tessl source %q: %w", identity.Source, err)
+			}
+			continue
+		}
 		if value.ShortTag() != "!!str" || value.Style == 0 && plainDecimal.MatchString(value.Value) {
 			return fmt.Errorf("%s source %q requires a string for %q; quote the value", scheme, identity.Source, field)
+		}
+	}
+	return nil
+}
+
+func checkTesslHoldFields(node yaml.Node, lock bool) error {
+	if node.Kind != yaml.MappingNode {
+		return errors.New("hold must be a mapping; omit hold for an unheld dependency")
+	}
+	allowed := []string{"pin", "rejected", "reason"}
+	if lock {
+		allowed = []string{"rejectedTag"}
+	}
+	var fields map[string]yaml.Node
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	for field, value := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("unknown hold field %q; remove it", field)
+		}
+		if value.Kind == yaml.AliasNode {
+			value = *value.Alias
+		}
+		if value.ShortTag() != "!!str" {
+			return fmt.Errorf("hold.%s must be a string; quote the value", field)
 		}
 	}
 	return nil
@@ -674,8 +709,8 @@ func validateState(project Project, lock Lockfile) error {
 		if scheme == SchemeSkillsSH && (declaration.Hold != nil || declaration.Path != "" || len(declaration.Extra) != 0) {
 			return fmt.Errorf("skills-sh declaration %q supports only source and requested", declaration.Source)
 		}
-		if scheme == SchemeTessl && (declaration.Hold != nil || declaration.Path != "" || len(declaration.Extra) != 0) {
-			return fmt.Errorf("Tessl declaration %q supports only source and requested", declaration.Source)
+		if scheme == SchemeTessl && (declaration.Path != "" || len(declaration.Extra) != 0) {
+			return fmt.Errorf("Tessl declaration %q supports only source, requested, and hold", declaration.Source)
 		}
 		if scheme == SchemeNPM {
 			for _, field := range []string{"artifacts", "replaces"} {
@@ -718,6 +753,12 @@ func validateState(project Project, lock Lockfile) error {
 		if scheme == SchemeTessl {
 			if err := validateTesslResolution(dependency); err != nil {
 				return err
+			}
+			if err := validateLockHold(dependency.Source, declaration.Hold, dependency.Hold); err != nil {
+				return err
+			}
+			if declaration.Hold != nil && (dependency.Hold == nil || dependency.PackageVersion != declaration.Hold.Pin) {
+				return fmt.Errorf("locked Tessl package %q does not match its declared hold; restore the reviewed lock or remove its row and explicitly reinstall", dependency.Source)
 			}
 			continue
 		}
@@ -767,8 +808,8 @@ func validateState(project Project, lock Lockfile) error {
 func validateRequestedForScheme(scheme Scheme, requested string) error {
 	switch scheme {
 	case SchemeTessl:
-		if !packageref.TesslVersion.MatchString(requested) {
-			return errors.New("Tessl requires an exact semantic version, for example tessl:workspace/package@1.2.3")
+		if requested != "latest" && !packageref.TesslVersion.MatchString(requested) {
+			return errors.New("Tessl requires latest or an exact semantic version, for example tessl:workspace/package@1.2.3")
 		}
 		return nil
 	case SchemeSkillsSH:

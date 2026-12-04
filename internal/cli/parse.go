@@ -266,9 +266,6 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		if flags.downgrade == DowngradeHold && packageref.SkillsSHSource.MatchString(invocation.Source) {
 			return Invocation{}, false, &Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
 		}
-		if flags.downgrade != DowngradeUnset && packageref.TesslSource.MatchString(invocation.Source) {
-			return Invocation{}, false, &Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage, Message: "Tessl supports only exact versions; install SOURCE@VERSION without --hold or --pin"}
-		}
 		if flags.downgrade != DowngradeUnset && invocation.RequestedVersion == "latest" {
 			return Invocation{}, false, usageError("--%s requires an explicit version; SOURCE without @VERSION requests latest", flags.downgrade)
 		}
@@ -770,9 +767,6 @@ func parseInstallSource(value string) (string, string, error) {
 	}
 	separator := strings.LastIndex(value, "@")
 	if separator < 0 {
-		if strings.HasPrefix(value, "tessl:") {
-			return "", "", usageError("Tessl requires an exact version, for example tessl:workspace/package@1.2.3")
-		}
 		return value, "latest", nil
 	}
 	if separator == 0 || separator == len(value)-1 {
@@ -782,8 +776,8 @@ func parseInstallSource(value string) (string, string, error) {
 	if strings.HasPrefix(source, "skills-sh:") && !packageref.FullCommit.MatchString(requested) {
 		return "", "", usageError("skills-sh requires a full lowercase commit after @; omit the suffix to track the default branch")
 	}
-	if strings.HasPrefix(source, "tessl:") && !packageref.TesslVersion.MatchString(requested) {
-		return "", "", usageError("Tessl requires an exact semantic version, for example tessl:workspace/package@1.2.3")
+	if strings.HasPrefix(source, "tessl:") && requested != "latest" && !packageref.TesslVersion.MatchString(requested) {
+		return "", "", usageError("Tessl requires latest or an exact semantic version, for example tessl:workspace/package@1.2.3")
 	}
 	return source, requested, nil
 }

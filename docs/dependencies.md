@@ -111,11 +111,15 @@ For npm holds, `hold.pin` and `hold.rejected` are exact stable versions. The loc
 
 ## Public Tessl registry packages
 
-Use `acr install tessl:workspace/package@1.2.3` and then `acr realize`. Both name components use lowercase letters and digits with optional hyphen-separated segments. The version must be an exact semantic version. Tessl sources do not support `latest`, ranges, or rollback holds.
+Run `acr install tessl:workspace/package` (or append `@latest`) to track the highest public stable semantic version, then run `acr realize`. Both name components use lowercase letters and digits with optional hyphen-separated segments. ACR uses Tessl's paginated `GET /v1/plugins/{workspace}/{package}/versions` endpoint and excludes archived versions and prereleases. To pin a specific publication, run `acr install tessl:workspace/package@1.2.3`. Exact versions may include prerelease and build metadata. Version ranges are not supported.
 
 ACR downloads the exact version's archive from the anonymous Tessl files API without invoking Tessl or initializing a Tessl project. It checks that the archived manifest matches the requested package and version. When `plugin.json` omits `skills` or `rules`, ACR discovers artifacts in the corresponding `skills/` or `rules/` directory. It treats plain Markdown rules as always-on and includes complete skill trees with their support files. It refuses private packages, hooks, bundled MCP servers, unsupported manifest fields or activation, and unsafe archive entries. File permissions come from the archive, not file extensions. ACR does not run package code.
 
-The first targeted install pins the observed paths, normalized modes, file contents, and artifact mapping with a SHA-256 digest. The registry does not supply an authenticated content digest for this download. Commit both `agents.yaml` and `.agents/registry.lock` to share the reviewed pin. An ordinary same-version reinstall, `acr realize`, and `acr check` verify the exact locked version and refuse drift. Bare `acr install`, freshness, and `--if-missing` cannot create the first content pin. Use an explicit install of a different exact version to change versions. `acr verify` remains offline.
+ACR pins the observed paths, normalized modes, file contents, and artifact mapping with a SHA-256 digest. The registry does not supply an authenticated content digest for this download. Commit both `agents.yaml` and `.agents/registry.lock` to share the reviewed pin. Reinstalling the same version, `acr realize`, and `acr check` verify the exact locked version and refuse drift. `acr verify` remains offline.
+
+`acr outdated` compares version metadata only. `acr update tessl:workspace/package` advances a `latest` lock and leaves exact pins unchanged. A lower latest version is refused, and a build-metadata-only difference does not advance a lock. If the selected archive is unavailable or unsupported, the operation fails without falling back to an older version. A targeted install, an explicit update of tracked versions, and `acr resume` can record a new observed snapshot. Bare `acr install`, session-start freshness, and `--if-missing` do not establish or replace Tessl pins.
+
+Use `acr install tessl:workspace/package@1.2.3 --pin` to make a rollback permanent, or `--hold` to keep tracking `latest` behind a rollback barrier. The hold records the exact known-good version and the rejected stable version. A strictly newer stable version prompts an `acr resume` suggestion but does not clear the hold. Use `acr resume tessl:workspace/package` to explicitly retire the barrier.
 
 ## Selected skills.sh skills
 
@@ -224,10 +228,10 @@ sharedSkills: true
 - `latest` uses GitHub's latest stable Release endpoint, which excludes drafts and prereleases.
 - Exact tags must name a non-draft, non-prerelease GitHub Release and must match `agent-plugin.yaml`'s version, allowing an optional leading `v`.
 - Commit requests resolve once to a full 40-character commit and never query release metadata.
-- `acr install` without a source refreshes `latest` declarations and reuses existing fixed locks.
+- `acr install` without a source refreshes `latest` declarations except Tessl, and reuses existing fixed locks.
 - `acr outdated` checks only latest release or version metadata and GitHub's tag commit identity. It does not download archives or modify files.
 - `acr update` refreshes eligible `latest` declarations; explicit pins remain fixed.
-- `acr install`, `acr update`, and the session-start `install` policy all consult one hold policy, so none of them can reinstall a rejected release.
+- `acr install`, `acr update`, and the session-start `install` policy respect rollback holds. For Tessl, bare install and the session-start `install` policy reuse the existing lock without selecting a new version.
 - `acr resume SOURCE` is the only command that resumes `latest` for a held dependency. `acr install SOURCE@REF --pin` is the only other command that ends a hold, and it replaces `latest` rather than resuming it.
 - Vendored dependencies are local and non-actionable in `acr outdated`; direct install, targeted update, and resume commands refuse them with migration guidance.
 - A source that is not canonical `github:owner/repository`, `npm:scope/package`, `skills-sh:owner/repository#slug`, `tessl:workspace/package`, or `vendor:workspace/package` is a usage error and exits `2`. `acr install` of a bare name also names the `./NAME` local-directory spelling. Resolving a valid source that then fails stays an operational error and exits `1`.

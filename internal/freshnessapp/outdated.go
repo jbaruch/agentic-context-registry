@@ -47,10 +47,14 @@ func (executor outdatedExecutor) execute(ctx context.Context, root string) (Resu
 		if current == "" {
 			current = "not locked"
 		}
+		command := "acr install --project " + root
+		if scheme, _ := dependency.SourceScheme(item.Source); scheme == dependency.SchemeTessl {
+			command = fmt.Sprintf("acr update %s --project %s", item.Source, root)
+		}
 		result.Notices = append(result.Notices, Notice{
 			Code: CodeOutdated,
-			Message: fmt.Sprintf("%s is outdated: %s -> %s; run 'acr install --project %s' to apply latest dependencies.",
-				item.Source, current, latest, root),
+			Message: fmt.Sprintf("%s is outdated: %s -> %s; run '%s' to apply latest dependencies.",
+				item.Source, current, latest, command),
 		})
 	}
 	return result, nil
