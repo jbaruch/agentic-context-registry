@@ -60,6 +60,11 @@ type resolutionCandidate struct {
 }
 
 func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration) (resolutionCandidate, error) {
+	if strings.HasPrefix(declaration.Source, "tessl:") {
+		// The declaration is already an exact version. No metadata lookup
+		// or mutable registry alias participates in candidate selection.
+		return resolutionCandidate{}, validateInstallSource(declaration.Source, declaration.Requested)
+	}
 	if strings.HasPrefix(declaration.Source, "skills-sh:") {
 		if err := validateRequestedForScheme(SchemeSkillsSH, declaration.Requested); err != nil {
 			return resolutionCandidate{}, err
@@ -112,6 +117,19 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 }
 
 func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, error) {
+	if strings.HasPrefix(declaration.Source, "tessl:") {
+		_, digest, cleanup, err := materializeTessl(ctx, declaration.Source, declaration.Requested)
+		if err != nil {
+			return LockedDependency{}, err
+		}
+		if err := cleanup(); err != nil {
+			return LockedDependency{}, err
+		}
+		return LockedDependency{
+			Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionVersion,
+			PackageVersion: declaration.Requested, ContentHash: digest,
+		}, nil
+	}
 	if strings.HasPrefix(declaration.Source, "skills-sh:") {
 		if !fullCommitPattern.MatchString(candidate.commit) || declaration.Requested != "latest" && declaration.Requested != candidate.commit {
 			return LockedDependency{}, fmt.Errorf("invalid skills-sh commit candidate for %s", declaration.Source)
@@ -270,6 +288,19 @@ type MaterializedPackage struct {
 // MaterializeLocked verifies one exact lock without selecting a candidate.
 // The caller must invoke cleanup after rendering.
 func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDependency) (result MaterializedPackage, cleanup func() error, err error) {
+	if strings.HasPrefix(locked.Source, "tessl:") {
+		if err := validateTesslResolution(locked); err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		pkg, digest, cleanup, err := materializeTessl(ctx, locked.Source, locked.PackageVersion)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
+		if digest != locked.ContentHash {
+			return MaterializedPackage{}, nil, errors.Join(tesslDrift(locked), cleanup())
+		}
+		return pkg, cleanup, nil
+	}
 	if strings.HasPrefix(locked.Source, "skills-sh:") {
 		if err := validateSkillsSHResolution(locked); err != nil {
 			return MaterializedPackage{}, nil, err

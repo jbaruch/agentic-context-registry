@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     },
     "dependencies": {
       "type": "array",
@@ -23,6 +23,13 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"maximum": 9}}},
+      "then": {"properties": {
+        "dependencies": {"items": {"$ref": "#/$defs/nonTesslSource"}},
+        "realization": {"$ref": "#/$defs/nonTesslLedger"}
+      }}
+    },
     {
       "if": {"properties": {"schemaVersion": {"maximum": 8}}},
       "then": {"properties": {
@@ -109,6 +116,14 @@
   ],
   "additionalProperties": true,
   "$defs": {
+    "nonTesslSource": {
+      "properties": {"source": {"not": {"pattern": "^tessl:"}}}
+    },
+    "nonTesslLedger": {
+      "properties": {"targets": {"items": {
+        "properties": {"entries": {"items": {"$ref": "#/$defs/nonTesslSource"}}}
+      }}}
+    },
     "nonSkillsSHSource": {
       "properties": {"source": {"not": {"pattern": "^skills-sh:"}}}
     },
@@ -135,13 +150,17 @@
     },
     "source": {
       "type": "string",
-      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|skills-sh:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?#[a-z][a-z0-9]*(?:-[a-z0-9]+)*|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|skills-sh:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?#[a-z][a-z0-9]*(?:-[a-z0-9]+)*|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*|tessl:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*)$",
       "if": {"pattern": "^npm:"},
       "then": {"maxLength": 217}
     },
     "npmVersion": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "tesslVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
     },
     "requested": {
       "type": "string",
@@ -226,13 +245,17 @@
       "type": "object",
       "required": ["schemaVersion"],
       "properties": {
-        "schemaVersion": {"enum": [1, 2, 3, 4, 5]},
+        "schemaVersion": {"enum": [1, 2, 3, 4, 5, 6]},
         "targets": {
           "type": "array",
           "items": {"$ref": "#/$defs/realizationTarget"}
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"schemaVersion": {"maximum": 5}}},
+          "then": {"$ref": "#/$defs/nonTesslLedger"}
+        },
         {
           "if": {"properties": {"schemaVersion": {"maximum": 4}}},
           "then": {"$ref": "#/$defs/nonSkillsSHLedger"}
@@ -315,12 +338,23 @@
           "then": {"properties": {"kind": {"const": "version"}}}
         },
         {
+          "if": {"properties": {"source": {"pattern": "^tessl:"}}},
+          "then": {
+            "propertyNames": {"enum": ["source", "requested", "kind", "packageVersion", "contentHash"]},
+            "properties": {
+              "kind": {"const": "version"},
+              "requested": {"$ref": "#/$defs/tesslVersion"},
+              "packageVersion": {"$ref": "#/$defs/tesslVersion"}
+            }
+          }
+        },
+        {
           "if": {"properties": {"kind": {"const": "version"}}},
           "then": {
             "properties": {
-              "source": {"pattern": "^npm:"},
-              "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/npmVersion"}]},
-              "packageVersion": {"$ref": "#/$defs/npmVersion"},
+              "source": {"pattern": "^(?:npm|tessl):"},
+              "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/tesslVersion"}]},
+              "packageVersion": {"$ref": "#/$defs/tesslVersion"},
               "hold": {
                 "properties": {"rejectedTag": {"$ref": "#/$defs/npmVersion"}},
                 "not": {"anyOf": [{"required": ["rejectedReleaseId"]}, {"required": ["rejectedCommit"]}]}
@@ -328,6 +362,13 @@
             },
             "not": {"anyOf": [{"required": ["commit"]}, {"required": ["tag"]}, {"required": ["releaseId"]}]}
           }
+        },
+        {
+          "if": {"properties": {"source": {"pattern": "^npm:"}}},
+          "then": {"properties": {
+            "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/npmVersion"}]},
+            "packageVersion": {"$ref": "#/$defs/npmVersion"}
+          }}
         },
         {
           "if": {"properties": {"requested": {"const": "local"}}},

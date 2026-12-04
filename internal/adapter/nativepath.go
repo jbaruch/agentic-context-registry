@@ -50,7 +50,7 @@ func NativeArtifactName(source, artifactID string) (string, error) {
 	return NativeArtifactFilename(source, artifactID, "")
 }
 
-// NativeArtifactFilename bounds selected GitHub, skills-sh, and npm names, including their suffix.
+// NativeArtifactFilename bounds selected GitHub and public registry names, including their suffix.
 func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 	scheme, identity, hasScheme := strings.Cut(source, ":")
 	owner, repository, found := strings.Cut(identity, "/")
@@ -75,6 +75,12 @@ func NativeArtifactFilename(source, artifactID, suffix string) (string, error) {
 		// Four underscores followed by npm distinguish this from selected
 		// GitHub names and compact names (which start with a hex digest).
 		name = "acr____npm__" + owner + "__" + repository + "__" + artifactID + suffix
+	} else if scheme == "tessl" {
+		if !packageref.TesslSource.MatchString(source) {
+			return "", fmt.Errorf("source %q must use tessl:workspace/package", source)
+		}
+		compactPrefix = "acr____tessl__"
+		name = compactPrefix + owner + "__" + repository + "__" + artifactID + suffix
 	} else {
 		return "acr__" + owner + "__" + repository + "__" + artifactID + suffix, nil
 	}

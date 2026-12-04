@@ -10,6 +10,7 @@ const (
 	CodeLocalAuthorizationUnwritable = "local_authorization_unwritable"
 	CodeAmbiguousTesslVersion        = "ambiguous_tessl_version"
 	CodeDependencyHoldResumable      = "dependency_hold_resumable"
+	CodeTesslSnapshotPin             = "tessl_snapshot_pin"
 	CodeHoldUnsupported              = "hold_unsupported"
 	CodeEffectiveMismatch            = "effective_mismatch"
 	CodeFinalizationConflict         = "finalization_conflict"
@@ -156,6 +157,7 @@ var NoticeCodes = []string{
 	"ambiguous",
 	"applied_evidence_unavailable",
 	CodeDependencyHoldResumable,
+	CodeTesslSnapshotPin,
 	"duplicate-effect",
 	"freshness_busy",
 	"freshness_outdated",
