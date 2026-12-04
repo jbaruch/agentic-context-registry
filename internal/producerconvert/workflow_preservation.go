@@ -1,10 +1,74 @@
 package producerconvert
 
 import (
+	"bytes"
+	"errors"
+	"io"
+	"path"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
+
+func workflowYAML(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return strings.HasPrefix(name, ".github/workflows/") && (ext == ".yml" || ext == ".yaml")
+}
+
+func tokenExpressionUse(expression string) bool {
+	for _, context := range []string{"secrets", "env", "vars"} {
+		if expressionReferences(expression, context, tesslToken) {
+			return true
+		}
+	}
+	return false
+}
+
+// Inspect only the admitted workflow that will actually survive conversion.
+// Reusable workflow boundaries are checked locally, never followed.
+func workflowTokenDependency(data []byte) (int, string) {
+	const uninspectable = "surviving workflow YAML cannot be inspected for TESSL_TOKEN dependencies"
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var doc, extra yaml.Node
+	if err := decoder.Decode(&doc); errors.Is(err, io.EOF) {
+		return 0, ""
+	} else if err != nil || closedYAML(&doc) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+		return 0, uninspectable
+	}
+	var visit func(*yaml.Node) (int, string)
+	visit = func(node *yaml.Node) (int, string) {
+		if node.Style&yaml.TaggedStyle != 0 && (node.Tag == "!!binary" || !strings.HasPrefix(node.Tag, "!!")) {
+			return node.Line, uninspectable
+		}
+		if node.Kind == yaml.ScalarNode {
+			expressions, complete := workflowExpressions(node.Value)
+			if !complete {
+				return node.Line, tokenUnknown
+			}
+			for _, expression := range expressions {
+				if tokenExpressionUse(expression) {
+					return node.Line, tokenUnknown
+				}
+			}
+		}
+		if node.Kind == yaml.MappingNode {
+			if secrets := member(node, "secrets"); member(node, "uses") != nil && secrets != nil && secrets.Kind != yaml.MappingNode {
+				return secrets.Line, tokenUnknown
+			}
+			if condition := member(node, "if"); condition != nil && condition.Kind == yaml.ScalarNode &&
+				!strings.Contains(condition.Value, "${{") && tokenExpressionUse(condition.Value) {
+				return condition.Line, tokenUnknown
+			}
+		}
+		for _, child := range node.Content {
+			if line, reason := visit(child); reason != "" {
+				return line, reason
+			}
+		}
+		return 0, ""
+	}
+	return visit(&doc)
+}
 
 // Match complete remote identities. Tags and compiled SHAs share this contract.
 func actionIdentity(uses string) string {

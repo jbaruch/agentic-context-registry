@@ -13,7 +13,7 @@ const historicalLiteral = "`(tessl(?: [A-Za-z0-9_./-]+)+|[A-Za-z0-9_./-]+)`"
 var historicalRecord = regexp.MustCompile(`^(?:[-+*] )?(?:Used ` + historicalLiteral + ` in that release\.|An old release used ` + historicalLiteral + `\.)[ \t]*(?:\r?\n)?$`)
 
 type reviewedChangelogArchive struct {
-	wrapper, payload sourceSpan
+	wrapper, payload, fence sourceSpan
 }
 
 // A stamp and a historical-looking sentence don't establish how other prose
@@ -132,15 +132,31 @@ type renderedChangelogArchive struct {
 	fence   sourceSpan
 }
 
-func writeChangelogRelease(out *bytes.Buffer, section changelogSection, records []automaticArchive, rendered []renderedChangelogArchive) ([]renderedChangelogArchive, []automaticArchive) {
+func writeChangelogRelease(out *bytes.Buffer, section changelogSection, records []automaticArchive, rendered []renderedChangelogArchive, reviewed []reviewedChangelogArchive, renderedReviewed *[]renderedChangelogArchive) ([]renderedChangelogArchive, []automaticArchive) {
 	base, cursor := out.Len(), 0
+	copyThrough := func(end int) {
+		// Project exact reviewed spans through the bytes being copied, never
+		// by searching for an archive label or matching another excerpt.
+		delta := out.Len() - (section.start + cursor)
+		for len(reviewed) != 0 && reviewed[0].wrapper.end <= section.start+end {
+			archive := reviewed[0]
+			reviewed = reviewed[1:]
+			if archive.wrapper.start >= section.start+cursor {
+				shift := func(span sourceSpan) sourceSpan {
+					return sourceSpan{span.start + delta, span.end + delta}
+				}
+				*renderedReviewed = append(*renderedReviewed, renderedChangelogArchive{base, shift(archive.wrapper), shift(archive.fence)})
+			}
+		}
+		out.Write(section.body[cursor:end])
+	}
 	eol := "\n"
 	if bytes.HasSuffix(section.body[:section.heading().end-section.start], []byte("\r\n")) {
 		eol = "\r\n"
 	}
 	for len(records) != 0 && records[0].heading.start == section.start {
 		start, end := records[0].span.start-section.start, records[0].span.end-section.start
-		out.Write(section.body[cursor:start])
+		copyThrough(start)
 		wrapper := out.Len()
 		out.WriteString(eol + archiveLabel + eol + eol)
 		open := out.Len()
@@ -154,7 +170,7 @@ func writeChangelogRelease(out *bytes.Buffer, section changelogSection, records 
 		rendered = append(rendered, renderedChangelogArchive{base, sourceSpan{wrapper, out.Len()}, sourceSpan{open, close}})
 		cursor, records = end, records[1:]
 	}
-	out.Write(section.body[cursor:])
+	copyThrough(len(section.body))
 	return rendered, records
 }
 

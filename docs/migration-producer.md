@@ -73,7 +73,13 @@ For a repository-root producer, fresh clean conversion can remove one exact `TES
 
 The converter checks surviving tracked files and newly planned output. Automatic retirement is limited to the generated tag publisher or a translated fleet caller with a single publisher job, no script input, and no other workflow logic. It admits the generated ACR manifest without hooks or scripts, the root `.gitignore`, plain Markdown prose (optionally with unconditional rule frontmatter), and simple literal assignments in the rest of the example. Arbitrary scripts, templates, other configurations, retained jobs, and unsupported forms are indeterminate even when no literal token name is found. This is not a general analysis of runtime behavior or of undeclared consumers outside the tracked and planned files.
 
-Protected paths such as tracked `.env` files block retirement without being opened. Inventory and rechecks use the selected worktree's index, which must match the admitted checkout bytes and remain stable through apply. Retirement refuses while `GIT_INDEX_FILE` or `GIT_COMMON_DIR` is set. If retirement is refused, review the reported input before deciding whether to retire the assignment manually. Receipt replay does not run this check.
+Independently of that removal proof, fresh conversion checks surviving workflow YAML for references that may select the legacy token, including computed lookups, bare `if` expressions, and inherited secrets on reusable workflow calls. An unresolved workflow dependency refuses conversion even without a placeholder. The check uses admitted workflow bytes after publisher translation and does not follow reusable workflows.
+
+If removal cannot be proven, conversion leaves the checkout-only example byte-for-byte unchanged and reports the reason without example values. A bare mention does not prove either use or safe removal. Excluded paths, such as `.claude/skills/.gitignore` or a local `.env` file, are not opened for this proof. Retention does not waive existing source, publisher, or distribution checks.
+
+A token mention inside an exact, validated reviewed changelog archive does not by itself block retention. The archive must still be visible in the planned checkout-only changelog, and it does not count as proof for removal. References outside those reviewed wrappers are still checked.
+
+Removal requires the selected worktree's index to match admitted checkout bytes and remain stable through apply. An unavailable index or a `GIT_INDEX_FILE` or `GIT_COMMON_DIR` override prevents removal. Receipt replay runs neither fresh check.
 
 ### Transactions and repeat application
 

@@ -81,42 +81,85 @@ func blockExample(p *Plan, name string, line int, reason string) {
 		Remedy: "Resolve the reported TESSL_TOKEN dependency or retire the obsolete example assignment manually, then rerun with --dry-run."})
 }
 
-func (p *Plan) retireExample(root *os.Root, check func([]byte) (int, bool), published bool, bindings []publisherBinding) {
+// Minted by the accepted changelog rewrite, for one exact planned file.
+type exampleHistoricalChangelog struct {
+	path, digest string
+	wrappers     []sourceSpan
+}
+
+func (h exampleHistoricalChangelog) use(name string, state fileState, replacedPublisher, published bool) (int, string) {
+	line, reason := exampleUse(name, state, replacedPublisher)
+	if reason != tokenSurvives || name != h.path || published || state.Mode&0o111 != 0 ||
+		len(h.wrappers) == 0 || digest(state.Content) != h.digest {
+		return line, reason
+	}
+	// Reviewed historical text is not evidence of a live reference. Check
+	// every other byte, but never count this scan as proof of safe removal.
+	live := bytes.Clone(state.Content)
+	for _, span := range h.wrappers {
+		mask(live[span.start:span.end])
+	}
+	if loc := tokenName.FindIndex(live); loc != nil {
+		return sourceLine(live, loc[0]), tokenSurvives
+	}
+	return line, "reviewed historical changelog archive is outside the supported placeholder retirement formats"
+}
+
+func (p *Plan) retireExample(root *os.Root, check func([]byte) (int, bool), published map[string]bool, bindings []publisherBinding, historical exampleHistoricalChangelog, readIndex func(*os.Root) ([]byte, error)) {
 	state := p.before[envExample]
-	if state.Link != "" || state.Directory || state.Mode&0o111 != 0 || published {
+	if state.Link != "" || state.Directory || state.Mode&0o111 != 0 || published[envExample] {
 		blockExample(p, envExample, 0, "placeholder retirement requires a non-executable regular example outside the published inventory")
 		return
 	}
-	if !preservableExampleMode(root, state.Mode) {
-		blockExample(p, envExample, 0, "the example has a special, unavailable, or changed file mode that cannot be preserved")
-		return
-	}
-	span, line, reason := exampleRemoval(state.Content)
-	if reason != "" {
-		blockExample(p, envExample, line, reason)
-		return
-	}
-	if len(bindings) == 0 {
-		blockExample(p, envExample, line, "no accepted publisher replacement removed an explicit TESSL_TOKEN binding")
-		return
-	}
-	index, err := exampleIndex(root)
-	if err != nil {
-		reason := "cannot verify the Git index for placeholder retirement"
-		if errors.Is(err, errExampleIndexOverride) {
-			reason += "; " + errExampleIndexOverride.Error()
+	retain := func(name string, line int, reason string) {
+		if line > 0 {
+			name = fmt.Sprintf("%s:%d", name, line)
 		}
-		blockExample(p, envExample, line, reason)
+		p.Report.Notes = append(p.Report.Notes, fmt.Sprintf("Retain the TESSL_TOKEN example in .env.example unchanged. Removal was not proven (%s): %s.", name, reason))
+	}
+	span, line, shapeReason := exampleRemoval(state.Content)
+	checked := bytes.Clone(state.Content)
+	if shapeReason == "" {
+		mask(checked[span.start:span.end])
+	}
+	// A bare mention is neither a placeholder assignment nor proof of use.
+	// Mask only the name in comments and on a line containing just the name.
+	// Keep other content visible to the existing source checks.
+	for raw := range bytes.SplitSeq(checked, []byte("\n")) {
+		trimmed := bytes.TrimSpace(raw)
+		if bytes.HasPrefix(trimmed, []byte("#")) || strings.EqualFold(string(trimmed), tesslToken) {
+			for _, loc := range tokenName.FindAllIndex(raw, -1) {
+				mask(raw[loc[0]:loc[1]])
+			}
+		}
+	}
+	if loc := tokenName.FindIndex(checked); loc != nil {
+		reason := tokenSurvives
+		if shapeReason != "" {
+			reason = shapeReason + "; " + reason
+		}
+		blockExample(p, envExample, sourceLine(checked, loc[0]), reason)
 		return
 	}
-	entries, name, reason := p.exampleTrackedInputs(index)
-	if reason != "" {
-		blockExample(p, name, 0, reason)
+	if at, ok := check(checked); !ok {
+		blockExample(p, envExample, at, "unrelated example entries require manual migration to preserve their bytes")
 		return
 	}
-	if !entries[envExample] {
-		blockExample(p, envExample, line, "placeholder retirement requires a tracked .env.example")
-		return
+	modeProven := preservableExampleMode(root, state.Mode)
+	index, err := readIndex(root)
+	var entries map[string]bool
+	var excludedInput bool
+	var indexPath, indexReason string
+	if err != nil {
+		indexPath, indexReason = envExample, "cannot verify the Git index for placeholder retirement"
+		if errors.Is(err, errExampleIndexOverride) {
+			indexReason += "; " + errExampleIndexOverride.Error()
+		}
+	} else {
+		entries, excludedInput, indexPath, indexReason = p.exampleTrackedInputs(index, published)
+	}
+	if entries == nil {
+		entries = map[string]bool{}
 	}
 	trackedPublishers := make(map[string]bool, len(bindings))
 	for _, binding := range bindings {
@@ -124,45 +167,78 @@ func (p *Plan) retireExample(root *os.Root, check func([]byte) (int, bool), publ
 			trackedPublishers[binding.workflow] = true
 		}
 	}
-	if len(trackedPublishers) == 0 {
-		blockExample(p, envExample, line, "the removed TESSL_TOKEN binding must belong to a tracked publisher")
-		return
-	}
 	for _, change := range p.changes {
 		if change.Operation != "remove" {
 			entries[change.Path] = true
 		}
 	}
+	var proofPath, proofReason string
+	var proofLine int
 	for _, name := range sortedPaths(p.after) {
-		if !entries[name] || name == envExample {
+		state := p.after[name]
+		// Look for known references in the admitted snapshot, even without
+		// index evidence. Only tracked or planned inputs can affect proof.
+		if name == envExample || state.Digest == "" || state.Directory || state.Link != "" ||
+			snapshotExclusion(name) != "" || consumerFile(name) {
 			continue
 		}
-		if line, reason := exampleUse(name, p.after[name], trackedPublishers[name]); reason != "" {
+		if line, reason := historical.use(name, state, trackedPublishers[name], published[name]); reason != "" {
+			survives := reason == tokenSurvives
 			// Report an original line only for unchanged files. A planned edit
 			// may have moved or introduced the occurrence.
-			if p.before[name].Digest != p.after[name].Digest && line > 0 {
+			if p.before[name].Digest != state.Digest && line > 0 {
 				reason = fmt.Sprintf("planned line %d: %s", line, reason)
 				line = 0
 			}
-			blockExample(p, name, line, reason)
+			if survives {
+				blockExample(p, name, line, reason)
+			} else if entries[name] && proofReason == "" {
+				proofPath, proofLine, proofReason = name, line, reason
+			}
 		}
+	}
+	if len(p.Report.Blockers) != 0 {
+		return
+	}
+	switch {
+	case !modeProven:
+		retain(envExample, 0, "the example has a special, unavailable, or changed file mode that cannot be preserved")
+		return
+	case indexReason != "":
+		retain(indexPath, 0, indexReason)
+		return
+	case shapeReason != "":
+		retain(envExample, line, shapeReason)
+		return
+	case !entries[envExample]:
+		retain(envExample, line, "placeholder retirement requires a tracked .env.example")
+		return
+	case len(bindings) == 0:
+		retain(envExample, line, "no accepted publisher replacement removed an explicit TESSL_TOKEN binding")
+		return
+	case len(trackedPublishers) == 0:
+		retain(envExample, line, "the removed TESSL_TOKEN binding must belong to a tracked publisher")
+		return
+	case excludedInput:
+		retain(envExample, line, "a tracked path is excluded from inspection")
+		return
+	case proofReason != "":
+		retain(proofPath, proofLine, proofReason)
+		return
 	}
 	// Mask the assignment while checking so any diagnostic uses source line
 	// numbers. The planned edit later removes only that line's original bytes.
 	remainder := bytes.Clone(state.Content)
 	mask(remainder[span.start:span.end])
 	if line, reason := exampleTextUse(remainder); reason != "" {
-		blockExample(p, envExample, line, reason)
+		retain(envExample, line, reason)
+		return
 	} else if line, reason := exampleLiteralEntries(remainder); reason != "" {
-		blockExample(p, envExample, line, reason)
-	} else if line, ok := check(remainder); !ok {
-		blockExample(p, envExample, line, "unrelated example entries require manual migration to preserve their bytes")
-	}
-	if len(p.Report.Blockers) != 0 {
+		retain(envExample, line, reason)
 		return
 	}
-	p.change(envExample, append(remainder[:span.start], remainder[span.end:]...), state.Mode)
 	p.exampleIndexDigest = digest(index)
+	p.change(envExample, append(remainder[:span.start], remainder[span.end:]...), state.Mode)
 	p.Report.Notes = append(p.Report.Notes, "Remove the obsolete TESSL_TOKEN publisher placeholder from .env.example.")
 }
 
@@ -185,23 +261,34 @@ func exampleIndex(root *os.Root) ([]byte, error) {
 	return runGitIgnoreQueryWithEnv(root, env, "ls-files", "--cached", "--stage", "-v", "-z", "--")
 }
 
-func (p *Plan) exampleTrackedInputs(index []byte) (map[string]bool, string, string) {
+func (p *Plan) exampleTrackedInputs(index []byte, published map[string]bool) (map[string]bool, bool, string, string) {
 	const unusable = "cannot match the Git index to the admitted checkout inputs for placeholder retirement"
 	if len(index) == 0 || index[len(index)-1] != 0 {
-		return nil, envExample, unusable
+		return nil, false, envExample, unusable
 	}
 	entries := map[string]bool{}
+	excludedInput := false
+	var firstPath, firstReason string
 	for record := range bytes.SplitSeq(index[:len(index)-1], []byte{0}) {
 		meta, name, ok := strings.Cut(string(record), "\t")
 		if !ok || !utf8.ValidString(name) || !fs.ValidPath(name) || name == "." || strings.ContainsFunc(name, unicode.IsControl) {
-			return nil, envExample, unusable
-		}
-		if snapshotExclusion(name) != "" || consumerFile(name) {
-			return nil, name, "protected tracked path prevents proving that no TESSL_TOKEN use survives"
+			return nil, false, envExample, unusable
 		}
 		fields := strings.Fields(meta)
-		if len(fields) != 4 || entries[name] || fields[0] != "H" && fields[0] != "h" || fields[3] != "0" {
-			return nil, name, unusable
+		_, seen := entries[name]
+		if len(fields) != 4 || seen || fields[0] != "H" && fields[0] != "h" || fields[3] != "0" {
+			return nil, false, name, unusable
+		}
+		excluded := snapshotExclusion(name) != "" || !relevantPath(".", name)
+		if excluded || consumerFile(name) {
+			if !excluded || published[name] {
+				return nil, false, name, "protected tracked path prevents proving that no TESSL_TOKEN use survives"
+			}
+			// Track the index entry for duplicate detection, but do not admit
+			// its bytes or stop checking the other entries.
+			entries[name] = false
+			excludedInput = true
+			continue
 		}
 		state := p.before[name]
 		mode := "100644"
@@ -210,11 +297,13 @@ func (p *Plan) exampleTrackedInputs(index []byte) (map[string]bool, string, stri
 		}
 		if state.Digest == "" || state.Link != "" || state.Directory ||
 			fields[1] != mode || !indexBlobMatches(fields[2], state.Content) {
-			return nil, name, "tracked bytes are missing, uninspectable, or differ from the admitted checkout input"
+			if firstReason == "" {
+				firstPath, firstReason = name, "tracked bytes are missing, uninspectable, or differ from the admitted checkout input"
+			}
 		}
-		entries[name] = true
+		entries[name] = state.Digest != "" && state.Link == "" && !state.Directory
 	}
-	return entries, "", ""
+	return entries, excludedInput, firstPath, firstReason
 }
 
 // Object IDs detect staged bytes not represented by the working snapshot.
@@ -285,8 +374,10 @@ func exampleUse(name string, state fileState, replacedPublisher bool) (int, stri
 		return sourceLine(data, loc[0]), tokenSurvives
 	}
 	ext := strings.ToLower(path.Ext(name))
-	workflow := strings.HasPrefix(name, ".github/workflows/") && (ext == ".yaml" || ext == ".yml")
+	workflow := workflowYAML(name)
 	documents, publisherOnly := 0, false
+	var structuredLine int
+	var structuredReason string
 	switch ext {
 	case ".yaml", ".yml", ".json":
 		dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -299,8 +390,10 @@ func exampleUse(name string, state fileState, replacedPublisher bool) (int, stri
 			if err != nil || workflow && closedYAML(&doc) != nil {
 				return 0, "structured input cannot be inspected for TESSL_TOKEN use"
 			}
-			if line, reason := exampleStructuredUse(&doc, workflow); reason != "" {
+			if line, reason := exampleStructuredUse(&doc, workflow); reason == tokenSurvives {
 				return line, reason
+			} else if structuredReason == "" && reason != "" {
+				structuredLine, structuredReason = line, reason
 			}
 			documents++
 			if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
@@ -316,6 +409,9 @@ func exampleUse(name string, state fileState, replacedPublisher bool) (int, stri
 				}
 			}
 		}
+	}
+	if structuredReason != "" {
+		return structuredLine, structuredReason
 	}
 	if line, reason := exampleTextUse(data); reason != "" {
 		return line, reason
@@ -411,15 +507,6 @@ func exampleTextUse(data []byte) (int, string) {
 	return 0, ""
 }
 
-func tokenExpressionUse(expression string) bool {
-	for _, context := range []string{"secrets", "env", "vars"} {
-		if expressionReferences(expression, context, tesslToken) {
-			return true
-		}
-	}
-	return false
-}
-
 func exampleStructuredUse(node *yaml.Node, workflow bool) (int, string) {
 	if node.Style&yaml.TaggedStyle != 0 && (node.Tag == "!!binary" || !strings.HasPrefix(node.Tag, "!!")) {
 		return node.Line, "tagged input cannot be inspected for TESSL_TOKEN use"
@@ -432,18 +519,14 @@ func exampleStructuredUse(node *yaml.Node, workflow bool) (int, string) {
 			return node.Line, inputUnknown
 		}
 	}
-	if workflow && node.Kind == yaml.MappingNode {
-		if secrets := member(node, "secrets"); member(node, "uses") != nil && secrets != nil && secrets.Kind != yaml.MappingNode {
-			return secrets.Line, tokenUnknown
-		}
-		if condition := member(node, "if"); condition != nil && !strings.Contains(condition.Value, "${{") && tokenExpressionUse(condition.Value) {
-			return condition.Line, tokenUnknown
-		}
-	}
+	var firstLine int
+	var firstReason string
 	for _, child := range node.Content {
-		if line, reason := exampleStructuredUse(child, workflow); reason != "" {
+		if line, reason := exampleStructuredUse(child, workflow); reason == tokenSurvives {
 			return line, reason
+		} else if firstReason == "" && reason != "" {
+			firstLine, firstReason = line, reason
 		}
 	}
-	return 0, ""
+	return firstLine, firstReason
 }

@@ -232,7 +232,9 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 			return fail("the reviewed archive must form one visible text fence inside a stamped release, with no closing fence in the excerpt")
 		}
 		payload := edit.after.start + len(prefix)
-		archives = append(archives, reviewedChangelogArchive{wrapper: edit.after, payload: sourceSpan{payload, payload + len(before)}})
+		archives = append(archives, reviewedChangelogArchive{
+			wrapper: edit.after, payload: sourceSpan{payload, payload + len(before)}, fence: sourceSpan{open, payloadEnd},
+		})
 		first, last := sourceLine(original, start), sourceLine(original, end-1)
 		location := fmt.Sprintf("%s:%d", name, first)
 		if first != last {
@@ -325,7 +327,7 @@ func (c changelogConversion) inspectRelease(check []byte, offset int) sourceProb
 	return history
 }
 
-func (c changelogConversion) rewrite(data []byte, archives []reviewedChangelogArchive, automatic []automaticArchive) ([]byte, bool, error) {
+func (c changelogConversion) rewrite(data []byte, archives []reviewedChangelogArchive, automatic []automaticArchive) ([]byte, bool, []sourceSpan, error) {
 	literalData := data
 	if len(archives)+len(automatic) != 0 {
 		literalData = bytes.Clone(data)
@@ -339,14 +341,20 @@ func (c changelogConversion) rewrite(data []byte, archives []reviewedChangelogAr
 	}
 	var out bytes.Buffer
 	var history sourceProblem
-	var rendered []renderedChangelogArchive
+	var rendered, renderedReviewed []renderedChangelogArchive
+	reviewed := archives
 	for _, section := range changelogSections(data, c.version) {
 		if section.released {
 			problem := c.inspectRelease(literalData[section.start:section.start+len(section.body)], section.start)
 			if problem.reason != "" {
 				history.add(&problem)
 			}
-			rendered, automatic = writeChangelogRelease(&out, section, automatic, rendered)
+			end := 0
+			for end < len(reviewed) && reviewed[end].wrapper.end <= section.start+len(section.body) {
+				end++
+			}
+			rendered, automatic = writeChangelogRelease(&out, section, automatic, rendered, reviewed[:end], &renderedReviewed)
+			reviewed = reviewed[end:]
 			continue
 		}
 		if _, problem := inspectInstructions("CHANGELOG.md", fileState{Content: section.body}, false, false, false, sourceSpan{}); problem != nil {
@@ -366,9 +374,15 @@ func (c changelogConversion) rewrite(data []byte, archives []reviewedChangelogAr
 		return c.rewrite(data, archives, nil)
 	}
 	if history.reason != "" {
-		return nil, false, &history
+		return nil, false, nil, &history
 	}
-	return out.Bytes(), len(rendered) != 0, nil
+	var wrappers []sourceSpan
+	if len(renderedReviewed) == len(archives) && visibleChangelogArchives(out.Bytes(), c.version, renderedReviewed) {
+		for _, archive := range renderedReviewed {
+			wrappers = append(wrappers, archive.wrapper)
+		}
+	}
+	return out.Bytes(), len(rendered) != 0, wrappers, nil
 }
 
 func (p *sourceProblem) shift(base int) {
