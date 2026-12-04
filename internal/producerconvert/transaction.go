@@ -396,7 +396,7 @@ func (p Plan) verifyCheckoutProofs(root *os.Root, current tree) error {
 	for _, name := range slices.Sorted(maps.Keys(p.absentCheckoutPaths)) {
 		absent, err := absentCheckoutOperand(root, name)
 		if err != nil || !absent {
-			return refuse("source_changed", name, "Markdown directory operand is no longer provably unique at the checkout root; rerun the dry-run")
+			return refuse("source_changed", name, "Markdown directory operand is no longer provably unique in the checkout; rerun the dry-run")
 		}
 	}
 	return p.verifyExampleIndex(root)

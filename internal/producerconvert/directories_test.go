@@ -523,6 +523,44 @@ func nestedDirectoryFixture(t *testing.T, operand string) (string, Options) {
 	return root, Options{PackageRoot: filepath.Join(root, nestedDirectoryPackage), Repository: "https://github.com/example/renamed"}
 }
 
+func TestDescriptiveDirectoryAlternatePackagePath(t *testing.T) {
+	const operand = "skills/alpha"
+	const target = nestedDirectoryPackage + "/" + operand
+	const doc = target + "/paths.md"
+	const alternate = nestedDirectoryPackage + "/" + target
+	const marker = "/marker.txt"
+	const content = "Synthetic alternate directory.\n"
+	for _, tc := range []struct{ name, directory string }{
+		{"exact case", alternate},
+		{"mixed case", nestedDirectoryPackage + "/Packages/orbit/" + operand},
+		{"different name", nestedDirectoryPackage + "/Packages/orbit/skills/alphabet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := nestedDirectoryFixture(t, operand)
+			put(t, root, doc, "Use `"+target+"`.\n", 0o644)
+			put(t, root, tc.directory+marker, content, 0o644)
+			// Expect a collision only when the filesystem resolves the operand's
+			// literal spelling from both bases, independent of the host OS.
+			if _, err := os.Stat(filepath.Join(root, alternate)); err == nil {
+				refusedBeforeWrites(t, root, opts, doc, "more than one checkout destination")
+				return
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			report, err := Convert(opts)
+			if err != nil || !report.Wrote {
+				t.Fatalf("expected conversion with a unique destination, wrote %t: %v", report.Wrote, err)
+			}
+			if got, want := read(t, root, doc), "Use `"+target+"/`.\n"; got != want {
+				t.Fatalf("rewritten Markdown = %q, want %q", got, want)
+			}
+			if got := read(t, root, tc.directory+marker); got != content {
+				t.Fatalf("alternate directory content changed to %q", got)
+			}
+		})
+	}
+}
+
 func TestDescriptiveDirectoryWithAbsentProtectedRootPrefix(t *testing.T) {
 	root, opts := nestedDirectoryFixture(t, protectedDirectoryOperand)
 	before := treeAt(t, root)

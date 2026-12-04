@@ -313,10 +313,14 @@ func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles
 		return "", ""
 	}
 	target := path.Join(r.selected, relative)
+	alternate := value
+	if alternate == target {
+		alternate = path.Join(r.selected, value)
+	}
 	// Check both coordinate systems before publication can hide a second
 	// destination. It need not be a declared skill to make the intent unclear.
-	for _, spelling := range []string{value, path.Join(r.selected, value)} {
-		if _, retained := r.retained[spelling]; retained && spelling != target {
+	if alternate != target {
+		if _, retained := r.retained[alternate]; retained {
 			return "", "Markdown directory operand has more than one checkout destination"
 		}
 	}
@@ -329,17 +333,17 @@ func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles
 	if _, published := slices.BinarySearch(r.published, relative+"/SKILL.md"); !published {
 		return "", "Markdown directory operand has no published skill entrypoint"
 	}
-	if value != target && !within(r.selected, value) {
-		// The selected snapshot does not inventory ordinary checkout paths
-		// outside the package. Prove absence without adding publication inputs.
-		absent, err := absentCheckoutOperand(r.checkout, value)
+	if alternate != target {
+		// Snapshot keys are exact, but the filesystem may resolve other case
+		// spellings. Probe the alternate path without adding publication inputs.
+		absent, err := absentCheckoutOperand(r.checkout, alternate)
 		if err != nil {
-			return "", "cannot prove Markdown directory operand is unique at the checkout root; use the explicit package path"
+			return "", "cannot prove Markdown directory operand is unique in the checkout"
 		}
 		if !absent {
 			return "", "Markdown directory operand has more than one checkout destination"
 		}
-		r.absentCheckoutPaths[value] = true
+		r.absentCheckoutPaths[alternate] = true
 	}
 	return relative, ""
 }
