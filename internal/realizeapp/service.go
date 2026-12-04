@@ -578,6 +578,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &realize.ConflictError{Operations: conflicts}
 		}
 	}
+	var finalLedger realize.Ledger
+	var finalLock []byte
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
 		live, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
@@ -642,6 +644,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			// need not normalize the surviving lock's bytes or permissions.
 			files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
 		}
+		finalLedger, finalLock = merged, files[1].Content
 		if mode != realize.ModeApply || tracked {
 			return files, nil
 		}
@@ -651,9 +654,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		return append(files,
 			appliedIgnore(ignoreBefore, ignoreExists),
-			realize.StateFile{Path: appliedPath, Mode: 0o644, BeforeExists: appliedBefore.BeforeExists, BeforeContent: appliedBefore.BeforeContent, BeforeMode: appliedBefore.BeforeMode, AfterApply: func(root *os.Root) ([]byte, error) {
-				return realize.EncodeAppliedReceipt(root, nextApplied)
-			}},
+			realize.AppliedReceiptState(appliedBefore, nextApplied, merged),
 		), nil
 	}
 	var plan realize.Plan
@@ -662,6 +663,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
 		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+	}
+	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
+		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.

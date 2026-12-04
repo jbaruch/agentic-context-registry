@@ -179,18 +179,35 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 	project.run(0, "realize")
 	// The receipt envelope has its own version, independent of ownership syntax.
 	const receiptPath = ".agents/.acr-applied.json"
-	var receipt struct {
-		Version int `json:"schema_version"`
-		Ledger  realize.Ledger
-	}
 	receiptData := readProjectFile(t, project, receiptPath)
-	if err := json.Unmarshal([]byte(receiptData), &receipt); err != nil || receipt.Version != 2 || receipt.Ledger.SchemaVersion != 3 {
-		t.Fatalf("selected receipt envelope/ledger = %d/%d, error %v", receipt.Version, receipt.Ledger.SchemaVersion, err)
+	ledger, err := realize.DecodeAppliedReceipt([]byte(receiptData))
+	if err != nil || ledger.SchemaVersion != 3 {
+		t.Fatalf("selected receipt ledger schema = %d, error %v", ledger.SchemaVersion, err)
 	}
-	reverify2Put(t, project.root, receiptPath, strings.Replace(receiptData, `"schemaVersion": 3`, `"schemaVersion": 2`, 1), 0o644)
+	var receipt realize.AppliedReceipt
+	if err := json.Unmarshal([]byte(receiptData), &receipt); err != nil || len(receipt.Files) == 0 {
+		t.Fatalf("selected receipt lacks file evidence: %v", err)
+	}
+	broken := strings.Replace(receiptData, `"schemaVersion": 3`, `"schemaVersion": 2`, 1)
+	if _, err := realize.DecodeAppliedReceipt([]byte(broken)); err == nil {
+		t.Fatal("test mutation did not invalidate the selected receipt")
+	}
+	reverify2Put(t, project.root, receiptPath, broken, 0o644)
 	project.run(0, "realize")
-	if got := readProjectFile(t, project, receiptPath); got != receiptData {
-		t.Fatal("realize did not replace unusable receipt evidence from the committed ownership")
+	repairedData := []byte(readProjectFile(t, project, receiptPath))
+	repairedLedger, err := realize.DecodeAppliedReceipt(repairedData)
+	if err != nil || !reflect.DeepEqual(repairedLedger, ledger) {
+		t.Fatalf("repair did not recover the selected receipt ledger: %v", err)
+	}
+	var repaired realize.AppliedReceipt
+	if err := json.Unmarshal(repairedData, &repaired); err != nil {
+		t.Fatal(err)
+	}
+	if repaired.Checkout != receipt.Checkout || !reflect.DeepEqual(repaired.Files, receipt.Files) {
+		t.Fatal("repair did not recover the checkout and file evidence")
+	}
+	if repaired.SchemaVersion != 2 || len(repaired.Directories) != 0 {
+		t.Fatal("repair inferred lost directory creation evidence")
 	}
 
 	checkArtifacts := func(name, stem, payload string) {

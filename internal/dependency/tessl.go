@@ -117,7 +117,7 @@ func materializeTessl(ctx context.Context, source, version string) (_ Materializ
 	return MaterializedPackage{Root: root, Manifest: value}, fmt.Sprintf("sha256:%x", hash.Sum(nil)), remove, nil
 }
 
-func downloadTesslArchive(ctx context.Context, client *http.Client, endpoint url.URL) ([]byte, error) {
+func downloadTesslArchive(ctx context.Context, client *http.Client, endpoint url.URL) (_ []byte, err error) {
 	const archiveMediaType = "application/gzip"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -128,7 +128,11 @@ func downloadTesslArchive(ctx context.Context, client *http.Client, endpoint url
 	if err != nil {
 		return nil, fmt.Errorf("request public Tessl registry: %w; check network access and retry", diagnostic.OpaqueError(err))
 	}
-	defer response.Body.Close()
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close public Tessl response: %w; retry the download", diagnostic.OpaqueError(closeErr)))
+		}
+	}()
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:

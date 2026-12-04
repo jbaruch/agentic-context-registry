@@ -157,6 +157,7 @@ var NoticeCodes = []string{
 	"ambiguous",
 	"applied_evidence_unavailable",
 	CodeDependencyHoldResumable,
+	"directory_cleanup_skipped",
 	CodeTesslSnapshotPin,
 	"duplicate-effect",
 	"freshness_busy",

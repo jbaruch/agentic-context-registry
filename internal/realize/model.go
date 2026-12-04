@@ -162,7 +162,7 @@ type Operation struct {
 	GitExclusion    bool          `json:"gitExclusion,omitempty"`
 	Mode            uint32        `json:"mode,omitempty"`
 	content         []byte
-	afterApply      func(*os.Root) ([]byte, error)
+	afterApply      func(*os.Root, []directoryBinding) ([]byte, error)
 	remove          bool
 	beforeExists    bool
 	beforeMode      uint32
@@ -187,6 +187,9 @@ type Plan struct {
 	NextLedger       Ledger            `json:"ledger"`
 	LedgerChanged    bool              `json:"ledgerChanged"`
 	TransactionNotes []TransactionNote `json:"transactionNotes,omitempty"`
+
+	// Generated outputs already absent when the planner retired them.
+	absentGenerated []string
 
 	// Paths whose observed bytes and mode matched the receipt, not the lock.
 	receiptCompared map[string]bool
