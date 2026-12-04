@@ -41,6 +41,9 @@ func workflowTokenDependency(data []byte) (int, string) {
 			return node.Line, uninspectable
 		}
 		if node.Kind == yaml.ScalarNode {
+			if tokenName.MatchString(node.Value) {
+				return node.Line, tokenSurvives
+			}
 			expressions, complete := workflowExpressions(node.Value)
 			if !complete {
 				return node.Line, tokenUnknown

@@ -531,13 +531,47 @@ func TestEnvExampleSurvivingOrIndeterminateUse(t *testing.T) {
 	}
 }
 
+func TestSurvivingWorkflowReferenceWithoutExample(t *testing.T) {
+	const workflow = ".github/workflows/test.yml"
+	// Lowercase references reach the decoded-scalar check without the earlier
+	// uppercase Tessl environment classifier claiming the workflow.
+	for _, tc := range []struct{ name, content, reason string }{
+		{"direct key", "    env:\n      tessl_token: synthetic\n      OTHER: tessl_token\n", tokenSurvives},
+		{"escaped direct value", "    steps:\n      - run: \": \\x74essl_token\"\n", tokenSurvives},
+		{"earlier expression", "    env:\n      FIRST: ${{ toJSON(secrets) }}\n      tessl_token: synthetic\n", tokenUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := exampleProducer(t, exampleFleet, "")
+			put(t, root, workflow, "jobs:\n  test:\n    runs-on: ubuntu-latest\n"+tc.content, 0o644)
+			producerGit(t, root, "add", "--", workflow)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || report.Wrote {
+					t.Fatalf("dry-run=%t: expected refusal without writes, got %+v, %v", dry, report, err)
+				}
+				if blockers := report.Blockers; len(blockers) != 1 || blockers[0].Path != workflow ||
+					blockers[0].Reason != tc.reason || !reflect.DeepEqual(blockers[0].Lines, []int{5}) {
+					t.Fatalf("dry-run=%t: expected only %s:5 with reason %q, got %+v", dry, workflow, tc.reason, blockers)
+				}
+				if !matches(before, treeAt(t, root)) {
+					t.Fatalf("dry-run=%t: refusal changed source", dry)
+				}
+				absent(t, root, ReceiptPath)
+			}
+		})
+	}
+}
+
 func TestSurvivingWorkflowReferenceWithOtherBlockedWorkflow(t *testing.T) {
 	root, opts := exampleProducer(t, exampleFleet, "")
 	const review = ".github/workflows/review.yml"
 	const test = ".github/workflows/test.yml"
 	put(t, root, review, "jobs:\n  review:\n    steps:\n      - run: tessl review\n", 0o644)
 	put(t, root, test, "jobs:\n  test:\n    env:\n      KEY: ${{ secrets.tessl_token }}\n", 0o644)
-	refusedBeforeWrites(t, root, opts, test, tokenUnknown)
+	refusedBeforeWrites(t, root, opts, test, tokenSurvives)
 }
 
 func TestEnvExampleRetainsOnUnprovenProcessInput(t *testing.T) {
