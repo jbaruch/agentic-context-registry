@@ -111,6 +111,11 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	}
 	result, err := application.service.Uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 	if err != nil {
+		if errors.Is(err, errUninstallRolledBack) {
+			return cli.Result{Value: map[string]bool{"rolledBack": true}}, cli.NewActionableError(cli.Error{
+				ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err,
+			})
+		}
 		return cli.Result{}, uninstallError(err)
 	}
 	return cli.Result{
