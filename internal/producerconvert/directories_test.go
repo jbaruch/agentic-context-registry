@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -498,5 +499,219 @@ func TestGitSkillInventoryDeadlineIsActionable(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("timeout diagnostic %q is missing %q", err, want)
 		}
+	}
+}
+
+const (
+	nestedDirectoryPackage     = "packages/orbit"
+	protectedDirectoryPrefix   = ".vscode"
+	protectedDirectoryOperand  = protectedDirectoryPrefix + "/alpha"
+	protectedDirectorySkill    = nestedDirectoryPackage + "/" + protectedDirectoryOperand
+	protectedDirectoryMarkdown = protectedDirectorySkill + "/paths.md"
+	protectedDirectoryRewrite  = "Use `" + protectedDirectorySkill + "/`.\n"
+)
+
+func nestedDirectoryFixture(t *testing.T, operand string) (string, Options) {
+	t.Helper()
+	root := t.TempDir()
+	producerGit(t, root, "init", "-q", "--template=")
+	producerGit(t, root, "config", "core.excludesFile", os.DevNull)
+	skill := nestedDirectoryPackage + "/" + operand
+	put(t, root, nestedDirectoryPackage+"/.tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["`+operand+`"]}`, 0o644)
+	put(t, root, skill+"/SKILL.md", "---\nname: alpha\ndescription: Synthetic directory fixture.\n---\n# Alpha\n", 0o644)
+	put(t, root, skill+"/paths.md", "Use `"+operand+"`.\n", 0o644)
+	return root, Options{PackageRoot: filepath.Join(root, nestedDirectoryPackage), Repository: "https://github.com/example/renamed"}
+}
+
+func TestDescriptiveDirectoryAlternatePackagePath(t *testing.T) {
+	const operand = "skills/alpha"
+	const target = nestedDirectoryPackage + "/" + operand
+	const doc = target + "/paths.md"
+	const alternate = nestedDirectoryPackage + "/" + target
+	const marker = "/marker.txt"
+	const content = "Synthetic alternate directory.\n"
+	for _, tc := range []struct{ name, directory string }{
+		{"exact case", alternate},
+		{"mixed case", nestedDirectoryPackage + "/Packages/orbit/" + operand},
+		{"different name", nestedDirectoryPackage + "/Packages/orbit/skills/alphabet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := nestedDirectoryFixture(t, operand)
+			put(t, root, doc, "Use `"+target+"`.\n", 0o644)
+			put(t, root, tc.directory+marker, content, 0o644)
+			// Expect a collision only when the filesystem resolves the operand's
+			// literal spelling from both bases, independent of the host OS.
+			if _, err := os.Stat(filepath.Join(root, alternate)); err == nil {
+				refusedBeforeWrites(t, root, opts, doc, "more than one checkout destination")
+				return
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			report, err := Convert(opts)
+			if err != nil || !report.Wrote {
+				t.Fatalf("expected conversion with a unique destination, wrote %t: %v", report.Wrote, err)
+			}
+			if got, want := read(t, root, doc), "Use `"+target+"/`.\n"; got != want {
+				t.Fatalf("rewritten Markdown = %q, want %q", got, want)
+			}
+			if got := read(t, root, tc.directory+marker); got != content {
+				t.Fatalf("alternate directory content changed to %q", got)
+			}
+		})
+	}
+}
+
+func TestDescriptiveDirectoryWithAbsentProtectedRootPrefix(t *testing.T) {
+	root, opts := nestedDirectoryFixture(t, protectedDirectoryOperand)
+	before := treeAt(t, root)
+	for _, dry := range []bool{true, false} {
+		opts.DryRun = dry
+		report, err := Convert(opts)
+		if err != nil || report.Wrote == dry {
+			t.Fatalf("dry-run %t: expected successful conversion, wrote %t: %v", dry, report.Wrote, err)
+		}
+		i := slices.IndexFunc(report.Changes, func(change Change) bool { return change.Path == protectedDirectoryMarkdown })
+		if i < 0 || report.Changes[i].After != protectedDirectoryRewrite {
+			t.Fatalf("dry-run %t: expected checkout-relative directory rewrite: %+v", dry, report.Changes)
+		}
+		if !slices.Equal(report.PublishedFiles, []string{manifest.Filename, protectedDirectorySkill + "/SKILL.md", protectedDirectoryMarkdown}) {
+			t.Fatalf("unexpected publication inventory: %v", report.PublishedFiles)
+		}
+		absent(t, root, protectedDirectoryPrefix)
+		if dry && !matches(before, treeAt(t, root)) {
+			t.Fatal("dry-run changed source")
+		}
+	}
+	if got := read(t, root, protectedDirectoryMarkdown); got != protectedDirectoryRewrite {
+		t.Fatalf("rewritten Markdown = %q, want %q", got, protectedDirectoryRewrite)
+	}
+}
+
+func TestDescriptiveDirectoryDoesNotBypassCanonicalFileProof(t *testing.T) {
+	const description = "Use `" + protectedDirectoryOperand + "`.\n"
+	const link = "[entry](<" + protectedDirectorySkill + "/SKILL.md#alpha> \"Title\").\n"
+	for _, tc := range []struct {
+		name, prefix string
+		blocked      bool
+	}{
+		{"separate link opener", "Read ", false},
+		{"attached link opener", "Read prefix", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := nestedDirectoryFixture(t, protectedDirectoryOperand)
+			original := description + tc.prefix + link
+			put(t, root, protectedDirectoryMarkdown, original, 0o644)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				if tc.blocked {
+					refusedInstruction(t, root, protectedDirectoryMarkdown, before, report, err)
+					if len(report.Blockers) != 1 || !slices.Equal(report.Blockers[0].Lines, []int{2}) ||
+						!strings.Contains(report.Blockers[0].Reason, "native rebasing boundary") {
+						t.Fatalf("dry=%t: expected the canonical link to refuse on line 2, got %+v", dry, report.Blockers)
+					}
+					continue
+				}
+				want := protectedDirectoryRewrite + tc.prefix + link
+				if err != nil || report.Wrote == dry || !slices.ContainsFunc(report.Changes, func(change Change) bool {
+					return change.Path == protectedDirectoryMarkdown && change.Before == original && change.After == want
+				}) {
+					t.Fatalf("dry=%t: expected only the descriptive operand to change in Markdown, got %+v, %v", dry, report, err)
+				}
+				if dry && !matches(before, treeAt(t, root)) {
+					t.Fatal("preview changed source")
+				}
+				if !dry && read(t, root, protectedDirectoryMarkdown) != want {
+					t.Fatalf("applied Markdown should be %q", want)
+				}
+				absent(t, root, protectedDirectoryPrefix)
+			}
+		})
+	}
+}
+
+func TestDescriptiveDirectoryRefusesExistingProtectedRootPrefix(t *testing.T) {
+	for _, name := range []string{"empty directory", "populated directory", "dangling symlink"} {
+		t.Run(name, func(t *testing.T) {
+			root, opts := nestedDirectoryFixture(t, protectedDirectoryOperand)
+			prefix := filepath.Join(root, protectedDirectoryPrefix)
+			const marker = protectedDirectoryOperand + "/marker.txt"
+			const markerBody = "Existing checkout content.\n"
+			const linkTarget = "missing-fixture-target"
+			// The prefix must stop the proof even when the operand is absent.
+			switch name {
+			case "empty directory":
+				if err := os.Mkdir(prefix, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "populated directory":
+				put(t, root, marker, markerBody, 0o644)
+			case "dangling symlink":
+				if err := os.Symlink(linkTarget, prefix); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refusedBeforeWrites(t, root, opts, protectedDirectoryMarkdown, "cannot prove Markdown directory operand is unique")
+			// The conversion snapshot excludes this prefix, so check it directly.
+			switch name {
+			case "empty directory":
+				if entries, err := os.ReadDir(prefix); err != nil || len(entries) != 0 {
+					t.Fatalf("protected directory changed: %v, %v", entries, err)
+				}
+			case "populated directory":
+				if got := read(t, root, marker); got != markerBody {
+					t.Fatalf("protected checkout bytes changed: %q", got)
+				}
+			case "dangling symlink":
+				if got, err := os.Readlink(prefix); err != nil || got != linkTarget {
+					t.Fatalf("protected symlink changed: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDescriptiveDirectoryRefusesReservedMigrationPrefixes(t *testing.T) {
+	for _, prefix := range []string{transactionPath, ReceiptPath, strings.ToUpper(transactionPath), strings.ToUpper(ReceiptPath)} {
+		t.Run(prefix, func(t *testing.T) {
+			operand := prefix + "/alpha"
+			root, opts := nestedDirectoryFixture(t, operand)
+			absent(t, root, prefix)
+			refusedBeforeWrites(t, root, opts, nestedDirectoryPackage+"/"+operand+"/paths.md", "cannot prove Markdown directory operand is unique")
+			absent(t, root, transactionPath)
+		})
+	}
+}
+
+func TestDescriptiveDirectoryRechecksProtectedRootPrefix(t *testing.T) {
+	for _, phase := range []string{"validate", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			root, opts := nestedDirectoryFixture(t, protectedDirectoryOperand)
+			plan, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := treeAt(t, root)
+			prefix := filepath.Join(root, protectedDirectoryPrefix)
+			report, err := plan.apply(transactionHooks{Before: func(at, _ string) error {
+				if at == phase {
+					return os.Mkdir(prefix, 0o755)
+				}
+				return nil
+			}})
+			var refusal *Error
+			if report.Wrote || !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != protectedDirectoryOperand {
+				t.Fatalf("late protected prefix should refuse at %s: wrote %t, err %v", phase, report.Wrote, err)
+			}
+			if info, err := os.Lstat(prefix); err != nil || !info.IsDir() {
+				t.Fatalf("late protected prefix was not preserved: %v", err)
+			}
+			if !matches(before, treeAt(t, root)) {
+				t.Fatal("failed apply changed source outside the fixture's protected prefix")
+			}
+			absent(t, root, ReceiptPath)
+			absent(t, root, transactionPath)
+		})
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,6 +37,13 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 	for _, selected := range []string{".", "packages/orbit"} {
 		t.Run(selected, func(t *testing.T) {
 			root, source := directoryProducer(t, selected)
+			const checkoutOnly = "skills/alphabet/checkout-only.txt"
+			const foreign = ".tessl/plugins/legacy/orbital/skills/alpha/marker.txt"
+			reverify2Put(t, root, foreign, "foreign checkout content\n", 0o640)
+			if selected != "." {
+				// A nearby checkout-only directory does not compete with skills/alpha.
+				reverify2Put(t, root, checkoutOnly, "not package content\n", 0o644)
+			}
 			const target = "example/renamed"
 			checkoutRule := "---\nalwaysApply: false\npaths: \"skills/alpha/**, samples/? — when checking the sample\"\n---\n"
 			wantActivation := []string{"skills/alpha/**", "samples/?"}
@@ -73,11 +81,15 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 				"Prefixed code file: \x60\x60 ./" + directoryMount + "/skills/alpha/bin/run.py \x60\x60.\r\n" +
 				"Subdirectory: \x60\x60 " + directoryMount + "/skills/alpha/bin \x60\x60.\r\n" +
 				"Skill root: \x60" + directoryMount + "/skills/alpha\x60.\r\n" +
+				"The \x60\x60 skills/alpha \x60\x60 directory owns the schema, not \x60alphabet\x60.\r\n" +
 				"Foreign file: \x60.tessl/plugins/foreign/orbit/skills/alpha/bin/run.py\x60.\r\n" +
 				"Prefixed foreign file: [runner](./.tessl/plugins/legacy/orbital/skills/alpha/bin/run.py#entry).\r\n" +
 				"Foreign angle: [runner](<./.tessl/plugins/legacy/orbital/skills/alpha/bin/run.py>).\r\n" +
 				"[Directory](./" + directoryMount + "/skills/alpha/ \"Retain this title\").\r\n"
 			reverify2Put(t, source, markdown, markdownBody, 0o644)
+			const schema = "skills/alpha/state-schema.md"
+			const schemaTail = "\x60 owns the artifact shape. Shape changes originate here.\r\n"
+			reverify2Put(t, source, schema, "\x60"+path.Join(selected, "skills/alpha")+schemaTail, 0o644)
 			const readme = "# Checkout documentation\r\n\r\n" +
 				"[Scope](./rules/scope.md) and [plain scope](rules/scope.md).\r\n" +
 				"[Scope details](<./rules/scope.md#scope> \"Keep this title\").\r\n"
@@ -102,24 +114,38 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			dry := project.runBinary(binary, 0, append(slices.Clone(args), "--dry-run")...).stdout
 			assertTreeUnchanged(t, before, root, "directory dry-run")
 			applied := project.runBinary(binary, 0, args...).stdout
-			report := func(stream string) (wrote bool, changes json.RawMessage) {
+			report := func(stream string) (wrote bool, changes json.RawMessage, published []string) {
 				var envelope struct {
 					Result struct {
-						Wrote   bool
-						Changes json.RawMessage
+						Wrote          bool
+						Changes        json.RawMessage
+						PublishedFiles []string
 					}
 				}
 				if err := json.Unmarshal([]byte(stream), &envelope); err != nil {
 					t.Fatal(err)
 				}
-				return envelope.Result.Wrote, envelope.Result.Changes
+				return envelope.Result.Wrote, envelope.Result.Changes, envelope.Result.PublishedFiles
 			}
-			dryWrote, dryChanges := report(dry)
-			appliedWrote, appliedChanges := report(applied)
+			dryWrote, dryChanges, dryPublished := report(dry)
+			appliedWrote, appliedChanges, appliedPublished := report(applied)
 			if dryWrote || !appliedWrote || !bytes.Equal(dryChanges, appliedChanges) {
 				t.Fatal("directory preview and apply report different changes")
 			}
-			for _, change := range journeyResult(t, applied)["changes"].([]any) {
+			wantPublished := []string{manifest.Filename}
+			for _, name := range []string{
+				"rules/scope.md", "skills/alpha/SKILL.md", "skills/alpha" + backtickFile,
+				"skills/alpha/bin/run.py", schema, "skills/alphabet/SKILL.md", markdown,
+				fixture, "skills/tessl-helper/SKILL.md",
+			} {
+				wantPublished = append(wantPublished, path.Join(selected, name))
+			}
+			slices.Sort(wantPublished)
+			if !slices.Equal(dryPublished, wantPublished) || !slices.Equal(appliedPublished, wantPublished) {
+				t.Fatalf("publication inventory differs from %v: preview=%v apply=%v", wantPublished, dryPublished, appliedPublished)
+			}
+			result := journeyResult(t, applied)
+			for _, change := range result["changes"].([]any) {
 				fields := change.(map[string]any)
 				if fields["path"] == path.Join(selected, "README.md") {
 					t.Fatalf("checkout README was scheduled for an edit: %+v", fields)
@@ -130,6 +156,11 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 					assertCleanMode(t, root, name, os.FileMode(fields["afterMode"].(float64)))
 				}
 			}
+			if selected != "." {
+				assertFileBody(t, root, checkoutOnly, "not package content\n")
+			}
+			assertFileBody(t, root, foreign, "foreign checkout content\n")
+			assertCleanMode(t, root, foreign, 0o640)
 			assertFileBody(t, source, "README.md", readme)
 			assertCleanMode(t, source, "README.md", 0o640)
 			assertFileBody(t, source, "pyrightconfig.json", wantConfig)
@@ -142,6 +173,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			assertFileBody(t, source, fixture, wantFixture)
 			assertCleanMode(t, source, fixture, 0o755)
 			wantMarkdown := strings.NewReplacer(
+				"\x60\x60 skills/alpha \x60\x60", "\x60\x60 "+canonical+"/ \x60\x60",
 				"./"+directoryMount+"/skills/alpha/", canonical+"/",
 				directoryMount+"/skills/alpha\x60", canonical+"/\x60",
 				directoryMount+"/skills/alpha", canonical,
@@ -149,6 +181,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			const opaqueURL = "https://good.example/(name\x60"
 			wantMarkdown = strings.Replace(wantMarkdown, opaqueURL+canonical, opaqueURL+directoryMount+"/skills/alpha", 1)
 			assertFileBody(t, source, markdown, wantMarkdown)
+			assertFileBody(t, source, schema, "\x60"+canonical+"/"+schemaTail)
 			assertFileBody(t, source, "rules/scope.md", checkoutRule+
 				"Apply this rule only under the following condition.\n\nwhen checking the sample\n\n"+
 				strings.ReplaceAll(ruleBody, directoryMount+"/skills/alpha", canonical))
@@ -162,6 +195,20 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 				t.Fatalf("rule activation changed: %+v", rule)
 			}
 			settled := snapshotProjectTree(t, root)
+			validation := project.runBinary(binary, 0, "validate", root, "--json")
+			var validated struct {
+				Result struct {
+					Valid bool
+					Files []string
+				}
+			}
+			if err := json.Unmarshal([]byte(validation.stdout), &validated); err != nil {
+				t.Fatal(err)
+			}
+			if !validated.Result.Valid || !slices.Equal(validated.Result.Files, wantPublished) {
+				t.Fatalf("final validation differs from publication inventory %v: %s", wantPublished, validation.stdout)
+			}
+			assertTreeUnchanged(t, settled, root, "final validation")
 			replay := journeyResult(t, project.runBinary(binary, 0, args...).stdout)
 			if replay["current"] != true || replay["wrote"] != false {
 				t.Fatalf("directory receipt replay not inert: %+v", replay)
@@ -188,11 +235,14 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 					"Prefixed code file: \x60\x60 " + alpha + "/bin/run.py \x60\x60.\r\n" +
 					"Subdirectory: \x60\x60 " + alpha + "/bin \x60\x60.\r\n" +
 					"Skill root: \x60" + alpha + "/\x60.\r\n" +
+					"The \x60\x60 " + alpha + "/ \x60\x60 directory owns the schema, not \x60alphabet\x60.\r\n" +
 					"Foreign file: \x60.tessl/plugins/foreign/orbit/skills/alpha/bin/run.py\x60.\r\n" +
 					"Prefixed foreign file: [runner](./.tessl/plugins/legacy/orbital/skills/alpha/bin/run.py#entry).\r\n" +
 					"Foreign angle: [runner](<./.tessl/plugins/legacy/orbital/skills/alpha/bin/run.py>).\r\n" +
 					"[Directory](" + alpha + "/ \"Retain this title\").\r\n"
 				assertProjectFile(t, consumer, alphabet+"/references/paths.md", wantNativeMarkdown, 0o644)
+				assertProjectFile(t, consumer, alpha+"/state-schema.md", "\x60"+alpha+"/"+schemaTail, 0o644)
+				assertProjectFile(t, consumer, alpha+"/SKILL.md", "---\nname: alpha\ndescription: Synthetic directory fixture.\n---\n# Example\n", 0o644)
 				assertProjectFile(t, consumer, alpha+"/bin/run.py", "print('orbital test')\n", 0o755)
 				assertProjectFile(t, consumer, alpha+backtickFile, "example data\n", 0o644)
 			}
@@ -267,6 +317,19 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"markdown-angle", markdown, "# Paths\n\n[Directory](<" + directoryMount + "/skills/alpha/> \"Keep this title\").", "not a supported static path", 3},
 		{"markdown-shipped-rule-link", markdown, "# Paths\r\n\r\n[Scope](./rules/scope.md)", "require manual migration", 3},
 		{"markdown-native-boundary", markdown, "Use\x60" + directoryMount + "/skills/alpha/bin\x60.", "native rebasing boundary", 1},
+		{"descriptive-root-compound", markdown, "Use `ls skills/alpha`.", "owned reference", 1},
+		{"descriptive-root-prose", markdown, "The skills/alpha directory owns the schema.", "owned reference", 1},
+		{"descriptive-root-link", markdown, "[Owner](skills/alpha)", "owned reference", 1},
+		{"descriptive-root-unterminated", markdown, "Use `skills/alpha for maintenance.", "owned reference", 1},
+		{"descriptive-root-no-native-boundary", markdown, "Use`skills/alpha`.", "native rebasing boundary", 1},
+		{"descriptive-root-missing-descendant", markdown, "Use `skills/alpha/missing`.", "owned reference", 1},
+		{"descriptive-root-overlapping-skills", markdown, "`skills/alpha` owns the schema.", "aggregates a declared skill", 1},
+		{"descriptive-root-ambiguous-checkout", markdown, "`packages/orbit/skills/alpha` owns the schema.", "more than one checkout destination", 1},
+		{"descriptive-root-ambiguous-repository-root", markdown, "`skills/alpha` owns the schema.", "more than one checkout destination", 1},
+		{"descriptive-root-symlink-parent", markdown, "`skills/alpha` owns the schema.", "cannot prove Markdown directory operand is unique", 1},
+		{"descriptive-root-unpublished-entrypoint", markdown, "`skills/alpha` owns the schema.", "no published skill entrypoint", 1},
+		{"descriptive-python-comment", "skills/alphabet/tracker.py", "# Bump only alongside a migration in\n# skills/alpha — see its state-schema.md.", "owned reference", 2},
+		{"descriptive-python-string", "skills/alphabet/tracker.py", "text = \"\"\"\n# skills/alpha — see its state-schema.md.\n\"\"\"", "owned reference", 2},
 		{"markdown-prefixed-missing-destination", markdown, "# Paths\r\n\r\n[Directory](./" + directoryMount + "/skills/alpha/missing)", "require manual migration", 3},
 		{"markdown-prefixed-missing-code", markdown, "# Paths\r\n\r\nUse \x60\x60 ./" + directoryMount + "/skills/alpha/missing \x60\x60.", "require manual migration", 3},
 		{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
@@ -278,9 +341,26 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			project := newJourneyProject(t, nil)
 			root, source := directoryProducer(t, "packages/orbit")
-			if tc.name == "overlapping-skills" || tc.name == "markdown-overlapping-skills" {
+			if strings.HasSuffix(tc.name, "overlapping-skills") {
 				reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["skills/alpha","skills/alpha/bin","skills/alphabet"],"rules":["rules/scope.md"]}`, 0o644)
 				reverify2Put(t, source, "skills/alpha/bin/SKILL.md", "---\nname: bin\ndescription: Overlapping synthetic skill.\n---\n# Example\n", 0o644)
+			}
+			if tc.name == "descriptive-root-ambiguous-checkout" {
+				reverify2Put(t, source, "packages/orbit/skills/alpha/state-schema.md", "# A second retained directory\n", 0o644)
+			}
+			if tc.name == "descriptive-root-ambiguous-repository-root" {
+				// Even an empty checkout directory without a manifest competes.
+				if err := os.MkdirAll(filepath.Join(root, "skills/alpha"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "descriptive-root-symlink-parent" {
+				if err := os.Symlink(t.TempDir(), filepath.Join(root, "skills")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "descriptive-root-unpublished-entrypoint" {
+				reverify2Put(t, root, ".gitignore", "/packages/orbit/skills/alpha/SKILL.md\n", 0o644)
 			}
 			if err := os.Mkdir(filepath.Join(source, "skills/alpha/empty"), 0o755); err != nil {
 				t.Fatal(err)
@@ -315,6 +395,28 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 	}
 }
 
+func TestCleanProducerRechecksDescriptiveDirectoryBeforeApply(t *testing.T) {
+	root, source := directoryProducer(t, "packages/orbit")
+	reverify2Put(t, source, "skills/alpha/state-schema.md", "`skills/alpha` owns the schema.\n", 0o644)
+	plan, err := producerconvert.Prepare(producerconvert.Options{
+		PackageRoot: source,
+		Repository:  "https://github.com/example/renamed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "skills/alpha"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotProjectTree(t, root)
+	report, err := plan.Apply()
+	var refusal *producerconvert.Error
+	if report.Wrote || !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != "skills/alpha" {
+		t.Fatalf("late checkout competitor should refuse before writing: wrote %t, err %v", report.Wrote, err)
+	}
+	assertTreeUnchanged(t, before, root, "late checkout competitor")
+}
+
 func TestCleanProducerDirectoryExecutableMarkdownRuleParity(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	root, source := directoryProducer(t, ".")
@@ -327,7 +429,8 @@ func TestCleanProducerDirectoryExecutableMarkdownRuleParity(t *testing.T) {
 
 	// Spaces inside the backticks gave the raw scanner a token boundary
 	// even though the tilde attached to the opener blocks native rebasing.
-	reverify2Put(t, source, rule, frontmatter+"# Scope\nRead ~~` "+file+" `~~.\n", 0o755)
+	const descriptive = "The `skills/alpha` directory owns the schema.\n"
+	reverify2Put(t, source, rule, frontmatter+"# Scope\nRead ~~` "+file+" `~~.\n"+descriptive, 0o755)
 	chmodOrFail(t, filepath.Join(source, rule), 0o755)
 	before := snapshotProjectTree(t, root)
 	for _, flags := range [][]string{{"--dry-run"}, nil} {
@@ -347,9 +450,10 @@ func TestCleanProducerDirectoryExecutableMarkdownRuleParity(t *testing.T) {
 	// An em dash does introduce a native boundary. Convert an installed
 	// path and check the actual rule bodies written by both renderer routes.
 	const body = "# Scope\nRead—` " + directoryMount + "/" + file + " `.\n"
-	reverify2Put(t, source, rule, frontmatter+body, 0o755)
+	reverify2Put(t, source, rule, frontmatter+body+descriptive, 0o755)
 	project.runBinary(binary, 0, args...)
-	assertFileBody(t, source, rule, frontmatter+strings.ReplaceAll(body, directoryMount+"/", ""))
+	assertFileBody(t, source, rule, frontmatter+strings.ReplaceAll(body, directoryMount+"/", "")+
+		strings.Replace(descriptive, "skills/alpha", "skills/alpha/", 1))
 	assertCleanMode(t, source, rule, 0o755)
 	consumer := newJourneyProject(t, nil)
 	consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
@@ -358,7 +462,8 @@ func TestCleanProducerDirectoryExecutableMarkdownRuleParity(t *testing.T) {
 		{"AGENTS.md", ".codex"},
 		{".cursor/rules/" + nativeArtifactName(target, "scope") + ".mdc", ".cursor"},
 	} {
-		want := "# Scope\nRead—` " + nativeSkillDirectory(rendered.agent, target, "alpha") + "/bin/run.py `.\n"
+		alpha := nativeSkillDirectory(rendered.agent, target, "alpha")
+		want := "# Scope\nRead—` " + alpha + "/bin/run.py `.\n" + strings.Replace(descriptive, "skills/alpha", alpha+"/", 1)
 		if got := readProjectText(t, consumer.root, rendered.file); !strings.Contains(got, want) {
 			t.Errorf("%s must contain the rebased rule body %q, got %q", rendered.file, want, got)
 		}

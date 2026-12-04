@@ -72,7 +72,7 @@ func TestCleanProducerSemanticGapRegression(t *testing.T) {
 		{"skills/alpha/bin/restore.py", "print('" + installOld + "')\n", "print('Re-realize the installed package')\n", change{installOld, "Re-realize the installed package"}},
 		{"skills/alpha/tests/test_single.py", singleOld + "\n", singleNew + "\n", change{}},
 		{"skills/alpha/tests/test_split.py", splitOld + "\n", splitNew + "\n", change{splitOld, splitNew}},
-		{"skills/beta/state-schema.md", "`skills/beta` owns the schema.\n", "The `beta` skill owns the schema.\n", change{"`skills/beta` owns", "The `beta` skill owns"}},
+		{"skills/beta/state-schema.md", "`skills/beta` owns the schema.\n", "`skills/beta/` owns the schema.\n", change{}},
 	}
 	var edits []edit
 	var wantBlockers []string

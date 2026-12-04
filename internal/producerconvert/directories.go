@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -28,6 +29,8 @@ type directoryReferences struct {
 	retained            tree
 	skills              []manifest.SkillArtifact
 	published           []string // sorted package-relative paths
+	checkout            *os.Root
+	absentCheckoutPaths map[string]bool
 }
 
 // A planned regular file only proves retention if publication would see it too.
@@ -71,16 +74,24 @@ func (r directoryReferences) resolve(stem string) (relative, skillRoot, problem 
 	if !owned {
 		return "", "", "Tessl mount operand does not name the selected package's exact installation path"
 	}
+	skillRoot, problem = r.retainedDirectoryOwner(relative)
+	if problem != "" {
+		return "", "", "Tessl " + problem
+	}
+	return relative, skillRoot, ""
+}
+
+func (r directoryReferences) retainedDirectoryOwner(relative string) (skillRoot, problem string) {
 	if !literalDirectory(relative) || runtimeSemanticOperation([]byte(relative)) {
-		return "", "", "Tessl directory operand is not a supported static path"
+		return "", "directory operand is not a supported static path"
 	}
 	for _, skill := range r.skills {
 		if strings.HasPrefix(skill.Path, relative+"/") {
-			return "", "", "Tessl directory operand aggregates a declared skill without an equivalent mount"
+			return "", "directory operand aggregates a declared skill without an equivalent mount"
 		}
 		if relative == skill.Path || strings.HasPrefix(relative, skill.Path+"/") {
 			if skillRoot != "" {
-				return "", "", "Tessl directory operand has more than one declared skill owner"
+				return "", "directory operand has more than one declared skill owner"
 			}
 			skillRoot = skill.Path
 		}
@@ -88,14 +99,14 @@ func (r directoryReferences) resolve(stem string) (relative, skillRoot, problem 
 	prefix := relative + "/"
 	i, _ := slices.BinarySearch(r.published, prefix)
 	if skillRoot == "" || i == len(r.published) || !strings.HasPrefix(r.published[i], prefix) {
-		return "", "", "Tessl directory operand does not identify a single skill directory with published content"
+		return "", "directory operand does not identify a single skill directory with published content"
 	}
 	for dir := path.Join(r.selected, relative); dir != r.selected; dir = path.Dir(dir) {
 		if state := r.retained[dir]; !state.Directory || state.Link != "" {
-			return "", "", "Tessl directory operand has no regular checkout directory destination"
+			return "", "directory operand has no regular checkout directory destination"
 		}
 	}
-	return relative, skillRoot, ""
+	return skillRoot, ""
 }
 
 var staticDirectoryPath = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
@@ -283,19 +294,126 @@ func addDirectoryProblem(problem *sourceProblem, reason string, span sourceSpan)
 	return problem
 }
 
+// A whole code span can describe a skill by its exact checkout directory.
+// Neither a bare skill name nor a suffix of a declared path is an alias.
+func (r directoryReferences) descriptiveSkillDirectory(value string, inlineFiles map[string]string) (relative, problem string) {
+	if !strings.ContainsRune(value, '/') {
+		return "", ""
+	}
+	for _, skill := range r.skills {
+		if value != skill.Path && value != path.Join(r.selected, skill.Path) {
+			continue
+		}
+		if relative != "" && relative != skill.Path {
+			return "", "Markdown directory operand has more than one checkout destination"
+		}
+		relative = skill.Path
+	}
+	if relative == "" {
+		return "", ""
+	}
+	target := path.Join(r.selected, relative)
+	alternate := value
+	if alternate == target {
+		alternate = path.Join(r.selected, value)
+	}
+	// Check both coordinate systems before publication can hide a second
+	// destination. It need not be a declared skill to make the intent unclear.
+	if alternate != target {
+		if _, retained := r.retained[alternate]; retained {
+			return "", "Markdown directory operand has more than one checkout destination"
+		}
+	}
+	if _, file := inlineFiles[value]; file {
+		return "", "Markdown directory operand also names a declared file"
+	}
+	if _, reason := r.retainedDirectoryOwner(relative); reason != "" {
+		return "", reason
+	}
+	if _, published := slices.BinarySearch(r.published, relative+"/SKILL.md"); !published {
+		return "", "Markdown directory operand has no published skill entrypoint"
+	}
+	if alternate != target {
+		// Snapshot keys are exact, but the filesystem may resolve other case
+		// spellings. Probe the alternate path without adding publication inputs.
+		absent, err := absentCheckoutOperand(r.checkout, alternate)
+		if err != nil {
+			return "", "cannot prove Markdown directory operand is unique in the checkout"
+		}
+		if !absent {
+			return "", "Markdown directory operand has more than one checkout destination"
+		}
+		r.absentCheckoutPaths[alternate] = true
+	}
+	return relative, ""
+}
+
+// Inspect only path metadata in the opened checkout. A symlink at the
+// operand competes, but a symlink parent leaves its absence unproven.
+func absentCheckoutOperand(root *os.Root, name string) (bool, error) {
+	if !literalDirectory(name) {
+		return false, refuse("unsafe_path", name, "checkout operand is not an inspectable path")
+	}
+	protected := snapshotExclusion(name)
+	// Apply creates these checkout entries, so their absence cannot prove uniqueness.
+	switch strings.ToLower(protected) {
+	case transactionPath, ReceiptPath:
+		return false, refuse("unsafe_path", protected, "checkout operand has a reserved migration prefix; use the explicit package path")
+	}
+	// The protected exception permits only a lookup of a checkout-root entry.
+	if strings.ContainsRune(protected, '/') {
+		return false, refuse("unsafe_path", name, "checkout operand is not an inspectable path")
+	}
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		component := strings.Join(parts[:i+1], "/")
+		info, err := root.Lstat(component)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		// An absent protected root entry rules out all descendants. If it
+		// exists, stop at the entry regardless of its type.
+		if component == protected {
+			return false, refuse("unsafe_path", component, "checkout operand has a protected prefix")
+		}
+		if i == len(parts)-1 {
+			return false, nil
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return false, refuse("unsafe_path", component, "checkout operand has a symlink parent")
+		}
+		if !info.IsDir() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Select whole, parser-confirmed operands before exact-file rewriting.
-// Checkout links are already opaque. A declared file wins over a directory
-// candidate. Exact skill-file operands must prove a native boundary even
-// when their checkout spelling is already canonical.
+// Checkout links are already opaque. Descriptive roots must not collide with
+// declared files. Exact skill files take precedence for legacy mounts and must
+// prove native rebasing even when the checkout spelling is already canonical.
 func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.MarkdownRange, files map[string]string, roots []string, inlineFiles map[string]string, allowDirectories bool) (edits []operandEdit, problem *sourceProblem) {
 	for i := range ranges {
 		slot := &ranges[i]
 		span := sourceSpan{slot.Start, slot.End}
 		var value string
+		var relative, skillRoot, reason string
 		switch slot.Kind {
 		case packageref.MarkdownCode:
 			value = string(slot.Decoded)
-			if target, exact := inlineFiles[strings.TrimPrefix(value, "./")]; exact {
+			if allowDirectories {
+				relative, reason = r.descriptiveSkillDirectory(value, inlineFiles)
+				if reason != "" {
+					problem = addDirectoryProblem(problem, reason, span)
+					continue
+				}
+				skillRoot = relative
+			}
+			if target, exact := inlineFiles[strings.TrimPrefix(value, "./")]; relative == "" && exact {
 				if skillRoot := r.nativeSkillRoot(target); skillRoot != "" {
 					start, end, replacement, err := packageref.MarkdownCodePathEdit(data, *slot, target)
 					if err != nil {
@@ -311,7 +429,7 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 				}
 				continue
 			}
-			if !allowDirectories || !r.markdownDirectoryCandidate(value) {
+			if relative == "" && (!allowDirectories || !r.markdownDirectoryCandidate(value)) {
 				continue
 			}
 			span = sourceSpan{slot.Offsets[0], slot.Offsets[len(value)-1] + 1}
@@ -336,7 +454,9 @@ func (r directoryReferences) markdownPathEdits(data []byte, ranges []packageref.
 			continue
 		}
 		local := strings.TrimPrefix(value, "./")
-		relative, skillRoot, reason := r.resolve(strings.TrimSuffix(local, "/"))
+		if relative == "" {
+			relative, skillRoot, reason = r.resolve(strings.TrimSuffix(local, "/"))
+		}
 		if reason != "" {
 			problem = addDirectoryProblem(problem, reason, span)
 			continue
