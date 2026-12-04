@@ -2,12 +2,91 @@ package migrateapp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
+
+func TestUnmappedPackagePreservesUnsupportedHookGuidance(t *testing.T) {
+	t.Parallel()
+	project := t.TempDir()
+	writeJSON(t, project, "tessl.json", map[string]any{
+		"name": "consumer",
+		"mode": "vendored",
+		"dependencies": map[string]any{
+			"example/alpha": map[string]string{"version": "1.0.0"},
+		},
+	})
+	writeJSON(t, project, ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json", map[string]any{
+		"name":    "example/alpha",
+		"version": "1.0.0",
+		"hooks": map[string]any{
+			// The invalid event is enough to classify the hook. No script is present.
+			"OnSession": []any{map[string]any{"hooks": []any{map[string]any{
+				"type": "command", "command": "bash",
+				"args": []string{"${TESSL_PLUGIN_DIR}/hooks/unused.sh"},
+			}}}},
+		},
+	})
+	before := hashTree(t, project)
+	github := &integrationGitHub{}
+	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
+	const mappingRefusal = `Tessl package "example/alpha" has no repository mapping`
+	const hookPath = "example/alpha/hook/"
+	const reason = "hook-event"
+	const remedy = "update the hook event name in plugin.json to a supported value"
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			args := []string{"migrate", "tessl", "--dry-run", "--project", project}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+			stdout, stderr, exitCode := runCLI(t, application, args...)
+			if exitCode != cli.ExitOperational || stdout != "" {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+			}
+			if format == "text" {
+				for _, want := range []string{mappingRefusal, hookPath, reason, remedy} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("stderr missing %q:\n%s", want, stderr)
+					}
+				}
+				return
+			}
+			var failure struct {
+				OK    bool `json:"ok"`
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+				Result migrate.MigrationReport `json:"result"`
+			}
+			if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
+				t.Fatalf("decode failure: %v\nstderr: %s", err, stderr)
+			}
+			if failure.OK || failure.Error.Code != cli.CodeUnmappedPackage || !strings.Contains(failure.Error.Message, mappingRefusal) {
+				t.Errorf("expected unmapped package failure, got %s", stderr)
+			}
+			if failure.Result.Wrote || failure.Result.FinalizationReady || len(failure.Result.Mappings) != 0 || len(failure.Result.Plan.Operations) != 0 {
+				t.Errorf("refused migration reported progress, got %s", stderr)
+			}
+			notes := failure.Result.Notes
+			if len(notes) != 1 || notes[0].Code != "unsupported" || !strings.HasPrefix(notes[0].Path, hookPath) || notes[0].Detail != reason || !strings.HasPrefix(notes[0].Remedy, remedy) {
+				t.Errorf("expected unsupported hook guidance, got %+v", notes)
+			}
+		})
+	}
+	if github.latestCalls != 0 || github.resolveCalls != 0 || github.downloadCalls != 0 {
+		t.Fatalf("unmapped package reached GitHub: %#v", github)
+	}
+	if after := hashTree(t, project); !mapsEqual(before, after) {
+		t.Fatalf("unmapped migration changed tree\nbefore=%v\nafter=%v", before, after)
+	}
+}
 
 // TestNonNilClientMigrateTessl_UnsupportedHookReasonAndRemedy is the non-nil-client
 // regression for ACR #60: when migrate tessl runs through the full migration path

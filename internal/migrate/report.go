@@ -404,9 +404,21 @@ func FormatCoexistenceText(report MigrationReport) string {
 	for _, diff := range report.EffectiveDiffs {
 		fmt.Fprintf(&builder, "  %s %s %s  %s\n", DiagnosticToken(diff.Package), diff.Kind, DiagnosticToken(diff.ID), diff.Reason)
 	}
-	for _, note := range report.Notes {
+	writeCoexistenceNotes(&builder, report.Notes)
+	return builder.String()
+}
+
+// FormatCoexistenceNotes renders inventory guidance without implying a plan or apply.
+func FormatCoexistenceNotes(notes []CoexistenceNote) string {
+	var builder strings.Builder
+	writeCoexistenceNotes(&builder, notes)
+	return builder.String()
+}
+
+func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote) {
+	for _, note := range notes {
 		if note.Code == "duplicate-effect" {
-			fmt.Fprintf(&builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
+			fmt.Fprintf(builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
 			continue
 		}
 		var evidence []string
@@ -429,12 +441,11 @@ func FormatCoexistenceText(report MigrationReport) string {
 			}
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
-		fmt.Fprintf(&builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
+		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
 		if note.Remedy != "" {
-			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
+			fmt.Fprintf(builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
 		}
 	}
-	return builder.String()
 }
 
 // writeAcceptanceSections reports what an operator accepted and what remains

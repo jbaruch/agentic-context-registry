@@ -164,14 +164,19 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		AcceptReviewedChanges: invocation.AcceptReviewedChanges,
 	})
 	if err != nil {
+		failure := migrateCLIError(err)
 		// The detailed report is what names the gate that fired. Dropping it
 		// here left exit 4 with a bare code and an operator diffing two runs
 		// to learn why; the CLI already renders result.Value as the JSON
 		// envelope's result and result.Message after the text diagnostic.
 		if report.SchemaVersion == 0 {
-			return cli.Result{}, migrateCLIError(err)
+			return cli.Result{}, failure
 		}
-		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, migrateCLIError(err)
+		var refusal *Error
+		if len(report.Packages) == 0 && errors.As(err, &refusal) && refusal.Code == cli.CodeUnmappedPackage {
+			return cli.Result{Message: migrate.FormatCoexistenceNotes(report.Notes), Value: report}, failure
+		}
+		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
 	return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, nil
 }
