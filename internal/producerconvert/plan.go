@@ -577,12 +577,14 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			checkoutIgnore := relative == ".gitignore" && checkoutData
 			pyright := relative == "pyrightconfig.json" && checkoutData
 			var checked []sourceSpan
+			var quoted []pythonQuotedSpan
 			var edits []operandEdit
 			var structuredProblem *sourceProblem
+			covered := true
 			if pyright {
 				edits, checked, structuredProblem = directories.pyrightSelectors(content, roots)
 			} else if fixture && !isShellSource(name, content) {
-				edits, structuredProblem = directories.fixtureDirectories(content, files)
+				edits, quoted, structuredProblem, covered = directories.fixtureDirectories(content, files)
 				for _, edit := range edits {
 					checked = append(checked, edit.span)
 				}
@@ -590,6 +592,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			if structuredProblem != nil {
 				structuredProblem.shift(len(header))
 				problems = append(problems, structuredProblem)
+			}
+			if !covered {
+				return nil, false, problems // do not run a generic rewrite over unlexed Python
 			}
 			proposed := state
 			proposed.Content = content
@@ -614,13 +619,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				}
 				return packageref.RewriteFiles(data, files, roots)
 			}
-			if fixture && len(edits) != 0 {
-				next, problem := rewriteFixtureDirectories(content, edits, files, roots)
+			if fixture && (len(edits) != 0 || len(quoted) != 0) {
+				next, problem := directories.rewriteFixtureDirectories(content, edits, quoted, files, roots)
 				if problem != nil {
 					problem.shift(len(header))
 					problems = append(problems, problem)
 				}
-				return next, false, problems
+				return slices.Concat(header, prefix, next), false, problems
 			}
 			check := content
 			if pyright {
