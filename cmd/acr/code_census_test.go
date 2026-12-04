@@ -546,12 +546,12 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	baseline, err := fixture.baseline, fixture.err
 	// The static census includes the legacy exclusion and unsupported receipt
 	// notices, the package archive cache notice, the tracked realization codes,
-	// the producer input, public skill hold, and v2 manifest compatibility
-	// refusals, and the retained-incompatible uninstall notice.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 94 || len(baseline.Codes["notice"]) != 20 || len(baseline.Diagnostics) != 0 {
+	// the producer input, public skill hold, missing selected skill, and v2
+	// manifest compatibility refusals, and the retained-incompatible uninstall notice.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 95 || len(baseline.Codes["notice"]) != 20 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
-	for _, code := range []string{"hold_unsupported", "tracked_realization_unverified", "unsupported_adapter_capability", "invalid_plugin_manifest", "package_directory_not_found", "incompatible_package", "invalid_os"} {
+	for _, code := range []string{"hold_unsupported", "tracked_realization_unverified", "unsupported_adapter_capability", "invalid_plugin_manifest", "package_directory_not_found", "incompatible_package", "invalid_os", "artifact_not_in_package"} {
 		if !slices.Contains(baseline.Codes["refusal"], code) {
 			t.Errorf("missing refusal %s", code)
 		}

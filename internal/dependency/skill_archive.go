@@ -20,6 +20,14 @@ import (
 
 const maxSkillDescriptor = 1 << 20
 
+type skillNotInPackageError struct {
+	slug string
+}
+
+func (err *skillNotInPackageError) Error() string {
+	return fmt.Sprintf("skill %s is missing; select a commit with an exact non-root skill directory", cli.DiagnosticToken(err.slug))
+}
+
 type skillArchiveEntry struct {
 	path string
 	kind byte
@@ -140,7 +148,7 @@ func materializeSkillArchive(contents []byte, source, slug string) (Materialized
 		return MaterializedPackage{}, "", nil, err
 	}
 	if directory == "" {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("skill %s is missing; select a commit with an exact non-root skill directory", cli.DiagnosticToken(slug))
+		return MaterializedPackage{}, "", nil, &skillNotInPackageError{slug: slug}
 	}
 	if descriptor == nil {
 		return MaterializedPackage{}, "", nil, errors.New("selected SKILL.md must be a regular file of at most 1 MiB")

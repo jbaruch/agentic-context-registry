@@ -87,12 +87,16 @@ func TestSkillsSHPublicArchiveCLI(t *testing.T) {
 		native = ".codex/skills/acr____skills-sh__acme__demo__advocate__advocate"
 	)
 	commit := strings.Repeat("a", 40)
+	candidate := strings.Repeat("b", 40)
+	tip := commit
+	sibling := journeyFile{path: "skills/other/SKILL.md", body: "---\nname: other\ndescription: Another skill\n---\n"}
 	files := []journeyFile{
 		{path: "plugins/tools/advocate/SKILL.md", body: doc},
 		{path: "plugins/tools/advocate/scripts/example", body: script, executable: true},
-		{path: "skills/other/SKILL.md", body: "---\nname: other\ndescription: Another skill\n---\n"},
+		sibling,
 	}
 	archive := journeyPlainArchive(t, "repo", files)
+	candidateArchive := journeyPlainArchive(t, "repo", []journeyFile{sibling})
 	var requests []string
 	offline := false
 	client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: selectedInstallTransport(func(req *http.Request) (*http.Response, error) {
@@ -108,9 +112,11 @@ func TestSkillsSHPublicArchiveCLI(t *testing.T) {
 		case api:
 			body = strings.NewReader(`{"private":false,"default_branch":"main"}`)
 		case api + "/git/ref/heads/main":
-			body = strings.NewReader(fmt.Sprintf(`{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, commit))
+			body = strings.NewReader(fmt.Sprintf(`{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, tip))
 		case api + "/tarball/" + commit:
 			body = bytes.NewReader(archive)
+		case api + "/tarball/" + candidate:
+			body = bytes.NewReader(candidateArchive)
 		default:
 			t.Fatalf("unexpected public request %s", req.URL)
 		}
@@ -158,6 +164,25 @@ func TestSkillsSHPublicArchiveCLI(t *testing.T) {
 		t.Fatalf("locked replay requests = %v", requests)
 	}
 	assertTreeUnchanged(t, before, root, "locked replay and check")
+	tip = candidate
+	out := run(1, "update", skillSource, "--json")
+	var refusal struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &refusal); err != nil {
+		t.Fatalf("decode update refusal %q: %v", out, err)
+	}
+	if refusal.OK || refusal.Error.Code != "artifact_not_in_package" ||
+		!strings.Contains(refusal.Error.Message, `skill "advocate" is missing`) ||
+		!strings.Contains(refusal.Error.Message, skillSource) ||
+		!strings.Contains(refusal.Error.Message, candidate) {
+		t.Fatalf("unexpected update refusal: %s", out)
+	}
+	assertTreeUnchanged(t, before, root, "selected skill disappeared at update")
 	if out := run(1, "install", "skills-sh:acme/demo#missing@"+commit); !strings.Contains(out, `skill "missing" is missing`) {
 		t.Fatal(out)
 	}

@@ -51,6 +51,7 @@ var RefusalCodes = []string{
 	"ambiguous_manifest",
 	"ambiguous_tag",
 	CodeAmbiguousTesslVersion,
+	"artifact_not_in_package",
 	"config_conflict",
 	CodeDependencyNotDeclared,
 	"dependency_operation_failed",
