@@ -2,6 +2,7 @@ package realize
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,11 @@ func PlanVendorTreeRemoval(projectDirectory, relativeRoot string) (VendorTreeRem
 		return VendorTreeRemovalPlan{}, WrapProjectAccessError("open project directory for vendor tree removal planning", err)
 	}
 	defer projectRoot.Close()
+	return PlanRootVendorTreeRemoval(projectRoot, relativeRoot)
+}
+
+// PlanRootVendorTreeRemoval snapshots the tree in the caller's opened checkout.
+func PlanRootVendorTreeRemoval(projectRoot *os.Root, relativeRoot string) (VendorTreeRemovalPlan, error) {
 	plan, err := snapshotVendorTreeRemoval(projectRoot, relativeRoot)
 	plan.sortRemoval()
 	return plan, err
@@ -312,6 +318,17 @@ func ApplyVendorTreeRemovals(projectDirectory string, plans []VendorTreeRemovalP
 	return applyVendorTreeRemovalsWithHooks(projectDirectory, plans, FileTransactionHooks{})
 }
 
+// ApplyRootVendorTreeRemoval applies an uninstall follow-up in the exact
+// opened checkout. A new pending journal belongs to its own invocation.
+func ApplyRootVendorTreeRemoval(ctx context.Context, root *os.Root, plan VendorTreeRemovalPlan) (err error) {
+	project, err := ClaimRootProject(root)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	return applyVendorTreeRemovalsClaimed(ctx, project, []VendorTreeRemovalPlan{plan}, FileTransactionHooks{}, false)
+}
+
 func applyVendorTreeRemovalWithHooks(projectDirectory string, plan VendorTreeRemovalPlan, hooks FileTransactionHooks) error {
 	return applyVendorTreeRemovalsWithHooks(projectDirectory, []VendorTreeRemovalPlan{plan}, hooks)
 }
@@ -320,6 +337,15 @@ func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTre
 	if len(plans) == 0 {
 		return nil
 	}
+	project, err := ClaimProject(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	return applyVendorTreeRemovalsClaimed(context.Background(), project, plans, hooks, true)
+}
+
+func applyVendorTreeRemovalsClaimed(ctx context.Context, project *ProjectClaim, plans []VendorTreeRemovalPlan, hooks FileTransactionHooks, recoverPending bool) (err error) {
 	seen := make(map[string]struct{}, len(plans))
 	var edits []FileTransactionEdit
 	for _, plan := range plans {
@@ -336,11 +362,10 @@ func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTre
 		edits = append(edits, plan.edits...)
 	}
 	finalize := func() error {
-		root, err := os.OpenRoot(projectDirectory)
-		if err != nil {
-			return WrapProjectAccessError("open project directory to finalize vendor tree removal", err)
+		if err := project.check(); err != nil {
+			return err
 		}
-		defer root.Close()
+		root := project.Root()
 		for _, plan := range plans {
 			for _, directory := range plan.directories {
 				if err := root.Remove(directory); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -354,16 +379,26 @@ func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTre
 		}
 		return pruneVendorParents(root, packages)
 	}
-	if len(edits) == 0 {
-		var claim *ProjectClaim
-		claim, err = ClaimProject(projectDirectory)
-		if err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, claim.Close()) }()
+	if len(edits) == 0 && recoverPending {
 		return finalize()
 	}
-	return ApplyFileTransactionWithHooks(projectDirectory, edits, finalize, hooks)
+	claim, err := project.claimJournal(hooks.claimOps)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	if recoverPending {
+		return recoverAndApplyFileTransaction(ctx, claim, func(*transactionClaim) ([]FileTransactionEdit, error) {
+			return edits, nil
+		}, finalize, hooks)
+	}
+	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		return err
+	}
+	if len(edits) == 0 {
+		return finalize()
+	}
+	return applyClaimedFileTransaction(ctx, claim, edits, finalize, hooks)
 }
 
 func pruneVendorParents(root *os.Root, packages []string) error {

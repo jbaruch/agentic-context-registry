@@ -264,6 +264,26 @@ func (project *ProjectClaim) Recover(ctx context.Context) (bool, error) {
 	return project.recover(ctx, nil)
 }
 
+// FinishCommittedVendorCleanup finishes only the committed journal already
+// inspected by the caller. It never takes the rollback path.
+func (project *ProjectClaim) FinishCommittedVendorCleanup(ctx context.Context, expectedID string) (err error) {
+	claim, err := project.claimJournal(nil)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	_, err = inspectTransactionDirectory(claim.directory)
+	var pending *PendingTransactionError
+	if !errors.As(err, &pending) || pending.Phase != PendingCommittedCleanup || pending.ID != expectedID {
+		return err
+	}
+	id := strings.TrimPrefix(pending.ID, committedVendorPrefix)
+	if err := finishVendorCleanup(ctx, claim, id, false); err != nil {
+		return err
+	}
+	return cleanStagingTransactions(claim)
+}
+
 func (project *ProjectClaim) recover(ctx context.Context, ops *transactionClaimOps) (_ bool, err error) {
 	if err := project.check(); err != nil {
 		return false, err
@@ -370,6 +390,19 @@ func ClaimRootStateMutation(root *os.Root) (func() error, error) {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
+}
+
+// ClaimStateMutation holds the journal slot for a state write that must
+// refuse any pending transaction. The caller already holds the project claim.
+func (project *ProjectClaim) ClaimStateMutation() (func() error, error) {
+	claim, err := project.claimJournal(nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
+	return claim.Close, nil
 }
 
 func checkSetupMutation(projectDirectory string, requestsTracking bool) error {

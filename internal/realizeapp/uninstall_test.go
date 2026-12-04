@@ -640,7 +640,7 @@ func incompatibleVendorUninstallFixture(t *testing.T) (string, *Application, *mu
 	}
 	setOtherUnixOS(loader, firstSource)
 	loader.failures[vendorUninstallSource] = errors.New("the removed package must not be materialized")
-	application.service.removeVendorTree = func(string, realize.VendorTreeRemovalPlan) error {
+	application.service.removeVendorTree = func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error {
 		t.Fatal("incompatible uninstall used the separate vendor removal transaction")
 		return nil
 	}

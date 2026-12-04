@@ -99,6 +99,64 @@ func TestVendorUninstallRemovesHandEditedOwnedTreeLast(t *testing.T) {
 	}
 }
 
+func TestVendorUninstallCancellationAfterPublication(t *testing.T) {
+	removeFailure := errors.New("injected vendor removal failure")
+	for _, tc := range []struct {
+		name      string
+		removeErr error
+	}{
+		{name: "finish removal"},
+		{name: "restore on removal failure", removeErr: removeFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, application := vendorUninstallFixture(t)
+			before := productTreeWithoutApplied(t, project)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			called := false
+			application.service.removeVendorTree = func(followUpCtx context.Context, root *os.Root, plan realize.VendorTreeRemovalPlan) error {
+				called = true
+				state, _, err := dependency.LoadRootStateFiles(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(state.Project.Dependencies) != 0 || len(state.Lock.Dependencies) != 0 {
+					t.Fatalf("vendor follow-up started before dependency publication: %#v", state)
+				}
+				cancel()
+				if err := followUpCtx.Err(); err != nil {
+					return err
+				}
+				if tc.removeErr != nil {
+					return tc.removeErr
+				}
+				return realize.ApplyRootVendorTreeRemoval(followUpCtx, root, plan)
+			}
+
+			_, err := application.service.Uninstall(ctx, project, vendorUninstallSource, false)
+			if !called || !errors.Is(err, tc.removeErr) {
+				t.Fatalf("vendor follow-up called = %v, uninstall error = %v, want %v", called, err, tc.removeErr)
+			}
+			if tc.removeErr != nil {
+				if err.Error() != tc.removeErr.Error() {
+					t.Fatalf("uninstall reported a compensation error: %v", err)
+				}
+				after := productTreeWithoutApplied(t, project)
+				delete(before, appliedIgnorePath)
+				delete(after, appliedIgnorePath)
+				if !reflect.DeepEqual(after, before) {
+					t.Fatal("compensation did not restore dependency state and realized outputs")
+				}
+				return
+			}
+			vendorRoot := filepath.Join(project, ".agents", "vendor", "example", "orphan")
+			if _, err := os.Stat(vendorRoot); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("vendor tree survived uninstall: %v", err)
+			}
+		})
+	}
+}
+
 type auxiliarySnapshot struct {
 	content string
 	info    os.FileInfo
@@ -164,7 +222,7 @@ func TestVendorUninstallRemovalFailureRestoresStateAndOutputs(t *testing.T) {
 			edit := func() {
 				writeFixture(t, filepath.Join(project, test.edit), []byte("operator edit\n"), 0o600)
 			}
-			application.service.removeVendorTree = func(string, realize.VendorTreeRemovalPlan) error {
+			application.service.removeVendorTree = func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error {
 				removing = true
 				if test.edit != "" && !test.late {
 					edit()
@@ -206,7 +264,7 @@ func TestVendorUninstallRemovalFailureRestoresStateAndOutputs(t *testing.T) {
 				t.Fatalf("realize with leftover evidence = %v", err)
 			}
 			assertAppliedEqualsCommitted(t, project)
-			application.service.removeVendorTree = realize.ApplyVendorTreeRemoval
+			application.service.removeVendorTree = realize.ApplyRootVendorTreeRemoval
 			if _, err := application.service.Uninstall(context.Background(), project, vendorUninstallSource, false); err != nil {
 				t.Fatalf("retry vendor uninstall = %v", err)
 			}
@@ -243,7 +301,7 @@ func TestVendorUninstallCompensationPreservesRivalPublication(t *testing.T) {
 			}
 			injected := errors.New("injected vendor removal failure after a rival publication")
 			var published []realize.StateFile
-			application.service.removeVendorTree = func(string, realize.VendorTreeRemovalPlan) error {
+			application.service.removeVendorTree = func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error {
 				rival, before, err := dependency.LoadRootStateFiles(root)
 				if err != nil || len(rival.Project.Dependencies) != 0 || len(rival.Lock.Dependencies) != 0 {
 					t.Fatalf("vendor removal ran before state settled: %#v, %v", rival, err)
@@ -273,6 +331,36 @@ func TestVendorUninstallCompensationPreservesRivalPublication(t *testing.T) {
 	}
 }
 
+func TestVendorUninstallFollowUpLeavesNewInterruptedWorkPending(t *testing.T) {
+	for _, name := range []string{"no agents", "realized agents"} {
+		t.Run(name, func(t *testing.T) {
+			project, application := vendorUninstallFixture(t)
+			if name == "no agents" {
+				state, err := dependency.LoadState(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Project.Agents, state.Lock.Realization = nil, nil
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFixture(t, filepath.Join(project, interruptedNote), []byte("Original operator notes.\n"), 0o644)
+			var interrupted map[string]string
+			application.service.removeVendorTree = func(ctx context.Context, root *os.Root, plan realize.VendorTreeRemovalPlan) error {
+				interruptUninstallFixture(t, project, interruptedNote, false)
+				interrupted = hashProjectTree(t, project)
+				return realize.ApplyRootVendorTreeRemoval(ctx, root, plan)
+			}
+			args := []string{"uninstall", vendorUninstallSource, "--project", project, "--json"}
+			assertUninstallRecoveryRefusal(t, application, args, cli.CodePendingTransaction, false, "restore dependency state")
+			if interrupted == nil || !reflect.DeepEqual(interrupted, hashProjectTree(t, project)) {
+				t.Fatal("vendor removal or compensation changed files after the new interruption")
+			}
+		})
+	}
+}
+
 func TestVendorUninstallFailureBeforeAppliedWriteDoesNotCompensate(t *testing.T) {
 	project, application := vendorUninstallFixture(t)
 	injected := errors.New("injected state preparation failure")
@@ -289,7 +377,7 @@ func TestVendorUninstallFailureBeforeAppliedWriteDoesNotCompensate(t *testing.T)
 		edited = true
 		return nil, nil, injected
 	}
-	application.service.removeVendorTree = func(string, realize.VendorTreeRemovalPlan) error {
+	application.service.removeVendorTree = func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error {
 		t.Fatal("vendor removal ran after state preparation failed")
 		return nil
 	}

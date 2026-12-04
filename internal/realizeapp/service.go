@@ -48,7 +48,7 @@ type Service struct {
 	engine           *realize.Engine
 	writeState       stateWriter
 	marshalState     stateMarshaler
-	removeVendorTree func(string, realize.VendorTreeRemovalPlan) error
+	removeVendorTree func(context.Context, *os.Root, realize.VendorTreeRemovalPlan) error
 
 	publicationLayout bool
 }
@@ -58,7 +58,7 @@ func NewService(loader packageLoader) *Service {
 	return &Service{
 		loader: loader, engine: realize.NewEngine(),
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
-		removeVendorTree: realize.ApplyVendorTreeRemoval,
+		removeVendorTree: realize.ApplyRootVendorTreeRemoval,
 	}
 }
 
@@ -276,12 +276,20 @@ func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, proje
 
 // restoreRootStateFrom restores native outputs and dependency state after a
 // successful realization without rewriting checkout-local evidence.
-func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (Result, error) {
+func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (_ Result, err error) {
 	if len(forward.publishedState) == 0 {
 		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")
 	}
+	project, err := realize.ClaimRootProject(root)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	if _, err := realize.InspectRootTransactions(root); err != nil {
+		return Result{}, err
+	}
 	state.Lock.Realization = forward.publishedLedger
-	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, nil, nil, nil)
+	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, project, nil, nil)
 }
 
 func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery) (result Result, err error) {

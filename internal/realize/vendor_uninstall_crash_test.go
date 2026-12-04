@@ -157,6 +157,20 @@ func TestUninstallVendorDeclarationWithoutLockRow(t *testing.T) {
 				}
 				if point == "vendor-ownership-commit" {
 					assertOrphanCleanupChecksOwnership(t, project, originalProject, prunedProject, lock)
+					pending := assertOrphanPendingV7(t, project, realize.PendingCommittedCleanup)
+					_, err := svc.Uninstall(t.Context(), project, orphanSource, true)
+					var refused *realize.PendingTransactionError
+					if !errors.As(err, &refused) || refused.ID != pending.ID || refused.Phase != pending.Phase {
+						t.Fatalf("dry-run did not preserve the committed cleanup diagnostic: %v", err)
+					}
+					assertVendorPathExists(t, project, orphanVendor, true)
+					assertOrphanPendingV7(t, project, realize.PendingCommittedCleanup)
+					result, err := svc.Uninstall(t.Context(), project, orphanSource, false)
+					var notDeclared *dependency.NotDeclaredError
+					if !errors.As(err, &notDeclared) || result.Changed {
+						t.Fatalf("finishing committed cleanup falsely applied or rolled back the uninstall: %+v, %v", result, err)
+					}
+					assertVendorPathExists(t, project, orphanVendor, false)
 				}
 				if point == "retire" {
 					staged, err := filepath.Glob(filepath.Join(project, transactionRoot, ".staging-complete-*", "vendor-*", "notes.md"))
