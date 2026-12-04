@@ -17,9 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
+	"github.com/jbaruch/agentic-context-registry/internal/pythonref"
 )
 
 // Keep directory authority separate from the exact-file map. Only a successful
@@ -136,6 +138,7 @@ type operandEdit struct {
 	value     string
 	skillRoot string // populated only for operands that require native rebasing
 	comment   bool
+	docstring bool
 }
 
 // Check coordinates always refer to the original image. For shipped fixtures,
@@ -158,7 +161,8 @@ func spliceOperands(data []byte, edits []operandEdit) ([]byte, []packageref.Mark
 	return out.Bytes(), ranges
 }
 
-func (r directoryReferences) rewritePythonDirectories(data []byte, edits []operandEdit, quoted []pythonQuotedSpan, cookie sourceSpan, files map[string]string, roots []string) ([]byte, *sourceProblem) {
+func (r directoryReferences) rewritePythonDirectories(file adapter.PackageFile, edits []operandEdit, quoted []pythonQuotedSpan, controls []sourceSpan, cookie sourceSpan, files map[string]string, roots []string) ([]byte, *sourceProblem) {
+	data := file.Content
 	var opaque []packageref.MarkdownRange
 	if cookie.end != 0 {
 		// The native witness below uses the converted identity, so check
@@ -173,6 +177,9 @@ func (r directoryReferences) rewritePythonDirectories(data []byte, edits []opera
 	for _, edit := range edits {
 		opaque = append(opaque, packageref.MarkdownRange{Start: edit.span.start, End: edit.span.end, Kind: packageref.MarkdownOpaque})
 	}
+	for _, span := range controls {
+		opaque = append(opaque, packageref.MarkdownRange{Start: span.start, End: span.end, Kind: packageref.MarkdownOpaque})
+	}
 	for _, quote := range quoted {
 		for _, span := range quote.replacements {
 			opaque = append(opaque, packageref.MarkdownRange{Start: span.start, End: span.end, Kind: packageref.MarkdownOpaque})
@@ -182,6 +189,17 @@ func (r directoryReferences) rewritePythonDirectories(data []byte, edits []opera
 	exact, fallback, err := packageref.RewriteShippedMarkdownFiles(data, files, roots, opaque, nil)
 	if err != nil {
 		return nil, referenceProblem(err, 0)
+	}
+	if i := slices.IndexFunc(edits, func(e operandEdit) bool { return e.docstring }); i >= 0 {
+		span := edits[i].span
+		if !bytes.Equal(data, exact) || slices.ContainsFunc(edits, func(e operandEdit) bool { return !e.docstring && !e.comment }) {
+			return nil, directoryProblem(pythonDocstringOperand+" requires additional Python string rewrites", span)
+		}
+		file.Content, opaque = spliceOperands(data, edits)
+		if reason := r.verifyNativePythonDocstring(file, edits, opaque); reason != "" {
+			return nil, directoryProblem(reason, span)
+		}
+		return file.Content, nil
 	}
 	var problem *sourceProblem
 	for _, operand := range fallback {
@@ -227,7 +245,7 @@ func (r directoryReferences) rewritePythonDirectories(data []byte, edits []opera
 	native := r.nativePathWitness(revised, packageref.RebasePackageReferences)
 	for _, i := range unrebasedOperands(native, edits, bounds, 0) {
 		span := edits[i].span
-		span.end = min(span.end, pythonLineEnd(string(data), span.start))
+		span.end = min(span.end, pythonref.LineEnd(string(data), span.start))
 		kind := "fixture assignment"
 		if edits[i].comment {
 			kind = "Python comment operand"

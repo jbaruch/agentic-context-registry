@@ -8,10 +8,21 @@ import (
 )
 
 func TestPythonCommentPublicationProofs(t *testing.T) {
+	testPythonDescriptivePublicationProofs(t, "# See skills/alpha\n", "# See packages/orbit/skills/alpha/\n")
+}
+
+func TestPythonDocstringPublicationProofs(t *testing.T) {
+	testPythonDescriptivePublicationProofs(t,
+		"def describe():\n    \"\"\"See skills/alpha for details.\"\"\"\n",
+		"def describe():\n    \"\"\"See packages/orbit/skills/alpha/ for details.\"\"\"\n")
+}
+
+func testPythonDescriptivePublicationProofs(t *testing.T, original, revised string) {
+	t.Helper()
 	const selected = "packages/orbit"
 	const entrypoint = selected + "/skills/alpha/SKILL.md"
-	const comment = selected + "/skills/beta/sample.py"
-	for _, name := range []string{entrypoint, comment} {
+	const source = selected + "/skills/beta/sample.py"
+	for _, name := range []string{entrypoint, source} {
 		for _, phase := range []string{"before apply", "commit"} {
 			t.Run(name+"/"+phase, func(t *testing.T) {
 				root := t.TempDir()
@@ -24,9 +35,7 @@ func TestPythonCommentPublicationProofs(t *testing.T) {
 				put(t, root, selected+"/.tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"1.2.3","skills":["skills/alpha","skills/beta"]}`, 0o644)
 				put(t, root, entrypoint, "# Alpha\n", 0o644)
 				put(t, root, selected+"/skills/beta/SKILL.md", "# Beta\n", 0o644)
-				const originalComment = "# See skills/alpha\n"
-				const revisedComment = "# See packages/orbit/skills/alpha/\n"
-				put(t, root, comment, originalComment, 0o644)
+				put(t, root, source, original, 0o644)
 				producerGit(t, root, "add", "-f", "--", name)
 
 				plan, err := Prepare(options)
@@ -42,8 +51,8 @@ func TestPythonCommentPublicationProofs(t *testing.T) {
 				} else {
 					report, err = plan.apply(transactionHooks{Before: func(at, _ string) error {
 						if at == phase {
-							if got := read(t, root, comment); got != revisedComment {
-								t.Errorf("precommit hook saw %q, want the applied comment %q", got, revisedComment)
+							if got := read(t, root, source); got != revised {
+								t.Errorf("precommit hook saw %q, want the applied file %q", got, revised)
 							}
 							if _, err := os.Lstat(filepath.Join(root, ReceiptPath)); err != nil {
 								t.Errorf("precommit hook did not see the applied receipt: %v", err)

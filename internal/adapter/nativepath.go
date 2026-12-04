@@ -603,11 +603,14 @@ func RebasePackageReferences(content []byte, references SkillReferences) []byte 
 	return packageref.RebasePackageReferences(content, references)
 }
 
-// RebasePackageFileReferences selects the Markdown operand contract for
-// non-executable Markdown skill files, as producer conversion does.
+// RebasePackageFileReferences selects the structured operand contracts for
+// shipped Markdown and Python skill files.
 func RebasePackageFileReferences(file PackageFile, references SkillReferences) []byte {
 	if file.Mode&0o111 == 0 && strings.EqualFold(path.Ext(file.Path), ".md") {
 		return packageref.RebaseMarkdownReferences(file.Content, references)
+	}
+	if path.Ext(file.Path) == ".py" {
+		return packageref.RebasePythonReferences(file.Content, references)
 	}
 	return RebasePackageReferences(file.Content, references)
 }

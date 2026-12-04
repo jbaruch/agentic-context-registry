@@ -4,6 +4,8 @@ package packageref
 import (
 	"bytes"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/pythonref"
 )
 
 const tesslInstalledRoot = ".tessl/plugins/"
@@ -69,6 +71,35 @@ func RebaseMarkdownReferences(content []byte, references SkillReferences) []byte
 	return rebasePackageReferences(content, references, MarkdownFileRanges(content))
 }
 
+// A Python skill docstring can give one canonical, slash-terminated skill
+// root a reference boundary independent of ordinary quoted arguments. Bare
+// roots, suffixes and other string literals retain the generic behavior.
+func RebasePythonReferences(content []byte, references SkillReferences) []byte {
+	if len(references.Rebases) == 0 {
+		return bytes.Clone(content)
+	}
+	data := string(content)
+	var ranges []MarkdownRange
+	for _, body := range pythonref.DocstringBodies(content) {
+		var found MarkdownRange
+		for word := range pythonref.DocstringWords(data, body) {
+			raw := content[word.Start:word.End]
+			if width, _, matched := references.matchPackageRoot(raw); !matched || width != len(raw) {
+				continue
+			}
+			if found.End != 0 {
+				found = MarkdownRange{} // no unique operand in this body
+				break
+			}
+			found = MarkdownRange{Start: word.Start, End: word.End, Kind: pythonDocstringDirectory}
+		}
+		if found.End != 0 {
+			ranges = append(ranges, found)
+		}
+	}
+	return rebasePackageReferences(content, references, ranges)
+}
+
 func rebasePackageReferences(content []byte, references SkillReferences, ranges []MarkdownRange) []byte {
 	if len(references.Rebases) == 0 {
 		return append([]byte(nil), content...)
@@ -103,6 +134,10 @@ func rebasePackageReferences(content []byte, references SkillReferences, ranges 
 
 func (references SkillReferences) appendMarkdownRange(result, content []byte, r MarkdownRange, quoted bool) []byte {
 	raw := content[r.Start:r.End]
+	if r.Kind == pythonDocstringDirectory {
+		_, native, _ := references.matchPackageRoot(raw) // already proven to cover this range
+		return append(result, native...)
+	}
 	if quoted {
 		return append(result, raw...)
 	}

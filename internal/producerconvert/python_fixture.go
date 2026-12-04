@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/pythonref"
 )
 
 var pythonName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-var pythonEncodingCookie = regexp.MustCompile(`^[ \t\f]*#.*?coding[:=][ \t]*([-_.A-Za-z0-9]+)`)
-var pythonShebang = regexp.MustCompile(`^[ \t]*(?:/bin/|/usr/bin/|/usr/local/bin/|/usr/bin/env[ \t]+)python(?:3(?:\.[0-9]+)?)?[ \t]*$`)
 var pythonEmbeddedAssignment = regexp.MustCompile(`^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*("[^"\\\r\n]*"|'[^'\\\r\n]*')[ \t]*\r?(#|$)`)
 
 type pythonToken struct {
@@ -30,283 +30,31 @@ type pythonStatement struct {
 	boundary            int // first unproven offset when complete is false
 }
 
-// pythonFixtureStatements is a lexical proof, not a Python parser. It never
-// treats physical lines inside a string or a continued statement as statements.
 func pythonFixtureStatements(data string, comment func(sourceSpan)) iter.Seq[pythonStatement] {
 	return func(yield func(pythonStatement) bool) {
-		var stmt pythonStatement
-		var closers []byte
-		finish := func(complete bool, boundary int) bool {
-			stmt.complete = complete
-			stmt.boundary = boundary
-			more := complete && len(stmt.tokens) == 0 || yield(stmt)
-			stmt = pythonStatement{}
-			return more
-		}
-		for i := 0; i < len(data); {
-			start := i
-			switch c := data[i]; c {
-			case ' ', '\t', '\f':
-				for i < len(data) && strings.ContainsRune(" \t\f", rune(data[i])) {
-					i++
-				}
-				if len(stmt.tokens) == 0 && !stmt.continued {
-					stmt.indent = data[start:i]
-				}
-				continue
-			case '#':
-				i = pythonLineEnd(data, i)
-				comment(sourceSpan{start, i})
-				continue
-			case '\r', '\n':
-				i++
-				if c == '\r' {
-					continue // standalone CR was ruled out by the caller
-				}
-				if len(closers) == 0 && !finish(true, 0) {
-					return
-				}
-				continue
-			case '\\':
-				if n := pythonNewlineWidth(data[i+1:]); n != 0 {
-					stmt.continued = true
-					i += n + 1
-					continue
-				}
-				finish(false, start)
+		for stmt := range pythonref.Statements(data, func(span pythonref.Span) {
+			comment(sourceSpan{span.Start, span.End})
+		}) {
+			if !yield(pythonStatement{stmt.Indent, fixtureTokens(stmt.Tokens), stmt.Complete, stmt.Continued, stmt.Boundary}) {
 				return
-			case '\'', '"':
-				token, next, safe := pythonFixtureString(data, start, start, 0)
-				stmt.tokens = append(stmt.tokens, token)
-				i = next
-				if !safe {
-					finish(false, start)
-					return
-				}
-				continue
-			case '(', '[', '{':
-				closers = append(closers, mapPythonCloser(c))
-			case ')', ']', '}':
-				if len(closers) == 0 || closers[len(closers)-1] != c {
-					finish(false, start)
-					return
-				}
-				closers = closers[:len(closers)-1]
-			default:
-				if pythonWordByte(c) {
-					for i < len(data) && pythonWordByte(data[i]) {
-						i++
-					}
-					if i < len(data) && (data[i] == '\'' || data[i] == '"') && pythonStringPrefix(data[start:i]) {
-						token, next, safe := pythonFixtureString(data, start, i, 0)
-						stmt.tokens = append(stmt.tokens, token)
-						i = next
-						if !safe {
-							finish(false, start)
-							return
-						}
-						continue
-					}
-					stmt.tokens = append(stmt.tokens, pythonToken{sourceSpan: sourceSpan{start, i}})
-					continue
-				}
 			}
-			i++
-			stmt.tokens = append(stmt.tokens, pythonToken{sourceSpan: sourceSpan{start, i}})
 		}
-		if len(closers) != 0 {
-			finish(false, stmt.tokens[0].start)
-			return
-		}
-		finish(true, 0)
 	}
 }
 
-func pythonLineEnd(data string, start int) int {
-	if i := strings.IndexByte(data[start:], '\n'); i >= 0 {
-		return start + i
-	}
-	return len(data)
-}
-
-func pythonNewlineWidth(data string) int {
-	if strings.HasPrefix(data, "\r\n") {
-		return 2
-	}
-	if strings.HasPrefix(data, "\n") {
-		return 1
-	}
-	return 0
-}
-
-func mapPythonCloser(open byte) byte {
-	switch open {
-	case '(':
-		return ')'
-	case '[':
-		return ']'
-	default:
-		return '}'
-	}
-}
-
-func pythonWordByte(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= utf8.RuneSelf
-}
-
-func pythonStringPrefix(prefix string) bool {
-	switch strings.ToLower(prefix) {
-	case "r", "u", "b", "br", "rb", "f", "fr", "rf", "t", "tr", "rt":
-		return true
-	}
-	return false
-}
-
-func pythonFixtureString(data string, start, quote, depth int) (pythonToken, int, bool) {
-	delimiter := data[quote : quote+1]
-	if strings.HasPrefix(data[quote:], strings.Repeat(delimiter, 3)) {
-		delimiter = strings.Repeat(delimiter, 3)
-	}
-	bodyStart := quote + len(delimiter)
-	token := pythonToken{ordinary: start == quote, triple: len(delimiter) == 3}
-	interpolated := strings.ContainsAny(data[start:quote], "fFtT")
-	incomplete := func(i int) (pythonToken, int, bool) {
-		token.sourceSpan = sourceSpan{start, i}
-		token.body = sourceSpan{bodyStart, i}
-		token.unclosedInterpolation = interpolated
-		return token, i, false
-	}
-	for i := bodyStart; i < len(data); {
-		if strings.HasPrefix(data[i:], delimiter) {
-			end := i + len(delimiter)
-			token.sourceSpan, token.body = sourceSpan{start, end}, sourceSpan{bodyStart, i}
-			return token, end, true
+func fixtureTokens(tokens []pythonref.Token) []pythonToken {
+	out := make([]pythonToken, 0, len(tokens))
+	for _, t := range tokens {
+		token := pythonToken{
+			sourceSpan: sourceSpan{t.Start, t.End}, body: sourceSpan{t.Body.Start, t.Body.End},
+			ordinary: t.Ordinary, triple: t.Triple, unclosedInterpolation: t.UnclosedInterpolation,
 		}
-		switch data[i] {
-		case '\\':
-			i++
-			if interpolated && i < len(data) && (data[i] == '{' || data[i] == '}') {
-				continue // a backslash does not escape interpolation braces
-			}
-			if n := pythonNewlineWidth(data[i:]); n != 0 {
-				i += n
-				continue
-			}
-		case '{', '}':
-			if interpolated {
-				if i+1 < len(data) && data[i+1] == data[i] {
-					i += 2
-					continue
-				}
-				if data[i] == '{' {
-					if next, runs, ok := pythonInterpolationEnd(data, i+1, delimiter, depth+1); ok {
-						token.replacementRuns = append(token.replacementRuns, runs...)
-						i = next
-						continue
-					}
-				}
-				return incomplete(i)
-			}
-		case '\r', '\n':
-			if !token.triple {
-				return incomplete(i)
-			}
+		for _, run := range t.ReplacementRuns {
+			token.replacementRuns = append(token.replacementRuns, fixtureTokens(run))
 		}
-		i++
+		out = append(out, token)
 	}
-	return incomplete(len(data))
-}
-
-// Find the closing brace without evaluating the field. Quotes and delimiters
-// in the expression belong to the field, not the enclosing f- or t-string.
-func pythonInterpolationEnd(data string, start int, delimiter string, depth int) (int, [][]pythonToken, bool) {
-	if depth > 32 {
-		return start, nil, false
-	}
-	var closers []byte
-	var runs [][]pythonToken
-	var run []pythonToken
-	finishRun := func() {
-		if len(run) != 0 {
-			runs = append(runs, run)
-			run = nil
-		}
-	}
-	format := false
-	for i := start; i < len(data); {
-		c := data[i]
-		if format {
-			switch {
-			case c == '}':
-				return i + 1, runs, true
-			case c == '{':
-				next, nested, ok := pythonInterpolationEnd(data, i+1, delimiter, depth+1)
-				if !ok {
-					return i, nil, false
-				}
-				runs = append(runs, nested...)
-				i = next
-				continue
-			case c == '\\', strings.HasPrefix(data[i:], delimiter),
-				len(delimiter) == 1 && (c == '\r' || c == '\n'):
-				return i, nil, false // cannot distinguish this format text from the outer literal
-			}
-			i++
-			continue
-		}
-		switch c {
-		case ' ', '\t', '\f', '\r', '\n':
-			i++
-			continue
-		case '#':
-			i = pythonLineEnd(data, i)
-			continue
-		case '\\':
-			n := pythonNewlineWidth(data[i+1:])
-			if n == 0 {
-				return i, nil, false
-			}
-			i += n + 1
-			continue
-		case '(', '[', '{':
-			closers = append(closers, mapPythonCloser(c))
-		case ')', ']', '}':
-			if len(closers) == 0 && c == '}' {
-				finishRun()
-				return i + 1, runs, true
-			}
-			if len(closers) == 0 || closers[len(closers)-1] != c {
-				return i, nil, false
-			}
-			closers = closers[:len(closers)-1]
-		case ':':
-			format = len(closers) == 0
-		default:
-			word := i
-			for i < len(data) && pythonWordByte(data[i]) {
-				i++
-			}
-			if i < len(data) && (data[i] == '\'' || data[i] == '"') {
-				if i != word && !pythonStringPrefix(data[word:i]) {
-					return i, nil, false
-				}
-				token, next, ok := pythonFixtureString(data, word, i, depth)
-				if !ok {
-					return i, nil, false
-				}
-				run = append(run, token)
-				i = next
-				continue
-			}
-			if i != word {
-				finishRun()
-				continue
-			}
-		}
-		finishRun() // operators and delimiters break adjacency
-		i++
-	}
-	return len(data), nil, false
+	return out
 }
 
 type pythonSuiteKind uint8
@@ -444,72 +192,41 @@ type pythonQuotedSpan struct {
 
 const pythonUnknownBoundary = "cannot prove Python lexical boundaries to check the remaining fixture"
 
-const pythonBOM = "\xef\xbb\xbf"
-
-func hasSupportedPythonInterpreter(raw []byte) bool {
-	line, _ := pythonPhysicalLine(bytes.TrimPrefix(raw, []byte(pythonBOM)))
-	interpreter, hasShebang := bytes.CutPrefix(line, []byte("#!"))
-	// Require a direct Python invocation, without interpreter or env options.
-	return !hasShebang || pythonShebang.Match(interpreter)
-}
-
 type pythonEncoding struct {
 	sourceSpan
 	name string
 }
 
-// Python recognizes LF, CRLF and bare CR as physical line endings.
-func pythonPhysicalLine(data []byte) (line []byte, width int) {
-	end := bytes.IndexAny(data, "\r\n")
-	if end < 0 {
-		return data, len(data)
-	}
-	width = end + 1
-	if bytes.HasPrefix(data[end:], []byte("\r\n")) {
-		width++
-	}
-	return data[:end], width
-}
-
 func activePythonEncoding(raw []byte) pythonEncoding {
-	offset := len(raw) - len(bytes.TrimPrefix(raw, []byte(pythonBOM)))
-	for i := 0; i < 2 && offset < len(raw); i++ {
-		line, width := pythonPhysicalLine(raw[offset:])
-		// The first declaration wins. A second-line declaration is active
-		// only when the first line was blank or a comment without a cookie.
-		if match := pythonEncodingCookie.FindSubmatch(line); match != nil {
-			return pythonEncoding{sourceSpan{offset, offset + width}, strings.ToLower(string(match[1]))}
-		}
-		text := bytes.TrimLeft(line, " \t\f")
-		if len(text) != 0 && text[0] != '#' {
-			break
-		}
-		offset += width
-	}
-	return pythonEncoding{}
+	cookie := pythonref.ActiveEncoding(raw)
+	return pythonEncoding{sourceSpan{cookie.Start, cookie.End}, cookie.Name}
 }
 
 // Only shipped test fixtures may use the existing executable operand rules.
-// Other shipped Python files can authorize descriptive comment edits only.
-func (r directoryReferences) pythonDirectories(raw []byte, exact, inlineFiles map[string]string, fixture bool, cookie pythonEncoding) (edits []operandEdit, quoted []pythonQuotedSpan, problem *sourceProblem, covered bool) {
+// Other shipped Python files can authorize descriptive edits, not assignments.
+func (r directoryReferences) pythonDirectories(raw []byte, exact, inlineFiles map[string]string, fixture, docstrings bool, cookie pythonEncoding) (edits []operandEdit, quoted []pythonQuotedSpan, controls []sourceSpan, problem *sourceProblem, covered bool) {
 	if at := standaloneCR(raw); at >= 0 {
-		return nil, nil, directoryProblem(pythonUnknownBoundary, sourceSpan{at, at + 1}), false
+		return nil, nil, nil, directoryProblem(pythonUnknownBoundary, sourceSpan{at, at + 1}), false
 	}
 	if at := bytes.IndexByte(raw, 0); at >= 0 {
-		return nil, nil, directoryProblem(pythonUnknownBoundary, sourceSpan{at, at + 1}), false
+		return nil, nil, nil, directoryProblem(pythonUnknownBoundary, sourceSpan{at, at + 1}), false
 	}
 	if !utf8.Valid(raw) {
-		return nil, nil, directoryProblem("cannot check Python fixture with non-UTF-8 source", sourceSpan{0, 0}), false
+		return nil, nil, nil, directoryProblem("cannot check Python fixture with non-UTF-8 source", sourceSpan{0, 0}), false
 	}
 	switch cookie.name {
 	case "", "utf-8", "utf8", "utf_8", "ascii":
 	default:
-		return nil, nil, directoryProblem("cannot check Python fixture with an unsupported source encoding", cookie.sourceSpan), false
+		return nil, nil, nil, directoryProblem("cannot check Python fixture with an unsupported source encoding", cookie.sourceSpan), false
 	}
-	data := string(bytes.TrimPrefix(raw, []byte(pythonBOM)))
+	data := string(bytes.TrimPrefix(raw, []byte(pythonref.BOM)))
 	base := len(raw) - len(data)
 	leading := true
 	var proof pythonSuiteProof
+	var docs pythonDocstrings
+	if docstrings {
+		docs.candidates = pythonref.DocstringBodies(raw)
+	}
 	var comments []sourceSpan
 	for stmt := range pythonFixtureStatements(data, func(span sourceSpan) {
 		switch {
@@ -527,7 +244,10 @@ func (r directoryReferences) pythonDirectories(raw []byte, exact, inlineFiles ma
 			}
 			at := base + stmt.boundary
 			problem = addDirectoryProblem(problem, reason, sourceSpan{at, min(at+1, len(raw))})
-			return nil, nil, problem, false
+			return nil, nil, nil, problem, false
+		}
+		if len(docs.candidates) != 0 {
+			docs.observe(stmt, data)
 		}
 		if !fixture {
 			continue
@@ -548,7 +268,7 @@ func (r directoryReferences) pythonDirectories(raw []byte, exact, inlineFiles ma
 				}
 			}
 			if mount, found := pythonReplacementMount(data, base, token); found {
-				mount.end = min(mount.end, base+pythonLineEnd(data, mount.start-base))
+				mount.end = min(mount.end, base+pythonref.LineEnd(data, mount.start-base))
 				problem = addDirectoryProblem(problem, "unsupported Tessl fixture mount in a Python replacement field", mount)
 			}
 			quoted = append(quoted, span)
@@ -607,11 +327,13 @@ func (r directoryReferences) pythonDirectories(raw []byte, exact, inlineFiles ma
 		}
 		leading = false
 	}
+	docEdits, controls, problem := r.pythonDocstringDirectories(data, base, docs, inlineFiles, problem)
+	edits = append(edits, docEdits...)
 	for _, comment := range comments {
 		edits, problem = r.pythonCommentDirectories(data, base, comment, inlineFiles, edits, problem)
 	}
 	slices.SortFunc(edits, func(a, b operandEdit) int { return a.span.start - b.span.start })
-	return edits, quoted, problem, true
+	return edits, quoted, controls, problem, true
 }
 
 // Inspect whole whitespace-delimited words. A paired quote or backtick may

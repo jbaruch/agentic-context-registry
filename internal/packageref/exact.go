@@ -40,6 +40,7 @@ const (
 	MarkdownDestination MarkdownRangeKind = iota
 	MarkdownCode
 	MarkdownOpaque
+	pythonDocstringDirectory // native-only range from the Python file renderer
 )
 
 // MarkdownRange is a half-open byte range bounded by Markdown structure. Code
