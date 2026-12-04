@@ -511,6 +511,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	var exampleChecks func([]byte) (int, bool)
 	var automaticChangelog string
+	var historicalChangelog exampleHistoricalChangelog
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
 		if state.Directory || retired[name] || consumerFile(name) || name == plan.rootIgnore || rootIgnoreMetadata(name, state) || !within(selected, name) || strings.HasPrefix(name, ".github/") {
@@ -558,12 +559,14 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			changelog = changelogConversion{plan.Report.SourceVersion, installed, files, inlineFiles, plan.changelogCheckoutPaths(), roots}
 			automatic = changelog.automaticArchives(state.Content, reviewed, archives)
 		}
+		var reviewedWrappers []sourceSpan
 		inspect := func(content []byte, archived []reviewedChangelogArchive, records []automaticArchive) ([]byte, bool, []error) {
 			if changelogEligible {
-				next, automatic, err := changelog.rewrite(content, archived, records)
+				next, automatic, wrappers, err := changelog.rewrite(content, archived, records)
 				if err != nil {
 					return nil, false, []error{err}
 				}
+				reviewedWrappers = wrappers
 				return next, automatic, nil
 			}
 			var problems []error
@@ -744,6 +747,9 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				continue
 			}
 			plan.change(name, next, state.Mode)
+			if len(reviewedWrappers) != 0 {
+				historicalChangelog = exampleHistoricalChangelog{name, plan.after[name].Digest, reviewedWrappers}
+			}
 			if autoArchived {
 				automaticChangelog = name
 				for _, record := range automatic {
@@ -811,6 +817,29 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if err := validateOutputModes(plan.changes); err != nil {
 		return plan, err
 	}
+	for _, name := range sortedPaths(plan.after) {
+		state := plan.after[name]
+		if !workflowYAML(name) || state.Directory || snapshotExclusion(name) != "" {
+			continue
+		}
+		line, reason := workflowTokenDependency(state.Content)
+		// Keep the earlier migration reason for this path, not for other workflows.
+		if reason == "" || slices.ContainsFunc(plan.Report.Blockers, func(blocker Blocker) bool {
+			return blocker.Path == name
+		}) {
+			continue
+		}
+		var lines []int
+		if line > 0 {
+			if plan.before[name].Digest == state.Digest {
+				lines = []int{line}
+			} else {
+				reason = fmt.Sprintf("planned line %d: %s", line, reason)
+			}
+		}
+		plan.recordBlocker(Blocker{Path: name, Lines: lines, Reason: reason,
+			Remedy: "Resolve the surviving workflow dependency, then rerun with --dry-run."})
+	}
 	if len(plan.Report.Blockers) > 0 {
 		return plan, plan.blocked()
 	}
@@ -850,7 +879,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	rendered = append([]byte(provenance.String()), rendered...)
 	plan.change(manifest.Filename, rendered, 0o644)
 	if exampleChecks != nil {
-		plan.retireExample(root, exampleChecks, publishedSet[envExample], bindings)
+		plan.retireExample(root, exampleChecks, publishedSet, bindings, historicalChangelog, exampleIndex)
 		if len(plan.Report.Blockers) > 0 {
 			return plan, plan.blocked()
 		}

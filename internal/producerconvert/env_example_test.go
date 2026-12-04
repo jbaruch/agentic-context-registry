@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -135,19 +134,230 @@ func TestEnvExampleProofIncludesPlannedChangelogArchive(t *testing.T) {
 
 	// The archive's text fence is inert for migration, but fenced material
 	// is outside the narrower inventory proof for placeholder retirement.
+	assertExampleRetention(t, root, opts, example, "CHANGELOG.md): planned line", "fictional-west")
+	if read(t, root, "CHANGELOG.md") == changelog || read(t, root, examplePublisherPath) != exampleFleetAfter {
+		t.Fatal("retention prevented independent conversion changes")
+	}
+}
+
+func TestEnvExampleRetentionWithReviewedChangelogArchive(t *testing.T) {
+	const example = "TESSL_TOKEN=REPLACE_ME\nREGION=fictional-west\n"
+	const name = "CHANGELOG.md"
+	const heading = "## 1.2.2 — 2026-01-08\n\n"
+	const excerpt = "The old publisher used `TESSL_TOKEN` in that release.\n"
+	const wrapper = "\n" + archiveLabel + "\n\n```text\n" + excerpt + "```\n\n"
+	for _, tc := range []struct {
+		name, original, wantBlocker string
+		reviewed                    bool
+	}{
+		{"reviewed after automatic archive", "## 1.2.3 — 2026-01-09\n\nAn old release used `tessl update`.\n\n" + heading + excerpt, "", true},
+		{"unreviewed identical wrapper", heading + wrapper, "Tessl environment access", false},
+		{"unreviewed lookalike reaches retention scan", heading + strings.ReplaceAll(wrapper, "TESSL_TOKEN", "tessl_token"), tokenSurvives, false},
+		{"ordinary comment after reviewed wrapper", heading + excerpt + "\n<!-- tessl_token -->\n", "planned line 11: " + tokenSurvives, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := exampleProducer(t, exampleFleet, example)
+			put(t, root, name, tc.original, 0o644)
+			producerGit(t, root, "add", "--", name)
+			if tc.reviewed {
+				input, err := json.Marshal(map[string][]any{"edits": {
+					map[string]any{"path": name, "sha256": strings.TrimPrefix(digest([]byte(tc.original)), "sha256:"),
+						"replace": []map[string]string{{"before": excerpt, "after": wrapper}}},
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				scratch := t.TempDir()
+				put(t, scratch, "input.json", string(input), 0o600)
+				opts.ConversionInput = filepath.Join(scratch, "input.json")
+			}
+			if tc.wantBlocker != "" {
+				refusedBeforeWrites(t, root, opts, name, tc.wantBlocker)
+				return
+			}
+			assertExampleRetention(t, root, opts, example, "reviewed historical changelog archive", "fictional-west")
+			converted := read(t, root, name)
+			if !strings.Contains(converted, "~~~text\nAn old release used `tessl update`.\n") ||
+				!strings.HasSuffix(converted, heading+wrapper) || read(t, root, examplePublisherPath) != exampleFleetAfter {
+				t.Fatal("retention did not preserve the exact reviewed archive and independent conversion changes")
+			}
+		})
+	}
+}
+
+const excludedExampleInput = ".claude/skills/.gitignore"
+
+func TestEnvExampleRetainedWithExcludedTrackedInput(t *testing.T) {
+	const marker = "fictional-example-value"
+	const example = "# Sample\r\nTESSL_TOKEN=REPLACE_ME\r\nMODE=" + marker
+	root, opts := exampleProducer(t, exampleFleet, example)
+	put(t, root, excludedExampleInput, "# Synthetic consumer ignores\n", 0o644)
+	producerGit(t, root, "add", "--force", "--", excludedExampleInput)
+	// The index is regular but the live path is not. It must not be inspected
+	// or changed, even to match its staged blob.
+	excludedPath := filepath.Join(root, excludedExampleInput)
+	if err := os.Remove(excludedPath); err != nil {
+		t.Fatal(err)
+	}
+	const target = "nonexistent-synthetic-target"
+	if err := os.Symlink(target, excludedPath); err != nil {
+		t.Fatal(err)
+	}
+
+	opts.DryRun = true
+	preview, err := Convert(opts)
+	if err != nil || preview.Wrote || !preview.DryRun || len(preview.Blockers) != 0 {
+		t.Fatalf("preview did not allow retention: wrote=%t dry=%t err=%v blockers=%+v", preview.Wrote, preview.DryRun, err, preview.Blockers)
+	}
+	assertExample(t, root, example)
+	if read(t, root, examplePublisherPath) != exampleFleet {
+		t.Fatal("preview changed the publisher")
+	}
+	absent(t, root, ReceiptPath)
+	opts.DryRun = false
+	applied, err := Convert(opts)
+	if err != nil || !applied.Wrote || !reflect.DeepEqual(preview.Changes, applied.Changes) ||
+		!reflect.DeepEqual(preview.PublishedFiles, applied.PublishedFiles) {
+		t.Fatalf("apply did not match preview: wrote=%t err=%v", applied.Wrote, err)
+	}
+	for _, report := range []Report{preview, applied} {
+		for _, change := range report.Changes {
+			if change.Path == envExample || change.Path == excludedExampleInput {
+				t.Fatal("retention unexpectedly planned a file edit")
+			}
+		}
+		for _, name := range report.PublishedFiles {
+			if name == envExample || name == excludedExampleInput {
+				t.Fatal("retention unexpectedly changed publication scope")
+			}
+		}
+		data, err := json.Marshal(report)
+		for _, output := range []string{FormatText(report), string(data)} {
+			if err != nil || !strings.Contains(output, "excluded from inspection") ||
+				!strings.Contains(output, "in .env.example unchanged") ||
+				strings.Contains(output, marker) || strings.Contains(output, "REPLACE_ME") {
+				t.Fatal("report did not communicate retention without example values")
+			}
+		}
+	}
+	assertExample(t, root, example)
+	if read(t, root, examplePublisherPath) != exampleFleetAfter {
+		t.Fatal("retention prevented the publisher replacement")
+	}
+	if link, err := os.Readlink(excludedPath); err != nil || link != target {
+		t.Fatalf("excluded path changed: %v", err)
+	}
+	absent(t, root, ".tessl-plugin/plugin.json")
+	if replay, err := Convert(opts); err != nil || !replay.Current || replay.Wrote || len(replay.Changes) != 0 {
+		t.Fatalf("retained example did not permit inert replay: current=%t wrote=%t err=%v", replay.Current, replay.Wrote, err)
+	}
+}
+
+func TestEnvExampleExclusionDoesNotHideOtherBlockers(t *testing.T) {
+	for _, tc := range []struct{ name, file, body, reason string }{
+		{"independent example blocker", envExample, "TESSL_TOKEN=\nTESSL_PATH=synthetic-other\n", "unrelated example entries"},
+		{"surviving reference", "support.yaml", "key: \"\\x54ESSL_TOKEN\"\n", tokenSurvives},
+		{"independent workflow blocker", ".github/workflows/test.yml", "jobs:\n  test:\n    env:\n      KEY: ${{ secrets.TESSL_TOKEN }}\n", "not the recognized standalone publisher"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := exampleProducer(t, exampleFleet, "TESSL_TOKEN=\n")
+			put(t, root, excludedExampleInput, "# Synthetic ignores\n", 0o644)
+			producerGit(t, root, "add", "--force", "--", excludedExampleInput)
+			if tc.body != "" {
+				put(t, root, tc.file, tc.body, 0o640)
+				producerGit(t, root, "add", "--", tc.file)
+			}
+			refusedBeforeWrites(t, root, opts, tc.file, tc.reason)
+		})
+	}
+}
+
+func TestEnvExampleUnavailableIndex(t *testing.T) {
+	const example = "TESSL_TOKEN=\n"
+	const support = "support.yaml"
+	for _, tc := range []struct {
+		name, body string
+		blocked    bool
+	}{
+		{"known reference blocks", "key: \"\\x54ESSL_TOKEN\"\n", true},
+		{"no known reference retains", "key: synthetic\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			put(t, dir, envExample, example, 0o640)
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			file := func(body string, mode uint32) fileState {
+				data := []byte(body)
+				return fileState{Content: data, Digest: digest(data), Mode: mode}
+			}
+			exampleState, supportState := file(example, 0o640), file(tc.body, 0o644)
+			plan := Plan{
+				before: tree{envExample: exampleState, support: supportState, examplePublisherPath: file(exampleFleet, 0o644)},
+				after:  tree{envExample: exampleState, support: supportState},
+			}
+			plan.change(examplePublisherPath, []byte(exampleFleetAfter), 0o644)
+			plan.retireExample(root, func([]byte) (int, bool) { return 0, true }, nil,
+				[]publisherBinding{{workflow: examplePublisherPath, job: "release", field: "secrets"}},
+				exampleHistoricalChangelog{}, func(*os.Root) ([]byte, error) {
+					return nil, errors.New("synthetic index evidence unavailable")
+				})
+			if tc.blocked {
+				blockers := plan.Report.Blockers
+				if len(blockers) != 1 || blockers[0].Path != support || blockers[0].Reason != tokenSurvives ||
+					!reflect.DeepEqual(blockers[0].Lines, []int{1}) {
+					t.Fatalf("expected a blocker at %s:1, got %+v", support, blockers)
+				}
+			} else if len(plan.Report.Blockers) != 0 || len(plan.Report.Notes) != 1 ||
+				!strings.Contains(plan.Report.Notes[0], "in .env.example unchanged") ||
+				!strings.Contains(plan.Report.Notes[0], "cannot verify the Git index") {
+				t.Fatalf("expected retention for unavailable evidence, got %+v", plan.Report)
+			}
+			if len(plan.changes) != 1 || plan.changes[0].Path != examplePublisherPath ||
+				plan.after[envExample].Digest != exampleState.Digest {
+				t.Fatal("unavailable evidence must not schedule an example change")
+			}
+		})
+	}
+}
+
+func assertExampleRetention(t *testing.T, root string, opts Options, example, reason string, hidden ...string) {
+	t.Helper()
+	examplePath := filepath.Join(root, envExample)
+	before, err := os.Stat(examplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, dry := range []bool{true, false} {
 		opts.DryRun = dry
 		report, err := Convert(opts)
-		if err == nil || report.Wrote || len(report.Blockers) != 1 ||
-			report.Blockers[0].Path != "CHANGELOG.md" || len(report.Blockers[0].Lines) != 0 ||
-			!strings.HasPrefix(report.Blockers[0].Reason, "planned line ") || !strings.HasSuffix(report.Blockers[0].Reason, inputUnknown) {
-			t.Fatalf("dry=%t: expected the planned archive to block retirement, got err=%v blockers=%+v", dry, err, report.Blockers)
+		if err != nil || report.Wrote == dry || len(report.Blockers) != 0 {
+			t.Fatalf("retention failed: dry=%t wrote=%t err=%v blockers=%+v", dry, report.Wrote, err, report.Blockers)
 		}
-		assertExample(t, root, example)
-		if read(t, root, "CHANGELOG.md") != changelog || read(t, root, examplePublisherPath) != exampleFleet {
-			t.Fatal("refusal changed the changelog or publisher")
+		for _, change := range report.Changes {
+			if change.Path == envExample {
+				t.Fatal("retention planned an example edit")
+			}
 		}
-		absent(t, root, ReceiptPath)
+		output := FormatText(report)
+		if !strings.Contains(output, "in .env.example unchanged") || !strings.Contains(output, reason) {
+			t.Fatalf("missing retention reason %q", reason)
+		}
+		for _, value := range hidden {
+			if strings.Contains(output, value) {
+				t.Fatal("retention disclosed an example value")
+			}
+		}
+		after, err := os.Stat(examplePath)
+		if err != nil || after.Mode() != before.Mode() || read(t, root, envExample) != example {
+			t.Fatalf("retention changed the example bytes or mode: %v", err)
+		}
+		if dry {
+			absent(t, root, ReceiptPath)
+		}
 	}
 }
 
@@ -213,6 +423,10 @@ func TestEnvExampleRequiresPublisherProof(t *testing.T) {
 				producerGit(t, root, "rm", "--cached", "--", examplePublisherPath)
 				wantReason = "must belong to a tracked publisher"
 			}
+			if wantPath == envExample {
+				assertExampleRetention(t, root, opts, "TESSL_TOKEN=\nOTHER=synthetic\n", wantReason)
+				return
+			}
 			refusedBeforeWrites(t, root, opts, wantPath, wantReason)
 		})
 	}
@@ -237,9 +451,14 @@ func TestEnvExampleRefusesNonCanonicalAssignments(t *testing.T) {
 		{"enclosed", "OTHER='synthetic-multiline\nTESSL_TOKEN=\n'\n", "ambiguous example syntax", "synthetic-multiline"},
 		{"other Tessl setting", "TESSL_TOKEN=\nTESSL_PATH=synthetic-other\n", "unrelated example entries", "synthetic-other"},
 		{"nonliteral remainder", "TESSL_TOKEN=\nOTHER=$synthetic_lookup\n", inputUnknown, "synthetic_lookup"},
+		{"bare mention", "# Sample\nTESSL_TOKEN\nMODE=synthetic-other\n", "cannot isolate", "synthetic-other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, opts := exampleProducer(t, exampleFleet, tc.body)
+			if tc.name == "nonliteral remainder" || tc.name == "bare mention" {
+				assertExampleRetention(t, root, opts, tc.body, tc.reason, tc.hidden)
+				return
+			}
 			refusedBeforeWrites(t, root, opts, envExample, tc.reason)
 			for _, dry := range []bool{true, false} {
 				opts.DryRun = dry
@@ -254,7 +473,7 @@ func TestEnvExampleRefusesNonCanonicalAssignments(t *testing.T) {
 	}
 }
 
-func TestEnvExampleRefusesSurvivingOrIndeterminateUse(t *testing.T) {
+func TestEnvExampleSurvivingOrIndeterminateUse(t *testing.T) {
 	for _, tc := range []struct{ name, file, content, reason string }{
 		{"workflow", ".github/workflows/test.yml", "jobs:\n  test:\n    env:\n      KEY: ${{ secrets.TESSL_TOKEN }}\n", "not the recognized standalone publisher"},
 		{"retained job", examplePublisherPath, exampleFleet + "  test:\n    runs-on: ubuntu-latest\n    env:\n      KEY: ${{ secrets.TESSL_TOKEN }}\n", "translated fleet workflow still contains"},
@@ -276,43 +495,94 @@ func TestEnvExampleRefusesSurvivingOrIndeterminateUse(t *testing.T) {
 		{"generated manifest", ".tessl-plugin/plugin.json", `{"name":"upstream/orbit","version":"1.2.3","description":"synthetic TESSL_TOKEN reference","rules":["rules/guide.md"]}`, tokenSurvives},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, opts := exampleProducer(t, exampleFleet, "TESSL_TOKEN=\n")
+			const example = "TESSL_TOKEN=\n"
+			root, opts := exampleProducer(t, exampleFleet, example)
 			put(t, root, tc.file, tc.content, 0o644)
 			producerGit(t, root, "add", "--", tc.file)
 			wantPath := tc.file
 			if tc.name == "generated manifest" {
 				wantPath = "agent-plugin.yaml"
 			}
+			if tc.reason == inputUnknown || tc.reason == tokenUnknown && !workflowYAML(tc.file) ||
+				tc.name == "opaque input" || tc.name == "tagged configuration" {
+				assertExampleRetention(t, root, opts, example, tc.reason)
+				return
+			}
 			refusedBeforeWrites(t, root, opts, wantPath, tc.reason)
-			if tc.name != "opaque input" {
-				opts.DryRun = true
-				report, _ := Convert(opts)
-				for _, blocker := range report.Blockers {
-					if blocker.Path == wantPath && (len(blocker.Lines) != 0 || strings.Contains(blocker.Reason, "planned line")) {
-						return
-					}
+			if workflowYAML(tc.file) {
+				// Reuse the same workflow without a cleanup candidate. The
+				// independent check must refuse both preview and apply.
+				withoutExample, opts := exampleProducer(t, exampleFleet, "")
+				put(t, withoutExample, tc.file, tc.content, 0o644)
+				refusedBeforeWrites(t, withoutExample, opts, wantPath, tc.reason)
+				retainedExample, opts := exampleProducer(t, exampleFleet, "# Sample\nTESSL_TOKEN\n")
+				put(t, retainedExample, tc.file, tc.content, 0o644)
+				refusedBeforeWrites(t, retainedExample, opts, wantPath, tc.reason)
+			}
+			opts.DryRun = true
+			report, _ := Convert(opts)
+			for _, blocker := range report.Blockers {
+				if blocker.Path == wantPath && (len(blocker.Lines) != 0 || strings.Contains(blocker.Reason, "planned line")) {
+					return
 				}
-				t.Fatal("no actionable location for surviving or indeterminate use")
+			}
+			t.Fatal("no actionable location for surviving or indeterminate use")
+		})
+	}
+}
+
+func TestSurvivingWorkflowReferenceWithoutExample(t *testing.T) {
+	const workflow = ".github/workflows/test.yml"
+	// Lowercase references reach the decoded-scalar check without the earlier
+	// uppercase Tessl environment classifier claiming the workflow.
+	for _, tc := range []struct{ name, content, reason string }{
+		{"direct key", "    env:\n      tessl_token: synthetic\n      OTHER: tessl_token\n", tokenSurvives},
+		{"escaped direct value", "    steps:\n      - run: \": \\x74essl_token\"\n", tokenSurvives},
+		{"earlier expression", "    env:\n      FIRST: ${{ toJSON(secrets) }}\n      tessl_token: synthetic\n", tokenUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, opts := exampleProducer(t, exampleFleet, "")
+			put(t, root, workflow, "jobs:\n  test:\n    runs-on: ubuntu-latest\n"+tc.content, 0o644)
+			producerGit(t, root, "add", "--", workflow)
+			before := treeAt(t, root)
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				report, err := Convert(opts)
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || report.Wrote {
+					t.Fatalf("dry-run=%t: expected refusal without writes, got %+v, %v", dry, report, err)
+				}
+				if blockers := report.Blockers; len(blockers) != 1 || blockers[0].Path != workflow ||
+					blockers[0].Reason != tc.reason || !reflect.DeepEqual(blockers[0].Lines, []int{5}) {
+					t.Fatalf("dry-run=%t: expected only %s:5 with reason %q, got %+v", dry, workflow, tc.reason, blockers)
+				}
+				if !matches(before, treeAt(t, root)) {
+					t.Fatalf("dry-run=%t: refusal changed source", dry)
+				}
+				absent(t, root, ReceiptPath)
 			}
 		})
 	}
 }
 
-func TestEnvExampleRefusesComputedProcessLookup(t *testing.T) {
+func TestSurvivingWorkflowReferenceWithOtherBlockedWorkflow(t *testing.T) {
+	root, opts := exampleProducer(t, exampleFleet, "")
+	const review = ".github/workflows/review.yml"
+	const test = ".github/workflows/test.yml"
+	put(t, root, review, "jobs:\n  review:\n    steps:\n      - run: tessl review\n", 0o644)
+	put(t, root, test, "jobs:\n  test:\n    env:\n      KEY: ${{ secrets.tessl_token }}\n", 0o644)
+	refusedBeforeWrites(t, root, opts, test, tokenSurvives)
+}
+
+func TestEnvExampleRetainsOnUnprovenProcessInput(t *testing.T) {
 	const script = "import os\nprint(getattr(os, 'get' + 'env')('TES' + 'SL_TOKEN'))\n"
-	const marker = "synthetic-process-marker"
+	const example = "TESSL_TOKEN=\n"
 	for _, name := range []string{"consumer.py", "consumer.txt", "consumer"} {
 		t.Run(name, func(t *testing.T) {
-			root, opts := exampleProducer(t, exampleFleet, "TESSL_TOKEN=\n")
+			root, opts := exampleProducer(t, exampleFleet, example)
 			put(t, root, name, script, 0o644)
 			producerGit(t, root, "add", "--", name)
-			cmd := exec.Command("python3", "-I", "-S", name)
-			cmd.Dir = root
-			cmd.Env = []string{"TESSL_TOKEN=" + marker}
-			if out, err := cmd.Output(); err != nil || string(out) != marker+"\n" {
-				t.Fatalf("synthetic computed lookup did not return the injected marker: %v", err)
-			}
-			refusedBeforeWrites(t, root, opts, name, inputUnknown)
+			assertExampleRetention(t, root, opts, example, inputUnknown)
 		})
 	}
 }
@@ -324,7 +594,6 @@ func TestEnvExampleRequiresCompleteTrackedInputs(t *testing.T) {
 		{"special example mode", envExample, "file mode that cannot be preserved"},
 		{"missing input", "support.txt", "tracked bytes are missing"},
 		{"staged bytes differ", "support.txt", "differ from the admitted checkout input"},
-		{"protected input", ".env.synthetic", "protected tracked path"},
 		{"no usable index", envExample, "cannot match the Git index"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -350,18 +619,16 @@ func TestEnvExampleRequiresCompleteTrackedInputs(t *testing.T) {
 				} else {
 					put(t, root, tc.path, "synthetic worktree bytes\n", 0o644)
 				}
-			case "protected input":
-				// A staged symlink with no target requires no protected-file read.
-				if err := os.Symlink("nonexistent-synthetic-target", filepath.Join(root, tc.path)); err != nil {
-					t.Fatal(err)
-				}
-				producerGit(t, root, "add", "--force", "--", tc.path)
 			case "no usable index":
 				if err := os.Remove(filepath.Join(root, ".git", "index")); err != nil {
 					t.Fatal(err)
 				}
 			}
-			refusedBeforeWrites(t, root, opts, tc.path, tc.reason)
+			if tc.name == "executable example" {
+				refusedBeforeWrites(t, root, opts, tc.path, tc.reason)
+			} else {
+				assertExampleRetention(t, root, opts, "TESSL_TOKEN=\n", tc.reason)
+			}
 		})
 	}
 }
@@ -435,12 +702,11 @@ func TestEnvExampleRefusesAlternateIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	producerGit(t, root, "add", "--force", "--", protected)
-	refusedBeforeWrites(t, root, opts, protected, "protected tracked path")
 	t.Setenv("GIT_INDEX_FILE", index)
 	if producerGit(t, root, "ls-files", "--", protected) != "" {
 		t.Fatal("alternate index must hide the protected path")
 	}
-	refusedBeforeWrites(t, root, opts, envExample, "unset GIT_INDEX_FILE")
+	assertExampleRetention(t, root, opts, "TESSL_TOKEN=\n", "unset GIT_INDEX_FILE")
 }
 
 func TestEnvExampleIndexOverrideAfterPlanningAbortsApply(t *testing.T) {
@@ -496,8 +762,12 @@ func TestEnvExampleUsesLinkedWorktreeIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	producerGit(t, root, "add", "--force", "--", protected)
-	refusedBeforeWrites(t, root, opts, protected, "protected tracked path")
+	opts.DryRun = true
+	if report, err := Convert(opts); err != nil || report.Wrote || !strings.Contains(FormatText(report), "excluded from inspection") {
+		t.Fatalf("primary checkout did not retain the example: wrote=%t err=%v", report.Wrote, err)
+	}
 	opts.PackageRoot = linked
+	opts.DryRun = false
 	if report, err := Convert(opts); err != nil || !report.Wrote {
 		t.Fatalf("linked checkout did not use its own index: wrote=%t err=%v", report.Wrote, err)
 	}
