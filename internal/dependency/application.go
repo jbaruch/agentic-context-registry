@@ -181,6 +181,10 @@ func dependencyError(err error) error {
 		return usage
 	}
 	message := diagnostic.Escape(err.Error())
+	var missingSkill *skillNotInPackageError
+	if errors.As(err, &missingSkill) {
+		return cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: "artifact_not_in_package", Message: message, Cause: err})
+	}
 	var vendorUsage *VendorUsageError
 	if errors.As(err, &vendorUsage) {
 		return &cli.Error{ExitCode: cli.ExitUsage, Code: "vendor_source_read_only", Message: message, Cause: err}
