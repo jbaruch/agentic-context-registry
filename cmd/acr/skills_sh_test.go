@@ -492,15 +492,9 @@ func TestSkillsSHSubsetCarriesRetiredOwnership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var receipt struct {
-			Version int            `json:"schema_version"`
-			Ledger  realize.Ledger `json:"ledger"`
-		}
-		if err := json.Unmarshal(data, &receipt); err != nil {
-			t.Fatal(err)
-		}
-		if receipt.Version != 2 || receipt.Ledger.SchemaVersion != 5 || realize.ValidateLedger(receipt.Ledger) != nil {
-			t.Fatalf("unexpected applied receipt: %s", data)
+		ledger, err := realize.DecodeAppliedReceipt(data)
+		if err != nil || ledger.SchemaVersion != 5 {
+			t.Fatalf("unexpected applied receipt ledger: schema %d, error %v", ledger.SchemaVersion, err)
 		}
 	}
 	before := snapshotProjectTree(t, root)

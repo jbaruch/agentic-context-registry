@@ -51,6 +51,8 @@ type StateFile struct {
 	// changes. The root is borrowed for the duration of the callback. Only the
 	// local applied receipt may use it.
 	AfterApply func(*os.Root) ([]byte, error)
+	// AppliedReceiptState uses the same deferred write with native mkdir evidence.
+	afterApplyWithDirectories func(*os.Root, []directoryBinding) ([]byte, error)
 }
 
 // StateFinalizer prepares project state from the planned ledger before apply.
@@ -311,7 +313,11 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 	}
 	seen := make(map[string]struct{}, len(files))
 	for _, state := range files {
-		if state.AfterApply != nil && state.Path != ".agents/.acr-applied.json" {
+		afterApply := state.afterApplyWithDirectories
+		if state.AfterApply != nil {
+			afterApply = func(root *os.Root, _ []directoryBinding) ([]byte, error) { return state.AfterApply(root) }
+		}
+		if afterApply != nil && state.Path != appliedReceiptPath {
 			return fmt.Errorf("deferred state content is only supported for the applied receipt")
 		}
 		if state.Path != "agents.yaml" && state.Path != ".agents/registry.lock" && state.Path != ".agents/.acr-applied.json" && state.Path != ".agents/.gitignore" {
@@ -339,13 +345,13 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 		if state.Mode == 0 || state.Mode > 0o777 {
 			return fmt.Errorf("transactional state path %q has invalid mode %04o", state.Path, state.Mode)
 		}
-		if !nativeChanges && state.AfterApply != nil {
+		if !nativeChanges && afterApply != nil {
 			if claim != nil {
 				if err := claim.verifyProject(); err != nil {
 					return err
 				}
 			}
-			state.Content, err = state.AfterApply(root)
+			state.Content, err = afterApply(root, nil)
 			if err != nil {
 				return fmt.Errorf("render realization state %q: %w", state.Path, err)
 			}
@@ -354,10 +360,10 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 					return err
 				}
 			}
-			state.AfterApply = nil
+			afterApply = nil
 		}
 		afterHash := contentHash(state.Content)
-		if state.AfterApply == nil && snapshot.exists && snapshot.hash == afterHash && uint32(snapshot.mode.Perm()) == state.Mode {
+		if afterApply == nil && snapshot.exists && snapshot.hash == afterHash && uint32(snapshot.mode.Perm()) == state.Mode {
 			if bindCleanupLock && state.Path == ".agents/registry.lock" {
 				plan.retainedCleanupLock = &cleanupLockProof{Hash: afterHash, Mode: state.Mode}
 			}
@@ -371,7 +377,7 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 			Kind: kind, Path: state.Path, BeforeHash: snapshot.hash, AfterHash: afterHash,
 			Mode: state.Mode, content: append([]byte(nil), state.Content...),
 			beforeExists: snapshot.exists, beforeMode: uint32(snapshot.mode.Perm()), stateFile: true,
-			afterApply: state.AfterApply,
+			afterApply: afterApply,
 		})
 	}
 	sort.SliceStable(plan.Operations, func(i, j int) bool {
@@ -411,12 +417,13 @@ type preparedOperation struct {
 }
 
 type rootedDirectory struct {
-	root *os.Root
-	path string
-	info os.FileInfo
+	root     *os.Root
+	path     string
+	info     os.FileInfo
+	identity directoryIdentity
 }
 
-type parentDirectoryCreator func(*os.Root, string) ([]rootedDirectory, error)
+type parentDirectoryCreator func(root *os.Root, filename string, capture bool) ([]rootedDirectory, error)
 
 func resolveOperationLocation(projectRoot, exclusionRoot *os.Root, operation Operation) (*os.Root, string, error) {
 	if !operation.GitExclusion || operation.physicalRoot == "" {
@@ -636,10 +643,14 @@ func transactionTemporaryName(directory string) (string, error) {
 }
 
 func ensureParentDirectories(root *os.Root, filename string) ([]rootedDirectory, error) {
-	return ensureParentDirectoriesWith(root, filename, root.Mkdir)
+	return ensureTransactionParents(root, filename, false)
 }
 
-func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(string, os.FileMode) error) ([]rootedDirectory, error) {
+func ensureTransactionParents(root *os.Root, filename string, capture bool) ([]rootedDirectory, error) {
+	return ensureParentDirectoriesWith(root, filename, capture, root.Mkdir)
+}
+
+func ensureParentDirectoriesWith(root *os.Root, filename string, capture bool, mkdir func(string, os.FileMode) error) ([]rootedDirectory, error) {
 	var created []rootedDirectory
 	directory := path.Dir(filename)
 	if directory == "." {
@@ -675,7 +686,6 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 			}
 			continue
 		}
-		created = append(created, rootedDirectory{root: root, path: current})
 		info, err = root.Lstat(current)
 		if err != nil {
 			return created, fmt.Errorf("inspect created parent %q: %w", current, err)
@@ -683,7 +693,16 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return created, fmt.Errorf("created parent %q changed before inspection", current)
 		}
-		created[len(created)-1].info = info
+		made := rootedDirectory{root: root, path: current, info: info}
+		if capture && eligibleDirectory(current) {
+			// Observe only after our mkdir succeeds. The name may still be
+			// replaced by a noncooperating process before observation.
+			id := inspectOwnedDirectory(root, current)
+			if device, inode, ok := filesystemIdentity(info); ok && id.Device == device && id.Inode == inode {
+				made.identity = id
+			}
+		}
+		created = append(created, made)
 	}
 	return created, nil
 }

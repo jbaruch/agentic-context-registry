@@ -319,6 +319,9 @@ func (planner *Planner) planOmitted(plan *Plan, previous Target, snapshot fileSn
 
 func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked, unmodified bool) {
 	if !snapshot.exists {
+		if previous.Ownership == OwnershipGenerated {
+			plan.absentGenerated = append(plan.absentGenerated, previous.Path)
+		}
 		return
 	}
 	if previous.Ownership == OwnershipGenerated && len(previous.Entries) == 1 && previous.Entries[0].ArtifactKind == ArtifactFile &&
