@@ -24,6 +24,8 @@ Non-executable Markdown skill files and declared rule bodies use the same parsed
 
 A leading escape and one shell assignment prefix (`NAME=` or `--flag=`) are carried through ahead of the reference; the assignment name is a bounded run, so a URL query's `?next=` never qualifies. An assignment prefix is also a place an argument may start, so `HELPER="skills/<id>/..."` and `--file='skills/<id>/...'` name the same installed helper their unquoted spellings do. Every reference outside the two supported forms is preserved unchanged rather than rewritten into a path that resolves nowhere.
 
+For a shipped Python skill file, the file renderer also recognizes one whitespace-delimited, slash-terminated package-root directory in a [proven function docstring](migration-producer.md). This boundary applies only to the canonical root. It does not add bare-root matching to the generic scanner or treat other Python string bodies as docstrings.
+
 `RebasePackageReferences` applies a whole package's references, including the legacy Tessl form, which needs an evidenced identity. `RebaseSkillReferences(content, sourceRoot, nativeRoot)` remains the original two-root entry point at its original signature, so an adapter built against boundary version `1` keeps compiling; it carries no identity and therefore never rewrites a legacy path.
 
 A rule resolves against the installed tree of the adapter that owns its instruction host — `.claude/skills` for a Claude-owned host, `.codex/skills` for a Codex-owned one, `.cursor/skills` for Cursor's own `.mdc`. When Claude and Codex share one host, every client reading it reaches the owner's tree by the same project-relative path, so the single contribution stays reachable to both without duplicating the rule body.

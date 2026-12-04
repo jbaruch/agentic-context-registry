@@ -17,8 +17,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
+	"github.com/jbaruch/agentic-context-registry/internal/pythonref"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/mod/semver"
@@ -27,20 +29,20 @@ import (
 // Plan holds a complete delta and private fingerprint-bound source evidence.
 // Apply never trusts caller-edited report fields as filesystem operations.
 type Plan struct {
-	Report              Report
-	root                string
-	rootIgnore          string
-	options             Options
-	before              tree
-	after               tree
-	changes             []Change
-	receipt             []byte
-	inputDigest         string
-	exampleIndexDigest  string
-	absentCheckoutPaths map[string]bool
-	pythonCommentFiles  map[string]bool // package-relative source files and target entrypoints
-	skillListingFromGit bool
-	upgradeFrom         int
+	Report                 Report
+	root                   string
+	rootIgnore             string
+	options                Options
+	before                 tree
+	after                  tree
+	changes                []Change
+	receipt                []byte
+	inputDigest            string
+	exampleIndexDigest     string
+	absentCheckoutPaths    map[string]bool
+	pythonDescriptiveFiles map[string]bool // package-relative source files and target entrypoints
+	skillListingFromGit    bool
+	upgradeFrom            int
 }
 
 const currentReceiptVersion = 4
@@ -579,32 +581,32 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			}
 			checkoutIgnore := relative == ".gitignore" && checkoutData
 			pyright := relative == "pyrightconfig.json" && checkoutData
-			var checked []sourceSpan
+			var checked, controls []sourceSpan
 			var quoted []pythonQuotedSpan
 			var edits []operandEdit
 			var cookie pythonEncoding
 			var structuredProblem *sourceProblem
 			covered := true
-			unsupportedInterpreter := path.Ext(name) == ".py" && !hasSupportedPythonInterpreter(content)
+			unsupportedInterpreter := path.Ext(name) == ".py" && !pythonref.SupportedInterpreter(content)
 			if pyright {
 				edits, checked, structuredProblem = directories.pyrightSelectors(content, roots)
 			} else if python && !unsupportedInterpreter {
 				cookie = activePythonEncoding(content)
-				edits, quoted, structuredProblem, covered = directories.pythonDirectories(content, files, inlineFiles, fixture, cookie)
+				edits, quoted, controls, structuredProblem, covered = directories.pythonDirectories(content, files, inlineFiles, fixture, !rule, cookie)
 				if !fixture && !covered {
-					// Unproven source grants no comment edit. Keep the existing
+					// Unproven source grants no descriptive edit. Keep the existing
 					// checks for ordinary Python files without requiring fixture coverage.
 					structuredProblem, covered = nil, true
 				}
 				for _, edit := range edits {
 					checked = append(checked, edit.span)
-					if edit.comment {
-						if plan.pythonCommentFiles == nil {
-							plan.pythonCommentFiles = make(map[string]bool)
+					if edit.comment || edit.docstring {
+						if plan.pythonDescriptiveFiles == nil {
+							plan.pythonDescriptiveFiles = make(map[string]bool)
 						}
-						plan.pythonCommentFiles[relative] = true
+						plan.pythonDescriptiveFiles[relative] = true
 						entrypoint := path.Join(edit.skillRoot, "SKILL.md")
-						plan.pythonCommentFiles[strings.TrimPrefix(entrypoint, selected+"/")] = true
+						plan.pythonDescriptiveFiles[strings.TrimPrefix(entrypoint, selected+"/")] = true
 					}
 				}
 			}
@@ -644,7 +646,8 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				return packageref.RewriteFiles(data, files, roots)
 			}
 			if python && !unsupportedInterpreter && (len(edits) != 0 || len(quoted) != 0 || cookie.end != 0) {
-				next, problem := directories.rewritePythonDirectories(content, edits, quoted, cookie.sourceSpan, files, roots)
+				file := adapter.PackageFile{Path: name, Content: content, Mode: fs.FileMode(state.Mode)}
+				next, problem := directories.rewritePythonDirectories(file, edits, quoted, controls, cookie.sourceSpan, files, roots)
 				if problem != nil {
 					problem.shift(len(header))
 					problems = append(problems, problem)

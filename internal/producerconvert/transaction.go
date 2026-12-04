@@ -401,29 +401,29 @@ func (p Plan) verifyCheckoutProofs(root *os.Root, current tree) error {
 			return refuse("source_changed", name, "descriptive directory operand is no longer provably unique in the checkout; rerun the dry-run")
 		}
 	}
-	if err := p.verifyPythonCommentPublication(root); err != nil {
+	if err := p.verifyPythonDescriptivePublication(root); err != nil {
 		return err
 	}
 	return p.verifyExampleIndex(root)
 }
 
-func (p Plan) verifyPythonCommentPublication(root *os.Root) error {
-	if len(p.pythonCommentFiles) == 0 {
+func (p Plan) verifyPythonDescriptivePublication(root *os.Root) error {
+	if len(p.pythonDescriptiveFiles) == 0 {
 		return nil
 	}
 	selected := p.options.PackageRoot
 	packageRoot := filepath.Join(root.Name(), filepath.FromSlash(selected))
-	paths := slices.Sorted(maps.Keys(p.pythonCommentFiles))
+	paths := slices.Sorted(maps.Keys(p.pythonDescriptiveFiles))
 	visible, fromGit, err := publishableSkillFiles(context.Background(), packageRoot, paths)
 	if err != nil {
 		return err
 	}
 	if p.skillListingFromGit && !fromGit {
-		return refuse("source_changed", selected, "Git publication evidence for Python comments is no longer available; rerun the dry-run")
+		return refuse("source_changed", selected, "Git publication evidence for descriptive Python references is no longer available; rerun the dry-run")
 	}
 	for _, name := range paths {
 		if _, ok := slices.BinarySearch(visible, name); !ok {
-			return refuse("source_changed", path.Join(selected, name), "Python comment publication input is no longer visible to Git; rerun the dry-run")
+			return refuse("source_changed", path.Join(selected, name), "descriptive Python reference publication input is no longer visible to Git; rerun the dry-run")
 		}
 	}
 	return nil
