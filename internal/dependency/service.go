@@ -257,8 +257,8 @@ func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool)
 	return service.reconcile(ctx, root, dryRun, nil)
 }
 
-// ReconcileForFreshness gives skills-sh replay and native validation the same
-// state-file transaction as the proposed lock, including when only ownership remains.
+// ReconcileForFreshness gives npm and skills-sh replay and native validation
+// the same state-file transaction as the proposed lock.
 func (service *Service) ReconcileForFreshness(ctx context.Context, root string, apply func(*os.Root, State, []realize.StateFile) error) (ChangeResult, error) {
 	return service.reconcile(ctx, root, false, apply)
 }
@@ -285,7 +285,9 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
-	if apply != nil && (state.Project.SchemaVersion == SkillsSHProjectSchemaVersion || state.Lock.SchemaVersion == SkillsSHLockSchemaVersion) {
+	// The lock schema also covers retained ownership after a source is removed.
+	if apply != nil && (state.Project.SchemaVersion == NPMProjectSchemaVersion || state.Lock.SchemaVersion == NPMLockSchemaVersion ||
+		state.Project.SchemaVersion == SkillsSHProjectSchemaVersion || state.Lock.SchemaVersion == SkillsSHLockSchemaVersion) {
 		if err := apply(project, state, beforeFiles); err != nil {
 			return ChangeResult{}, err
 		}
