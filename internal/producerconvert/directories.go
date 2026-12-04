@@ -156,26 +156,56 @@ func spliceOperands(data []byte, edits []operandEdit) ([]byte, []packageref.Mark
 	return out.Bytes(), ranges
 }
 
-func rewriteFixtureDirectories(data []byte, edits []operandEdit, files map[string]string, roots []string) ([]byte, *sourceProblem) {
+func (r directoryReferences) rewriteFixtureDirectories(data []byte, edits []operandEdit, quoted []pythonQuotedSpan, files map[string]string, roots []string) ([]byte, *sourceProblem) {
 	var opaque []packageref.MarkdownRange
 	for _, edit := range edits {
 		opaque = append(opaque, packageref.MarkdownRange{Start: edit.span.start, End: edit.span.end, Kind: packageref.MarkdownOpaque})
 	}
-	exact, err := packageref.RewriteMarkdownFiles(data, files, roots, opaque, nil)
+	for _, quote := range quoted {
+		for _, span := range quote.replacements {
+			opaque = append(opaque, packageref.MarkdownRange{Start: span.start, End: span.end, Kind: packageref.MarkdownOpaque})
+		}
+	}
+	sort.Slice(opaque, func(i, j int) bool { return opaque[i].Start < opaque[j].Start })
+	exact, fallback, err := packageref.RewriteShippedMarkdownFiles(data, files, roots, opaque, nil)
 	if err != nil {
 		return nil, referenceProblem(err, 0)
 	}
-	revised, opaque := spliceOperands(data, edits)
-	if bytes.Equal(data, exact) {
-		return revised, nil
+	var problem *sourceProblem
+	for _, operand := range fallback {
+		// A quote inside another string can look like a fresh token to
+		// the generic scanner. Require the complete proven Python literal.
+		span := sourceSpan{operand.SourceStart, operand.SourceEnd}
+		n := sort.Search(len(quoted), func(i int) bool { return quoted[i].end > span.start })
+		if n == len(quoted) || quoted[n].start >= span.end || quoted[n].literal == span {
+			continue
+		}
+		reason := "owned reference is not a whole Python literal in a proven scope"
+		if quoted[n].triple {
+			reason = "owned reference in a multiline Python string is not a fixture assignment"
+		}
+		problem = addDirectoryProblem(problem, reason, span)
 	}
-	// Exact-file edits may change the length of preceding lines. Repeat the
-	// scan on the revised image rather than applying stale source offsets.
-	next, err := packageref.RewriteMarkdownFiles(revised, files, roots, opaque, nil)
-	if err != nil {
-		return nil, directoryProblem("fixture rewrite changes the surrounding reference boundaries", edits[0].span)
+	if problem != nil {
+		return nil, problem
 	}
-	return next, nil
+	// Translate the proven operand bounds through exact-file rewrites without
+	// rescanning the changed source for diagnostics.
+	shifted := slices.Clone(edits)
+	for i, edit := range shifted {
+		n := sort.Search(len(fallback), func(j int) bool { return fallback[j].SourceEnd > edit.span.start })
+		if n > 0 {
+			delta := fallback[n-1].OutputEnd - fallback[n-1].SourceEnd
+			shifted[i].span = sourceSpan{edit.span.start + delta, edit.span.end + delta}
+		}
+	}
+	revised, bounds := spliceOperands(exact, shifted)
+	for _, i := range r.unrebasedOperands(revised, edits, bounds, 0, packageref.RebasePackageReferences) {
+		span := edits[i].span
+		span.end = min(span.end, pythonLineEnd(string(data), span.start))
+		problem = addDirectoryProblem(problem, "fixture assignment does not have a native rebasing boundary", span)
+	}
+	return revised, problem
 }
 
 func directoryProblem(reason string, span sourceSpan) *sourceProblem {
@@ -623,13 +653,6 @@ func jsonASCIIEnd(raw []byte, count int) int {
 	return i
 }
 
-var pythonAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*`)
-
-const pythonQuotedString = `"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'`
-
-var pythonString = regexp.MustCompile(`^(` + pythonQuotedString + `)[ \t]*(?:#.*)?$`)
-var pythonExpressionTokens = regexp.MustCompile(pythonQuotedString + `|#[^\r\n]*`)
-
 // Decode only simple escapes and bounded numeric escapes in an ordinary
 // single-line Python string. This is for refusal, never for rewriting. Do not
 // evaluate expressions, interpret prefixes, or resolve Unicode names.
@@ -678,84 +701,6 @@ func decodePythonString(body string) (string, bool) {
 		decoded.WriteRune(rune(code))
 		body = tail[digits:]
 	}
-}
-
-// Only the leading block of top-level, single-line literal assignments is
-// proven. An unknown statement ends the proof rather than guessing whether a
-// later line is inside a string, continuation or computed expression.
-func (r directoryReferences) fixtureDirectories(data []byte, exact map[string]string) (edits []operandEdit, problem *sourceProblem) {
-	if standaloneCR(data) >= 0 {
-		return nil, nil
-	}
-	lineStart := 0
-	for raw := range bytes.SplitSeq(data, []byte("\n")) {
-		offset := lineStart
-		lineStart += len(raw) + 1
-		line := bytes.TrimSuffix(raw, []byte("\r"))
-		trimmed := bytes.TrimLeft(line, " \t")
-		if len(trimmed) == 0 || trimmed[0] == '#' {
-			continue
-		}
-		head := pythonAssignment.FindIndex(line)
-		if head == nil {
-			break
-		}
-		rhs := line[head[1]:]
-		match := pythonString.FindSubmatchIndex(rhs)
-		if match == nil {
-			// Do not transform prefixed, concatenated, or computed strings,
-			// including a foreign mount the exact-file scanner does not own.
-			for _, token := range pythonExpressionTokens.FindAllIndex(rhs, -1) {
-				if rhs[token[0]] == '#' {
-					break
-				}
-				value := string(rhs[token[0]+1 : token[1]-1])
-				if namesLegacyMount(value) && exact[value] == "" {
-					start := offset + head[1] + token[0]
-					end := offset + head[1] + token[1]
-					problem = addDirectoryProblem(problem, "Tessl fixture mount is not a complete supported quoted assignment", sourceSpan{start, end})
-					break
-				}
-			}
-			break
-		}
-		start, end := match[2]+1, match[3]-1
-		value := string(rhs[start:end])
-		span := sourceSpan{offset + head[1] + start, offset + head[1] + end}
-		if strings.ContainsRune(value, '\\') {
-			decoded, ok := decodePythonString(value)
-			if namesLegacyMount(value) || (ok && namesLegacyMount(decoded)) {
-				problem = addDirectoryProblem(problem, "escaped Tessl fixture mount requires review before rewriting", span)
-			}
-			// The complete token proves the next line's boundary even when
-			// its value cannot be decoded. This operand never gets an edit.
-			continue
-		}
-		if !namesLegacyMount(value) || exact[value] != "" {
-			continue
-		}
-		local := strings.TrimPrefix(value, "./")
-		stem := strings.TrimSuffix(local, "/")
-		relative, skillRoot, reason := r.resolve(stem)
-		if reason != "" {
-			problem = addDirectoryProblem(problem, reason, span)
-			continue
-		}
-		target := path.Join(r.selected, relative)
-		if relative == skillRoot || strings.HasSuffix(local, "/") {
-			target += "/"
-		}
-		if !literalDirectory(strings.TrimSuffix(target, "/")) {
-			problem = addDirectoryProblem(problem, "fixture destination cannot be represented as a supported static path", span)
-			continue
-		}
-		edits = append(edits, operandEdit{span: span, value: target, skillRoot: path.Join(r.selected, skillRoot)})
-	}
-	revised, bounds := spliceOperands(data, edits)
-	for _, i := range r.unrebasedOperands(revised, edits, bounds, 0, packageref.RebasePackageReferences) {
-		problem = addDirectoryProblem(problem, "fixture assignment does not have a native rebasing boundary", edits[i].span)
-	}
-	return edits, problem
 }
 
 // Equal-length witnesses preserve the operand offsets even when other native
