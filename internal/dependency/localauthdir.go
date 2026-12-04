@@ -187,7 +187,7 @@ func writeAuthorizationWithStageHook(directory *localAuthorizationDirectory, nam
 	}
 	stagedInfo, statErr := file.Stat()
 	if statErr != nil {
-		return fmt.Errorf("authorization staging file %q left untouched because its identity could not be verified: %w",
+		return fmt.Errorf("authorization staging file %q left untouched because its identity could not be verified (inspect the ACR state directory before retrying): %w",
 			temporary, errors.Join(statErr, file.Close()))
 	}
 	preserveStaging := false
