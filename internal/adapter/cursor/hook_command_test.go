@@ -43,8 +43,8 @@ func TestTranslatedHookCommands(t *testing.T) {
 			}
 			packageRoot := t.TempDir()
 			hookPath := "hooks/hook 'quote' $literal.sh"
-			args := []string{"", "two words", "one'quote", "$literal", "`literal`", "back\\slash", "semi;colon"}
-			body := "#!/usr/bin/env bash\nset -euo pipefail\ncat >\"$CLAUDE_PROJECT_DIR/input\"\nprintf '%s' \"$CLAUDE_PROJECT_DIR\" >\"$CLAUDE_PROJECT_DIR/root\"\npwd -P >\"$CLAUDE_PROJECT_DIR/cwd\"\nprintf '%s\\n' \"$@\" >\"$CLAUDE_PROJECT_DIR/args\"\nprintf '%s' " + adapter.ShellQuote(tc.reply) + "\n"
+			args := []string{"", "two words", "one'quote", "$literal", "`literal`", "back\\slash", "semi;colon", "~", "~/literal", "#literal", "after-hash"}
+			body := "#!/usr/bin/env bash\nset -euo pipefail\ncat >\"$CLAUDE_PROJECT_DIR/input\"\nprintf '%s' \"$CLAUDE_PROJECT_DIR\" >\"$CLAUDE_PROJECT_DIR/root\"\npwd -P >\"$CLAUDE_PROJECT_DIR/cwd\"\nprintf '%s\\0' \"$@\" >\"$CLAUDE_PROJECT_DIR/args\"\nprintf '%s' " + adapter.ShellQuote(tc.reply) + "\n"
 			if tc.code == 2 {
 				body += "printf R >&2\nexit 2\n"
 			}
@@ -98,8 +98,8 @@ func TestTranslatedHookCommands(t *testing.T) {
 			if got := strings.TrimSpace(string(readProjectFile(t, root, "cwd"))); got != physical {
 				t.Fatalf("cwd = %q, want %q", got, physical)
 			}
-			if got := string(readProjectFile(t, root, "args")); got != strings.Join(args, "\n")+"\n" {
-				t.Fatalf("argv = %q, want %q", got, args)
+			if got, want := string(readProjectFile(t, root, "args")), strings.Join(args, "\x00")+"\x00"; got != want {
+				t.Fatalf("NUL-delimited argv = %q, want %q", got, want)
 			}
 			var input map[string]any
 			if err := json.Unmarshal(readProjectFile(t, root, "input"), &input); err != nil {
