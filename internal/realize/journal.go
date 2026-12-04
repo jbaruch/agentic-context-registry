@@ -417,19 +417,6 @@ func ClaimRootStateMutation(root *os.Root) (func() error, error) {
 	return release, nil
 }
 
-// ClaimStateMutation holds the journal slot for a state write that must
-// refuse any pending transaction. The caller already holds the project claim.
-func (project *ProjectClaim) ClaimStateMutation() (func() error, error) {
-	claim, err := project.claimJournal(nil)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
-		return nil, errors.Join(err, claim.Close())
-	}
-	return claim.Close, nil
-}
-
 func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
 	project, err := os.OpenRoot(projectDirectory)
 	if errors.Is(err, fs.ErrNotExist) {

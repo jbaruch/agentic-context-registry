@@ -320,17 +320,6 @@ func ApplyVendorTreeRemovals(projectDirectory string, plans []VendorTreeRemovalP
 	return applyVendorTreeRemovalsWithHooks(projectDirectory, plans, FileTransactionHooks{})
 }
 
-// ApplyRootVendorTreeRemoval applies an uninstall follow-up in the exact
-// opened checkout. A new pending journal belongs to its own invocation.
-func ApplyRootVendorTreeRemoval(ctx context.Context, root *os.Root, plan VendorTreeRemovalPlan) (err error) {
-	project, err := ClaimRootProject(root)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, project.Close()) }()
-	return applyVendorTreeRemovalsClaimed(ctx, project, []VendorTreeRemovalPlan{plan}, FileTransactionHooks{}, false)
-}
-
 func applyVendorTreeRemovalWithHooks(projectDirectory string, plan VendorTreeRemovalPlan, hooks FileTransactionHooks) error {
 	return applyVendorTreeRemovalsWithHooks(projectDirectory, []VendorTreeRemovalPlan{plan}, hooks)
 }

@@ -76,13 +76,6 @@ func WriteRootStateFrom(project *os.Root, before []realize.StateFile, state Stat
 	})
 }
 
-// WriteClaimedRootStateFrom compares the exact state images and refuses even
-// a disjoint pending journal. Use it when a state write belongs to a vendor
-// transition rather than a standalone state-only operation.
-func WriteClaimedRootStateFrom(project *realize.ProjectClaim, before []realize.StateFile, state State) ([]realize.StateFile, error) {
-	return writeClaimedStateFrom(project.Root(), before, state, project.ClaimStateMutation)
-}
-
 func writeClaimedStateFrom(project *os.Root, before []realize.StateFile, state State, claim func() (func() error, error)) (_ []realize.StateFile, err error) {
 	files, err := prepareStateWrites(before, state)
 	if err != nil {
