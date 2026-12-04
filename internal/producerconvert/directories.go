@@ -128,12 +128,21 @@ func pyrightLiteralDirectory(value string) bool {
 
 // Split before the first glob component, leaving the suffix opaque to the
 // lookup. Pyright, not the conversion inventory, evaluates the pattern.
-func directoryStem(value string) (stem string, valid bool) {
+func directoryStem(value string, allowSpacedGlobStem bool) (stem string, valid bool) {
 	literal := strings.TrimSuffix(value, "/")
 	if at := strings.IndexAny(value, "*?"); at >= 0 {
 		slash := strings.LastIndexByte(value[:at], '/')
-		if slash < 0 || !pyrightGlobPath.MatchString(literal) || !fs.ValidPath(literal) || checkoutGlobParts(literal) == nil {
+		if slash < 0 || !fs.ValidPath(literal) || checkoutGlobParts(literal) == nil {
 			return "", false
+		}
+		if !pyrightGlobPath.MatchString(literal) {
+			// Only an owned literal stem can contain spaces, and only before
+			// a recursive glob. The suffix still uses the original alphabet.
+			suffix := literal[slash+1:]
+			first, _, _ := strings.Cut(suffix, "/")
+			if !allowSpacedGlobStem || first != "**" || !pyrightGlobPath.MatchString(suffix) {
+				return "", false
+			}
 		}
 		literal = value[:slash]
 	}
@@ -321,7 +330,7 @@ func (r directoryReferences) pyrightSelectors(data []byte, roots []string) (edit
 			entry, _ := token.ReadToken()
 			value := entry.String()
 			local := strings.TrimPrefix(value, "./")
-			stem, validStem := directoryStem(local)
+			stem, validStem := directoryStem(local, strings.HasPrefix(local, r.installed))
 			literalMount := namesLegacyMount(value)
 			if literalMount || namesLegacyMountGlob(value) {
 				reason := "Tessl " + field + " glob may select a mount without naming its exact installation path"

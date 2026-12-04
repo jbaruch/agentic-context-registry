@@ -57,15 +57,17 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			const spacedDirectory = "skills/alpha/bin tools"
 			reverify2Put(t, source, spacedDirectory+"/run.py", "print('spaced directory fixture')\n", 0o644)
 			const spacedSelector = `"./` + directoryMount + `/` + spacedDirectory + `"`
+			const spacedGlobSelector = `"./` + directoryMount + `/` + spacedDirectory + `/**/*.py"`
 			const config = "{\r\n  \"include\" : [\"skills/alpha/bin\", \"skills/alphabet/**\", \"skills/tessl-helper/**\",\r\n" +
 				`    "./.tessl/plugins/legacy/orbit/skills/alpha/", "\u002etessl\/plugins/legacy/orbit/skills\/alpha/bin/\u002a\u002a/*.py",` + "\r\n" +
-				"    " + spacedSelector + ",\r\n" +
+				"    " + spacedSelector + ", " + spacedGlobSelector + ",\r\n" +
 				`    "https://example.org/.tessl*/plugins/foreign/orbit/**"],` +
 				"\r\n  \"exclude\" : [\"./" + directoryMount + "/skills/alpha/bin/**/gen?.py\"],\r\n" +
 				"  \"ignore\": [\"\\u002etessl\\/plugins/legacy\\/orbit/skills\\/alpha/bin/**/gen\\u003f.py\"],\r\n" +
-				"  \"str\\u0069ct\": [\"\\u002e\\/.tessl/plugins/legacy/orbit\\/skills/alpha/bin/\\u002a\\u002a/*.py\"],\r\n" +
+				"  \"str\\u0069ct\": [\"\\u002e\\/.tessl/plugins/legacy/orbit\\/skills/alpha/bin\\u0020tools/\\u002a\\u002a/*.py\"],\r\n" +
 				"  \"pythonVersion\" : \"3.12\", \"comment\": \"https://example.org/" + directoryMount + "\"\r\n}\r\n"
 			wantConfig := strings.Replace(config, spacedSelector, `"./`+spacedDirectory+`"`, 1)
+			wantConfig = strings.Replace(wantConfig, spacedGlobSelector, `"./`+spacedDirectory+`/**/*.py"`, 1)
 			wantConfig = strings.Replace(wantConfig, "./"+directoryMount+"/", "./", 1)
 			wantConfig = strings.Replace(wantConfig, `\u002etessl\/plugins/legacy/orbit/`, "", 1)
 			wantConfig = strings.Replace(wantConfig, "./"+directoryMount+"/", "./", 1)
@@ -295,6 +297,9 @@ func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
 		{"package-root", fixture, `mount = "` + directoryMount + `"`, "no single skill destination", 1},
 		{"empty", config, `{"include":["` + directoryMount + `/skills/alpha/empty"]}`, "published content", 1},
 		{"missing-include-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin missing"]}`, "published content", 1},
+		{"missing-include-recursive-glob-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin missing/**/*.py"]}`, "published content", 1},
+		{"nonrecursive-include-glob-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin tools/*.py"]}`, "supported glob suffix", 1},
+		{"include-space-in-glob-suffix", config, `{"include":["./` + directoryMount + `/skills/alpha/bin tools/**/gen files/*.py"]}`, "supported glob suffix", 1},
 		{"not-a-directory", config, `{"include":["` + directoryMount + `/skills/alpha/bin/run.py"]}`, "single skill directory", 1},
 		{"traversal", config, `{"include":["` + directoryMount + `/skills/alpha/bin/../**"]}`, "supported glob suffix", 1},
 		{"dynamic-config", config, `{"include":["` + directoryMount + `/skills/alpha/${SECRET_SAMPLE}"]}`, "static directory", 1},
