@@ -4,7 +4,7 @@ ACR separates requested policy from immutable resolution. Project authors declar
 
 ## Project declarations
 
-`agents.yaml` uses schema version 2 for ordinary GitHub dependencies. An omitted version on `acr install github:owner/plugin` and an explicit `@latest` both persist `requested: latest`:
+`agents.yaml` uses schema version 2 for ordinary GitHub dependencies. An omitted version on `acr install owner/plugin` and an explicit `@latest` both persist `requested: latest`. The shorthand applies only to CLI dependency arguments. `agents.yaml` and `.agents/registry.lock` still require the canonical `github:owner/plugin` source.
 
 ```yaml
 schemaVersion: 2

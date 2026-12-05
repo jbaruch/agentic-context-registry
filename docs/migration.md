@@ -54,6 +54,8 @@ The pure inventory service opens the project through `adapter.NewRootSnapshot`, 
 
 Mappings use strict precedence: a repeatable `--map` wins over `--mapping-file`, which wins over an explicit repository in the Tessl plugin manifest. ACR never derives a repository from the Tessl package name. Within one tier, identical duplicates collapse and contradictory duplicates fail before any write.
 
+Both `--map` and `--mapping-file` require an explicit `github:owner/repository` target without a plugin selector. The dependency commands' `owner/repository` shorthand does not apply to migration mappings.
+
 ```yaml
 schemaVersion: 1
 packages:

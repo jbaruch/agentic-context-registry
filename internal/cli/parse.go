@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -272,7 +273,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		invocation.Downgrade = flags.downgrade
 	case CommandUpdate, CommandResume, CommandUninstall:
 		if len(positionals) != 0 {
-			invocation.Source = positionals[0]
+			invocation.Source = defaultDependencySource(positionals[0])
 		}
 	case CommandReconcileExclusion:
 		invocation.ExclusionFenceHash = positionals[0]
@@ -758,6 +759,17 @@ func parseFreshness(value string) (FreshnessPolicy, error) {
 	}
 }
 
+var unqualifiedGitHubSource = regexp.MustCompile(`^` + packageref.GitHubRepositoryPattern + `(?:#` + packageref.GitHubPluginSlugPattern + `)?$`)
+
+// defaultDependencySource expands only CLI dependency operands. Stored sources
+// and migration mappings must still supply their explicit scheme.
+func defaultDependencySource(source string) string {
+	if unqualifiedGitHubSource.MatchString(source) {
+		return "github:" + source
+	}
+	return source
+}
+
 func parseInstallSource(value string) (string, string, error) {
 	if value == "" {
 		return "", "", usageError("install source must not be empty; provide SOURCE or omit SOURCE to reconcile declared dependencies")
@@ -767,7 +779,7 @@ func parseInstallSource(value string) (string, string, error) {
 	}
 	separator := strings.LastIndex(value, "@")
 	if separator < 0 {
-		return value, "latest", nil
+		return defaultDependencySource(value), "latest", nil
 	}
 	if separator == 0 || separator == len(value)-1 {
 		return "", "", usageError("install source must use SOURCE@VERSION with non-empty values")
@@ -779,7 +791,7 @@ func parseInstallSource(value string) (string, string, error) {
 	if strings.HasPrefix(source, "tessl:") && requested != "latest" && !packageref.TesslVersion.MatchString(requested) {
 		return "", "", usageError("Tessl requires latest or an exact semantic version, for example tessl:workspace/package@1.2.3")
 	}
-	return source, requested, nil
+	return defaultDependencySource(source), requested, nil
 }
 
 func commandFor(value string) (Command, bool) {

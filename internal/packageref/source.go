@@ -2,6 +2,12 @@ package packageref
 
 import "regexp"
 
+// GitHubRepositoryPattern matches the owner and repository of a canonical GitHub source.
+const GitHubRepositoryPattern = `([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)`
+
+// GitHubPluginSlugPattern matches the selector after # in a GitHub source.
+const GitHubPluginSlugPattern = `[a-z][a-z0-9]*(?:-[a-z0-9]+)*`
+
 // SkillsSHSourcePattern selects one skill within a canonical GitHub repository.
 const SkillsSHSourcePattern = `skills-sh:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)#([a-z][a-z0-9]*(?:-[a-z0-9]+)*)`
 

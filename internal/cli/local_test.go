@@ -13,6 +13,7 @@ import (
 func TestParseLocalInstallPaths(t *testing.T) {
 	for _, test := range []struct{ argument, path string }{
 		{".", "."}, {"./", "."}, {"..", ".."}, {"../p", "../p"}, {"./p", "p"}, {"/absolute/p", "/absolute/p"}, {"file:.", "."}, {"file:p", "p"}, {"file:./p", "p"}, {"./p@v1", "p@v1"},
+		{"./owner/plugin", "owner/plugin"}, {"file:owner/plugin@v1", "owner/plugin@v1"},
 	} {
 		invocation, _, err := parseInvocation(CommandInstall, []string{test.argument, "--project", "/selected"})
 		if err != nil || invocation.LocalPath != test.path || invocation.Source != "" || invocation.Reconcile {
@@ -33,10 +34,37 @@ func TestParseLocalInstallPaths(t *testing.T) {
 }
 
 func TestInstallSourceVersionCanContainHash(t *testing.T) {
-	for _, source := range []string{"github:owner/repo", "github:owner/repo#plugin"} {
-		invocation, _, err := parseInvocation(CommandInstall, []string{source + "@release#marker"})
-		if err != nil || invocation.Source != source || invocation.RequestedVersion != "release#marker" {
-			t.Fatalf("install parsing for %s = %+v, %v", source, invocation, err)
+	for _, test := range []struct{ source, want string }{
+		{"github:owner/repo", "github:owner/repo"},
+		{"owner/repo", "github:owner/repo"},
+		{"github:owner/repo#plugin", "github:owner/repo#plugin"},
+		{"owner/repo#plugin", "github:owner/repo#plugin"},
+	} {
+		invocation, _, err := parseInvocation(CommandInstall, []string{test.source + "@release#marker"})
+		if err != nil || invocation.Source != test.want || invocation.RequestedVersion != "release#marker" {
+			t.Fatalf("install parsing for %s = %+v, %v", test.source, invocation, err)
+		}
+	}
+}
+
+func TestDependencyCommandSourceDefault(t *testing.T) {
+	for _, command := range []Command{CommandInstall, CommandUpdate, CommandResume, CommandUninstall} {
+		for _, test := range []struct{ operand, source string }{
+			{"owner/repo", "github:owner/repo"},
+			{"owner/repo.name#plugin-2", "github:owner/repo.name#plugin-2"},
+			{"github:owner/repo", "github:owner/repo"},
+			{"npm:owner/repo", "npm:owner/repo"},
+			{"tessl:owner/repo", "tessl:owner/repo"},
+			{"skills-sh:owner/repo#plugin", "skills-sh:owner/repo#plugin"},
+			{"vendor:owner/repo", "vendor:owner/repo"},
+			{"Owner/repo", "Owner/repo"},
+			{"owner/repo/path", "owner/repo/path"},
+			{"owner/repo#bad_slug", "owner/repo#bad_slug"},
+		} {
+			invocation, _, err := parseInvocation(command, []string{test.operand})
+			if err != nil || invocation.Source != test.source || invocation.LocalPath != "" {
+				t.Fatalf("%s %s = %+v, %v; want source %s", command, test.operand, invocation, err, test.source)
+			}
 		}
 	}
 }
@@ -59,7 +87,7 @@ func TestInstallSourceHintBoundary(t *testing.T) {
 		{"wrapped", []string{"install", "another-plugin"}, fmt.Errorf("resolve: %w", rejectedLocalHintSource("another-plugin")), "another-plugin", true},
 		{"github", []string{"install", "github:owner/plugin"}, rejectedLocalHintSource("github:owner/plugin"), "github:owner/plugin", false},
 		{"malformed-github", []string{"install", "github:Owner/plugin"}, rejectedLocalHintSource("github:Owner/plugin"), "github:Owner/plugin", false},
-		{"slash", []string{"install", "owner/plugin"}, rejectedLocalHintSource("owner/plugin"), "owner/plugin", false},
+		{"slash", []string{"install", "owner/path/plugin"}, rejectedLocalHintSource("owner/path/plugin"), "owner/path/plugin", false},
 		{"backslash", []string{"install", `owner\plugin`}, rejectedLocalHintSource(`owner\plugin`), `owner\plugin`, false},
 		{"other-source", []string{"install", "another-plugin"}, rejectedLocalHintSource("sibling"), "another-plugin", false},
 		{"unrelated-error", []string{"install", "another-plugin"}, errors.New("read project state"), "another-plugin", false},
