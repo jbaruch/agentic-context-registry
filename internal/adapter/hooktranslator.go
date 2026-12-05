@@ -83,7 +83,10 @@ var HookTranslatorOwner = OwnerRef{
 func HookFailureCommand(agent string, event manifest.HookEvent, message string) string {
 	command := "printf '%s\\n' " + ShellQuote(message) + " >&2\n"
 	reply := map[string]any{}
-	if agent == "antigravity" || agent == "grok" {
+	if agent == "grok" && event == manifest.HookUserPromptSubmit {
+		reply["decision"] = "block"
+		reply["reason"] = message
+	} else if agent == "antigravity" || agent == "grok" {
 		if event == manifest.HookPreToolUse {
 			reply["decision"] = "deny"
 			reply["reason"] = message

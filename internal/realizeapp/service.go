@@ -22,7 +22,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -418,6 +417,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	snapshot := adapter.SnapshotFromRoot(root)
 	var intents []realize.Intent
 	var notices []adapter.Notice
+	grokHookLayout := false
 	if removal != nil && removal.vendor != nil && mode == realize.ModeApply {
 		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
@@ -450,6 +450,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if found {
 				native.GitPrefix = &prefix
 				adapters[i] = native
+				grokHookLayout = true
 			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
@@ -495,9 +496,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")
 	if selectedAntigravity && len(notices) > 0 {
-		// Grok also skips the prompt and session-end events Antigravity skips.
 		deliversHooks := func(id string) bool { return id != "antigravity" && id != "grok" }
-		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return !deliversHooks(id) })
+		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool {
+			return !deliversHooks(id) && !(id == "grok" && grokHookLayout)
+		})
 		var recovery string
 		switch {
 		case len(activeCompanions) > 0:
@@ -814,7 +816,7 @@ func grokSkillTrees(agents []string, sharedSkills bool) []string {
 func hasGrokPackageEvent(packages []adapter.Package) bool {
 	for _, pkg := range packages {
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			if hook.Event == manifest.HookSessionStart || hook.Event == manifest.HookPreToolUse {
+			if grok.SupportsHookEvent(hook.Event) {
 				return true
 			}
 		}

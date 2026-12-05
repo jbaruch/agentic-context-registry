@@ -18,15 +18,17 @@ const (
 	runtimePath = hooksRoot + "/" + adapter.HookTranslatorBasename
 )
 
-func nativeEvent(event manifest.HookEvent) (string, bool) {
-	switch event {
-	case manifest.HookPreToolUse:
-		return "PreToolUse", true
-	case manifest.HookSessionStart:
-		return "SessionStart", true
-	default:
-		return "", false
-	}
+var nativeEvents = map[manifest.HookEvent]string{
+	manifest.HookPreToolUse:       "PreToolUse",
+	manifest.HookSessionStart:     "SessionStart",
+	manifest.HookUserPromptSubmit: "UserPromptSubmit",
+	manifest.HookSessionEnd:       "SessionEnd",
+	manifest.HookPostToolUse:      "PostToolUse",
+}
+
+// SupportsHookEvent reports whether Grok projects the event in a supported checkout.
+func SupportsHookEvent(event manifest.HookEvent) bool {
+	return nativeEvents[event] != ""
 }
 
 type hookProjection struct {
@@ -43,7 +45,7 @@ func (candidate Adapter) hooks(packages []adapter.Package) ([]hookProjection, er
 	var result []hookProjection
 	for _, pkg := range sortedPackages(packages) {
 		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
-			if _, ok := nativeEvent(hook.Event); !ok || adapter.IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
+			if !SupportsHookEvent(hook.Event) || adapter.IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 				continue
 			}
 			name, err := adapter.NativeArtifactName(pkg.Source, hook.ID)
@@ -117,7 +119,7 @@ func (hook hookProjection) command(prefix string) commandHook {
 		Type:       "command",
 		Command:    "/bin/bash -c " + adapter.SingleQuote(script),
 		Timeout:    adapter.HookTimeoutSeconds(adapterID, event),
-		FailClosed: event == manifest.HookPreToolUse,
+		FailClosed: event == manifest.HookPreToolUse || event == manifest.HookUserPromptSubmit,
 	}
 }
 
@@ -133,7 +135,7 @@ func (candidate Adapter) renderHooks(packages []adapter.Package) ([]adapter.Outp
 		if err != nil {
 			return nil, fmt.Errorf("read Grok hook %q from %s: %w", hook.owner.ArtifactID, hook.pkg.Source, err)
 		}
-		event, _ := nativeEvent(hook.owner.Event)
+		event := nativeEvents[hook.owner.Event]
 		value, err := json.Marshal(matcherGroup{Hooks: []commandHook{hook.command(*candidate.GitPrefix)}})
 		if err != nil {
 			return nil, fmt.Errorf("encode Grok hook %q: %w", hook.owner.ArtifactID, err)
@@ -150,7 +152,8 @@ func (candidate Adapter) renderHooks(packages []adapter.Package) ([]adapter.Outp
 
 func (candidate Adapter) validateHooks(request adapter.ValidateRequest) error {
 	if err := adapter.UniquePlanOwnerKeys(request.Plan, HooksConfig, func(owner adapter.OwnerRef) (string, bool) {
-		return nativeEvent(owner.Event)
+		event, ok := nativeEvents[owner.Event]
+		return event, ok
 	}); err != nil {
 		return err
 	}
@@ -172,7 +175,7 @@ func (candidate Adapter) validateHooks(request adapter.ValidateRequest) error {
 		return adapter.NativeError(adapter.CodeInvalidNativeEvent, "decode %s: %v", HooksConfig, err)
 	}
 	for _, hook := range hooks {
-		event, _ := nativeEvent(hook.owner.Event)
+		event := nativeEvents[hook.owner.Event]
 		want := hook.command(*candidate.GitPrefix)
 		matches := 0
 		for actualEvent, groups := range document.Hooks {
