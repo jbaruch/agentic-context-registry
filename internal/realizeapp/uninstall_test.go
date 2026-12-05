@@ -1252,7 +1252,7 @@ func TestUninstallRefusesAnUndeclaredSource(t *testing.T) {
 		{name: "never declared", source: "github:owner/missing", wantCode: cli.CodeDependencyNotDeclared, wantDiagnostic: "acr list"},
 		{name: "undeclared vendor source", source: "vendor:workspace/package", wantCode: cli.CodeDependencyNotDeclared, wantDiagnostic: "acr list"},
 		{name: "uppercase owner", source: "github:Owner/plugin", wantCode: "usage", wantDiagnostic: "github:owner/repository"},
-		{name: "bare repository", source: "owner/plugin", wantCode: "usage", wantDiagnostic: "github:owner/repository"},
+		{name: "bare repository", source: "owner/plugin", wantCode: cli.CodeDependencyNotDeclared, wantDiagnostic: "acr list"},
 	}
 	for _, test := range tests {
 		test := test
