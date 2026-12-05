@@ -701,17 +701,9 @@ def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> i
                                "Review this hook's policy before retrying.")
         return grok_result(event, message)
     text = raw.decode("utf-8").strip()
-    structured = text.startswith(("{", "["))
-    try:
-        value = antigravity_object(text) if structured else {}
-    except json.JSONDecodeError:
-        # Only known status tags followed by prose are exempt from JSON parsing.
-        prefix, _, prose = text.partition("]")
-        status_tags = ("[debug", "[info", "[warn", "[warning", "[error")
-        if event != "user-prompt-submit" or prefix.lower() not in status_tags or not prose.startswith((" ", "\t")):
-            raise
-        structured = False
-        value = {}
+    # Prompt hooks accept text or a JSON object. A leading '[' is still text.
+    structured = text.startswith("{") or (event != "user-prompt-submit" and text.startswith("["))
+    value = antigravity_object(text) if structured else {}
     raw_specific: Any = value.get("hookSpecificOutput", {})
     if not isinstance(raw_specific, dict):
         raise ValueError("hookSpecificOutput must be an object")

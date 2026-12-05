@@ -51,7 +51,7 @@ printf '%s\n' "$#" "$1" "$2" "$(pwd -P)" > "$CLAUDE_PROJECT_DIR/argv"
 case "$(/bin/cat "$CLAUDE_PROJECT_DIR/reply-mode")" in
   exit2) printf '%s\n' 'fixture exit two' >&2; exit 2 ;;
   exit2-empty) exit 2 ;;
-  crash) exit 7 ;;
+  crash) printf '%s\n' '[acr] stale index'; exit 7 ;;
   timeout) printf '%s\n' '{"decision":"block","reason":"partial reply"}'; exec /bin/sleep 30 ;;
   reply) exec /bin/cat "$CLAUDE_PROJECT_DIR/reply" ;;
   *) exit 9 ;;
@@ -202,6 +202,8 @@ esac
 		{"reply", `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"fixture policy"}}`, "fixture policy"},
 		{"exit2", "", "fixture exit two"},
 		{"reply", "{", "invalid hook response"},
+		{"reply", `[acr] stale index`, "invalid hook response"},
+		{"reply", `[{"decision":"block"}]`, "invalid hook response"},
 		{"reply", `{"hookSpecificOutput":{"permissionDecision":"ask"}}`, "cannot express"},
 		{"reply", `{"hookSpecificOutput":{"permissionDecision":"allow"}}`, "cannot express"},
 		{"reply", `{"hookSpecificOutput":{"updatedInput":{}}}`, "input rewrite"},
@@ -285,18 +287,18 @@ esac
 			t.Helper()
 			var block struct{ Decision, Reason string }
 			if err := json.Unmarshal([]byte(reply), &block); err != nil || block.Decision != "block" ||
-				!strings.Contains(block.Reason, reason) || strings.Contains(block.Reason, "partial reply") || strings.Contains(block.Reason, "drop this context") {
+				!strings.Contains(block.Reason, reason) || strings.Contains(block.Reason, "partial reply") ||
+				strings.Contains(block.Reason, "drop this context") || strings.Contains(block.Reason, "stale index") {
 				t.Fatalf("expected native block mentioning %q, got %q (%v)", reason, reply, err)
 			}
 		}
 		for _, test := range []struct{ mode, output, reason string }{
 			{"reply", `{"decision":"block","reason":"fixture policy","hookSpecificOutput":{"additionalContext":"drop this context"}}`, "fixture policy"},
 			{"reply", `{"decision":"block","reason":"  "}`, "blocked the prompt"},
+			{"reply", `{"continue":false,"reason":"fixture stop"}`, "fixture stop"},
 			{"exit2", "", "fixture exit two"},
 			{"exit2-empty", "", "blocked the prompt"},
 			{"reply", "{", "invalid hook response"},
-			{"reply", `[{"decision":"block"}]`, "invalid hook response"},
-			{"reply", `[{"decision":"block"}`, "invalid hook response"},
 			{"reply", `{"decision":"approve"}`, "invalid hook response"},
 			{"crash", "", "exited 7"},
 			{"timeout", "", "timed out"},
@@ -308,7 +310,14 @@ esac
 				t.Fatalf("missing unsupported context diagnostic: %q", diagnostic)
 			}
 		}
-		for _, text := range []string{"plain prompt feedback", "[info] prompt feedback", `{"hookSpecificOutput":{"additionalContext":"fixture context"}}`} {
+		for _, text := range []string{
+			"plain prompt feedback",
+			"[info] prompt feedback",
+			" \n[acr] stale index",
+			`[{"decision":"block"}]`,
+			`[{"decision":"block"}`,
+			`{"hookSpecificOutput":{"additionalContext":"fixture context"}}`,
+		} {
 			writeReply("reply", text)
 			if reply, diagnostic := run("UserPromptSubmit", prompt, workspace, searchPath); reply != "{}" || !strings.Contains(diagnostic, "dropped unsupported hook output") {
 				t.Fatalf("prompt context reply = %q, diagnostic = %q", reply, diagnostic)
