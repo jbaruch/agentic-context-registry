@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
@@ -26,10 +28,20 @@ const tesslHost = "api.tessl.io"
 
 func validateTesslResolution(lock LockedDependency) error {
 	if !packageref.TesslSource.MatchString(lock.Source) || lock.Kind != ResolutionVersion ||
-		!packageref.TesslVersion.MatchString(lock.PackageVersion) || lock.Requested != lock.PackageVersion ||
+		!packageref.TesslVersion.MatchString(lock.PackageVersion) || lock.Requested != "latest" && lock.Requested != lock.PackageVersion ||
 		!contentHashPattern.MatchString(lock.ContentHash) || lock.Commit != "" || lock.Tag != "" ||
-		lock.ReleaseID != 0 || lock.Path != "" || lock.Hold != nil || len(lock.Extra) != 0 {
+		lock.ReleaseID != 0 || lock.Path != "" || len(lock.Extra) != 0 {
 		return fmt.Errorf("locked Tessl package %s must record an exact version and its observed content hash; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
+	}
+	if hold := lock.Hold; hold != nil {
+		if hold.RejectedReleaseID != 0 || hold.RejectedCommit != "" {
+			return fmt.Errorf("locked Tessl package %s cannot record GitHub release metadata in its hold; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
+		}
+		if err := validateHold(&Hold{Pin: lock.PackageVersion, Rejected: hold.RejectedTag}, lock.Requested, SchemeTessl); err != nil {
+			return fmt.Errorf("locked Tessl package %s has an invalid hold: %w; restore the reviewed lock", cli.DiagnosticToken(lock.Source), err)
+		}
+	} else if lock.Requested == "latest" && !isStableTesslVersion(lock.PackageVersion) {
+		return fmt.Errorf("locked Tessl package %s tracks latest without a stable version; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
 	}
 	return nil
 }
@@ -38,8 +50,26 @@ func tesslDrift(lock LockedDependency) error {
 	return fmt.Errorf("same-version Tessl content drift for %s@%s; ACR kept the existing pin. Restore the original publication or install a different exact version", lock.Source, lock.PackageVersion)
 }
 
-func tesslMissingLock(decl Declaration) error {
-	return fmt.Errorf("Tessl dependency %s@%s has no content pin; restore the reviewed lock or explicitly run 'acr install %s@%s' to establish one", decl.Source, decl.Requested, decl.Source, decl.Requested)
+// TesslPinRequiredError reports that reconciliation had no reviewed snapshot
+// to replay and lacked an explicit operation to establish one.
+type TesslPinRequiredError struct {
+	Source, Requested string
+}
+
+func (err *TesslPinRequiredError) Error() string {
+	packageRef := err.Source + "@" + err.Requested
+	return fmt.Sprintf("Tessl dependency %s has no content pin; restore the reviewed lock or explicitly run 'acr install %s' to establish one", packageRef, packageRef)
+}
+
+func isStableTesslVersion(version string) bool {
+	return packageref.TesslVersion.MatchString(version) && semver.Prerelease(semverForm(version)) == ""
+}
+
+func publicTesslClient() *http.Client {
+	// No credentials, cookies, or redirects belong to this public-origin reader.
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 }
 
 func materializeTessl(ctx context.Context, source, version string) (_ MaterializedPackage, _ string, _ func() error, err error) {
@@ -50,11 +80,7 @@ func materializeTessl(ctx context.Context, source, version string) (_ Materializ
 	endpoint := url.URL{Scheme: "https", Host: tesslHost, Path: "/v1/plugins/" + identity + "/versions/" + version + "/files"}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	// No credentials, cookies, or redirects belong to this public-origin reader.
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	contents, err := downloadTesslArchive(ctx, client, endpoint)
+	contents, err := downloadTesslArchive(ctx, publicTesslClient(), endpoint)
 	if err != nil {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("download %s@%s: %w", source, version, err)
 	}

@@ -263,6 +263,11 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	if errors.As(failure.Err, &local) {
 		return Notice{Code: failure.Code, Message: failure.Err.Error()}
 	}
+	var pinRequired *dependency.TesslPinRequiredError
+	if errors.As(failure.Err, &pinRequired) {
+		packageRef := pinRequired.Source + "@" + pinRequired.Requested
+		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `acr install %s --project %s`.", packageRef, packageRef, adapter.SingleQuote(root))}
+	}
 	if failure.Code == CodeConflict {
 		target := ""
 		var malformed *adapter.MalformedOutputError
@@ -270,6 +275,11 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 			target = fmt.Sprintf(" at %q", malformed.Target)
 		}
 		message := fmt.Sprintf("Freshness found a realization conflict%s. Inspect the plan with `acr realize --dry-run --project %s`.", target, adapter.SingleQuote(root))
+		return Notice{Code: failure.Code, Message: message}
+	}
+	var replay *realizeapp.MaterializationError
+	if errors.As(failure.Err, &replay) && strings.HasPrefix(replay.Source, "tessl:") {
+		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `acr check --project %s`.", replay, adapter.SingleQuote(root))
 		return Notice{Code: failure.Code, Message: message}
 	}
 	if failure.Code != CodeOffline {

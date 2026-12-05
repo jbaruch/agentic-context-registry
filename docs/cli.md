@@ -64,6 +64,11 @@ A missing selected plugin does not create `agents.yaml` or `.agents/registry.loc
 The bare source still selects only the repository root package. See
 [selected dependencies](dependencies.md#selecting-a-github-plugin).
 
+Use `acr install tessl:workspace/package` to track the highest public stable
+Tessl version, or append an exact `@VERSION` to pin it. `acr outdated` checks
+the listing without downloading archives. Use `acr update tessl:workspace/package`
+to advance a tracked Tessl pin. See [public Tessl registry packages](dependencies.md#public-tessl-registry-packages).
+
 ```console
 $ acr list
 # fixture: bare
@@ -315,7 +320,7 @@ The wrapper never prompts and always exits `0`, so a missing binary, network fai
 
 A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`. An explicit `--policy` overrides the stored value for that invocation.
 
-`outdated` is read-only: it reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those `latest` dependencies, then applies the normal transactional realization path. Explicit tag and commit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
+`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. It reuses existing Tessl locks without advancing them. Use an explicit `acr update` for Tessl updates. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
 
 Remote checks are limited to one attempt per project and policy in each 24-hour window. The machine-local record is stored outside the project at `${ACR_STATE_HOME:-<user-cache>/acr}/freshness/<project-key>.json`; the key uses the canonical project path, so different path spellings of one checkout share a timer. A policy change runs immediately. Missing, corrupt, or unsupported state is treated as no prior attempt and rewritten after the run. A future `lastCheckedAt` is not throttled; the next check runs and rewrites it with the current attempt time.
 

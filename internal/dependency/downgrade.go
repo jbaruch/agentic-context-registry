@@ -106,7 +106,7 @@ func applyDowngradeChoice(previous Declaration, existing *LockedDependency, decl
 	return held, true, nil
 }
 
-// lockedTag returns the release tag or npm version a lock resolves, or empty for a commit lock
+// lockedTag returns the release tag or registry version a lock resolves, or empty for a commit lock
 // or a declaration that has never been locked.
 func lockedTag(existing *LockedDependency) string {
 	if existing == nil || existing.Kind != ResolutionRelease && existing.Kind != ResolutionVersion {

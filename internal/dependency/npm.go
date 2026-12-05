@@ -46,13 +46,6 @@ func isNPMVersion(version string) bool {
 	return semver.Canonical(v) == v && semver.Prerelease(v) == ""
 }
 
-func checkNPMRegression(existing *LockedDependency, latest string) error {
-	if existing != nil && tagStrictlyNewer(existing.PackageVersion, latest) {
-		return fmt.Errorf("%s latest available version %s is older than locked %s; keep the lock or explicitly install a known-good version", existing.Source, latest, existing.PackageVersion)
-	}
-	return nil
-}
-
 func npmContentHashMismatch(source, version string) error {
 	return fmt.Errorf("content hash mismatch for %s@%s; keep the existing lock and verify the npm publication", source, version)
 }

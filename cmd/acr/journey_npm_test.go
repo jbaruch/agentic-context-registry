@@ -568,7 +568,7 @@ func TestCLINPMVerificationFailuresPreserveProject(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	empty := project.snapshot()
-	for _, source := range []string{"tessl:acme/demo", "skills-sh:acme/demo", "npm:acme__tools/demo", journeyNPMSource + "@^1.0", journeyNPMSource + "@v1.0.0", journeyNPMSource + "@1.0.0-beta.1"} {
+	for _, source := range []string{"unsupported:acme/demo", "skills-sh:acme/demo", "npm:acme__tools/demo", journeyNPMSource + "@^1.0", journeyNPMSource + "@v1.0.0", journeyNPMSource + "@1.0.0-beta.1"} {
 		project.run(2, "install", source)
 	}
 	npm.assertCalls(t)

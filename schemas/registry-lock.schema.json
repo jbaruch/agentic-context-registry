@@ -162,6 +162,9 @@
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
     },
+    "stableTesslVersion": {
+      "allOf": [{"$ref": "#/$defs/tesslVersion"}, {"not": {"pattern": "^[^+]*-"}}]
+    },
     "requested": {
       "type": "string",
       "minLength": 1,
@@ -340,12 +343,13 @@
         {
           "if": {"properties": {"source": {"pattern": "^tessl:"}}},
           "then": {
-            "propertyNames": {"enum": ["source", "requested", "kind", "packageVersion", "contentHash"]},
+            "propertyNames": {"enum": ["source", "requested", "kind", "packageVersion", "contentHash", "hold"]},
             "properties": {
               "kind": {"const": "version"},
-              "requested": {"$ref": "#/$defs/tesslVersion"},
-              "packageVersion": {"$ref": "#/$defs/tesslVersion"}
-            }
+              "hold": {"properties": {"rejectedTag": {"$ref": "#/$defs/stableTesslVersion"}}}
+            },
+            "if": {"properties": {"requested": {"const": "latest"}}, "not": {"required": ["hold"]}},
+            "then": {"properties": {"packageVersion": {"$ref": "#/$defs/stableTesslVersion"}}}
           }
         },
         {
@@ -356,7 +360,6 @@
               "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/tesslVersion"}]},
               "packageVersion": {"$ref": "#/$defs/tesslVersion"},
               "hold": {
-                "properties": {"rejectedTag": {"$ref": "#/$defs/npmVersion"}},
                 "not": {"anyOf": [{"required": ["rejectedReleaseId"]}, {"required": ["rejectedCommit"]}]}
               }
             },
@@ -367,7 +370,8 @@
           "if": {"properties": {"source": {"pattern": "^npm:"}}},
           "then": {"properties": {
             "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/npmVersion"}]},
-            "packageVersion": {"$ref": "#/$defs/npmVersion"}
+            "packageVersion": {"$ref": "#/$defs/npmVersion"},
+            "hold": {"properties": {"rejectedTag": {"$ref": "#/$defs/npmVersion"}}}
           }}
         },
         {

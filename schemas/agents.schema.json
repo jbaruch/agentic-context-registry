@@ -147,6 +147,9 @@
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
     },
+    "stableTesslVersion": {
+      "allOf": [{"$ref": "#/$defs/tesslVersion"}, {"not": {"pattern": "^[^+]*-"}}]
+    },
     "requested": {
       "type": "string",
       "minLength": 1,
@@ -211,8 +214,11 @@
         {
           "if": {"properties": {"source": {"pattern": "^tessl:"}}},
           "then": {
-            "propertyNames": {"enum": ["source", "requested"]},
-            "properties": {"requested": {"$ref": "#/$defs/tesslVersion"}}
+            "propertyNames": {"enum": ["source", "requested", "hold"]},
+            "properties": {
+              "requested": {"anyOf": [{"const": "latest"}, {"$ref": "#/$defs/tesslVersion"}]},
+              "hold": {"properties": {"pin": {"$ref": "#/$defs/tesslVersion"}, "rejected": {"$ref": "#/$defs/stableTesslVersion"}}}
+            }
           }
         },
         {

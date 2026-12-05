@@ -67,7 +67,7 @@ type ChangeResult struct {
 	// Versions is reported by update only.
 	Versions []VersionChange `json:"versions,omitempty"`
 
-	tesslPin string
+	tesslPins []LockedDependency
 }
 
 // VersionChange reports one dependency's locked version before and after an
@@ -163,9 +163,6 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if strings.HasPrefix(source, "skills-sh:") && choice == DowngradeHold {
 		return ChangeResult{}, &cli.Error{Code: cli.CodeHoldUnsupported, ExitCode: cli.ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
 	}
-	if strings.HasPrefix(source, "tessl:") && choice != DowngradeUnset {
-		return ChangeResult{}, &cli.Error{Code: cli.CodeHoldUnsupported, ExitCode: cli.ExitUsage, Message: "Tessl supports only exact versions; install SOURCE@VERSION without --hold or --pin"}
-	}
 	project, err := openStateRoot(root)
 	if err != nil {
 		return ChangeResult{}, err
@@ -190,6 +187,11 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			if err != nil {
 				return ChangeResult{}, err
 			}
+			if strings.HasPrefix(source, "tessl:") {
+				if err := validateHold(declaration.Hold, declaration.Requested, SchemeTessl); err != nil {
+					return ChangeResult{}, err
+				}
+			}
 			refresh = refresh || requested == "latest" || previous.Requested != declaration.Requested
 		}
 		declaration.Extra = previous.Extra
@@ -201,7 +203,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		refresh = true
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)
 	}
-	selection := installSelection{source: source, ifMissing: ifMissing}
+	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
 		return ChangeResult{}, err
@@ -255,10 +257,10 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, tesslPin: outcome.tesslPin}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, tesslPins: outcome.tesslPins}, nil
 }
 
-// Reconcile refreshes every latest declaration and preserves immutable pins.
+// Reconcile refreshes latest declarations without accepting new Tessl snapshots.
 func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool) (ChangeResult, error) {
 	return service.reconcile(ctx, root, dryRun, nil)
 }
@@ -358,7 +360,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		}
 	}
 	before := cloneState(state)
-	state, outcome, err := service.resolveState(ctx, root, state, refresh)
+	state, outcome, err := service.resolveState(ctx, root, state, refresh, resolveSelection{allowTesslUpdates: true})
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -368,7 +370,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source)}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins}, nil
 }
 
 // versionChanges compares each resulting lock row with the row it replaced. A
@@ -422,7 +424,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	if lockIndex, locked := findLock(state.Lock.Dependencies, source); locked {
 		state.Lock.Dependencies[lockIndex].Hold = nil
 	}
-	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: true})
+	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: true}, resolveSelection{allowTesslUpdates: true})
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -432,7 +434,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, tesslPins: outcome.tesslPins}, nil
 }
 
 // List returns stable declaration and lock status without network access.
@@ -525,7 +527,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			result = append(result, item)
 			continue
 		}
-		if version := candidate.npm.Version; version != "" {
+		if version := candidate.packageVersion(); version != "" {
 			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: version}
 			if existing != nil {
 				item.CurrentTag = existing.PackageVersion
@@ -538,10 +540,10 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 					item.Notice = resumeSuggestion(declaration.Source, hold, version)
 				}
 			} else {
-				if err := checkNPMRegression(existing, version); err != nil {
+				if err := checkVersionRegression(existing, version); err != nil {
 					return OutdatedReport{}, err
 				}
-				if item.CurrentTag == version {
+				if sameVersionPrecedence(item.CurrentTag, version) {
 					continue
 				}
 			}
@@ -598,55 +600,41 @@ func lockFor(state State, source string) *LockedDependency {
 
 // resolveOutcome reports what one resolution pass did beyond the state itself.
 type resolveOutcome struct {
-	notices  []string
-	held     []string
-	tesslPin string
+	notices   []string
+	held      []string
+	tesslPins []LockedDependency
 }
 
-type installSelection struct {
-	source    string
-	ifMissing bool
+type resolveSelection struct {
+	installSource     string
+	ifMissing         bool
+	explicitHold      bool
+	allowTesslUpdates bool // Only explicit update or resume, and only for refresh entries.
 }
 
-func (service *Service) resolveState(ctx context.Context, root string, state State, refresh map[string]bool, selections ...installSelection) (State, resolveOutcome, error) {
+func (service *Service) resolveState(ctx context.Context, root string, state State, refresh map[string]bool, selections ...resolveSelection) (State, resolveOutcome, error) {
 	locks := make([]LockedDependency, 0, len(state.Project.Dependencies))
 	var outcome resolveOutcome
-	var install installSelection
+	var selection resolveSelection
 	if len(selections) > 0 {
-		install = selections[0]
+		selection = selections[0]
 	}
 	for _, declaration := range state.Project.Dependencies {
-		if install.ifMissing && install.source != declaration.Source {
+		if selection.ifMissing && selection.installSource != declaration.Source {
 			if existing := lockFor(state, declaration.Source); existing != nil {
 				locks = append(locks, *existing)
 			}
 			continue
 		}
-		if strings.HasPrefix(declaration.Source, "tessl:") {
-			targeted := install.source == declaration.Source && !install.ifMissing
+		tessl := strings.HasPrefix(declaration.Source, "tessl:")
+		refreshRequested := refresh[declaration.Source]
+		tesslInstall := tessl && selection.installSource == declaration.Source && !selection.ifMissing
+		if tessl && !tesslInstall && !(selection.allowTesslUpdates && refreshRequested) {
 			if existing := lockFor(state, declaration.Source); existing != nil && existing.Requested == declaration.Requested {
-				if targeted {
-					_, cleanup, err := service.resolver.MaterializeLocked(ctx, *existing)
-					if err != nil {
-						return State{}, resolveOutcome{}, err
-					}
-					if err := cleanup(); err != nil {
-						return State{}, resolveOutcome{}, err
-					}
-				}
 				locks = append(locks, *existing)
 				continue
 			}
-			if !targeted {
-				return State{}, resolveOutcome{}, tesslMissingLock(declaration)
-			}
-			locked, err := service.resolver.Resolve(ctx, declaration)
-			if err != nil {
-				return State{}, resolveOutcome{}, err
-			}
-			locks = append(locks, locked)
-			outcome.tesslPin = locked.Source + "@" + locked.PackageVersion
-			continue
+			return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
 		}
 		if declaration.Requested == RequestedLocal {
 			sourceRoot, err := authorizeLocal(root, declaration)
@@ -692,7 +680,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
 			locked := state.Lock.Dependencies[index]
 			existing = &locked
-			if locked.Requested == declaration.Requested && !refresh[declaration.Source] {
+			if locked.Requested == declaration.Requested && !refreshRequested && !tesslInstall {
 				locks = append(locks, locked)
 				continue
 			}
@@ -702,15 +690,26 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		var latestLookup bool
 		if declaration.Requested == "latest" {
 			var candidate resolutionCandidate
-			candidate, err = service.resolver.candidate(ctx, declaration)
-			latestLookup = err != nil
+			if tesslInstall && selection.explicitHold && declaration.Hold != nil {
+				// Use the rejected barrier as a stand-in candidate to skip the
+				// version listing. It cannot clear the barrier, so hold resolution
+				// uses the held pin.
+				candidate.tesslVersion = declaration.Hold.Rejected
+			} else {
+				candidate, err = service.resolver.candidate(ctx, declaration)
+				latestLookup = err != nil
+			}
 			if err == nil {
 				var decision HoldDecision
-				if version := candidate.npm.Version; version != "" {
+				if version := candidate.packageVersion(); version != "" {
 					if hold := declaration.Hold; hold != nil {
 						decision, err = (projectHolds{resolver: service.resolver}).resolve(ctx, declaration, existing, version, tagStrictlyNewer(version, hold.Rejected))
 					} else {
-						err = checkNPMRegression(existing, version)
+						err = checkVersionRegression(existing, version)
+						if tessl && existing != nil && sameVersionPrecedence(existing.PackageVersion, version) {
+							// Build metadata does not justify changing a pinned publication.
+							candidate.tesslVersion = existing.PackageVersion
+						}
 					}
 				} else if candidate.commit == "" {
 					decision, err = service.holds.Resolve(ctx, declaration, existing, candidate.github)
@@ -734,6 +733,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 							// requested policy from before a re-declaration.
 							locked = *existing
 							locked.Requested = declaration.Requested
+							if tesslInstall {
+								var cleanup func() error
+								_, cleanup, err = service.resolver.MaterializeLocked(ctx, locked)
+								if err == nil {
+									err = cleanup()
+								}
+							}
 						}
 					case decision.Pin != nil:
 						outcome.held = append(outcome.held, declaration.Source)
@@ -758,7 +764,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			return State{}, resolveOutcome{}, skillsSHDigestMismatch(locked)
 		}
 		if locked.Kind == ResolutionVersion && existing != nil && locked.PackageVersion == existing.PackageVersion && locked.ContentHash != existing.ContentHash {
+			if tessl {
+				return State{}, resolveOutcome{}, tesslDrift(locked)
+			}
 			return State{}, resolveOutcome{}, npmContentHashMismatch(locked.Source, locked.PackageVersion)
+		}
+		if tessl && (existing == nil || locked.PackageVersion != existing.PackageVersion) {
+			outcome.tesslPins = append(outcome.tesslPins, locked)
 		}
 		locks = append(locks, locked)
 	}
