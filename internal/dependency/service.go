@@ -691,8 +691,9 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		if declaration.Requested == "latest" {
 			var candidate resolutionCandidate
 			if tesslInstall && selection.explicitHold && declaration.Hold != nil {
-				// The rollback already has a barrier from the lock. Resolve the
-				// exact held pin without looking for a new stable candidate.
+				// Use the rejected barrier as a stand-in candidate to skip the
+				// version listing. It cannot clear the barrier, so hold resolution
+				// uses the held pin.
 				candidate.tesslVersion = declaration.Hold.Rejected
 			} else {
 				candidate, err = service.resolver.candidate(ctx, declaration)
