@@ -24,9 +24,9 @@ import (
 const maxArchiveBytes = 100 << 20
 
 var (
-	sourcePattern       = regexp.MustCompile(`^github:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$`)
+	sourcePattern       = regexp.MustCompile(`^github:` + packageref.GitHubRepositoryPattern + `$`)
 	vendorSourcePattern = regexp.MustCompile(`^vendor:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)$`)
-	pluginSlugPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
+	pluginSlugPattern   = regexp.MustCompile(`^` + packageref.GitHubPluginSlugPattern + `$`)
 	commitPattern       = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 	fullCommitPattern   = packageref.FullCommit
 	contentHashPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -59,7 +59,7 @@ func (repository Repository) FullName() string {
 	return repository.Owner + "/" + repository.Name
 }
 
-// ParseSource validates and parses an unqualified GitHub repository source.
+// ParseSource validates and parses a canonical github: source without a selector.
 func ParseSource(source string) (Repository, error) {
 	matches := sourcePattern.FindStringSubmatch(source)
 	if matches == nil {

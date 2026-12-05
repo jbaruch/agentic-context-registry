@@ -56,12 +56,16 @@ $ acr install github:example/alpha --agent codex --freshness none --non-interact
 install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 ```
 
+GitHub is the default for dependency source arguments to `install`, `update`,
+`resume`, and `uninstall`. `owner/repository` and `github:owner/repository`
+name the same dependency. Use an explicit prefix for other providers.
+
 To install one plugin from a multi-plugin repository, run
-`acr install 'github:owner/repository#review@v1.2.3'`. Omit `@v1.2.3` to track
-the repository's latest stable release. Use the full source
-`'github:owner/repository#review'` with `update`, `resume`, or `uninstall`.
+`acr install 'owner/repository#review@v1.2.3'`. Omit `@v1.2.3` to track
+the repository's latest stable release. Keep the `#review` selector when
+targeting that plugin with `update`, `resume`, or `uninstall`.
 A missing selected plugin does not create `agents.yaml` or `.agents/registry.lock`.
-The bare source still selects only the repository root package. See
+The source without a selector still selects only the repository root package. See
 [selected dependencies](dependencies.md#selecting-a-github-plugin).
 
 Use `acr install tessl:workspace/package` to track the highest public stable
@@ -214,7 +218,7 @@ See [manual migration](migration-producer.md#manual-migration) for the handoff a
 
 ## Installation policy
 
-An unversioned source such as `github:owner/plugin` requests the `latest` stable release. An explicit suffix such as `@v1.2.3` or `@COMMIT_SHA` requests a fixed dependency. Running `acr install` without a source reconciles dependencies already declared in `agents.yaml`, including refreshing declarations whose requested policy is `latest`.
+An unversioned GitHub source such as `owner/plugin` requests the `latest` stable release. An explicit suffix such as `@v1.2.3` or `@COMMIT_SHA` requests a fixed dependency. To install a local directory that looks like a GitHub source, use `./owner/plugin` or `file:owner/plugin`. Running `acr install` without a source reconciles dependencies already declared in `agents.yaml`, including refreshing declarations whose requested policy is `latest`.
 
 An invalid dependency source exits `2`. The diagnostic names `github:owner/repository` and says to review the command usage. It does not ask you to file an issue. A bare name keeps the `./NAME` local-directory hint. `acr update SOURCE`, `acr resume SOURCE`, and `acr migrate tessl` with `--map` or `--mapping-file` classify that same invalid source as exit `2`. `acr uninstall SOURCE` does too, and because uninstall also accepts `vendor:workspace/package` its diagnostic names both forms. A valid source that fails while resolving or writing state stays exit `1`. A canonical `vendor:` source on install, update, or resume stays the read-only vendored-dependency refusal.
 

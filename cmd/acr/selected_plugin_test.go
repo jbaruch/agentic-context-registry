@@ -150,9 +150,9 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		return github.SeedRelease(repository, "v"+version, commit, archive)
 	}
 	first := seed("1.0.0")
-	project.run(0, "install", source, "--non-interactive")
+	project.run(0, "install", repository, "--non-interactive")
 	project.run(0, "install", alpha, "--non-interactive")
-	project.run(0, "install", beta+"@v1.0.0", "--non-interactive")
+	project.run(0, "install", repository+"#beta@v1.0.0", "--non-interactive")
 	state := loadJourneyState(t, project)
 	sources := []string{source, alpha, beta}
 	requested := []string{"latest", "latest", "v1.0.0"}
@@ -271,7 +271,7 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		t.Fatalf("warm realize requests = %v, want only three authorization probes for the locked commit", requests)
 	}
 
-	project.run(0, "update", alpha)
+	project.run(0, "update", repository+"#alpha")
 	updated := loadJourneyState(t, project).Lock.Dependencies
 	if !reflect.DeepEqual(updated[0], state.Lock.Dependencies[0]) ||
 		updated[1].Commit != second.Target || !reflect.DeepEqual(updated[2], state.Lock.Dependencies[2]) {
@@ -289,12 +289,12 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 	if lock := loadJourneyState(t, project).Lock.Dependencies[1]; !reflect.DeepEqual(lock, held) {
 		t.Fatalf("selected update bypassed the hold: %#v", lock)
 	}
-	project.run(0, "resume", alpha)
+	project.run(0, "resume", repository+"#alpha")
 	if lock := loadJourneyState(t, project).Lock.Dependencies[1]; !reflect.DeepEqual(lock, updated[1]) {
 		t.Fatalf("selected resume did not restore the latest lock: %#v", lock)
 	}
 
-	project.run(0, "uninstall", alpha)
+	project.run(0, "uninstall", repository+"#alpha")
 	assertProjectAbsent(t, project, ".agents/skills/"+alphaStem+"advocate/SKILL.md")
 	assertProjectAbsent(t, project, ".codex/hooks/"+alphaStem+"session-start/session-start.sh")
 	if body := readProjectFile(t, project, "AGENTS.md"); strings.Contains(body, alpha) || !strings.HasPrefix(body, "# Local guidance\n") {
@@ -870,7 +870,7 @@ func TestFirstBareGitHubInstallIfMissing(t *testing.T) {
 	project := newJourneyProject(t, github)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
-	project.run(0, "install", alpha.source, "--if-missing", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", alpha.fullName, "--if-missing", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	state := loadJourneyState(t, project)
 	if !slices.Equal(state.Project.Agents, []string{"codex"}) || state.Project.Freshness != "none" ||
 		len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != alpha.source ||
@@ -923,7 +923,7 @@ func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {
 		}
 		project.assertUnchanged(before, "invalid plugin selector")
 	}
-	project.run(0, "install", source+"#beta@"+commit[:7], "--non-interactive")
+	project.run(0, "install", repository+"#beta@"+commit[:7], "--non-interactive")
 	project.run(0, "realize")
 	locked := loadJourneyState(t, project).Lock.Dependencies[0]
 	if locked.Kind != dependency.ResolutionCommit || locked.Commit != commit || locked.Tag != "" || locked.ReleaseID != 0 || github.RequestCount("/releases") != 0 {

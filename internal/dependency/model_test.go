@@ -215,7 +215,7 @@ func TestLoadStateRejectsDuplicateSources(t *testing.T) {
 	}
 }
 
-func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
+func TestLoadStateRejectsInvalidDependencySourcesAndLocks(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -223,14 +223,36 @@ func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
 		project []Declaration
 		locked  LockedDependency
 		want    string
+		guide   string
 	}{
+		{
+			name:    "shorthand declaration",
+			project: []Declaration{{Source: "owner/plugin", Requested: "latest"}},
+			locked: LockedDependency{
+				Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease,
+				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
+			},
+			want:  `dependencies[0].source: invalid source "owner/plugin"`,
+			guide: "use github:owner/repository",
+		},
+		{
+			name:    "shorthand lock",
+			project: []Declaration{{Source: "github:owner/plugin", Requested: "latest"}},
+			locked: LockedDependency{
+				Source: "owner/plugin", Requested: "latest", Kind: ResolutionRelease,
+				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
+			},
+			want:  `locked dependencies[0].source: invalid source "owner/plugin"`,
+			guide: "use github:owner/repository",
+		},
 		{
 			name: "orphaned",
 			locked: LockedDependency{
 				Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease,
 				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
 			},
-			want: "not declared",
+			want:  "not declared",
+			guide: "acr install",
 		},
 		{
 			name:    "requested mismatch",
@@ -239,7 +261,8 @@ func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
 				Source: "github:owner/plugin", Requested: "v1.0.0", Kind: ResolutionRelease,
 				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
 			},
-			want: "agents.yaml requests",
+			want:  "agents.yaml requests",
+			guide: "acr install",
 		},
 	}
 	for _, test := range tests {
@@ -267,8 +290,8 @@ func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
 			}
 
 			_, err = LoadState(root)
-			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "acr install") {
-				t.Fatalf("LoadState() error = %v, want %q and recovery guidance", err, test.want)
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), test.guide) {
+				t.Fatalf("LoadState() error = %v, want %q and guidance %q", err, test.want, test.guide)
 			}
 		})
 	}
