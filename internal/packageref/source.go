@@ -15,3 +15,14 @@ const NPMSourcePattern = `npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z
 // MaxNPMSourceBytes accounts for the source prefix and npm's 214-byte
 // limit on the published name, including the leading @.
 const MaxNPMSourceBytes = len("npm:") + 213
+
+// TesslSourcePattern matches a public Tessl workspace and package.
+const TesslSourcePattern = `tessl:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*`
+
+var TesslSource = regexp.MustCompile("^" + TesslSourcePattern + "$")
+
+// TesslVersionPattern matches exact Tessl SemVer publications, including
+// prereleases and build metadata but not tags or ranges.
+const TesslVersionPattern = `(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`
+
+var TesslVersion = regexp.MustCompile("^" + TesslVersionPattern + "$")

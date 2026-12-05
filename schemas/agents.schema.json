@@ -6,7 +6,7 @@
   "required": ["schemaVersion"],
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     },
     "agents": {
       "type": "array",
@@ -33,6 +33,10 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schemaVersion": {"maximum": 11}}},
+      "then": {"properties": {"dependencies": {"items": {"properties": {"source": {"not": {"pattern": "^tessl:"}}}}}}}
+    },
     {
       "if": {"properties": {"schemaVersion": {"maximum": 10}}},
       "then": {"properties": {"dependencies": {"items": {"properties": {"source": {"not": {"pattern": "^skills-sh:"}}}}}}}
@@ -131,13 +135,17 @@
   "$defs": {
     "source": {
       "type": "string",
-      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|skills-sh:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?#[a-z][a-z0-9]*(?:-[a-z0-9]+)*|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*)$",
+      "pattern": "^(?:github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?|skills-sh:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?#[a-z][a-z0-9]*(?:-[a-z0-9]+)*|npm:[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*|tessl:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*)$",
       "if": {"pattern": "^npm:"},
       "then": {"maxLength": 217}
     },
     "npmVersion": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "tesslVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
     },
     "requested": {
       "type": "string",
@@ -200,6 +208,13 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"source": {"pattern": "^tessl:"}}},
+          "then": {
+            "propertyNames": {"enum": ["source", "requested"]},
+            "properties": {"requested": {"$ref": "#/$defs/tesslVersion"}}
+          }
+        },
         {
           "if": {"properties": {"source": {"pattern": "^skills-sh:"}}},
           "then": {

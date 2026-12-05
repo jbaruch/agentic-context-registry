@@ -1,0 +1,129 @@
+package dependency
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
+	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
+)
+
+const tesslHost = "api.tessl.io"
+
+func validateTesslResolution(lock LockedDependency) error {
+	if !packageref.TesslSource.MatchString(lock.Source) || lock.Kind != ResolutionVersion ||
+		!packageref.TesslVersion.MatchString(lock.PackageVersion) || lock.Requested != lock.PackageVersion ||
+		!contentHashPattern.MatchString(lock.ContentHash) || lock.Commit != "" || lock.Tag != "" ||
+		lock.ReleaseID != 0 || lock.Path != "" || lock.Hold != nil || len(lock.Extra) != 0 {
+		return fmt.Errorf("locked Tessl package %s must record an exact version and its observed content hash; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
+	}
+	return nil
+}
+
+func tesslDrift(lock LockedDependency) error {
+	return fmt.Errorf("same-version Tessl content drift for %s@%s; ACR kept the existing pin. Restore the original publication or install a different exact version", lock.Source, lock.PackageVersion)
+}
+
+func tesslMissingLock(decl Declaration) error {
+	return fmt.Errorf("Tessl dependency %s@%s has no content pin; restore the reviewed lock or explicitly run 'acr install %s@%s' to establish one", decl.Source, decl.Requested, decl.Source, decl.Requested)
+}
+
+func materializeTessl(ctx context.Context, source, version string) (_ MaterializedPackage, _ string, _ func() error, err error) {
+	if !packageref.TesslSource.MatchString(source) || !packageref.TesslVersion.MatchString(version) {
+		return MaterializedPackage{}, "", nil, errors.New("use tessl:workspace/package with an exact semantic version")
+	}
+	identity := strings.TrimPrefix(source, "tessl:")
+	endpoint := url.URL{Scheme: "https", Host: tesslHost, Path: "/v1/plugins/" + identity + "/versions/" + version + "/files"}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	// No credentials, cookies, or redirects belong to this public-origin reader.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	contents, err := downloadTesslArchive(ctx, client, endpoint)
+	if err != nil {
+		return MaterializedPackage{}, "", nil, fmt.Errorf("download %s@%s: %w", source, version, err)
+	}
+	root, err := os.MkdirTemp("", "acr-tessl-*")
+	if err != nil {
+		return MaterializedPackage{}, "", nil, fmt.Errorf("create Tessl package directory: %w; verify temporary storage is writable", diagnostic.OpaqueError(err))
+	}
+	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, remove())
+		}
+	}()
+	modes := make(map[string]os.FileMode)
+	if err := extractPackageArchive(contents, root, SchemeTessl, "", modes); err != nil {
+		return MaterializedPackage{}, "", nil, err
+	}
+	files := slices.Sorted(maps.Keys(modes))
+	value, err := tesslplugin.RegistryManifest(root, identity, version, files)
+	if err != nil {
+		return MaterializedPackage{}, "", nil, fmt.Errorf("validate %s@%s: %w", source, version, err)
+	}
+	inventoryHash, err := hashFileInventoryWithModes(root, files, modes)
+	if err != nil {
+		return MaterializedPackage{}, "", nil, err
+	}
+	descriptor, err := json.Marshal(value)
+	if err != nil {
+		return MaterializedPackage{}, "", nil, fmt.Errorf("encode Tessl artifact descriptor: %w", err)
+	}
+	hash := sha256.New()
+	hash.Write([]byte("acr:tessl:snapshot:v1\x00" + inventoryHash + "\x00"))
+	hash.Write(descriptor)
+	return MaterializedPackage{Root: root, Manifest: value}, fmt.Sprintf("sha256:%x", hash.Sum(nil)), remove, nil
+}
+
+func downloadTesslArchive(ctx context.Context, client *http.Client, endpoint url.URL) (_ []byte, err error) {
+	const archiveMediaType = "application/gzip"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("create public Tessl request: %w", diagnostic.OpaqueError(err))
+	}
+	request.Header.Set("Accept", archiveMediaType)
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("request public Tessl registry: %w; check network access and retry", diagnostic.OpaqueError(err))
+	}
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close public Tessl response: %w; retry the download", diagnostic.OpaqueError(closeErr)))
+		}
+	}()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return nil, fmt.Errorf("Tessl publication is not anonymously available (HTTP %d); check that this exact version is public", response.StatusCode)
+	default:
+		return nil, fmt.Errorf("public Tessl registry returned HTTP %d; check registry availability and retry", response.StatusCode)
+	}
+	kind, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil || kind != archiveMediaType {
+		return nil, fmt.Errorf("public Tessl registry did not return %s; retry or report the publication", archiveMediaType)
+	}
+	contents, err := io.ReadAll(io.LimitReader(response.Body, maxArchiveBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read public Tessl response: %w; retry the download", diagnostic.OpaqueError(err))
+	}
+	if len(contents) > maxArchiveBytes {
+		return nil, fmt.Errorf("public Tessl response exceeds %d MiB; use a smaller publication", maxArchiveBytes>>20)
+	}
+	return contents, nil
+}

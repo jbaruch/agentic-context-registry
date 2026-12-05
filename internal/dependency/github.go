@@ -40,6 +40,7 @@ const (
 	SchemeVendor   Scheme = "vendor"
 	SchemeNPM      Scheme = "npm"
 	SchemeSkillsSH Scheme = "skills-sh"
+	SchemeTessl    Scheme = "tessl"
 )
 
 // Repository is a parsed canonical github:owner/name source.
@@ -125,7 +126,10 @@ func (err *SourceSchemeError) Error() string {
 		if scheme == "npm" {
 			return fmt.Sprintf("invalid npm source %s; use npm:scope/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 		}
-		return fmt.Sprintf("unsupported source scheme %s; use github:owner/repository, npm:scope/package, skills-sh:owner/repository#slug, or vendor:workspace/package", cli.DiagnosticToken(scheme))
+		if scheme == "tessl" {
+			return fmt.Sprintf("invalid Tessl source %s; use tessl:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
+		}
+		return fmt.Sprintf("unsupported source scheme %s; use github:owner/repository, npm:scope/package, skills-sh:owner/repository#slug, tessl:workspace/package, or vendor:workspace/package", cli.DiagnosticToken(scheme))
 	}
 	return fmt.Sprintf("invalid source %s; use github:owner/repository or vendor:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 }
@@ -138,6 +142,9 @@ func SourceScheme(source string) (Scheme, error) {
 	}
 	if packageref.SkillsSHSource.MatchString(source) {
 		return SchemeSkillsSH, nil
+	}
+	if packageref.TesslSource.MatchString(source) {
+		return SchemeTessl, nil
 	}
 	if vendorSourcePattern.MatchString(source) {
 		return SchemeVendor, nil

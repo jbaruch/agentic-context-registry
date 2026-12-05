@@ -59,6 +59,8 @@ const (
 	NPMLockSchemaVersion         = 8
 	SkillsSHProjectSchemaVersion = 11
 	SkillsSHLockSchemaVersion    = 9
+	TesslProjectSchemaVersion    = 12
+	TesslLockSchemaVersion       = 10
 	RequestedLocal               = "local"
 )
 
@@ -153,17 +155,27 @@ type LockedDependency struct {
 // Match the token itself before a number can be mistaken for a commit.
 var plainDecimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 
-// Check skills-sh fields before decoding their scalars into Go strings.
+// Check closed registry rows before decoding their scalars into Go strings.
 // Decoding the mapping also checks fields inherited through YAML merges.
-func checkSkillsSHFields(node *yaml.Node, allowed ...string) error {
+func checkRegistryFields(node *yaml.Node, lock bool) error {
 	var identity struct {
 		Source string `yaml:"source"`
 	}
 	if err := node.Decode(&identity); err != nil {
 		return err
 	}
-	if !strings.HasPrefix(identity.Source, "skills-sh:") {
+	scheme, _, _ := strings.Cut(identity.Source, ":")
+	if scheme != "skills-sh" && scheme != "tessl" {
 		return nil
+	}
+	allowed := []string{"source", "requested"}
+	if lock {
+		allowed = append(allowed, "kind", "contentHash")
+		if scheme == "skills-sh" {
+			allowed = append(allowed, "commit")
+		} else {
+			allowed = append(allowed, "packageVersion")
+		}
 	}
 	var fields map[string]yaml.Node
 	if err := node.Decode(&fields); err != nil {
@@ -171,13 +183,13 @@ func checkSkillsSHFields(node *yaml.Node, allowed ...string) error {
 	}
 	for field, value := range fields {
 		if !slices.Contains(allowed, field) {
-			return fmt.Errorf("skills-sh source %q cannot contain field %q; remove it", identity.Source, field)
+			return fmt.Errorf("%s source %q cannot contain field %q; remove it", scheme, identity.Source, field)
 		}
 		if value.Kind == yaml.AliasNode {
 			value = *value.Alias
 		}
 		if value.ShortTag() != "!!str" || value.Style == 0 && plainDecimal.MatchString(value.Value) {
-			return fmt.Errorf("skills-sh source %q requires a string for %q; quote the value", identity.Source, field)
+			return fmt.Errorf("%s source %q requires a string for %q; quote the value", scheme, identity.Source, field)
 		}
 	}
 	return nil
@@ -185,7 +197,7 @@ func checkSkillsSHFields(node *yaml.Node, allowed ...string) error {
 
 func (decl *Declaration) UnmarshalYAML(node *yaml.Node) error {
 	type wire Declaration
-	if err := checkSkillsSHFields(node, "source", "requested"); err != nil {
+	if err := checkRegistryFields(node, false); err != nil {
 		return err
 	}
 	return node.Decode((*wire)(decl))
@@ -193,7 +205,7 @@ func (decl *Declaration) UnmarshalYAML(node *yaml.Node) error {
 
 func (locked *LockedDependency) UnmarshalYAML(node *yaml.Node) error {
 	type wire LockedDependency
-	if err := checkSkillsSHFields(node, "source", "requested", "kind", "commit", "contentHash"); err != nil {
+	if err := checkRegistryFields(node, true); err != nil {
 		return err
 	}
 	return node.Decode((*wire)(locked))
@@ -601,10 +613,10 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, SkillsSHProjectSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, TesslProjectSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, SkillsSHLockSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, TesslLockSchemaVersion); err != nil {
 		return err
 	}
 	if required, feature := requiredProjectSchema(project); required >= SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
@@ -662,6 +674,9 @@ func validateState(project Project, lock Lockfile) error {
 		if scheme == SchemeSkillsSH && (declaration.Hold != nil || declaration.Path != "" || len(declaration.Extra) != 0) {
 			return fmt.Errorf("skills-sh declaration %q supports only source and requested", declaration.Source)
 		}
+		if scheme == SchemeTessl && (declaration.Hold != nil || declaration.Path != "" || len(declaration.Extra) != 0) {
+			return fmt.Errorf("Tessl declaration %q supports only source and requested", declaration.Source)
+		}
 		if scheme == SchemeNPM {
 			for _, field := range []string{"artifacts", "replaces"} {
 				if _, present := declaration.Extra[field]; present {
@@ -696,6 +711,12 @@ func validateState(project Project, lock Lockfile) error {
 		}
 		if scheme == SchemeSkillsSH {
 			if err := validateSkillsSHResolution(dependency); err != nil {
+				return err
+			}
+			continue
+		}
+		if scheme == SchemeTessl {
+			if err := validateTesslResolution(dependency); err != nil {
 				return err
 			}
 			continue
@@ -745,6 +766,11 @@ func validateState(project Project, lock Lockfile) error {
 
 func validateRequestedForScheme(scheme Scheme, requested string) error {
 	switch scheme {
+	case SchemeTessl:
+		if !packageref.TesslVersion.MatchString(requested) {
+			return errors.New("Tessl requires an exact semantic version, for example tessl:workspace/package@1.2.3")
+		}
+		return nil
 	case SchemeSkillsSH:
 		if requested != "latest" && !fullCommitPattern.MatchString(requested) {
 			return errors.New("skills-sh requested must be latest or a full lowercase commit")

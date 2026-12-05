@@ -178,6 +178,7 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `unsupported_git_exclusion_receipt_version` | ACR kept the separator receipt and any unproven separator. [Use a reader for the recorded version or drain draft state before upgrading](realization.md#shared-git-exclusion-records). |
 | `dependency_hold_resumable` | A stable release newer than the rollback barrier exists; only `acr resume SOURCE` advances it. |
 | `directory_cleanup_skipped` | Uninstall succeeded, but ACR could not verify that cleanup was safe or could not remove an eligible empty native directory. See [Empty native directories after uninstall](realization.md#empty-native-directories-after-uninstall). |
+| `tessl_snapshot_pin` | A targeted install pins the observed public Tessl snapshot without a registry-authenticated content digest. |
 | `duplicate-effect` | A Tessl hook and ACR hook have the same event and may both run during coexistence. |
 | `freshness_busy` | Another freshness operation owns the machine-local lock; this attempt wrote no project state. |
 | `freshness_outdated` | At least one eligible `latest` dependency has a newer stable release. |

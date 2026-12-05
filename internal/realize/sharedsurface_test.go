@@ -1,6 +1,7 @@
 package realize
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -96,7 +97,7 @@ func TestLedgerVersionIsGraded(t *testing.T) {
 
 	future := plain
 	future.SchemaVersion = CurrentLedgerSchemaVersion + 1
-	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion 6") {
+	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion "+strconv.Itoa(future.SchemaVersion)) {
 		t.Fatalf("ValidateLedger(future) = %v, want a loud refusal", err)
 	}
 }
