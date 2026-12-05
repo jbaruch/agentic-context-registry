@@ -234,6 +234,19 @@ func TestSkillsSHCLI(t *testing.T) {
 	sibling := "skills-sh:acme/demo#other"
 	run(0, "install", sibling+"@"+a)
 	run(0, "install", journeyNPMSource+"@1.2.0")
+	local := t.TempDir()
+	if err := dependency.ExtractPackageArchive(gitPkg.archive, local); err != nil {
+		t.Fatal(err)
+	}
+	run(0, "install", "file:"+local)
+	if out := run(0, "realize"); strings.Contains(out, "dependency_shared_origin:") {
+		t.Fatalf("unexpected shared-origin notice for the local install: %s", out)
+	}
+	const gitCompanion = "references/guide.md"
+	companionPath := nativeSkillDirectory(".codex", gitPkg.fullName, "advocate") + "/" + gitCompanion
+	companionBody := gitPkg.body(t, "skills/advocate/"+gitCompanion)
+	ffaAssertFile(t, root, companionPath, companionBody, 0644)
+
 	run(0, "install", gitPkg.source)
 	realized := run(0, "realize")
 	var sharedOrigins []string
@@ -259,9 +272,7 @@ func TestSkillsSHCLI(t *testing.T) {
 	}
 	support := filepath.Join(".codex", "skills", skillName, "support")
 	ffaAssertFile(t, root, support, a, 0755)
-	const gitCompanion = "references/guide.md"
-	ffaAssertFile(t, root, nativeSkillDirectory(".codex", gitPkg.fullName, "advocate")+"/"+gitCompanion,
-		gitPkg.body(t, "skills/advocate/"+gitCompanion), 0644)
+	ffaAssertFile(t, root, companionPath, companionBody, 0644)
 	original := snapshotProjectTree(t, root)
 	f.tip = b
 	f.lookups, f.reads = 0, nil

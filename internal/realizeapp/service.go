@@ -378,6 +378,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 
 	packages := make([]adapter.Package, 0, len(state.Lock.Dependencies))
+	var originPackages []adapter.Package
 	var cleanups []func() error
 	defer func() {
 		for index := len(cleanups) - 1; index >= 0; index-- {
@@ -400,7 +401,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &MaterializationError{Source: locked.Source, Err: loadErr}
 		}
 		cleanups = append(cleanups, cleanup)
-		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
+		pkg := adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest}
+		packages = append(packages, pkg)
+		// Local locks use GitHub-shaped names without proving remote origin.
+		if locked.Kind != dependency.ResolutionLocal {
+			originPackages = append(originPackages, pkg)
+		}
 	}
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return Result{}, err
@@ -453,7 +459,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				grokHookLayout = true
 			}
 		}
-		dependencyPackages := packages
 		if hookPackage, present := freshness.HookPackage(policy); present {
 			packages = append(packages, hookPackage)
 		}
@@ -472,7 +477,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 		if err == nil && removal == nil && !service.publicationLayout {
-			notices = append(notices, sharedOriginNotices(dependencyPackages)...)
+			notices = append(notices, sharedOriginNotices(originPackages)...)
 		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
