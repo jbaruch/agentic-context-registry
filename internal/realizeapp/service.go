@@ -453,6 +453,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				grokHookLayout = true
 			}
 		}
+		dependencyPackages := packages
 		if hookPackage, present := freshness.HookPackage(policy); present {
 			packages = append(packages, hookPackage)
 		}
@@ -470,6 +471,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			render = coordinator.RenderForPublication
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+		if err == nil && removal == nil && !service.publicationLayout {
+			notices = append(notices, sharedOriginNotices(dependencyPackages)...)
+		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr

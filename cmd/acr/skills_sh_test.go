@@ -235,7 +235,20 @@ func TestSkillsSHCLI(t *testing.T) {
 	run(0, "install", sibling+"@"+a)
 	run(0, "install", journeyNPMSource+"@1.2.0")
 	run(0, "install", gitPkg.source)
-	run(0, "realize")
+	realized := run(0, "realize")
+	var sharedOrigins []string
+	for line := range strings.SplitSeq(realized, "\n") {
+		if strings.HasPrefix(line, "dependency_shared_origin: ") {
+			sharedOrigins = append(sharedOrigins, line)
+		}
+	}
+	const noticeTail = " use the same GitHub repository. Their artifact selections may differ. ACR will realize both."
+	if want := []string{
+		"dependency_shared_origin: " + gitPkg.source + " and " + skillSource + noticeTail,
+		"dependency_shared_origin: " + gitPkg.source + " and " + sibling + noticeTail,
+	}; !slices.Equal(sharedOrigins, want) {
+		t.Fatalf("shared-origin notices = %q, want %q", sharedOrigins, want)
+	}
 	run(0, "check")
 	if output := run(0, "list"); !strings.Contains(output, skillSource+"@latest") || !strings.Contains(output, a) {
 		t.Fatal(output)
@@ -246,6 +259,9 @@ func TestSkillsSHCLI(t *testing.T) {
 	}
 	support := filepath.Join(".codex", "skills", skillName, "support")
 	ffaAssertFile(t, root, support, a, 0755)
+	const gitCompanion = "references/guide.md"
+	ffaAssertFile(t, root, nativeSkillDirectory(".codex", gitPkg.fullName, "advocate")+"/"+gitCompanion,
+		gitPkg.body(t, "skills/advocate/"+gitCompanion), 0644)
 	original := snapshotProjectTree(t, root)
 	f.tip = b
 	f.lookups, f.reads = 0, nil

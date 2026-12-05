@@ -131,6 +131,10 @@ ACR reads GitHub anonymously and does not check skills.sh catalog membership. It
 
 `acr outdated` compares the tracked tip with the locked SHA. Install and update verify the selected skill at the observed commit. `acr verify` reads the tracked realization without network access. `acr realize` and `acr check` can refetch the locked archive and refuse a changed digest. To stop tracking the branch, install the full commit with `--pin`. Commits are unordered, so rollback holds are unavailable. Freshness install publishes the proposed lock and realized files together for projects using this source.
 
+## Shared dependency origins
+
+During realization, ACR warns when a GitHub dependency and a selected skills.sh skill come from the same repository, or when a GitHub package's `source.tesslIdentity` names a direct `tessl:` dependency. The `dependency_shared_origin` notice names both sources. Their artifacts can differ, and ACR still realizes both.
+
 ## Rollback holds
 
 A dependency whose `latest` resolution breaks the project can be rolled back without giving up `latest`. The declaration keeps `requested: latest` and gains a `hold` recording the known-good pin and the rejected release:
