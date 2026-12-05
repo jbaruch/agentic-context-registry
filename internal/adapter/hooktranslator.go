@@ -17,6 +17,9 @@ func HookTimeoutSeconds(agent string, event manifest.HookEvent) int {
 	if agent == "antigravity" {
 		return 30
 	}
+	if agent == "grok" {
+		return 5
+	}
 	if agent == "codex" && event == manifest.HookSessionEnd {
 		return 3
 	}
@@ -27,27 +30,40 @@ func HookTimeoutSeconds(agent string, event manifest.HookEvent) int {
 var hookTranslator string
 
 // HookTranslator returns the co-shipped canonical-to-native command hook translator.
-func HookTranslator() []byte { return translatorBytes(false) }
+func HookTranslator() []byte { return translatorBytes("") }
 
 // AntigravityHookTranslator adds native schema translation to the shared supervisor.
-func AntigravityHookTranslator() []byte { return translatorBytes(true) }
+func AntigravityHookTranslator() []byte { return translatorBytes("antigravity") }
 
-// Keep previously realized Codex and Cursor runtime bytes (and ownership hashes) stable.
-func translatorBytes(antigravity bool) []byte {
+// GrokHookTranslator adds native Grok translation to the shared supervisor.
+func GrokHookTranslator() []byte { return translatorBytes("grok") }
+
+// Keep previously realized runtime bytes (and ownership hashes) stable.
+func translatorBytes(agent string) []byte {
 	var rendered strings.Builder
-	section := false
+	var section string
 	for line := range strings.SplitAfterSeq(hookTranslator, "\n") {
 		switch line {
 		case "# acr:antigravity\n":
-			section = true
+			section = "antigravity"
+		case "# acr:grok\n":
+			section = "grok"
+		case "# acr:strict-json\n":
+			section = "strict-json"
+		case "# acr:base\n":
+			section = "base"
 		case "# acr:end\n":
-			section = false
+			section = ""
 		default:
 			if legacy, ok := strings.CutPrefix(line, "# acr:legacy "); ok {
-				if !antigravity {
+				if agent != "antigravity" {
 					rendered.WriteString(legacy)
 				}
-			} else if !section || antigravity {
+			} else if grok, ok := strings.CutPrefix(line, "# acr:grok "); ok {
+				if agent == "grok" {
+					rendered.WriteString(grok)
+				}
+			} else if section == "" || section == agent || section == "strict-json" && agent != "" || section == "base" && agent == "" {
 				rendered.WriteString(line)
 			}
 		}
@@ -67,7 +83,7 @@ var HookTranslatorOwner = OwnerRef{
 func HookFailureCommand(agent string, event manifest.HookEvent, message string) string {
 	command := "printf '%s\\n' " + ShellQuote(message) + " >&2\n"
 	reply := map[string]any{}
-	if agent == "antigravity" {
+	if agent == "antigravity" || agent == "grok" {
 		if event == manifest.HookPreToolUse {
 			reply["decision"] = "deny"
 			reply["reason"] = message
@@ -105,12 +121,24 @@ func TranslatedHookCommand(runtime, agent string, event manifest.HookEvent, hook
 
 	invocation := ShellJoin("acr_hook_timeout=\"$acr_hook_timeout\" acr_hook_command_pid=\"$$\" python3 -I "+runtime, []string{agent, string(event), hookPath})
 	quote := ShellQuote
-	if agent == "antigravity" {
+	if agent == "antigravity" || agent == "grok" {
 		// A leading # or ~ in a package argument is shell syntax too.
 		// Preserve the existing adapters' command bytes and ownership hashes.
 		quote = SingleQuote
 	}
 
+	child := shellJoin(invocation, args, quote) + "\nacr_hook_status=$?\n"
+	outputStart := "acr_hook_output=$(\n"
+	outputEnd := ")\nacr_hook_status=$?\n"
+	cancelled := "129|130|141|143) exit \"$acr_hook_status\" ;;\n"
+	if agent == "grok" {
+		// The Grok Bash wrapper has errexit enabled. Explicitly capture both
+		// statuses so failures still publish a native denial.
+		child = "if " + shellJoin(invocation, args, quote) + "; then acr_hook_status=0; else acr_hook_status=$?; fi\n"
+		outputStart = "if " + outputStart
+		outputEnd = "); then acr_hook_status=0; else acr_hook_status=$?; fi\n"
+		cancelled = ""
+	}
 	return fmt.Sprintf("acr_hook_timeout=%d\n", HookTimeoutSeconds(agent, event)) +
 		"command -v python3 >/dev/null || {\n" + missing + "\n}\n" +
 		"[ -f " + runtime + " ] && [ -r " + runtime + " ] || {\n" + failed + "\n}\n" +
@@ -118,10 +146,8 @@ func TranslatedHookCommand(runtime, agent string, event manifest.HookEvent, hook
 		// Caught traps protect both shells from translator group cleanup. Exec
 		// resets caught dispositions, so package hooks still receive SIGTERM.
 		// POSIX $$ identifies the outer wrapper even inside command substitution.
-		"trap ':' TERM\nacr_hook_output=$(\ntrap ':' TERM\n" +
-		shellJoin(invocation, args, quote) + "\n" +
-		"acr_hook_status=$?\n" +
+		"trap ':' TERM\n" + outputStart + "trap ':' TERM\n" + child +
 		// A sentinel preserves trailing newlines through command substitution.
-		"printf '.'\nexit \"$acr_hook_status\"\n)\nacr_hook_status=$?\n" +
-		"case $acr_hook_status in\n" + accepted + ") trap '' PIPE; printf '%s' \"${acr_hook_output%.}\" 2>/dev/null || exit 141; exit \"$acr_hook_status\" ;;\n129|130|141|143) exit \"$acr_hook_status\" ;;\n*)\n" + failed + "\n;;\nesac"
+		"printf '.'\nexit \"$acr_hook_status\"\n" + outputEnd +
+		"case $acr_hook_status in\n" + accepted + ") trap '' PIPE; printf '%s' \"${acr_hook_output%.}\" 2>/dev/null || exit 141; exit \"$acr_hook_status\" ;;\n" + cancelled + "*)\n" + failed + "\n;;\nesac"
 }

@@ -15,6 +15,12 @@ const CodeUnsupportedAdapterCapability = "unsupported_adapter_capability"
 // CodeHookSkipped identifies a hook whose event has no native equivalent.
 const CodeHookSkipped = "adapter_hook_skipped"
 
+// IsBuiltinFreshnessHook distinguishes the synthetic advisory from package hooks.
+func IsBuiltinFreshnessHook(source, id, path string) bool {
+	return source == "github:jbaruch/agentic-context-registry" &&
+		id == "freshness-session-start" && path == "internal/freshness/session-start.sh"
+}
+
 // UnsupportedCombination names one (adapter, source, artifact, event)
 // pairing a selected adapter cannot realize. Event is empty for non-hook
 // artifact classes.
@@ -82,7 +88,8 @@ func unsupportedCombinations(adapters []Adapter, packages []Package) []Unsupport
 				}
 			}
 			for _, hook := range pkg.Manifest.Artifacts.Hooks {
-				if !artifacts[ArtifactHook] || !events[hook.Event] {
+				if !artifacts[ArtifactHook] || !events[hook.Event] ||
+					descriptor.ID == "grok" && IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 					found = append(found, UnsupportedCombination{descriptor.ID, pkg.Source, hook.ID, ArtifactHook, hook.Event})
 				}
 			}
