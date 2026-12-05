@@ -22,6 +22,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -434,8 +435,22 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		// The generated freshness hook is added after this check: it only
 		// reports stale packages and guards nothing.
-		if err := refuseGrokOverlap(projectAgents, grokTrees, packages); err != nil {
+		if err := refuseGrokOverlap(projectAgents, grokTrees, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
+		}
+		for i, candidate := range adapters {
+			native, ok := candidate.(grok.Adapter)
+			if !ok || service.publicationLayout || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") || !hasGrokPackageEvent(packages) {
+				continue
+			}
+			prefix, found, err := realize.GitProjectPrefix(ctx, root)
+			if err != nil {
+				return Result{}, fmt.Errorf("discover Git root for Grok hooks: %w", err)
+			}
+			if found {
+				native.GitPrefix = &prefix
+				adapters[i] = native
+			}
 		}
 		if hookPackage, present := freshness.HookPackage(policy); present {
 			packages = append(packages, hookPackage)
@@ -480,7 +495,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")
 	if selectedAntigravity && len(notices) > 0 {
-		// Grok skips every hook too, so it never delivers the skipped event.
+		// Grok also skips the prompt and session-end events Antigravity skips.
 		deliversHooks := func(id string) bool { return id != "antigravity" && id != "grok" }
 		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return !deliversHooks(id) })
 		var recovery string
@@ -759,7 +774,7 @@ func refuseCopiesOfRetainedGrok(selected []string, ownsSharedSkills bool, carrie
 			}
 			if strings.HasPrefix(target.Path, grok.SkillsRoot+"/") {
 				skills = true
-			} else {
+			} else if !strings.HasPrefix(target.Path, ".grok/hooks/") {
 				rules = true
 			}
 		}
@@ -796,16 +811,35 @@ func grokSkillTrees(agents []string, sharedSkills bool) []string {
 	return trees
 }
 
-// refuseGrokOverlap stops realization before any write when a project that
-// uses Grok would get package output Grok cannot use as intended. Grok runs
-// the hooks in .claude/settings.json and .cursor/hooks.json from the git root
-// and lets the call proceed when a hook cannot start, so a nested project's
-// guard fails open there; no Grok session has been seen running an ACR hook.
-// Two skill trees Grok loads would show every skill twice.
-func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) error {
-	if !slices.Contains(agents, "grok") {
+func hasGrokPackageEvent(packages []adapter.Package) bool {
+	for _, pkg := range packages {
+		for _, hook := range pkg.Manifest.Artifacts.Hooks {
+			if hook.Event == manifest.HookSessionStart || hook.Event == manifest.HookPreToolUse {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Grok also discovers Claude Code and Cursor bindings. Do not publish a native
+// gate alongside an imported package binding, or rely on an imported copy
+// when native projection is skipped. A subset can retain either kind.
+func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package, retained ...realize.Ledger) error {
+	grokVisible := slices.Contains(agents, "grok")
+	for _, ledger := range retained {
+		for _, target := range ledger.Targets {
+			if target.Path == grok.HooksConfig && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
+				return entry.Adapter == "grok" && entry.ArtifactKind == realize.ArtifactStructuredEntry
+			}) {
+				grokVisible = true
+			}
+		}
+	}
+	if !grokVisible {
 		return nil
 	}
+	companion := slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")
 	var hooks, skills []adapter.UnsupportedCombination
 	for _, pkg := range packages {
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
@@ -815,8 +849,24 @@ func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) 
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
-	if len(hooks) != 0 && (slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")) {
-		return fmt.Errorf("%w. Grok also runs the Claude Code and Cursor hooks ACR writes, from the git root, and lets the call proceed when one cannot start, so ACR cannot make these hooks enforce in Grok. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+	if len(hooks) != 0 && companion {
+		return fmt.Errorf("%w. Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+	}
+	for _, ledger := range retained {
+		for _, target := range ledger.Targets {
+			for _, entry := range target.Entries {
+				if entry.ArtifactKind != realize.ArtifactStructuredEntry || adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
+					continue
+				}
+				imported := entry.Adapter == "claude-code" && target.Path == ".claude/settings.json" ||
+					entry.Adapter == "cursor" && target.Path == ".cursor/hooks.json"
+				native := entry.Adapter == "grok" && target.Path == grok.HooksConfig
+				if imported || native && companion {
+					combination := adapter.UnsupportedCombination{AdapterID: "grok", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
+					return fmt.Errorf("%w. The --agent selection retains package hook %q in %s, which Grok can still discover. Choose Grok without Claude Code or Cursor and run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID, target.Path)
+				}
+			}
+		}
 	}
 	if len(skills) != 0 && len(skillTrees) > 1 {
 		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(skillTrees, " and "))
@@ -866,6 +916,7 @@ func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOption
 		".codex/config.toml":    adapter.ConfigTOML,
 		".cursor/hooks.json":    adapter.ConfigJSON,
 		".agent/hooks.json":     adapter.ConfigJSON,
+		grok.HooksConfig:        adapter.ConfigJSON,
 	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {

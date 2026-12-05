@@ -99,9 +99,7 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
 		switch {
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
-			// The only measured grok 1.0.92 session ran in an untrusted
-			// folder, so it ran no project hook and none was verified.
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook because no Grok session has been seen running a project hook. A trusted Grok session can still run a Claude Code or Cursor copy of the hook, which ACR does not verify in Grok.", c.Source, c.ArtifactID, c.Event)})
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for the built-in freshness advisory or outside SessionStart and PreToolUse in a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
 		default:
