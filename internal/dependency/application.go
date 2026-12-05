@@ -78,6 +78,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		notices := dependencyNotices(result.Notices)
+		if result.tesslPin != "" {
+			action := "Pinned"
+			if invocation.DryRun {
+				action = "Would pin"
+			}
+			notices = append(notices, cli.Notice{Code: cli.CodeTesslSnapshotPin, Message: fmt.Sprintf(
+				"%s the observed public Tessl snapshot for %s. Tessl did not provide an authenticated content digest. ACR will refuse different content for this locked version.", action, result.tesslPin)})
+		}
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
 				message := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})

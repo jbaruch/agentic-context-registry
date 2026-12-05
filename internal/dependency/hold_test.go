@@ -3,6 +3,7 @@ package dependency
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -248,7 +249,7 @@ func TestLoadStateUpgradesSchemaVersionOneWithoutRewriting(t *testing.T) {
 func TestLoadStateRejectsUnsupportedSchemaVersions(t *testing.T) {
 	t.Parallel()
 
-	for _, version := range []string{"0", "12", "99"} {
+	for _, version := range []string{"0", strconv.Itoa(TesslProjectSchemaVersion + 1), "99"} {
 		t.Run(version, func(t *testing.T) {
 			root := t.TempDir()
 			writeStateFixture(t, root, "schemaVersion: "+version+"\n", "schemaVersion: 2\n")

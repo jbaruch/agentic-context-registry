@@ -184,7 +184,7 @@ func materializeNPM(ctx context.Context, source string, version npmVersion) (pkg
 			err = errors.Join(err, remove())
 		}
 	}()
-	if err := extractPackageArchive(contents, root, SchemeNPM, ""); err != nil {
+	if err := extractPackageArchive(contents, root, SchemeNPM, "", nil); err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
 	value, err := npmManifest(root, source, version.npmIdentity)
