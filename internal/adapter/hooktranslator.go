@@ -43,10 +43,18 @@ func GrokHookTranslator() []byte { return translatorBytes("grok") }
 
 // Keep previously realized runtime bytes (and ownership hashes) stable.
 func translatorBytes(agent string) []byte {
+	return renderTranslator(hookTranslator, agent)
+}
+
+func renderTranslator(source, agent string) []byte {
+	if agent == "windows" {
+		// Recognize LF section markers even when Git checks out the source as CRLF.
+		source = strings.ReplaceAll(source, "\r\n", "\n")
+	}
 	var rendered strings.Builder
 	var section string
 	var unixOnly bool
-	for line := range strings.SplitAfterSeq(hookTranslator, "\n") {
+	for line := range strings.SplitAfterSeq(source, "\n") {
 		switch line {
 		case "# acr:antigravity\n":
 			section = "antigravity"
