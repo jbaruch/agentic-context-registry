@@ -553,7 +553,7 @@ func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *tr
 	if err := preflightTransactionRoot(project); err != nil {
 		return nil, claimError("verify filesystem for", transactionLockPath, err)
 	}
-	claim.projectInfo, err = project.Stat(".")
+	claim.projectInfo, err = rootTransactionInfo(project, ".")
 	if err != nil {
 		return nil, claimError("inspect project directory for", transactionLockPath, err)
 	}
