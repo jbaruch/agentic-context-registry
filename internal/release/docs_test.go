@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestDocsDoNotAdvertiseWindowsBinaries(t *testing.T) {
+func TestDocsAdvertiseReleaseAssetNames(t *testing.T) {
 	t.Parallel()
 
 	root := filepath.Join("..", "..")
@@ -29,6 +29,8 @@ func TestDocsDoNotAdvertiseWindowsBinaries(t *testing.T) {
 		"acr-darwin-arm64.cdx.json",
 		"acr-linux-amd64.cdx.json",
 		"acr-linux-arm64.cdx.json",
+		"acr-windows-amd64.zip",
+		"acr-windows-amd64.cdx.json",
 	} {
 		if !strings.Contains(combined, asset) {
 			t.Errorf("installation documentation omits %q", asset)
@@ -39,7 +41,7 @@ func TestDocsDoNotAdvertiseWindowsBinaries(t *testing.T) {
 			t.Errorf("installation documentation omits %q", required)
 		}
 	}
-	for _, forbidden := range []string{"acr-windows-", "acr-macos-", "acr-linux-x86_64", "acr-linux-aarch64", "v1.2.3-rc"} {
+	for _, forbidden := range []string{"acr-windows-arm64", "acr-windows-amd64.tar.gz", "acr-macos-", "acr-linux-x86_64", "acr-linux-aarch64", "v1.2.3-rc", "winget install"} {
 		if strings.Contains(combined, forbidden) {
 			t.Errorf("installation documentation advertises unsupported or unstable asset %q", forbidden)
 		}

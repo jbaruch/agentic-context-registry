@@ -439,9 +439,7 @@ func TestHostileInstallDocsMatchReleaseContract(t *testing.T) {
 	}
 	install := docs[filepath.Join("docs", "install.md")]
 	workflow := string(releaseWorkflow(t))
-	// The documented asset contract is the ten public names themselves: four
-	// archives, four per-target SBOMs, the checksum manifest and its
-	// signature. How install.md counts or phrases them is not part of it.
+	// Check asset names, not how install.md counts or phrases them.
 	for _, asset := range []string{
 		"acr-darwin-amd64.tar.gz",
 		"acr-darwin-arm64.tar.gz",
@@ -451,6 +449,8 @@ func TestHostileInstallDocsMatchReleaseContract(t *testing.T) {
 		"acr-darwin-arm64.cdx.json",
 		"acr-linux-amd64.cdx.json",
 		"acr-linux-arm64.cdx.json",
+		"acr-windows-amd64.zip",
+		"acr-windows-amd64.cdx.json",
 	} {
 		if !strings.Contains(install, asset) {
 			t.Errorf("docs/install.md omits %q", asset)
@@ -493,7 +493,7 @@ func TestHostileInstallDocsMatchReleaseContract(t *testing.T) {
 			t.Errorf("workflow claims deferred Apple signing via %q", forbidden)
 		}
 	}
-	for _, forbidden := range []string{"acr-windows-", "acr-macos-", "v1.2.3-rc"} {
+	for _, forbidden := range []string{"acr-windows-arm64", "acr-windows-amd64.tar.gz", "acr-macos-", "v1.2.3-rc"} {
 		if strings.Contains(install, forbidden) {
 			t.Errorf("docs/install.md advertises %q", forbidden)
 		}
