@@ -95,10 +95,10 @@ func TestReleaseWorkflowContract(t *testing.T) {
 
 	// The pinned generator specification and the legacy single-SBOM asset name
 	// are not in the lists below: both are outcomes the executed generation
-	// tests own. TestReleaseWorkflowGeneratesFourTargetSBOMs runs the
+	// tests own. TestReleaseWorkflowGeneratesPerTargetSBOMs runs the
 	// workflow's own step, checkPinnedGeneratorInstalled requires the one
 	// recorded install of the pin, and checkGeneratedReleaseSBOMs requires the
-	// four per-target documents and nothing else in release-assets.
+	// per-target documents and nothing else in release-assets.
 	source := string(contents)
 	for _, required := range []string{
 		"needs: [guard, build, verify]",

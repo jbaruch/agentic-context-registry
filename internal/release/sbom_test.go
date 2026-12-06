@@ -85,7 +85,7 @@ func TestSBOMFilenameIsNotPlatformProof(t *testing.T) {
 	}
 }
 
-func TestExpectedAssetNamesAreTenSortedCLIAssets(t *testing.T) {
+func TestExpectedAssetNamesAreTwelveSortedCLIAssets(t *testing.T) {
 	t.Parallel()
 
 	got := ExpectedAssetNames()
@@ -98,11 +98,13 @@ func TestExpectedAssetNamesAreTenSortedCLIAssets(t *testing.T) {
 		"acr-linux-amd64.tar.gz",
 		"acr-linux-arm64.cdx.json",
 		"acr-linux-arm64.tar.gz",
+		"acr-windows-amd64.cdx.json",
+		"acr-windows-amd64.zip",
 		ChecksumsAssetName,
 		SignatureAssetName,
 	}
-	if len(got) != 10 {
-		t.Fatalf("ExpectedAssetNames() = %d, want 10: %v", len(got), got)
+	if len(got) != 12 {
+		t.Fatalf("ExpectedAssetNames() = %d, want 12: %v", len(got), got)
 	}
 	for index, name := range want {
 		if got[index] != name {

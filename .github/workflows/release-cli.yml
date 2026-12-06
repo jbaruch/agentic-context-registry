@@ -107,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/acr-bin" "${RUNNER_TEMP}/acr-repro"
-          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
+          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
             goos="${target%-*}"
             goarch="${target#*-}"
             ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
@@ -134,7 +134,7 @@ jobs:
           set -euo pipefail
           # Pinned release; review monthly beside the GitHub Actions pins.
           go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
-          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
+          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
             goos="${target%-*}"
             goarch="${target#*-}"
             raw="${RUNNER_TEMP}/acr-${target}.cdx.raw.json"
@@ -182,6 +182,9 @@ jobs:
           - runner: macos-15
             goos: darwin
             goarch: arm64
+          - runner: windows-2025
+            goos: windows
+            goarch: amd64
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -192,6 +195,7 @@ jobs:
           name: acr-release-${{ github.sha }}
           path: release-assets
       - name: Verify, extract, and execute the target asset
+        if: matrix.goos != 'windows'
         env:
           COMMIT: ${{ github.sha }}
           GOARCH: ${{ matrix.goarch }}
@@ -230,6 +234,39 @@ jobs:
             echo "Published candidate reports ${reported_version} (${reported_commit}); expected ${TAG} (${COMMIT})." >&2
             exit 1
           fi
+
+      - name: Check out tagged source for the Windows verifier
+        if: matrix.goos == 'windows'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: verifier-source
+          persist-credentials: false
+      - name: Set up Go for the Windows verifier
+        if: matrix.goos == 'windows'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: verifier-source/go.mod
+          cache: false
+      - name: Verify, extract, and execute the Windows AMD64 ZIP
+        if: matrix.goos == 'windows'
+        working-directory: verifier-source
+        env:
+          COMMIT: ${{ github.sha }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.guard.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $assets = Join-Path $env:GITHUB_WORKSPACE 'release-assets'
+          $exe = Join-Path $env:RUNNER_TEMP 'acr.exe'
+          go run ./internal/releasetool verify-sbom --version $env:VERSION --goos windows --goarch amd64 --path (Join-Path $assets 'acr-windows-amd64.cdx.json')
+          go run ./internal/releasetool verify-archive --path (Join-Path $assets 'acr-windows-amd64.zip') --checksums (Join-Path $assets 'checksums.txt') --executable $exe
+          $reported = & $exe version --json | ConvertFrom-Json
+          if ("v$($reported.result.version)" -cne $env:TAG -or $reported.result.commit -cne $env:COMMIT) {
+            throw "Windows candidate reports $($reported.result.version) ($($reported.result.commit)); expected $env:TAG ($env:COMMIT)."
+          }
+          Write-Output "Verified Windows AMD64 candidate $env:TAG ($env:COMMIT)."
 
   release:
     name: Sign, attest, and publish
@@ -286,7 +323,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for asset in release-assets/acr-*.tar.gz; do
+          for asset in release-assets/acr-*.tar.gz release-assets/acr-windows-amd64.zip; do
             gh attestation verify "${asset}" --repo "${GITHUB_REPOSITORY}"
           done
       - name: Publish the immutable draft

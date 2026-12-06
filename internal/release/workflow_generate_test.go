@@ -62,7 +62,7 @@ func TestMain(m *testing.M) {
 // The three tests below run the release workflow's own generation step. They
 // assert what running it produced — never how the step is written.
 
-func TestReleaseWorkflowGeneratesFourTargetSBOMs(t *testing.T) {
+func TestReleaseWorkflowGeneratesPerTargetSBOMs(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
 
@@ -340,7 +340,7 @@ func generationFixtures(t *testing.T) []generationFixture {
 			script: edit(baseline,
 				[2]string{`--goos "${goos}"`, `--goos "${goarch}"`},
 				[2]string{`--goarch "${goarch}"`, `--goarch "${goos}"`}),
-			wantRejection: "outside the macOS/Linux amd64/arm64 release set",
+			wantRejection: "outside the macOS/Linux amd64/arm64 and Windows amd64 release set",
 			why:           "validating a document against the wrong target must fail",
 		},
 		{
@@ -357,9 +357,9 @@ func generationFixtures(t *testing.T) []generationFixture {
 		},
 		{
 			name:          "single-target",
-			script:        edit(baseline, [2]string{"darwin-amd64 darwin-arm64 linux-amd64 linux-arm64", "linux-amd64"}),
-			wantRejection: "release-assets holds 1 entries, want 4 target documents",
-			why:           "the issue #41 regression — one SBOM for four platforms",
+			script:        edit(baseline, [2]string{"darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64", "linux-amd64"}),
+			wantRejection: "release-assets holds 1 entries, want 5 target documents",
+			why:           "the issue #41 regression — one SBOM for multiple platforms",
 		},
 		{
 			name:          "no-identity-rewrite",
@@ -382,8 +382,8 @@ func generationFixtures(t *testing.T) []generationFixture {
 		{
 			name:          "raw-document-leaks-into-the-assets",
 			script:        edit(baseline, [2]string{`raw="${RUNNER_TEMP}/acr`, `raw="${RUNNER_TEMP}/release-assets/acr`}),
-			wantRejection: "release-assets holds 8 entries, want 4 target documents",
-			why:           "only the four rewritten documents may reach release-assets",
+			wantRejection: "release-assets holds 10 entries, want 5 target documents",
+			why:           "only the per-target rewritten documents may reach release-assets",
 		},
 		{
 			name:          "cgo-enabled",
@@ -424,7 +424,7 @@ func generationFixtures(t *testing.T) []generationFixture {
 		{
 			name:          "empty-script",
 			script:        "set -euo pipefail\n:\n",
-			wantRejection: "release-assets holds 0 entries, want 4 target documents",
+			wantRejection: "release-assets holds 0 entries, want 5 target documents",
 			why:           "a step that does nothing must not pass",
 		},
 	}
@@ -435,7 +435,7 @@ func generationFixtures(t *testing.T) []generationFixture {
 // one thing at a time.
 const baselineGenerationScript = `          set -euo pipefail
           go install GENERATOR_PIN
-          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
+          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
             goos="${target%-*}"
             goarch="${target#*-}"
             raw="${RUNNER_TEMP}/acr-${target}.cdx.raw.json"
@@ -480,6 +480,7 @@ const unrolledGenerationScript = `          set -euo pipefail
           generate darwin arm64
           generate linux amd64
           generate linux arm64
+          generate windows amd64
 `
 
 type generationRunOptions struct {
@@ -704,7 +705,7 @@ type generatedSBOM struct {
 }
 
 // checkGeneratedReleaseSBOMs is what a release-ready generation run has to
-// satisfy: four reproducible per-target documents in release-assets, each one
+// satisfy: reproducible per-target documents in release-assets, each one
 // valid for its own target and invalid for the others, produced by the pinned
 // generator and validated by the production release tool.
 func checkGeneratedReleaseSBOMs(result generationRunResult) error {
