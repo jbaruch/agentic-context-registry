@@ -64,7 +64,8 @@ func windowsHookCommand(hookPath string, args []string, timeout int) string {
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 try {
-  $root = Get-Item -LiteralPath (Get-Location).ProviderPath
+  # Windows PowerShell 5.1 can start at PSHOME when the process cwd contains brackets.
+  $root = Get-Item -LiteralPath ([IO.Directory]::GetCurrentDirectory())
   while ($null -ne $root -and -not (Test-Path -LiteralPath (Join-Path $root.FullName 'agents.yaml') -PathType Leaf)) {
     $root = $root.Parent
   }

@@ -793,6 +793,8 @@ def windows_hook(powershell: str, root: str, path: str, target: str, args: list[
     env.update(acr_hook_path=target, acr_hook_args=json.dumps({"args": args}))
     command = (
         "$ErrorActionPreference = 'Stop'; "
+        # Restore the intended location if PowerShell 5.1 misread the process cwd as a glob.
+        "Set-Location -LiteralPath ([IO.Directory]::GetCurrentDirectory()); "
         "[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
         "$hook = $env:acr_hook_path; $hookArgs = (ConvertFrom-Json -InputObject $env:acr_hook_args).args; "
         "$env:acr_hook_path = $null; $env:acr_hook_args = $null; "

@@ -99,6 +99,7 @@ func TestWindowsCodexPreToolUse(t *testing.T) {
 	if err := codex.CheckWindowsHookCommands(pkg.Source, value); err != nil {
 		t.Fatalf("admit Windows fixture: %v", err)
 	}
+	// A bracketed cwd can make Windows PowerShell 5.1 start at PSHOME.
 	project := filepath.Join(t.TempDir(), "project with spaces & [brackets]")
 	command := renderWindowsFixture(t, pkg, project, true)
 	t.Run("oversized Windows command", func(t *testing.T) {
@@ -167,6 +168,7 @@ func TestWindowsCodexPreToolUse(t *testing.T) {
 		{"json-deny-fixture", "", "", 0},
 		{"timeout-fixture", "", "timed out; stdout and stderr discarded", 2},
 		{"missing-python", "", "Python >= 3.9 is unavailable", 2},
+		{"missing-translator", "", "translator is missing", 2},
 		{"missing-project", "", "no agents.yaml above session cwd", 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -178,8 +180,13 @@ func TestWindowsCodexPreToolUse(t *testing.T) {
 					t.Fatal("fixture could not shorten the watchdog deadline")
 				}
 			}
-			if test.name == "missing-project" {
+			switch test.name {
+			case "missing-project":
 				cwd = t.TempDir()
+			case "missing-translator":
+				// The closest marker wins even if there is a translator farther up.
+				cwd = filepath.Join(session, "inner-project")
+				writeFixtureFile(t, cwd, "agents.yaml", []byte("{}\n"), 0o644)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 			defer cancel()
