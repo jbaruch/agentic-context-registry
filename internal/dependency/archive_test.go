@@ -6,7 +6,9 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -138,4 +140,26 @@ func testArchive(t *testing.T, root string, files map[string]string) []byte {
 		t.Fatal(err)
 	}
 	return result.Bytes()
+}
+
+func TestPackageArchiveUsesNativeComponentPolicyBeforeStaging(t *testing.T) {
+	for _, name := range []string{"rules/notes.md", "rules/NUL.md", "rules/draft./notes.md", "rules/draft /notes.md"} {
+		t.Run(name, func(t *testing.T) {
+			destination := t.TempDir()
+			err := extractPackageArchive(testArchive(t, "root", map[string]string{name: "notes"}), destination, SchemeGitHub, "", nil)
+			if runtime.GOOS != "windows" || name == "rules/notes.md" {
+				if err != nil {
+					t.Fatalf("extract package entry %q: %v", name, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "unsafe Windows path") {
+				t.Fatalf("expected unsafe Windows path error, got %v", err)
+			}
+			entries, err := os.ReadDir(destination)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("expected empty staging directory, got %v, %v", entries, err)
+			}
+		})
+	}
 }

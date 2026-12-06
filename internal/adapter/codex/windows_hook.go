@@ -9,6 +9,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 )
 
 const windowsRuntimePath = ".codex/hooks/" + adapter.WindowsHookTranslatorBasename
@@ -41,6 +42,10 @@ func codexHookTarget(name, sourcePath string) string {
 }
 
 func checkedWindowsHookCommand(source, id, target string, args []string, timeout int) (string, error) {
+	if err := nativepath.Validate(target, "hook target"); err != nil {
+		return "", adapter.NativeError(adapter.CodeInvalidNativeEvent,
+			"hook %q from %s: %v; rename the hook file and update its package declaration", id, source, err)
+	}
 	command := windowsHookCommand(target, args, timeout)
 	// The launcher and its base64 payload are entirely ASCII.
 	if len(command) > maxWindowsHookCommandLength {

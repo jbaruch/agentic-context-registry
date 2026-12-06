@@ -15,6 +15,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -841,6 +842,10 @@ func validateRelativePath(value, field string, add func(ErrorCode, string, strin
 	}
 	if value == "." || strings.HasPrefix(value, "/") || hasWindowsVolumePrefix(value) || strings.Contains(value, "\\") || strings.ContainsRune(value, '\x00') || path.Clean(value) != value || containsParentSegment(value) {
 		add(CodeInvalidPath, field, "use a normalized package-relative POSIX path without parent traversal")
+		return false
+	}
+	if err := nativepath.Validate(value, "package artifact"); err != nil {
+		add(CodeInvalidPath, field, err.Error()+"; rename the artifact path and update its declaration")
 		return false
 	}
 	return true

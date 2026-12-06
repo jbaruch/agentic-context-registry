@@ -11,10 +11,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 )
 
 const (
@@ -187,25 +187,7 @@ func windowsFinalPath(handle, flags uintptr) (string, error) {
 	return syscall.UTF16ToString(buffer[:size]), nil
 }
 
-func validateNativePath(name string) error {
-	if !utf8.ValidString(name) {
-		return fmt.Errorf("Windows transaction path %q is not valid UTF-8", name)
-	}
-	for component := range strings.SplitSeq(name, "/") {
-		if name == "." {
-			return nil
-		}
-		// Windows can allow extensions on DOS device names. Transactions
-		// still reject those names, so check the stem as well.
-		stem, _, _ := strings.Cut(component, ".")
-		stem = strings.TrimRight(stem, " ")
-		if !filepath.IsLocal(component) || strings.ContainsAny(component, `<>:"\|?*`) || strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") ||
-			(stem != "" && !filepath.IsLocal(stem)) {
-			return fmt.Errorf("Windows transaction path %q contains an unsupported component %q", name, component)
-		}
-	}
-	return nil
-}
+func validateNativePath(name string) error { return nativepath.Validate(name, "transaction") }
 
 func nativePathKey(path string) string { return strings.ToUpper(path) }
 

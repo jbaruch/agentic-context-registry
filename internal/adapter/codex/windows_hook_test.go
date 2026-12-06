@@ -282,3 +282,27 @@ func renderWindowsFixture(t *testing.T, pkg adapter.Package, project string, wan
 	}
 	return command
 }
+
+func TestWindowsHookAdmissionUsesNativeComponentPolicy(t *testing.T) {
+	value, err := manifest.Load(filepath.Join("testdata", "windows-hook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"hooks/check.ps1", "hooks/NUL.ps1", "hooks/check?.ps1", "hooks/check:old.ps1"} {
+		t.Run(name, func(t *testing.T) {
+			value.Artifacts.Hooks[0].Path = name
+			err := codex.CheckWindowsHookCommands("github:example/windows-hook", value)
+			if runtime.GOOS != "windows" || name == "hooks/check.ps1" {
+				if err != nil {
+					t.Fatalf("admit hook %q: %v", name, err)
+				}
+				return
+			}
+			var invalid *adapter.NativeValidationError
+			if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "Windows hook target") ||
+				!strings.Contains(err.Error(), "rename the hook file") {
+				t.Fatalf("expected actionable Windows target error, got %v", err)
+			}
+		})
+	}
+}

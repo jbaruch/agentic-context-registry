@@ -19,6 +19,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 	"github.com/jbaruch/agentic-context-registry/internal/packagemode"
 )
 
@@ -230,6 +231,11 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		if strict {
 			if err := distributionPaths.Add(relative, header.Typeflag == tar.TypeDir); err != nil {
 				return manifest.ConsumerError(err)
+			}
+		} else if regular || header.Typeflag == tar.TypeDir {
+			// Validate the actual staging path, after stripping archive wrappers.
+			if err := nativepath.Validate(relative, "package archive"); err != nil {
+				return fmt.Errorf("downloaded archive contains unsafe Windows path %s; rename the package entry and republish", cli.DiagnosticToken(relative))
 			}
 		}
 		target := filepath.Join(destination, filepath.FromSlash(relative))
