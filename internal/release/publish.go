@@ -114,7 +114,7 @@ func Guard(ctx context.Context, remote Remote, repository dependency.Repository,
 	return result, nil
 }
 
-// Publish validates, uploads, re-reads, and exposes exactly one ten-asset
+// Publish validates, uploads, re-reads, and exposes exactly one complete
 // CLI release for the tag object approved by the workflow guard. A tag object
 // mismatch after uploads leaves the release as a draft.
 func Publish(ctx context.Context, remote Remote, repository dependency.Repository, tag, commit, tagObjectSHA string, assets []Asset) (PublishResult, error) {
@@ -223,7 +223,7 @@ func validateCompleteAssets(version string, assets []Asset) ([]Asset, error) {
 		}
 	}
 	if !bytes.Equal(Checksums(archives), byName[ChecksumsAssetName].Bytes) {
-		return nil, refusal(CodeReleaseUpload, "checksums.txt is not the canonical sorted digest manifest for the four archives; regenerate it and retry")
+		return nil, refusal(CodeReleaseUpload, "checksums.txt is not the canonical sorted digest manifest for the release archives; regenerate it and retry")
 	}
 	if !json.Valid(byName[SignatureAssetName].Bytes) {
 		return nil, refusal(CodeReleaseUpload, "%s is not JSON; regenerate the keyless signature bundle and retry", SignatureAssetName)
@@ -243,6 +243,8 @@ func contentType(name string) string {
 		return "text/plain; charset=utf-8"
 	case name == SignatureAssetName || strings.HasSuffix(name, ".cdx.json"):
 		return "application/json"
+	case name == windowsArchiveName:
+		return "application/zip"
 	default:
 		return "application/gzip"
 	}

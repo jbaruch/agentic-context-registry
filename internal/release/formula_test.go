@@ -86,7 +86,7 @@ func TestFormulaRefusesIncompleteOrUnstableMetadata(t *testing.T) {
 
 func fixtureDigests() []ArchiveDigest {
 	characters := []string{"a", "b", "c", "d"}
-	targets := Targets()
+	targets := unixTargets()
 	result := make([]ArchiveDigest, len(targets))
 	for index, target := range targets {
 		result[index] = ArchiveDigest{Target: target, SHA256: strings.Repeat(characters[index], 64)}

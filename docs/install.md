@@ -1,6 +1,6 @@
 # Installing acr
 
-Release binaries support macOS and Linux on amd64 and arm64. Native Windows binaries remain outside the MVP in issue #14.
+Use macOS or Linux on amd64 or arm64 for supported project operations. WSL uses the Linux build for its architecture, not the Windows ZIP. The release workflow also builds a portable native Windows AMD64 ZIP, but that artifact does not extend project-operation support to native Windows. The Windows release check runs `acr.exe version --json`. For native Windows project support, see [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
 
 ## Homebrew
 
@@ -29,7 +29,7 @@ The release archive is verifiable and works without Homebrew, but this supported
 
 Choose the archive for the current machine.
 
-Each archive has a matching CycloneDX SBOM. The ten public CLI release assets are the four archives, the four SBOMs, `checksums.txt`, and `checksums.txt.sigstore.json`.
+The release workflow prepares five archives and their matching CycloneDX SBOMs, plus `checksums.txt` and `checksums.txt.sigstore.json`.
 
 | Operating system | Architecture | Archive | SBOM |
 | --- | --- | --- | --- |
@@ -37,8 +37,9 @@ Each archive has a matching CycloneDX SBOM. The ten public CLI release assets ar
 | macOS | Apple silicon | `acr-darwin-arm64.tar.gz` | `acr-darwin-arm64.cdx.json` |
 | Linux | amd64 | `acr-linux-amd64.tar.gz` | `acr-linux-amd64.cdx.json` |
 | Linux | arm64 | `acr-linux-arm64.tar.gz` | `acr-linux-arm64.cdx.json` |
+| Native Windows | amd64 | `acr-windows-amd64.zip` | `acr-windows-amd64.cdx.json` |
 
-Download one archive, its matching SBOM, and the verification assets from the latest stable release. Replace the example assets when needed.
+On macOS or Linux, download one archive, its matching SBOM, and the verification assets from the latest stable release. Replace the example assets when needed. For the portable Windows ZIP, see [Native Windows AMD64](#native-windows-amd64).
 
 ```shell
 asset=acr-darwin-arm64.tar.gz
@@ -49,6 +50,8 @@ curl -LO "$base/$sbom"
 curl -LO "$base/checksums.txt"
 curl -LO "$base/checksums.txt.sigstore.json"
 ```
+
+### Verify the download
 
 Verify the archive digest on macOS:
 
@@ -61,6 +64,8 @@ On Linux:
 ```shell
 sha256sum --ignore-missing -c checksums.txt
 ```
+
+In PowerShell, run `Get-FileHash -Algorithm SHA256 -LiteralPath $asset` and compare the full hash, ignoring letter case, with the line for that exact archive in `checksums.txt`. Do not continue if the line is missing or the hash differs.
 
 The checksum manifest has one keyless Sigstore signature. Verify it with [cosign](https://docs.sigstore.dev/cosign/verifying/verify-blob/):
 
@@ -78,7 +83,9 @@ GitHub also stores keyless build provenance for every archive:
 gh attestation verify "$asset" --repo jbaruch/agentic-context-registry
 ```
 
-After all checks pass, extract the archive. It contains `acr` and its Apache-2.0 `LICENSE`.
+In PowerShell, run the same `cosign` command on one line without the trailing backslashes. The `gh` command works as shown with `$asset` set to the ZIP filename.
+
+After all checks pass for a macOS or Linux archive, extract it. It contains `acr` and its Apache-2.0 `LICENSE`.
 
 ```shell
 tar -xzf "$asset"
@@ -89,6 +96,21 @@ $ ./acr version --json
 # fixture: bare
 # exit: 0
 {"ok":true,"command":"version","result":{"version":"<version>"}}
+```
+
+### Native Windows AMD64
+
+When a stable release includes the Windows ZIP, download it, its matching SBOM, and the two verification files listed above from that same release. In PowerShell, change to the download directory and set the archive filename.
+
+```powershell
+$asset = 'acr-windows-amd64.zip'
+```
+
+Follow [Verify the download](#verify-the-download) before extracting. The ZIP contains `acr.exe` and its Apache-2.0 `LICENSE`. Extract it into a new directory and run the version check.
+
+```powershell
+Expand-Archive -LiteralPath $asset -DestinationPath .\acr-windows-amd64
+.\acr-windows-amd64\acr.exe version --json
 ```
 
 ## macOS signing and Gatekeeper
@@ -124,4 +146,4 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   -o acr ./cmd/acr
 ```
 
-Change `GOOS` and `GOARCH` to one of the four supported pairs. Repeating the command with the same clean tagged source, toolchain, and flags produces identical bytes.
+Change `GOOS` and `GOARCH` to a pair in the archive table. Use `-o acr.exe` for Windows. Repeating the command with the same clean tagged source, toolchain, and flags produces identical bytes.

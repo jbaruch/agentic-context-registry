@@ -20,7 +20,7 @@ func Checksums(assets []Asset) []byte {
 	return result
 }
 
-// ParseArchiveDigests validates a complete, sorted four-archive manifest.
+// ParseArchiveDigests validates a complete, sorted release archive manifest.
 func ParseArchiveDigests(manifest []byte) ([]ArchiveDigest, error) {
 	result := make([]ArchiveDigest, 0, len(Targets()))
 	var canonical bytes.Buffer
@@ -33,7 +33,7 @@ func ParseArchiveDigests(manifest []byte) ([]ArchiveDigest, error) {
 		fmt.Fprintf(&canonical, "%s  %s\n", digest, target.Name())
 	}
 	if !bytes.Equal(manifest, canonical.Bytes()) {
-		return nil, fmt.Errorf("verify release checksums: manifest must contain exactly the four sorted release archives; download checksums.txt again")
+		return nil, fmt.Errorf("verify release checksums: manifest must contain exactly the sorted release archives; download checksums.txt again")
 	}
 	return result, nil
 }

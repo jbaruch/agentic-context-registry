@@ -394,7 +394,7 @@ Producer conversion refusals include `field` on the error object when the named 
 
 ## Platforms
 
-Tagged releases publish `acr-darwin-amd64.tar.gz`, `acr-darwin-arm64.tar.gz`, `acr-linux-amd64.tar.gz`, and `acr-linux-arm64.tar.gz`. Each candidate runs on its native CI runner before publication. Homebrew installation is tested on macOS and Linux. See [Installing acr](install.md) for Homebrew, verified direct downloads, `go install`, and the macOS Gatekeeper validation procedure. Native Windows is outside the MVP.
+Project operations are supported on macOS and Linux, including WSL with the Linux build. The release workflow checks the portable Windows AMD64 ZIP with `acr.exe version --json` on a native runner. That check does not establish native Windows support for project operations. See [Installing acr](install.md) for the archive inventory, verification steps, Homebrew, `go install`, and macOS Gatekeeper.
 
 ## Local plugin development
 

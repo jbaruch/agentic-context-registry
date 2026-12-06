@@ -21,7 +21,7 @@ func main() {
 
 func run(ctx context.Context, stdout, stderr io.Writer, args []string, remote release.Remote) int {
 	if len(args) == 0 {
-		return reportError(stderr, errors.New("release tool requires guard, pack, publish, formula, or verify-sbom; select one operation and retry"))
+		return reportError(stderr, errors.New("release tool requires guard, pack, publish, formula, verify-archive, or verify-sbom; select one operation and retry"))
 	}
 	var result any
 	var err error
@@ -36,8 +36,10 @@ func run(ctx context.Context, stdout, stderr io.Writer, args []string, remote re
 		result, err = runFormula(args[1:])
 	case "verify-sbom":
 		result, err = runVerifySBOM(args[1:])
+	case "verify-archive":
+		result, err = runVerifyArchive(args[1:])
 	default:
-		err = fmt.Errorf("unknown release operation %q; use guard, pack, publish, formula, or verify-sbom", args[0])
+		err = fmt.Errorf("unknown release operation %q; use guard, pack, publish, formula, verify-archive, or verify-sbom", args[0])
 	}
 	if err != nil {
 		return reportError(stderr, err)
@@ -100,7 +102,7 @@ func runPack(args []string) (struct {
 		if err != nil {
 			return struct {
 				Assets []string `json:"assets"`
-			}{}, fmt.Errorf("read compiled binary %q: %w; build all four targets before packing", path, err)
+			}{}, fmt.Errorf("read compiled binary %q: %w; build all release targets before packing", path, err)
 		}
 		binaries = append(binaries, release.Binary{Target: target, Bytes: contents})
 	}
@@ -135,7 +137,7 @@ func runPublish(ctx context.Context, args []string, remote release.Remote) (rele
 	tag := flags.String("tag", "", "release tag")
 	commit := flags.String("commit", "", "workflow commit")
 	tagObjectSHA := flags.String("tag-object", "", "annotated tag object SHA from the release guard")
-	assetDirectory := flags.String("assets", "", "directory containing exactly the ten CLI release assets")
+	assetDirectory := flags.String("assets", "", "directory containing the complete CLI release asset set")
 	if err := flags.Parse(args); err != nil {
 		return release.PublishResult{}, err
 	}
@@ -213,6 +215,36 @@ func runFormula(args []string) (struct {
 	}{Path: *output}, nil
 }
 
+func runVerifyArchive(args []string) (map[string]string, error) {
+	flags := newFlagSet("verify-archive")
+	path := flags.String("path", "", "release archive path")
+	checksums := flags.String("checksums", "", "release checksum manifest")
+	executable := flags.String("executable", "", "output path for the verified executable")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if flags.NArg() != 0 || *path == "" || *checksums == "" || *executable == "" {
+		return nil, errors.New("verify-archive requires --path, --checksums, and --executable with no positional arguments")
+	}
+	name := filepath.Base(*path)
+	archive, err := os.ReadFile(*path)
+	if err != nil {
+		return nil, fmt.Errorf("read candidate archive %q: %w; download the release candidates again", *path, err)
+	}
+	manifest, err := os.ReadFile(*checksums)
+	if err != nil {
+		return nil, fmt.Errorf("read release checksums %q: %w; download the matching checksum manifest again", *checksums, err)
+	}
+	binary, err := release.VerifyArchiveChecksum(name, archive, manifest)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(*executable, binary, 0o755); err != nil {
+		return nil, fmt.Errorf("extract verified executable %q: %w; check the destination is writable", *executable, err)
+	}
+	return map[string]string{"path": *executable}, nil
+}
+
 func runVerifySBOM(args []string) (struct {
 	Path string `json:"path"`
 }, error) {
@@ -241,7 +273,7 @@ func runVerifySBOM(args []string) (struct {
 	if target == (release.Target{}) {
 		return struct {
 			Path string `json:"path"`
-		}{}, fmt.Errorf("verify-sbom target %s/%s is outside the macOS/Linux amd64/arm64 release set", *goos, *goarch)
+		}{}, fmt.Errorf("verify-sbom target %s/%s is outside the macOS/Linux amd64/arm64 and Windows amd64 release set", *goos, *goarch)
 	}
 	if filepath.Base(*path) != target.SBOMName() {
 		return struct {

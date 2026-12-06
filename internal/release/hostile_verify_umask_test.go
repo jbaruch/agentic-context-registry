@@ -19,12 +19,15 @@ func TestHostileReleaseArchiveIgnoresUmask(t *testing.T) {
 	syscall.Umask(0o077)
 	second := fixtureBundle(t, false)
 
-	if len(first.Archives) != 4 {
-		t.Fatalf("archives = %d, want 4", len(first.Archives))
+	if len(first.Archives) != 5 {
+		t.Fatalf("archives = %d, want 5", len(first.Archives))
 	}
 	for index, asset := range first.Archives {
 		if !bytes.Equal(asset.Bytes, second.Archives[index].Bytes) {
 			t.Fatalf("archive %q changed with process umask", asset.Name)
+		}
+		if asset.Name == "acr-windows-amd64.zip" {
+			continue
 		}
 		modes := tarModes(t, asset.Bytes)
 		if modes["acr"] != 0o755 {
