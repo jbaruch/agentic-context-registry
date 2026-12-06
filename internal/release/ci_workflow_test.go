@@ -504,7 +504,8 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 		},
 		{
 			`go test -count=1 -json`, `-run $selector ./internal/realize`,
-			`TestWindowsTransactionRefusesPathsBeforeClaim`, `TestWindowsNativeJunctionRefusal`, `TestWindowsNativePrivateJournalAndGeneration`,
+			`TestWindowsTransactionRefusesPathsBeforeClaim`, `TestWindowsNativeJunctionRefusal`,
+			`TestWindowsDirectoryFlushHandleValidation`, `TestWindowsNativePrivateJournalAndGeneration`,
 			`TestWindowsNativeSharingViolationRollsBack`, `TestWindowsNativeRemovalRollbackKeepsOriginalObject`,
 			`TestWindowsNativeReadOnlyRefusal`, `TestWindowsNativeNestedDirectoryRollback`,
 			`TestWindowsNativeSharedTransaction`, `TestWindowsNativeGitDrainAfterLeaderExit`,
