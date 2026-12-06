@@ -105,7 +105,8 @@ func verifyGitProject(project *os.Root) error {
 
 func verifyGitProjectBinding(held os.FileInfo, name string) error {
 	named, err := os.Stat(name)
-	if err == nil && os.SameFile(held, named) {
+	// Git layout checks can pass wrapped Windows transaction metadata.
+	if err == nil && sameTransactionFile(held, named) {
 		return nil
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
