@@ -2,10 +2,16 @@
 """Translate canonical command hooks to Codex and Cursor's native contracts."""
 
 import sys
+# acr:unix
 import posix
 
 if not sys.flags.isolated:
     posix.execv(sys.executable, [sys.executable, "-I", sys.argv[0], *sys.argv[1:]])
+# acr:unix-end
+# acr:windows
+import base64
+import tempfile
+# acr:end
 
 import json
 import math
@@ -757,6 +763,82 @@ def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> i
 
 
 # acr:end
+# acr:windows
+def windows_system_program(relative: str) -> str:
+    system_root = os.environ.get("SystemRoot", "")
+    return os.path.join(system_root, "System32", relative) if os.path.isabs(system_root) else ""
+
+
+def stop_windows_hook(hook: subprocess.Popen[bytes], path: str) -> None:
+    if hook.poll() is not None:
+        return
+    try:
+        subprocess.run(
+            [windows_system_program("taskkill.exe"), "/f", "/t", "/pid", str(hook.pid)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        if hook.poll() is None:
+            note(path, "could not stop the PowerShell process tree with taskkill; check Windows process permissions")
+            hook.kill()
+    hook.wait()
+
+
+def windows_hook(powershell: str, root: str, path: str, target: str, args: list[str],
+                 env: dict[str, str], canonical: bytes, timeout: int) -> tuple[bytes, bytes, int]:
+    global defer_cancellation
+    # Pass data outside PowerShell's command line. Array splatting preserves
+    # empty, quoted and switch-like arguments without making them source code.
+    env.update(acr_hook_path=target, acr_hook_args=json.dumps({"args": args}))
+    command = (
+        "$ErrorActionPreference = 'Stop'; "
+        # Restore the intended location if PowerShell 5.1 misread the process cwd as a glob.
+        "Set-Location -LiteralPath ([IO.Directory]::GetCurrentDirectory()); "
+        "[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        "$hook = $env:acr_hook_path; $hookArgs = (ConvertFrom-Json -InputObject $env:acr_hook_args).args; "
+        "$env:acr_hook_path = $null; $env:acr_hook_args = $null; "
+        "$global:LASTEXITCODE = 0; & $hook @hookArgs; exit $LASTEXITCODE"
+    )
+    # Files keep cancellation independent of inherited pipe handles.
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        stdin.write(canonical)
+        stdin.seek(0)
+        hook: Union[subprocess.Popen[bytes], None] = None
+        defer_cancellation = True
+        try:
+            hook = subprocess.Popen(
+                [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+                stdin=stdin, stdout=stdout, stderr=stderr, cwd=root, env=env,
+            )
+            defer_cancellation = False
+            if cancelled:
+                raise SystemExit(128 + cancelled)
+            # A Windows process wait need not wake when Python receives a
+            # console control event. Return to Python periodically to handle it.
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    code = hook.wait(timeout=min(0.1, max(0, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise
+        finally:
+            defer_cancellation = True
+            try:
+                if hook is not None:
+                    stop_windows_hook(hook, path)
+            finally:
+                defer_cancellation = False
+            if cancelled:
+                raise SystemExit(128 + cancelled)
+        stdout.seek(0)
+        stderr.seek(0)
+        return stdout.read(), stderr.read(), code
+
+
+# acr:end
 def main() -> int:
     global defer_cancellation
 # acr:base
@@ -774,6 +856,14 @@ def main() -> int:
         return 1
 # acr:end
     agent, event, path = sys.argv[1:4]
+# acr:windows
+    if os.name != "nt" or agent != "codex" or event != "pre-tool-use" or len(sys.argv) != 4:
+        return failure(agent, event, path, "expected native Windows Codex PreToolUse")
+    payload: list[str] = json.loads(base64.b64decode(path, validate=True))
+    path, *windows_args = payload
+    if os.path.splitdrive(path)[0] or "\\" in path or not path.lower().endswith(".ps1"):
+        return failure(agent, event, path, "expected a project-relative PowerShell script path")
+# acr:end
 # acr:antigravity
     if agent == "antigravity":
         # A host can pass down SIG_IGN across exec. Keep child exit waitable
@@ -815,6 +905,13 @@ def main() -> int:
         if agent == "grok":
             timeout = int(os.environ.get("acr_hook_timeout", "5")) * 3 // 4
 # acr:end
+# acr:windows
+        powershell = windows_system_program(os.path.join("WindowsPowerShell", "v1.0", "powershell.exe"))
+        if not os.path.isfile(powershell):
+            return failure(agent, event, path, "Windows PowerShell is unavailable; restore the system PowerShell installation")
+        stdout, stderr, code = windows_hook(powershell, root, path, target, windows_args, env, canonical, timeout)
+# acr:end
+# acr:unix
         hook: Union[subprocess.Popen[bytes], None] = None
         captured = False
         try:
@@ -896,6 +993,7 @@ def main() -> int:
                 defer_cancellation = False
             if cancelled:
                 raise SystemExit(128 + cancelled)
+# acr:unix-end
     except subprocess.TimeoutExpired:
         return failure(agent, event, path, "", "watchdog")
     except OSError as error:
@@ -912,7 +1010,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+# acr:windows
+    signums = (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGBREAK", signal.SIGINT))
+    for signum in signums:
+# acr:end
+# acr:unix-line     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, cancel)
     try:
         try:

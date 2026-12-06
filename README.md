@@ -42,7 +42,7 @@ Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, an
 
 ### Deferred capabilities
 
-- Native Windows project operations are tracked in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14). The [portable Windows AMD64 ZIP](docs/install.md#native-windows-amd64) does not extend project-operation support to native Windows. WSL counts as Linux and uses the Linux build.
+- Native Windows AMD64 project support is limited to `acr install`, `acr check`, `acr realize`, and `acr uninstall` in the [Codex project subset on local NTFS](docs/realization.md#native-windows-project-subset). See [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14), the [PowerShell requirements for hooks](docs/adapters.md#native-adapters), and the [portable Windows AMD64 ZIP instructions](docs/install.md#native-windows-amd64). WSL counts as Linux and uses the Linux build.
 - Hosted accounts: there are none. Everything lives in your project's `agents.yaml` and `.agents/registry.lock`. Scope is recorded in [issue #13](https://github.com/jbaruch/agentic-context-registry/issues/13).
 - MCP server configuration: packages cannot carry it ([issue #4](https://github.com/jbaruch/agentic-context-registry/issues/4)), and ACR never writes an MCP entry. The Tessl migration removes only the Tessl MCP entry it can identify with certainty. Every other entry is left byte for byte ([issue #94](https://github.com/jbaruch/agentic-context-registry/issues/94)).
 

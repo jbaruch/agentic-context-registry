@@ -507,7 +507,12 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 		if err := apply(owner, FileTransactionHooks{AfterEdit: func(_ int, edit FileTransactionEdit) error {
 			if edit.Path == target {
 				fmt.Println(ready)
-				<-t.Context().Done()
+				// The parent holds stdin open until it kills this owner.
+				var unexpected [1]byte
+				if _, err := io.ReadFull(os.Stdin, unexpected[:]); err != nil {
+					return fmt.Errorf("owner stdin closed before termination: %w", err)
+				}
+				return fmt.Errorf("unexpected byte on owner stdin: %#x", unexpected[0])
 			}
 			return nil
 		}}); err != nil {
@@ -555,6 +560,11 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 	}
 	child := exec.CommandContext(t.Context(), binary, "-test.run=^TestWindowsNativeSharedTransaction$")
 	child.Env = append(child.Environ(), ownerEnvironment+"="+owner)
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
 	stdout, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -762,5 +772,77 @@ func assertWindowsFixtureBytes(t *testing.T, name string, want []byte) {
 	got, err := os.ReadFile(name)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("%s: got %q, %v, want %q", name, got, err, want)
+	}
+}
+
+func TestWindowsNativeRealizationRemovalRollback(t *testing.T) {
+	t.Run("finalization failure", func(t *testing.T) {
+		testWindowsNativeRealizationRemovalRollback(t, false)
+	})
+	t.Run("stream added before rename", func(t *testing.T) {
+		testWindowsNativeRealizationRemovalRollback(t, true)
+	})
+}
+
+func testWindowsNativeRealizationRemovalRollback(t *testing.T, addStream bool) {
+	t.Helper()
+	project := t.TempDir()
+	const target = "AGENTS.md"
+	intent := testIntent(target, "managed guidance\r\n", OwnershipGenerated)
+	intent.Mode = 0o666
+	engine := NewEngine()
+	plan, err := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(project, target)
+	original, err := os.Stat(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl := windowsFixtureACL(t, filename)
+	const streamBytes = "user data\r\n"
+	stream := filename + ":note"
+	if addStream {
+		rename := fileTransactionRename
+		t.Cleanup(func() { fileTransactionRename = rename })
+		fileTransactionRename = func(root *os.Root, old, next string) error {
+			if old == target {
+				if err := os.WriteFile(stream, []byte(streamBytes), 0o600); err != nil {
+					return fmt.Errorf("write fixture named stream: %w", err)
+				}
+			}
+			return rename(root, old, next)
+		}
+	}
+	injected := errors.New("fail after realization removed the original")
+	finalized := false
+	_, err = engine.Run(project, plan.NextLedger, nil, ModeApply, func(Ledger) error {
+		finalized = true
+		if addStream {
+			return nil
+		}
+		if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("file not staged for removal: %v", err)
+		}
+		return injected
+	})
+	var incomplete *IncompleteRecoveryError
+	if addStream {
+		if finalized || err == nil || !strings.Contains(err.Error(), "data stream") ||
+			!strings.Contains(err.Error(), "preserve or move any named streams") || errors.As(err, &incomplete) {
+			t.Fatalf("wanted stream refusal and rollback before ledger finalization, got finalized %t, error %v", finalized, err)
+		}
+		assertWindowsFixtureBytes(t, stream, []byte(streamBytes))
+	} else if !errors.Is(err, injected) || errors.As(err, &incomplete) {
+		t.Fatalf("wanted rollback of realization removal, got %v", err)
+	}
+	restored, err := os.Stat(filename)
+	if err != nil || !os.SameFile(original, restored) || windowsFixtureACL(t, filename) != acl {
+		t.Fatalf("rollback did not restore the original file and ACL: %v", err)
+	}
+	assertWindowsFixtureBytes(t, filename, intent.Content)
+	if recovered, err := RecoverTransactionsWithStatus(t.Context(), project); recovered || err != nil {
+		t.Fatalf("rollback left a pending journal: %t, %v", recovered, err)
 	}
 }

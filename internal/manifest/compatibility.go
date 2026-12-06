@@ -3,7 +3,9 @@ package manifest
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -207,10 +209,22 @@ func CheckCompatibility(value Manifest, source, targetOS string) error {
 		return &CompatibilityError{Source: source, TargetOS: targetOS, Field: "os",
 			Reason: "package does not allow this OS", Remedy: "Use a package version that declares this OS or use a listed OS"}
 	}
-	if targetOS == "windows" && len(value.Artifacts.Hooks) != 0 {
-		return &CompatibilityError{Source: source, TargetOS: targetOS, Field: "artifacts.hooks[0]",
-			HookID: value.Artifacts.Hooks[0].ID, Reason: "direct-exec hooks are Unix-only",
-			Remedy: "Use macOS or Linux, or select a package without hooks"}
+	if targetOS == "windows" {
+		for i, hook := range value.Artifacts.Hooks {
+			if SupportsWindowsCodexHook(value, hook.Event, hook.Path) {
+				continue
+			}
+			return &CompatibilityError{Source: source, TargetOS: targetOS, Field: fmt.Sprintf("artifacts.hooks[%d]", i),
+				HookID: hook.ID, Reason: "direct-exec hooks are Unix-only",
+				Remedy: "Use macOS or Linux, or select a v2 package explicitly listing windows with only PowerShell pre-tool-use hooks"}
+		}
 	}
 	return nil
+}
+
+// SupportsWindowsCodexHook reports whether Codex can render a native Windows
+// override for the hook. It does not imply support in other adapters.
+func SupportsWindowsCodexHook(value Manifest, event HookEvent, hookPath string) bool {
+	return value.SchemaVersion == 2 && slices.Contains(value.OS, "windows") &&
+		event == HookPreToolUse && strings.EqualFold(path.Ext(hookPath), ".ps1")
 }

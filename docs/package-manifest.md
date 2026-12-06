@@ -36,11 +36,11 @@ Rule activation has two modes:
 
 V2 accepts an optional top-level `os` allowlist. If present, it must be a non-empty list of unique values from `darwin`, `linux`, and `windows`. Omit it for no package-level OS restriction. WSL is a Linux target, not native Windows.
 
-Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field, and ACR does not select an interpreter from a filename or PATH. Direct hooks are incompatible with native Windows even if the allowlist includes `windows` or the entrypoint ends in `.ps1`.
+Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field. For Codex, a v2 package that explicitly lists `windows` gets a native Windows command override for `pre-tool-use` hooks ending in `.ps1`. The override requires a PowerShell-backed Codex session and invokes Windows PowerShell under the machine's existing execution policy. The `cmd.exe` fallback is unsupported. No other hooks receive a Windows override.
 
 ACR passes leading `~` and `#` in hook arguments literally. Quote tokens such as `"~"`, `"~/literal"`, and `"#literal"` in YAML so they are read as strings.
 
-A declaration can be valid on any authoring host. Publication requires compatibility with at least one currently supported consumer target, macOS (`darwin`) or Linux. Listing `windows` does not make a Windows-only package publishable or establish support for a Windows agent. Native Windows and PowerShell hook support remain open in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
+A declaration can be valid on any authoring host. Publication still requires compatibility with macOS (`darwin`) or Linux. The [native Windows project subset](realization.md#native-windows-project-subset) supports these hooks only for Codex. Windows-only packages remain outside the publication target set. Broader Windows support is tracked in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
 
 Consumer realization checks compatibility against the host OS before adapter planning, but not yet before dependency writes or transaction recovery. A mismatch reports the package source, target OS, offending field or hook, and a remedy. See [Removing a dependency](cli.md#removing-a-dependency) for recovery on an incompatible host.
 

@@ -15,6 +15,7 @@ import (
 func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
+	var windowsHooks bool
 	for _, pkg := range adapter.SortedPackages(request.Packages) {
 		references, err := adapter.PackageSkillReferences(pkg, ".codex/skills")
 		if err != nil {
@@ -69,15 +70,28 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 				return nil, adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q uses event %q", hook.ID, hook.Event)
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
-			target := path.Join(".codex/hooks", name, adapter.SourceBasename(hook.Path))
+			target := codexHookTarget(name, hook.Path)
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
 			command := codexHookCommand(hook.Event, target, hook.Args)
+			timeout := adapter.HookTimeoutSeconds(adapterID, hook.Event)
+			value := adapter.TOMLCommandHookValueWithTimeout(command, timeout)
+			if manifest.SupportsWindowsCodexHook(pkg.Manifest, hook.Event, hook.Path) {
+				windowsCommand, err := checkedWindowsHookCommand(pkg.Source, hook.ID, target, hook.Args, timeout)
+				if err != nil {
+					return nil, err
+				}
+				windowsHooks = true
+				value = windowsHookValue(command, windowsCommand, timeout)
+			}
 			entries = append(entries, adapter.ConfigEntry{
 				Owner: owner, Container: []string{"hooks", event}, Kind: adapter.ConfigElement,
-				Key: adapter.CanonicalConfigOwnerKey(owner, adapterID, configPath, event), EncodedValue: adapter.TOMLCommandHookValueWithTimeout(command, adapter.HookTimeoutSeconds(adapterID, hook.Event)),
+				Key: adapter.CanonicalConfigOwnerKey(owner, adapterID, configPath, event), EncodedValue: value,
 				Representation: adapter.ConfigEntryTOMLHookTables,
 			})
 		}
+	}
+	if windowsHooks {
+		outputs = append(outputs, adapter.GeneratedOutput(windowsRuntimePath, 0o755, adapter.WindowsHookTranslatorOwner, adapter.WindowsHookTranslator()))
 	}
 	if len(entries) != 0 {
 		outputs = append(outputs, adapter.GeneratedOutput(".codex/hooks/"+adapter.HookTranslatorBasename, 0o755, adapter.HookTranslatorOwner, adapter.HookTranslator()))

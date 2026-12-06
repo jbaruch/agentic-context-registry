@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
@@ -38,7 +39,15 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		target := strings.Join([]string{".codex/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
-		wantCommand := codexHookCommand(owner.Event, target, adapter.PlannedHookArgs(request, owner))
+		args := adapter.PlannedHookArgs(request, owner)
+		wantCommand := codexHookCommand(owner.Event, target, args)
+		wantWindowsCommand := ""
+		for _, pkg := range request.Packages {
+			if pkg.Source == owner.Source && manifest.SupportsWindowsCodexHook(pkg.Manifest, owner.Event, owner.SourcePath) {
+				wantWindowsCommand = windowsHookCommand(target, args, adapter.HookTimeoutSeconds(adapterID, owner.Event))
+				break
+			}
+		}
 		matches := 0
 		for event, groups := range document.Hooks {
 			for _, group := range groups {
@@ -52,6 +61,9 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 					}
 					if hook.Type != "command" {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid Codex command handler shape", owner.ArtifactID)
+					}
+					if hook.CommandWindows != wantWindowsCommand {
+						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid Windows command override", owner.ArtifactID)
 					}
 					if hook.Timeout != adapter.HookTimeoutSeconds(adapterID, owner.Event) {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid timeout", owner.ArtifactID)
@@ -78,7 +90,8 @@ type codexMatcherGroup struct {
 }
 
 type codexCommandHook struct {
-	Type    string `toml:"type"`
-	Command string `toml:"command"`
-	Timeout int    `toml:"timeout"`
+	Type           string `toml:"type"`
+	Command        string `toml:"command"`
+	CommandWindows string `toml:"command_windows"`
+	Timeout        int    `toml:"timeout"`
 }

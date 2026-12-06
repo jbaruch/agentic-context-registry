@@ -259,7 +259,10 @@ func TestCheckCompatibility(t *testing.T) {
 		{name: "legacy hook on macOS", target: "darwin", version: 1, hook: HookArtifact{ID: "check", Path: "hooks/check.sh"}},
 		{name: "legacy hook on Windows", target: "windows", version: 1, hook: HookArtifact{ID: "check", Path: "hooks/check.sh"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
 		{name: "direct hook on Linux including WSL", target: "linux", version: 2, os: []string{"linux", "windows"}, hook: HookArtifact{ID: "check", Path: "hooks/check.sh"}},
-		{name: "PS1 filename despite Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Path: "hooks/check.ps1"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
+		{name: "PowerShell pre-tool-use with Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.PS1"}},
+		{name: "PowerShell pre-tool-use without opt-in", target: "windows", version: 2, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.ps1"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
+		{name: "PowerShell session-start despite Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Event: HookSessionStart, Path: "hooks/check.ps1"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
+		{name: "shell pre-tool-use despite Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.sh"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
 		{name: "unrecognized target", target: "wsl", version: 2, field: "os", reason: "unrecognized target OS"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -282,5 +285,18 @@ func TestCheckCompatibility(t *testing.T) {
 				t.Fatalf("CheckCompatibility() = %#v (%v), want refusal at %s for %q", incompatible, err, test.field, test.reason)
 			}
 		})
+	}
+}
+
+func TestCheckCompatibilityRejectsMixedWindowsHooks(t *testing.T) {
+	value := Manifest{SchemaVersion: 2, OS: []string{"windows"}}
+	value.Artifacts.Hooks = []HookArtifact{
+		{ID: "supported", Event: HookPreToolUse, Path: "hooks/check.ps1"},
+		{ID: "unix", Event: HookPreToolUse, Path: "hooks/check.sh"},
+	}
+	var incompatible *CompatibilityError
+	err := CheckCompatibility(value, "github:example/mixed", "windows")
+	if !errors.As(err, &incompatible) || incompatible.Field != "artifacts.hooks[1]" || incompatible.HookID != "unix" {
+		t.Fatalf("expected refusal identifying the unsupported hook, got %v", err)
 	}
 }

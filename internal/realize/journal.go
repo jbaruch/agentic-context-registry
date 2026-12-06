@@ -1378,6 +1378,13 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			}
 		}
 	}
+	if !allowsReconstructedRemoval && (len(vendors.Installs)+len(vendors.Retirements)+len(vendors.Cleanups) != 0) {
+		for _, prepared := range mutations {
+			if prepared.operation.remove {
+				return errors.New("Windows cannot combine native file removal and vendor changes in one journal")
+			}
+		}
+	}
 	if err := preflightPlanMutations(mutations); err != nil {
 		return err
 	}
@@ -1425,7 +1432,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 		transactionRenameHook(vendor.Path)
 	}
 	var createdDirectories []directoryBinding
-	for _, prepared := range mutations {
+	for index, prepared := range mutations {
 		if err := owner.verifyProject(); err != nil {
 			return recoverApplyFailure(owner, id, err)
 		}
@@ -1485,6 +1492,13 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			if err := applyGitExclusion(journalRoot, id, claim, physical.Path, physical.content, os.FileMode(physical.Mode), physical.exclusionChange); err != nil {
 				return recoverApplyFailure(owner, id, fmt.Errorf("apply %s: %w", gitExcludePath, err))
 			}
+			continue
+		}
+		if !allowsReconstructedRemoval && physical.remove {
+			if err := stageRealizationRemoval(projectRoot, journalRoot, id, index, prepared); err != nil {
+				return recoverApplyFailure(owner, id, err)
+			}
+			transactionRenameHook(prepared.operation.Path)
 			continue
 		}
 		if _, err := transactionWriter(prepared.root, physical); err != nil {
@@ -1555,6 +1569,54 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 		return commitVendorCleanup(ctx, owner, id, finishVendorMigration)
 	}
 	return retireJournal(owner, id)
+}
+
+// stageRealizationRemoval keeps the exact original object (including its
+// ACL) available for the v6 rollback path, rather than deleting it in place.
+func stageRealizationRemoval(root, journal *os.Root, id string, index int, prepared preparedOperation) error {
+	entry := realizationRemovalEvidence(index, prepared)
+	current, err := snapshotJournalFile(root, entry.Path)
+	if err != nil {
+		return err
+	}
+	if !current.exists || current.hash != entry.BeforeHash || current.mode.Perm() != os.FileMode(entry.BeforeMode) ||
+		!entry.OriginalRemoval.matches(current) {
+		return &FileTransactionConflictError{Path: entry.Path}
+	}
+	if err := journal.MkdirAll("removed", 0o700); err != nil {
+		return err
+	}
+	if err := syncRootDirectory(journal, "."); err != nil {
+		return err
+	}
+	if err := verifyRealizationRemovalStreams(root, entry.Path, current); err != nil {
+		return fmt.Errorf("cannot remove realization file %s: %w; preserve or move any named streams before retrying", diagnostic.Token(entry.Path), err)
+	}
+	to := path.Join(transactionDirectory, id, entry.RemovedImage)
+	if err := fileTransactionRename(root, entry.Path, to); err != nil {
+		return fmt.Errorf("stage original realization file %q: %w", entry.Path, err)
+	}
+	staged, err := snapshotJournalFile(journal, entry.RemovedImage)
+	if err != nil {
+		return err
+	}
+	if !staged.exists || staged.hash != entry.BeforeHash || staged.mode.Perm() != os.FileMode(entry.BeforeMode) ||
+		!entry.OriginalRemoval.matches(staged) {
+		return &FileTransactionConflictError{Path: entry.Path}
+	}
+	if err := verifyRealizationRemovalStreams(journal, entry.RemovedImage, staged); err != nil {
+		return fmt.Errorf("cannot remove realization file %s: %w; preserve or move any named streams before retrying", diagnostic.Token(entry.Path), err)
+	}
+	return errors.Join(syncRootDirectory(journal, "removed"), syncRootDirectory(root, path.Dir(entry.Path)))
+}
+
+func realizationRemovalEvidence(index int, mutation preparedOperation) journalEntry {
+	before := mutation.snapshot
+	return journalEntry{
+		Path: mutation.operation.Path, Operation: "remove", RemovedImage: fmt.Sprintf("removed/%06d", index),
+		BeforeHash: before.hash, BeforeMode: uint32(before.mode.Perm()),
+		OriginalRemoval: &journalRemovalIdentity{Device: before.generation.Device, Inode: before.generation.Inode, Security: before.security},
+	}
 }
 
 func retireJournal(owner *transactionClaim, id string) error {
@@ -1674,7 +1736,7 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 			seenVendors[vendor.path] = true
 			manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor.path, Operation: vendorCleanup, BeforeExists: !absent, BeforeHash: vendor.hash})
 		}
-		writesOwnership := false
+		writesOwnership, originalRemoval := false, false
 		for index, mutation := range mutations {
 			entry := journalEntry{
 				Path: mutation.operation.Path, BeforeExists: mutation.snapshot.exists,
@@ -1686,6 +1748,11 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 			if entry.ExclusionEdit != nil {
 				manifest.SchemaVersion = exclusionJournalSchemaVersion
 			}
+			if !allowsReconstructedRemoval && mutation.operation.remove {
+				evidence := realizationRemovalEvidence(index, mutation)
+				entry.Operation, entry.RemovedImage, entry.OriginalRemoval = evidence.Operation, evidence.RemovedImage, evidence.OriginalRemoval
+				originalRemoval = true
+			}
 			writesOwnership = writesOwnership || entry.Path == ".agents/registry.lock" && entry.AfterExists
 			if mutation.snapshot.exists {
 				entry.BeforeImage = fmt.Sprintf("before/%06d", index)
@@ -1694,6 +1761,9 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 				}
 			}
 			manifest.Entries = append(manifest.Entries, entry)
+		}
+		if originalRemoval {
+			manifest.SchemaVersion = originalRemovalJournalSchemaVersion
 		}
 		if len(vendors.Cleanups) != 0 {
 			switch {

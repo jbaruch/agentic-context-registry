@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/nativepath"
 	"github.com/jbaruch/agentic-context-registry/internal/tarball"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -271,6 +272,9 @@ func (occupied DistributionPaths) Add(leaf string, directory bool) error {
 			Message: fmt.Sprintf("distribution path %q %s; rename the conflicting or unsafe source path and update its declarations before retrying", leaf, reason)}}}
 	}
 	if err := tarball.ValidateName(leaf); err != nil {
+		return invalid(err.Error())
+	}
+	if err := nativepath.Validate(leaf, "package distribution"); err != nil {
 		return invalid(err.Error())
 	}
 	for start := 0; start < len(leaf); {

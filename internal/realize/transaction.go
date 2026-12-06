@@ -317,6 +317,7 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 	}
 	seen := make(map[string]struct{}, len(files))
 	for _, state := range files {
+		state.Mode = NativeDataMode(state.Mode)
 		afterApply := state.afterApplyWithDirectories
 		if state.AfterApply != nil {
 			afterApply = func(root *os.Root, _ []directoryBinding) ([]byte, error) { return state.AfterApply(root) }

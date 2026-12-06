@@ -394,7 +394,7 @@ Producer conversion refusals include `field` on the error object when the named 
 
 ## Platforms
 
-Project operations are supported on macOS and Linux, including WSL with the Linux build. The release workflow checks the portable Windows AMD64 ZIP with `acr.exe version --json` on a native runner. That check does not establish native Windows support for project operations. See [Installing acr](install.md) for the archive inventory, verification steps, Homebrew, `go install`, and macOS Gatekeeper.
+Project operations are supported on macOS and Linux. WSL uses the Linux build. On native Windows AMD64, `acr install`, `acr check`, `acr realize`, and `acr uninstall` are supported only within the [Codex project subset on local NTFS](realization.md#native-windows-project-subset). For hooks, see the [PowerShell requirements](adapters.md#native-adapters). The release workflow checks the portable Windows AMD64 ZIP with `acr.exe version --json` on a native runner. See [Installing acr](install.md) for the archive inventory, verification steps, Homebrew, `go install`, and macOS Gatekeeper.
 
 ## Local plugin development
 

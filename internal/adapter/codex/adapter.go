@@ -54,6 +54,7 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 
 func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, error) {
 	var items []adapter.PlanItem
+	var windowsHooks bool
 	for _, pkg := range adapter.SortedPackages(packages) {
 		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
@@ -89,6 +90,7 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, error) 
 			})
 		}
 		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
+			windowsHooks = windowsHooks || manifest.SupportsWindowsCodexHook(pkg.Manifest, hook.Event, hook.Path)
 			name, err := adapter.NativeArtifactName(pkg.Source, hook.ID)
 			if err != nil {
 				return nil, err
@@ -105,6 +107,9 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, error) 
 			items = append(items, adapter.PlanItem{Owner: adapter.HookTranslatorOwner, Target: ".codex/hooks/" + adapter.HookTranslatorBasename, Kind: adapter.OutputGeneratedFile, Mode: 0o755})
 			break
 		}
+	}
+	if windowsHooks {
+		items = append(items, adapter.PlanItem{Owner: adapter.WindowsHookTranslatorOwner, Target: windowsRuntimePath, Kind: adapter.OutputGeneratedFile, Mode: 0o755})
 	}
 	sort.SliceStable(items, func(left, right int) bool {
 		return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right])

@@ -52,8 +52,8 @@ func prepareStateWrites(before []realize.StateFile, state State) ([]realize.Stat
 		return nil, err
 	}
 	files := append([]realize.StateFile(nil), before...)
-	files[0].Content, files[0].Mode = projectData, 0o644
-	files[1].Content, files[1].Mode = lockData, 0o644
+	files[0].Content, files[0].Mode = projectData, realize.NativeDataMode(0o644)
+	files[1].Content, files[1].Mode = lockData, realize.NativeDataMode(0o644)
 	return files, nil
 }
 

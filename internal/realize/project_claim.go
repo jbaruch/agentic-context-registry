@@ -12,9 +12,10 @@ const projectClaimLabel = "project directory"
 // without creating a transaction lock file. Mutation and recovery take the
 // journal claim next, then the shared Git exclusion claim when needed.
 type ProjectClaim struct {
-	root      *os.Root
-	directory *os.File
-	ownsRoot  bool
+	root            *os.Root
+	directory       *os.File
+	platformRelease func() error
+	ownsRoot        bool
 }
 
 // ClaimProject opens and exclusively locks the live project directory.
@@ -38,9 +39,11 @@ func ClaimRootProject(root *os.Root) (*ProjectClaim, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockProjectDirectory(claim.directory); err != nil {
+	release, err := lockScopedProject(claim)
+	if err != nil {
 		return nil, errors.Join(transactionLockError(projectClaimLabel, err), claim.directory.Close())
 	}
+	claim.platformRelease = release
 	if err := claim.check(); err != nil {
 		return nil, errors.Join(err, claim.Close())
 	}
@@ -68,7 +71,10 @@ func (claim *ProjectClaim) Close() error {
 	claim.directory = nil
 	// Release explicitly in case a concurrent fork still has a copy of the
 	// descriptor before exec closes it.
-	err := unlockProjectDirectory(directory)
+	var err error
+	if claim.platformRelease != nil {
+		err = claim.platformRelease()
+	}
 	if err != nil {
 		err = claimError("unlock directory", projectClaimLabel, err)
 	}

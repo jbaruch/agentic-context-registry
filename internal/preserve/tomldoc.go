@@ -164,9 +164,10 @@ func renderNativeTOMLHookEntry(entry adapter.ConfigEntry, eol []byte) ([]byte, e
 	var wrapper struct {
 		Value struct {
 			Hooks []struct {
-				Type    string `toml:"type"`
-				Command string `toml:"command"`
-				Timeout int    `toml:"timeout,omitempty"`
+				Type           string `toml:"type"`
+				Command        string `toml:"command"`
+				CommandWindows string `toml:"command_windows"`
+				Timeout        int    `toml:"timeout,omitempty"`
 			} `toml:"hooks"`
 		} `toml:"value"`
 	}
@@ -197,6 +198,11 @@ func renderNativeTOMLHookEntry(entry adapter.ConfigEntry, eol []byte) ([]byte, e
 	out.WriteString("command = ")
 	out.WriteString(strconv.Quote(wrapper.Value.Hooks[0].Command))
 	out.Write(eol)
+	if value := wrapper.Value.Hooks[0].CommandWindows; value != "" {
+		out.WriteString("command_windows = ")
+		out.WriteString(strconv.Quote(value))
+		out.Write(eol)
+	}
 	return out.Bytes(), nil
 }
 
