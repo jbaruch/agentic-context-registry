@@ -596,13 +596,26 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 
 	assertBusy := func(root, wantPath string) {
 		t.Helper()
-		before := treeSnapshot(t, root)
+		snapshot := func() map[string]treeEntry {
+			t.Helper()
+			if root == owner {
+				// The live owner holds a mandatory byte-range lock on this claim.
+				return treeSnapshotWithMetadataOnlyFile(t, root, transactionLockPath)
+			}
+			return treeSnapshot(t, root)
+		}
+		before := snapshot()
+		if root == owner {
+			if claim, ok := before[transactionLockPath]; !ok || !claim.mode.IsRegular() {
+				t.Fatalf("expected a regular transaction claim at %s in %s", transactionLockPath, root)
+			}
+		}
 		err := apply(root, FileTransactionHooks{})
 		var busy *TransactionBusyError
 		if !errors.As(err, &busy) || busy.Path != wantPath {
 			t.Fatalf("contention from %s = %v, want busy at %s", root, err, wantPath)
 		}
-		if after := treeSnapshot(t, root); !reflect.DeepEqual(before, after) {
+		if after := snapshot(); !reflect.DeepEqual(before, after) {
 			t.Fatalf("loser at %s changed the file inventory", root)
 		}
 	}
