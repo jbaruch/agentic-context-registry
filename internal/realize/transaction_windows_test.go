@@ -507,7 +507,12 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 		if err := apply(owner, FileTransactionHooks{AfterEdit: func(_ int, edit FileTransactionEdit) error {
 			if edit.Path == target {
 				fmt.Println(ready)
-				<-t.Context().Done()
+				// The parent holds stdin open until it kills this owner.
+				var unexpected [1]byte
+				if _, err := io.ReadFull(os.Stdin, unexpected[:]); err != nil {
+					return fmt.Errorf("owner stdin closed before termination: %w", err)
+				}
+				return fmt.Errorf("unexpected byte on owner stdin: %#x", unexpected[0])
 			}
 			return nil
 		}}); err != nil {
@@ -555,6 +560,11 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 	}
 	child := exec.CommandContext(t.Context(), binary, "-test.run=^TestWindowsNativeSharedTransaction$")
 	child.Env = append(child.Environ(), ownerEnvironment+"="+owner)
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
 	stdout, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
