@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -175,6 +176,12 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if selectedSetup != nil && beforeFiles[0].BeforeExists {
 		return ChangeResult{}, fmt.Errorf("project was configured concurrently; retry against current state")
 	}
+	if err := CheckWindowsProjectState(state); err != nil {
+		return ChangeResult{}, err
+	}
+	if err := CheckWindowsProjectTransactions(project); err != nil {
+		return ChangeResult{}, err
+	}
 	before := cloneState(state)
 	declaration := Declaration{Source: source, Requested: requested}
 	refresh := requested == "latest"
@@ -203,12 +210,34 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		refresh = true
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)
 	}
+	if err := CheckWindowsProjectState(state); err != nil {
+		return ChangeResult{}, err
+	}
 	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
 		return ChangeResult{}, err
 	}
 	changed := !reflect.DeepEqual(before, state)
+	if err := service.resolver.CheckWindowsPackages(ctx, state); err != nil {
+		return ChangeResult{}, err
+	}
+	if runtime.GOOS == "windows" {
+		if changed && !dryRun {
+			edits, err := stateFileEdits(beforeFiles, state)
+			if err != nil {
+				return ChangeResult{}, err
+			}
+			if err := realize.CommitSelectedInstall(ctx, project, false, edits); err != nil {
+				return ChangeResult{}, err
+			}
+		} else if !dryRun {
+			if err := checkClaimedState(project, beforeFiles); err != nil {
+				return ChangeResult{}, err
+			}
+		}
+		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
+	}
 	if selectedSetup != nil && !dryRun {
 		state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
 		state.Project.Freshness = selectedSetup.Freshness

@@ -1,11 +1,11 @@
 package adapter
 
 import (
-	"errors"
-	"fmt"
 	"os"
+
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func openRegularFile(_ *os.Root, _ string) (snapshotFile, error) {
-	return nil, fmt.Errorf("opening adapter snapshot files on Windows: %w", errors.ErrUnsupported)
+func openRegularFile(root *os.Root, name string) (snapshotFile, error) {
+	return realize.OpenWindowsSnapshotFile(root, name)
 }

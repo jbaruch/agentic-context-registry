@@ -64,7 +64,8 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 	if plugin != "" {
 		selectedRoot = "plugins/" + plugin
 	}
-	if err := extractPackageArchive(contents, root, SchemeGitHub, selectedRoot, nil); err != nil {
+	modes := make(map[string]os.FileMode)
+	if err := extractPackageArchive(contents, root, SchemeGitHub, selectedRoot, modes); err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
 	value, err := manifest.Load(root)
@@ -74,7 +75,7 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource)
 	}
-	hash, err := HashPackageFiles(root, value)
+	hash, err := hashPackageFiles(root, value, modes)
 	if err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
@@ -355,11 +356,15 @@ func hasWindowsArchiveVolume(relative string) bool {
 // package files rooted at root. File paths, modes, sizes, and byte digests are
 // all part of the hash so publishers and consumers agree on package identity.
 func HashPackageFiles(root string, value manifest.Manifest) (string, error) {
+	return hashPackageFiles(root, value, nil)
+}
+
+func hashPackageFiles(root string, value manifest.Manifest, archiveModes map[string]os.FileMode) (string, error) {
 	files, err := manifest.ContentFiles(root, value)
 	if err != nil {
 		return "", fmt.Errorf("enumerate package content: %w; fix the package and publish a new release", err)
 	}
-	return hashFileInventory(root, files)
+	return hashFileInventoryWithModes(root, files, archiveModes)
 }
 
 func hashFileInventory(root string, files []string) (string, error) {
@@ -394,8 +399,12 @@ func hashFileInventoryWithModes(root string, files []string, archiveModes map[st
 			return "", fmt.Errorf("close package file %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
 		}
 		mode := info.Mode().Perm()
-		if archived, ok := archiveModes[relative]; ok {
-			mode = archived
+		if archiveModes != nil {
+			var ok bool
+			mode, ok = archiveModes[relative]
+			if !ok {
+				return "", fmt.Errorf("package file %s has no archive mode; publish the file at the exact declared path and retry", cli.DiagnosticToken(relative))
+			}
 		}
 		if _, err := fmt.Fprintf(hash, "%s\x00%04o\x00%d\x00%s\x00", relative, mode, info.Size(), hex.EncodeToString(fileHash.Sum(nil))); err != nil {
 			return "", fmt.Errorf("record package file hash %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.OpaqueError(err))

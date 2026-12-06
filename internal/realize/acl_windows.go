@@ -235,6 +235,10 @@ func verifyWindowsReplacementMetadata(file, stage *os.File) error {
 	if current.NumberOfLinks != 1 || current.FileAttributes&^writeAttributes != next.FileAttributes&^writeAttributes {
 		return errors.New("Windows transaction cannot preserve the existing links or file attributes")
 	}
+	return verifyWindowsDefaultDataStream(file)
+}
+
+func verifyWindowsDefaultDataStream(file *os.File) error {
 	var stream struct {
 		Next, NameBytes  uint32
 		Size, Allocation int64
@@ -252,4 +256,13 @@ func verifyWindowsReplacementMetadata(file, stage *os.File) error {
 		return errors.New("Windows transaction cannot preserve additional data streams")
 	}
 	return nil
+}
+
+func verifyRealizationRemovalStreams(root *os.Root, name string, current journalFileSnapshot) (err error) {
+	file, err := openMatchedFileForSync(root, name, current.mode, current.generation, current.security)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	return verifyWindowsDefaultDataStream(file)
 }

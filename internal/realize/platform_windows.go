@@ -233,15 +233,82 @@ func isDirectoryNotEmpty(err error) bool {
 	return errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
 }
 
-// The collected Windows transactions take the journal file lock, not a
-// directory lock. Scoped project writes must remain unavailable on Windows.
+// Standalone checkout commands serialize the pre-journal portion of each
+// mutation with a stable lock file in Git metadata. The lower-level native
+// primitives still support the unscoped journal-only test/tool callers.
 func claimUnscopedProject(root *os.Root) (*ProjectClaim, error) { return openProjectClaim(root) }
 
-func lockProjectDirectory(*os.File) error {
-	return fmt.Errorf("scoped project claims on Windows: %w", errors.ErrUnsupported)
+func claimInstallProject(root *os.Root) (*ProjectClaim, error) { return ClaimRootProject(root) }
+
+func lockScopedProject(claim *ProjectClaim) (func() error, error) {
+	root := claim.root
+	info, err := windowsCheckoutInfo(root)
+	if err != nil {
+		return nil, err
+	}
+	git, err := root.OpenRoot(".git")
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyProjectBinding(git, info, "verify Git directory for Windows project claim", projectMoveGuidance); err != nil {
+		return nil, errors.Join(err, git.Close())
+	}
+	lock, err := lockWindowsClaimFile(git, "acr-project-lock")
+	if err != nil {
+		return nil, errors.Join(err, git.Close())
+	}
+	return func() error { return errors.Join(lock.Close(), git.Close()) }, nil
 }
 
-func unlockProjectDirectory(*os.File) error { return nil }
+// CheckWindowsCheckout checks the scope without creating lock files.
+func CheckWindowsCheckout(root *os.Root) error {
+	_, err := windowsCheckoutInfo(root)
+	return err
+}
+
+func windowsCheckoutInfo(root *os.Root) (os.FileInfo, error) {
+	if err := preflightTransactionRoot(root); err != nil {
+		return nil, err
+	}
+	if err := validateWindowsTransactionPaths(root, []string{
+		"agents.yaml", ".agents/registry.lock", ".agents/.gitignore", appliedReceiptPath, transactionDirectory, "AGENTS.md",
+	}); err != nil {
+		return nil, err
+	}
+	info, err := rootTransactionInfo(root, ".git")
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return nil, fmt.Errorf("Windows project commands require a standalone Git checkout with its own .git directory: %w", errors.ErrUnsupported)
+	}
+	if err != nil {
+		return nil, err
+	}
+	layout, err := discoverGitLayout(WithoutGitExclusion(context.Background()), root)
+	if err != nil {
+		return nil, err
+	}
+	if layout.prefix != "" || layout.linked || !layout.marker.matches(info) ||
+		!layout.private.matches(info) || !layout.common.matches(info) {
+		return nil, fmt.Errorf("Windows project commands require Git to recognize the project as a standalone worktree root with its own .git directory; verify the checkout and any Git environment overrides: %w", errors.ErrUnsupported)
+	}
+	return info, nil
+}
+
+// OpenWindowsSnapshotFile shares the transaction reader's exact-name and
+// reparse-point checks with the native adapter snapshot.
+func OpenWindowsSnapshotFile(root *os.Root, name string) (*os.File, error) {
+	file, err := openRegular(root, name, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	info, err := transactionFileInfo(file)
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("Windows snapshot target %q is not a regular file", name)
+	}
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
 
 func openTransactionDirectory(root *os.Root) (*os.File, error) {
 	return openRegular(root, transactionDirectory, os.O_RDONLY)
@@ -250,7 +317,13 @@ func openTransactionDirectory(root *os.Root) (*os.File, error) {
 func lockExclusionDirectory(root *os.Root, _ *os.File) (*os.File, error) {
 	// LockFileEx locks a range of a regular file, not a directory. Never
 	// retire this shared inode while another worktree may be opening it.
-	const name = windowsExclusionLock
+	return lockWindowsClaimFile(root, windowsExclusionLock)
+}
+
+func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
+	if err := validateWindowsTransactionPaths(root, []string{name}); err != nil {
+		return nil, err
+	}
 	lock, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|noFollowFlags, 0o600)
 	if err != nil {
 		return nil, err
@@ -263,7 +336,7 @@ func lockExclusionDirectory(root *os.Root, _ *os.File) (*os.File, error) {
 		return nil, errors.Join(err, lock.Close())
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.Join(errors.New("shared exclusion claim must be a regular Windows file"), lock.Close())
+		return nil, errors.Join(errors.New("Windows transaction claim must be a regular file"), lock.Close())
 	}
 	if err := setTransactionLock(lock.Fd(), true); err != nil {
 		return nil, errors.Join(err, lock.Close())
@@ -608,13 +681,10 @@ func restoreJournalSymlink(_ *os.Root, entry journalEntry) error {
 func preflightPlanMutations(mutations []preparedOperation) error {
 	for _, mutation := range mutations {
 		op := mutation.operation
-		if op.remove {
-			return fmt.Errorf("Windows realization cannot prune %q without preserving its original ACL", op.Path)
-		}
 		if mutation.snapshot.exists && !supportedWindowsMode(mutation.snapshot.mode.Perm()) {
 			return fmt.Errorf("Windows transaction cannot safely roll back existing file mode %03o for %q", mutation.snapshot.mode.Perm(), op.Path)
 		}
-		if !supportedWindowsMode(os.FileMode(op.Mode)) {
+		if !op.remove && !supportedWindowsMode(os.FileMode(op.Mode)) {
 			return fmt.Errorf("Windows transaction cannot faithfully set file mode %03o for %q", op.Mode, op.Path)
 		}
 		if mutation.snapshot.exists && !op.GitExclusion {

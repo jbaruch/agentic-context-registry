@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 
@@ -74,6 +75,10 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 		return UninstallResult{}, err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
+	admitted, err := service.admitWindows(ctx, root, source)
+	if err != nil {
+		return UninstallResult{}, err
+	}
 	var project *realize.ProjectClaim
 	if dryRun {
 		if _, err := realize.InspectRootTransactions(root); err != nil {
@@ -85,17 +90,29 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 			return UninstallResult{}, err
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
-		rolledBack, err := recoverBeforeUninstall(ctx, project, scheme)
-		if rolledBack {
-			return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
-		}
-		if err != nil {
-			return UninstallResult{}, err
+		if runtime.GOOS == "windows" {
+			if err := dependency.CheckRootStateFiles(root, admitted); err != nil {
+				return UninstallResult{}, err
+			}
+			if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
+				return UninstallResult{}, err
+			}
+		} else {
+			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme)
+			if rolledBack {
+				return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
+			}
+			if err != nil {
+				return UninstallResult{}, err
+			}
 		}
 	}
 	state, before, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return UninstallResult{}, err
+	}
+	if admitted != nil && !reflect.DeepEqual(admitted, before) {
+		return UninstallResult{}, &ConcurrentStateChangeError{}
 	}
 	pruned, removed, err := dependency.PruneDependency(state, source)
 	if err != nil {

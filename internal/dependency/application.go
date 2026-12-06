@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -72,7 +74,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			return cli.Result{}, dependencyError(err)
 		}
 		// Local installs and transactional first installs already persisted their freshness.
-		if !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
+		if runtime.GOOS != "windows" && !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
 			if err := persistFreshness(invocation); err != nil {
 				return cli.Result{}, dependencyError(err)
 			}
@@ -188,6 +190,11 @@ func dependencyError(err error) error {
 	}
 	if usage, ok := err.(*cli.Error); ok && usage.ExitCode == cli.ExitUsage {
 		return usage
+	}
+	var compatibility *manifest.CompatibilityError
+	if errors.As(err, &compatibility) {
+		return cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "incompatible_package",
+			Field: compatibility.Field, Message: err.Error(), Remedy: compatibility.Remedy, Cause: err})
 	}
 	message := diagnostic.Escape(err.Error())
 	var missingSkill *skillNotInPackageError

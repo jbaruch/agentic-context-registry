@@ -145,7 +145,7 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 	if err := preflightFileEdits(project, edits); err != nil {
 		return err
 	}
-	owner, err := claimUnscopedProject(project)
+	owner, err := claimInstallProject(project)
 	if err != nil {
 		return err
 	}

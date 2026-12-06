@@ -122,6 +122,10 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, publishCache)
+	admitted, err := service.admitWindows(ctx, root, "")
+	if err != nil {
+		return Result{}, err
+	}
 	var rolledBack bool
 	var project *realize.ProjectClaim
 	if mode == realize.ModeApply {
@@ -130,9 +134,18 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{}, err
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
-		rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
-		if err != nil {
-			return Result{RolledBack: rolledBack}, err
+		if runtime.GOOS == "windows" {
+			if err := dependency.CheckRootStateFiles(root, admitted); err != nil {
+				return Result{}, err
+			}
+			if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
+				return Result{}, err
+			}
+		} else {
+			rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
+			if err != nil {
+				return Result{RolledBack: rolledBack}, err
+			}
 		}
 	} else if mode == realize.ModeCheck || mode == realize.ModeDryRun {
 		// Refuse known pending work before fetching packages. Only an unselected
@@ -149,9 +162,12 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{}, err
 		}
 	}
-	state, _, err := dependency.LoadRootStateFiles(root)
+	state, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
 		return Result{RolledBack: rolledBack}, err
+	}
+	if admitted != nil && !reflect.DeepEqual(admitted, files) {
+		return Result{}, &ConcurrentStateChangeError{}
 	}
 	desired := state
 	if track {
@@ -160,6 +176,35 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, project, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
+}
+
+// admitWindows reads the exact checkout before acquiring a write claim. For
+// uninstall, check only packages that will still be rendered.
+func (service *Service) admitWindows(ctx context.Context, root *os.Root, removal string) ([]realize.StateFile, error) {
+	if runtime.GOOS != "windows" {
+		return nil, nil
+	}
+	if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
+		return nil, err
+	}
+	state, before, err := dependency.LoadRootStateFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := dependency.CheckWindowsProjectState(state); err != nil {
+		return nil, err
+	}
+	if removal != "" {
+		state, _, err = dependency.PruneDependency(state, removal)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resolver, ok := service.loader.(*dependency.Resolver)
+	if !ok {
+		return nil, errors.New("Windows project admission requires the GitHub package resolver")
+	}
+	return before, resolver.CheckWindowsPackages(ctx, state)
 }
 
 func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
@@ -492,6 +537,14 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 		return Result{}, err
+	}
+	if runtime.GOOS == "windows" && !service.publicationLayout {
+		for i := range intents {
+			if err := dependency.CheckWindowsCodexTarget(intents[i].Path, intents[i].Owner, intents[i].Entries); err != nil {
+				return Result{}, err
+			}
+			intents[i].Mode = realize.NativeDataMode(intents[i].Mode)
+		}
 	}
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")

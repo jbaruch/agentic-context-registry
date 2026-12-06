@@ -14,6 +14,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/migrateapp"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
 	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
 )
@@ -50,9 +51,12 @@ func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Wr
 	info, _ := debug.ReadBuildInfo()
 	build := buildinfo.Resolve(version, commit, info)
 	if runtime.GOOS == "windows" {
-		// The Windows build does not admit project commands yet. Keep them
-		// out of both the application and the optional version state store.
-		return cli.New(stdout, stderr, nil, build).Run(context.Background(), args)
+		if runtime.GOARCH != "amd64" {
+			return cli.New(stdout, stderr, nil, build).Run(context.Background(), args)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		return cli.New(stdout, stderr, realizeapp.NewWindowsApplication(remote), build).Run(ctx, args)
 	}
 	var check *versioncheck.Checker
 	eligible := false

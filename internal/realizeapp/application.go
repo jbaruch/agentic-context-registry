@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -24,6 +25,36 @@ type Application struct {
 func NewApplication(github dependency.GitHub) *Application {
 	resolver := dependency.NewResolver(github)
 	return &Application{service: NewService(resolver), fallback: dependency.NewApplication(github)}
+}
+
+// NewWindowsApplication admits only the native Codex project journey, without
+// the Unix setup, migration, freshness or release-notice applications.
+func NewWindowsApplication(github dependency.GitHub) cli.Application {
+	app := NewApplication(github)
+	return cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+		switch invocation.Command {
+		case cli.CommandInstall, cli.CommandUninstall:
+			if err := checkWindowsSource(invocation); err != nil {
+				return cli.Result{}, err
+			}
+		case cli.CommandCheck, cli.CommandRealize:
+			if invocation.Track || len(invocation.Agents) != 0 && !slices.Equal(invocation.Agents, []string{"codex"}) {
+				return cli.Result{}, dependency.WindowsProjectRefusal("Windows realization supports only the configured Codex adapter without --track")
+			}
+		default:
+			return cli.Result{}, dependency.WindowsProjectRefusal("this project command is not available on Windows; run it on a supported Unix host")
+		}
+		return app.Execute(ctx, invocation)
+	})
+}
+
+func checkWindowsSource(invocation cli.Invocation) error {
+	scheme, err := dependency.SourceScheme(invocation.Source)
+	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
+		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
+		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration; setup and pinning options are not available")
+	}
+	return nil
 }
 
 // Execute dispatches realization and dependency commands.
@@ -179,7 +210,7 @@ func realizationNotices(notices []adapter.Notice) []cli.Notice {
 
 func realizationError(err error, command cli.Command) error {
 	var usage *cli.Error
-	if errors.As(err, &usage) && usage.Code == "usage" {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented") {
 		return usage
 	}
 	if local := dependency.LocalCLIError(err); local != nil {

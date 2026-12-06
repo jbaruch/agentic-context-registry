@@ -29,7 +29,8 @@ func TestVerifyPackageArchiveIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verifyPackageArchive(second) error = %v", err)
 	}
-	if first != second || !strings.HasPrefix(first.ContentHash, "sha256:") || first.Version != "1.2.3" {
+	const publisherHash = "sha256:9ad9979f91a1f15f020e7a47af71f1f4900f8424a3d49dca68f65f603060c351"
+	if first != second || first.ContentHash != publisherHash || first.Version != "1.2.3" {
 		t.Fatalf("verified packages = %#v, %#v, want equal deterministic hashes", first, second)
 	}
 }

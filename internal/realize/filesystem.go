@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -201,6 +202,15 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 		return fileSnapshot{}, fmt.Errorf("security metadata for %q changed while being read; keep it stable and retry", filename)
 	}
 	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation, security: security}, nil
+}
+
+// NativeDataMode maps ordinary non-executable output to Windows' writable
+// data mode. It does not pretend Windows can represent executable intent.
+func NativeDataMode(mode uint32) uint32 {
+	if runtime.GOOS == "windows" && mode == 0o644 {
+		return 0o666
+	}
+	return mode
 }
 
 // VerifyLedgerFiles checks all committed inventory entries using the same

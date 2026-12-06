@@ -188,7 +188,8 @@ func restoreJournalSymlink(root *os.Root, entry journalEntry) error {
 	return unix.Renameat(fd, temp, fd, path.Base(entry.Path))
 }
 
-func preflightPlanMutations([]preparedOperation) error { return nil }
+func preflightPlanMutations([]preparedOperation) error                            { return nil }
+func verifyRealizationRemovalStreams(*os.Root, string, journalFileSnapshot) error { return nil }
 func preflightRollbackFile(*os.Root, string, os.FileMode, fileGeneration, string) error {
 	return nil
 }
@@ -202,3 +203,15 @@ func gitWorktreeFileIdentity(info os.FileInfo) (string, bool) {
 	// platforms where it is signed, for existing Git exclusion blocks.
 	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), true
 }
+
+func lockScopedProject(claim *ProjectClaim) (func() error, error) {
+	if err := lockProjectDirectory(claim.directory); err != nil {
+		return nil, err
+	}
+	directory := claim.directory
+	return func() error { return unlockProjectDirectory(directory) }, nil
+}
+
+func claimInstallProject(root *os.Root) (*ProjectClaim, error) { return claimUnscopedProject(root) }
+
+func CheckWindowsCheckout(*os.Root) error { return nil }

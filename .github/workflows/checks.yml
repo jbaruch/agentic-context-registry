@@ -225,7 +225,7 @@ jobs:
       - name: Run native acr version
         shell: pwsh
         run: '& "$env:RUNNER_TEMP/acr.exe" version'
-      - name: Verify Windows project commands refuse without writes
+      - name: Verify unsupported Windows project layout refuses without writes
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -237,7 +237,7 @@ jobs:
             $temp = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'temp')
             $env:TMP = $env:TEMP = $temp.FullName
             git.exe -C $project.FullName init --quiet
-            Set-Content -LiteralPath (Join-Path $project.FullName 'agents.yaml') -Value 'schemaVersion: 2', 'agents: [codex]' -Encoding utf8
+            Set-Content -LiteralPath (Join-Path $project.FullName 'agents.yaml') -Value 'schemaVersion: 2', 'agents: [cursor]', 'freshness: none' -Encoding utf8
             $project
           }
 
@@ -294,7 +294,7 @@ jobs:
           }
           # pwsh's Actions wrapper otherwise propagates the intentionally nonzero native exit.
           exit 0
-      - name: Run focused native transaction and Git tests
+      - name: Run focused native project, transaction, and Git tests
         shell: pwsh
         run: |
           # A -run filter matching no tests can exit zero. Require actual passes and reject skips.
@@ -309,12 +309,15 @@ jobs:
             'TestWindowsNativeNestedDirectoryRollback'
             'TestWindowsNativeSharedTransaction'
             'TestWindowsNativeGitDrainAfterLeaderExit'
+            'TestWindowsNativeRealizationRemovalRollback'
+            'TestWindowsNativeCodexProjectRoundTrip'
+            'TestWindowsNativeCodexProjectRefusals'
           )
           $selector = '^(' + ($required -join '|') + ')$'
           $passed = @{}
           $skipped = @()
           $PSNativeCommandUseErrorActionPreference = $false
-          go test -count=1 -json -timeout=10m -run $selector ./internal/realize | ForEach-Object {
+          go test -count=1 -json -timeout=10m -run $selector ./internal/realize ./cmd/acr | ForEach-Object {
             $event = $_ | ConvertFrom-Json
             if ($event.Output) { Write-Host -NoNewline $event.Output }
             if ($event.Action -eq 'skip') { $skipped += $event.Test }

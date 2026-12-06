@@ -4,6 +4,26 @@ ACR separates adapter rendering from filesystem authority. An adapter inspects n
 
 Preservation-safe Markdown and structured-configuration compilation is implemented by `internal/preserve` (issue #6). Native destination choices and agent-specific rendering remain tracked in issue #12. Adapters cannot bypass the generic transaction and ownership checks described here. See [`docs/preservation.md`](preservation.md) for marker, graph, JSON, TOML, classification, and transition details.
 
+## Native Windows project subset
+
+On Windows AMD64, use Git for Windows and a standalone checkout on a fixed
+local NTFS volume. Start with an existing `agents.yaml` that selects only
+`codex` and sets `freshness: none`. Leave shared skills and tracked realization
+off. Install an explicit remote GitHub package containing only rules and
+compatible with Windows. Then use `acr check` to see pending realization work,
+`acr realize` to apply it, and `acr uninstall SOURCE` to remove its ownership.
+Uninstall leaves unrelated instructions and Codex configuration in place.
+Ordinary writable data uses the native Windows file mode. ACR refuses metadata
+it cannot preserve.
+
+These commands do not enable setup, update, reconciliation, linked worktrees,
+local or vendor sources, skills, scripts, or hooks. Native mutations leave a
+stable claim file under `.git` and use the existing transaction journal.
+Windows removal stages the original file in the v6 journal so a failed
+mutation can restore its identity and ACL. If a previous process left a pending
+journal, preserve the checkout, journal and Git fence. This subset does not
+automatically recover a transaction from an earlier invocation.
+
 ## Adapter boundary
 
 `internal/adapter` (issue #10) is the versioned boundary adapters render through; it defines the `Adapter` interface, the data-only `Output` kinds, and `compileOutputs`, the sole trusted bridge that turns adapter output into the `Intent` values this document describes. Adapters never construct `Intent` directly and never set its merge-binding fields (`ObservedHash`, `ManagedIntact`, `PreservedContent`) themselves; `compileOutputs` derives them from a registered `SharedCompiler`'s proof, and both kinds needing one fail closed without it. See [`docs/adapters.md`](adapters.md) for the full contract, the capability preflight (`unsupported_adapter_capability`), and the golden-fixture harness.
@@ -130,7 +150,7 @@ Before the first target rename, before-images and their hashes, sizes, modes, an
 
 When vendored uninstall prunes a declaration without changing the registry lock and the package tree still exists, `internal/realize` writes a v7 cleanup journal. It records the verified lock hash and mode as `retainedLock` instead of writing or rolling back the lock. A v8 uninstall journal binds cleanup to the hash and mode of both committed dependency files, including a retained lock when applicable. It can record an absent package so recovery can remove empty parents without touching a tree that appears later. After the commit rename, uninstall always rolls cleanup forward.
 
-Recovery accepts valid v1–v5, v7, and v8 journals without upgrading them. Version 6 is reserved for Windows file removal identity (`originalRemoval`). Recovery of a v6 journal requires a build that supports that format. Recovery rejects unsupported versions, `vendor-cleanup` outside v4/v5/v7/v8, `exclusionEdit` in v1/v2, `appliedRollback` outside v5/v7, and `retainedLock` outside v7/v8. Legacy Git entries without `exclusionEdit` recover only from a verified before-state. The journal is removed only after all final state bytes are durable.
+Recovery accepts valid v1–v5, v7, and v8 journals without upgrading them. Version 6 records Windows file removal identity (`originalRemoval`). Recovery of a v6 journal requires a build that supports that format. Recovery rejects unsupported versions, `vendor-cleanup` outside v4/v5/v7/v8, `exclusionEdit` in v1/v2, `appliedRollback` outside v5/v7, and `retainedLock` outside v7/v8. Legacy Git entries without `exclusionEdit` recover only from a verified before-state. The journal is removed only after all final state bytes are durable.
 
 Ordinary directories are retained, including empty scaffolding left by file removal or already present in a skill tree. Native validation walks every descendant leaf: unknown files, symlinks, special entries, and inspection errors still fail. A previously ledger-owned whole file may pass validation so the planner can check its recorded hash and mode, including when it was modified. File removals and ledger updates remain in the same transaction and roll back together on failure; existing directories keep their permissions through rollback and recovery.
 
