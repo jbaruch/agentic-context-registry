@@ -66,6 +66,49 @@ func TestWindowsNativeJunctionRefusal(t *testing.T) {
 	}
 }
 
+func TestWindowsDirectoryFlushHandleValidation(t *testing.T) {
+	project := t.TempDir()
+	writeFile(t, project, "Held/file.txt", "fixture")
+	writeFile(t, project, "Other/file.txt", "fixture")
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	held, err := openRegular(root, "Held", os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	info, err := transactionFileInfo(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volumePath, err := windowsFinalPath(held.Fd(), volumeNameGUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, candidate, expected, volumePath, want string }{
+		{"same directory", "Held", "Held", volumePath, ""},
+		{"different directory", "Other", "Other", volumePath, "no longer identifies"},
+		{"regular file", "Held/file.txt", "Held/file.txt", volumePath, "requires a real directory"},
+		{"different spelling", "Held", "held", volumePath, "exact local disk spelling"},
+		{"different volume path", "Held", "Held", volumePath + "-old", "moved or resolved to another volume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate, err := openRegular(root, tc.candidate, os.O_RDONLY)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer candidate.Close()
+			err = verifyWindowsFlushHandle(syscall.Handle(candidate.Fd()), info, filepath.Join(project, tc.expected), tc.volumePath)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("flush handle validation = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestWindowsNativePrivateJournalAndGeneration(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)

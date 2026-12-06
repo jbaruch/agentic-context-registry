@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ const (
 	syncFileAccess        = os.O_RDWR
 	defaultExcludeMode    = 0o666
 	transactionLockRemedy = "use a supported Unix host for project commands"
+	volumeNameGUID        = 1
 )
 
 var (
@@ -154,20 +156,35 @@ func openRegular(root *os.Root, name string, access int) (*os.File, error) {
 }
 
 func verifyWindowsName(file *os.File, expected string) error {
+	return verifyWindowsHandleName(file.Fd(), expected)
+}
+
+func verifyWindowsHandleName(handle uintptr, expected string) error {
 	abs, err := filepath.Abs(expected)
 	if err != nil {
 		return err
 	}
-	var buffer [32768]uint16
-	size, _, callErr := getFinalPath.Call(file.Fd(), uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)), 0)
-	if size == 0 || size >= uintptr(len(buffer)) {
-		return fmt.Errorf("verify canonical Windows name %q: %w", expected, callErr)
+	path, err := windowsFinalPath(handle, 0) // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+	if err != nil {
+		return fmt.Errorf("verify canonical Windows name %q: %w", expected, err)
 	}
-	actual := strings.TrimPrefix(syscall.UTF16ToString(buffer[:size]), `\\?\`)
+	actual := strings.TrimPrefix(path, `\\?\`)
 	if len(abs) < 3 || abs[1] != ':' || len(actual) < 3 || !strings.EqualFold(actual[:2], abs[:2]) || actual[2:] != abs[2:] {
 		return fmt.Errorf("Windows transaction path %q is not its exact local disk spelling; use the on-disk name", expected)
 	}
 	return nil
+}
+
+func windowsFinalPath(handle, flags uintptr) (string, error) {
+	var buffer [32768]uint16
+	size, _, err := getFinalPath.Call(handle, uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)), flags)
+	if size == 0 {
+		return "", err
+	}
+	if size >= uintptr(len(buffer)) {
+		return "", syscall.ENAMETOOLONG
+	}
+	return syscall.UTF16ToString(buffer[:size]), nil
 }
 
 func validateNativePath(name string) error {
@@ -265,7 +282,8 @@ func reopenTransactionHandle(file *os.File, access uint32) (syscall.Handle, erro
 	return syscall.Handle(handle), nil
 }
 
-func syncTransactionDirectory(dir *os.File) error {
+func syncTransactionDirectory(dir *os.File) (err error) {
+	defer runtime.KeepAlive(dir)
 	if err := verifyWindowsName(dir, dir.Name()); err != nil {
 		return err
 	}
@@ -276,13 +294,56 @@ func syncTransactionDirectory(dir *os.File) error {
 	if !info.IsDir() {
 		return errors.New("Windows directory flush requires a real directory")
 	}
-	// FlushFileBuffers needs a write-capable handle. ReOpenFile binds it to
-	// the original directory object without reopening a mutable pathname.
-	handle, err := reopenTransactionHandle(dir, syscall.GENERIC_WRITE)
+	volumePath, err := windowsFinalPath(dir.Fd(), volumeNameGUID)
+	if err != nil {
+		return fmt.Errorf("resolve the held Windows directory on its volume: %w", err)
+	}
+	name, err := syscall.UTF16PtrFromString(volumePath)
+	if err != nil {
+		return err
+	}
+	// ReOpenFile can deny write access on a rooted directory handle. Open
+	// its existing volume-qualified name without following a leaf reparse
+	// point, then prove the open resolved to the held object before flushing.
+	handle, err := syscall.CreateFile(name, syscall.GENERIC_WRITE,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, nil,
+		syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS|noFollowFlags, 0)
 	if err != nil {
 		return fmt.Errorf("open Windows directory for durable flush: %w", err)
 	}
-	return errors.Join(syscall.FlushFileBuffers(handle), syscall.CloseHandle(handle))
+	defer func() { err = errors.Join(err, syscall.CloseHandle(handle)) }()
+	if err := verifyWindowsFlushHandle(handle, info, dir.Name(), volumePath); err != nil {
+		return err
+	}
+	return syscall.FlushFileBuffers(handle)
+}
+
+func verifyWindowsFlushHandle(handle syscall.Handle, held os.FileInfo, expected, volumePath string) error {
+	var id syscall.ByHandleFileInformation
+	if err := syscall.GetFileInformationByHandle(handle, &id); err != nil {
+		return fmt.Errorf("identify Windows directory flush handle: %w", err)
+	}
+	if id.FileAttributes&(syscall.FILE_ATTRIBUTE_DIRECTORY|syscall.FILE_ATTRIBUTE_REPARSE_POINT) != syscall.FILE_ATTRIBUTE_DIRECTORY {
+		return errors.New("Windows directory flush requires a real directory")
+	}
+	device, inode, ok := filesystemIdentity(held)
+	openedInode := uint64(id.FileIndexHigh)<<32 | uint64(id.FileIndexLow)
+	if !ok || device != uint64(id.VolumeSerialNumber) || inode != openedInode {
+		return errors.New("Windows directory flush path no longer identifies the held directory")
+	}
+	if err := verifyWindowsHandleName(uintptr(handle), expected); err != nil {
+		return err
+	}
+	// A normalized volume GUID path also rules out a cross-volume match
+	// if the DOS drive mapping changes or two volumes share a serial number.
+	actual, err := windowsFinalPath(uintptr(handle), volumeNameGUID)
+	if err != nil {
+		return fmt.Errorf("verify Windows directory flush path on its volume: %w", err)
+	}
+	if actual != volumePath {
+		return errors.New("Windows directory flush path moved or resolved to another volume")
+	}
+	return nil
 }
 
 func configureInspectionGit(_ *exec.Cmd) {
