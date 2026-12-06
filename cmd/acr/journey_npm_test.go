@@ -43,11 +43,12 @@ type journeyNPMVersion struct {
 }
 
 type journeyNPMRegistry struct {
-	name     string
-	versions map[string]journeyNPMVersion
-	archives map[string][]byte
-	calls    []string
-	redirect string
+	name         string
+	versions     map[string]journeyNPMVersion
+	archives     map[string][]byte
+	calls        []string
+	redirect     string
+	replayOutage string
 }
 
 // These journeys don't run in parallel. Route the production npm transport
@@ -88,6 +89,9 @@ func (registry *journeyNPMRegistry) RoundTrip(request *http.Request) (*http.Resp
 		if registry.redirect != "" {
 			response.StatusCode = http.StatusFound
 			response.Header.Set("Location", registry.redirect)
+		} else if key == registry.replayOutage && slices.Contains(registry.calls[:len(registry.calls)-1], key) {
+			// The first download succeeds during resolution. Only replay sees the outage.
+			response.StatusCode = http.StatusServiceUnavailable
 		} else if body = registry.archives[key]; body == nil {
 			return nil, fmt.Errorf("unexpected npm archive request %q", key)
 		}
@@ -138,6 +142,42 @@ func npmJourneyLock(t *testing.T, project *journeyProject, source string) depend
 	}
 	t.Fatalf("%s missing from lock", source)
 	return dependency.LockedDependency{}
+}
+
+func TestCLINPMFreshnessReplayTransaction(t *testing.T) {
+	npm := newJourneyNPMRegistry(t)
+	npm.seed("1.2.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "1.2.0", "old support\n")))
+	project := newJourneyProject(t, nil)
+	clock := newJourneyClock()
+	project.useClock(clock)
+	project.run(0, "install", journeyNPMSource, "--agent", "codex", "--freshness", "install", "--non-interactive")
+	project.run(0, "realize")
+	const support = journeyNPMSkillDir + "/references/guide.md"
+	assertProjectFile(t, project, support, "old support\n", 0o644)
+	if row := npmJourneyLock(t, project, journeyNPMSource); row.PackageVersion != "1.2.0" {
+		t.Fatalf("initial npm lock = %+v", row)
+	}
+	npm.assertCalls(t, journeyNPMPackage, "/@acme/demo/-/demo-1.2.0.tgz", journeyNPMPackage+"/1.2.0", "/@acme/demo/-/demo-1.2.0.tgz")
+	before := project.snapshot()
+
+	const tarball = "/@acme/demo/-/demo-2.0.0.tgz"
+	npm.seed("2.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "2.0.0", "new support\n")))
+	npm.replayOutage = tarball
+	project.run(1, "freshness", "run", "--policy", "install", "--json")
+	npm.assertCalls(t, journeyNPMPackage, tarball, journeyNPMPackage+"/2.0.0", tarball)
+	project.assertUnchanged(before, "npm exact-version replay outage")
+
+	npm.replayOutage = ""
+	clock.Advance(freshness.Window)
+	project.run(0, "freshness", "run", "--policy", "install", "--json")
+	npm.assertCalls(t, journeyNPMPackage, tarball, journeyNPMPackage+"/2.0.0", tarball)
+	if row := npmJourneyLock(t, project, journeyNPMSource); row.PackageVersion != "2.0.0" {
+		t.Fatalf("npm lock after retry = %+v", row)
+	}
+	assertProjectFile(t, project, support, "new support\n", 0o644)
+	if project.snapshot()[dependency.ProjectFilename] != before[dependency.ProjectFilename] {
+		t.Fatal("retry changed the npm declaration")
+	}
 }
 
 func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
@@ -278,16 +318,15 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 			return
 		}
 		var receipt struct {
-			Version int `json:"schema_version"`
-			Ledger  struct {
+			Ledger struct {
 				Version int `json:"schemaVersion"`
 			} `json:"ledger"`
 		}
 		if err := json.Unmarshal([]byte(readProjectFile(t, project, ".agents/.acr-applied.json")), &receipt); err != nil {
 			t.Fatal(err)
 		}
-		if receipt.Version != 2 || receipt.Ledger.Version != wantLedger {
-			t.Fatalf("receipt versions = %d/%d, want 2/%d", receipt.Version, receipt.Ledger.Version, wantLedger)
+		if receipt.Ledger.Version != wantLedger {
+			t.Fatalf("receipt ledger version = %d, want %d", receipt.Ledger.Version, wantLedger)
 		}
 	}
 	reverify2Put(t, project.root, "agents.yaml", "schemaVersion: 4\nagents: [codex]\nfreshness: outdated\nsharedSkills: true\n", 0o644)
@@ -529,7 +568,7 @@ func TestCLINPMVerificationFailuresPreserveProject(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	empty := project.snapshot()
-	for _, source := range []string{"tessl:acme/demo", "skills-sh:acme/demo", "npm:acme__tools/demo", journeyNPMSource + "@^1.0", journeyNPMSource + "@v1.0.0", journeyNPMSource + "@1.0.0-beta.1"} {
+	for _, source := range []string{"unsupported:acme/demo", "skills-sh:acme/demo", "npm:acme__tools/demo", journeyNPMSource + "@^1.0", journeyNPMSource + "@v1.0.0", journeyNPMSource + "@1.0.0-beta.1"} {
 		project.run(2, "install", source)
 	}
 	npm.assertCalls(t)

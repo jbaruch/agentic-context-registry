@@ -4,7 +4,7 @@ ACR separates requested policy from immutable resolution. Project authors declar
 
 ## Project declarations
 
-`agents.yaml` uses schema version 2 for ordinary GitHub dependencies. An omitted version on `acr install github:owner/plugin` and an explicit `@latest` both persist `requested: latest`:
+`agents.yaml` uses schema version 2 for ordinary GitHub dependencies. An omitted version on `acr install owner/plugin` and an explicit `@latest` both persist `requested: latest`. The shorthand applies only to CLI dependency arguments. `agents.yaml` and `.agents/registry.lock` still require the canonical `github:owner/plugin` source.
 
 ```yaml
 schemaVersion: 2
@@ -50,7 +50,7 @@ before interpreting the source.
 
 ## Immutable lock
 
-`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires at least version 7. An npm resolution or ownership entry requires version 8. ACR writes the lock deterministically.
+`.agents/registry.lock` uses the minimum version its contents require. Ordinary GitHub resolutions use version 2, vendored packages require at least 3, local path resolutions require at least 5, and a tracked `realizationHash` requires at least 6. A selected plugin in a lock row or in the ownership ledger requires at least version 7. An npm resolution or ownership entry requires at least version 8. A skills-sh resolution or ownership entry requires version 9. A Tessl resolution or ownership entry requires version 10. ACR writes the lock deterministically.
 
 ```yaml
 schemaVersion: 2
@@ -87,7 +87,7 @@ The lockfile also carries the versioned target and entry ownership ledger used b
 
 ## Verified package archive cache
 
-`acr realize` and `acr migrate tessl` can reuse compressed GitHub archives for existing locks. The key is the SHA-256 digest of the NUL-separated canonical GitHub source (including any `#plugin` selector), lowercase full commit, and locked content hash. The cache neither resolves mutable tags or releases nor changes the project lock. Local, vendored, and npm packages do not use it.
+`acr realize` and `acr migrate tessl` can reuse compressed GitHub archives for existing locks. The key is the SHA-256 digest of the NUL-separated canonical GitHub source (including any `#plugin` selector), lowercase full commit, and locked content hash. The cache neither resolves mutable tags or releases nor changes the project lock. Local, vendored, npm, skills-sh, and Tessl packages do not use it.
 
 A hit still requires GitHub to authorize the commit-archive request with the current credentials. ACR checks the trusted redirect without fetching the archive payload. It checks the cached bytes' checksum, extracts them into temporary storage under the normal archive limits, and checks the package manifest, repository identity, locked version, and canonical content hash. A missing, unreadable, or invalid entry uses the normal download and verification path. An unexpected cache setup or I/O failure, such as a dangling `ACR_STATE_HOME` symlink, produces one `package_archive_cache_unavailable` notice without bypassing package verification. On failure, JSON output preserves the original error and any accompanying migration report. A verified hit still requires access to GitHub.
 
@@ -108,6 +108,28 @@ ACR reads each direct `skills/<id>/SKILL.md` directory and its support files. Ea
 The lock row records `source`, `requested`, `kind: version`, `packageVersion`, and `contentHash` under lock schema version 8. ACR verifies the compressed tarball against the registry’s advertised SHA-512 and checks the name and version in the archived `package.json`. The SHA-256 lock digest covers the archive checksum and the projected skill manifest. Realization fetches the locked version and refuses changed bytes or an unavailable publication.
 
 For npm holds, `hold.pin` and `hold.rejected` are exact stable versions. The lock’s `hold.rejectedTag` stores the rejected version. A strictly newer version prompts a resume suggestion. Run `acr resume npm:scope/package` to move the lock forward.
+
+## Public Tessl registry packages
+
+Run `acr install tessl:workspace/package` (or append `@latest`) to track the highest public stable semantic version, then run `acr realize`. Both name components use lowercase letters and digits with optional hyphen-separated segments. ACR uses Tessl's paginated `GET /v1/plugins/{workspace}/{package}/versions` endpoint and excludes archived versions and prereleases. To pin a specific publication, run `acr install tessl:workspace/package@1.2.3`. Exact versions may include prerelease and build metadata. Version ranges are not supported.
+
+ACR downloads the exact version's archive from the anonymous Tessl files API without invoking Tessl or initializing a Tessl project. It checks that the archived manifest matches the requested package and version. When `plugin.json` omits `skills` or `rules`, ACR discovers artifacts in the corresponding `skills/` or `rules/` directory. It treats plain Markdown rules as always-on and includes complete skill trees with their support files. It refuses private packages, hooks, bundled MCP servers, unsupported manifest fields or activation, and unsafe archive entries. File permissions come from the archive, not file extensions. ACR does not run package code.
+
+ACR pins the observed paths, normalized modes, file contents, and artifact mapping with a SHA-256 digest. The registry does not supply an authenticated content digest for this download. Commit both `agents.yaml` and `.agents/registry.lock` to share the reviewed pin. Reinstalling the same version, `acr realize`, and `acr check` verify the exact locked version and refuse drift. `acr verify` remains offline.
+
+`acr outdated` compares version metadata only. `acr update tessl:workspace/package` advances a `latest` lock and leaves exact pins unchanged. A lower latest version is refused, and a build-metadata-only difference does not advance a lock. If the selected archive is unavailable or unsupported, the operation fails without falling back to an older version. A targeted install, an explicit update of tracked versions, and `acr resume` can record a new observed snapshot. Bare `acr install`, session-start freshness, and `--if-missing` do not establish or replace Tessl pins.
+
+Use `acr install tessl:workspace/package@1.2.3 --pin` to make a rollback permanent, or `--hold` to keep tracking `latest` behind a rollback barrier. The hold records the exact known-good version and the rejected stable version. A strictly newer stable version prompts an `acr resume` suggestion but does not clear the hold. Use `acr resume tessl:workspace/package` to explicitly retire the barrier.
+
+## Selected skills.sh skills
+
+`skills-sh:owner/repository#slug` identifies one skill in a public GitHub repository. Use lowercase GitHub owner and repository names and a lowercase, hyphen-separated skill slug beginning with a letter. Each sibling skill has its own declaration. Quote the source when using a shell.
+
+Omit the suffix to track the default branch, or append `@<40 lowercase hex digits>` to request an exact commit. Explicit `@latest`, abbreviated SHAs, tags, and selector lists are invalid. ACR stores the request separately as `latest` or the full SHA. The lock contains precisely `source`, `requested`, `kind: commit`, `commit`, and `contentHash`. An exact request must equal the locked commit. The SHA-256 digest covers the selected files’ repository-relative paths, modes, and contents.
+
+ACR reads GitHub anonymously and does not check skills.sh catalog membership. It selects one non-root directory named `slug` with a `SKILL.md` that declares the same name and a description. It includes that directory’s support files without running them. The limits are 100 MiB compressed, 256 MiB for the decompressed tar stream, 10,000 entries, and 1 MiB for `SKILL.md`.
+
+`acr outdated` compares the tracked tip with the locked SHA. Install and update verify the selected skill at the observed commit. `acr verify` reads the tracked realization without network access. `acr realize` and `acr check` can refetch the locked archive and refuse a changed digest. To stop tracking the branch, install the full commit with `--pin`. Commits are unordered, so rollback holds are unavailable. Freshness install publishes the proposed lock and realized files together for projects using this source.
 
 ## Rollback holds
 
@@ -160,7 +182,7 @@ Removing a hold is always explicit: `acr resume SOURCE` retires the barrier, and
 
 ## Schema versions
 
-Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 10 and lock versions 1 through 8. Read-only commands preserve the on-disk bytes.
+Both files moved from schema version 1 to 2 when holds were introduced. Version 3 adds `vendor:` sources and `kind: vendor`. Version 4 adds `agents.yaml`'s `sharedSkills` field. Version 5 adds local path declarations and locks. Project version 6 adds the `antigravity` adapter, version 7 adds `grok`, and version 8 adds the `track_realized: true` opt-in so older clients refuse rather than ignore it and write exclusions. Separately, lockfile version 6 adds `realizationHash`. The runtime and the lock JSON Schema reject that field under versions 1 through 5. Readers accept project versions 1 through 12 and lock versions 1 through 10. Read-only commands preserve the on-disk bytes.
 
 In an otherwise baseline project, the source and where it appears determine the stamps ACR writes.
 
@@ -174,8 +196,16 @@ In an otherwise baseline project, the source and where it appears determine the 
 | npm declaration and resolution | 10 | 8 | Absent |
 | npm declaration, resolution and ownership | 10 | 8 | 4 |
 | Retained npm ownership only | 2 | 8 | 4 |
+| skills-sh declaration only | 11 | 2 | Absent |
+| skills-sh declaration and resolution | 11 | 9 | Absent |
+| skills-sh declaration, resolution and ownership | 11 | 9 | 5 |
+| Retained skills-sh ownership only | 2 | 9 | 5 |
+| Tessl declaration only | 12 | 2 | Absent |
+| Tessl declaration and resolution | 12 | 10 | Absent |
+| Tessl declaration, resolution and ownership | 12 | 10 | 6 |
+| Retained Tessl ownership only | 2 | 10 | 6 |
 
-Each file returns to the minimum version for its remaining contents on the next write. Readers refuse an npm or selected GitHub source stored below its required version. To repair a reviewed draft, raise the affected stamps to the values above. In a tracked project, run a full `acr realize` to refresh `realizationHash` after correcting the ledger.
+Each file returns to the minimum version for its remaining contents on the next write. Readers refuse a Tessl, skills-sh, npm, or selected GitHub source stored below its required version. To repair a reviewed draft, raise the affected stamps to the values above. In a tracked project, run a full `acr realize` to refresh `realizationHash` after correcting the ledger.
 
 An `acr` predating holds refuses a version 2 file with an `unsupported schemaVersion` error rather than ignoring an unrecognized `hold` field and reinstalling the rejected release. A file that records a hold while still stamped version 1 is refused by both the runtime and the JSON Schemas: that stamp reads as understood to an older `acr`, which would then resolve `latest` straight over the barrier. Stamp `schemaVersion: 2` on such a file. `internal/dependency` owns both files and is their sole migrator.
 
@@ -198,13 +228,13 @@ sharedSkills: true
 - `latest` uses GitHub's latest stable Release endpoint, which excludes drafts and prereleases.
 - Exact tags must name a non-draft, non-prerelease GitHub Release and must match `agent-plugin.yaml`'s version, allowing an optional leading `v`.
 - Commit requests resolve once to a full 40-character commit and never query release metadata.
-- `acr install` without a source refreshes `latest` declarations and reuses existing fixed locks.
+- `acr install` without a source refreshes `latest` declarations except Tessl, and reuses existing fixed locks.
 - `acr outdated` checks only latest release or version metadata and GitHub's tag commit identity. It does not download archives or modify files.
 - `acr update` refreshes eligible `latest` declarations; explicit pins remain fixed.
-- `acr install`, `acr update`, and the session-start `install` policy all consult one hold policy, so none of them can reinstall a rejected release.
+- `acr install`, `acr update`, and the session-start `install` policy respect rollback holds. For Tessl, bare install and the session-start `install` policy reuse the existing lock without selecting a new version.
 - `acr resume SOURCE` is the only command that resumes `latest` for a held dependency. `acr install SOURCE@REF --pin` is the only other command that ends a hold, and it replaces `latest` rather than resuming it.
 - Vendored dependencies are local and non-actionable in `acr outdated`; direct install, targeted update, and resume commands refuse them with migration guidance.
-- A source that is not canonical `github:owner/repository`, `npm:scope/package`, or `vendor:workspace/package` is a usage error and exits `2`. `acr install` of a bare name also names the `./NAME` local-directory spelling. Resolving a valid source that then fails stays an operational error and exits `1`.
+- A source that is not canonical `github:owner/repository`, `npm:scope/package`, `skills-sh:owner/repository#slug`, `tessl:workspace/package`, or `vendor:workspace/package` is a usage error and exits `2`. `acr install` of a bare name also names the `./NAME` local-directory spelling. Resolving a valid source that then fails stays an operational error and exits `1`.
 
 Downloaded GitHub tarballs are size-limited, extracted without materializing links or special files, validated through the package-manifest contract, and hashed before state is written. Invalid archives, package identity/version mismatches, and digest mismatches fail with recovery guidance.
 
@@ -254,7 +284,12 @@ skill directory. Implicit root notices are excluded regardless of type, along
 with undeclared READMEs and other repository content. Explicitly declared
 licenses remain validated and hashed artifacts.
 The snapshot normalizes executable permissions exactly as release extraction
-does. Adapters read that snapshot, which is removed after each operation.
+does. ACR hashes the copied inventory, and adapters read the temporary copy
+instead of the live plugin. Locked operations require the copy's manifest
+identity, version, and inventory hash to match the lock. Keep declared content
+unchanged while ACR copies it. The copy is not a point-in-time filesystem
+snapshot, and ACR does not guarantee detection of edits made during copying.
+ACR removes the copy after each operation.
 There is no persistent vendor copy or symlink, and ACR does not edit the plugin.
 
 Explicit path installation authorizes the canonical directory for this project

@@ -141,6 +141,8 @@ class AntigravityHookProcess(subprocess.Popen[bytes]):
             raise SystemExit(128 + cancelled)
 
 
+# acr:end
+# acr:strict-json
 def antigravity_object(text: str) -> dict[str, Any]:
     def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         fields: dict[str, Any] = {}
@@ -160,6 +162,8 @@ def antigravity_object(text: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("expected a JSON object")
     return cast(dict[str, Any], parsed)
+# acr:end
+# acr:antigravity
 
 
 def antigravity_input(raw: bytes, event: str, root: str) -> dict[str, Any]:
@@ -448,6 +452,11 @@ def drop_fields(value: dict[str, Any], keys: tuple[str, ...], path: str) -> bool
 
 
 def failure(agent: str, event: str, path: str, message: str, kind: str = "runtime") -> int:
+# acr:grok
+    if agent == "grok":
+        message = hook_message(path, event, kind, message, "Repair this hook and run acr realize before retrying.")
+        return grok_result(event, message)
+# acr:end
 # acr:antigravity
     if agent == "antigravity":
         recovery = "For local packages, fix the source and run acr install before acr realize. For release packages, install a corrected release."
@@ -489,6 +498,10 @@ def string_field(value: dict[str, Any], key: str) -> str:
 def translate(agent: str, event: str, path: str, raw: bytes, stderr: bytes, code: int, native: dict[str, Any]) -> int:
     if agent == "antigravity":
         return antigravity_reply(event, path, native, raw, stderr, code)
+# acr:end
+# acr:grok
+    if agent == "grok":
+        return grok_reply(event, path, raw, stderr, code)
 # acr:end
     if agent == "codex" and code == 2 and event in ("pre-tool-use", "user-prompt-submit", "stop"):
         recovery = "Review this hook's policy before continuing." if event == "stop" else "Review this hook's policy before retrying."
@@ -623,15 +636,143 @@ def translate(agent: str, event: str, path: str, raw: bytes, stderr: bytes, code
     return emit(agent, event, path, {})
 
 
+# acr:grok
+def grok_input(raw: bytes, event: str) -> bytes:
+    value = antigravity_object(raw.decode("utf-8"))
+    if value.get("hookEventName") != event.replace("-", "_"):
+        raise ValueError("unexpected native event")
+    cwd = value.get("cwd")
+    workspace = value.get("workspaceRoot")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise ValueError("missing absolute session directory")
+    if not isinstance(workspace, str) or not os.path.isabs(workspace) or (
+        os.path.realpath(workspace) != os.path.realpath(os.environ.get("GROK_WORKSPACE_ROOT", ""))
+        or not os.environ.get("GROK_WORKSPACE_ROOT")
+    ):
+        raise ValueError("native workspace does not match the command workspace")
+    session = value.get("sessionId")
+    transcript = value.get("transcriptPath")
+    if not isinstance(session, str) or not session or (transcript is not None and not isinstance(transcript, str)):
+        raise ValueError("invalid session ID or transcript path")
+    value.update(hook_event_name=EVENTS[event], session_id=session, transcript_path=transcript)
+    if event == "session-start":
+        source = value.get("source", "startup")
+        if not isinstance(source, str) or not source:
+            raise ValueError("invalid startup source")
+        value["source"] = source
+    elif event == "user-prompt-submit":
+        if not isinstance(value.get("prompt"), str):
+            raise ValueError("missing prompt text")
+    elif event == "session-end":
+        reason = value.get("reason")
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("missing session end reason")
+    else:
+        name = value.get("toolName")
+        arguments: Any = value.get("toolInput")
+        call = value.get("toolUseId")
+        if not isinstance(name, str) or not name or not isinstance(arguments, dict) or not isinstance(call, str) or not call:
+            raise ValueError("missing tool name, complete object input, or tool use ID")
+        if event == "pre-tool-use" and value.get("toolInputTruncated", False) is not False:
+            raise ValueError("incomplete native tool input")
+        value.update(tool_name=name, tool_input=cast(dict[str, Any], arguments), tool_use_id=call)
+        if event == "post-tool-use" and "toolResult" in value:
+            value["tool_response"] = value["toolResult"]
+    return json.dumps(value, allow_nan=False).encode("utf-8")
+
+
+def grok_result(event: str, message: str = "") -> int:
+    if message:
+        print(message, file=sys.stderr, flush=True)
+    # An empty reply never expresses permission to bypass the native decision.
+    decision = {"pre-tool-use": "deny", "user-prompt-submit": "block"}.get(event)
+    reply = {"decision": decision, "reason": message} if decision and message else {}
+    print(json.dumps(reply))
+    return 0
+
+
+def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> int:
+    side_effect_only = event in ("session-end", "post-tool-use")
+    if code == 2:
+        if side_effect_only:
+            note(path, f"Grok {EVENTS[event]} is side-effect-only; ignored exit 2. Use exit 0 for success.")
+            return grok_result(event)
+        message = hook_message(path, event, "intentional", stderr.decode("utf-8", errors="replace"),
+                               "Review this hook's policy before retrying.")
+        return grok_result(event, message)
+    text = raw.decode("utf-8").strip()
+    # Prompt hooks accept text or a JSON object. A leading '[' is still text.
+    structured = text.startswith("{") or (event != "user-prompt-submit" and text.startswith("["))
+    value = antigravity_object(text) if structured else {}
+    raw_specific: Any = value.get("hookSpecificOutput", {})
+    if not isinstance(raw_specific, dict):
+        raise ValueError("hookSpecificOutput must be an object")
+    specific = cast(dict[str, Any], raw_specific)
+    for key in ("hookEventName", "additionalContext", "permissionDecision", "permissionDecisionReason"):
+        if key in specific and not isinstance(specific[key], str):
+            raise ValueError(f"{key} must be a string")
+    for key in ("reason", "decision", "stopReason", "systemMessage"):
+        if key in value and not isinstance(value[key], str):
+            raise ValueError(f"{key} must be a string")
+    for key in ("continue", "suppressOutput"):
+        if key in value and not isinstance(value[key], bool):
+            raise ValueError(f"{key} must be a boolean")
+    if specific.get("hookEventName", EVENTS[event]) != EVENTS[event]:
+        raise ValueError("hook response event does not match")
+    decision = value.get("decision")
+    permission = specific.get("permissionDecision")
+    allowed_decisions = (None, "block") if event == "user-prompt-submit" else (None, "block", "approve")
+    if decision not in allowed_decisions or permission not in (None, "deny", "ask", "allow", "defer"):
+        raise ValueError("invalid hook decision")
+    if side_effect_only or event == "user-prompt-submit":
+        prompt_block = not side_effect_only and (decision == "block" or value.get("continue") is False)
+        supported = {"hookSpecificOutput"}
+        if prompt_block:
+            supported.update(("decision", "reason", "continue"))
+        if (text and not structured) or value.keys() - supported or specific.keys() - {"hookEventName"}:
+            note(path, f"Grok {EVENTS[event]} dropped unsupported hook output; remove it from the hook reply.")
+        if prompt_block:
+            detail = value.get("reason", "").strip() or stderr.decode("utf-8", errors="replace").strip()
+            message = hook_message(path, event, "intentional", detail, "Review this hook's policy before retrying.")
+            return grok_result(event, message)
+        if stderr:
+            sys.stderr.buffer.write(stderr)
+            sys.stderr.buffer.flush()
+        return grok_result(event)
+    if decision == "block" or value.get("continue") is False or permission == "deny":
+        detail = specific.get("permissionDecisionReason") or value.get("reason") or value.get("stopReason") or ""
+        message = hook_message(path, event, "intentional", detail, "Review this hook's policy before retrying.")
+        return grok_result(event, message)
+    if decision == "approve" or permission in ("allow", "ask") or "updatedInput" in specific or "updatedInput" in value:
+        return failure("grok", event, path, "native hook cannot express the requested permission or input rewrite")
+    if stderr:
+        sys.stderr.buffer.write(stderr)
+        sys.stderr.buffer.flush()
+    # Grok ignores passive-event stdout. Keep startup feedback advisory.
+    if event == "session-start":
+        context = specific.get("additionalContext", "") if structured else text
+        if context:
+            return grok_result(event, hook_message(path, event, "intentional", context, ""))
+    return grok_result(event)
+
+
+# acr:end
 def main() -> int:
     global defer_cancellation
+# acr:base
+    if len(sys.argv) < 4 or sys.argv[1] not in ("codex", "cursor") or sys.argv[2] not in EVENTS:
+        print("ACR hook: expected <codex|cursor> <event> <project-relative-hook-path> [args...]", file=sys.stderr)
+        return 1
+# acr:end
+# acr:grok     grok_events = ("session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "session-end")
+# acr:grok     if len(sys.argv) < 4 or sys.argv[1] != "grok" or sys.argv[2] not in grok_events:
+# acr:grok         print(f"ACR hook: expected grok <{'|'.join(grok_events)}> <project-relative-hook-path> [args...]", file=sys.stderr)
+# acr:grok         return 1
 # acr:antigravity
-# acr:legacy     if len(sys.argv) < 4 or sys.argv[1] not in ("codex", "cursor") or sys.argv[2] not in EVENTS:
-# acr:legacy         print("ACR hook: expected <codex|cursor> <event> <project-relative-hook-path> [args...]", file=sys.stderr)
     if len(sys.argv) < 4 or sys.argv[1] not in ("codex", "cursor", "antigravity") or sys.argv[2] not in EVENTS:
         print("ACR hook: expected <codex|cursor|antigravity> <event> <project-relative-hook-path> [args...]", file=sys.stderr)
-# acr:end
         return 1
+# acr:end
     agent, event, path = sys.argv[1:4]
 # acr:antigravity
     if agent == "antigravity":
@@ -649,6 +790,10 @@ def main() -> int:
     raw = sys.stdin.buffer.read()
     try:
         canonical = cursor_input(raw, event) if agent == "cursor" else raw
+# acr:grok
+        if agent == "grok":
+            canonical = grok_input(raw, event)
+# acr:end
 # acr:antigravity
         native: dict[str, Any] = {}
         if agent == "antigravity":
@@ -665,6 +810,10 @@ def main() -> int:
 # acr:legacy         timeout = int(os.environ.get("acr_hook_timeout", "3" if agent == "codex" and event == "session-end" else "600")) * 3 // 4
         default = "3" if agent == "codex" and event == "session-end" else "600"
         timeout = int(os.environ.get("acr_hook_timeout", "30" if agent == "antigravity" else default)) * 3 // 4
+# acr:end
+# acr:grok
+        if agent == "grok":
+            timeout = int(os.environ.get("acr_hook_timeout", "5")) * 3 // 4
 # acr:end
         hook: Union[subprocess.Popen[bytes], None] = None
         captured = False

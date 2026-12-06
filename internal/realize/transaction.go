@@ -51,6 +51,8 @@ type StateFile struct {
 	// changes. The root is borrowed for the duration of the callback. Only the
 	// local applied receipt may use it.
 	AfterApply func(*os.Root) ([]byte, error)
+	// AppliedReceiptState uses the same deferred write with native mkdir evidence.
+	afterApplyWithDirectories func(*os.Root, []directoryBinding) ([]byte, error)
 }
 
 // StateFinalizer prepares project state from the planned ledger before apply.
@@ -114,6 +116,12 @@ func (engine *Engine) RunRootStateFiles(ctx context.Context, root *os.Root, curr
 	return engine.runRoot(ctx, root, nil, current, applied, intents, mode, nil, finalize, nil, retained...)
 }
 
+// ApplyRootStateFilesWithVendorTrees binds the vendor changes to the same
+// opened checkout as the state and native targets.
+func (engine *Engine) ApplyRootStateFilesWithVendorTrees(ctx context.Context, root *os.Root, current, applied Ledger, intents []Intent, finalize StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (Plan, error) {
+	return engine.runRoot(ctx, root, nil, current, applied, intents, ModeApply, nil, finalize, planVendors, retained...)
+}
+
 // ApplyClaimed uses the same live project and claim that guarded authorized
 // recovery and the construction of the apply inputs. A fully converged plan
 // needs no journal claim.
@@ -122,6 +130,35 @@ func (engine *Engine) ApplyClaimed(ctx context.Context, project *ProjectClaim, c
 		return Plan{}, err
 	}
 	return engine.runRoot(ctx, project.Root(), project, current, applied, intents, ModeApply, nil, finalize, planVendors, retained...)
+}
+
+// ApplyClaimedVendorState publishes dependency state and uninstall cleanup
+// without planning native outputs or touching Git exclusions.
+func (engine *Engine) ApplyClaimedVendorState(ctx context.Context, project *ProjectClaim, files []StateFile, removal VendorTreeRemovalPlan) (err error) {
+	if len(files) != 2 || files[0].Path != "agents.yaml" || files[1].Path != ".agents/registry.lock" {
+		return errors.New("vendor state transaction requires agents.yaml and .agents/registry.lock")
+	}
+	claim, err := project.claimJournal(engine.claimOps)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		return err
+	}
+	if err := cleanStagingTransactions(claim); err != nil {
+		return err
+	}
+	root := project.Root()
+	vendors, err := removal.JournalCleanup(root)
+	if err != nil {
+		return err
+	}
+	plan := Plan{}
+	if err := appendStateOperations(root, &plan, func(Ledger) ([]StateFile, error) { return files, nil }, claim, len(vendors.Cleanups) != 0); err != nil {
+		return err
+	}
+	return applyPlanJournaled(ctx, plan, Ledger{}, nil, vendors, claim)
 }
 
 func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *ProjectClaim, current, applied Ledger, intents []Intent, mode Mode, legacy Finalizer, stateFinalizer StateFinalizer, planVendors func() (VendorTreeChanges, error), retained ...Ledger) (_ Plan, err error) {
@@ -146,7 +183,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return plan, conflictError(plan)
 		}
 		if stateFinalizer != nil {
-			if err := appendStateOperations(root, &plan, stateFinalizer, nil); err != nil {
+			if err := appendStateOperations(root, &plan, stateFinalizer, nil, false); err != nil {
 				return plan, err
 			}
 		}
@@ -184,7 +221,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return plan, vendors, conflictError(plan)
 		}
 		if stateFinalizer != nil {
-			if err := appendStateOperations(root, &plan, stateFinalizer, claim); err != nil {
+			if err := appendStateOperations(root, &plan, stateFinalizer, claim, len(vendors.Cleanups) != 0); err != nil {
 				return plan, vendors, err
 			}
 		}
@@ -261,13 +298,13 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	if legacy == nil && stateFinalizer == nil {
 		return plan, errors.New("apply mode requires a transactional ledger finalizer")
 	}
-	if err := applyPlanJournaled(ctx, plan, legacy, vendors, claim); err != nil {
+	if err := applyPlanJournaled(ctx, plan, current, legacy, vendors, claim); err != nil {
 		return plan, err
 	}
 	return plan, nil
 }
 
-func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, claim *transactionClaim) error {
+func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, claim *transactionClaim, bindCleanupLock bool) error {
 	nativeChanges := plan.HasChanges()
 	files, err := finalize(plan.NextLedger)
 	if err != nil {
@@ -280,7 +317,11 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 	}
 	seen := make(map[string]struct{}, len(files))
 	for _, state := range files {
-		if state.AfterApply != nil && state.Path != ".agents/.acr-applied.json" {
+		afterApply := state.afterApplyWithDirectories
+		if state.AfterApply != nil {
+			afterApply = func(root *os.Root, _ []directoryBinding) ([]byte, error) { return state.AfterApply(root) }
+		}
+		if afterApply != nil && state.Path != appliedReceiptPath {
 			return fmt.Errorf("deferred state content is only supported for the applied receipt")
 		}
 		if state.Path != "agents.yaml" && state.Path != ".agents/registry.lock" && state.Path != ".agents/.acr-applied.json" && state.Path != ".agents/.gitignore" {
@@ -308,13 +349,13 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 		if state.Mode == 0 || state.Mode > 0o777 {
 			return fmt.Errorf("transactional state path %q has invalid mode %04o", state.Path, state.Mode)
 		}
-		if !nativeChanges && state.AfterApply != nil {
+		if !nativeChanges && afterApply != nil {
 			if claim != nil {
 				if err := claim.verifyProject(); err != nil {
 					return err
 				}
 			}
-			state.Content, err = state.AfterApply(root)
+			state.Content, err = afterApply(root, nil)
 			if err != nil {
 				return fmt.Errorf("render realization state %q: %w", state.Path, err)
 			}
@@ -323,10 +364,13 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 					return err
 				}
 			}
-			state.AfterApply = nil
+			afterApply = nil
 		}
 		afterHash := contentHash(state.Content)
-		if state.AfterApply == nil && snapshot.exists && snapshot.hash == afterHash && uint32(snapshot.mode.Perm()) == state.Mode {
+		if afterApply == nil && snapshot.exists && snapshot.hash == afterHash && uint32(snapshot.mode.Perm()) == state.Mode {
+			if bindCleanupLock && state.Path == ".agents/registry.lock" {
+				plan.retainedCleanupLock = &cleanupLockProof{Hash: afterHash, Mode: state.Mode}
+			}
 			continue
 		}
 		kind := OperationCreate
@@ -337,7 +381,7 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 			Kind: kind, Path: state.Path, BeforeHash: snapshot.hash, AfterHash: afterHash,
 			Mode: state.Mode, content: append([]byte(nil), state.Content...),
 			beforeExists: snapshot.exists, beforeMode: uint32(snapshot.mode.Perm()), stateFile: true,
-			afterApply: state.AfterApply,
+			afterApply: afterApply,
 		})
 	}
 	sort.SliceStable(plan.Operations, func(i, j int) bool {
@@ -377,12 +421,13 @@ type preparedOperation struct {
 }
 
 type rootedDirectory struct {
-	root *os.Root
-	path string
-	info os.FileInfo
+	root     *os.Root
+	path     string
+	info     os.FileInfo
+	identity directoryIdentity
 }
 
-type parentDirectoryCreator func(*os.Root, string) ([]rootedDirectory, error)
+type parentDirectoryCreator func(root *os.Root, filename string, capture bool) ([]rootedDirectory, error)
 
 func resolveOperationLocation(projectRoot, exclusionRoot *os.Root, operation Operation) (*os.Root, string, error) {
 	if !operation.GitExclusion || operation.physicalRoot == "" {
@@ -432,7 +477,7 @@ func writeOperation(root *os.Root, operation Operation) (bool, error) {
 			return false, fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation; delete it and retry", uncheckedCache)
 		}
 	}
-	if err := writeFileAtomic(root, operation.Path, operation.content, os.FileMode(operation.Mode)); err != nil {
+	if err := replaceFileAtomic(root, operation.Path, operation.content, os.FileMode(operation.Mode), nil, operation.installedGeneration); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -606,10 +651,14 @@ func transactionTemporaryName(directory string) (string, error) {
 }
 
 func ensureParentDirectories(root *os.Root, filename string) ([]rootedDirectory, error) {
-	return ensureParentDirectoriesWith(root, filename, root.Mkdir)
+	return ensureTransactionParents(root, filename, false)
 }
 
-func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(string, os.FileMode) error) ([]rootedDirectory, error) {
+func ensureTransactionParents(root *os.Root, filename string, capture bool) ([]rootedDirectory, error) {
+	return ensureParentDirectoriesWith(root, filename, capture, root.Mkdir)
+}
+
+func ensureParentDirectoriesWith(root *os.Root, filename string, capture bool, mkdir func(string, os.FileMode) error) ([]rootedDirectory, error) {
 	var created []rootedDirectory
 	directory := path.Dir(filename)
 	if directory == "." {
@@ -645,7 +694,6 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 			}
 			continue
 		}
-		created = append(created, rootedDirectory{root: root, path: current})
 		info, err = rootTransactionInfo(root, current)
 		if err != nil {
 			return created, fmt.Errorf("inspect created parent %q: %w", current, err)
@@ -653,7 +701,16 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, mkdir func(stri
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return created, fmt.Errorf("created parent %q changed before inspection", current)
 		}
-		created[len(created)-1].info = info
+		made := rootedDirectory{root: root, path: current, info: info}
+		if capture && eligibleDirectory(current) {
+			// Observe only after our mkdir succeeds. The name may still be
+			// replaced by a noncooperating process before observation.
+			id := inspectOwnedDirectory(root, current)
+			if device, inode, ok := filesystemIdentity(info); ok && id.Device == device && id.Inode == inode {
+				made.identity = id
+			}
+		}
+		created = append(created, made)
 	}
 	return created, nil
 }

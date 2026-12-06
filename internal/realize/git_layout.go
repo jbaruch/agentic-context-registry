@@ -131,6 +131,20 @@ func requireGitLayout(ctx context.Context, project *os.Root) (gitLayout, error) 
 	return layout, layout.resample(ctx, project)
 }
 
+// GitProjectPrefix returns the verified project path relative to the Git
+// worktree root. The empty prefix with found=true denotes the root itself.
+func GitProjectPrefix(ctx context.Context, project *os.Root) (prefix string, found bool, err error) {
+	ctx = WithoutGitExclusion(ctx)
+	layout, err := discoverGitLayout(ctx, project)
+	if err != nil || layout.marker.info == nil {
+		return "", false, err
+	}
+	if err := layout.resample(ctx, project); err != nil {
+		return "", false, err
+	}
+	return layout.prefix, true, nil
+}
+
 func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err error) {
 	if err := verifyGitProject(project); err != nil {
 		return gitLayout{}, err

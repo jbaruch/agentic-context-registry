@@ -133,6 +133,12 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		}
 		compared := comparisonByPath[targetPath]
 		unmodified := snapshot.exists && snapshot.hash == compared.OutputHash && uint32(snapshot.mode.Perm()) == compared.Mode
+		if owned && unmodified && (previous.OutputHash != compared.OutputHash || previous.Mode != compared.Mode) {
+			if plan.receiptCompared == nil {
+				plan.receiptCompared = make(map[string]bool)
+			}
+			plan.receiptCompared[targetPath] = true
+		}
 		if !wanted {
 			planner.planOmitted(&plan, previous, snapshot, gitState.tracked[targetPath], unmodified)
 			continue
@@ -313,6 +319,9 @@ func (planner *Planner) planOmitted(plan *Plan, previous Target, snapshot fileSn
 
 func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked, unmodified bool) {
 	if !snapshot.exists {
+		if previous.Ownership == OwnershipGenerated {
+			plan.absentGenerated = append(plan.absentGenerated, previous.Path)
+		}
 		return
 	}
 	if previous.Ownership == OwnershipGenerated && len(previous.Entries) == 1 && previous.Entries[0].ArtifactKind == ArtifactFile &&

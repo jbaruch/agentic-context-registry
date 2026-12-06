@@ -20,14 +20,19 @@ type modeFile struct {
 // permissions verbatim.
 func modeArchive(t *testing.T, root string, files map[string]modeFile) []byte {
 	t.Helper()
-	var result bytes.Buffer
-	gzipWriter := gzip.NewWriter(&result)
-	tarWriter := tar.NewWriter(gzipWriter)
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	return orderedModeArchive(t, root, files, names)
+}
+
+func orderedModeArchive(t *testing.T, root string, files map[string]modeFile, names []string) []byte {
+	t.Helper()
+	var result bytes.Buffer
+	gzipWriter := gzip.NewWriter(&result)
+	tarWriter := tar.NewWriter(gzipWriter)
 	for _, name := range names {
 		file := files[name]
 		header := &tar.Header{Name: root + "/" + name, Typeflag: tar.TypeReg, Mode: file.mode, Size: int64(len(file.content))}

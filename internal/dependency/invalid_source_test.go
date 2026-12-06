@@ -31,7 +31,7 @@ func TestInvalidDependencySourceIsUsage(t *testing.T) {
 		{name: "install bare name", args: []string{"install", "software-factory", "--project", root}, want: "acr install: " + sourceGuidance + hint + "\n"},
 		{name: "install if-missing", args: []string{"install", "software-factory", "--if-missing", "--project", root}, want: "acr install: " + sourceGuidance + hint + "\n"},
 		{name: "install uppercase owner", args: []string{"install", "github:Owner/plugin", "--project", root}, want: "acr install: " + `invalid source "github:Owner/plugin"; use github:owner/repository with lowercase canonical names; ` + usageGuidance + "\n"},
-		{name: "install owner/name", args: []string{"install", "owner/plugin", "--project", root}, want: "acr install: " + `invalid source "owner/plugin"; use github:owner/repository with lowercase canonical names; ` + usageGuidance + "\n"},
+		{name: "install uppercase shorthand", args: []string{"install", "Owner/plugin", "--project", root}, want: "acr install: " + `invalid source "Owner/plugin"; use github:owner/repository with lowercase canonical names; ` + usageGuidance + "\n"},
 		{name: "update", args: []string{"update", "software-factory", "--project", root}, want: "acr update: " + sourceGuidance + "\n"},
 		{name: "resume", args: []string{"resume", "software-factory", "--project", root}, want: "acr resume: " + sourceGuidance + "\n"},
 	}

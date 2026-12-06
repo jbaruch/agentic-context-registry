@@ -15,24 +15,25 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-func TestCheckedInExamplesValidate(t *testing.T) {
+func TestCheckedInManifestsValidate(t *testing.T) {
 	t.Parallel()
 
 	schema := compileManifestSchema(t)
 
-	for _, example := range []string{"minimal", "complete"} {
-		example := example
-		t.Run(example, func(t *testing.T) {
+	for _, dir := range []string{".", "examples/minimal", "examples/complete"} {
+		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 
-			packageRoot := filepath.Join(repositoryRoot(t), "examples", example)
-			value, err := Load(packageRoot)
-			if err != nil {
-				t.Fatalf("Load(%s): %v", example, err)
+			packageRoot := filepath.Join(repositoryRoot(t), filepath.FromSlash(dir))
+			if _, err := Load(packageRoot); err != nil {
+				t.Fatalf("Load(%s): %v", dir, err)
 			}
-
-			if err := validateManifestSchema(t, schema, value); err != nil {
-				t.Fatalf("validate %s against JSON Schema: %v", example, err)
+			document, err := os.ReadFile(filepath.Join(packageRoot, Filename))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateAuthoredManifestSchema(t, schema, document); err != nil {
+				t.Fatalf("validate %s against JSON Schema: %v", dir, err)
 			}
 		})
 	}
@@ -119,7 +120,7 @@ func TestLoadRejectsSemanticFailures(t *testing.T) {
 	}{
 		{
 			name:         "unsupported schema version",
-			manifestYAML: strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 2", 1),
+			manifestYAML: strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 3", 1),
 			code:         CodeUnsupportedSchema,
 		},
 		{
@@ -202,7 +203,7 @@ func TestLoadRejectsUnknownFields(t *testing.T) {
 func TestLoadReportsNewerSchemaBeforeUnknownFields(t *testing.T) {
 	t.Parallel()
 
-	manifestYAML := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 2\nfutureField: true", 1)
+	manifestYAML := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 3\nfutureField: true", 1)
 	root := writeTestPackage(t, manifestYAML)
 	_, err := Load(root)
 	if err == nil {
@@ -738,34 +739,36 @@ func TestMigratedIdentityDocumentStaysAccepted(t *testing.T) {
 // assertDocumentValidity requires manifest.Load and the compiled schema to
 // agree on one authored document, without serializing it through a Go struct
 // first — that normalization is what hid the empty-identity divergence.
-func assertDocumentValidity(t *testing.T, schema *jsonschema.Schema, document, subject string, want bool) {
+func assertDocumentValidity(t *testing.T, schema *jsonschema.Schema, document, subject string, want bool) Manifest {
 	t.Helper()
 
 	root := writeTestPackage(t, document)
-	loaderValid := true
-	if _, err := Load(root); err != nil {
-		loaderValid = false
-	}
+	value, loadErr := Load(root)
+	schemaValid := validateAuthoredManifestSchema(t, schema, []byte(document)) == nil
 
-	var instance any
-	if err := yaml.Unmarshal([]byte(document), &instance); err != nil {
-		t.Fatalf("decode %q as YAML: %v", subject, err)
-	}
-	encoded, err := json.Marshal(instance)
-	if err != nil {
-		t.Fatalf("encode %q as JSON: %v", subject, err)
-	}
-	if err := json.Unmarshal(encoded, &instance); err != nil {
-		t.Fatalf("decode %q as a JSON instance: %v", subject, err)
-	}
-	schemaValid := schema.Validate(instance) == nil
-
-	if loaderValid != want {
-		t.Errorf("Load() accepted %q = %t, want %t", subject, loaderValid, want)
+	if loaderValid := loadErr == nil; loaderValid != want {
+		t.Errorf("Load() accepted %q = %t, want %t (error: %v)", subject, loaderValid, want, loadErr)
 	}
 	if schemaValid != want {
 		t.Errorf("JSON Schema accepted %q = %t, want %t", subject, schemaValid, want)
 	}
+	return value
+}
+
+func validateAuthoredManifestSchema(t *testing.T, schema *jsonschema.Schema, document []byte) error {
+	t.Helper()
+	var instance any
+	if err := yaml.Unmarshal(document, &instance); err != nil {
+		t.Fatalf("decode authored YAML: %v", err)
+	}
+	encoded, err := json.Marshal(instance)
+	if err != nil {
+		t.Fatalf("encode authored YAML as JSON: %v", err)
+	}
+	if err := json.Unmarshal(encoded, &instance); err != nil {
+		t.Fatalf("decode authored YAML projection as a JSON instance: %v", err)
+	}
+	return schema.Validate(instance)
 }
 
 // TestSchemaStillRejectsUnknownSourceKeys keeps the schema addition from
@@ -876,6 +879,9 @@ func writeTestPackage(t *testing.T, manifestYAML string) string {
 	writeTestFile(t, root, "rules/project-guidance.md", "# Project Guidance\n")
 	writeTestFile(t, root, "scripts/tool.sh", "#!/usr/bin/env bash\n")
 	writeTestFile(t, root, "hooks/check.sh", "#!/usr/bin/env bash\n")
+	writeTestFile(t, root, "2", "#!/usr/bin/env bash\n")
+	writeTestFile(t, root, "7", "#!/usr/bin/env bash\n")
+	writeTestFile(t, root, "8/SKILL.md", "# Review\n")
 	return root
 }
 

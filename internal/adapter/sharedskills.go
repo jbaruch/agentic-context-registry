@@ -21,7 +21,7 @@ const SharedSkillsAdapter = "coordinator"
 // recorded per entry the way an adapter records its descriptor version. It
 // moves when the surface's rendering changes, independently of
 // CurrentBoundaryVersion, because no adapter compiles this surface.
-const SharedSkillsVersion = "3"
+const SharedSkillsVersion = "4"
 
 // SharedSkillIntents renders the coordinator-owned shared skill surface: one
 // generated-only target per file of every package skill, at
@@ -66,7 +66,7 @@ func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 				if file.Mode.Perm()&0o111 != 0 {
 					mode = 0o755
 				}
-				content := RebasePackageReferences(file.Content, references)
+				content := RebasePackageFileReferences(file, references)
 				intents = append(intents, realize.Intent{
 					Action:    realize.ActionEnsure,
 					Path:      target,

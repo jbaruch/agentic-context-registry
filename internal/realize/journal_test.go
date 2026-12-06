@@ -896,7 +896,7 @@ func seedInterruptedJournal(t *testing.T, project, target string, after []byte) 
 	originalID := transactionID
 	transactionID = func() (string, error) { return "test-transaction", nil }
 	operation := Operation{Kind: OperationUpdate, Path: target, BeforeHash: snapshot.hash, AfterHash: contentHash(after), Mode: 0o644, content: after, beforeExists: true, beforeMode: 0o644}
-	_, err = createJournal(t.Context(), claim, []preparedOperation{{operation: operation, root: root, path: target, snapshot: snapshot}}, VendorTreeChanges{})
+	_, err = createJournal(t.Context(), claim, []preparedOperation{{operation: operation, root: root, path: target, snapshot: snapshot}}, VendorTreeChanges{}, nil)
 	transactionID = originalID
 	if err != nil {
 		t.Fatal(err)

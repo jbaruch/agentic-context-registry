@@ -6,7 +6,11 @@ import (
 	"os"
 )
 
-func runGitIgnoreQuery(_ *os.Root, _ ...string) ([]byte, error) {
+func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
+	return runGitIgnoreQueryWithEnv(root, nil, args...)
+}
+
+func runGitIgnoreQueryWithEnv(_ *os.Root, _ []string, _ ...string) ([]byte, error) {
 	return nil, fmt.Errorf("producer Git ignore queries on Windows: %w", errors.ErrUnsupported)
 }
 

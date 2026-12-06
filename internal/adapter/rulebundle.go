@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -171,10 +172,22 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	return result, nil
 }
 
+func readRuleInstructionRoot(project Snapshot, candidate string) (ObservedFile, string, error) {
+	observed, alias, err := readInstructionCandidate(project, candidate)
+	if rooted, ok := project.(*RootSnapshot); ok && err == nil && alias == "" && observed.Mode.IsRegular() {
+		stored, err := rooted.observedInstructionSpelling(candidate, nil)
+		if err != nil {
+			return ObservedFile{}, "", fmt.Errorf("cannot confirm the spelling of an existing instruction root: %v", diagnostic.FilesystemCause(err))
+		}
+		observed.Path = stored
+	}
+	return observed, alias, err
+}
+
 func existingInstructionRoots(project Snapshot, candidates []string, fallback string) ([]string, error) {
 	var roots []string
 	for _, candidate := range candidates {
-		observed, alias, err := readInstructionCandidate(project, candidate)
+		observed, alias, err := readRuleInstructionRoot(project, candidate)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -252,7 +265,7 @@ var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md
 func grokInstructionFiles(project Snapshot) ([]string, error) {
 	var files []string
 	for _, candidate := range grokInstructionNames {
-		observed, alias, err := readInstructionCandidate(project, candidate)
+		observed, alias, err := readRuleInstructionRoot(project, candidate)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -305,7 +318,7 @@ func renderRuleBundle(pkg Package, references SkillReferences) ([]byte, error) {
 		if rule.Activation.Mode == manifest.ActivationPaths {
 			fmt.Fprintf(&body, "Apply only when a working path matches: %s\n\n", strings.Join(rule.Activation.Paths, ", "))
 		}
-		body.Write(RebasePackageReferences(content, references))
+		body.Write(RebaseMarkdownReferences(content, references))
 		if body.Len() != 0 && body.Bytes()[body.Len()-1] != '\n' {
 			body.WriteByte('\n')
 		}

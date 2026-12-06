@@ -1,12 +1,12 @@
-# Package Manifest v1
+# Package Manifest
 
 Every ACR package has an `agent-plugin.yaml` file at its root. The manifest describes logical artifacts without naming Claude Code, Codex, Cursor, or any native destination path. Adapters map this model into their own layouts.
 
-The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). A [minimal package](../examples/minimal/agent-plugin.yaml) and a [complete package](../examples/complete/agent-plugin.yaml) are checked in as executable examples.
+The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). The [minimal example](../examples/minimal/agent-plugin.yaml) uses v1. The [complete example](../examples/complete/agent-plugin.yaml) uses v2 and declares macOS and Linux compatibility for its executable shell hooks.
 
 ## Identity and Versioning
 
-`schemaVersion` is the integer version of this contract. Version 1 consumers reject every other value and every unknown field.
+`schemaVersion` is the integer version of this contract. ACR reads versions 1 and 2 and rejects unknown fields in either version. Use v1 if the package does not need an OS allowlist. Only v2 accepts `os`, and consumers that only understand v1 reject v2.
 
 `name` is the stable lowercase `owner/package` identity. `version` is the package's semantic version. Publishing must verify that `version` matches the Git tag; the publishing workflow is outside this contract.
 
@@ -15,6 +15,8 @@ The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/a
 ## Artifact Model
 
 Artifact IDs use lowercase kebab case and are unique across the whole package. IDs remain stable when an adapter changes a destination filename.
+
+In v2, a written artifact list must be a sequence of mappings, not `null`. Artifact IDs, paths, rule activation modes and patterns, hook events, and hook arguments must be strings. Quote strings that YAML would otherwise read as numbers or booleans.
 
 | Class | Source shape | Additional metadata |
 | --- | --- | --- |
@@ -29,6 +31,18 @@ Rule activation has two modes:
 
 - `always` loads the rule without path filtering and has no `paths` entries.
 - `paths` requires one or more unique glob patterns relative to the consuming project. Artifact storage paths do not prefix these activation patterns.
+
+## OS Compatibility
+
+V2 accepts an optional top-level `os` allowlist. If present, it must be a non-empty list of unique values from `darwin`, `linux`, and `windows`. Omit it for no package-level OS restriction. WSL is a Linux target, not native Windows.
+
+Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field, and ACR does not select an interpreter from a filename or PATH. Direct hooks are incompatible with native Windows even if the allowlist includes `windows` or the entrypoint ends in `.ps1`.
+
+ACR passes leading `~` and `#` in hook arguments literally. Quote tokens such as `"~"`, `"~/literal"`, and `"#literal"` in YAML so they are read as strings.
+
+A declaration can be valid on any authoring host. Publication requires compatibility with at least one currently supported consumer target, macOS (`darwin`) or Linux. Listing `windows` does not make a Windows-only package publishable or establish support for a Windows agent. Native Windows and PowerShell hook support remain open in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
+
+Consumer realization checks compatibility against the host OS before adapter planning, but not yet before dependency writes or transaction recovery. A mismatch reports the package source, target OS, offending field or hook, and a remedy. See [Removing a dependency](cli.md#removing-a-dependency) for recovery on an incompatible host.
 
 ## Hook Vocabulary
 
@@ -45,13 +59,17 @@ Hook event names are lowercase and agent-neutral. An adapter reports an unsuppor
 
 ## Hook Contract
 
+Grok retains native input metadata and adds canonical fields without rewriting tool names, arguments or results. The hook gets the ACR project as `CLAUDE_PROJECT_DIR` and the native session directory as `cwd`. `UserPromptSubmit` carries the native prompt and retains `promptId`. `SessionEnd` carries the native reason, observed as `shutdown`. `PostToolUse` uses native `toolResult` for `tool_response` when present and otherwise preserves the `tool_response` alias.
+
+Grok's translator and shell guards produce native `deny` for pre-tool denials and `block` for prompt blocks, including exit 2 and translation or runtime failures at either gate. They attach a reason and use `{}` for a neutral reply, which does not grant permission. Both gating bindings request native `failClosed`. Live runs with generated bindings verified neutral prompt pass-through, exit-2 prompt blocking, post-tool dispatch after a read, and session-end dispatch on shutdown in both prompt cases. A separate no-reply control verified native prompt denial by changing only the disposable fixture's prompt command target to a missing wrapper. The generated config was restored byte-for-byte. `SessionStart`, `SessionEnd`, and `PostToolUse` are side-effect-only. Failures and unsupported replies on those events are advisory diagnostics. Post-tool replies cannot deny, undo, or rewrite the completed tool call. Prompt context is dropped with a diagnostic without overriding a valid prompt block. `Stop` is not projected. [Grok hook delivery](adapters.md#grok)
+
 Antigravity keeps native camelCase input fields and supplies canonical aliases for the event, conversation ID, transcript path, tool call name and arguments. Canonical `cwd` uses the supplied absolute native path or defaults to the project root. Tool events use `toolCall.id` when available and otherwise use `<conversationId>:<stepIdx>` for the trajectory step. A before-tool event lacking either form of correlation is denied. An after-tool event with missing correlation reports a diagnostic and keeps the result. Session start supplies `source: startup`. A true `continuationActive` or positive `executionNum` sets `stop_hook_active`. A supplied tool result is preserved as `tool_response`. The process cwd and `CLAUDE_PROJECT_DIR` both reference the project root.
 
 Antigravity delivers startup context as `injectSteps` and Stop blocks as `decision: continue` with a reason. PreToolUse emits native `allow` for explicit permission to proceed, `ask` for an absent decision, `defer`, plain text or context alone, and `force_ask` for an explicit confirmation request. Canonical exit 2 is translated to an event-specific JSON reply at exit zero. PreToolUse denies malformed or duplicate JSON fields and invalid decisions. A denial, termination or `defer` discards `updatedInput`. A permitted rewrite must preserve every original top-level argument key. PostToolUse accepts an empty reply for side-effect-only hooks. A field with no native effect on the event is dropped with a diagnostic and never changes the outcome. Stdout that does not start with `{` is plain text and is dropped with a diagnostic outside session start. A mismatched `hookEventName`, a block or stop on session start or PostToolUse, and PostToolUse `additionalContext` or `updatedMCPToolOutput` are refused with a diagnostic naming the hook and a remedy. A refused or malformed reply, including a wrongly typed `suppressOutput`, `systemMessage` or `stopReason`, denies on PreToolUse and returns `{}` on other events. Session-end and user-prompt-submit hooks are skipped during realization. [Native hooks](https://antigravity.google/docs/hooks) · [Adapter delivery](adapters.md#antigravity)
 
 Package authors target [Claude Code’s command-hook contract](https://code.claude.com/docs/en/hooks), restricted to the six neutral events above. Adapters translate it in realized output; package hooks do not detect the agent to select a response shape.
 
-Hook files are executed directly — the agent spawns the executable without a shell wrapper. A script hook must carry a valid shebang line (e.g. `#!/bin/bash`) and have executable permission (`0755`); without an interpreter declaration the kernel cannot determine how to run it, and there is no shell fallback. A compiled or native executable may also be used in place of a script.
+Direct-exec hook entrypoints are spawned as executables, not interpreted by a shell fallback. A direct-exec script hook must carry a valid shebang line (e.g. `#!/bin/bash`) and have executable permission (`0755`). A compiled or native executable may also be used in place of a script.
 
 Stdin is one JSON object. Common fields are `hook_event_name` (the Claude event spelling), `session_id`, `transcript_path` (possibly null), and `cwd` (the session directory). Agents may add fields. Event fields are:
 
@@ -113,7 +131,8 @@ Validation failures carry stable codes:
 | `invalid_path` | A selected path violates the archive lexical contract, or file or directory paths collide under canonical normalization and Unicode full case folding |
 | `invalid_artifact_type` | A declared path has the wrong kind or crosses a symbolic link; an implicit root license has a nonregular type or cannot be inspected |
 | `invalid_skill_tree` | A skill contains a symbolic link or special file |
-| `unsupported_hook_event` | A hook event is outside the v1 vocabulary |
+| `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
+| `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.
 
@@ -162,5 +181,7 @@ Content and modes come from the tagged Git tree rather than the working tree. Ch
 ## Schema Evolution
 
 Schema versions fail closed. A consumer does not guess how to interpret a newer version or ignore fields it does not understand. Any contract change that adds, removes, or changes a field increments `schemaVersion`; older schemas remain available so consumers can report an actionable upgrade path.
+
+An existing v1 manifest does not need migration. To add an OS allowlist, set `schemaVersion: 2` and add top-level `os`. Leave existing hooks unchanged. Upgrade v1-only consumers before distributing the v2 manifest.
 
 Package semantic versions and schema versions are independent. A package can publish many semantic versions using schema version 1.

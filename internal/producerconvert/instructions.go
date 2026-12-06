@@ -2,13 +2,37 @@ package producerconvert
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
-	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
+
+type instructionReplacement struct{ before, after string }
+
+type instructionEdit struct {
+	span sourceSpan
+	text string
+}
+
+func bindSelfInstall(repository string, mapped manifest.Manifest) instructionReplacement {
+	name, ok := strings.CutPrefix(repository, "https://github.com/")
+	if !ok || name != mapped.Name || repository != mapped.Source.Repository {
+		return instructionReplacement{}
+	}
+	destination, err := dependency.ParseSource("github:" + name)
+	if err != nil {
+		return instructionReplacement{}
+	}
+	source, err := dependency.ParseVendorSource("vendor:" + mapped.Source.TesslIdentity)
+	if err != nil {
+		return instructionReplacement{}
+	}
+	return instructionReplacement{"tessl install " + source.FullName(), "acr install " + destination.String()}
+}
 
 // Mask only for checking. Preserve newlines and byte offsets for refusals.
 func mask(data []byte) {
@@ -19,16 +43,41 @@ func mask(data []byte) {
 	}
 }
 
-func producerInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, string) {
+func isShellSource(name string, data []byte) bool {
+	if path.Ext(name) == ".sh" {
+		return true
+	}
+	firstLine, _, _ := bytes.Cut(data, []byte("\n"))
+	declaration, ok := bytes.CutPrefix(firstLine, []byte("#!"))
+	if !ok {
+		return false
+	}
+	// Match the sh and bash declarations historically recognized by migration.
+	switch strings.Join(strings.Fields(string(declaration)), " ") {
+	case "/bin/sh", "/usr/bin/sh", "/usr/bin/env sh", "/bin/bash", "/usr/bin/bash", "/usr/bin/env bash":
+		return true
+	default:
+		return false
+	}
+}
+
+func inspectInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, checked ...sourceSpan) ([]byte, *sourceProblem) {
+	return inspectInstructionsWithInstall(name, state, notice, rootPackage, checkoutIgnore, instructionReplacement{}, checked...)
+}
+
+func inspectInstructionsWithInstall(name string, state fileState, notice, rootPackage, checkoutIgnore bool, selfInstall instructionReplacement, checked ...sourceSpan) ([]byte, *sourceProblem) {
 	data := state.Content
 	if checkoutIgnore {
-		return data, "" // Git interprets this file as comments and ignore patterns.
+		return data, nil // Git interprets this file as comments and ignore patterns.
 	}
 	check := bytes.Clone(data)
 	runtime := state.Mode&0o111 != 0 || semanticScope(name) != "instructions"
-	mask(check[include.start:include.end])
+	for _, span := range checked {
+		mask(check[span.start:span.end])
+	}
 	findings := make(map[int]string)
-	var metadata, edits []sourceSpan
+	var metadata []sourceSpan
+	var edits []instructionEdit
 	allowURLs := func(span sourceSpan) {
 		for _, match := range publicRepositoryURLs.FindAllIndex(check[span.start:span.end], -1) {
 			start, end := span.start+match[0], span.start+match[1]
@@ -53,11 +102,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 	case notice:
 	case runtime:
 		metadata = []sourceSpan{{0, len(data)}}
-		firstLine, _, terminated := bytes.Cut(data, []byte("\n"))
-		header := string(bytes.TrimSuffix(firstLine, []byte("\r")))
-		shell := path.Ext(name) == ".sh" || terminated &&
-			(header == "#!/bin/sh" || header == "#!/bin/bash" || header == "#!/usr/bin/env bash")
-		if shell {
+		if isShellSource(name, data) {
 			shellCommandRefusals(data, check, true, true, findings)
 			proseStart = len(data)
 		} else if path.Ext(name) == ".py" {
@@ -80,6 +125,14 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 		}
 	default:
 		translate := rootPackage && !strings.EqualFold(path.Base(name), "CHANGELOG.md") && utf8.Valid(data)
+		var installFence func(sourceSpan)
+		if selfInstall.before != "" && translate && standaloneCR(data) < 0 {
+			installFence = func(span sourceSpan) {
+				if string(data[span.start:span.end]) == selfInstall.before {
+					edits = append(edits, instructionEdit{span, selfInstall.after})
+				}
+			}
+		}
 		scanMarkdown(data, func(span markdownInline, logical shellSource, runnable bool) {
 			if !runnable {
 				return
@@ -98,7 +151,7 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 			}
 			switch string(data[span.start:span.end]) {
 			case "tessl plugin lint", "tessl plugin lint .":
-				edits = append(edits, span)
+				edits = append(edits, instructionEdit{span, "acr validate ."})
 			}
 		}, func(span shellSpan, body shellSource) {
 			checkBefore(span.sourceSpan)
@@ -116,28 +169,48 @@ func producerInstructions(name string, state fileState, notice, rootPackage, che
 					check[body.offset(i)] = b
 				}
 			}
-		})
+		}, installFence)
 	}
 	checkBefore(sourceSpan{len(data), len(data)})
 	for _, edit := range edits {
-		delete(findings, edit.start) // exactly one confirmed lint invocation
+		delete(findings, edit.span.start) // exactly one confirmed invocation
 	}
 	literalStateRefusals(check, metadata, findings)
 	if reason := formatRefusals(data, findings); reason != "" {
-		return data, reason
+		problem := &sourceProblem{reason: reason}
+		for start := range findings {
+			// Keep the actual occurrence for comparing reviewed and original
+			// text. Stop before surrounding prose or a shell command separator.
+			end := start
+			for end < len(data) && !bytes.ContainsRune([]byte("\r\n`\"';&|<>"), rune(data[end])) {
+				end++
+			}
+			end = start + len(bytes.TrimRight(data[start:end], " \t"))
+			problem.spans = append(problem.spans, sourceSpan{start, max(start+1, end)})
+		}
+		slices.SortFunc(problem.spans, func(a, b sourceSpan) int { return a.start - b.start })
+		var reasons []string
+		for _, span := range problem.spans {
+			if reason := findings[span.start]; !slices.Contains(reasons, reason) {
+				reasons = append(reasons, reason)
+			}
+		}
+		problem.unlocatedReason = strings.Join(reasons, "; ")
+		return data, problem
 	}
 	if len(edits) == 0 {
-		return data, ""
+		return data, nil
 	}
 	var next bytes.Buffer
 	last := 0
+	slices.SortFunc(edits, func(a, b instructionEdit) int { return a.span.start - b.span.start })
 	for _, edit := range edits {
-		next.Write(data[last:edit.start])
-		next.WriteString("acr validate .")
-		last = edit.end
+		next.Write(data[last:edit.span.start])
+		next.WriteString(edit.text)
+		last = edit.span.end
 	}
 	next.Write(data[last:])
-	return next.Bytes(), ""
+	return next.Bytes(), nil
 }
 
 // A provenance URL can cover an occurrence also found by the inline shell
@@ -158,31 +231,4 @@ func allowLiteralURL(raw []byte, start int, findings map[int]string) {
 	for _, e := range shellWordEvidence(word.value, offsets) {
 		clear(e.at, literalShellReason(e.reason))
 	}
-}
-
-// A uniquely located, decoded include array whose entries are existing
-// checkout paths is data, not an invocation or a native installation mount.
-func stablePyrightInclude(data []byte, selected string, retained tree) sourceSpan {
-	var config map[string]jsontext.Value
-	if json.Unmarshal(data, &config) != nil {
-		return sourceSpan{}
-	}
-	include := config["include"]
-	if len(include) == 0 || include[0] != '[' || bytes.Count(data, include) != 1 {
-		return sourceSpan{}
-	}
-	var entries []string
-	if json.Unmarshal(include, &entries) != nil {
-		return sourceSpan{}
-	}
-	for _, entry := range entries {
-		entry = strings.TrimPrefix(entry, "./")
-		state, exists := retained[path.Join(selected, entry)]
-		first, _, _ := strings.Cut(entry, "/")
-		if !exists || state.Link != "" || !fs.ValidPath(entry) || strings.ContainsAny(entry, `*?[\`) || first == ".tessl" || first == ".tessl-plugin" {
-			return sourceSpan{}
-		}
-	}
-	start := bytes.Index(data, include)
-	return sourceSpan{start, start + len(include)}
 }

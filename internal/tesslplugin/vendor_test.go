@@ -142,7 +142,7 @@ func TestSynthesizeVendorManifestForms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Name != "example/plugin" || got.Version != "1.2.3" || got.SchemaVersion != manifest.CurrentSchemaVersion {
+			if got.Name != "example/plugin" || got.Version != "1.2.3" || got.SchemaVersion != manifest.SchemaVersionV1 {
 				t.Fatalf("manifest header = %#v", got)
 			}
 			if !reflect.DeepEqual(got.Artifacts, test.want) {

@@ -175,53 +175,121 @@ func checkParents(root *os.Root, filename string) error {
 }
 
 func readState(root *os.Root, filename string) (fileState, error) {
-	if err := checkParents(root, filename); err != nil {
+	data, info, err := readRegular(root, filename)
+	if err != nil {
 		return fileState{}, err
+	}
+	return fileState{Digest: digest(data), Mode: uint32(info.Mode().Perm()), Content: data}, nil
+}
+
+func readRegular(root *os.Root, filename string) ([]byte, fs.FileInfo, error) {
+	if err := checkParents(root, filename); err != nil {
+		return nil, nil, err
 	}
 	info, err := root.Lstat(filename)
 	if err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return fileState{}, refuse("unsafe_path", filename, "only regular files can be converted; replace the symlink or special file")
+		return nil, nil, refuse("unsafe_path", filename, "only regular files can be converted; replace the symlink or special file")
 	}
-	f, err := root.Open(filename)
+	f, err := openProducerFileNoFollow(root, filename)
 	if err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	opened, err := f.Stat()
 	if err != nil {
-		return fileState{}, errors.Join(err, f.Close())
+		return nil, nil, errors.Join(err, f.Close())
 	}
 	if !os.SameFile(info, opened) {
-		return fileState{}, errors.Join(refuse("source_changed", filename, "file changed while opening; rerun the dry-run"), f.Close())
+		return nil, nil, errors.Join(refuse("source_changed", filename, "file changed while opening; rerun the dry-run"), f.Close())
 	}
 	data, readErr := io.ReadAll(f)
 	if err := errors.Join(readErr, f.Close()); err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	again, err := root.Lstat(filename)
 	if err != nil {
-		return fileState{}, err
+		return nil, nil, err
 	}
 	if !os.SameFile(info, again) || info.Mode() != again.Mode() {
-		return fileState{}, refuse("source_changed", filename, "file changed while reading; rerun the dry-run")
+		return nil, nil, refuse("source_changed", filename, "file changed while reading; rerun the dry-run")
 	}
-	return fileState{Digest: digest(data), Mode: uint32(info.Mode().Perm()), Content: data}, nil
+	return data, again, nil
 }
 
 // Consumer surfaces are outside producer ownership. They are neither followed
 // nor edited; Git internals likewise are not source files or receipt inputs.
 func excluded(filename string) bool {
-	first := strings.Split(filename, "/")[0]
+	first, _, _ := strings.Cut(strings.ToLower(filename), "/")
 	switch first {
-	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor":
+	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".grok", ".gemini", ".vscode", ".openhands":
 		return true
 	}
-	return filename == ReceiptPath || first == transactionPath
+	return strings.EqualFold(filename, ReceiptPath) || first == transactionPath || strings.EqualFold(filename, ".github/mcp.json")
 }
 
-func snapshot(root *os.Root, selected string) (tree, error) {
+func sensitiveFile(filename string) bool {
+	base := strings.ToLower(path.Base(filename))
+	return base == ".env" || strings.HasPrefix(base, ".env.") && base != ".env.example"
+}
+
+// snapshotExclusion returns the outermost path a fresh walk would skip.
+func snapshotExclusion(name string) (top string) {
+	for ancestor := name; ancestor != "."; ancestor = path.Dir(ancestor) {
+		if excluded(ancestor) || sensitiveFile(ancestor) {
+			top = ancestor
+		}
+	}
+	return top
+}
+
+func (state fileState) regularFingerprint() bool {
+	encoded, ok := strings.CutPrefix(state.Digest, "sha256:")
+	if !ok || len(encoded) != sha256.Size*2 || state.Directory || state.Link != "" || state.Mode != 0o644 && state.Mode != 0o755 {
+		return false
+	}
+	_, err := hex.DecodeString(encoded)
+	return err == nil
+}
+
+// legacySnapshotExcluded preserves the old walk's exact-case exclusions.
+func legacySnapshotExcluded(name string) bool {
+	first, _, _ := strings.Cut(name, "/")
+	switch first {
+	case ".git", ".tessl", ".agents", ".claude", ".codex", ".cursor", ".gemini", ".vscode", ".openhands", transactionPath:
+		return true
+	}
+	return name == ReceiptPath || within(ReceiptPath, name) || name == ".github/mcp.json" || within(".github/mcp.json", name)
+}
+
+// legacySnapshotPaths admits only recorded files that the old walk could see
+// and the fresh walk would skip. A false entry permits walking to a recorded
+// file, without admitting its siblings or adding directory fingerprints.
+func legacySnapshotPaths(output tree) map[string]bool {
+	var paths map[string]bool
+	for name, state := range output {
+		if state.Directory || !fs.ValidPath(name) || legacySnapshotExcluded(name) {
+			continue
+		}
+		top := snapshotExclusion(name)
+		if top == "" {
+			continue
+		}
+		if paths == nil {
+			paths = make(map[string]bool)
+		}
+		for ancestor := name; ; ancestor = path.Dir(ancestor) {
+			paths[ancestor] = paths[ancestor] || ancestor == name
+			if ancestor == top {
+				break
+			}
+		}
+	}
+	return paths
+}
+
+func snapshot(root *os.Root, selected string, legacyPaths map[string]bool) (tree, error) {
 	result := tree{}
 	err := fs.WalkDir(root.FS(), ".", func(filename string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -235,17 +303,20 @@ func snapshot(root *os.Root, selected string) (tree, error) {
 		if filename == "." {
 			return nil
 		}
-		if otherConsumerPath(filename) {
+		// Match exact directory entries rather than opening receipt-provided paths.
+		parentFile, legacyParent := legacyPaths[path.Dir(filename)]
+		protected := excluded(filename) || sensitiveFile(filename) || legacyParent && !parentFile
+		if protected {
+			file, listed := legacyPaths[filename]
 			if entry.IsDir() {
+				if listed && !file {
+					return nil
+				}
 				return fs.SkipDir
 			}
-			return nil
-		}
-		if excluded(filename) {
-			if entry.IsDir() {
-				return fs.SkipDir
+			if !file {
+				return nil
 			}
-			return nil
 		}
 		relevant := relevantPath(selected, filename)
 		marker := filename == ".tessl-plugin/plugin.json" || path.Base(filename) == "agent-plugin.yaml" || path.Base(filename) == "tile.json" || strings.HasSuffix(filename, "/.tessl-plugin/plugin.json")
@@ -299,6 +370,9 @@ func snapshot(root *os.Root, selected string) (tree, error) {
 		if err != nil {
 			return err
 		}
+		if protected {
+			state.Content = nil
+		}
 		result[filename] = state
 		return nil
 	})
@@ -340,9 +414,4 @@ func receiptFingerprints(value tree) tree {
 		result[name] = state
 	}
 	return result
-}
-
-func otherConsumerPath(name string) bool {
-	first := strings.Split(name, "/")[0]
-	return first == ".gemini" || first == ".vscode" || first == ".openhands" || name == ".github/mcp.json"
 }

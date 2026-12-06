@@ -19,9 +19,15 @@ Release v1.0.0 is publishable with 3 assets; rerun without --dry-run to upload i
 2. Require a clean worktree and exactly one tag at `HEAD`.
 3. Match the tag to the manifest version.
 4. Select package entries from the resolved tagged commit, require declarations to match Git's exact path bytes, read regular blob bytes by object ID, preserve committed modes and manifest bytes, and build the release assets.
-5. Extract the archive and run `realize` and `check` in fresh projects for Claude Code, Codex, and Cursor individually. A fourth project selects Codex and Antigravity with `sharedSkills: true` to check root rules, shared skills, and native hooks together. Each check must report no changes.
+5. Extract the archive, validate its manifest, and require compatibility with at least one supported consumer OS. Rehearse adapter apply and check in fresh projects for Claude Code, Codex, and Cursor individually. A fourth project selects Codex and Antigravity with `sharedSkills: true` to check root rules, shared skills, and hook configuration together. Each check must report no changes.
 6. Refuse an existing visible release, a missing remote tag, or a remote tag at another commit.
 7. Create a draft, upload and re-download every asset, verify its SHA-256 digest, revalidate the remote tag, and publish the draft.
+
+The gate checks whether the package can be used on macOS (`darwin`) or Linux
+independently of the publisher's host. An `os` allowlist must include at least one
+of those targets. The gate does not execute direct hooks or establish native
+Windows or Windows agent support. Consumer realization still checks host
+compatibility before adapter planning.
 
 Use `--dry-run` on a tagged commit to rehearse stages 1–6 before uploading. It requires the same clean worktree, version-matching tag at `HEAD`, and pushed remote tag as a real publication, but performs no GitHub writes. An untagged pull-request head is not publishable and fails before archive construction.
 
@@ -33,7 +39,7 @@ Authentication follows normal ACR GitHub credential discovery: `GH_TOKEN`, then 
 
 A private or internal repository's tags, releases, and source archives share that repository's visibility. `acr publish` and `acr install` use the credential discovery above. Consumers need read access to the repository. `acr install github:owner/repository@tag` resolves the release and downloads the source archive with those credentials. Publication does not require the repository to be public.
 
-Stage 5 extracts the archive and runs `realize` and `check` in fresh local projects. It does not ask GitHub whether the repository is public. Stage 7 re-downloads every uploaded asset through the same authenticated client, checks each SHA-256 digest, and only then makes the draft visible. Release-asset redirects stay on the trusted asset origins and do not carry the bearer token.
+The local adapter rehearsal in stage 5 does not ask GitHub whether the repository is public. Stage 7 re-downloads every uploaded asset through the same authenticated client, checks each SHA-256 digest, and only then makes the draft visible. Release-asset redirects stay on the trusted asset origins and do not carry the bearer token.
 
 Migrating a Tessl package with `private: true` into one of these repositories is the producer step in [Mapping](migration-producer.md#mapping). Publish only after that conversion has verified the destination is private or internal.
 

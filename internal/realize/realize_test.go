@@ -108,7 +108,7 @@ func applyJournaledTestPlan(projectDirectory string, plan Plan, finalize Finaliz
 			}
 		}
 	}
-	return applyPlanJournaled(context.Background(), plan, finalize, VendorTreeChanges{}, claim)
+	return applyPlanJournaled(context.Background(), plan, Ledger{}, finalize, VendorTreeChanges{}, claim)
 }
 
 func (fake fakeGitInspector) Inspect(_ context.Context, _ *os.Root, _ []string) (gitContext, error) {
@@ -317,14 +317,13 @@ func TestRollbackKeepsConcurrentlyCreatedEmptyParent(t *testing.T) {
 	}
 	injected := errors.New("injected ledger failure")
 	raced := false
-	setTransactionParents(t, func(projectRoot *os.Root, filename string) ([]rootedDirectory, error) {
-		return ensureParentDirectoriesWith(projectRoot, filename, func(directory string, mode os.FileMode) error {
+	setTransactionParents(t, func(projectRoot *os.Root, filename string, capture bool) ([]rootedDirectory, error) {
+		return ensureParentDirectoriesWith(projectRoot, filename, capture, func(directory string, mode os.FileMode) error {
 			if !raced {
 				raced = true
-				if err := projectRoot.Mkdir(directory, mode); err != nil {
+				if err := projectRoot.Mkdir(directory, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				return projectRoot.Mkdir(directory, mode)
 			}
 			return projectRoot.Mkdir(directory, mode)
 		})

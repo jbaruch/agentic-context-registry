@@ -63,6 +63,22 @@ func TestOutdatedModeIsReadOnlyOnProjectAndPackages(t *testing.T) {
 	}
 }
 
+func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
+	t.Parallel()
+
+	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{{
+		Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
+	}}}
+	result, err := (outdatedExecutor{checker: checker}).execute(context.Background(), "/work/O'Brien Project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to apply latest dependencies."
+	if len(result.Notices) != 1 || result.Notices[0] != (Notice{Code: CodeOutdated, Message: want}) {
+		t.Fatalf("notices = %#v, want one %s notice with message %q", result.Notices, CodeOutdated, want)
+	}
+}
+
 func TestRunnerThrottleBoundaries(t *testing.T) {
 	t.Parallel()
 

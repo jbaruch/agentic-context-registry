@@ -71,11 +71,17 @@ func PublishedStateFiles(writes []realize.StateFile) []realize.StateFile {
 // checkout still has the pair that informed the write. A disjoint journal is
 // left to its owner. The returned images bind any subsequent compensation.
 func WriteRootStateFrom(project *os.Root, before []realize.StateFile, state State) (_ []realize.StateFile, err error) {
+	return writeClaimedStateFrom(project, before, state, func() (func() error, error) {
+		return realize.ClaimRootStateMutation(project)
+	})
+}
+
+func writeClaimedStateFrom(project *os.Root, before []realize.StateFile, state State, claim func() (func() error, error)) (_ []realize.StateFile, err error) {
 	files, err := prepareStateWrites(before, state)
 	if err != nil {
 		return nil, err
 	}
-	release, err := realize.ClaimRootStateMutation(project)
+	release, err := claim()
 	if err != nil {
 		return nil, err
 	}

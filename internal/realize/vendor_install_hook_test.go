@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -213,6 +214,21 @@ func OnVendorMigrationRename(t *testing.T, hook func(string)) {
 	transactionRenameHook = hook
 }
 
+// OnVendorCleanupCommit observes the rename that commits ownership.
+func OnVendorCleanupCommit(t *testing.T, hook func()) {
+	original := rootedJournalRename
+	t.Cleanup(func() { rootedJournalRename = original })
+	rootedJournalRename = func(root *os.Root, from, to string) error {
+		if err := original(root, from, to); err != nil {
+			return err
+		}
+		if strings.HasPrefix(to, committedVendorPrefix) {
+			hook()
+		}
+		return nil
+	}
+}
+
 // OnApplyClaim is visible only to the external test package.
 func OnApplyClaim(t *testing.T, hook func()) {
 	original := beforeApplyClaim
@@ -230,4 +246,32 @@ func FailVendorCleanupSync(fail func() error) func() {
 		return original(directory)
 	}
 	return func() { rootedJournalDirectorySync = original }
+}
+
+func FailRollbackParentSync(parent string) func() {
+	original := rootedJournalDirectorySync
+	rootedJournalDirectorySync = func(directory *os.File) error {
+		if filepath.Base(filepath.Clean(directory.Name())) == parent {
+			return syscall.EIO
+		}
+		return original(directory)
+	}
+	return func() { rootedJournalDirectorySync = original }
+}
+
+// Install after cleanup starts. The committed manifest still has to record
+// compensation before rollback writes any restored generation. Allow after
+// checkpoint writes before returning EIO.
+func FailRollbackCheckpointWrite(after int) func() {
+	original := rootedJournalFileWriter
+	rootedJournalFileWriter = func(root *os.Root, name string, data []byte, mode os.FileMode) error {
+		if name == journalManifestFilename && !strings.HasPrefix(filepath.Base(filepath.Clean(root.Name())), committedVendorPrefix) {
+			if after == 0 {
+				return syscall.EIO
+			}
+			after--
+		}
+		return original(root, name, data, mode)
+	}
+	return func() { rootedJournalFileWriter = original }
 }

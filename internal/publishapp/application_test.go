@@ -368,6 +368,56 @@ func TestPublishProjectPathSelection(t *testing.T) {
 	}
 }
 
+func TestPublishDryRunValidatesConsumerOSIndependentlyOfHost(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.test")
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.test")
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	t.Setenv("ACR_TEST_PUBLISH_HOOK_MARKER", marker)
+	for _, target := range []string{"linux", "darwin", "windows, linux"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			const body = `schemaVersion: 2
+name: example/unix-contract
+version: 1.0.0
+source:
+  repository: https://github.com/example/unix-contract
+os: [%s]
+artifacts:
+  hooks:
+    - id: check
+      event: session-start
+      path: check.sh
+`
+			if err := os.WriteFile(filepath.Join(root, manifest.Filename), fmt.Appendf(nil, body, target), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "check.sh"), []byte("#!/bin/sh\nset -eu\nprintf ran > \"$ACR_TEST_PUBLISH_HOOK_MARKER\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			publicationGit(t, root, "init", "--template=", "-q")
+			publicationGit(t, root, "add", ".")
+			publicationGit(t, root, "-c", "commit.gpgsign=false", "commit", "-qm", "Create publication fixture")
+			publicationGit(t, root, "-c", "tag.gpgsign=false", "tag", "v1.0.0")
+			commit := publicationGit(t, root, "rev-parse", "HEAD")
+			remote := &fakeReleases{tagCommit: commit, tagExists: true}
+			result, err := NewService(publish.NewBuilder("test"), remote).Publish(context.Background(), root, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.DryRun || result.Commit != commit || len(result.Assets) != 3 || remote.writeCalls() != 0 {
+				t.Fatalf("dry-run result = %#v, remote writes = %d", result, remote.writeCalls())
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("publish must not run hooks, stat execution marker: %v", err)
+			}
+		})
+	}
+}
+
 type publicationPackage struct {
 	name, version, tag, commit string
 	files                      map[string]string

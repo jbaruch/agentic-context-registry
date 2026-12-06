@@ -279,6 +279,15 @@ func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generatio
 	return nil
 }
 
+// NonDirectoryParentError identifies the ancestor obstructing a target.
+type NonDirectoryParentError struct {
+	Path string
+}
+
+func (err *NonDirectoryParentError) Error() string {
+	return fmt.Sprintf("parent %q must be a directory, not a symlink or special file", err.Path)
+}
+
 // ValidateParentDirectories rejects a symlink or special file at any parent
 // path component of filename within root, even one that stays inside root
 // (os.Root follows in-root symlinks by design). It is exported so callers
@@ -307,7 +316,7 @@ func ValidateParentDirectories(root *os.Root, filename string) error {
 			return fmt.Errorf("inspect parent %s: %w", diagnostic.Token(current), diagnostic.PathCause(err))
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("parent %q must be a directory, not a symlink or special file", current)
+			return &NonDirectoryParentError{Path: current}
 		}
 	}
 	return nil
@@ -337,6 +346,11 @@ func ComparisonLedger(projectDirectory string, committed, applied Ledger) (Ledge
 
 // RootComparisonLedger compares the two ledgers against a borrowed checkout.
 func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Ledger, error) {
+	return rootComparisonLedger(root, committed, applied, nil)
+}
+
+// receiptPaths records the original receipt path for each substituted tuple.
+func rootComparisonLedger(root *os.Root, committed, applied Ledger, receiptPaths map[string]string) (Ledger, Ledger, error) {
 	if len(applied.Targets) == 0 {
 		return committed, canonicalLedger(applied), nil
 	}
@@ -412,8 +426,6 @@ func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Led
 					}
 				}
 			}
-			evidence.Path = target.Path
-			eligible.Targets = append(eligible.Targets, evidence)
 			observed, err := snapshotFile(root, target.Path)
 			if err != nil {
 				return Ledger{}, Ledger{}, WrapProjectAccessError(fmt.Sprintf("read comparison target %q", target.Path), err)
@@ -423,7 +435,12 @@ func RootComparisonLedger(root *os.Root, committed, applied Ledger) (Ledger, Led
 			}
 			if !matches(target) && matches(comparison) {
 				view.Targets[i] = comparison
+				if receiptPaths != nil {
+					receiptPaths[target.Path] = evidence.Path
+				}
 			}
+			evidence.Path = target.Path
+			eligible.Targets = append(eligible.Targets, evidence)
 			break
 		}
 	}

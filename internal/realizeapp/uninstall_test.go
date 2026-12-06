@@ -10,12 +10,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -428,6 +431,392 @@ func TestUninstallKeepsSiblingPackageEntriesInASharedTarget(t *testing.T) {
 			t.Fatalf("%s ledger entries = %#v", name, sources)
 		}
 	}
+}
+
+func TestUninstallIncompatibleLockedPackagesEitherOrder(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{{firstSource, secondSource}, {secondSource, firstSource}} {
+		t.Run(pair[0], func(t *testing.T) {
+			project, loader, application := uninstallFixtureWithHooks(t, []string{"codex"}, firstSource, secondSource)
+			setOtherUnixOS(loader, firstSource, secondSource)
+			ctx := context.Background()
+			before := reverifyGuardTree(t, project)
+			if _, err := application.service.Run(ctx, project, nil, realize.ModeCheck); err == nil {
+				t.Fatal("check accepted an incompatible lock")
+			} else {
+				var incompatible *manifest.CompatibilityError
+				if !errors.As(err, &incompatible) || incompatible.TargetOS != runtime.GOOS {
+					t.Fatalf("check = %v, want host incompatibility", err)
+				}
+			}
+			dryRun, err := application.service.Uninstall(ctx, project, pair[0], true)
+			if err != nil || !dryRun.Changed || !hasRecoveryNotice(dryRun) {
+				t.Fatalf("dry-run = %+v, %v", dryRun, err)
+			}
+			if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+				t.Fatal("check or uninstall dry-run changed the project")
+			}
+			result, err := application.service.Uninstall(ctx, project, pair[0], false)
+			if err != nil || !result.Changed || !hasRecoveryNotice(result) {
+				t.Fatalf("uninstall = %+v, %v", result, err)
+			}
+			state, err := dependency.LoadState(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != pair[1] ||
+				len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != pair[1] {
+				t.Fatalf("uninstall did not settle exactly one dep: %+v", state)
+			}
+			if len(projectLedger(t, project).Targets) != 0 {
+				t.Fatal("uninstall realized a survivor's outputs")
+			}
+			for _, nativePath := range []string{"AGENTS.md", ".codex"} {
+				if _, err := os.Stat(filepath.Join(project, nativePath)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("uninstall created %q: %v", nativePath, err)
+				}
+			}
+			result, err = application.service.Uninstall(ctx, project, pair[1], false)
+			if err != nil || !result.Changed {
+				t.Fatalf("uninstall last package = %+v, %v", result, err)
+			}
+			state, err = dependency.LoadState(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.Project.Dependencies) != 0 || len(state.Lock.Dependencies) != 0 {
+				t.Fatalf("last uninstall did not empty project: %+v", state)
+			}
+		})
+	}
+}
+
+func TestUninstallWithIncompatibleSurvivorKeepsRealizedOwnership(t *testing.T) {
+	t.Parallel()
+	const thirdSource = "github:example/third"
+	project, loader, application := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource, secondSource, thirdSource)
+	for _, source := range []string{firstSource, secondSource} {
+		pkg := loader.packages[source]
+		writeFixture(t, filepath.Join(pkg.root, "skills", "review", "SKILL.md"), []byte("---\nname: review\ndescription: Review changes\n---\n"), 0o644)
+		pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "review", Path: "skills/review"}}
+		loader.packages[source] = pkg
+	}
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.SchemaVersion = dependency.SharedSkillsSchemaVersion
+	state.Project.SharedSkills = true
+	// Model moving an already-realized checkout across OSes, with a third
+	// locked source that has never been realized and must not gain outputs.
+	fullState := state
+	state.Project.Dependencies = slices.Clone(state.Project.Dependencies[:2])
+	state.Lock.Dependencies = slices.Clone(state.Lock.Dependencies[:2])
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	operators := map[string]string{
+		"AGENTS.md":             "# Operator rules\n",
+		".claude/settings.json": `{"env":{"ACR_TEST":"keep-me"}}`,
+		".codex/config.toml":    "model = 'keep-me'\n",
+	}
+	for path, content := range operators {
+		writeFixture(t, filepath.Join(project, path), []byte(content), 0o644)
+	}
+	realizeProject(t, application, project)
+	state, err = dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Dependencies = fullState.Project.Dependencies
+	state.Lock.Dependencies = fullState.Lock.Dependencies
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	setOtherUnixOS(loader, firstSource, secondSource)
+	previous := projectLedger(t, project)
+	before := projectFiles(t, project)
+	result, err := application.service.Uninstall(context.Background(), project, firstSource, false)
+	if err != nil || !result.Changed || !hasRecoveryNotice(result) {
+		t.Fatalf("uninstall = %+v, %v", result, err)
+	}
+	after := projectFiles(t, project)
+	curr := projectLedger(t, project)
+	for path := range after {
+		if _, exists := before[path]; !exists {
+			t.Errorf("removal created %q", path)
+		}
+	}
+	shared, untouched, coordinator := 0, 0, 0
+	for _, target := range previous.Targets {
+		var retained []realize.Entry
+		for _, entry := range target.Entries {
+			if entry.Source != firstSource {
+				retained = append(retained, entry)
+			}
+		}
+		index := slices.IndexFunc(curr.Targets, func(candidate realize.Target) bool { return candidate.Path == target.Path })
+		switch {
+		case len(retained) == 0:
+			if index >= 0 {
+				t.Errorf("removed package still owns %q", target.Path)
+			}
+			if target.Ownership == realize.OwnershipGenerated {
+				if _, exists := after[target.Path]; exists {
+					t.Errorf("removed generated file %q still exists", target.Path)
+				}
+			}
+		case len(retained) == len(target.Entries):
+			untouched++
+			if target.Owner == realize.OwnerCoordinator {
+				coordinator++
+			}
+			if index < 0 || !reflect.DeepEqual(curr.Targets[index], target) || before[target.Path] != after[target.Path] {
+				t.Errorf("retained target changed: %q", target.Path)
+			}
+		default:
+			shared++
+			if index < 0 || !reflect.DeepEqual(curr.Targets[index].Entries, retained) {
+				t.Errorf("co-owned target lost survivor entries: %q", target.Path)
+			}
+		}
+	}
+	if shared < 3 || untouched == 0 || coordinator == 0 {
+		t.Fatalf("fixture did not exercise Markdown, JSON, TOML and coordinator-owned files: shared=%d untouched=%d coordinator=%d", shared, untouched, coordinator)
+	}
+	for path, marker := range map[string]string{
+		"AGENTS.md":             operators["AGENTS.md"],
+		".claude/settings.json": "keep-me",
+		".codex/config.toml":    operators[".codex/config.toml"],
+	} {
+		content := string(readFile(t, filepath.Join(project, path)))
+		if !strings.Contains(content, marker) || strings.Contains(content, firstSource) || strings.Contains(content, "acr__example__first__") {
+			t.Errorf("unexpected content after removal from %s: %s", path, content)
+		}
+	}
+}
+
+func incompatibleVendorUninstallFixture(t *testing.T) (string, *Application, *multiPackageLoader) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("incompatible-survivor cleanup is Unix-only")
+	}
+	project, application := vendorUninstallFixture(t)
+	sibling, loader, _ := uninstallFixture(t, []string{"codex"}, firstSource)
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendorPackage, cleanup, err := dependency.NewResolver(vendorUninstallRemote{}).MaterializeLockedAt(t.Context(), project, state.Lock.Dependencies[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{vendorUninstallSource, firstSource} {
+		if source == vendorUninstallSource {
+			loader.packages[source] = fixturePackage{root: vendorPackage.Root, manifest: vendorPackage.Manifest}
+		}
+		pkg := loader.packages[source]
+		writeFixture(t, filepath.Join(pkg.root, "skills", "review", "SKILL.md"), []byte("---\nname: review\ndescription: Review changes\n---\n"), 0o644)
+		pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "review", Path: "skills/review"}}
+		loader.packages[source] = pkg
+	}
+	siblingState, err := dependency.LoadState(sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Dependencies = append(state.Project.Dependencies, siblingState.Project.Dependencies...)
+	state.Lock.Dependencies = append(state.Lock.Dependencies, siblingState.Lock.Dependencies...)
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	application.service.loader = loader
+	rules := filepath.Join(project, "AGENTS.md")
+	writeFixture(t, rules, append(readFile(t, rules), []byte("\n# Operator instructions\n")...), 0o640)
+	if _, err := application.service.Run(t.Context(), project, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	setOtherUnixOS(loader, firstSource)
+	loader.failures[vendorUninstallSource] = errors.New("the removed package must not be materialized")
+	return project, application, loader
+}
+
+func TestVendorUninstallWithIncompatibleSurvivorRetainsOwnership(t *testing.T) {
+	t.Parallel()
+	project, application, loader := incompatibleVendorUninstallFixture(t)
+	writeFixture(t, filepath.Join(project, ".agents/vendor/example/orphan/rules/guidance.md"), []byte("Hand-edited vendor rule.\n"), 0o600)
+	const vendorPath = ".agents/vendor/example/orphan"
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := projectLedger(t, project)
+	before := reverifyGuardTree(t, project)
+	calls := loader.calls
+	preview, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, true)
+	if err != nil || !preview.Changed || !hasRecoveryNotice(preview) || preview.VendorTreeRemoval == nil || preview.VendorTreeRemoval.Path != vendorPath || preview.VendorTreeRemoval.Files != 3 {
+		t.Fatalf("vendor uninstall preview = %+v, %v", preview, err)
+	}
+	if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+		t.Fatal("vendor uninstall preview wrote to the project")
+	}
+	result, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
+	if err != nil || !result.Changed || !hasRecoveryNotice(result) || loader.calls != calls+2 {
+		t.Fatalf("vendor uninstall = %+v, %v, materializations = %d", result, err, loader.calls-calls)
+	}
+	if _, err := os.Lstat(filepath.Join(project, vendorPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("owned vendor tree survived uninstall: %v", err)
+	}
+	pruned, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantState, _, err := dependency.PruneDependency(state, vendorUninstallSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantState.Lock.Realization = pruned.Lock.Realization
+	wantProject, wantLock, err := dependency.MarshalState(wantState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(wantProject, readFile(t, filepath.Join(project, dependency.ProjectFilename))) ||
+		!bytes.Equal(wantLock, readFile(t, filepath.Join(project, dependency.LockFilename))) {
+		t.Fatal("uninstall changed dependency state beyond the requested dependency and output ledger")
+	}
+	after := reverifyGuardTree(t, project)
+	current := projectLedger(t, project)
+	shared, retained, removed := 0, 0, 0
+	for _, target := range ledger.Targets {
+		want := slices.DeleteFunc(slices.Clone(target.Entries), func(entry realize.Entry) bool { return entry.Source == vendorUninstallSource })
+		idx := slices.IndexFunc(current.Targets, func(item realize.Target) bool { return item.Path == target.Path })
+		switch {
+		case len(want) == 0:
+			removed++
+			if _, exists := after[target.Path]; exists || idx >= 0 {
+				t.Errorf("vendor-only output or ownership survived at %q", target.Path)
+			}
+		case len(want) == len(target.Entries):
+			retained++
+			if idx < 0 || !reflect.DeepEqual(target, current.Targets[idx]) || before[target.Path] != after[target.Path] {
+				t.Errorf("retained output or ownership changed at %q", target.Path)
+			}
+		default:
+			shared++
+			if idx < 0 || !reflect.DeepEqual(want, current.Targets[idx].Entries) {
+				t.Errorf("shared output lost survivor ownership at %q", target.Path)
+			}
+		}
+	}
+	if shared == 0 || retained == 0 || removed == 0 || len(current.Targets) != shared+retained {
+		t.Fatalf("unexpected ownership coverage: shared=%d retained=%d removed=%d remaining=%d", shared, retained, removed, len(current.Targets))
+	}
+	content := string(readFile(t, filepath.Join(project, "AGENTS.md")))
+	if !strings.Contains(content, "# Operator instructions\n") || !strings.Contains(content, "Guidance from "+firstSource) || strings.Contains(content, "Original vendored guidance") {
+		t.Fatalf("unexpected shared rule content: %q", content)
+	}
+}
+
+func TestVendorUninstallWithIncompatibleSurvivorRejectsChangedTreePresence(t *testing.T) {
+	const vendorPath = ".agents/vendor/example/orphan"
+	for _, test := range []struct {
+		name            string
+		absentInitially bool
+	}{
+		{name: "absent-to-present", absentInitially: true},
+		{name: "present-to-absent"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, application, loader := incompatibleVendorUninstallFixture(t)
+			live := filepath.Join(project, vendorPath)
+			parked := filepath.Join(project, "parked-vendor")
+			if test.absentInitially {
+				if err := os.Rename(live, parked); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var afterChange map[string]string
+			application.service.loader = appliedChangingLoader{packageLoader: loader, change: func() {
+				from, to := live, parked
+				if test.absentInitially {
+					from, to = parked, live
+				}
+				if err := os.Rename(from, to); err != nil {
+					t.Fatal(err)
+				}
+				afterChange = reverifyGuardTree(t, project)
+			}}
+
+			_, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
+			want := fmt.Sprintf("vendor tree %q changed after uninstall planning; keep it stable and retry", vendorPath)
+			if err == nil || err.Error() != want {
+				t.Fatalf("uninstall error = %v, want %q", err, want)
+			}
+			if !reverifyTreesEqual(afterChange, reverifyGuardTree(t, project)) {
+				t.Fatal("refused uninstall changed project paths, modes, or contents")
+			}
+
+			application.service.loader = loader
+			if _, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false); err != nil {
+				t.Fatalf("retry with stable vendor tree: %v", err)
+			}
+		})
+	}
+}
+
+func TestVendorUninstallWithIncompatibleSurvivorRefusesKnownCleanupFailureBeforeCommit(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not deny cleanup as root")
+	}
+	project, application, loader := incompatibleVendorUninstallFixture(t)
+	readOnly := filepath.Join(project, ".agents/vendor/example/orphan/rules")
+	if err := os.Chmod(readOnly, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(readOnly, 0o755); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+	})
+	before := reverifyGuardTree(t, project)
+	calls := loader.calls
+	_, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "restore write and search access") || loader.calls != calls+1 {
+		t.Fatalf("cleanup failure = %v, materializations = %d", err, loader.calls-calls)
+	}
+	after := reverifyGuardTree(t, project)
+	if !reverifyTreesEqual(before, after) {
+		t.Fatal("cleanup preflight changed state, native outputs, or the vendor tree")
+	}
+	if err := os.Chmod(readOnly, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := application.service.Uninstall(t.Context(), project, vendorUninstallSource, false)
+	if err != nil || !result.Changed || !hasRecoveryNotice(result) || loader.calls != calls+2 {
+		t.Fatalf("retry after restoring permissions = %+v, %v, materializations = %d", result, err, loader.calls-calls)
+	}
+}
+
+func setOtherUnixOS(loader *multiPackageLoader, sources ...string) {
+	other := "darwin"
+	if runtime.GOOS == other {
+		other = "linux"
+	}
+	for _, source := range sources {
+		pkg := loader.packages[source]
+		pkg.manifest.SchemaVersion = manifest.CurrentSchemaVersion
+		pkg.manifest.OS = []string{other}
+		loader.packages[source] = pkg
+	}
+}
+
+func hasRecoveryNotice(result UninstallResult) bool {
+	return slices.ContainsFunc(result.Notices, func(notice adapter.Notice) bool {
+		return notice.Code == "uninstall_retained_incompatible"
+	})
 }
 
 func TestUninstallIncludeRefusalGuidesRetryBeforeCheck(t *testing.T) {
@@ -863,7 +1252,7 @@ func TestUninstallRefusesAnUndeclaredSource(t *testing.T) {
 		{name: "never declared", source: "github:owner/missing", wantCode: cli.CodeDependencyNotDeclared, wantDiagnostic: "acr list"},
 		{name: "undeclared vendor source", source: "vendor:workspace/package", wantCode: cli.CodeDependencyNotDeclared, wantDiagnostic: "acr list"},
 		{name: "uppercase owner", source: "github:Owner/plugin", wantCode: "usage", wantDiagnostic: "github:owner/repository"},
-		{name: "bare repository", source: "owner/plugin", wantCode: "usage", wantDiagnostic: "github:owner/repository"},
+		{name: "bare repository", source: "owner/plugin", wantCode: cli.CodeDependencyNotDeclared, wantDiagnostic: "acr list"},
 	}
 	for _, test := range tests {
 		test := test

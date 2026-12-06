@@ -10,6 +10,8 @@ const (
 	CodeLocalAuthorizationUnwritable = "local_authorization_unwritable"
 	CodeAmbiguousTesslVersion        = "ambiguous_tessl_version"
 	CodeDependencyHoldResumable      = "dependency_hold_resumable"
+	CodeTesslSnapshotPin             = "tessl_snapshot_pin"
+	CodeHoldUnsupported              = "hold_unsupported"
 	CodeEffectiveMismatch            = "effective_mismatch"
 	CodeFinalizationConflict         = "finalization_conflict"
 	CodeFinalizationFailed           = "finalization_failed"
@@ -50,11 +52,13 @@ var RefusalCodes = []string{
 	"ambiguous_manifest",
 	"ambiguous_tag",
 	CodeAmbiguousTesslVersion,
+	"artifact_not_in_package",
 	"config_conflict",
 	CodeDependencyNotDeclared,
 	"dependency_operation_failed",
 	"dirty_worktree",
 	"downgrade_cancelled",
+	CodeHoldUnsupported,
 	CodeDowngradeChoiceRequired,
 	"duplicate_activation_path",
 	"duplicate_artifact_id",
@@ -73,11 +77,13 @@ var RefusalCodes = []string{
 	"freshness_update_failed",
 	"git_access_failed",
 	"include_cycle",
+	"incompatible_package",
 	"invalid_artifact_id",
 	"invalid_artifact_type",
 	"invalid_executable_mode",
 	"invalid_include",
 	"invalid_native_event",
+	"invalid_os",
 	"invalid_package_name",
 	"invalid_path",
 	"invalid_plugin_manifest",
@@ -151,6 +157,8 @@ var NoticeCodes = []string{
 	"ambiguous",
 	"applied_evidence_unavailable",
 	CodeDependencyHoldResumable,
+	"directory_cleanup_skipped",
+	CodeTesslSnapshotPin,
 	"duplicate-effect",
 	"freshness_busy",
 	"freshness_outdated",
@@ -165,5 +173,6 @@ var NoticeCodes = []string{
 	"tessl_not_installed",
 	"uncovered-agent",
 	"unsupported",
+	"uninstall_retained_incompatible",
 	"unsupported_git_exclusion_receipt_version",
 }

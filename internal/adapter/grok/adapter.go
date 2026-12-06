@@ -1,13 +1,13 @@
-// Package grok realizes rules and skills for the Grok CLI.
-// Hook commands are not written: the only measured grok 1.0.92 session ran
-// in an untrusted folder, so no project hook ran and none was verified.
+// Package grok realizes rules, skills and supported hooks for the Grok CLI.
 package grok
 
 import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,7 +17,7 @@ import (
 
 const (
 	adapterID      = "grok"
-	adapterVersion = "1.0.0"
+	adapterVersion = "1.1.0"
 	// SkillsRoot is Grok's own skill tree.
 	SkillsRoot = ".grok/skills"
 	// configPath is the project marker grok inspect reported as a config layer.
@@ -29,7 +29,12 @@ const (
 // .agents/skills, and grok 1.0.92 inspect listed an ACR skill once per tree,
 // so when another agent writes one of those trees Skills names it and this
 // adapter writes no copy of its own.
-type Adapter struct{ Skills string }
+type Adapter struct {
+	Skills string
+	// GitPrefix is nil without a verified POSIX Git layout. An empty string
+	// denotes the Git root, otherwise the prefix includes a trailing slash.
+	GitPrefix *string
+}
 
 // New returns the Grok adapter that writes its own skill tree.
 func New() Adapter { return Adapter{Skills: SkillsRoot} }
@@ -50,10 +55,15 @@ func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter
 }
 
 func (Adapter) SupportedArtifacts() []adapter.ArtifactKind {
-	return []adapter.ArtifactKind{adapter.ArtifactRule, adapter.ArtifactSkill}
+	return []adapter.ArtifactKind{adapter.ArtifactHook, adapter.ArtifactRule, adapter.ArtifactSkill}
 }
 
-func (Adapter) SupportedEvents() []manifest.HookEvent { return nil }
+func (candidate Adapter) SupportedEvents() []manifest.HookEvent {
+	if candidate.GitPrefix == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(nativeEvents))
+}
 
 func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (adapter.NativePlan, error) {
 	files, err := candidate.skillFiles(request.Packages)
@@ -64,7 +74,9 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	for _, file := range files {
 		items = append(items, adapter.PlanItem{Owner: file.owner, Target: file.target, Kind: adapter.OutputGeneratedFile, Mode: file.mode})
 	}
-	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
+	plan := adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}
+	err = candidate.planHooks(&plan, request.Packages)
+	return plan, err
 }
 
 func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
@@ -79,11 +91,15 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			File: &adapter.GeneratedFile{Owner: file.owner, Content: file.content},
 		})
 	}
-	return outputs, nil
+	hooks, err := candidate.renderHooks(request.Packages)
+	return append(outputs, hooks...), err
 }
 
-func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
-	return adapter.ValidateFileProjection(request, SkillsRoot)
+func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
+	if err := adapter.ValidateFileProjection(request, SkillsRoot); err != nil {
+		return err
+	}
+	return candidate.validateHooks(request)
 }
 
 type skillFile struct {
@@ -125,7 +141,7 @@ func (candidate Adapter) skillFiles(packages []adapter.Package) ([]skillFile, er
 					owner:   adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
 					target:  path.Join(SkillsRoot, name, relative),
 					mode:    mode,
-					content: adapter.RebasePackageReferences(file.Content, references),
+					content: adapter.RebasePackageFileReferences(file, references),
 				})
 			}
 		}

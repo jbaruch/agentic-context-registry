@@ -63,6 +63,17 @@ $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # exit: 0
 Coexistence dry-run. Finalization: ready
 
+Selected agents
+  "codex"
+
+Planned realization effects
+  create  ".agents/registry.lock"
+  create  ".codex/config.toml"
+  create  ".codex/hooks/acr-hook.py"
+  create  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
+  create  "AGENTS.md"
+  create  "agents.yaml"
+
 Tool-owned
   ".agents/registry.lock"  path
   ".agents/registry.lock"  state
@@ -110,6 +121,17 @@ $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-unmapped
 # exit: 0
 Coexistence dry-run. Finalization: ready
+
+Selected agents
+  "codex"
+
+Planned realization effects
+  create  ".agents/registry.lock"
+  create  ".codex/config.toml"
+  create  ".codex/hooks/acr-hook.py"
+  create  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
+  create  "AGENTS.md"
+  create  "agents.yaml"
 
 Tool-owned
   ".agents/registry.lock"  path
@@ -210,6 +232,17 @@ $ acr migrate tessl --vendor-unmapped --dry-run
 # exit: 0
 Coexistence dry-run. Finalization: ready
 
+Selected agents
+  "codex"
+
+Planned realization effects
+  create  ".agents/registry.lock"
+  create  ".codex/config.toml"
+  create  ".codex/hooks/acr-hook.py"
+  create  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
+  create  "AGENTS.md"
+  create  "agents.yaml"
+
 Vendored packages
   "vendor:example/alpha"  ".agents/vendor/example/alpha"  sha256:81361af9a7ca2ed3c7c1a60d0be09dd70c937de200c8b6691939e30091ddf0e8
 
@@ -259,6 +292,8 @@ Held behind a rollback barrier: github:example/alpha.
 
 Without `--hold` or `--pin`, a rollback refuses with `downgrade_choice_required`. A hold preserves `latest` behind its rejected-release barrier; only `acr resume SOURCE` moves forward again. A complete journal is recovered by retrying the original mutating command. Neither mechanism restores Tessl after finalization; that requires committed Tessl evidence.
 
+If replacing a vendored package fails during cleanup, rollback preserves any independent edit to the local last-applied receipt. It still verifies the recorded identities of restored files before retiring the journal. If it cannot verify them, keep the named files, receipt, and journal intact and follow the recovery diagnostic. Matching contents alone do not establish file identity.
+
 On disk now: the real project is unchanged by this rehearsal, and the operator has verified the dependency, transaction, and migration recovery procedures.
 
 ## Stage 7: finalize and remove Tessl-owned output
@@ -270,6 +305,12 @@ $ acr migrate tessl --finalize --dry-run --map example/alpha=github:example/alph
 # fixture: tessl-ready
 # exit: 0
 Tessl finalization dry-run. Removed: 5; retained: 0
+
+Selected agents
+  "codex"
+
+Planned realization effects
+  (none)
 
 Removed (rollback)
   delete  ".tessl/RULES.md"  sha256:1b91b877fcdf100880f19c36a4d553538166847a64fdd408d25c03f3a5a0ead6

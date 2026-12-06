@@ -80,15 +80,13 @@ func (clock *stepClock) Advance(interval time.Duration) {
 
 func alwaysTerminal(io.Writer) bool { return true }
 
-var homebrewEnvironment = Environment{Executable: "/opt/homebrew/Cellar/acr/0.1.0/bin/acr"}
-
 // newTestChecker composes a checker over an isolated store with every
 // process-wide input replaced: the clock, the source, the environment and the
 // terminal probe. The off switch is read from the process because that is the
 // contract; a parallel test does not set it.
 func newTestChecker(t *testing.T, store Store, clock *stepClock, source Source, options ...Option) *Checker {
 	t.Helper()
-	base := []Option{WithStore(store), WithClock(clock.Now), WithSource(source), WithEnvironment(homebrewEnvironment), WithTerminalProbe(alwaysTerminal)}
+	base := []Option{WithStore(store), WithClock(clock.Now), WithSource(source), WithEnvironment(Environment{}), WithTerminalProbe(alwaysTerminal)}
 	return New(nil, append(base, options...)...)
 }
 
@@ -115,7 +113,7 @@ func TestNoticeReadsTheCacheAndNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	notice, reason := checker.Notice("0.1.0")
-	if want := "acr 0.2.0 is available (you have 0.1.0). Upgrade: brew upgrade jbaruch/agentic-context-registry/acr\n"; notice != want || reason != ReasonNewer {
+	if want := "acr 0.2.0 is available (you have 0.1.0).\n"; notice != want || reason != ReasonNewer {
 		t.Fatalf("Notice() = %q, %q, want %q, %q", notice, reason, want, ReasonNewer)
 	}
 	for _, test := range []struct {
@@ -165,8 +163,12 @@ func TestNoticeNamesTheGoCommandForAGoInstall(t *testing.T) {
 	if err := store.WriteCache(fixedNow, "v0.2.0"); err != nil {
 		t.Fatal(err)
 	}
+	bin, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	checker := newTestChecker(t, store, &stepClock{now: fixedNow}, &fakeSource{t: t},
-		WithEnvironment(Environment{Executable: "/home/u/go/bin/acr", Home: "/home/u"}))
+		WithEnvironment(Environment{Executable: filepath.Join(bin, "acr"), GOBIN: bin}))
 	notice, _ := checker.Notice("0.1.0")
 	if want := "acr 0.2.0 is available (you have 0.1.0). Upgrade: go install github.com/jbaruch/agentic-context-registry/cmd/acr@latest\n"; notice != want {
 		t.Fatalf("Notice() = %q, want %q", notice, want)

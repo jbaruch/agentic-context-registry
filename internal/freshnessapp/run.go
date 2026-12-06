@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -179,7 +180,8 @@ func classifyFailure(err error) *RunError {
 	}
 	var engineConflict *realize.ConflictError
 	var preserveConflict *preserve.ConflictError
-	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) {
+	var malformed *adapter.MalformedOutputError
+	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) {
 		return &RunError{Code: CodeConflict, ExitCode: 4, Outcome: freshness.OutcomeConflict, Err: err}
 	}
 	var remote *dependency.RemoteError
@@ -188,6 +190,10 @@ func classifyFailure(err error) *RunError {
 		case 0:
 			return &RunError{Code: CodeOffline, ExitCode: 1, Outcome: freshness.OutcomeOffline, Err: err}
 		case http.StatusUnauthorized, http.StatusForbidden:
+			source, _ := failedLookup(err)
+			if strings.HasPrefix(source, "skills-sh:") {
+				return &RunError{Code: CodeUpdateFailed, ExitCode: 1, Outcome: freshness.OutcomeFailed, Err: err}
+			}
 			return &RunError{Code: CodeAuth, ExitCode: 1, Outcome: freshness.OutcomeAuth, Err: err}
 		}
 	}
@@ -236,25 +242,51 @@ func projectStateLoadNotice(root string) Notice {
 	}
 }
 
+// failedLookup identifies the resource and the command that can retry its lookup.
+func failedLookup(err error) (source, command string) {
+	var replay *realizeapp.MaterializationError
+	if errors.As(err, &replay) {
+		return replay.Source, "check"
+	}
+	var resolution *dependency.ResolutionError
+	if errors.As(err, &resolution) {
+		if resolution.LatestLookup {
+			return resolution.Source, "outdated"
+		}
+		return resolution.Source, "install --dry-run"
+	}
+	return "", "install --dry-run"
+}
+
 func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	var local *dependency.LocalSourceError
 	if errors.As(failure.Err, &local) {
 		return Notice{Code: failure.Code, Message: failure.Err.Error()}
 	}
+	var pinRequired *dependency.TesslPinRequiredError
+	if errors.As(failure.Err, &pinRequired) {
+		packageRef := pinRequired.Source + "@" + pinRequired.Requested
+		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `acr install %s --project %s`.", packageRef, packageRef, adapter.SingleQuote(root))}
+	}
+	if failure.Code == CodeConflict {
+		target := ""
+		var malformed *adapter.MalformedOutputError
+		if errors.As(failure.Err, &malformed) {
+			target = fmt.Sprintf(" at %q", malformed.Target)
+		}
+		message := fmt.Sprintf("Freshness found a realization conflict%s. Inspect the plan with `acr realize --dry-run --project %s`.", target, adapter.SingleQuote(root))
+		return Notice{Code: failure.Code, Message: message}
+	}
+	var replay *realizeapp.MaterializationError
+	if errors.As(failure.Err, &replay) && strings.HasPrefix(replay.Source, "tessl:") {
+		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `acr check --project %s`.", replay, adapter.SingleQuote(root))
+		return Notice{Code: failure.Code, Message: message}
+	}
 	if failure.Code != CodeOffline {
 		return failureNotice(failure.Code, root, policy)
 	}
-	source := ""
-	command := "install --dry-run"
-	var resolution *dependency.ResolutionError
-	var locked *realizeapp.MaterializationError
-	switch {
-	case errors.As(failure.Err, &locked):
-		source, command = locked.Source, "check"
-	case errors.As(failure.Err, &resolution):
-		source = resolution.Source
-	}
-	if policy == freshness.PolicyOutdated || (resolution != nil && resolution.LatestLookup) {
+	source, command := failedLookup(failure.Err)
+	if policy == freshness.PolicyOutdated {
 		command = "outdated"
 	}
 	registry := "the dependency registry"
@@ -263,7 +295,7 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	switch {
 	case scheme == dependency.SchemeNPM:
 		registry = "the public npm registry"
-	case scheme == dependency.SchemeGitHub || errors.As(failure.Err, &github):
+	case scheme == dependency.SchemeGitHub || scheme == dependency.SchemeSkillsSH || errors.As(failure.Err, &github):
 		registry = "GitHub"
 	}
 	executable := "acr"
@@ -279,8 +311,6 @@ func failureNotice(code, root string, policy freshness.Policy) Notice {
 	switch code {
 	case CodeAuth:
 		message = fmt.Sprintf("Freshness could not authenticate to GitHub; run 'gh auth login', then 'acr freshness run --project %s --policy %s'.", root, policy)
-	case CodeConflict:
-		message = fmt.Sprintf("Freshness found a realization conflict; run 'acr realize --project %s' and resolve the reported ownership conflict.", root)
 	case CodeStateUnwritable:
 		message = fmt.Sprintf("Freshness state is not writable; fix ACR_STATE_HOME permissions, then run 'acr freshness run --project %s --policy %s'.", root, policy)
 	case CodeLockRelease:

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -605,9 +606,12 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 		{"active", []string{"codex", "antigravity"}, nil, "ACR registers this hook for codex in this realization."},
 		{"filtered", []string{"codex", "antigravity"}, []string{"antigravity"}, "Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."},
 		{"standalone", []string{"antigravity"}, nil, "Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."},
-		{"grok companion", []string{"antigravity", "grok"}, nil, "Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."},
+		{"grok companion", []string{"antigravity", "grok"}, nil, "ACR registers this hook for grok in this realization."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "grok companion" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+				t.Skip("Grok native hook projection is scoped to Linux and macOS")
+			}
 			root, loader, app := uninstallFixtureWithHooks(t, tc.agents, firstSource)
 			pkg := loader.packages[firstSource]
 			hookPath := pkg.manifest.Artifacts.Hooks[0].Path
@@ -655,6 +659,12 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 				config := string(readProjectFile(t, root, ".codex/config.toml"))
 				if !strings.Contains(config, "hooks.SessionEnd") || !strings.Contains(config, "hooks.UserPromptSubmit") {
 					t.Fatal("Codex is active but did not register both hooks")
+				}
+			}
+			if tc.name == "grok companion" {
+				config := string(readProjectFile(t, root, ".grok/hooks/acr.json"))
+				if !strings.Contains(config, `"SessionEnd"`) || !strings.Contains(config, `"UserPromptSubmit"`) {
+					t.Fatal("Grok is active but did not register both hooks")
 				}
 			}
 		})

@@ -9,9 +9,12 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"go.yaml.in/yaml/v4"
 )
@@ -52,9 +55,13 @@ const (
 	SelectedSourceProjectSchemaVersion = 9
 	SelectedSourceLockSchemaVersion    = 7
 	// NPMProjectSchemaVersion and NPMLockSchemaVersion introduce npm sources.
-	NPMProjectSchemaVersion = 10
-	NPMLockSchemaVersion    = 8
-	RequestedLocal          = "local"
+	NPMProjectSchemaVersion      = 10
+	NPMLockSchemaVersion         = 8
+	SkillsSHProjectSchemaVersion = 11
+	SkillsSHLockSchemaVersion    = 9
+	TesslProjectSchemaVersion    = 12
+	TesslLockSchemaVersion       = 10
+	RequestedLocal               = "local"
 )
 
 // Project describes user-requested dependency policy. SharedSkills opts the
@@ -138,10 +145,134 @@ type LockedDependency struct {
 	ReleaseID      int64          `yaml:"releaseId,omitempty" json:"releaseId,omitempty"`
 	Tag            string         `yaml:"tag,omitempty" json:"tag,omitempty"`
 	Commit         string         `yaml:"commit,omitempty" json:"commit,omitempty"`
-	PackageVersion string         `yaml:"packageVersion" json:"packageVersion"`
+	PackageVersion string         `yaml:"packageVersion,omitempty" json:"packageVersion,omitempty"`
 	ContentHash    string         `yaml:"contentHash" json:"contentHash"`
 	Hold           *LockHold      `yaml:"hold,omitempty" json:"hold,omitempty"`
 	Extra          map[string]any `yaml:",inline" json:"-"`
+}
+
+// A decimal with an exponent outside float64 can resolve to !!str in go-yaml.
+// Match the token itself before a number can be mistaken for a commit.
+var plainDecimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+
+// Check closed registry rows before decoding their scalars into Go strings.
+// Decoding the mapping also checks fields inherited through YAML merges.
+func checkRegistryFields(node *yaml.Node, lock bool) error {
+	var identity struct {
+		Source string `yaml:"source"`
+	}
+	if err := node.Decode(&identity); err != nil {
+		return err
+	}
+	scheme, _, _ := strings.Cut(identity.Source, ":")
+	if scheme != "skills-sh" && scheme != "tessl" {
+		return nil
+	}
+	allowed := []string{"source", "requested"}
+	if scheme == "tessl" {
+		allowed = append(allowed, "hold")
+	}
+	if lock {
+		allowed = append(allowed, "kind", "contentHash")
+		if scheme == "skills-sh" {
+			allowed = append(allowed, "commit")
+		} else {
+			allowed = append(allowed, "packageVersion")
+		}
+	}
+	var fields map[string]yaml.Node
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	for field, value := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("%s source %q cannot contain field %q; remove it", scheme, identity.Source, field)
+		}
+		if value.Kind == yaml.AliasNode {
+			value = *value.Alias
+		}
+		if field == "hold" {
+			if err := checkTesslHoldFields(value, lock); err != nil {
+				return fmt.Errorf("Tessl source %q: %w", identity.Source, err)
+			}
+			continue
+		}
+		if value.ShortTag() != "!!str" || value.Style == 0 && plainDecimal.MatchString(value.Value) {
+			return fmt.Errorf("%s source %q requires a string for %q; quote the value", scheme, identity.Source, field)
+		}
+	}
+	return nil
+}
+
+func checkTesslHoldFields(node yaml.Node, lock bool) error {
+	if node.Kind != yaml.MappingNode {
+		return errors.New("hold must be a mapping; omit hold for an unheld dependency")
+	}
+	allowed := []string{"pin", "rejected", "reason"}
+	if lock {
+		allowed = []string{"rejectedTag"}
+	}
+	var fields map[string]yaml.Node
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	for field, value := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("unknown hold field %q; remove it", field)
+		}
+		if value.Kind == yaml.AliasNode {
+			value = *value.Alias
+		}
+		if value.ShortTag() != "!!str" {
+			return fmt.Errorf("hold.%s must be a string; quote the value", field)
+		}
+	}
+	return nil
+}
+
+func (decl *Declaration) UnmarshalYAML(node *yaml.Node) error {
+	type wire Declaration
+	if err := checkRegistryFields(node, false); err != nil {
+		return err
+	}
+	return node.Decode((*wire)(decl))
+}
+
+func (locked *LockedDependency) UnmarshalYAML(node *yaml.Node) error {
+	type wire LockedDependency
+	if err := checkRegistryFields(node, true); err != nil {
+		return err
+	}
+	return node.Decode((*wire)(locked))
+}
+
+// The YAML encoder can emit an out-of-range number as plain text even when
+// its Go value is a string. Quote numeric pins so a saved row reloads exactly.
+func marshalSkillsSHRow(source string, row any) (any, error) {
+	if !strings.HasPrefix(source, "skills-sh:") {
+		return row, nil
+	}
+	var node yaml.Node
+	if err := node.Encode(row); err != nil {
+		return nil, err
+	}
+	for i := 1; i < len(node.Content); i += 2 {
+		value := node.Content[i]
+		if plainDecimal.MatchString(value.Value) {
+			value.Style = yaml.DoubleQuotedStyle
+		}
+	}
+	return &node, nil
+}
+
+func (decl Declaration) MarshalYAML() (any, error) {
+	type wire Declaration
+	return marshalSkillsSHRow(decl.Source, wire(decl))
+}
+
+func (locked LockedDependency) MarshalYAML() (any, error) {
+	type wire LockedDependency
+	return marshalSkillsSHRow(locked.Source, wire(locked))
 }
 
 // Reference names the resolution an operator reads as this dependency's
@@ -517,10 +648,10 @@ func resolvedReference(declaration Declaration) string {
 }
 
 func validateState(project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, NPMProjectSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, TesslProjectSchemaVersion); err != nil {
 		return err
 	}
-	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, NPMLockSchemaVersion); err != nil {
+	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, TesslLockSchemaVersion); err != nil {
 		return err
 	}
 	if required, feature := requiredProjectSchema(project); required >= SelectedSourceProjectSchemaVersion && project.SchemaVersion < required {
@@ -575,6 +706,12 @@ func validateState(project Project, lock Lockfile) error {
 		if err := validateHold(declaration.Hold, declaration.Requested, scheme); err != nil {
 			return fmt.Errorf("dependencies[%d]: %w", index, err)
 		}
+		if scheme == SchemeSkillsSH && (declaration.Hold != nil || declaration.Path != "" || len(declaration.Extra) != 0) {
+			return fmt.Errorf("skills-sh declaration %q supports only source and requested", declaration.Source)
+		}
+		if scheme == SchemeTessl && (declaration.Path != "" || len(declaration.Extra) != 0) {
+			return fmt.Errorf("Tessl declaration %q supports only source, requested, and hold", declaration.Source)
+		}
 		if scheme == SchemeNPM {
 			for _, field := range []string{"artifacts", "replaces"} {
 				if _, present := declaration.Extra[field]; present {
@@ -606,6 +743,24 @@ func validateState(project Project, lock Lockfile) error {
 		}
 		if dependency.Requested != declaration.Requested {
 			return fmt.Errorf("locked dependency %q requests %q but %s requests %q; delete %s and run 'acr install' to resolve the declaration", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested, LockFilename)
+		}
+		if scheme == SchemeSkillsSH {
+			if err := validateSkillsSHResolution(dependency); err != nil {
+				return err
+			}
+			continue
+		}
+		if scheme == SchemeTessl {
+			if err := validateTesslResolution(dependency); err != nil {
+				return err
+			}
+			if err := validateLockHold(dependency.Source, declaration.Hold, dependency.Hold); err != nil {
+				return err
+			}
+			if declaration.Hold != nil && (dependency.Hold == nil || dependency.PackageVersion != declaration.Hold.Pin) {
+				return fmt.Errorf("locked Tessl package %q does not match its declared hold; restore the reviewed lock or remove its row and explicitly reinstall", dependency.Source)
+			}
+			continue
 		}
 		if validateRequestedForScheme(scheme, dependency.Requested) != nil || dependency.PackageVersion == "" || !contentHashPattern.MatchString(dependency.ContentHash) {
 			return fmt.Errorf("locked dependency %q is incomplete; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
@@ -652,6 +807,16 @@ func validateState(project Project, lock Lockfile) error {
 
 func validateRequestedForScheme(scheme Scheme, requested string) error {
 	switch scheme {
+	case SchemeTessl:
+		if requested != "latest" && !packageref.TesslVersion.MatchString(requested) {
+			return errors.New("Tessl requires latest or an exact semantic version, for example tessl:workspace/package@1.2.3")
+		}
+		return nil
+	case SchemeSkillsSH:
+		if requested != "latest" && !fullCommitPattern.MatchString(requested) {
+			return errors.New("skills-sh requested must be latest or a full lowercase commit")
+		}
+		return nil
 	case SchemeNPM:
 		if requested != "latest" && !isNPMVersion(requested) {
 			return errors.New("npm requested version must be latest or an exact stable version such as 1.2.3")
@@ -673,6 +838,15 @@ func validateRequestedForScheme(scheme Scheme, requested string) error {
 	default:
 		return fmt.Errorf("unsupported source scheme %q", scheme)
 	}
+}
+
+func validateSkillsSHResolution(lock LockedDependency) error {
+	if !packageref.SkillsSHSource.MatchString(lock.Source) || lock.Kind != ResolutionCommit || !fullCommitPattern.MatchString(lock.Commit) ||
+		lock.Requested != "latest" && lock.Requested != lock.Commit || !contentHashPattern.MatchString(lock.ContentHash) ||
+		lock.PackageVersion != "" || lock.ReleaseID != 0 || lock.Tag != "" || lock.Path != "" || lock.Hold != nil || len(lock.Extra) != 0 {
+		return fmt.Errorf("locked skills-sh dependency %q has inconsistent commit metadata or requested policy; run 'acr install' to regenerate %s", lock.Source, LockFilename)
+	}
+	return nil
 }
 
 func validateNPMResolution(lock LockedDependency, resolved string) error {

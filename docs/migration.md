@@ -54,6 +54,8 @@ The pure inventory service opens the project through `adapter.NewRootSnapshot`, 
 
 Mappings use strict precedence: a repeatable `--map` wins over `--mapping-file`, which wins over an explicit repository in the Tessl plugin manifest. ACR never derives a repository from the Tessl package name. Within one tier, identical duplicates collapse and contradictory duplicates fail before any write.
 
+Both `--map` and `--mapping-file` require an explicit `github:owner/repository` target without a plugin selector. The dependency commands' `owner/repository` shorthand does not apply to migration mappings.
+
 ```yaml
 schemaVersion: 1
 packages:
@@ -184,6 +186,8 @@ This warning lasts until finalization. Make side-effecting hooks idempotent, or 
 
 The coexistence report also identifies ACR-owned output, positively identified Tessl-owned paths frozen for this run, unmanaged fragments preserved in shared hosts, semantic diffs, uncovered agents, stale journal staging, and state paths hidden by Tessl's `.gitignore` block.
 
+Migration realizes the detected agents as the full persisted selection. A dry run lists the selected agents and shows whether each planned removal deletes a file, drops ownership while keeping the file unchanged, or removes managed content while keeping the file. In JSON, `project.agents` holds the selection and `plan.operations[]` keeps `kind: "remove"` and `path`, with `effect` set to `delete-file`, `drop-ownership`, or `remove-managed-content`. Dry runs write nothing. If stale generated output was edited, migration reports a conflict instead of deleting it.
+
 Migration adds the packages it maps to the ACR state a project already has. A declaration the mapping does not name keeps its requested policy, hold and extension fields, its lock keeps its release, commit, package version and content hash, and its realized output stays in place; nothing about it is re-resolved, updated or reinstalled. The one exception is a vendored source the same run supersedes with an upstream one, whose tree that run removes. A mapping that would move a package the project already declares to a different request, and a state that selects different agents, still exit `1` with `project_state_conflict` and write nothing.
 
 Repeated migration also preserves custom extension fields on an existing mapped vendor declaration, such as `acceptance: preserve-me`. Vendor declarations still require `requested: vendored` and do not support rollback holds. A dry-run previews the retained declaration without writing it; an unchanged repeat writes nothing.
@@ -205,7 +209,9 @@ On coexistence apply, a legacy `.agents/.acr-vendor-*` stage is retired when its
 
 Rolled-back promotions and committed retirements retain the original package directories under `.agents/.acr-recovered-vendors-<transaction-id>/`. Their files stay reachable if an editor still has them open when the journal is retired. Inspect these copies before removing them, and close any open editors or processes using them first.
 
-For `--map` alone, the schemaVersion 4 ownership journal records the old package directories and their fingerprints before any state is written. A canonical journal still rolls back. The realizer commits ownership by renaming it to `vendor-cleanup-<transaction-id>` and syncing the journal parent before moving any package. Recovery of that name checks the committed lock and resumes cleanup under the checkout claim. The journal becomes disposable staging only after the moved packages still match the recorded fingerprints. Older ACR versions see the pending journal in either phase and refuse with `unsupported_journal_version`. Run `acr realize` with a version that supports the journal in the owning project before downgrading.
+For `--map` alone, the schemaVersion 4 ownership journal records the old package directories and their fingerprints before any state is written. If realization records rollback proof for the last-applied receipt, it advances the journal to schemaVersion 5. A canonical journal still rolls back. The realizer commits ownership by renaming it to `vendor-cleanup-<transaction-id>` and syncing the journal parent before moving any package. Recovery of that name checks the committed lock and resumes cleanup under the checkout claim. The journal becomes disposable staging only after the moved packages still match the recorded fingerprints. ACR versions that do not support the recorded version refuse it with `unsupported_journal_version`. Run `acr realize` with a version that supports the journal in the owning project before downgrading.
+
+If rollback needs to restore comparison evidence from the last-applied receipt, matching file contents and permissions are not enough. ACR checks file generations, including for tracked files that lost ownership without being rewritten. When ACR cannot verify a file generation against the journal, it names the affected file and leaves the journal pending. Keep the file, receipt, and journal intact and seek recovery assistance.
 
 Dry-run and check never create a claim or recover. A canonical journal or committed vendor cleanup is `pending_transaction`. A `.staging-*` directory is reported as `stale_transaction_staging` and remains non-blocking. Unsupported journal versions fail closed. The project filesystem must provide working advisory `flock`; `transaction_lock_unavailable` has no unsafe fallback.
 
@@ -247,7 +253,7 @@ Skills are directory artifacts. The digest is `sha256` over the sorted `(relativ
 
 Hooks come from `plugin.json` `hooks` and `nativeHooks`, never from native dispatcher entries. Command parsing is a closed two-form grammar: `{command, args[]}` whose `args[0]` is `${TESSL_PLUGIN_DIR}/<relpath>`, or `bash "${TESSL_PLUGIN_DIR}/<relpath>"`. Native event spellings map through the [adapter vocabulary](adapters.md). Entries identical across agents collapse to one logical hook. IDs are the script basename minus extension.
 
-The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename.
+The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename. The v2 package OS allowlist does not change a hook's effective identity. Hooks with the same event, arguments, and content compare the same across both manifest versions.
 
 ## Classification
 

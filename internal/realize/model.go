@@ -20,7 +20,7 @@ import (
 const (
 	// CurrentLedgerSchemaVersion is the newest ownership-ledger format ACR
 	// writes. It is not the only version ACR reads: see SupportedLedgerSchemaVersions.
-	CurrentLedgerSchemaVersion = NPMLedgerSchemaVersion
+	CurrentLedgerSchemaVersion = TesslLedgerSchemaVersion
 	// BaselineLedgerSchemaVersion records ordinary per-adapter ownership.
 	BaselineLedgerSchemaVersion = 1
 	// SharedSurfaceLedgerSchemaVersion is the first ledger format that records
@@ -29,7 +29,9 @@ const (
 	// SelectedSourceLedgerSchemaVersion records ownership by a selected GitHub plugin.
 	SelectedSourceLedgerSchemaVersion = 3
 	// NPMLedgerSchemaVersion records ownership by an npm package.
-	NPMLedgerSchemaVersion = 4
+	NPMLedgerSchemaVersion      = 4
+	SkillsSHLedgerSchemaVersion = 5
+	TesslLedgerSchemaVersion    = 6
 	// LedgerKey is the registry.lock property containing realization ownership.
 	LedgerKey = "realization"
 	// OwnerCoordinator marks a target the coordinator compiles directly rather
@@ -46,11 +48,11 @@ const (
 // unchanged; the target-level owner is absent and defaults to the per-adapter
 // meaning.
 func SupportedLedgerSchemaVersions() []int {
-	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion, NPMLedgerSchemaVersion}
+	return []int{BaselineLedgerSchemaVersion, SharedSurfaceLedgerSchemaVersion, SelectedSourceLedgerSchemaVersion, NPMLedgerSchemaVersion, SkillsSHLedgerSchemaVersion, TesslLedgerSchemaVersion}
 }
 
 var (
-	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `|` + packageref.NPMSourcePattern + `)$`)
+	ledgerSourcePattern = regexp.MustCompile(`^(?:github:` + ledgerSourceIdentity + `(?:#[a-z][a-z0-9]*(?:-[a-z0-9]+)*)?|vendor:` + ledgerSourceIdentity + `|` + packageref.NPMSourcePattern + `|` + packageref.SkillsSHSourcePattern + `|` + packageref.TesslSourcePattern + `)$`)
 	artifactIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	adapterIDPattern    = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 )
@@ -160,7 +162,7 @@ type Operation struct {
 	GitExclusion    bool          `json:"gitExclusion,omitempty"`
 	Mode            uint32        `json:"mode,omitempty"`
 	content         []byte
-	afterApply      func(*os.Root) ([]byte, error)
+	afterApply      func(*os.Root, []directoryBinding) ([]byte, error)
 	remove          bool
 	beforeExists    bool
 	beforeMode      uint32
@@ -168,6 +170,14 @@ type Operation struct {
 	physicalPath    string
 	exclusionChange *gitExclusionChange
 	stateFile       bool
+
+	// Set only on the writer's copy when a later cleanup may compensate it.
+	installedGeneration *fileGeneration
+}
+
+// DeletesFile distinguishes a removal of the path from relinquishing its ownership.
+func (operation Operation) DeletesFile() bool {
+	return operation.remove
 }
 
 // Plan is deterministic and safe to render for dry-run output. Content is kept
@@ -177,6 +187,14 @@ type Plan struct {
 	NextLedger       Ledger            `json:"ledger"`
 	LedgerChanged    bool              `json:"ledgerChanged"`
 	TransactionNotes []TransactionNote `json:"transactionNotes,omitempty"`
+
+	// Generated outputs already absent when the planner retired them.
+	absentGenerated []string
+
+	// Paths whose observed bytes and mode matched the receipt, not the lock.
+	receiptCompared map[string]bool
+	// A verified lock that binds vendor cleanup without becoming a write target.
+	retainedCleanupLock *cleanupLockProof
 }
 
 // TransactionNote reports local transaction state that does not block a plan.
@@ -336,6 +354,12 @@ func ValidateLedger(ledger Ledger) error {
 		return fmt.Errorf("unsupported realization schemaVersion %d; upgrade acr to a version that supports it or restore the reviewed ledger", ledger.SchemaVersion)
 	}
 	if required := ledger.RequiredSchemaVersion(); ledger.SchemaVersion < required {
+		if required == TesslLedgerSchemaVersion {
+			return fmt.Errorf("realization records a Tessl source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+		}
+		if required == SkillsSHLedgerSchemaVersion {
+			return fmt.Errorf("realization records a skills-sh source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+		}
 		if required == NPMLedgerSchemaVersion {
 			return fmt.Errorf("realization records an npm source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
 		}
@@ -461,11 +485,17 @@ func (ledger Ledger) RequiredSchemaVersion() int {
 			version = max(version, SharedSurfaceLedgerSchemaVersion)
 		}
 		for _, entry := range target.Entries {
+			if strings.HasPrefix(entry.Source, "tessl:") {
+				return TesslLedgerSchemaVersion
+			}
+			if strings.HasPrefix(entry.Source, "skills-sh:") {
+				version = max(version, SkillsSHLedgerSchemaVersion)
+			}
 			if strings.HasPrefix(entry.Source, "npm:") {
-				return NPMLedgerSchemaVersion
+				version = max(version, NPMLedgerSchemaVersion)
 			}
 			if strings.Contains(entry.Source, "#") {
-				version = SelectedSourceLedgerSchemaVersion
+				version = max(version, SelectedSourceLedgerSchemaVersion)
 			}
 		}
 	}

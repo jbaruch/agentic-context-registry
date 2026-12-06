@@ -92,13 +92,20 @@ func TestDecodeMappingFileTypesOperatorSource(t *testing.T) {
 	}
 }
 
-func TestMigrationMappingStillRequiresBareRepository(t *testing.T) {
+func TestMigrationMappingRequiresExplicitGitHubRepository(t *testing.T) {
 	t.Parallel()
 
-	_, err := ParseInlineMappings([]string{"example/old=github:example/plugins#review@v1.0.0"})
-	var operator *OperatorSourceError
-	if !errors.As(err, &operator) {
-		t.Fatalf("selected migration mapping error = %v, want OperatorSourceError", err)
+	for _, source := range []string{"example/plugins", "github:example/plugins#review"} {
+		t.Run(source, func(t *testing.T) {
+			_, inlineErr := ParseInlineMappings([]string{"example/old=" + source + "@v1.0.0"})
+			_, fileErr := DecodeMappingFile([]byte("schemaVersion: 1\npackages:\n  - from: example/old\n    source: " + source + "\n    requested: v1.0.0\n"))
+			for _, err := range []error{inlineErr, fileErr} {
+				var operator *OperatorSourceError
+				if !errors.As(err, &operator) || !strings.Contains(err.Error(), "use github:owner/repository") {
+					t.Fatalf("mapping for %s error = %v, want explicit repository guidance", source, err)
+				}
+			}
+		})
 	}
 }
 

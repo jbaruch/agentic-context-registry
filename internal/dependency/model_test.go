@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -214,7 +215,7 @@ func TestLoadStateRejectsDuplicateSources(t *testing.T) {
 	}
 }
 
-func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
+func TestLoadStateRejectsInvalidDependencySourcesAndLocks(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -222,14 +223,36 @@ func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
 		project []Declaration
 		locked  LockedDependency
 		want    string
+		guide   string
 	}{
+		{
+			name:    "shorthand declaration",
+			project: []Declaration{{Source: "owner/plugin", Requested: "latest"}},
+			locked: LockedDependency{
+				Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease,
+				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
+			},
+			want:  `dependencies[0].source: invalid source "owner/plugin"`,
+			guide: "use github:owner/repository",
+		},
+		{
+			name:    "shorthand lock",
+			project: []Declaration{{Source: "github:owner/plugin", Requested: "latest"}},
+			locked: LockedDependency{
+				Source: "owner/plugin", Requested: "latest", Kind: ResolutionRelease,
+				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
+			},
+			want:  `locked dependencies[0].source: invalid source "owner/plugin"`,
+			guide: "use github:owner/repository",
+		},
 		{
 			name: "orphaned",
 			locked: LockedDependency{
 				Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease,
 				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
 			},
-			want: "not declared",
+			want:  "not declared",
+			guide: "acr install",
 		},
 		{
 			name:    "requested mismatch",
@@ -238,7 +261,8 @@ func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
 				Source: "github:owner/plugin", Requested: "v1.0.0", Kind: ResolutionRelease,
 				ReleaseID: 1, Tag: "v1.0.0", Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
 			},
-			want: "agents.yaml requests",
+			want:  "agents.yaml requests",
+			guide: "acr install",
 		},
 	}
 	for _, test := range tests {
@@ -266,8 +290,8 @@ func TestLoadStateRejectsOrphanedAndMismatchedLocks(t *testing.T) {
 			}
 
 			_, err = LoadState(root)
-			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "acr install") {
-				t.Fatalf("LoadState() error = %v, want %q and recovery guidance", err, test.want)
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), test.guide) {
+				t.Fatalf("LoadState() error = %v, want %q and guidance %q", err, test.want, test.guide)
 			}
 		})
 	}
@@ -462,7 +486,7 @@ func TestAdapterProjectSchema(t *testing.T) {
 			t.Fatalf("MarshalState() = %q, %v; want baseline project version", projectData, err)
 		}
 	})
-	for _, version := range []int{9, 10} {
+	for _, version := range []int{SkillsSHProjectSchemaVersion, TesslProjectSchemaVersion} {
 		t.Run("lock rejects project-only version "+strconv.Itoa(version), func(t *testing.T) {
 			root := t.TempDir()
 			writeStateFixture(t, root, "schemaVersion: 7\nagents: [grok]\n", "schemaVersion: "+strconv.Itoa(version)+"\n")
@@ -702,8 +726,8 @@ func validateDependencySchema(t *testing.T, schema *jsonschema.Schema, value any
 	if err != nil {
 		t.Fatal(err)
 	}
-	var instance any
-	if err := json.Unmarshal(encoded, &instance); err != nil {
+	instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(encoded))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return schema.Validate(instance)

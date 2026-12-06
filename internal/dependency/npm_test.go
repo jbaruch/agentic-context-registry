@@ -36,7 +36,7 @@ func TestNPMVersionStateAndSchemas(t *testing.T) {
 			d.Extra = map[string]any{"artifacts": []string{"one"}}
 		}},
 		{name: "unrecognized scheme", badProject: true, badLock: true, badState: true, change: func(d *Declaration, l *LockedDependency) {
-			d.Source, l.Source = "tessl:scope/package", "tessl:scope/package"
+			d.Source, l.Source = "unknown:scope/package", "unknown:scope/package"
 		}},
 		{name: "ambiguous native components", badProject: true, badLock: true, badState: true, change: func(d *Declaration, l *LockedDependency) {
 			d.Source, l.Source = "npm:scope__other/package", "npm:scope__other/package"

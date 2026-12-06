@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -233,6 +234,196 @@ func TestApplicationGraphErrorsUseConflictExit(t *testing.T) {
 	}
 }
 
+func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exact", func(t *testing.T) {
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "nested/child", "CLAUDE.md")
+	})
+	t.Run("case-only directory alias", func(t *testing.T) {
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "Nested/Child", "CLAUDE.md")
+	})
+	t.Run("mixed-case importer filename", func(t *testing.T) {
+		assertApplicationIncludesFromLinkedClaudeDirectory(t, "nested/child", "ClAuDe.md")
+	})
+}
+
+func assertApplicationIncludesFromLinkedClaudeDirectory(t *testing.T, link, importerName string) {
+	t.Helper()
+
+	project, packageRoot, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"claude-code", "codex"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	importer := "nested/child/" + importerName
+	unmanaged := map[string]string{
+		importer:                "@../rules/style.md\n@notes.md\n",
+		"nested/child/notes.md": "# Notes\n",
+		"nested/rules/style.md": "# Real style\n@../../AGENTS.md\n",
+		"rules/style.md":        "# Different style at the lexical path\n",
+	}
+	for name, contents := range unmanaged {
+		writeFixture(t, filepath.Join(project, name), []byte(contents), 0o644)
+	}
+	writeFixture(t, filepath.Join(project, "AGENTS.md"), []byte("# Agents\n"), 0o644)
+	if link != "nested/child" {
+		requireApplicationCaseAlias(t, project, "nested/child", link)
+	}
+	if err := os.Symlink(link, filepath.Join(project, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if importerName != "CLAUDE.md" {
+		requireApplicationCaseAlias(t, project, importer, ".claude/CLAUDE.md")
+	}
+
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	// The linked importer must report a missing target in its real directory.
+	const style = "nested/rules/style.md"
+	if err := os.Remove(filepath.Join(project, style)); err != nil {
+		t.Fatal(err)
+	}
+	before := reverifyGuardTree(t, project)
+	if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitConflict ||
+		stdout != "" || !strings.Contains(stderr, "unresolved_include: "+importer+":1") ||
+		!strings.Contains(stderr, style) {
+		t.Fatalf("missing include exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+		t.Fatal("unresolved include changed project bytes or modes")
+	}
+	writeFixture(t, filepath.Join(project, style), []byte(unmanaged[style]), 0o644)
+
+	for _, step := range []struct {
+		command string
+		want    int
+	}{{"check", cli.ExitChanges}, {"realize", cli.ExitSuccess}, {"check", cli.ExitSuccess}} {
+		stdout, stderr, code := runCLI(t, application, step.command, "--project", project)
+		if code != step.want {
+			t.Fatalf("%s exit = %d, want %d; stdout = %q, stderr = %q", step.command, code, step.want, stdout, stderr)
+		}
+	}
+	for name, want := range unmanaged {
+		got, err := os.ReadFile(filepath.Join(project, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v; want unchanged %q", name, got, err, want)
+		}
+	}
+	if got, err := os.Readlink(filepath.Join(project, ".claude")); err != nil || got != link {
+		t.Errorf(".claude link = %q, %v; want %q", got, err, link)
+	}
+	if content, err := os.ReadFile(filepath.Join(project, "AGENTS.md")); err != nil ||
+		!bytes.HasPrefix(content, []byte("# Agents\n")) || bytes.Count(content, []byte("<!-- acr:begin")) != 1 ||
+		!bytes.Contains(content, []byte("adapter=codex")) {
+		t.Fatalf("AGENTS.md did not get one shared block while preserving existing content: %q, %v", content, err)
+	}
+	loaded, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
+	if err != nil || len(ledger.Targets) != 1 || !ledgerHasTarget(ledger, "AGENTS.md") {
+		t.Fatalf("ownership ledger = %+v, %v; want only AGENTS.md", ledger.Targets, err)
+	}
+}
+
+func requireApplicationCaseAlias(t *testing.T, project, stored, alias string) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(project, alias))
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("filesystem does not resolve case-only aliases")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, err := os.Stat(filepath.Join(project, stored))
+	if err != nil || !os.SameFile(info, exact) {
+		t.Fatalf("case alias does not name %q: %v", stored, err)
+	}
+}
+
+func TestApplicationCaseOnlyIncludeUsesObservedSpelling(t *testing.T) {
+	t.Parallel()
+
+	for _, scenario := range []string{"relative directory", "relative file", "absolute", "absolute project prefix", "target with whitespace"} {
+		t.Run(scenario, func(t *testing.T) {
+			parent, packageRoot, state, value := realizationFixture(t)
+			parent, err := filepath.EvalSymlinks(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			project := filepath.Join(parent, "project")
+			const importer = ".claude/CLAUDE.md"
+			const exact = "rules/style.md"
+			writeFixture(t, filepath.Join(project, exact), []byte("# Style\n"), 0o644)
+			requireApplicationCaseAlias(t, project, exact, "RULES/STYLE.md")
+
+			token, spelling := "../RULES/style.md", exact
+			switch scenario {
+			case "relative file":
+				token = "../rules/STYLE.md"
+			case "absolute":
+				token = filepath.Join(project, "RULES", "style.md")
+				spelling = filepath.Join(project, exact)
+			case "absolute project prefix":
+				token = filepath.Join(parent, "PROJECT", exact)
+				spelling = filepath.Join(project, exact)
+			case "target with whitespace":
+				const withSpace = "rules/style guide.md"
+				writeFixture(t, filepath.Join(project, withSpace), []byte("# Style guide\n"), 0o644)
+				if err := os.Symlink(withSpace, filepath.Join(project, "style-link.md")); err != nil {
+					t.Fatal(err)
+				}
+				token = filepath.Join(parent, "PROJECT", "style-link.md")
+				spelling = filepath.Join(project, withSpace)
+			}
+			instruction := filepath.Join(project, importer)
+			writeFixture(t, instruction, []byte("@"+token+"\n"), 0o644)
+			state.Project.Agents = []string{"claude-code"}
+			state.Project.Freshness = "none"
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+			before := reverifyGuardTree(t, project)
+			if scenario == "target with whitespace" {
+				for _, command := range []string{"check", "realize"} {
+					stdout, stderr, code := runCLI(t, application, command, "--project", project)
+					if code != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, importer+":1:") ||
+						!strings.Contains(stderr, token) || !strings.Contains(stderr, spelling) {
+						t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, code, stdout, stderr)
+					}
+					if strings.Contains(stderr, "replace the import with @") || !strings.Contains(stderr, "rename or move the target") {
+						t.Fatalf("unsupported target spelling got a literal replacement or no repair: %q", stderr)
+					}
+				}
+				if !reverifyTreesEqual(before, reverifyGuardTree(t, project)) {
+					t.Fatal("case-only refusal changed project bytes or modes")
+				}
+				return
+			}
+			if stdout, stderr, code := runCLI(t, application, "realize", "--project", project); code != cli.ExitSuccess {
+				t.Fatalf("case-only import exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+			if content, err := os.ReadFile(instruction); err != nil || string(content) != "@"+token+"\n" {
+				t.Fatalf("importer changed: %q, %v", content, err)
+			}
+			loaded, err := dependency.LoadState(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
+			if err != nil || len(ledger.Targets) != 1 || !ledgerHasTarget(ledger, exact) {
+				t.Fatalf("ownership ledger = %+v, %v; want only %s", ledger.Targets, err, exact)
+			}
+			if stdout, stderr, code := runCLI(t, application, "check", "--project", project); code != cli.ExitSuccess {
+				t.Fatalf("check exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestApplicationMixedIncludeGuidance(t *testing.T) {
 	t.Parallel()
 
@@ -414,6 +605,40 @@ func TestApplicationDryRunAndConflictExitContracts(t *testing.T) {
 	stdout, stderr, exitCode = runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
 	if exitCode != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) {
 		t.Fatalf("conflict exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+}
+
+func TestApplicationRefusesPackageForOtherOS(t *testing.T) {
+	t.Parallel()
+
+	projectRoot, packageRoot, state, value := realizationFixture(t)
+	value.SchemaVersion = manifest.CurrentSchemaVersion
+	value.OS = []string{"windows"}
+	value.Artifacts.Hooks = []manifest.HookArtifact{{
+		ID: "stop", Event: manifest.HookStop, Path: "hooks/stop.sh",
+	}}
+	writeFixture(t, filepath.Join(packageRoot, "hooks", "stop.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	if err := dependency.WriteState(projectRoot, state); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
+	var result struct {
+		OK    bool
+		Error struct{ Code, Field, Message, Remedy string }
+	}
+	if err := json.Unmarshal([]byte(stderr), &result); err != nil {
+		t.Fatalf("decode realize refusal %q: %v", stderr, err)
+	}
+	refusal := result.Error
+	if exitCode != cli.ExitConflict || stdout != "" || result.OK || refusal.Code != "incompatible_package" ||
+		refusal.Field != "os" || refusal.Remedy == "" ||
+		!strings.Contains(refusal.Message, state.Lock.Dependencies[0].Source) ||
+		!strings.Contains(refusal.Message, runtime.GOOS) {
+		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q, want a structured compatibility refusal", exitCode, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(projectRoot, ".cursor", "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("realize created hooks.json or stat failed: %v", err)
 	}
 }
 

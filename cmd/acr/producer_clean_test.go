@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -210,10 +211,13 @@ func TestCleanProducerCLIUsageAndRefusal(t *testing.T) {
 	for _, args := range [][]string{
 		{"migrate", "tessl-plugin", "--acr-only"},
 		{"migrate", "tessl-plugin", "--package-version", "1.2.3"},
+		{"migrate", "tessl-plugin", "--conversion-input", "input.json"},
 		{"migrate", "tessl", "--acr-only"},
 		{"migrate", "tessl", "--package-version", "1.2.3"},
+		{"migrate", "tessl", "--conversion-input", "input.json"},
 		{"publish", "--acr-only"},
 		{"install", "--package-version", "1.2.3"},
+		{"install", "--conversion-input", "input.json"},
 		{"migrate", "tessl-plugin", "--acr-only=false"},
 	} {
 		result := project.runBinary(binary, 2, append(args, "--json")...)
@@ -383,24 +387,24 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 	const install = "line 2: Tessl install leaves source identity, version selection and materialization unresolved"
 	const workflow = "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration"
 	const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
-	const headline = "5 file(s) need manual migration; see the list below"
-	const want = "acr migrate: " + headline + "\n" +
-		"Clean conversion refused before writes:\n" +
-		"  .github/CODEOWNERS: " + first + "\n" +
-		"  .github/workflows/review.yml: " + workflow + "\n" +
-		"  skills/check/SKILL.md: " + login + "\n" +
-		"  skills/check/config.py: " + config + "\n" +
-		"  skills/check/install.sh: " + install + "\n" +
-		"Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
+	const headline = "5 file(s) block conversion; see each file's next action"
+	findings := []map[string]string{
+		{"path": ".github/CODEOWNERS", "reason": first},
+		{"path": ".github/workflows/review.yml", "reason": workflow},
+		{"path": "skills/check/SKILL.md", "reason": login},
+		{"path": "skills/check/config.py", "reason": config},
+		{"path": "skills/check/install.sh", "reason": install},
+	}
 	for _, dry := range []bool{false, true} {
 		args := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/example/manual"}
 		if dry {
 			args = append(args, "--dry-run")
 		}
 		stdout, stderr, exit := hostileRunBinary(t, binary, stateHome, strings.NewReader(""), args...)
-		if exit != 1 || stdout != "" || stderr != want {
-			t.Fatalf("dry=%t: exit=%d stdout=%q stderr=%q; want stderr=%q", dry, exit, stdout, stderr, want)
+		if exit != 1 || stdout != "" {
+			t.Fatalf("dry=%t: exit=%d stdout=%q stderr=%q", dry, exit, stdout, stderr)
 		}
+		assertProducerBlockerText(t, stderr, headline, findings)
 		assertTreeUnchanged(t, before, root, "complete deterministic refusal")
 		stdout, stderr, exit = hostileRunBinary(t, binary, stateHome, strings.NewReader(""), append(args, "--json")...)
 		if exit != 1 || stdout != "" {
@@ -416,8 +420,8 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
 			t.Fatal(err)
 		}
-		const blockers = `[{"path":".github/CODEOWNERS","reason":"` + first + `"},{"path":".github/workflows/review.yml","reason":"` + workflow + `"},{"path":"skills/check/SKILL.md","reason":"` + login + `"},{"path":"skills/check/config.py","reason":"` + config + `"},{"path":"skills/check/install.sh","reason":"` + install + `"}]`
-		if string(envelope.Result["blockers"]) != blockers || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline || string(envelope.Result["wrote"]) != "false" {
+		assertProducerBlockerJSON(t, envelope.Result["blockers"], findings)
+		if envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline || string(envelope.Result["wrote"]) != "false" {
 			t.Fatalf("incomplete JSON refusal: %s", stderr)
 		}
 		for _, removed := range []string{"agentRuns", "policyChanges"} {
@@ -426,6 +430,37 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 			}
 		}
 		assertTreeUnchanged(t, before, root, "complete JSON refusal")
+	}
+}
+
+func assertProducerBlockerText(t *testing.T, text, headline string, findings []map[string]string) {
+	t.Helper()
+	if !strings.HasPrefix(text, "acr migrate: "+headline+"\nClean conversion refused before writes:\n") {
+		t.Fatalf("unexpected refusal heading: %s", text)
+	}
+	for _, finding := range findings {
+		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(finding["reason"]) + `\n    [^\n]+\n`)
+		match := line.FindStringIndex(text)
+		if match == nil {
+			t.Fatalf("missing ordered blocker %v in %s", finding, text)
+		}
+		text = text[match[1]:]
+	}
+	if text != "" {
+		t.Fatalf("unexpected remaining blocker text: %s", text)
+	}
+}
+
+func assertProducerBlockerJSON(t *testing.T, raw json.RawMessage, findings []map[string]string) {
+	t.Helper()
+	var blockers []struct{ Path, Reason, Remedy string }
+	if err := json.Unmarshal(raw, &blockers); err != nil || len(blockers) != len(findings) {
+		t.Fatalf("invalid blocker list: %s (%v)", raw, err)
+	}
+	for i, want := range findings {
+		if got := blockers[i]; got.Path != want["path"] || got.Reason != want["reason"] || got.Remedy == "" {
+			t.Fatalf("blocker %d = %+v, want %v with a remedy", i, got, want)
+		}
 	}
 }
 
@@ -456,7 +491,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 			reverify2Put(t, root, "skills/check/paths.md", "Run `skills/check/missing.sh`.\n", 0o644)
 			before := snapshotProjectTree(t, root)
 			const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
-			const reference = `owned reference "skills/check/missing.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`
+			const reference = "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
 			findings := []map[string]string{{"path": tc.path, "reason": tc.reason}}
 			if tc.secondHook {
 				findings = append(findings, map[string]string{"path": "hooks/stop2.sh", "reason": strings.ReplaceAll(tc.reason, "stop.sh", "stop2.sh")})
@@ -465,16 +500,7 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 				{"path": "skills/check/config.py", "reason": config},
 				{"path": "skills/check/paths.md", "reason": reference},
 			}...)
-			headline := fmt.Sprintf("%d file(s) need manual migration; see the list below", len(findings))
-			want := "acr migrate: " + headline + "\nClean conversion refused before writes:\n"
-			for _, finding := range findings {
-				want += "  " + finding["path"] + ": " + finding["reason"] + "\n"
-			}
-			want += "Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
-			blockers, err := json.Marshal(findings)
-			if err != nil {
-				t.Fatal(err)
-			}
+			headline := fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(findings))
 			for _, dry := range []bool{false, true} {
 				for _, structured := range []bool{false, true} {
 					args := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/example/manual"}
@@ -491,8 +517,8 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 					if structured {
 						var envelope struct {
 							Result struct {
-								Blockers []map[string]string `json:"blockers"`
-								Wrote    bool                `json:"wrote"`
+								Blockers json.RawMessage `json:"blockers"`
+								Wrote    bool            `json:"wrote"`
 							} `json:"result"`
 							Error struct {
 								Code, Message string
@@ -501,12 +527,12 @@ func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 						if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
 							t.Fatal(err)
 						}
-						actual, err := json.Marshal(envelope.Result.Blockers)
-						if err != nil || !bytes.Equal(actual, blockers) || envelope.Result.Wrote || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline {
-							t.Fatalf("incomplete mixed JSON refusal: %s (%v)", stderr, err)
+						assertProducerBlockerJSON(t, envelope.Result.Blockers, findings)
+						if envelope.Result.Wrote || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline {
+							t.Fatalf("incomplete mixed JSON refusal: %s", stderr)
 						}
-					} else if stderr != want {
-						t.Fatalf("dry=%t: stderr=%q; want %q", dry, stderr, want)
+					} else {
+						assertProducerBlockerText(t, stderr, headline, findings)
 					}
 					assertTreeUnchanged(t, before, root, "mixed mapping and per-file refusal")
 				}
@@ -532,10 +558,10 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 			case "unicode-emphasis", "unicode-token":
 				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["é/check"]}`+"\n", 0o644)
 				source := "Read **é/check/missing.sh**.\n"
-				reason := `owned reference "é/check/missing.sh**." is in an unsupported context; the file requires manual migration`
+				reason := `owned reference is in an unsupported context; the file requires manual migration`
 				if name == "unicode-token" {
 					source = "Read `é/check/missing.sh`.\n"
-					reason = `owned reference "é/check/missing.sh" is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration`
+					reason = "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
 				}
 				reverify2Put(t, root, "é/check/SKILL.md", "# Check\n"+source+"Read `é/check/another.sh`.\n", 0o644)
 				reverify2Put(t, root, "é/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
@@ -575,8 +601,8 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				reverify2Put(t, selected, "rules/scoped.md", "---\nalwaysApply: false\napplyTo: tessl.json — Tessl config\n---\n# Scoped\n", 0o644)
 				findings = []map[string]string{
 					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`},
-					{"path": "plugins/orbit/skills/check/SKILL.md", "reason": `owned reference "skills/check/missing.sh**." is in an unsupported context; the file requires manual migration`},
-					{"path": "plugins/orbit/rules/scoped.md", "reason": "line 3: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"},
+					{"path": "plugins/orbit/skills/check/SKILL.md", "reason": `owned reference is in an unsupported context; the file requires manual migration`},
+					{"path": "plugins/orbit/rules/scoped.md", "reason": "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"},
 				}
 				for _, file := range []string{"one", "two"} {
 					reverify2Put(t, selected, "rules/"+file+".md", "# Rule\n", 0o644)
@@ -591,16 +617,7 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 				}
 			}
 			sort.Slice(findings, func(i, j int) bool { return findings[i]["path"] < findings[j]["path"] })
-			headline := fmt.Sprintf("%d file(s) need manual migration; see the list below", len(findings))
-			want := "acr migrate: " + headline + "\nClean conversion refused before writes:\n"
-			for _, finding := range findings {
-				want += "  " + finding["path"] + ": " + finding["reason"] + "\n"
-			}
-			want += "Migrate every listed file manually with your own agent in your own sandbox, then rerun deterministic conversion. ACR does not run agents.\n"
-			blockers, err := json.Marshal(findings)
-			if err != nil {
-				t.Fatal(err)
-			}
+			headline := fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(findings))
 			before := snapshotProjectTree(t, root)
 			for _, dry := range []bool{false, true} {
 				for _, structured := range []bool{false, true} {
@@ -627,20 +644,20 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 					if structured {
 						var envelope struct {
 							Result struct {
-								Blockers []map[string]string `json:"blockers"`
-								Wrote    bool                `json:"wrote"`
+								Blockers json.RawMessage `json:"blockers"`
+								Wrote    bool            `json:"wrote"`
 							} `json:"result"`
 							Error struct{ Code, Message string } `json:"error"`
 						}
 						if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
 							t.Fatal(err)
 						}
-						actual, err := json.Marshal(envelope.Result.Blockers)
-						if err != nil || !bytes.Equal(actual, blockers) || envelope.Result.Wrote || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline {
-							t.Fatalf("per-file JSON refusal: %s (%v); want %s", stderr, err, blockers)
+						assertProducerBlockerJSON(t, envelope.Result.Blockers, findings)
+						if envelope.Result.Wrote || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline {
+							t.Fatalf("per-file JSON refusal: %s", stderr)
 						}
-					} else if stderr != want {
-						t.Fatalf("dry=%t: stderr=%q; want %q", dry, stderr, want)
+					} else {
+						assertProducerBlockerText(t, stderr, headline, findings)
 					}
 					assertTreeUnchanged(t, before, root, "first reason per file refusal")
 				}
@@ -704,7 +721,7 @@ func TestProducerOperationalErrorsPreserveBaseGuidance(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	for _, tc := range []struct{ code, path, content, reason string }{
 		{"transaction_conflict", ".acr-producer-transaction", "occupied", "another migration or interrupted transaction exists; inspect its backups before retrying"},
-		{"receipt_conflict", ".acr-producer-migration.json", "{", "invalid receipt; restore the original receipt or source checkout: unexpected EOF"},
+		{"receipt_conflict", ".acr-producer-migration.json", "{", "invalid receipt; restore the original receipt or source checkout"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			root, stateHome := t.TempDir(), t.TempDir()

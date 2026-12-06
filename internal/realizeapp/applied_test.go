@@ -1,7 +1,9 @@
 package realizeapp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -54,7 +56,7 @@ func appliedPullFixture(t *testing.T, git bool) (string, string, *Service, *Serv
 
 func readApplied(t *testing.T, project string) realize.Ledger {
 	t.Helper()
-	ledger, err := decodeApplied(readFile(t, filepath.Join(project, appliedPath)))
+	ledger, err := realize.DecodeAppliedReceipt(readFile(t, filepath.Join(project, appliedPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +308,21 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 	a, _, _, _, _ := appliedPullFixture(t, false)
 	valid := readFile(t, filepath.Join(a, appliedPath))
 	for name, corrupt := range map[string]func([]byte) []byte{
-		"missing-version": func(data []byte) []byte { return []byte(strings.Replace(string(data), `"schema_version": 2,`, "", 1)) },
+		"missing-version": func(data []byte) []byte {
+			var receipt map[string]json.RawMessage
+			if err := json.Unmarshal(data, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := receipt["schema_version"]; !ok {
+				t.Fatal("fixture has no schema_version")
+			}
+			delete(receipt, "schema_version")
+			encoded, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return encoded
+		},
 		"missing-ledger":  func([]byte) []byte { return []byte(`{"schema_version":1}`) },
 		"trailing":        func(data []byte) []byte { return append(data, []byte(" {}")...) },
 		"unknown-wrapper": func(data []byte) []byte { return append([]byte(`{"unknown":true,`), data[1:]...) },
@@ -314,7 +330,7 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 			return []byte(strings.Replace(string(data), `"mode":`, `"unknown":true,"mode":`, 1))
 		},
 		"duplicate-path": func(data []byte) []byte {
-			ledger, err := decodeApplied(data)
+			ledger, err := realize.DecodeAppliedReceipt(data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +351,7 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 			return []byte(strings.Replace(string(data), `"schemaVersion": 2`, `"schemaVersion": 99`, 1))
 		},
 		"hash-mismatch": func(data []byte) []byte {
-			ledger, err := decodeApplied(data)
+			ledger, err := realize.DecodeAppliedReceipt(data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -348,7 +364,11 @@ func TestAppliedReceiptStrictValidation(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeApplied(corrupt(append([]byte(nil), valid...))); err == nil {
+			bad := corrupt(bytes.Clone(valid))
+			if bytes.Equal(bad, valid) {
+				t.Fatal("mutation did not change the fixture")
+			}
+			if _, err := realize.DecodeAppliedReceipt(bad); err == nil {
 				t.Fatal("invalid evidence accepted")
 			}
 		})

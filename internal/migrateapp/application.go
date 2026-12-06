@@ -57,9 +57,24 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			packageRoot = projectRoot + string(filepath.Separator) + packageRoot
 		}
 		if invocation.ACROnly {
-			report, err := application.service.ConvertClean(ctx, producerconvert.Options{PackageRoot: packageRoot, Repository: invocation.Repository, PackageVersion: invocation.PackageVersion, DryRun: invocation.DryRun})
+			input := invocation.ConversionInput
+			if input != "" && !filepath.IsAbs(input) {
+				input = filepath.Join(invocation.ProjectDirectory, input)
+			}
+			report, err := application.service.ConvertClean(ctx, producerconvert.Options{
+				PackageRoot: packageRoot, Repository: invocation.Repository, PackageVersion: invocation.PackageVersion,
+				ConversionInput: input, DryRun: invocation.DryRun,
+			})
 			result := cli.Result{Value: report, Message: producerconvert.FormatText(report)}
 			if err != nil {
+				if report.Current && report.Wrote && invocation.Output != cli.OutputJSON {
+					// Only a committed receipt upgrade sets both flags. In text, keep
+					// that outcome and replace the generic retry advice.
+					result.Message += "If the transaction claim remains, inspect it and verify the receipt and converted output before retrying.\n"
+					failure := migrateError(err)
+					failure.Actionable = true
+					return result, failure
+				}
 				if len(report.Blockers) == 0 {
 					result.Message = ""
 				}
@@ -82,6 +97,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				var refusal *producerconvert.Error
 				if errors.As(err, &refusal) {
 					failure := cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Field: refusal.Path, Message: refusal.Reason, Cause: err}
+					if refusal.InputField != "" {
+						failure.Message = refusal.Error()
+						return result, cli.NewActionableError(failure)
+					}
 					if refusal.Code == "unsupported_semantic_conversion" {
 						return result, cli.NewActionableError(failure)
 					}
@@ -145,14 +164,19 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		AcceptReviewedChanges: invocation.AcceptReviewedChanges,
 	})
 	if err != nil {
+		failure := migrateCLIError(err)
 		// The detailed report is what names the gate that fired. Dropping it
 		// here left exit 4 with a bare code and an operator diffing two runs
 		// to learn why; the CLI already renders result.Value as the JSON
 		// envelope's result and result.Message after the text diagnostic.
 		if report.SchemaVersion == 0 {
-			return cli.Result{}, migrateCLIError(err)
+			return cli.Result{}, failure
 		}
-		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, migrateCLIError(err)
+		var refusal *Error
+		if len(report.Packages) == 0 && errors.As(err, &refusal) && refusal.Code == cli.CodeUnmappedPackage {
+			return cli.Result{Message: migrate.FormatCoexistenceNotes(report.Notes), Value: report}, failure
+		}
+		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
 	return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, nil
 }

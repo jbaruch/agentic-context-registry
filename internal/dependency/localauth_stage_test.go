@@ -9,6 +9,104 @@ import (
 	"testing"
 )
 
+type authorizationStageMetadataFailure struct {
+	*os.File
+	statErr, closeErr error
+	closeCalls        int
+}
+
+func (file *authorizationStageMetadataFailure) Stat() (os.FileInfo, error) {
+	return nil, file.statErr
+}
+
+func (file *authorizationStageMetadataFailure) Close() error {
+	file.closeCalls++
+	if err := file.File.Close(); err != nil {
+		return err
+	}
+	return file.closeErr
+}
+
+func TestLocalAuthorizationPreservesStageOnInitialStatFailure(t *testing.T) {
+	statFailure := errors.New("injected staging metadata error")
+	closeFailure := errors.New("injected staging close error")
+	for _, tc := range []struct {
+		name     string
+		closeErr error
+	}{
+		{name: "close-succeeds"},
+		{name: "close-fails", closeErr: closeFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			project, source := t.TempDir(), t.TempDir()
+			destination, _, err := localAuthorizationPath(project, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var stageName string
+			var original os.FileInfo
+			var staged *authorizationStageMetadataFailure
+			operationCalled := false
+			err = changeLocalAuthorizationWith(project, source, localAuthorizationFixture(t, project, source), func() error {
+				operationCalled = true
+				return nil
+			}, func(directory *localAuthorizationDirectory, name string, data []byte) error {
+				return writeAuthorizationWithStageOpener(directory, name, data, nil, func(root *os.Root, temporary string) (authorizationStageFile, error) {
+					file, err := root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+					if err != nil {
+						return nil, err
+					}
+					stageName = temporary
+					faultyFile := &authorizationStageMetadataFailure{File: file, statErr: statFailure, closeErr: tc.closeErr}
+					t.Cleanup(func() {
+						if faultyFile.closeCalls == 0 {
+							if err := file.Close(); err != nil {
+								t.Errorf("close fixture stage: %v", err)
+							}
+						}
+					})
+					original, err = file.Stat()
+					if err != nil {
+						t.Fatal(err)
+					}
+					staged = faultyFile
+					return faultyFile, nil
+				})
+			})
+			if !errors.Is(err, statFailure) || errors.Is(err, closeFailure) != (tc.closeErr != nil) {
+				t.Fatalf("missing or unexpected staging error: %v", err)
+			}
+			for _, part := range []string{
+				`authorization staging file "` + stageName + `"`,
+				"left untouched because its identity could not be verified",
+				"inspect the ACR state directory before retrying",
+			} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("diagnostic %q does not contain %q", err, part)
+				}
+			}
+			if staged.closeCalls != 1 {
+				t.Errorf("stage closed %d times, want 1", staged.closeCalls)
+			}
+			if operationCalled {
+				t.Error("project operation ran after staging metadata failure")
+			}
+			if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("destination should remain absent, got %v", err)
+			}
+			current, err := os.Lstat(filepath.Join(filepath.Dir(destination), stageName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(original, current) || current.Mode() != original.Mode() || current.Size() != 0 {
+				t.Error("initial staging file was not preserved as the same empty file")
+			}
+		})
+	}
+}
+
 func TestLocalAuthorizationChecksStagingIdentityBeforePromotion(t *testing.T) {
 	for _, boundary := range []string{"stage", "activation"} {
 		for _, change := range []string{"stable", "identical-replacement", "changed-replacement", "symlink", "in-place-content", "in-place-permissions"} {

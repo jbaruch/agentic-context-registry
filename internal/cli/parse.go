@@ -3,8 +3,11 @@ package cli
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
 type commandSpec struct {
@@ -159,7 +162,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandMigrate: {
 		command:             CommandMigrate,
-		usage:               "acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER]]",
+		usage:               "acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]",
 		summary:             "Migrate a Tessl consumer project or plugin package",
 		minimumArguments:    1,
 		maximumArguments:    2,
@@ -186,6 +189,7 @@ type parsedFlags struct {
 	repository        string
 	acrOnly           bool
 	packageVersion    string
+	conversionInput   string
 	mappingFile       string
 	mappings          []string
 	finalize          bool
@@ -260,13 +264,16 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		if err != nil {
 			return Invocation{}, false, err
 		}
+		if flags.downgrade == DowngradeHold && packageref.SkillsSHSource.MatchString(invocation.Source) {
+			return Invocation{}, false, &Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
+		}
 		if flags.downgrade != DowngradeUnset && invocation.RequestedVersion == "latest" {
 			return Invocation{}, false, usageError("--%s requires an explicit version; SOURCE without @VERSION requests latest", flags.downgrade)
 		}
 		invocation.Downgrade = flags.downgrade
 	case CommandUpdate, CommandResume, CommandUninstall:
 		if len(positionals) != 0 {
-			invocation.Source = positionals[0]
+			invocation.Source = defaultDependencySource(positionals[0])
 		}
 	case CommandReconcileExclusion:
 		invocation.ExclusionFenceHash = positionals[0]
@@ -298,6 +305,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			if flags.acrOnly || flags.packageVersion != "" {
 				return Invocation{}, false, usageError("--acr-only and --package-version are only supported by acr migrate tessl-plugin")
 			}
+			if flags.conversionInput != "" {
+				return Invocation{}, false, usageError("--conversion-input is only supported by acr migrate tessl-plugin --acr-only")
+			}
 			if flags.repository != "" {
 				return Invocation{}, false, usageError("--repository is only supported by acr migrate tessl-plugin")
 			}
@@ -317,10 +327,14 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			if flags.packageVersion != "" && !flags.acrOnly {
 				return Invocation{}, false, usageError("--package-version requires --acr-only")
 			}
+			if flags.conversionInput != "" && !flags.acrOnly {
+				return Invocation{}, false, usageError("--conversion-input requires --acr-only")
+			}
 			if flags.acrOnly && flags.repository == "" {
 				return Invocation{}, false, usageError("--acr-only requires explicit --repository https://github.com/OWNER/REPO")
 			}
 			invocation.ACROnly, invocation.PackageVersion = flags.acrOnly, flags.packageVersion
+			invocation.ConversionInput = flags.conversionInput
 			invocation.Subcommand = "tessl-plugin"
 			invocation.PublicationPath = "."
 			if len(positionals) == 2 {
@@ -682,6 +696,18 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--package-version may be specified only once")
 			}
 			index, flags.packageVersion = next, value
+		case "--conversion-input":
+			if spec.command != CommandMigrate {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
+			if err != nil {
+				return parsedFlags{}, nil, err
+			}
+			if value == "" || flags.conversionInput != "" {
+				return parsedFlags{}, nil, usageError("--conversion-input requires one non-empty file path")
+			}
+			index, flags.conversionInput = next, value
 		case "--repository":
 			if !spec.allowRepository {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -733,6 +759,17 @@ func parseFreshness(value string) (FreshnessPolicy, error) {
 	}
 }
 
+var unqualifiedGitHubSource = regexp.MustCompile(`^` + packageref.GitHubRepositoryPattern + `(?:#` + packageref.GitHubPluginSlugPattern + `)?$`)
+
+// defaultDependencySource expands only CLI dependency operands. Stored sources
+// and migration mappings must still supply their explicit scheme.
+func defaultDependencySource(source string) string {
+	if unqualifiedGitHubSource.MatchString(source) {
+		return "github:" + source
+	}
+	return source
+}
+
 func parseInstallSource(value string) (string, string, error) {
 	if value == "" {
 		return "", "", usageError("install source must not be empty; provide SOURCE or omit SOURCE to reconcile declared dependencies")
@@ -742,12 +779,19 @@ func parseInstallSource(value string) (string, string, error) {
 	}
 	separator := strings.LastIndex(value, "@")
 	if separator < 0 {
-		return value, "latest", nil
+		return defaultDependencySource(value), "latest", nil
 	}
 	if separator == 0 || separator == len(value)-1 {
 		return "", "", usageError("install source must use SOURCE@VERSION with non-empty values")
 	}
-	return value[:separator], value[separator+1:], nil
+	source, requested := value[:separator], value[separator+1:]
+	if strings.HasPrefix(source, "skills-sh:") && !packageref.FullCommit.MatchString(requested) {
+		return "", "", usageError("skills-sh requires a full lowercase commit after @; omit the suffix to track the default branch")
+	}
+	if strings.HasPrefix(source, "tessl:") && requested != "latest" && !packageref.TesslVersion.MatchString(requested) {
+		return "", "", usageError("Tessl requires latest or an exact semantic version, for example tessl:workspace/package@1.2.3")
+	}
+	return defaultDependencySource(source), requested, nil
 }
 
 func commandFor(value string) (Command, bool) {
@@ -791,6 +835,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --repository URL    Target identity in --acr-only mode; otherwise fill omitted source.repository\n")
 		builder.WriteString("  --acr-only          Plan a clean producer conversion; requires explicit --repository\n")
 		builder.WriteString("  --package-version SEMVER  Override source version in --acr-only mode\n")
+		builder.WriteString("  --conversion-input PATH   Apply reviewed, source-bound replacements in --acr-only mode\n")
 	}
 	if spec.allowMigration {
 		builder.WriteString("  --mapping-file PATH Load Tessl-to-GitHub mappings from YAML\n")

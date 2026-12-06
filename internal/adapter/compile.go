@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -161,6 +162,37 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 	return intents, allNotices, nil
 }
 
+// CompilePackageRemoval removes selected entries from one previously owned
+// target without invoking an adapter or rendering any surviving package.
+// Plain files and generated-only targets with no remaining entries can use
+// the planner's existing checked omission path.
+func CompilePackageRemoval(ctx context.Context, project Snapshot, compiler SharedCompiler, previous realize.Target, retained []realize.Entry, options TargetOptions) (*realize.Intent, []Notice, error) {
+	if len(retained) == 0 && !revisitOmitted(previous) {
+		return nil, nil, nil
+	}
+	kind, err := revisitKind(previous)
+	if err != nil {
+		return nil, nil, err
+	}
+	target, err := buildSharedTarget(project, previous.Path, &previous, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	target.Retained = retained
+	var compilation SharedCompilation
+	switch kind {
+	case OutputMarkdownInclude:
+		compilation, err = compiler.CompileMarkdown(ctx, MarkdownCompileRequest{Target: target})
+	case OutputConfigMerge:
+		compilation, err = compiler.CompileConfig(ctx, ConfigCompileRequest{Target: target, Format: options.ConfigFormat})
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("compile removal from %q: %w", previous.Path, err)
+	}
+	intent := intentFromCompilation(previous.Path, target, compilation, retained)
+	return &intent, compilation.Notices, nil
+}
+
 // resolveTargetOptions extracts the caller's single optional per-target
 // options map from a variadic argument. Passing more than one map is a
 // caller error: silently keeping the first and dropping the rest would hide
@@ -275,6 +307,16 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 
 	_, exists, err := readOptional(project, target)
 	if err != nil {
+		if strings.HasPrefix(file.Owner.Source, "skills-sh:") {
+			var leaf *NonRegularFileError
+			var parent *realize.NonDirectoryParentError
+			switch {
+			case errors.As(err, &leaf):
+				return realize.Intent{}, &MalformedOutputError{Target: leaf.Path, Reason: "generated file requires a regular file at this path"}
+			case errors.As(err, &parent):
+				return realize.Intent{}, &MalformedOutputError{Target: parent.Path, Reason: "generated file requires a directory at this path"}
+			}
+		}
 		return realize.Intent{}, err
 	}
 	if exists {

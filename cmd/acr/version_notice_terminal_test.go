@@ -4,10 +4,14 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
 )
 
 // terminalCapture drains a pseudo-terminal's master side into a buffer, so a
@@ -103,5 +107,74 @@ func TestReleaseNoticeReachesARealTerminalAndNothingElse(t *testing.T) {
 	}
 	if harness.source.count() != 1 {
 		t.Fatalf("the release source was reached %d times; only the eligible text run refreshes", harness.source.count())
+	}
+}
+
+// TestReleaseNoticeInstallationProcess runs only in the relocated test binary.
+// It renders fixed versions without entering the release refresh path.
+func TestReleaseNoticeInstallationProcess(t *testing.T) {
+	if os.Getenv("ACR_TEST_INSTALLATION_PROCESS") != "1" {
+		return
+	}
+	installation := versioncheck.Classify(versioncheck.ProcessEnvironment())
+	if _, err := os.Stdout.WriteString(versioncheck.Render(noticeRunningVersion, noticeLatest, installation)); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(0)
+}
+
+func TestReleaseNoticeDetectsInstallationInRealProcess(t *testing.T) {
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(testBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		binDir string
+		link   bool
+		want   string
+	}{
+		{"symlinked GOBIN", "real-bin", true, "go install github.com/jbaruch/agentic-context-registry/cmd/acr@latest"},
+		{"unrelated Cellar", "manual/Cellar/acr/1.2.3/bin", false, "download https://github.com/jbaruch/agentic-context-registry/releases/latest and verify it as described in https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, test.binDir)
+			executable := filepath.Join(bin, "acr")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(executable, binary, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			gobin := filepath.Join(root, "go-bin")
+			if test.link {
+				if err := os.Symlink(bin, gobin); err != nil {
+					t.Fatal(err)
+				}
+				executable = filepath.Join(gobin, "acr")
+			}
+			command := exec.CommandContext(t.Context(), executable, "-test.run=^TestReleaseNoticeInstallationProcess$")
+			command.Dir = root
+			command.Env = []string{
+				"ACR_TEST_INSTALLATION_PROCESS=1",
+				"HOME=" + root,
+				"GOBIN=" + gobin,
+				"GOCOVERDIR=" + t.TempDir(),
+			}
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("installation subprocess: %v\n%s", err, output)
+			}
+			want := "acr 9.9.9 is available (you have 1.2.3). Upgrade: " + test.want + "\n"
+			if got := string(output); got != want {
+				t.Fatalf("installation subprocess output = %q, want %q", got, want)
+			}
+		})
 	}
 }

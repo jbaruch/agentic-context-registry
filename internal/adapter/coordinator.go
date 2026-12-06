@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -64,7 +65,7 @@ type adapterRun struct {
 // Realize drops any SharedCompilation.Notices a compiler returned; use
 // RealizeWithNotices to receive them.
 func (coordinator *Coordinator) Realize(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, error) {
-	intents, _, err := coordinator.realize(ctx, project, packages, previous, targetOptions...)
+	intents, _, err := coordinator.RealizeWithNotices(ctx, project, packages, previous, targetOptions...)
 	return intents, err
 }
 
@@ -73,21 +74,32 @@ func (coordinator *Coordinator) Realize(ctx context.Context, project Snapshot, p
 // targets, in target-path order — for example, #6's
 // shared_file_requires_commit promotion notice.
 func (coordinator *Coordinator) RealizeWithNotices(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
-	return coordinator.realize(ctx, project, packages, previous, targetOptions...)
+	return coordinator.realize(ctx, project, packages, previous, false, targetOptions...)
 }
 
-func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
+// RenderForPublication validates adapter layout in a disposable project after
+// the publication gate checks the archive for a supported consumer target.
+// It does not check the publisher's OS or execute hooks. Use Realize for
+// consumer projects.
+func (coordinator *Coordinator) RenderForPublication(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
+	return coordinator.realize(ctx, project, packages, previous, true, targetOptions...)
+}
+
+func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, packages []Package, previous realize.Ledger, publicationLayout bool, targetOptions ...map[string]TargetOptions) ([]realize.Intent, []Notice, error) {
 	if _, err := resolveTargetOptions(targetOptions); err != nil {
 		return nil, nil, err
+	}
+	if !publicationLayout {
+		if err := CheckPackageCompatibility(packages, runtime.GOOS); err != nil {
+			return nil, nil, err
+		}
 	}
 	var skipped []Notice
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
 		switch {
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
-			// The only measured grok 1.0.92 session ran in an untrusted
-			// folder, so it ran no project hook and none was verified.
-			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook because no Grok session has been seen running a project hook. A trusted Grok session can still run a Claude Code or Cursor copy of the hook, which ACR does not verify in Grok.", c.Source, c.ArtifactID, c.Event)})
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for Stop, for the built-in freshness advisory, or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Antigravity skipped %s hook %q (%s) because the event has no native equivalent.", c.Source, c.ArtifactID, c.Event)})
 		default:
@@ -153,6 +165,19 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 
 	sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	return intents, append(notices, skipped...), nil
+}
+
+// CheckPackageCompatibility checks consumer applicability before native planning.
+func CheckPackageCompatibility(packages []Package, targetOS string) error {
+	for _, pkg := range packages {
+		if pkg.Manifest.SchemaVersion == manifest.SchemaVersionV1 && targetOS != "windows" {
+			continue
+		}
+		if err := manifest.CheckCompatibility(pkg.Manifest, pkg.Source, targetOS); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // contribution is one (target, kind, mode, owner) tuple an adapter's plan

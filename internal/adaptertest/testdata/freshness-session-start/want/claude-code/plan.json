@@ -35,7 +35,7 @@
             "artifactKind": "file",
             "sourcePath": "internal/freshness/session-start.sh",
             "adapter": "claude-code",
-            "adapterVersion": "1.0.4",
+            "adapterVersion": "1.0.5",
             "managedHash": "sha256:024ba7d67ed8d08c4da05da399d954a7eede0a372e80da225681c86c4c31ecd6"
           }
         ]
@@ -52,7 +52,7 @@
             "artifactKind": "structured-entry",
             "sourcePath": "internal/freshness/session-start.sh",
             "adapter": "claude-code",
-            "adapterVersion": "1.0.4",
+            "adapterVersion": "1.0.5",
             "managedHash": "sha256:432e18cde2208db10916d32117a3d0231f4ff0825dd19e0493e308747cad34e4"
           }
         ]

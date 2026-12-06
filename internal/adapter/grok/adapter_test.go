@@ -1,10 +1,14 @@
 package grok
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,6 +19,89 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+func TestGrokHookConfinesPathsBeforeInterpreter(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Grok native hook projection is scoped to Linux and macOS")
+	}
+	for _, test := range []struct{ name, link, target, diagnostic string }{
+		{name: "physical project"},
+		{name: "project redirect", link: ".", target: ".", diagnostic: "GROK_WORKSPACE_ROOT"},
+		{name: "Grok directory redirect", link: ".grok", target: ".grok", diagnostic: "translator failed path confinement"},
+		{name: "hooks directory redirect", link: hooksRoot, target: hooksRoot, diagnostic: "translator failed path confinement"},
+		{name: "translator redirect", link: runtimePath, target: runtimePath, diagnostic: "translator failed path confinement"},
+		{name: "missing translator", diagnostic: "translator failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := t.TempDir()
+			workspace := filepath.Join(base, "checkout '$\n")
+			// Give the sibling a shared prefix to test component boundaries.
+			outside := workspace + "-sibling"
+			const subdir = "nested '$ notes"
+			project := filepath.Join(workspace, subdir)
+			writeFile(t, filepath.Join(workspace, ".git", "HEAD"), "ref: refs/heads/main\n")
+			if test.link != "" {
+				link := filepath.Join(project, test.link)
+				if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(outside, "agents.yaml"), "fixture")
+				writeFile(t, filepath.Join(outside, runtimePath), "inert translator fixture")
+				if err := os.Symlink(filepath.Join(outside, test.target), link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.link != "." {
+				writeFile(t, filepath.Join(project, "agents.yaml"), "fixture")
+			}
+			if test.diagnostic == "" {
+				writeFile(t, filepath.Join(project, runtimePath), "inert translator fixture")
+			}
+			stubDir := filepath.Join(base, "bin")
+			if err := os.Mkdir(stubDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			const called = `{"fixture":"interpreter called"}`
+			// No Python or package hook runs. The stub only reports invocation.
+			stub := "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' '" + called + "'\n"
+			if err := os.WriteFile(filepath.Join(stubDir, "python3"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range []manifest.HookEvent{manifest.HookPreToolUse, manifest.HookSessionStart} {
+				hook := hookProjection{owner: adapter.OwnerRef{Event: event}, target: ".grok/hooks/fixture/run.sh"}
+				cmd := exec.Command("/bin/bash", "-c", hook.command(subdir+"/").Command)
+				cmd.Dir = base
+				cmd.Env = []string{"GROK_WORKSPACE_ROOT=" + workspace, "PATH=" + stubDir}
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				output, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%s wrapper exit = %v, stderr = %q", event, err, stderr.String())
+				}
+				reply := strings.TrimSpace(string(output))
+				if test.diagnostic == "" {
+					if reply != called || stderr.Len() != 0 {
+						t.Fatalf("%s reply = %q, stderr = %q, want inert interpreter reply", event, reply, stderr.String())
+					}
+					continue
+				}
+				if !strings.Contains(stderr.String(), test.diagnostic) {
+					t.Fatalf("%s stderr = %q, want %q", event, stderr.String(), test.diagnostic)
+				}
+				if event == manifest.HookSessionStart {
+					if reply != "{}" {
+						t.Fatalf("startup reply = %q, want advisory only", reply)
+					}
+					continue
+				}
+				var denial struct{ Decision, Reason string }
+				if err := json.Unmarshal(output, &denial); err != nil || denial.Decision != "deny" || !strings.Contains(denial.Reason, test.diagnostic) {
+					t.Fatalf("gate reply = %q (%v), want denial mentioning %q", reply, err, test.diagnostic)
+				}
+			}
+		})
+	}
+}
 
 // Probe of grok 1.0.92 (b06756fd6256). One `grok -p --max-turns 1 --no-memory`
 // ran from the nested directory of a disposable git repository whose root was
@@ -31,7 +118,7 @@ func TestGrokHookProbePinsUnrunProjectHook(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("notices = %#v, want one hook skip", notices)
 	}
-	if notices[0].Code != adapter.CodeHookSkipped || !strings.Contains(notices[0].Message, "ACR writes no Grok hook") || !strings.Contains(notices[0].Message, "Claude Code or Cursor copy") {
+	if notices[0].Code != adapter.CodeHookSkipped || !strings.Contains(notices[0].Message, "POSIX Git checkout") {
 		t.Fatalf("notice = %#v", notices[0])
 	}
 	for _, intent := range intents {
@@ -76,7 +163,11 @@ func TestGrokDetectsConfigTomlOnly(t *testing.T) {
 
 func TestGrokRealizeRulesAndSkills(t *testing.T) {
 	project := t.TempDir()
-	intents, notices := runRealize(t, project, []adapter.Adapter{New()}, []adapter.Package{ruleSkillPackage(t)})
+	native := New()
+	if got := native.Descriptor(); got.ID != "grok" || got.Version != "1.1.0" || got.Boundary != adapter.CurrentBoundaryVersion {
+		t.Fatalf("Descriptor() = %#v", got)
+	}
+	intents, notices := runRealize(t, project, []adapter.Adapter{native}, []adapter.Package{ruleSkillPackage(t)})
 	if len(notices) != 0 {
 		t.Fatalf("notices = %#v", notices)
 	}

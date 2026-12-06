@@ -1,6 +1,7 @@
 package realize
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func sharedTarget(path string) Target {
 		OutputHash: contentHash([]byte("managed\n")),
 		Entries: []Entry{{
 			Source: "vendor:example/pkg", ArtifactID: "review", ArtifactKind: ArtifactFile,
-			SourcePath: "skills/review/SKILL.md", Adapter: "coordinator", AdapterVersion: "2",
+			SourcePath: "skills/review/SKILL.md", Adapter: "coordinator", AdapterVersion: "4",
 			ManagedHash: contentHash([]byte("managed\n")),
 		}},
 	}
@@ -96,7 +97,7 @@ func TestLedgerVersionIsGraded(t *testing.T) {
 
 	future := plain
 	future.SchemaVersion = CurrentLedgerSchemaVersion + 1
-	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion 5") {
+	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion "+strconv.Itoa(future.SchemaVersion)) {
 		t.Fatalf("ValidateLedger(future) = %v, want a loud refusal", err)
 	}
 }

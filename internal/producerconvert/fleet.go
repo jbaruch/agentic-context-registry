@@ -76,30 +76,30 @@ func publisherRoute(data []byte) string {
 // translateFleet rewrites one fleet caller in place for publish-from-branch.yml.
 // Triggers, permissions and every other job keep their bytes; the result must
 // decode to the input with exactly the publisher edits, or it is refused.
-func translateFleet(data []byte, selected string, files tree) ([]byte, []string, error) {
+func translateFleet(data []byte, selected string, files tree) ([]byte, []string, publisherBinding, error) {
 	if selected != "." {
-		return nil, nil, fmt.Errorf("fleet publication supports only a repository-root package")
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet publication supports only a repository-root package")
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, nil, err
+		return nil, nil, publisherBinding{}, err
 	}
 	if err := closedYAML(&doc); err != nil {
-		return nil, nil, err
+		return nil, nil, publisherBinding{}, err
 	}
 	if len(doc.Content) != 1 {
-		return nil, nil, fmt.Errorf("expected one workflow document")
+		return nil, nil, publisherBinding{}, fmt.Errorf("expected one workflow document")
 	}
 	top := doc.Content[0]
 	if !keysOnly(top, "name", "on", "permissions", "jobs") {
-		return nil, nil, fmt.Errorf("unknown workflow-level logic")
+		return nil, nil, publisherBinding{}, fmt.Errorf("unknown workflow-level logic")
 	}
 	if err := branchTrigger(member(top, "on")); err != nil {
-		return nil, nil, err
+		return nil, nil, publisherBinding{}, err
 	}
 	jobs := member(top, "jobs")
 	if jobs == nil || jobs.Kind != yaml.MappingNode || jobs.Style&yaml.FlowStyle != 0 {
-		return nil, nil, fmt.Errorf("fleet caller needs a block-style jobs map")
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet caller needs a block-style jobs map")
 	}
 	found := -1
 	for i := 0; i < len(jobs.Content); i += 2 {
@@ -108,70 +108,74 @@ func translateFleet(data []byte, selected string, files tree) ([]byte, []string,
 		}
 	}
 	if found < 0 {
-		return nil, nil, fmt.Errorf("fleet publisher job not found")
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet publisher job not found")
 	}
 	id, job := jobs.Content[found].Value, jobs.Content[found+1]
 	if job.Style&yaml.FlowStyle != 0 || !keysOnly(job, "name", "uses", "secrets", "with", "permissions") {
-		return nil, nil, fmt.Errorf("fleet job %s has conditions or options without a proven translation", id)
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet job %s has conditions or options without a proven translation", id)
 	}
 	uses := member(job, "uses")
 	if uses.Style != 0 || uses.Value != fleetPublisher+"@"+fleetPublisherRef {
-		return nil, nil, fmt.Errorf("fleet publisher must be pinned to the reviewed revision %s", fleetPublisherRef)
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet publisher must be pinned to the reviewed revision %s", fleetPublisherRef)
 	}
 	if name := member(job, "name"); name != nil && (name.Kind != yaml.ScalarNode || name.Tag != "!!str" || strings.Contains(name.Value, "${{")) {
-		return nil, nil, fmt.Errorf("fleet job name must be a literal string")
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet job name must be a literal string")
 	}
 	permissions := member(job, "permissions")
 	if permissions == nil {
 		permissions = member(top, "permissions")
 	}
 	if permissions == nil || permissions.Kind != yaml.MappingNode || scalar(permissions, "contents") != "write" || scalar(permissions, "id-token") != "write" {
-		return nil, nil, fmt.Errorf("fleet caller must grant contents: write and id-token: write, as the fleet publisher requires")
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet caller must grant contents: write and id-token: write, as the fleet publisher requires")
 	}
 	secrets := member(job, "secrets")
+	var binding publisherBinding
 	if secrets != nil && !(secrets.Kind == yaml.ScalarNode && secrets.Value == "inherit") &&
-		!(keysOnly(secrets, "TESSL_TOKEN") && len(secrets.Content) == 2 && secrets.Style&yaml.FlowStyle == 0 && scalar(secrets, "TESSL_TOKEN") == "${{ secrets.TESSL_TOKEN }}") {
-		return nil, nil, fmt.Errorf("fleet job forwards secrets beyond TESSL_TOKEN")
+		!(keysOnly(secrets, tesslToken) && len(secrets.Content) == 2 && secrets.Style&yaml.FlowStyle == 0 && scalar(secrets, tesslToken) == publisherTokenExpression) {
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet job forwards secrets beyond TESSL_TOKEN")
+	}
+	if secrets != nil && secrets.Kind == yaml.MappingNode {
+		binding = publisherBinding{job: id, field: "secrets." + tesslToken}
 	}
 	inputs := member(job, "with")
 	if inputs == nil || inputs.Kind != yaml.MappingNode || inputs.Style&yaml.FlowStyle != 0 || len(inputs.Content) == 0 {
-		return nil, nil, fmt.Errorf("fleet job needs a block-style with map")
+		return nil, nil, publisherBinding{}, fmt.Errorf("fleet job needs a block-style with map")
 	}
 	var notes []string
 	dropped := map[string]bool{}
 	for i := 0; i < len(inputs.Content); i += 2 {
 		key, value := inputs.Content[i].Value, inputs.Content[i+1]
 		if value.Kind != yaml.ScalarNode || value.Line != inputs.Content[i].Line || value.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 || strings.Contains(value.Value, "${{") {
-			return nil, nil, fmt.Errorf("fleet input %s must be a one-line literal", key)
+			return nil, nil, publisherBinding{}, fmt.Errorf("fleet input %s must be a one-line literal", key)
 		}
 		switch key {
 		case "stamp-changelog":
 			if value.Tag != "!!bool" {
-				return nil, nil, fmt.Errorf("stamp-changelog must be a literal boolean")
+				return nil, nil, publisherBinding{}, fmt.Errorf("stamp-changelog must be a literal boolean")
 			}
 		case "publish-mode":
 			if value.Value != "auto-bump" {
-				return nil, nil, fmt.Errorf("publish-mode %q has no ACR translation; only the default auto-bump is supported", value.Value)
+				return nil, nil, publisherBinding{}, fmt.Errorf("publish-mode %q has no ACR translation; only the default auto-bump is supported", value.Value)
 			}
 			dropped[key] = true
 		case "pre-publish-script":
 			state, exists := files[strings.TrimPrefix(value.Value, "./")]
 			if !exists || state.Directory || state.Link != "" {
-				return nil, nil, fmt.Errorf("pre-publish-script %q must be a committed regular file", value.Value)
+				return nil, nil, publisherBinding{}, fmt.Errorf("pre-publish-script %q must be a committed regular file", value.Value)
 			}
 		case "python-version":
 		case "skill-review-credit-outage":
 			if value.Value != "skip" && value.Value != "fail" {
-				return nil, nil, fmt.Errorf("unknown skill-review-credit-outage %q", value.Value)
+				return nil, nil, publisherBinding{}, fmt.Errorf("unknown skill-review-credit-outage %q", value.Value)
 			}
 			dropped[key] = true
 			notes = append(notes, "skill-review-credit-outage is removed with the Tessl skill review it configured.")
 		default:
-			return nil, nil, fmt.Errorf("fleet input %s has no proven translation", key)
+			return nil, nil, publisherBinding{}, fmt.Errorf("fleet input %s has no proven translation", key)
 		}
 	}
 	if jobReferences(top, jobs, id) {
-		return nil, nil, fmt.Errorf("another job depends on fleet job %s; migrate this workflow manually", id)
+		return nil, nil, publisherBinding{}, fmt.Errorf("another job depends on fleet job %s; migrate this workflow manually", id)
 	}
 
 	lines := strings.SplitAfter(string(data), "\n")
@@ -205,10 +209,10 @@ func translateFleet(data []byte, selected string, files tree) ([]byte, []string,
 
 	var before, after map[string]any
 	if err := yaml.Unmarshal(data, &before); err != nil {
-		return nil, nil, err
+		return nil, nil, publisherBinding{}, err
 	}
 	if err := yaml.Unmarshal(result, &after); err != nil {
-		return nil, nil, fmt.Errorf("translated workflow does not parse: %v", err)
+		return nil, nil, publisherBinding{}, fmt.Errorf("translated workflow does not parse: %v", err)
 	}
 	// Edit the decoded input in place into the only accepted result.
 	want := before["jobs"].(map[string]any)[id].(map[string]any)
@@ -220,9 +224,9 @@ func translateFleet(data []byte, selected string, files tree) ([]byte, []string,
 	}
 	with["acr-version"] = fleetPublisherPin
 	if !reflect.DeepEqual(before, after) {
-		return nil, nil, fmt.Errorf("translation would change workflow content beyond the publisher job; migrate this workflow manually")
+		return nil, nil, publisherBinding{}, fmt.Errorf("translation would change workflow content beyond the publisher job; migrate this workflow manually")
 	}
-	return result, notes, nil
+	return result, notes, binding, nil
 }
 
 // branchTrigger accepts only branch pushes, optionally with manual dispatch:

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -43,11 +44,12 @@ type projectPackageLoader interface {
 
 // Service realizes immutable dependency locks through selected native adapters.
 type Service struct {
-	loader           packageLoader
-	engine           *realize.Engine
-	writeState       stateWriter
-	marshalState     stateMarshaler
-	removeVendorTree func(string, realize.VendorTreeRemovalPlan) error
+	loader       packageLoader
+	engine       *realize.Engine
+	writeState   stateWriter
+	marshalState stateMarshaler
+
+	publicationLayout bool
 }
 
 // NewService constructs the production realization service.
@@ -55,8 +57,16 @@ func NewService(loader packageLoader) *Service {
 	return &Service{
 		loader: loader, engine: realize.NewEngine(),
 		writeState: dependency.WriteRootStateFrom, marshalState: dependency.MarshalState,
-		removeVendorTree: realize.ApplyVendorTreeRemoval,
 	}
+}
+
+// NewPublicationLayoutService rehearses apply and check in a disposable
+// publisher project. Its loader must return an already validated archive.
+// Consumer projects must use NewService, which checks host compatibility.
+func NewPublicationLayoutService(loader packageLoader) *Service {
+	service := NewService(loader)
+	service.publicationLayout = true
+	return service
 }
 
 // MaterializationError reports a locked dependency that could not be
@@ -94,9 +104,6 @@ type Result struct {
 	Plan       realize.Plan     `json:"plan"`
 	Notices    []adapter.Notice `json:"notices,omitempty"`
 	RolledBack bool             `json:"rolledBack,omitempty"`
-
-	publishedState  []realize.StateFile
-	publishedLedger map[string]any
 }
 
 // Run renders and executes one realization mode against the project's own
@@ -123,49 +130,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 			return Result{}, err
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
-		// Check live and recovered local rows before recovery creates even its
-		// claim paths, including individually readable but inconsistent state.
-		if err := dependency.AuthorizeRootRecovery(root); err != nil {
-			return Result{}, err
-		}
-		if state, _, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
-			// Only rollback can repair unreadable state. Refuse before
-			// recovery claims the project or cleans abandoned staging.
-			journal, committed, err := realize.RootRecoveryBeforeImages(root)
-			if err != nil {
-				return Result{}, err
-			}
-			if journal == nil {
-				var decodeErr *dependency.LockDecodeError
-				if errors.As(loadErr, &decodeErr) {
-					if conflict := committed.CommittedLockDecodeConflict(decodeErr.Contents, decodeErr.Err); conflict != nil {
-						return Result{}, conflict
-					}
-				}
-				return Result{}, loadErr
-			}
-		} else {
-			// Valid locked local content still has to match before any mutation.
-			for _, locked := range state.Lock.Dependencies {
-				if locked.Kind == dependency.ResolutionLocal {
-					loader, ok := service.loader.(projectPackageLoader)
-					if !ok {
-						return Result{}, &MaterializationError{Source: locked.Source, Err: fmt.Errorf("local sources require a project-aware materializer")}
-					}
-					_, cleanup, err := loader.MaterializeLockedAt(ctx, root.Name(), locked)
-					if err != nil {
-						if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
-							return Result{}, bindingErr
-						}
-						return Result{}, &MaterializationError{Source: locked.Source, Err: err}
-					}
-					if err := cleanup(); err != nil {
-						return Result{}, err
-					}
-				}
-			}
-		}
-		rolledBack, err = project.Recover(ctx)
+		rolledBack, err = service.recoverForApply(ctx, project, nil, nil)
 		if err != nil {
 			return Result{RolledBack: rolledBack}, err
 		}
@@ -192,7 +157,90 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	if track {
 		desired.Project.EnableTrackedRealization()
 	}
-	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, true, project, nil)
+	result, err = service.runRootStateFrom(ctx, root, state, nil, desired, selected, mode, project, nil, nil)
+	result.RolledBack = rolledBack
+	return result, err
+}
+
+func (service *Service) recoverForApply(ctx context.Context, project *realize.ProjectClaim, before []realize.StateFile, proposed []dependency.LockedDependency) (bool, error) {
+	root := project.Root()
+	// Check live and recovered local rows before journal recovery can write.
+	if err := dependency.AuthorizeRootRecovery(root); err != nil {
+		return false, err
+	}
+	if state, files, loadErr := dependency.LoadRootStateFiles(root); loadErr != nil {
+		// Only rollback can repair unreadable state. Refuse before recovery
+		// can clean abandoned staging.
+		journal, committed, err := realize.RootRecoveryBeforeImages(root)
+		if err != nil {
+			return false, err
+		}
+		if journal == nil {
+			var decodeErr *dependency.LockDecodeError
+			if errors.As(loadErr, &decodeErr) {
+				if conflict := committed.CommittedLockDecodeConflict(decodeErr.Contents, decodeErr.Err); conflict != nil {
+					return false, conflict
+				}
+			}
+			return false, loadErr
+		}
+	} else {
+		// During freshness install, an authorized local source may have changed
+		// since its last lock. Verify the proposed refresh against the same
+		// observed state. Pending recovery still validates the live lock.
+		if before != nil {
+			if !reflect.DeepEqual(before, files) {
+				return false, &ConcurrentStateChangeError{}
+			}
+			if _, err := realize.InspectRootTransactions(root); err == nil {
+				state.Lock.Dependencies = proposed
+			} else {
+				var pending *realize.PendingTransactionError
+				if !errors.As(err, &pending) {
+					return false, err
+				}
+			}
+		}
+		// Valid locked local content still has to match before any mutation.
+		for _, locked := range state.Lock.Dependencies {
+			if locked.Kind == dependency.ResolutionLocal {
+				loader, ok := service.loader.(projectPackageLoader)
+				if !ok {
+					return false, &MaterializationError{Source: locked.Source, Err: fmt.Errorf("local sources require a project-aware materializer")}
+				}
+				_, cleanup, err := loader.MaterializeLockedAt(ctx, root.Name(), locked)
+				if err != nil {
+					if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
+						return false, bindingErr
+					}
+					return false, &MaterializationError{Source: locked.Source, Err: err}
+				}
+				if err := cleanup(); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+	return project.Recover(ctx)
+}
+
+// ApplyReconciled replays a proposed lock and publishes it with native outputs
+// only if the exact project and lock observed before resolution still match.
+func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, state dependency.State, before []realize.StateFile) (result Result, err error) {
+	if state.Project.TrackRealized {
+		ctx = realize.WithoutGitExclusion(ctx)
+	}
+	ctx = dependency.WithPackageCache(ctx, root, false)
+	project, err := realize.ClaimRootProject(root)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	rolledBack, err := service.recoverForApply(ctx, project, before, state.Lock.Dependencies)
+	if err != nil {
+		return Result{RolledBack: rolledBack}, err
+	}
+	result, err = service.runRootStateFrom(ctx, root, dependency.State{}, before, state, nil, realize.ModeApply, project, nil, nil)
 	result.RolledBack = rolledBack
 	return result, err
 }
@@ -210,27 +258,17 @@ func (service *Service) RunState(ctx context.Context, projectDirectory string, s
 	if err != nil {
 		return Result{}, err
 	}
-	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, true, nil, nil)
+	return service.runRootStateFrom(ctx, root, expected, nil, state, selected, mode, nil, nil, nil)
 }
 
 // ApplyStateFromWithVendorTrees applies migration state and the new vendor
 // packages it declares in the same journal. planVendors observes the project
 // under the mutation claim, after recovery.
 func (service *Service) ApplyStateFromWithVendorTrees(ctx context.Context, project *realize.ProjectClaim, expected, state dependency.State, selected []string, planVendors func() (realize.VendorTreeChanges, error)) (Result, error) {
-	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, true, project, planVendors)
+	return service.runRootStateFrom(ctx, project.Root(), expected, nil, state, selected, realize.ModeApply, project, planVendors, nil)
 }
 
-// restoreRootStateFrom restores native outputs and dependency state after a
-// successful realization without rewriting checkout-local evidence.
-func (service *Service) restoreRootStateFrom(ctx context.Context, root *os.Root, forward Result, state dependency.State, selected []string) (Result, error) {
-	if len(forward.publishedState) == 0 {
-		return Result{}, errors.New("no confirmed forward dependency state to restore; inspect current project state before retrying")
-	}
-	state.Lock.Realization = forward.publishedLedger
-	return service.runRootStateFrom(ctx, root, dependency.State{}, forward.publishedState, state, selected, realize.ModeApply, false, nil, nil)
-}
-
-func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, maintainApplied bool, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error)) (result Result, err error) {
+func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, expected dependency.State, expectedFiles []realize.StateFile, state dependency.State, selected []string, mode realize.Mode, project *realize.ProjectClaim, planVendors func() (realize.VendorTreeChanges, error), removal *uninstallRecovery) (result Result, err error) {
 	projectDirectory := root.Name()
 	tracked := state.Project.TrackRealized
 	if tracked {
@@ -282,31 +320,29 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var appliedBefore, ignoreBefore realize.StateFile
 	var appliedExists, ignoreExists bool
 	var receiptProblem string
-	if maintainApplied {
-		if err := refuseTrackedApplied(ctx, root); err != nil {
+	if err := refuseTrackedApplied(ctx, root); err != nil {
+		return Result{}, err
+	}
+	appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
+	if err != nil {
+		var oversized *realize.FileTooLargeError
+		if !errors.As(err, &oversized) {
 			return Result{}, err
 		}
-		appliedBefore, appliedExists, err = realize.ReadRootStateFile(root, appliedPath)
-		if err != nil {
-			var oversized *realize.FileTooLargeError
-			if !errors.As(err, &oversized) {
-				return Result{}, err
-			}
-			if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-				return Result{}, fmt.Errorf("%w; back up/remove the named local receipt and retry 'acr realize'; preserve .agents/registry.lock", err)
-			}
-			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
+		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
+			return Result{}, fmt.Errorf("%w; back up/remove the named local receipt and retry 'acr realize'; preserve .agents/registry.lock", err)
 		}
-		if !tracked {
-			ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
-			if err != nil {
-				return Result{}, err
-			}
+		receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
+	}
+	if !tracked {
+		ignoreBefore, ignoreExists, err = realize.ReadRootStateFile(root, appliedIgnorePath)
+		if err != nil {
+			return Result{}, err
 		}
 	}
 	applied := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}
 	if appliedExists {
-		if decoded, decodeErr := boundApplied(root, appliedBefore.Content); decodeErr == nil {
+		if decoded, decodeErr := realize.BoundAppliedReceipt(root, appliedBefore.Content); decodeErr == nil {
 			_, eligible, evidenceErr := realize.RootComparisonLedger(root, committed, decoded)
 			if evidenceErr == nil {
 				applied = eligible
@@ -316,7 +352,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		} else {
 			receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, decodeErr)
 		}
-	} else if maintainApplied && receiptProblem == "" {
+	} else if receiptProblem == "" {
 		receiptProblem = appliedPath + " is missing last-applied evidence"
 	}
 	if receiptProblem != "" {
@@ -366,29 +402,75 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		cleanups = append(cleanups, cleanup)
 		packages = append(packages, adapter.Package{Source: locked.Source, Root: os.DirFS(materialized.Root), Manifest: materialized.Manifest})
 	}
-	// The generated freshness hook is added after this check: it only reports
-	// stale packages and guards nothing.
-	if err := refuseGrokOverlap(projectAgents, grokTrees, packages); err != nil {
-		return Result{}, err
-	}
-	if hookPackage, present := freshness.HookPackage(policy); present {
-		packages = append(packages, hookPackage)
-	}
-
 	if err := realize.VerifyProjectRoot(root); err != nil {
 		return Result{}, err
 	}
+	// Check locked packages before package-sensitive adapter preflights. An
+	// uninstall can fall back to removing only the requested ownership.
+	var incompatible error
+	if !service.publicationLayout {
+		incompatible = adapter.CheckPackageCompatibility(packages, runtime.GOOS)
+	}
+	if incompatible != nil && (removal == nil || runtime.GOOS == "windows") {
+		return Result{}, incompatible
+	}
 	snapshot := adapter.SnapshotFromRoot(root)
-	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
-	if err != nil {
-		return Result{}, err
+	var intents []realize.Intent
+	var notices []adapter.Notice
+	grokHookLayout := false
+	if removal != nil && removal.vendor != nil && mode == realize.ModeApply {
+		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
-	coordinator.SeeAgents(projectAgents)
-	comparison, _, err := realize.RootComparisonLedger(root, scoped, applied)
-	if err != nil {
-		return Result{}, err
+	if incompatible != nil {
+		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source)
+		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
+		if comparisonErr != nil {
+			return Result{}, comparisonErr
+		}
+		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source)
+		notices = append(notices, adapter.Notice{
+			Code:    "uninstall_retained_incompatible",
+			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
+		})
+	} else {
+		// The generated freshness hook is added after this check: it only
+		// reports stale packages and guards nothing.
+		if err := refuseGrokOverlap(projectAgents, grokTrees, packages, carried, appliedCarried); err != nil {
+			return Result{}, err
+		}
+		for i, candidate := range adapters {
+			native, ok := candidate.(grok.Adapter)
+			if !ok || service.publicationLayout || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") || !hasGrokPackageEvent(packages) {
+				continue
+			}
+			prefix, found, err := realize.GitProjectPrefix(ctx, root)
+			if err != nil {
+				return Result{}, fmt.Errorf("discover Git root for Grok hooks: %w", err)
+			}
+			if found {
+				native.GitPrefix = &prefix
+				adapters[i] = native
+				grokHookLayout = true
+			}
+		}
+		if hookPackage, present := freshness.HookPackage(policy); present {
+			packages = append(packages, hookPackage)
+		}
+		coordinator, coordinatorErr := adapter.NewCoordinator(preserve.NewCompiler(), adapters...)
+		if coordinatorErr != nil {
+			return Result{}, coordinatorErr
+		}
+		coordinator.SeeAgents(projectAgents)
+		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
+		if comparisonErr != nil {
+			return Result{}, comparisonErr
+		}
+		render := coordinator.RealizeWithNotices
+		if service.publicationLayout {
+			render = coordinator.RenderForPublication
+		}
+		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 	}
-	intents, notices, err := coordinator.RealizeWithNotices(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr
 	}
@@ -414,9 +496,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")
 	if selectedAntigravity && len(notices) > 0 {
-		// Grok skips every hook too, so it never delivers the skipped event.
 		deliversHooks := func(id string) bool { return id != "antigravity" && id != "grok" }
-		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool { return !deliversHooks(id) })
+		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool {
+			return !deliversHooks(id) && !(id == "grok" && grokHookLayout)
+		})
 		var recovery string
 		switch {
 		case len(activeCompanions) > 0:
@@ -434,7 +517,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	if state.Project.SharedSkills && ownsShared {
+	if incompatible == nil && state.Project.SharedSkills && ownsShared {
 		shared, err := adapter.SharedSkillIntents(packages)
 		if err != nil {
 			return Result{}, err
@@ -442,7 +525,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		intents = append(intents, shared...)
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
-	if selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried) {
+	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
 		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
@@ -512,8 +595,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, &realize.ConflictError{Operations: conflicts}
 		}
 	}
-	var publishedLedger map[string]any
-	var publishedState []realize.StateFile
+	var finalLedger realize.Ledger
+	var finalLock []byte
 	finalize := func(next realize.Ledger) ([]realize.StateFile, error) {
 		live, files, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
@@ -523,7 +606,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			// Recheck file-incarnation evidence under the mutation claim. A
 			// change during compilation requires a fresh committed comparison.
 			if len(applied.Targets) != 0 {
-				liveApplied, err := boundApplied(root, appliedBefore.Content)
+				liveApplied, err := realize.BoundAppliedReceipt(root, appliedBefore.Content)
 				if err != nil {
 					return nil, err
 				}
@@ -539,10 +622,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				expectedFiles == nil && !reflect.DeepEqual(expected, live) {
 				return nil, &ConcurrentStateChangeError{}
 			}
-			if maintainApplied {
-				if err := refuseTrackedApplied(ctx, root); err != nil {
-					return nil, err
-				}
+			if err := refuseTrackedApplied(ctx, root); err != nil {
+				return nil, err
 			}
 		}
 		merged, err := realize.MergeLedgers(next, carried)
@@ -550,7 +631,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return nil, err
 		}
 		nextState := state
-		completeTracked := tracked && len(selected) == 0 && maintainApplied
+		completeTracked := tracked && len(selected) == 0
 		if completeTracked || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
@@ -575,9 +656,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		files[0].Content, files[0].Mode = projectData, 0o644
 		files[1].Content, files[1].Mode = lockData, 0o644
-		publishedState = dependency.PublishedStateFiles(files)
-		publishedLedger = nextState.Lock.Realization
-		if mode != realize.ModeApply || !maintainApplied || tracked {
+		if removal != nil && removal.vendor != nil && files[1].BeforeExists && reflect.DeepEqual(nextState.Lock, live.Lock) {
+			// Pruning a declaration without a lock row or realized ownership
+			// need not normalize the surviving lock's bytes or permissions.
+			files[1].Content, files[1].Mode = files[1].BeforeContent, files[1].BeforeMode
+		}
+		finalLedger, finalLock = merged, files[1].Content
+		if mode != realize.ModeApply || tracked {
 			return files, nil
 		}
 		nextApplied, err := realize.MergeLedgers(generatedLedger(next), appliedCarried)
@@ -586,9 +671,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		return append(files,
 			appliedIgnore(ignoreBefore, ignoreExists),
-			realize.StateFile{Path: appliedPath, Mode: 0o644, BeforeExists: appliedBefore.BeforeExists, BeforeContent: appliedBefore.BeforeContent, BeforeMode: appliedBefore.BeforeMode, AfterApply: func(root *os.Root) ([]byte, error) {
-				return encodeApplied(root, nextApplied)
-			}},
+			realize.AppliedReceiptState(appliedBefore, nextApplied, merged),
 		), nil
 	}
 	var plan realize.Plan
@@ -597,6 +680,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		plan, runErr = service.engine.ApplyClaimed(ctx, project, scoped, applied, intents, finalize, planVendors, carried)
 	} else {
 		plan, runErr = service.engine.RunRootStateFiles(ctx, root, scoped, applied, intents, mode, finalize, carried)
+	}
+	if runErr == nil && removal != nil && mode == realize.ModeApply && !tracked {
+		removal.cleanup = realize.UninstallDirectories(root, appliedBefore.BeforeContent, finalLock, committed, finalLedger, plan, removal.source)
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
@@ -610,7 +696,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: receiptProblem})
 	}
-	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && maintainApplied && plan.HasChanges() {
+	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
 		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
 	}
 	for _, note := range plan.TransactionNotes {
@@ -618,12 +704,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			notices = append(notices, adapter.Notice{Code: note.Code, Path: note.Path, Message: note.Message})
 		}
 	}
-	result = Result{Agents: agentIDs, Plan: plan, Notices: notices}
-	if mode == realize.ModeApply && runErr == nil {
-		result.publishedState = publishedState
-		result.publishedLedger = publishedLedger
-	}
-	return result, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices}, runErr
 }
 
 // coversConfiguredAgents reports whether this invocation's selection includes
@@ -695,7 +776,7 @@ func refuseCopiesOfRetainedGrok(selected []string, ownsSharedSkills bool, carrie
 			}
 			if strings.HasPrefix(target.Path, grok.SkillsRoot+"/") {
 				skills = true
-			} else {
+			} else if !strings.HasPrefix(target.Path, ".grok/hooks/") {
 				rules = true
 			}
 		}
@@ -732,16 +813,35 @@ func grokSkillTrees(agents []string, sharedSkills bool) []string {
 	return trees
 }
 
-// refuseGrokOverlap stops realization before any write when a project that
-// uses Grok would get package output Grok cannot use as intended. Grok runs
-// the hooks in .claude/settings.json and .cursor/hooks.json from the git root
-// and lets the call proceed when a hook cannot start, so a nested project's
-// guard fails open there; no Grok session has been seen running an ACR hook.
-// Two skill trees Grok loads would show every skill twice.
-func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) error {
-	if !slices.Contains(agents, "grok") {
+func hasGrokPackageEvent(packages []adapter.Package) bool {
+	for _, pkg := range packages {
+		for _, hook := range pkg.Manifest.Artifacts.Hooks {
+			if grok.SupportsHookEvent(hook.Event) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Grok also discovers Claude Code and Cursor bindings. Do not publish a native
+// gate alongside an imported package binding, or rely on an imported copy
+// when native projection is skipped. A subset can retain either kind.
+func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package, retained ...realize.Ledger) error {
+	grokVisible := slices.Contains(agents, "grok")
+	for _, ledger := range retained {
+		for _, target := range ledger.Targets {
+			if target.Path == grok.HooksConfig && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
+				return entry.Adapter == "grok" && entry.ArtifactKind == realize.ArtifactStructuredEntry
+			}) {
+				grokVisible = true
+			}
+		}
+	}
+	if !grokVisible {
 		return nil
 	}
+	companion := slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")
 	var hooks, skills []adapter.UnsupportedCombination
 	for _, pkg := range packages {
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
@@ -751,8 +851,24 @@ func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package) 
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
-	if len(hooks) != 0 && (slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")) {
-		return fmt.Errorf("%w. Grok also runs the Claude Code and Cursor hooks ACR writes, from the git root, and lets the call proceed when one cannot start, so ACR cannot make these hooks enforce in Grok. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+	if len(hooks) != 0 && companion {
+		return fmt.Errorf("%w. Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
+	}
+	for _, ledger := range retained {
+		for _, target := range ledger.Targets {
+			for _, entry := range target.Entries {
+				if entry.ArtifactKind != realize.ArtifactStructuredEntry || adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
+					continue
+				}
+				imported := entry.Adapter == "claude-code" && target.Path == ".claude/settings.json" ||
+					entry.Adapter == "cursor" && target.Path == ".cursor/hooks.json"
+				native := entry.Adapter == "grok" && target.Path == grok.HooksConfig
+				if imported || native && companion {
+					combination := adapter.UnsupportedCombination{AdapterID: "grok", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
+					return fmt.Errorf("%w. The --agent selection retains package hook %q in %s, which Grok can still discover. Choose Grok without Claude Code or Cursor and run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID, target.Path)
+				}
+			}
+		}
 	}
 	if len(skills) != 0 && len(skillTrees) > 1 {
 		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(skillTrees, " and "))
@@ -802,6 +918,7 @@ func priorConfigOptions(previous realize.Ledger) map[string]adapter.TargetOption
 		".codex/config.toml":    adapter.ConfigTOML,
 		".cursor/hooks.json":    adapter.ConfigJSON,
 		".agent/hooks.json":     adapter.ConfigJSON,
+		grok.HooksConfig:        adapter.ConfigJSON,
 	}
 	options := make(map[string]adapter.TargetOptions)
 	for _, target := range previous.Targets {

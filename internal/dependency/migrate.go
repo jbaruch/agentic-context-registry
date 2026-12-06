@@ -23,7 +23,7 @@ import (
 // and would resolve latest straight over the barrier.
 func migrateState(project *Project, lock *Lockfile) error {
 	projectRequired, projectFeature := requiredProjectSchema(*project)
-	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, NPMProjectSchemaVersion, projectRequired, projectFeature); err != nil {
+	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, TesslProjectSchemaVersion, projectRequired, projectFeature); err != nil {
 		return err
 	}
 	if required, _ := requiredAdapterSchema(project.Agents); required > project.SchemaVersion {
@@ -37,7 +37,7 @@ func migrateState(project *Project, lock *Lockfile) error {
 		return fmt.Errorf("invalid %s realization ledger: %w", LockFilename, err)
 	}
 	lockRequired, lockFeature := requiredLockSchema(*lock, ledger.SchemaVersion)
-	if err := migrateSchemaVersion(LockFilename, &lock.SchemaVersion, NPMLockSchemaVersion, lockRequired, lockFeature); err != nil {
+	if err := migrateSchemaVersion(LockFilename, &lock.SchemaVersion, TesslLockSchemaVersion, lockRequired, lockFeature); err != nil {
 		return err
 	}
 	if lock.Realization != nil {
@@ -90,6 +90,16 @@ func checkSchemaVersion(filename string, version, maximum int) error {
 
 func requiredProjectSchema(project Project) (int, string) {
 	for _, declaration := range project.Dependencies {
+		if strings.HasPrefix(declaration.Source, "tessl:") {
+			return TesslProjectSchemaVersion, "a Tessl source"
+		}
+	}
+	for _, declaration := range project.Dependencies {
+		if strings.HasPrefix(declaration.Source, "skills-sh:") {
+			return SkillsSHProjectSchemaVersion, "a skills-sh source"
+		}
+	}
+	for _, declaration := range project.Dependencies {
 		if strings.HasPrefix(declaration.Source, "npm:") {
 			return NPMProjectSchemaVersion, "an npm source"
 		}
@@ -121,7 +131,13 @@ func requiredProjectSchema(project Project) (int, string) {
 
 func requiredLockSchema(lock Lockfile, ledgerVersion int) (int, string) {
 	required, feature := requiredLockRowSchema(lock.Dependencies)
-	if ledgerVersion == realize.NPMLedgerSchemaVersion {
+	if ledgerVersion == realize.TesslLedgerSchemaVersion {
+		return TesslLockSchemaVersion, "a Tessl source"
+	}
+	if ledgerVersion == realize.SkillsSHLedgerSchemaVersion && required < SkillsSHLockSchemaVersion {
+		return SkillsSHLockSchemaVersion, "a skills-sh source"
+	}
+	if ledgerVersion == realize.NPMLedgerSchemaVersion && required < NPMLockSchemaVersion {
 		return NPMLockSchemaVersion, "an npm source"
 	}
 	if ledgerVersion == realize.SelectedSourceLedgerSchemaVersion && required < SelectedSourceLockSchemaVersion {
@@ -134,6 +150,16 @@ func requiredLockSchema(lock Lockfile, ledgerVersion int) (int, string) {
 }
 
 func requiredLockRowSchema(rows []LockedDependency) (int, string) {
+	for _, locked := range rows {
+		if strings.HasPrefix(locked.Source, "tessl:") {
+			return TesslLockSchemaVersion, "a Tessl source"
+		}
+	}
+	for _, locked := range rows {
+		if strings.HasPrefix(locked.Source, "skills-sh:") {
+			return SkillsSHLockSchemaVersion, "a skills-sh source"
+		}
+	}
 	for _, locked := range rows {
 		if strings.HasPrefix(locked.Source, "npm:") {
 			return NPMLockSchemaVersion, "an npm source"

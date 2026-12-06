@@ -284,7 +284,22 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			if options.Finalize {
 				return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: err.Error(), Cause: err, Actionable: true}
 			}
-			return migrate.MigrationReport{}, &Error{Code: cli.CodeUnmappedPackage, Message: err.Error(), Cause: err, Actionable: true}
+			// The mapping refusal still stops migration. Only carry forward
+			// hook guidance already collected by inventory.
+			var notes []migrate.CoexistenceNote
+			for _, pkg := range inventory.Packages {
+				for _, artifact := range pkg.Artifacts {
+					if artifact.Kind == "hook" && artifact.Classification == "unsupported" {
+						notes = append(notes, artifactClassificationNote(pkg.TesslIdentity, artifact))
+					}
+				}
+			}
+			if len(notes) != 0 {
+				report = emptyMigrationReport(options)
+				report.Notes = notes
+				migrate.SortMigrationReport(&report)
+			}
+			return report, &Error{Code: cli.CodeUnmappedPackage, Message: err.Error(), Cause: err, Actionable: true}
 		case errors.As(err, &conflict):
 			return migrate.MigrationReport{}, &Error{Code: cli.CodeMappingConflict, Message: err.Error(), Cause: err, Actionable: true}
 		default:
@@ -327,7 +342,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err := compatibleMigrationState(existing, desired, len(superseded) != 0, mappings); err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	preview, err := service.realizer.RunState(ctx, projectDirectory, desired, desired.Project.Agents, realize.ModeDryRun)
+	// The detected agents are the full persisted selection, not a temporary subset.
+	preview, err := service.realizer.RunState(ctx, projectDirectory, desired, nil, realize.ModeDryRun)
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
@@ -535,7 +551,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	} else {
 		var vendors realize.VendorTreeChanges
 		var legacyNotes []migrate.CoexistenceNote
-		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, project, existing, desired, desired.Project.Agents, func() (realize.VendorTreeChanges, error) {
+		applied, err := service.realizer.ApplyStateFromWithVendorTrees(ctx, project, existing, desired, nil, func() (realize.VendorTreeChanges, error) {
 			// Observe live installs and retirements after recovery, so even
 			// vendor-only work goes through a transaction.
 			var err error
@@ -1003,37 +1019,52 @@ func (service *Service) buildReport(ctx context.Context, projectDirectory string
 		Mappings: append([]migrate.Mapping(nil), mappings...), Project: state.Project, Lock: state.Lock,
 		Plan: migrate.MigrationPlan{LedgerChanged: result.Plan.LedgerChanged},
 	}
+	var toolOwned, tesslOwned, unmanaged ownershipBucket
 	for _, operation := range result.Plan.Operations {
-		report.Plan.Operations = append(report.Plan.Operations, migrate.MigrationOperation{Kind: string(operation.Kind), Path: filepath.ToSlash(operation.Path)})
+		row := migrate.MigrationOperation{Kind: string(operation.Kind), Path: filepath.ToSlash(operation.Path)}
+		if operation.Kind == realize.OperationRemove {
+			switch {
+			case operation.DeletesFile():
+				row.Effect = "delete-file"
+			case operation.BeforeHash == operation.AfterHash:
+				row.Effect = "drop-ownership"
+			default:
+				row.Effect = "remove-managed-content"
+			}
+		}
+		report.Plan.Operations = append(report.Plan.Operations, row)
 		if operation.Kind != realize.OperationPreserve {
-			report.ToolOwned = appendOwnership(report.ToolOwned, migrate.OwnershipRecord{Path: filepath.ToSlash(operation.Path), Kind: "path"})
+			toolOwned.add(migrate.OwnershipRecord{Path: filepath.ToSlash(operation.Path), Kind: "path"})
 		}
 	}
 	for _, target := range result.Plan.NextLedger.Targets {
 		for _, entry := range target.Entries {
-			report.ToolOwned = appendOwnership(report.ToolOwned, migrate.OwnershipRecord{Path: target.Path, Kind: string(entry.ArtifactKind), ID: entry.ArtifactID, Package: entry.Source})
+			toolOwned.add(migrate.OwnershipRecord{Path: target.Path, Kind: string(entry.ArtifactKind), ID: entry.ArtifactID, Package: entry.Source})
 		}
 	}
-	report.ToolOwned = appendOwnership(report.ToolOwned, migrate.OwnershipRecord{Path: dependency.ProjectFilename, Kind: "state"})
-	report.ToolOwned = appendOwnership(report.ToolOwned, migrate.OwnershipRecord{Path: dependency.LockFilename, Kind: "state"})
-	report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: "tessl.json", Kind: "manifest"})
+	toolOwned.add(migrate.OwnershipRecord{Path: dependency.ProjectFilename, Kind: "state"})
+	toolOwned.add(migrate.OwnershipRecord{Path: dependency.LockFilename, Kind: "state"})
+	tesslOwned.add(migrate.OwnershipRecord{Path: "tessl.json", Kind: "manifest"})
 	for _, pkg := range inventory.Packages {
-		report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: ".tessl/plugins/" + pkg.TesslIdentity, Kind: "package", Package: pkg.TesslIdentity})
+		tesslOwned.add(migrate.OwnershipRecord{Path: ".tessl/plugins/" + pkg.TesslIdentity, Kind: "package", Package: pkg.TesslIdentity})
 		for _, artifact := range pkg.Artifacts {
 			for _, native := range artifact.Natives {
-				report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Package: pkg.TesslIdentity})
+				tesslOwned.add(migrate.OwnershipRecord{Path: native, Kind: artifact.Kind, ID: artifact.ID, Package: pkg.TesslIdentity})
 			}
 		}
 	}
 	for _, record := range inventory.Unmapped {
-		report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: record.Path, Kind: "path", Reason: record.Reason})
+		tesslOwned.add(migrate.OwnershipRecord{Path: record.Path, Kind: "path", Reason: record.Reason})
 	}
 	for _, record := range inventory.Preserved {
-		report.Unmanaged = appendOwnership(report.Unmanaged, migrate.OwnershipRecord{Path: record.Path, Kind: "fragment", Reason: record.Reason})
+		unmanaged.add(migrate.OwnershipRecord{Path: record.Path, Kind: "fragment", Reason: record.Reason})
 	}
-	if err := addTesslHostOwnership(projectDirectory, inventory, &report); err != nil {
+	if err := addTesslHostOwnership(projectDirectory, inventory, &tesslOwned); err != nil {
 		return migrate.MigrationReport{}, err
 	}
+	report.ToolOwned = toolOwned.records
+	report.TesslOwned = tesslOwned.records
+	report.Unmanaged = unmanaged.records
 
 	tesslEffective := migrate.FromInventory(inventory)
 	var acrEffective migrate.EffectiveSet
@@ -1108,7 +1139,7 @@ func validateOwnershipPartition(report migrate.MigrationReport) error {
 	return nil
 }
 
-func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, report *migrate.MigrationReport) error {
+func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, tesslOwned *ownershipBucket) error {
 	candidates := []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", ".gemini/settings.json", ".github/hooks/tessl.json"}
 	for _, candidate := range candidates {
 		content, err := os.ReadFile(filepath.Join(projectDirectory, filepath.FromSlash(candidate)))
@@ -1120,16 +1151,16 @@ func addTesslHostOwnership(projectDirectory string, inventory migrate.Report, re
 		}
 		text := string(content)
 		if strings.Contains(text, "<!-- tessl-managed -->") {
-			report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: candidate, Kind: "managed-span", ID: "tessl-managed"})
+			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "managed-span", ID: "tessl-managed"})
 		}
 		if strings.Contains(text, "# === Tessl-generated artifacts (managed by ") {
-			report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: candidate, Kind: "managed-span", ID: "tessl-gitignore"})
+			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "managed-span", ID: "tessl-gitignore"})
 		}
 		if strings.Contains(text, "tessl hook run") {
-			report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-dispatcher"})
+			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-dispatcher"})
 		}
 		if isNativeHookHost(candidate) && pluginPathHook(content, projectDirectory, inventory) {
-			report.TesslOwned = appendOwnership(report.TesslOwned, migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-plugin-path-hook"})
+			tesslOwned.add(migrate.OwnershipRecord{Path: candidate, Kind: "structured-entry", ID: "tessl-plugin-path-hook"})
 		}
 	}
 	return nil
@@ -1260,15 +1291,18 @@ func addFinalizationNotes(report *migrate.MigrationReport, inventory migrate.Rep
 				report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "lossy", Path: pkg.TesslIdentity + "/" + artifact.Kind + "/" + artifact.ID, Detail: strings.Join(artifact.Lossy, ", ")})
 			}
 			if artifact.Classification == "ambiguous" || artifact.Classification == "unsupported" {
-				code := artifact.Classification
-				report.Notes = append(report.Notes, migrate.CoexistenceNote{
-					Code:   code,
-					Path:   pkg.TesslIdentity + "/" + artifact.Kind + "/" + artifact.ID,
-					Detail: artifact.Reason,
-					Remedy: artifact.Remedy,
-				})
+				report.Notes = append(report.Notes, artifactClassificationNote(pkg.TesslIdentity, artifact))
 			}
 		}
+	}
+}
+
+func artifactClassificationNote(packageID string, artifact migrate.ArtifactReport) migrate.CoexistenceNote {
+	return migrate.CoexistenceNote{
+		Code:   artifact.Classification,
+		Path:   packageID + "/" + artifact.Kind + "/" + artifact.ID,
+		Detail: artifact.Reason,
+		Remedy: artifact.Remedy,
 	}
 }
 
@@ -1450,13 +1484,21 @@ func eventFromSourcePath(sourcePath string) string {
 	return strings.ReplaceAll(base, "_", "-")
 }
 
-func appendOwnership(records []migrate.OwnershipRecord, record migrate.OwnershipRecord) []migrate.OwnershipRecord {
-	for _, existing := range records {
-		if existing == record {
-			return records
-		}
+// ownershipBucket retains first-seen order before the report's existing sort.
+type ownershipBucket struct {
+	records []migrate.OwnershipRecord
+	seen    map[migrate.OwnershipRecord]struct{}
+}
+
+func (bucket *ownershipBucket) add(record migrate.OwnershipRecord) {
+	if _, exists := bucket.seen[record]; exists {
+		return
 	}
-	return append(records, record)
+	if bucket.seen == nil {
+		bucket.seen = make(map[migrate.OwnershipRecord]struct{})
+	}
+	bucket.seen[record] = struct{}{}
+	bucket.records = append(bucket.records, record)
 }
 
 func declarationBySource(values []dependency.Declaration, source string) (dependency.Declaration, bool) {

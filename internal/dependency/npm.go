@@ -46,13 +46,6 @@ func isNPMVersion(version string) bool {
 	return semver.Canonical(v) == v && semver.Prerelease(v) == ""
 }
 
-func checkNPMRegression(existing *LockedDependency, latest string) error {
-	if existing != nil && tagStrictlyNewer(existing.PackageVersion, latest) {
-		return fmt.Errorf("%s latest available version %s is older than locked %s; keep the lock or explicitly install a known-good version", existing.Source, latest, existing.PackageVersion)
-	}
-	return nil
-}
-
 func npmContentHashMismatch(source, version string) error {
 	return fmt.Errorf("content hash mismatch for %s@%s; keep the existing lock and verify the npm publication", source, version)
 }
@@ -184,7 +177,7 @@ func materializeNPM(ctx context.Context, source string, version npmVersion) (pkg
 			err = errors.Join(err, remove())
 		}
 	}()
-	if err := extractPackageArchive(contents, root, SchemeNPM, ""); err != nil {
+	if err := extractPackageArchive(contents, root, SchemeNPM, "", nil); err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
 	value, err := npmManifest(root, source, version.npmIdentity)
@@ -230,7 +223,8 @@ func npmManifest(root, source string, identity npmIdentity) (manifest.Manifest, 
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("npm package must contain skills/<id>/SKILL.md: %w", diagnostic.PathCause(err))
 	}
-	value := manifest.Manifest{SchemaVersion: manifest.CurrentSchemaVersion, Name: source, Version: identity.Version}
+	// The synthesized descriptor is part of the existing npm lock digest.
+	value := manifest.Manifest{SchemaVersion: manifest.SchemaVersionV1, Name: source, Version: identity.Version}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			value.Artifacts.Skills = append(value.Artifacts.Skills, manifest.SkillArtifact{ID: entry.Name(), Path: path.Join("skills", entry.Name())})

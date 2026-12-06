@@ -188,8 +188,9 @@ type MigrationPlan struct {
 
 // MigrationOperation omits generated content while retaining reviewable intent.
 type MigrationOperation struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	Effect string `json:"effect,omitempty"`
 }
 
 // OwnershipRecord identifies one path or owned entry on the migration surface.
@@ -274,6 +275,28 @@ func FormatCoexistenceText(report MigrationReport) string {
 		fmt.Fprintf(&builder, "Tessl finalization %s. Removed: %d; retained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
 	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
+	}
+	if report.DryRun && len(report.Project.Agents) != 0 {
+		builder.WriteString("\nSelected agents\n")
+		for _, agent := range report.Project.Agents {
+			fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(agent))
+		}
+		builder.WriteString("\nPlanned realization effects\n")
+		if len(report.Plan.Operations) == 0 {
+			builder.WriteString("  (none)\n")
+		}
+		for _, operation := range report.Plan.Operations {
+			label := operation.Kind
+			switch operation.Effect {
+			case "delete-file":
+				label = "delete file"
+			case "drop-ownership":
+				label = "drop ownership (keep file unchanged)"
+			case "remove-managed-content":
+				label = "remove managed content (keep file)"
+			}
+			fmt.Fprintf(&builder, "  %s  %s\n", label, DiagnosticToken(operation.Path))
+		}
 	}
 	if len(report.Packages) != 0 {
 		builder.WriteString("\nPackage inventory\n")
@@ -381,9 +404,21 @@ func FormatCoexistenceText(report MigrationReport) string {
 	for _, diff := range report.EffectiveDiffs {
 		fmt.Fprintf(&builder, "  %s %s %s  %s\n", DiagnosticToken(diff.Package), diff.Kind, DiagnosticToken(diff.ID), diff.Reason)
 	}
-	for _, note := range report.Notes {
+	writeCoexistenceNotes(&builder, report.Notes)
+	return builder.String()
+}
+
+// FormatCoexistenceNotes renders inventory guidance without implying a plan or apply.
+func FormatCoexistenceNotes(notes []CoexistenceNote) string {
+	var builder strings.Builder
+	writeCoexistenceNotes(&builder, notes)
+	return builder.String()
+}
+
+func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote) {
+	for _, note := range notes {
 		if note.Code == "duplicate-effect" {
-			fmt.Fprintf(&builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
+			fmt.Fprintf(builder, "WARNING duplicate-effect %s: %s + %s\n", note.Event, note.Tessl, DiagnosticToken(note.ACR))
 			continue
 		}
 		var evidence []string
@@ -406,12 +441,11 @@ func FormatCoexistenceText(report MigrationReport) string {
 			}
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
-		fmt.Fprintf(&builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
+		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
 		if note.Remedy != "" {
-			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
+			fmt.Fprintf(builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
 		}
 	}
-	return builder.String()
 }
 
 // writeAcceptanceSections reports what an operator accepted and what remains

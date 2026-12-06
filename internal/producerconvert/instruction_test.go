@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -166,7 +167,7 @@ func TestLazyQuoteShellProofAcrossConversion(t *testing.T) {
 						refusedInstruction(t, root, name, before, preview, previewErr)
 						refusedInstruction(t, root, name, before, applied, applyErr)
 						want := []Blocker{{Path: name, Reason: "line 4: " + unresolvedShellContext}}
-						if !slices.Equal(preview.Blockers, want) || !slices.Equal(applied.Blockers, want) {
+						if !reflect.DeepEqual(blockerReasons(preview.Blockers), want) || !reflect.DeepEqual(blockerReasons(applied.Blockers), want) {
 							t.Fatalf("preview blockers %v, apply blockers %v; want %v", preview.Blockers, applied.Blockers, want)
 						}
 						return
@@ -242,7 +243,7 @@ func TestMarkdownBoundariesAcrossConversion(t *testing.T) {
 				refusedInstruction(t, root, name, before, preview, previewErr)
 				refusedInstruction(t, root, name, before, applied, applyErr)
 				want := []Blocker{{Path: name, Reason: tc.refusal}}
-				if !slices.Equal(preview.Blockers, want) || !slices.Equal(applied.Blockers, want) {
+				if !reflect.DeepEqual(blockerReasons(preview.Blockers), want) || !reflect.DeepEqual(blockerReasons(applied.Blockers), want) {
 					t.Fatalf("preview blockers %v, apply blockers %v; want %v", preview.Blockers, applied.Blockers, want)
 				}
 				return
@@ -378,4 +379,14 @@ func TestInlineDiscoveryUsesCompleteCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Existing parser tests assert the human-readable reason, while the planner
+// also consumes structured source positions from the same scan.
+func producerInstructions(name string, state fileState, notice, rootPackage, checkoutIgnore bool, include sourceSpan) ([]byte, string) {
+	out, problem := inspectInstructions(name, state, notice, rootPackage, checkoutIgnore, include)
+	if problem != nil {
+		return out, problem.reason
+	}
+	return out, ""
 }

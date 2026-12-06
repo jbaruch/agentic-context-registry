@@ -390,6 +390,11 @@ func TestRebaseEmphasizedCodeReferences(t *testing.T) {
 		if got := string(RebasePackageReferences([]byte(in), references)); got != want {
 			t.Errorf("rebased %q = %q, want %q", in, got, want)
 		}
+		in = "Read—`" + form + "`.\n"
+		want = "Read—`" + native + "`.\n"
+		if got := string(RebaseMarkdownReferences([]byte(in), references)); got != want {
+			t.Errorf("Markdown rebased %q = %q, want %q", in, got, want)
+		}
 		for _, lookalike := range []string{
 			"~~`" + form + "`~~",
 			"~`" + form + "`~",
@@ -417,6 +422,23 @@ func TestRebaseEmphasizedCodeReferences(t *testing.T) {
 			if got := string(RebasePackageReferences([]byte(in), references)); got != in {
 				t.Errorf("changed protected content %q to %q", in, got)
 			}
+			if got := string(RebaseMarkdownReferences([]byte(in), references)); got != in {
+				t.Errorf("Markdown changed protected content %q to %q", in, got)
+			}
 		}
+	}
+}
+
+func TestSkillsSHNativeFilename(t *testing.T) {
+	const prefix = "acr____skills-sh__"
+	const suffix = ".md"
+	source := "skills-sh:acme/" + strings.Repeat("r", 240) + "#show-me"
+	name, err := NativeArtifactFilename(source, "show-me", suffix)
+	want := fmt.Sprintf("%s%x%s", prefix, sha256.Sum256([]byte(source+"\x00show-me")), suffix)
+	if name != want || err != nil || len(name) > 255 {
+		t.Fatalf("compact name = %q, %v", name, err)
+	}
+	if _, err := NativeArtifactName("skills-sh:acme/repo", "show-me"); err == nil {
+		t.Fatal("unselected skill got a native path")
 	}
 }

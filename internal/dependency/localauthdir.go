@@ -173,7 +173,21 @@ func writeAuthorization(directory *localAuthorizationDirectory, name string, dat
 
 // The optional hook models a concurrent change after close, immediately
 // before the production promotion checks. Ordinary writes have no hook.
-func writeAuthorizationWithStageHook(directory *localAuthorizationDirectory, name string, data []byte, afterClose func(string) error) (err error) {
+func writeAuthorizationWithStageHook(directory *localAuthorizationDirectory, name string, data []byte, afterClose func(string) error) error {
+	return writeAuthorizationWithStageOpener(directory, name, data, afterClose, func(root *os.Root, temporary string) (authorizationStageFile, error) {
+		return root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	})
+}
+
+type authorizationStageFile interface {
+	Stat() (os.FileInfo, error)
+	Chmod(os.FileMode) error
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+func writeAuthorizationWithStageOpener(directory *localAuthorizationDirectory, name string, data []byte, afterClose func(string) error, openStage func(*os.Root, string) (authorizationStageFile, error)) (err error) {
 	if err := directory.checkRecord(name); err != nil {
 		return err
 	}
@@ -181,13 +195,14 @@ func writeAuthorizationWithStageHook(directory *localAuthorizationDirectory, nam
 	if err != nil {
 		return err
 	}
-	file, err := directory.root().OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	file, err := openStage(directory.root(), temporary)
 	if err != nil {
 		return err
 	}
 	stagedInfo, statErr := file.Stat()
 	if statErr != nil {
-		return errors.Join(statErr, file.Close())
+		return fmt.Errorf("authorization staging file %q left untouched because its identity could not be verified (inspect the ACR state directory before retrying): %w",
+			temporary, errors.Join(statErr, file.Close()))
 	}
 	preserveStaging := false
 	closed := false
