@@ -2,6 +2,7 @@ package release
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -24,9 +25,55 @@ func VerifyArchiveChecksum(name string, archive, manifest []byte) ([]byte, error
 	if got != want {
 		return nil, fmt.Errorf("verify release archive %q: SHA-256 is %s, expected %s; discard the download and fetch the release assets again", name, got, want)
 	}
-	binary, err := validatedBinary(archive)
+	var binary []byte
+	if name == windowsArchiveName {
+		binary, err = validatedWindowsBinary(archive)
+	} else {
+		binary, err = validatedBinary(archive)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("verify release archive %q: %w", name, err)
+	}
+	return binary, nil
+}
+
+func validatedWindowsBinary(archive []byte) ([]byte, error) {
+	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return nil, fmt.Errorf("open ZIP: %w; regenerate the Windows archive", err)
+	}
+	var binary []byte
+	seen := make(map[string]bool, 2)
+	for _, entry := range reader.File {
+		name := entry.Name
+		if (name != "acr.exe" && name != "LICENSE") || !entry.Mode().IsRegular() || seen[name] {
+			return nil, fmt.Errorf("unexpected, non-regular, or duplicate ZIP entry %q; regenerate the Windows archive", name)
+		}
+		seen[name] = true
+		file, err := entry.Open()
+		if err != nil {
+			return nil, fmt.Errorf("open ZIP entry %q: %w; regenerate the Windows archive", name, err)
+		}
+		var size int64
+		if name == "acr.exe" {
+			binary, err = io.ReadAll(file)
+			size = int64(len(binary))
+		} else {
+			size, err = io.Copy(io.Discard, file)
+		}
+		closeErr := file.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read ZIP entry %q: %w; regenerate the Windows archive", name, err)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close ZIP entry %q: %w; regenerate the Windows archive", name, closeErr)
+		}
+		if size == 0 {
+			return nil, fmt.Errorf("empty ZIP entry %q; regenerate the Windows archive", name)
+		}
+	}
+	if len(seen) != 2 {
+		return nil, fmt.Errorf("ZIP must contain acr.exe and LICENSE; regenerate the Windows archive")
 	}
 	return binary, nil
 }

@@ -77,10 +77,10 @@ func TestPublishReusesOwnStaleDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if remote.deleteCalls != 1 || remote.createCalls != 1 || remote.uploadCalls != 10 || remote.publishCalls != 1 {
+	if remote.deleteCalls != 1 || remote.createCalls != 1 || remote.uploadCalls != 12 || remote.publishCalls != 1 {
 		t.Fatalf("Publish() calls = delete %d create %d upload %d publish %d", remote.deleteCalls, remote.createCalls, remote.uploadCalls, remote.publishCalls)
 	}
-	if len(result.Assets) != 10 || result.ReleaseID != 2 || result.ReleaseURL == "" {
+	if len(result.Assets) != 12 || result.ReleaseID != 2 || result.ReleaseURL == "" {
 		t.Fatalf("Publish() result = %#v", result)
 	}
 }
@@ -129,7 +129,7 @@ func TestPublishKeepsDraftWhenTagObjectChangesBeforePublication(t *testing.T) {
 	}
 	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeTagCommit)
-	if remote.tagCalls != 2 || remote.uploadCalls != 10 || remote.publishCalls != 0 || !remote.draft {
+	if remote.tagCalls != 2 || remote.uploadCalls != 12 || remote.publishCalls != 0 || !remote.draft {
 		t.Fatalf("Publish() state = tag %d upload %d publish %d draft %t", remote.tagCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
 	}
 }
@@ -148,7 +148,7 @@ func TestPublishRefusesLostCreateRace(t *testing.T) {
 	}
 }
 
-func TestReleaseAssetContractIsExactlyTen(t *testing.T) {
+func TestReleaseAssetContractIsExactlyTwelve(t *testing.T) {
 	t.Parallel()
 
 	assets := fixtureReleaseAssets(t)
@@ -156,12 +156,24 @@ func TestReleaseAssetContractIsExactlyTen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ordered) != 10 {
-		t.Fatalf("release assets = %d, want 10", len(ordered))
+	if len(ordered) != 12 {
+		t.Fatalf("release assets = %d, want 12", len(ordered))
 	}
-	partial := append([]Asset(nil), assets[:len(assets)-1]...)
-	if _, err := validateCompleteAssets("1.2.3", partial); err == nil || !strings.Contains(err.Error(), "missing") {
-		t.Fatalf("partial asset error = %v", err)
+	for _, asset := range ordered {
+		if asset.Name == "acr-windows-amd64.zip" && asset.ContentType != "application/zip" {
+			t.Fatalf("Windows ZIP upload content type = %q", asset.ContentType)
+		}
+	}
+	for _, missing := range []string{"acr-windows-amd64.zip", "acr-windows-amd64.cdx.json"} {
+		var partial []Asset
+		for _, asset := range assets {
+			if asset.Name != missing {
+				partial = append(partial, asset)
+			}
+		}
+		if _, err := validateCompleteAssets("1.2.3", partial); err == nil || !strings.Contains(err.Error(), missing+"\" is missing") {
+			t.Fatalf("asset contract without %s: %v", missing, err)
+		}
 	}
 	legacy := append(append([]Asset(nil), assets...), Asset{Name: "acr.cdx.json", Bytes: assets[0].Bytes})
 	if _, err := validateCompleteAssets("1.2.3", legacy); err == nil || !strings.Contains(err.Error(), "acr.cdx.json") {

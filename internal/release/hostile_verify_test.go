@@ -27,12 +27,15 @@ func TestHostileReleaseArchiveIsByteIdentical(t *testing.T) {
 
 	first := fixtureBundle(t, false)
 	second := fixtureBundle(t, true)
-	if len(first.Archives) != 4 {
-		t.Fatalf("archives = %d, want 4", len(first.Archives))
+	if len(first.Archives) != 5 {
+		t.Fatalf("archives = %d, want 5", len(first.Archives))
 	}
 	for index, asset := range first.Archives {
 		if asset.Name != second.Archives[index].Name || !bytes.Equal(asset.Bytes, second.Archives[index].Bytes) {
 			t.Fatalf("archive %q changed across two packs", asset.Name)
+		}
+		if asset.Name == "acr-windows-amd64.zip" {
+			continue
 		}
 		if !bytes.Equal(gzipPayload(t, asset.Bytes), gzipPayload(t, second.Archives[index].Bytes)) {
 			t.Fatalf("tar stream for %q changed across two packs", asset.Name)
@@ -56,8 +59,8 @@ func TestHostileChecksumsManifestShapeAndEncoding(t *testing.T) {
 		t.Fatal("checksums.txt is not the canonical sorted digest of the packed archives")
 	}
 	lines := strings.Split(strings.TrimSuffix(string(manifest), "\n"), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("checksums lines = %d, want 4", len(lines))
+	if len(lines) != 5 {
+		t.Fatalf("checksums lines = %d, want 5", len(lines))
 	}
 	previous := ""
 	seen := map[string]string{}
@@ -82,12 +85,12 @@ func TestHostileChecksumsManifestShapeAndEncoding(t *testing.T) {
 		seen[name] = digest
 		previous = name
 	}
-	if len(seen) != 4 {
+	if len(seen) != 5 {
 		t.Fatalf("checksum filenames = %#v", seen)
 	}
 
 	digests, err := ParseArchiveDigests(manifest)
-	if err != nil || len(digests) != 4 {
+	if err != nil || len(digests) != 5 {
 		t.Fatalf("ParseArchiveDigests() = %#v, %v", digests, err)
 	}
 	uppercase := bytes.ToUpper(manifest[:64])
@@ -124,9 +127,10 @@ func TestHostileReleaseAssetNaming(t *testing.T) {
 		"acr-darwin-arm64.tar.gz",
 		"acr-linux-amd64.tar.gz",
 		"acr-linux-arm64.tar.gz",
+		"acr-windows-amd64.zip",
 	}
 	if len(bundle.Archives) != len(want) {
-		t.Fatalf("archives = %d, want 4", len(bundle.Archives))
+		t.Fatalf("archives = %d, want 5", len(bundle.Archives))
 	}
 	checksumLines := strings.Split(strings.TrimSuffix(string(bundle.Checksums.Bytes), "\n"), "\n")
 	digests := map[string]struct{}{}
@@ -134,14 +138,16 @@ func TestHostileReleaseAssetNaming(t *testing.T) {
 		if asset.Name != want[index] {
 			t.Fatalf("archive %d name = %q, want %q", index, asset.Name, want[index])
 		}
-		for _, forbidden := range []string{"windows", "x86_64", "aarch64", "macos"} {
+		for _, forbidden := range []string{"windows-arm64", "x86_64", "aarch64", "macos"} {
 			if strings.Contains(asset.Name, forbidden) {
 				t.Fatalf("archive name %q contains %q", asset.Name, forbidden)
 			}
 		}
-		names := hostileTarNames(t, asset.Bytes)
-		if strings.Join(names, ",") != "LICENSE,acr" {
-			t.Fatalf("archive %q entries = %q, want LICENSE,acr", asset.Name, names)
+		if asset.Name != "acr-windows-amd64.zip" {
+			names := hostileTarNames(t, asset.Bytes)
+			if strings.Join(names, ",") != "LICENSE,acr" {
+				t.Fatalf("archive %q entries = %q, want LICENSE,acr", asset.Name, names)
+			}
 		}
 		lineDigest := strings.Fields(checksumLines[index])[0]
 		if _, duplicate := digests[lineDigest]; duplicate {
@@ -150,7 +156,7 @@ func TestHostileReleaseAssetNaming(t *testing.T) {
 		digests[lineDigest] = struct{}{}
 	}
 
-	windows := []Binary{{Target: Target{GOOS: "windows", GOARCH: "amd64"}, Bytes: []byte("windows")}}
+	windows := []Binary{{Target: Target{GOOS: "windows", GOARCH: "arm64"}, Bytes: []byte("windows")}}
 	if _, err := Pack(append(fixtureBinaries(), windows...), []byte("license\n")); err == nil || !strings.Contains(err.Error(), "windows") {
 		t.Fatalf("Pack() windows error = %v", err)
 	}
@@ -265,6 +271,12 @@ func TestHostileFormulaPinsPublishedChecksums(t *testing.T) {
 	}
 	source := string(formula)
 	for _, digest := range digests {
+		if digest.Target.GOOS == "windows" {
+			if strings.Contains(source, digest.SHA256) {
+				t.Error("formula uses the Windows archive digest")
+			}
+			continue
+		}
 		url := "https://github.com/jbaruch/agentic-context-registry/releases/download/v1.2.3/" + digest.Target.Name()
 		if !strings.Contains(source, url) {
 			t.Errorf("formula omits pinned URL %s", url)
@@ -297,7 +309,13 @@ func TestHostileReleaseWorkflowContract(t *testing.T) {
 			Needs       any            `yaml:"needs"`
 			Permissions map[string]any `yaml:"permissions"`
 			Strategy    struct {
-				Matrix any `yaml:"matrix"`
+				Matrix struct {
+					Include []struct {
+						Runner string `yaml:"runner"`
+						GOOS   string `yaml:"goos"`
+						GOARCH string `yaml:"goarch"`
+					} `yaml:"include"`
+				} `yaml:"matrix"`
 			} `yaml:"strategy"`
 		} `yaml:"jobs"`
 	}
@@ -320,6 +338,18 @@ func TestHostileReleaseWorkflowContract(t *testing.T) {
 	}
 	if len(workflow.Permissions) != 0 || workflow.Concurrency.CancelInProgress {
 		t.Fatalf("workflow root permissions/concurrency = %#v", workflow)
+	}
+	var windows int
+	for _, target := range workflow.Jobs["verify"].Strategy.Matrix.Include {
+		if target.GOOS == "windows" {
+			windows++
+			if target.Runner != "windows-2025" || target.GOARCH != "amd64" {
+				t.Errorf("unexpected native Windows verification target: %+v", target)
+			}
+		}
+	}
+	if windows != 1 {
+		t.Errorf("native Windows verification matrix has %d rows, want one", windows)
 	}
 	releaseJob := workflow.Jobs["release"]
 	if releaseJob.Permissions["contents"] != "write" || releaseJob.Permissions["id-token"] != "write" || releaseJob.Permissions["attestations"] != "write" {

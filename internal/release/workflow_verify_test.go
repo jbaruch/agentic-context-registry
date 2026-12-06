@@ -43,12 +43,12 @@ func TestReleaseWorkflowVerifyStepAcceptsAnEquivalentPropertyExpression(t *testi
 }
 
 // assertVerifyStepPairsTargetsWithDocuments requires the verification script to
-// accept each target's own document and refuse all three others — the pairing
+// accept each Unix target's own document and refuse other targets — the pairing
 // #41 exists for.
 func assertVerifyStepPairsTargetsWithDocuments(t *testing.T, script string) {
 	t.Helper()
 
-	for _, target := range Targets() {
+	for _, target := range unixTargets() {
 		for _, other := range Targets() {
 			target, other := target, other
 			t.Run(fmt.Sprintf("%s-%s/verifies-%s-%s", other.GOOS, other.GOARCH, target.GOOS, target.GOARCH), func(t *testing.T) {
@@ -198,7 +198,7 @@ func assertVerifyStepExecutedTheArchive(t *testing.T, assets verifyStepAssets) {
 	}
 }
 
-// verifyStepFixture describes one release-assets directory: the four archives
+// verifyStepFixture describes one release-assets directory: the archives
 // the pack step produces, their checksum manifest, and the document under test.
 type verifyStepFixture struct {
 	// document is filed under the verified target's SBOM name, which is the only

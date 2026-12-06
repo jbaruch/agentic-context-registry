@@ -152,7 +152,7 @@ func TestRunPackAndFormula(t *testing.T) {
 	if err := os.MkdirAll(input, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"acr-darwin-amd64", "acr-darwin-arm64", "acr-linux-amd64", "acr-linux-arm64"} {
+	for _, name := range []string{"acr-darwin-amd64", "acr-darwin-arm64", "acr-linux-amd64", "acr-linux-arm64", "acr-windows-amd64"} {
 		if err := os.WriteFile(filepath.Join(input, name), []byte(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -170,6 +170,18 @@ func TestRunPackAndFormula(t *testing.T) {
 		t.Fatalf("run(pack) stdout = %q, stderr = %q", stdout.String(), stderr.String())
 	}
 
+	archive := filepath.Join(assets, "acr-windows-amd64.zip")
+	exe := filepath.Join(root, "acr.exe")
+	args := []string{"verify-archive", "--path", archive, "--checksums", filepath.Join(assets, "checksums.txt"), "--executable", exe}
+	stdout.Reset()
+	if exit := run(context.Background(), &stdout, &stderr, args, rejectingRemote{}); exit != 0 {
+		t.Fatalf("run(verify-archive) exit = %d, stderr = %q", exit, stderr.String())
+	}
+	binary, err := os.ReadFile(exe)
+	if err != nil || string(binary) != "acr-windows-amd64" {
+		t.Fatalf("extracted executable = %q, err = %v", binary, err)
+	}
+
 	formula := filepath.Join(root, "Formula", "acr.rb")
 	stdout.Reset()
 	if exit := run(context.Background(), &stdout, &stderr, []string{"formula", "--version", "1.2.3", "--checksums", filepath.Join(assets, "checksums.txt"), "--output", formula}, rejectingRemote{}); exit != 0 {
@@ -179,8 +191,31 @@ func TestRunPackAndFormula(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), `version "1.2.3"`) || !strings.Contains(string(contents), "acr-linux-arm64.tar.gz") {
+	if !strings.Contains(string(contents), `version "1.2.3"`) || !strings.Contains(string(contents), "acr-linux-arm64.tar.gz") || strings.Contains(string(contents), "windows") {
 		t.Fatalf("formula =\n%s", contents)
+	}
+}
+
+func TestRunVerifyArchiveDoesNotExtractOnChecksumMismatch(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	archive := filepath.Join(root, "acr-windows-amd64.zip")
+	manifest := filepath.Join(root, "checksums.txt")
+	exe := filepath.Join(root, "acr.exe")
+	if err := os.WriteFile(archive, []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte(strings.Repeat("0", 64)+"  acr-windows-amd64.zip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"verify-archive", "--path", archive, "--checksums", manifest, "--executable", exe}
+	if exit := run(context.Background(), &stdout, &stderr, args, rejectingRemote{}); exit == 0 || !strings.Contains(stderr.String(), "SHA-256") || stdout.Len() != 0 {
+		t.Fatalf("run(verify-archive) exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(exe); !os.IsNotExist(err) {
+		t.Fatalf("unexpected executable after checksum failure: %v", err)
 	}
 }
 
@@ -216,7 +251,7 @@ func TestRunVerifySBOMRejectsMismatchedPath(t *testing.T) {
 	}
 }
 
-func TestLoadAssetsRequiresTenCLIFiles(t *testing.T) {
+func TestLoadAssetsRequiresTwelveCLIFiles(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -224,8 +259,8 @@ func TestLoadAssetsRequiresTenCLIFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := loadAssets(dir)
-	if err == nil || !strings.Contains(err.Error(), "acr-darwin-amd64.cdx.json") || !strings.Contains(err.Error(), "10") {
-		t.Fatalf("loadAssets() error = %v, want missing SBOM and 10-asset contract", err)
+	if err == nil || !strings.Contains(err.Error(), "acr-darwin-amd64.cdx.json") || !strings.Contains(err.Error(), "12") {
+		t.Fatalf("loadAssets() error = %v, want missing SBOM and 12-asset contract", err)
 	}
 }
 

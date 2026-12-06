@@ -20,12 +20,15 @@ func RenderFormula(version string, digests []ArchiveDigest) ([]byte, error) {
 	if !releaseVersionPattern.MatchString(version) {
 		return nil, fmt.Errorf("render Homebrew formula: version %q is not canonical MAJOR.MINOR.PATCH; use the stable release version without v", version)
 	}
-	want := make(map[Target]struct{}, len(Targets()))
-	for _, target := range Targets() {
+	want := make(map[Target]struct{}, len(unixTargets()))
+	for _, target := range unixTargets() {
 		want[target] = struct{}{}
 	}
 	values := make(map[Target]string, len(digests))
 	for _, digest := range digests {
+		if digest.Target.Name() == windowsArchiveName {
+			continue
+		}
 		if _, supported := want[digest.Target]; !supported {
 			return nil, fmt.Errorf("render Homebrew formula: target %s/%s is not supported", digest.Target.GOOS, digest.Target.GOARCH)
 		}
@@ -38,7 +41,7 @@ func RenderFormula(version string, digests []ArchiveDigest) ([]byte, error) {
 		}
 		values[digest.Target] = digest.SHA256
 	}
-	for _, target := range Targets() {
+	for _, target := range unixTargets() {
 		if _, exists := values[target]; !exists {
 			return nil, fmt.Errorf("render Homebrew formula: missing SHA-256 for %s/%s; render only after every archive is published", target.GOOS, target.GOARCH)
 		}
