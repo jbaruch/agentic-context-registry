@@ -1,0 +1,12 @@
+schemaVersion: 2
+name: example/windows-hook
+version: 1.0.0
+source:
+  repository: https://github.com/example/windows-hook
+os: [windows]
+artifacts:
+  hooks:
+    - id: windows-gate
+      event: pre-tool-use
+      path: hooks/gate.ps1
+      args: ["two words", "~/literal", "#literal", "$env:TEMP"]

@@ -32,6 +32,9 @@ var hookTranslator string
 // HookTranslator returns the co-shipped canonical-to-native command hook translator.
 func HookTranslator() []byte { return translatorBytes("") }
 
+// WindowsHookTranslator renders the same canonical translator with a Windows supervisor.
+func WindowsHookTranslator() []byte { return translatorBytes("windows") }
+
 // AntigravityHookTranslator adds native schema translation to the shared supervisor.
 func AntigravityHookTranslator() []byte { return translatorBytes("antigravity") }
 
@@ -42,6 +45,7 @@ func GrokHookTranslator() []byte { return translatorBytes("grok") }
 func translatorBytes(agent string) []byte {
 	var rendered strings.Builder
 	var section string
+	var unixOnly bool
 	for line := range strings.SplitAfterSeq(hookTranslator, "\n") {
 		switch line {
 		case "# acr:antigravity\n":
@@ -52,10 +56,23 @@ func translatorBytes(agent string) []byte {
 			section = "strict-json"
 		case "# acr:base\n":
 			section = "base"
+		case "# acr:windows\n":
+			section = "windows"
+		case "# acr:unix\n":
+			unixOnly = true
+		case "# acr:unix-end\n":
+			unixOnly = false
 		case "# acr:end\n":
 			section = ""
 		default:
-			if legacy, ok := strings.CutPrefix(line, "# acr:legacy "); ok {
+			if unixOnly && agent == "windows" {
+				continue
+			}
+			if unix, ok := strings.CutPrefix(line, "# acr:unix-line "); ok {
+				if agent != "windows" {
+					rendered.WriteString(unix)
+				}
+			} else if legacy, ok := strings.CutPrefix(line, "# acr:legacy "); ok {
 				if agent != "antigravity" {
 					rendered.WriteString(legacy)
 				}
@@ -63,7 +80,9 @@ func translatorBytes(agent string) []byte {
 				if agent == "grok" {
 					rendered.WriteString(grok)
 				}
-			} else if section == "" || section == agent || section == "strict-json" && agent != "" || section == "base" && agent == "" {
+			} else if section == "" || section == agent ||
+				section == "strict-json" && (agent == "antigravity" || agent == "grok") ||
+				section == "base" && (agent == "" || agent == "windows") {
 				rendered.WriteString(line)
 			}
 		}
@@ -77,6 +96,13 @@ const HookTranslatorBasename = "acr-hook.py"
 var HookTranslatorOwner = OwnerRef{
 	Source: "github:jbaruch/agentic-context-registry", ArtifactID: "hook-translator",
 	SourcePath: "internal/adapter/acr-hook.py", Kind: ArtifactHook,
+}
+
+const WindowsHookTranslatorBasename = "acr-hook-windows.py"
+
+var WindowsHookTranslatorOwner = OwnerRef{
+	Source: HookTranslatorOwner.Source, ArtifactID: "hook-translator-windows",
+	SourcePath: HookTranslatorOwner.SourcePath, Kind: ArtifactHook,
 }
 
 // HookFailureCommand protects native gates even when Python cannot start.

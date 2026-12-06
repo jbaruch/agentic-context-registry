@@ -294,7 +294,30 @@ jobs:
           }
           # pwsh's Actions wrapper otherwise propagates the intentionally nonzero native exit.
           exit 0
-      - name: Run focused native project, transaction, and Git tests
+      - name: Set up native hook Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # Review this pin monthly alongside the GitHub Actions pins.
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Verify native hook interpreters
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = (Get-Command python.exe -CommandType Application -TotalCount 1).Source
+          & $python -I -c 'import sys; print(sys.version); sys.exit(sys.version_info < (3, 9))'
+
+          # Use the same system Windows PowerShell as the fixtures. Report its policy without changing it.
+          $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $windowsPowerShell -NoProfile -NonInteractive -Command '
+            if ($PSVersionTable.PSEdition -ne ''Desktop'' -or $PSVersionTable.PSVersion.Major -ne 5 -or
+                $PSVersionTable.PSVersion.Minor -ne 1 -or -not [Environment]::Is64BitProcess) {
+              throw ''Expected 64-bit Windows PowerShell 5.1.''
+            }
+            $PSVersionTable.PSVersion
+            Get-ExecutionPolicy -List
+          '
+      - name: Run focused native project, transaction, Git, and hook tests
         shell: pwsh
         run: |
           # A -run filter matching no tests can exit zero. Require actual passes and reject skips.
@@ -312,12 +335,15 @@ jobs:
             'TestWindowsNativeRealizationRemovalRollback'
             'TestWindowsNativeCodexProjectRoundTrip'
             'TestWindowsNativeCodexProjectRefusals'
+            'TestWindowsNativeCodexHookProjectRoundTrip'
+            'TestWindowsPowerShellHookFixture'
+            'TestWindowsCodexPreToolUse'
           )
           $selector = '^(' + ($required -join '|') + ')$'
           $passed = @{}
           $skipped = @()
           $PSNativeCommandUseErrorActionPreference = $false
-          go test -count=1 -json -timeout=10m -run $selector ./internal/realize ./cmd/acr | ForEach-Object {
+          go test -count=1 -json -timeout=10m -run $selector ./internal/realize ./cmd/acr ./internal/adapter/codex | ForEach-Object {
             $event = $_ | ConvertFrom-Json
             if ($event.Output) { Write-Host -NoNewline $event.Output }
             if ($event.Action -eq 'skip') { $skipped += $event.Test }

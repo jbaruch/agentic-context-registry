@@ -543,6 +543,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if err := dependency.CheckWindowsCodexTarget(intents[i].Path, intents[i].Owner, intents[i].Entries); err != nil {
 				return Result{}, err
 			}
+			// The admitted hook files are opened by PowerShell or Python,
+			// not executed as native binaries. Keep their Unix modes on Unix.
+			if intents[i].Mode == 0o755 && strings.HasPrefix(intents[i].Path, ".codex/hooks/") {
+				intents[i].Mode = 0o644
+			}
 			intents[i].Mode = realize.NativeDataMode(intents[i].Mode)
 		}
 	}

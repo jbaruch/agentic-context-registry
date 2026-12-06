@@ -9,15 +9,22 @@ Preservation-safe Markdown and structured-configuration compilation is implement
 On Windows AMD64, use Git for Windows and a standalone checkout on a fixed
 local NTFS volume. Start with an existing `agents.yaml` that selects only
 `codex` and sets `freshness: none`. Leave shared skills and tracked realization
-off. Install an explicit remote GitHub package containing only rules and
-compatible with Windows. Then use `acr check` to see pending realization work,
+off. Install an explicit remote GitHub package compatible with Windows. This
+subset accepts rules and, for v2 packages explicitly listing `windows`, Codex
+`pre-tool-use` hooks with `.ps1` paths. Then use `acr check` to see pending realization work,
 `acr realize` to apply it, and `acr uninstall SOURCE` to remove its ownership.
 Uninstall leaves unrelated instructions and Codex configuration in place.
 Ordinary writable data uses the native Windows file mode. ACR refuses metadata
 it cannot preserve.
 
+Realization registers the hook in Codex configuration and writes its script
+and translators. Hook execution requires a PowerShell-backed, trusted Codex
+session. The native lifecycle and enforcement fixtures do not launch Codex.
+WSL is a Linux target. It uses direct-exec hooks from Linux-compatible
+packages, not the Windows override.
+
 These commands do not enable setup, update, reconciliation, linked worktrees,
-local or vendor sources, skills, scripts, or hooks. Native mutations leave a
+local or vendor sources, skills, standalone scripts, or other hook types. Native mutations leave a
 stable claim file under `.git` and use the existing transaction journal.
 Windows removal stages the original file in the v6 journal so a failed
 mutation can restore its identity and ACL. If a previous process left a pending

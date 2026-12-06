@@ -467,8 +467,8 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 	if !slices.Contains(verifyNeeds, any("test-windows-native")) {
 		t.Fatal("native Windows must be required by verify")
 	}
-	if len(job.Steps) != 7 {
-		t.Fatalf("native Windows has %d steps, want checkout, Go setup, prerequisite proof, build, version, refusal and tests", len(job.Steps))
+	if len(job.Steps) != 9 {
+		t.Fatalf("native Windows has %d steps, want checkout, Go setup, prerequisite proof, build, version, refusal, Python setup, interpreter proof and tests", len(job.Steps))
 	}
 	for _, step := range job.Steps {
 		if step.If != "" || step.Continue || len(step.Env) != 0 {
@@ -482,18 +482,25 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 	if step := job.Steps[1]; !strings.HasPrefix(step.Uses, "actions/setup-go@") || step.With["go-version-file"] != "go.mod" {
 		t.Errorf("native Windows must set up Go from go.mod, got %q %v", step.Uses, step.With)
 	}
-	for i, contract := range [][]string{
-		{
+	if step := job.Steps[6]; !strings.HasPrefix(step.Uses, "actions/setup-python@") ||
+		step.With["python-version"] != "3.13.17" || step.With["architecture"] != "x64" {
+		t.Errorf("native Windows must set up pinned x64 Python, got %q %v", step.Uses, step.With)
+	}
+	for _, contract := range []struct {
+		index    int
+		required []string
+	}{
+		{2, []string{
 			"go env -json GOHOSTOS GOHOSTARCH GOOS GOARCH", "$hostArch -ne 'X64'", "$processArch -ne 'X64'",
 			"$platform.GOHOSTOS -ne 'windows'", "$platform.GOHOSTARCH -ne 'amd64'",
 			"$platform.GOOS -ne 'windows'", "$platform.GOARCH -ne 'amd64'",
 			"$git = (Get-Command git -CommandType Application -TotalCount 1).Source", "'git.exe'", `\.windows\.`,
 			"Get-Volume -FilePath", "-ne [IO.DriveType]::Fixed", "-ne 'NTFS'", "$env:GITHUB_ENV", "TMP=", "TEMP=",
-		},
-		{`go build -trimpath -o "$env:RUNNER_TEMP/acr.exe" ./cmd/acr`},
-		{`& "$env:RUNNER_TEMP/acr.exe" version`},
-		{
-			`git.exe -C $project.FullName init`, `$env:ACR_STATE_HOME =`,
+		}},
+		{3, []string{`go build -trimpath -o "$env:RUNNER_TEMP/acr.exe" ./cmd/acr`}},
+		{4, []string{`& "$env:RUNNER_TEMP/acr.exe" version`}},
+		{5, []string{
+			`git.exe -C $project.FullName init`, `'schemaVersion: 2', 'agents: [cursor]', 'freshness: none'`, `$env:ACR_STATE_HOME =`,
 			`Get-Item -LiteralPath $fixture.FullName`, `Get-ChildItem -LiteralPath $fixture.FullName -Force -Recurse`,
 			`$_.Refresh()`, `$_.LastWriteTimeUtc.Ticks`, `$_.Attributes`, `Get-FileHash -LiteralPath $_.FullName`,
 			`[IO.Directory]::SetLastWriteTimeUtc($_.FullName, $seed)`, `[IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)`,
@@ -501,22 +508,35 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 			`$stderr = Join-Path $env:RUNNER_TEMP`,
 			`$null -ne $stdout`, `Get-Content -LiteralPath $stderr -Raw`,
 			`ConvertFrom-Json -NoEnumerate`, `Compare-Object`, `$exitCode -ne 1`, `-ne 'not_implemented'`,
-		},
-		{
-			`go test -count=1 -json`, `-run $selector ./internal/realize`,
+		}},
+		{7, []string{
+			`$PSNativeCommandUseErrorActionPreference = $true`,
+			`$python = (Get-Command python.exe -CommandType Application -TotalCount 1).Source`,
+			`& $python -I -c 'import sys; print(sys.version); sys.exit(sys.version_info < (3, 9))'`,
+			`$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'`,
+			`& $windowsPowerShell -NoProfile -NonInteractive -Command`,
+			`$PSVersionTable.PSEdition -ne ''Desktop''`, `$PSVersionTable.PSVersion.Major -ne 5`,
+			`$PSVersionTable.PSVersion.Minor -ne 1`, `-not [Environment]::Is64BitProcess`, `Get-ExecutionPolicy -List`,
+		}},
+		{8, []string{
+			`go test -count=1 -json`, `-run $selector ./internal/realize ./cmd/acr ./internal/adapter/codex`,
 			`TestWindowsTransactionRefusesPathsBeforeClaim`, `TestWindowsNativeJunctionRefusal`,
 			`TestWindowsDirectoryFlushHandleValidation`, `TestWindowsNativePrivateJournalAndGeneration`,
 			`TestWindowsNativeSharingViolationRollsBack`, `TestWindowsNativeRemovalRollbackKeepsOriginalObject`,
 			`TestWindowsNativeReadOnlyRefusal`, `TestWindowsNativeNestedDirectoryRollback`,
 			`TestWindowsNativeSharedTransaction`, `TestWindowsNativeGitDrainAfterLeaderExit`,
-			`$LASTEXITCODE -ne 0`, `$event.Action -eq 'skip'`, `-not $passed.ContainsKey($test)`,
-		},
+			`'TestWindowsNativeRealizationRemovalRollback'`, `'TestWindowsNativeCodexProjectRoundTrip'`,
+			`'TestWindowsNativeCodexProjectRefusals'`, `'TestWindowsNativeCodexHookProjectRoundTrip'`,
+			`'TestWindowsPowerShellHookFixture'`, `'TestWindowsCodexPreToolUse'`,
+			`$selector = '^(' + ($required -join '|') + ')$'`, `foreach ($test in $required)`,
+			`$LASTEXITCODE -ne 0`, `$event.Action -eq 'skip'`, `if ($skipped.Count) { throw`, `-not $passed.ContainsKey($test)`,
+		}},
 	} {
-		step := job.Steps[i+2]
+		step := job.Steps[contract.index]
 		if step.Shell != "pwsh" || step.Uses != "" || len(step.Env) != 0 {
 			t.Errorf("native Windows step %q must run directly in PowerShell without environment overrides", step.Name)
 		}
-		for _, required := range contract {
+		for _, required := range contract.required {
 			if !strings.Contains(step.Run, required) {
 				t.Errorf("native Windows step %q is missing %q", step.Name, required)
 			}
