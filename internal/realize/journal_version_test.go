@@ -12,6 +12,47 @@ import (
 	"testing"
 )
 
+func TestJournalCreatedDirectoryIdentityRoundTrip(t *testing.T) {
+	const id = "directory-identity"
+	directory := journalDirectory{Path: ".codex/skills/nested", Device: 0, Inode: 34}
+	encoded, err := marshalJournal(journalManifest{
+		SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{},
+		Directories: []journalDirectory{directory},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := decodeJournal(id, id, encoded, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Directories) != 1 || manifest.Directories[0] != directory {
+		t.Fatalf("round-tripped directory = %+v, want %+v", manifest.Directories, directory)
+	}
+}
+
+func TestJournalRejectsInvalidCreatedDirectoryIdentity(t *testing.T) {
+	const id = "directory-identity"
+	const noIdentity = "has no filesystem identity"
+	for _, fixture := range []struct{ name, fields, want string }{
+		{"missing device", `"inode":34`, noIdentity},
+		{"null device", `"device":null,"inode":34`, noIdentity},
+		{"missing inode", `"device":0`, noIdentity},
+		{"null inode", `"device":0,"inode":null`, noIdentity},
+		{"zero inode", `"device":12,"inode":0`, noIdentity},
+		{"unknown field", `"device":0,"inode":34,"extra":false`, `unknown field "extra"`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			encoded := `{"schemaVersion":1,"id":"` + id + `","entries":[],"directories":[{"path":".codex/skills/nested",` + fixture.fields + `}]}`
+			_, err := decodeJournal(id, id, []byte(encoded), nil)
+			var conflict *RecoveryConflictError
+			if !errors.As(err, &conflict) || !strings.Contains(conflict.Detail, fixture.want) {
+				t.Fatalf("decodeJournal error = %v, want recovery conflict containing %q", err, fixture.want)
+			}
+		})
+	}
+}
+
 func TestVersionTwoJournalStillRecovers(t *testing.T) {
 	project := t.TempDir()
 	const vendor = ".agents/vendor/zeta/alpha"

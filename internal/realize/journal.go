@@ -179,6 +179,30 @@ type journalDirectory struct {
 	Inode        uint64 `json:"inode"`
 }
 
+// A Windows volume serial can be zero. The inode must still identify an object.
+func (directory journalDirectory) hasFilesystemIdentity() bool { return directory.Inode != 0 }
+
+func (directory *journalDirectory) UnmarshalJSON(data []byte) error {
+	type fields journalDirectory
+	var next fields
+	wire := struct {
+		*fields
+		Device *uint64 `json:"device"`
+		Inode  *uint64 `json:"inode"`
+	}{fields: &next}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	if wire.Device == nil || wire.Inode == nil {
+		return fmt.Errorf("journal created directory %q has no filesystem identity", next.Path)
+	}
+	next.Device, next.Inode = *wire.Device, *wire.Inode
+	*directory = journalDirectory(next)
+	return nil
+}
+
 // Windows removals retain the original NTFS object. A rename can change the
 // generation timestamps, so only its volume, file ID and owner/group/DACL
 // are recorded here in addition to the existing before-content and mode.
@@ -1793,18 +1817,19 @@ func recordCreatedDirectories(journalRoot *os.Root, id string, mutation prepared
 	}
 	for _, directory := range created {
 		device, inode, ok := filesystemIdentity(directory.info)
-		if !ok {
-			return fmt.Errorf("cannot identify created directory %q", directory.path)
-		}
 		logical := directory.path
 		if mutation.operation.GitExclusion {
 			logical = mutation.operation.Path + ":parent:" + directory.path
 		}
-		manifest.Directories = append(manifest.Directories, journalDirectory{
+		record := journalDirectory{
 			Path: logical, GitExclusion: mutation.operation.GitExclusion,
 			PhysicalRoot: mutation.operation.physicalRoot, PhysicalPath: directory.path,
 			Device: device, Inode: inode,
-		})
+		}
+		if !ok || !record.hasFilesystemIdentity() {
+			return fmt.Errorf("cannot identify created directory %q", directory.path)
+		}
+		manifest.Directories = append(manifest.Directories, record)
 	}
 	sort.Slice(manifest.Directories, func(i, j int) bool { return manifest.Directories[i].Path < manifest.Directories[j].Path })
 	return writeRootJournal(journalRoot, manifest)
@@ -2073,7 +2098,7 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		if directory.Path == "" || (!directory.GitExclusion && ValidateRealizationDirectoryPath(directory.Path) != nil && !isVendorPromotionParent(directory.Path, manifest.Entries)) {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal contains invalid created directory %q", directory.Path)}
 		}
-		if directory.Device == 0 || directory.Inode == 0 {
+		if !directory.hasFilesystemIdentity() {
 			return journalManifest{}, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("journal created directory %q has no filesystem identity", directory.Path)}
 		}
 	}
