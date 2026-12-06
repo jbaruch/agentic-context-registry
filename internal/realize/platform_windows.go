@@ -195,7 +195,12 @@ func validateNativePath(name string) error {
 		if name == "." {
 			return nil
 		}
-		if !filepath.IsLocal(component) || strings.ContainsAny(component, `<>:"\|?*`) || strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
+		// Windows can allow extensions on DOS device names. Transactions
+		// still reject those names, so check the stem as well.
+		stem, _, _ := strings.Cut(component, ".")
+		stem = strings.TrimRight(stem, " ")
+		if !filepath.IsLocal(component) || strings.ContainsAny(component, `<>:"\|?*`) || strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") ||
+			(stem != "" && !filepath.IsLocal(stem)) {
 			return fmt.Errorf("Windows transaction path %q contains an unsupported component %q", name, component)
 		}
 	}
