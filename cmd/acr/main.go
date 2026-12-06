@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"syscall"
 
@@ -48,6 +49,11 @@ func runWith(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer
 func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer, args []string, freshnessOptions []freshnessapp.Option, versionOptions []versioncheck.Option) int {
 	info, _ := debug.ReadBuildInfo()
 	build := buildinfo.Resolve(version, commit, info)
+	if runtime.GOOS == "windows" {
+		// The Windows build does not admit project commands yet. Keep them
+		// out of both the application and the optional version state store.
+		return cli.New(stdout, stderr, nil, build).Run(context.Background(), args)
+	}
 	var check *versioncheck.Checker
 	eligible := false
 	if len(args) == 0 || args[0] != string(cli.CommandVerify) {

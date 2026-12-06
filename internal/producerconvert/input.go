@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -78,7 +77,7 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 			break
 		}
 	}
-	f, err := dir.OpenFile(filepath.Base(canonical), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openProducerFileNoFollow(dir, filepath.Base(canonical))
 	if err != nil {
 		return invalid(regular)
 	}

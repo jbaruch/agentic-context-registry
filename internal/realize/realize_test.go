@@ -1661,6 +1661,11 @@ func assertReviewablePlan(t *testing.T, plan Plan, body string) {
 
 func treeSnapshot(t *testing.T, root string) map[string]treeEntry {
 	t.Helper()
+	return treeSnapshotWithMetadataOnlyFile(t, root, "")
+}
+
+func treeSnapshotWithMetadataOnlyFile(t *testing.T, root, metadataOnlyPath string) map[string]treeEntry {
+	t.Helper()
 	snapshot := map[string]treeEntry{}
 	err := filepath.WalkDir(root, func(filename string, entry os.DirEntry, err error) error {
 		if err != nil {
@@ -1670,6 +1675,7 @@ func treeSnapshot(t *testing.T, root string) map[string]treeEntry {
 		if err != nil {
 			return err
 		}
+		relative = filepath.ToSlash(relative)
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -1678,12 +1684,12 @@ func treeSnapshot(t *testing.T, root string) map[string]treeEntry {
 		switch {
 		case entry.Type()&os.ModeSymlink != 0:
 			value.content, err = os.Readlink(filename)
-		case info.Mode().IsRegular():
+		case info.Mode().IsRegular() && relative != metadataOnlyPath:
 			var data []byte
 			data, err = os.ReadFile(filename)
 			value.content = string(data)
 		}
-		snapshot[filepath.ToSlash(relative)] = value
+		snapshot[relative] = value
 		return err
 	})
 	if err != nil {

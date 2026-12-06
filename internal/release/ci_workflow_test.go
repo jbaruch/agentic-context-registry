@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +31,7 @@ func ciWorkflow(t *testing.T) []byte {
 type workflowStepSpec struct {
 	Name     string            `yaml:"name"`
 	Uses     string            `yaml:"uses"`
+	With     map[string]any    `yaml:"with"`
 	Env      map[string]string `yaml:"env"`
 	Run      string            `yaml:"run"`
 	Shell    string            `yaml:"shell"`
@@ -45,6 +47,8 @@ type workflowJobs struct {
 		If          string             `yaml:"if"`
 		RunsOn      string             `yaml:"runs-on"`
 		Permissions any                `yaml:"permissions"`
+		Env         map[string]string  `yaml:"env"`
+		Continue    bool               `yaml:"continue-on-error"`
 		Needs       any                `yaml:"needs"`
 		Steps       []workflowStepSpec `yaml:"steps"`
 	} `yaml:"jobs"`
@@ -449,6 +453,87 @@ func TestCIWorkflowActionsPinned(t *testing.T) {
 	t.Parallel()
 
 	assertWorkflowActionsPinned(t, string(ciWorkflow(t)))
+}
+
+func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
+	t.Parallel()
+	jobs := parseWorkflowJobs(t, ciWorkflow(t), "checks.yml").Jobs
+	job, exists := jobs["test-windows-native"]
+	if !exists || job.RunsOn != "windows-2025" || job.Needs != "quality" ||
+		job.If != "" || job.Continue || job.Permissions != nil || len(job.Env) != 0 {
+		t.Fatal("native Windows must be an unconditional windows-2025 job after quality with inherited permissions and no environment overrides")
+	}
+	verifyNeeds, _ := jobs["verify"].Needs.([]any)
+	if !slices.Contains(verifyNeeds, any("test-windows-native")) {
+		t.Fatal("native Windows must be required by verify")
+	}
+	if len(job.Steps) != 7 {
+		t.Fatalf("native Windows has %d steps, want checkout, Go setup, prerequisite proof, build, version, refusal and tests", len(job.Steps))
+	}
+	for _, step := range job.Steps {
+		if step.If != "" || step.Continue || len(step.Env) != 0 {
+			t.Errorf("native Windows step %q must not be conditional, allowed to fail or override the environment", step.Name)
+		}
+	}
+	if step := job.Steps[0]; !strings.HasPrefix(step.Uses, "actions/checkout@") ||
+		step.With["ref"] != "${{ github.event.pull_request.head.sha || github.sha }}" {
+		t.Errorf("native Windows must check out the exact candidate revision, got %q %v", step.Uses, step.With)
+	}
+	if step := job.Steps[1]; !strings.HasPrefix(step.Uses, "actions/setup-go@") || step.With["go-version-file"] != "go.mod" {
+		t.Errorf("native Windows must set up Go from go.mod, got %q %v", step.Uses, step.With)
+	}
+	for i, contract := range [][]string{
+		{
+			"go env -json GOHOSTOS GOHOSTARCH GOOS GOARCH", "$hostArch -ne 'X64'", "$processArch -ne 'X64'",
+			"$platform.GOHOSTOS -ne 'windows'", "$platform.GOHOSTARCH -ne 'amd64'",
+			"$platform.GOOS -ne 'windows'", "$platform.GOARCH -ne 'amd64'",
+			"$git = (Get-Command git -CommandType Application -TotalCount 1).Source", "'git.exe'", `\.windows\.`,
+			"Get-Volume -FilePath", "-ne [IO.DriveType]::Fixed", "-ne 'NTFS'", "$env:GITHUB_ENV", "TMP=", "TEMP=",
+		},
+		{`go build -trimpath -o "$env:RUNNER_TEMP/acr.exe" ./cmd/acr`},
+		{`& "$env:RUNNER_TEMP/acr.exe" version`},
+		{
+			`git.exe -C $project.FullName init`, `$env:ACR_STATE_HOME =`,
+			`Get-Item -LiteralPath $fixture.FullName`, `Get-ChildItem -LiteralPath $fixture.FullName -Force -Recurse`,
+			`$_.Refresh()`, `$_.LastWriteTimeUtc.Ticks`, `$_.Attributes`, `Get-FileHash -LiteralPath $_.FullName`,
+			`[IO.Directory]::SetLastWriteTimeUtc($_.FullName, $seed)`, `[IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)`,
+			`$ticks -ne $expectedDirectoryTicks`, `[StringComparer]::Ordinal`, `[StringComparison]::Ordinal`,
+			`$stderr = Join-Path $env:RUNNER_TEMP`,
+			`$null -ne $stdout`, `Get-Content -LiteralPath $stderr -Raw`,
+			`ConvertFrom-Json -NoEnumerate`, `Compare-Object`, `$exitCode -ne 1`, `-ne 'not_implemented'`,
+		},
+		{
+			`go test -count=1 -json`, `-run $selector ./internal/realize`,
+			`TestWindowsTransactionRefusesPathsBeforeClaim`, `TestWindowsNativeJunctionRefusal`,
+			`TestWindowsDirectoryFlushHandleValidation`, `TestWindowsNativePrivateJournalAndGeneration`,
+			`TestWindowsNativeSharingViolationRollsBack`, `TestWindowsNativeRemovalRollbackKeepsOriginalObject`,
+			`TestWindowsNativeReadOnlyRefusal`, `TestWindowsNativeNestedDirectoryRollback`,
+			`TestWindowsNativeSharedTransaction`, `TestWindowsNativeGitDrainAfterLeaderExit`,
+			`$LASTEXITCODE -ne 0`, `$event.Action -eq 'skip'`, `-not $passed.ContainsKey($test)`,
+		},
+	} {
+		step := job.Steps[i+2]
+		if step.Shell != "pwsh" || step.Uses != "" || len(step.Env) != 0 {
+			t.Errorf("native Windows step %q must run directly in PowerShell without environment overrides", step.Name)
+		}
+		for _, required := range contract {
+			if !strings.Contains(step.Run, required) {
+				t.Errorf("native Windows step %q is missing %q", step.Name, required)
+			}
+		}
+	}
+	refusal := job.Steps[5].Run
+	window := strings.Join([]string{
+		`$before = Get-FixtureSnapshot $fixture $seed.Ticks`,
+		`$stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr`,
+		`$exitCode = $LASTEXITCODE`,
+		`$after = Get-FixtureSnapshot $fixture`,
+	}, "\n")
+	setup, after, found := strings.Cut(refusal, window)
+	if !found || !strings.Contains(setup, `[IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)`) ||
+		strings.Contains(after, `SetLastWriteTimeUtc`) || strings.Count(refusal, `Get-FixtureSnapshot $fixture`) != 2 {
+		t.Error("native refusal must seed before the baseline and bracket exactly one ACR invocation with no reseeding or resnapshotting")
+	}
 }
 
 func TestCIVerifyRequiresEveryJob(t *testing.T) {

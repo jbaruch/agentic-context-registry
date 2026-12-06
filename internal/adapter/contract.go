@@ -18,7 +18,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -409,10 +408,6 @@ type snapshotFile interface {
 
 // Per-call opener lets lifecycle tests fault a real rooted handle.
 type openSnapshotFile func(*os.Root, string) (snapshotFile, error)
-
-func openRegularFile(root *os.Root, path string) (snapshotFile, error) {
-	return root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-}
 
 // borrowedFile exposes only reading and seeking, including through type assertions.
 type borrowedFile struct{ file io.ReadSeeker }

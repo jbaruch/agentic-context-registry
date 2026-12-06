@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -35,6 +36,7 @@ type FileTransactionEdit struct {
 	PhysicalPath    string
 	exclusionChange *gitExclusionChange
 	layout          gitLayout
+	originalRemoval *journalRemovalIdentity
 	// BeforeAbsent records that the target does not exist yet, so a splice
 	// creates it. Recovery removes it again.
 	BeforeAbsent bool
@@ -61,35 +63,63 @@ func ApplyFileTransaction(projectDirectory string, edits []FileTransactionEdit) 
 
 // ApplyRootFileTransaction is ApplyFileTransaction for a checkout already
 // opened by the caller that prepared the edits.
-func ApplyRootFileTransaction(ctx context.Context, project *os.Root, edits []FileTransactionEdit) (err error) {
-	owner, err := ClaimRootProject(project)
+func ApplyRootFileTransaction(ctx context.Context, project *os.Root, edits []FileTransactionEdit) error {
+	return applyRootFileEdits(ctx, project, edits, nil, FileTransactionHooks{})
+}
+
+func applyRootFileEdits(ctx context.Context, project *os.Root, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) (err error) {
+	if err := preflightFileEdits(project, edits); err != nil {
+		return err
+	}
+	owner, err := claimUnscopedProject(project)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, owner.Close()) }()
-	claim, err := owner.claimJournal(nil)
+	claim, err := owner.claimJournal(hooks.claimOps)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
 	return recoverAndApplyFileTransaction(ctx, claim, func(*transactionClaim) ([]FileTransactionEdit, error) {
 		return edits, nil
-	}, nil, FileTransactionHooks{})
+	}, finalize, hooks)
 }
 
 // ApplyFileTransactionWithHooks applies a transaction with deterministic
 // composition boundaries; returned errors use normal journal recovery.
-func ApplyFileTransactionWithHooks(projectDirectory string, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) error {
-	return applyFileTransaction(context.Background(), projectDirectory, func(*transactionClaim) ([]FileTransactionEdit, error) {
-		return edits, nil
-	}, finalize, hooks)
+func ApplyFileTransactionWithHooks(projectDirectory string, edits []FileTransactionEdit, finalize func() error, hooks FileTransactionHooks) (err error) {
+	project, err := OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	return applyRootFileEdits(context.Background(), project, edits, finalize, hooks)
 }
 
 // ApplyFileTransactionWithGitExclusion plans the exclusion and matching ledger
 // under the same claims held through commit or rollback. prepare builds the
 // remaining file edits from that ledger.
-func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory string, ledger Ledger, prepare func(Ledger) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) error {
-	return applyFileTransaction(ctx, projectDirectory, func(claim *transactionClaim) ([]FileTransactionEdit, error) {
+func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory string, ledger Ledger, prepare func(Ledger) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
+	project, err := OpenProjectRoot(projectDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, project.Close()) }()
+	if err := preflightEnginePaths(project, ledger, Ledger{}, nil, nil); err != nil {
+		return err
+	}
+	owner, err := claimUnscopedProject(project)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, owner.Close()) }()
+	claim, err := owner.claimJournal(hooks.claimOps)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, claim.Close()) }()
+	return recoverAndApplyFileTransaction(ctx, claim, func(claim *transactionClaim) ([]FileTransactionEdit, error) {
 		ledger, exclusion, _, err := planGitExclusionEdit(ctx, claim.project, ledger, &claim.exclusion)
 		if err != nil {
 			return nil, err
@@ -112,7 +142,10 @@ func CommitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 }
 
 func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracking bool, edits []FileTransactionEdit, hooks FileTransactionHooks) (err error) {
-	owner, err := ClaimRootProject(project)
+	if err := preflightFileEdits(project, edits); err != nil {
+		return err
+	}
+	owner, err := claimUnscopedProject(project)
 	if err != nil {
 		return err
 	}
@@ -145,20 +178,6 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 	return applyClaimedFileTransaction(ctx, claim, edits, nil, hooks)
 }
 
-func applyFileTransaction(ctx context.Context, projectDirectory string, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) (err error) {
-	project, err := ClaimProject(projectDirectory)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, project.Close()) }()
-	claim, err := project.claimJournal(hooks.claimOps)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, claim.Close()) }()
-	return recoverAndApplyFileTransaction(ctx, claim, prepare, finalize, hooks)
-}
-
 func recoverAndApplyFileTransaction(ctx context.Context, claim *transactionClaim, prepare func(*transactionClaim) ([]FileTransactionEdit, error), finalize func() error, hooks FileTransactionHooks) error {
 	if _, err := recoverPendingTransaction(ctx, claim); err != nil {
 		return err
@@ -178,6 +197,12 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 		return err
 	}
 	root := claim.project
+	if err := preflightFileEdits(root, edits); err != nil {
+		return err
+	}
+	if !allowsReconstructedRemoval {
+		edits = slices.Clone(edits) // The original object binding belongs to this attempt.
+	}
 	locate := func(edit FileTransactionEdit) (*os.Root, string) {
 		if edit.GitExclusion {
 			return claim.exclusion.root, edit.PhysicalPath
@@ -208,6 +233,17 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 		}
 		if !matchesFileTransactionBefore(*edit, current) {
 			return fmt.Errorf("file transaction refused before applying edits: %w", &FileTransactionConflictError{Path: edit.Path})
+		}
+		if current.exists && current.symlinkTarget == "" && !edit.GitExclusion {
+			if err := preflightRollbackFile(editRoot, editPath, current.mode, current.generation, current.security); err != nil {
+				return err
+			}
+		}
+		if !allowsReconstructedRemoval && isFileTransactionRemoval(edit.Operation) {
+			if current.generation.Inode == 0 || current.security == "" {
+				return fmt.Errorf("cannot identify original Windows file and ACL for %q", edit.Path)
+			}
+			edit.originalRemoval = &journalRemovalIdentity{Device: current.generation.Device, Inode: current.generation.Inode, Security: current.security}
 		}
 		if edit.exclusionChange != nil {
 			if err := edit.exclusionChange.recheck(editRoot, editPath); err != nil {
@@ -275,7 +311,7 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 				return recoverApplyFailure(claim, id, err)
 			}
 			err := fileTransactionRename(editRoot, editPath, removed)
-			if errors.Is(err, syscall.EXDEV) {
+			if allowsReconstructedRemoval && errors.Is(err, syscall.EXDEV) {
 				if verifyErr := verifyFileTransactionBeforeImage(journalRoot, index, edit); verifyErr != nil {
 					return recoverApplyFailure(claim, id, verifyErr)
 				}
@@ -283,6 +319,12 @@ func applyClaimedFileTransaction(ctx context.Context, claim *transactionClaim, e
 			}
 			if err != nil {
 				return recoverApplyFailure(claim, id, fmt.Errorf("remove %s: %w", edit.Path, err))
+			}
+			if edit.originalRemoval != nil {
+				staged, err := snapshotJournalFile(root, removed)
+				if err != nil || !matchesFileTransactionBefore(edit, staged) {
+					return recoverApplyFailure(claim, id, fmt.Errorf("verify original Windows file and ACL at staging: %w", &FileTransactionConflictError{Path: edit.Path, Err: err}))
+				}
 			}
 			if err := syncRootDirectory(journalRoot, "removed"); err != nil {
 				return recoverApplyFailure(claim, id, WrapProjectAccessError("sync "+path.Dir(removed), err))
@@ -402,7 +444,8 @@ func validateFileTransactionPath(filename string) error {
 	if err := validateRelativePath(filename); err != nil {
 		return err
 	}
-	if filename == ".git" || strings.HasPrefix(filename, ".git/") || filename == transactionDirectory || strings.HasPrefix(filename, transactionDirectory+"/") || filename == ".agents/vendor" || strings.HasPrefix(filename, ".agents/vendor/") {
+	key := nativePathKey(filename)
+	if key == nativePathKey(".git") || strings.HasPrefix(key, nativePathKey(".git/")) || key == nativePathKey(transactionDirectory) || strings.HasPrefix(key, nativePathKey(transactionDirectory+"/")) || key == nativePathKey(".agents/vendor") || strings.HasPrefix(key, nativePathKey(".agents/vendor/")) {
 		return fmt.Errorf("reserved path %q cannot be changed by a file transaction", filename)
 	}
 	return nil
@@ -415,7 +458,7 @@ func matchesFileTransactionBefore(edit FileTransactionEdit, current journalFileS
 	if !current.exists || current.hash != fileTransactionBeforeHash(edit) || uint32(current.mode.Perm()) != edit.BeforeMode {
 		return false
 	}
-	return current.symlinkTarget == edit.LinkTarget
+	return current.symlinkTarget == edit.LinkTarget && edit.originalRemoval.matches(current)
 }
 
 func fileTransactionBeforeHash(edit FileTransactionEdit) string {
@@ -434,9 +477,12 @@ func createFileTransactionJournal(ctx context.Context, claim *transactionClaim, 
 				BeforeMode: edit.BeforeMode, SymlinkTarget: edit.LinkTarget,
 				AfterExists: edit.Operation == "splice", AfterMode: edit.AfterMode,
 				GitExclusion: edit.GitExclusion, PhysicalRoot: edit.PhysicalRoot, PhysicalPath: edit.PhysicalPath,
-				ExclusionEdit: edit.exclusionChange.journalEdit(),
+				ExclusionEdit:   edit.exclusionChange.journalEdit(),
+				OriginalRemoval: edit.originalRemoval,
 			}
-			if entry.ExclusionEdit != nil {
+			if entry.OriginalRemoval != nil {
+				manifest.SchemaVersion = originalRemovalJournalSchemaVersion
+			} else if entry.ExclusionEdit != nil && manifest.SchemaVersion == journalSchemaVersion {
 				manifest.SchemaVersion = exclusionJournalSchemaVersion
 			}
 			if entry.BeforeExists {
@@ -495,6 +541,7 @@ type journalFileSnapshot struct {
 	hash          string
 	symlinkTarget string
 	generation    fileGeneration
+	security      string
 }
 
 func snapshotJournalFile(root *os.Root, filename string) (journalFileSnapshot, error) {
@@ -522,5 +569,5 @@ func snapshotJournalFile(root *os.Root, filename string) (journalFileSnapshot, e
 	if err != nil {
 		return journalFileSnapshot{}, err
 	}
-	return journalFileSnapshot{exists: snapshot.exists, content: snapshot.content, mode: snapshot.mode, hash: snapshot.hash, generation: snapshot.generation}, nil
+	return journalFileSnapshot{exists: snapshot.exists, content: snapshot.content, mode: snapshot.mode, hash: snapshot.hash, generation: snapshot.generation, security: snapshot.security}, nil
 }

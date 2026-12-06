@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/tarball"
 )
@@ -194,7 +193,7 @@ func readRegular(root *os.Root, filename string) ([]byte, fs.FileInfo, error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil, refuse("unsafe_path", filename, "only regular files can be converted; replace the symlink or special file")
 	}
-	f, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openProducerFileNoFollow(root, filename)
 	if err != nil {
 		return nil, nil, err
 	}

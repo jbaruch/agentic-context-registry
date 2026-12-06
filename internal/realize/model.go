@@ -447,7 +447,8 @@ func ValidateTargetPath(target string) error {
 	if err := validateRelativePath(target); err != nil {
 		return err
 	}
-	if target == "agents.yaml" || target == ".agents" || strings.HasPrefix(target, ".agents/") || target == ".git" || strings.HasPrefix(target, ".git/") {
+	top, _, nested := strings.Cut(nativePathKey(target), "/")
+	if top == nativePathKey("agents.yaml") && !nested || top == nativePathKey(".agents") || top == nativePathKey(".git") {
 		return fmt.Errorf("reserved project state path %q cannot be an adapter target", target)
 	}
 	return nil
@@ -557,7 +558,7 @@ func validateRelativePath(value string) error {
 			return fmt.Errorf("project-relative path %q contains a control character", value)
 		}
 	}
-	return nil
+	return validateNativePath(value)
 }
 
 func validHash(value string) bool {

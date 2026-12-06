@@ -4,12 +4,54 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 )
+
+func TestJournalCreatedDirectoryIdentityRoundTrip(t *testing.T) {
+	const id = "directory-identity"
+	directory := journalDirectory{Path: ".codex/skills/nested", Device: 0, Inode: 34}
+	encoded, err := marshalJournal(journalManifest{
+		SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{},
+		Directories: []journalDirectory{directory},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := decodeJournal(id, id, encoded, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Directories) != 1 || manifest.Directories[0] != directory {
+		t.Fatalf("round-tripped directory = %+v, want %+v", manifest.Directories, directory)
+	}
+}
+
+func TestJournalRejectsInvalidCreatedDirectoryIdentity(t *testing.T) {
+	const id = "directory-identity"
+	const noIdentity = "has no filesystem identity"
+	for _, fixture := range []struct{ name, fields, want string }{
+		{"missing device", `"inode":34`, noIdentity},
+		{"null device", `"device":null,"inode":34`, noIdentity},
+		{"missing inode", `"device":0`, noIdentity},
+		{"null inode", `"device":0,"inode":null`, noIdentity},
+		{"zero inode", `"device":12,"inode":0`, noIdentity},
+		{"unknown field", `"device":0,"inode":34,"extra":false`, `unknown field "extra"`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			encoded := `{"schemaVersion":1,"id":"` + id + `","entries":[],"directories":[{"path":".codex/skills/nested",` + fixture.fields + `}]}`
+			_, err := decodeJournal(id, id, []byte(encoded), nil)
+			var conflict *RecoveryConflictError
+			if !errors.As(err, &conflict) || !strings.Contains(conflict.Detail, fixture.want) {
+				t.Fatalf("decodeJournal error = %v, want recovery conflict containing %q", err, fixture.want)
+			}
+		})
+	}
+}
 
 func TestVersionTwoJournalStillRecovers(t *testing.T) {
 	project := t.TempDir()
@@ -90,9 +132,8 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		{"v5 missing rollback proof", `{"schemaVersion":5,"id":"fixture","entries":` + cleanup + `}`, "invalid last-applied rollback evidence", false},
 		{"v4 with retained lock", `{"schemaVersion":4,"id":"fixture","entries":` + cleanup + `,"retainedLock":null}`, "retainedLock requires schemaVersion 7", false},
 		{"v5 with retained lock", `{"schemaVersion":5,"id":"fixture","entries":` + cleanup + `,"retainedLock":null}`, "retainedLock requires schemaVersion 7", false},
-		{"v6 Windows removal", `{"schemaVersion":6,"id":"fixture","entries":` + windowsRemoval + `}`, "schemaVersion 6 is not supported", true},
-		{"v6 draft retained lock", `{"schemaVersion":6,"id":"fixture","entries":` + cleanup + `,"retainedLock":` + retained + `}`, "schemaVersion 6 is not supported", true},
-		{"v7 Windows removal", `{"schemaVersion":7,"id":"fixture","entries":` + windowsRemoval + `}`, `unknown field "originalRemoval"`, false},
+		{"v6 draft retained lock", `{"schemaVersion":6,"id":"fixture","entries":` + cleanup + `,"retainedLock":` + retained + `}`, "retainedLock requires schemaVersion 7 or 8", false},
+		{"v7 Windows removal", `{"schemaVersion":7,"id":"fixture","entries":` + windowsRemoval + `}`, "originalRemoval requires schemaVersion 6", false},
 		{"v7 missing retained lock", `{"schemaVersion":7,"id":"fixture","entries":` + cleanup + `}`, "invalid retained registry lock evidence", false},
 		{"v7 without declaration change", `{"schemaVersion":7,"id":"fixture","entries":` + cleanup + `,"retainedLock":` + retained + `}`, "requires a journaled agents.yaml change", false},
 		{"old then future", `{"schemaVersion":1,"schemaVersion":4,"id":"fixture","entries":[]}`, "exactly one", false},
@@ -132,6 +173,54 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 			}
 			if got := readFile(t, project, staging); got != "uninterpreted staging\n" {
 				t.Fatal("rejected journal altered staging")
+			}
+		})
+	}
+}
+
+func TestJournalVersionOriginalRemoval(t *testing.T) {
+	removal := fmt.Sprintf(`{"path":"notes.txt","operation":"remove","beforeExists":true,"beforeHash":%q,`+
+		`"beforeMode":438,"beforeImage":"before/000000","removedImage":"removed/000000"}`, contentHash([]byte("original\n")))
+	const identity = `{"device":12,"inode":34,"security":"O:SYG:SYD:"}`
+	withIdentity := strings.TrimSuffix(removal, "}") + `,"originalRemoval":` + identity + "}"
+	manifest := func(version int, entries string) string {
+		return fmt.Sprintf(`{"schemaVersion":%d,"id":"fixture","entries":[%s]}`, version, entries)
+	}
+	exclusion := fmt.Sprintf(`{"path":".git/info/exclude","gitExclusion":true,"physicalRoot":%q,`+
+		`"physicalPath":"exclude","operation":"splice","afterExists":true,"afterHash":%q,"exclusionEdit":{}}`,
+		filepath.Join(t.TempDir(), ".git", "info"), contentHash([]byte("exclude\n")))
+	for _, tc := range []struct{ name, data, want string }{
+		{"v1 removal without identity", manifest(1, removal), ""},
+		{"v1 with identity", manifest(1, withIdentity), "originalRemoval requires schemaVersion 6"},
+		{"v2 with null alias", manifest(2, `{"OriginalRemoval":null}`), "originalRemoval requires schemaVersion 6"},
+		{"v3 with shadowed identity", `{"schemaVersion":3,"id":"fixture","entries":[` + withIdentity + `],"entries":[]}`, "originalRemoval requires schemaVersion 6"},
+		{"v4 with identity", manifest(4, withIdentity), "originalRemoval requires schemaVersion 6"},
+		{"v6 with identity", manifest(6, withIdentity), ""},
+		{"v6 with zero device", manifest(6, strings.Replace(withIdentity, `"device":12`, `"device":0`, 1)), ""},
+		{"v6 mixed with exclusion", manifest(6, withIdentity+","+exclusion), ""},
+		{"v6 missing removal", manifest(6, exclusion), "schemaVersion 6 requires original removal identity"},
+		{"v6 missing identity", manifest(6, removal), "invalid original removal identity"},
+		{"v6 null identity", manifest(6, strings.Replace(withIdentity, identity, "null", 1)), "invalid original removal identity"},
+		{"v6 missing device", manifest(6, strings.Replace(withIdentity, `"device":12,`, "", 1)), "originalRemoval.device must be present and non-null"},
+		{"v6 null device", manifest(6, strings.Replace(withIdentity, `"device":12`, `"device":null`, 1)), "originalRemoval.device must be present and non-null"},
+		{"v6 missing inode", manifest(6, strings.Replace(withIdentity, `"inode":34,`, "", 1)), "invalid original removal identity"},
+		{"v6 identity on splice", manifest(6, strings.Replace(withIdentity, `"remove"`, `"splice"`, 1)), "only valid for file removal"},
+		{"v6 duplicate arrays", `{"schemaVersion":6,"id":"fixture","entries":[` + withIdentity + `],"entries":[` + removal + `]}`, "requires exactly one entries array"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeJournal("fixture", "fixture", []byte(tc.data), nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.SchemaVersion == 6 && got.Entries[0].OriginalRemoval == nil {
+					t.Fatal("v6 reader lost original removal identity")
+				}
+				return
+			}
+			var conflict *RecoveryConflictError
+			if !errors.As(err, &conflict) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("decode error = %v, want recovery conflict containing %q", err, tc.want)
 			}
 		})
 	}
