@@ -7,10 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -313,10 +311,9 @@ func checkVendorCleanupAccess(root *os.Root, directory string) error {
 	if len(children) == 0 {
 		return nil // Removing an empty directory only needs access to its parent.
 	}
-	const writeAndSearch = 0o3
 	// Access is advisory, not proof that a later unlink will succeed. Only
 	// the rooted fingerprint checks below authorize moving and removing a tree.
-	if err := syscall.Access(filepath.Join(root.Name(), filepath.FromSlash(directory)), writeAndSearch); err != nil {
+	if err := checkDirectoryRemovalAccess(root, directory); err != nil {
 		return fmt.Errorf("check removal access to vendor directory %q: %w; restore write and search access before retrying", directory, diagnostic.FilesystemCause(err))
 	}
 	for _, child := range children {

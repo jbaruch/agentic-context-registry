@@ -201,6 +201,10 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 		return plan, nil
 	}
 
+	if err := preflightEnginePaths(root, current, applied, intents, retained); err != nil {
+		return Plan{}, err
+	}
+
 	prepare := func(claim *transactionClaim, exclusion *gitExclusionClaim) (Plan, VendorTreeChanges, error) {
 		var vendors VendorTreeChanges
 		if planVendors != nil {
@@ -235,7 +239,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	beforeApplyClaim()
 	scoped := project != nil
 	if !scoped {
-		project, err = ClaimRootProject(root)
+		project, err = claimUnscopedProject(root)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -538,12 +542,12 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 	if err != nil {
 		return err
 	}
-	temporary, err := root.OpenFile(temporaryName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	temporary, err := createTransactionTemporary(root, temporaryName, mode.Perm())
 	if err != nil {
 		return fmt.Errorf("create temporary file for %s: %w", diagnostic.Token(filename), diagnostic.PathCause(err))
 	}
 	defer root.Remove(temporaryName)
-	if err := temporary.Chmod(mode.Perm()); err != nil {
+	if err := prepareTransactionReplacement(root, filename, temporary, mode.Perm()); err != nil {
 		temporary.Close()
 		return fmt.Errorf("set temporary file permissions for %q: %w", filename, err)
 	}
@@ -573,7 +577,7 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 				temporary.Close()
 				return fmt.Errorf("set temporary file timestamp for %q: %w", filename, err)
 			}
-			staged, err = temporary.Stat()
+			staged, err = transactionFileInfo(temporary)
 			if err != nil {
 				temporary.Close()
 				return fmt.Errorf("verify temporary file timestamp for %q: %w", filename, err)
@@ -599,8 +603,12 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 	if generation != nil {
 		// Keep the staged inode alive across rename and verify that the live
 		// path names this exact replacement before binding any ownership.
-		defer temporary.Close()
-		staged, err = temporary.Stat()
+		defer func() { temporary.Close() }()
+		temporary, err = replacementIdentity(root, temporaryName, temporary)
+		if err != nil {
+			return fmt.Errorf("bind staged replacement for %q: %w", filename, err)
+		}
+		staged, err = transactionFileInfo(temporary)
 		if err != nil {
 			return fmt.Errorf("identify staged replacement for %q: %w", filename, err)
 		}
@@ -616,16 +624,16 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 		return fmt.Errorf("replace destination %s: %w", diagnostic.Token(filename), diagnostic.PathCause(err))
 	}
 	if generation != nil {
-		installed, err := temporary.Stat()
+		installed, err := transactionFileInfo(temporary)
 		if err != nil {
 			return fmt.Errorf("inspect renamed replacement for %q: %w", filename, err)
 		}
-		live, err := root.Lstat(filename)
+		live, err := rootTransactionInfo(root, filename)
 		if err != nil {
 			return fmt.Errorf("identify installed replacement for %q: %w", filename, err)
 		}
 		stamp := fileGenerationOf(installed)
-		if !os.SameFile(installed, live) || staged.Size() != live.Size() || !staged.ModTime().Equal(live.ModTime()) ||
+		if !sameTransactionFile(installed, live) || staged.Size() != live.Size() || !staged.ModTime().Equal(live.ModTime()) ||
 			staged.Mode() != live.Mode() || stamp != fileGenerationOf(live) {
 			return fmt.Errorf("installed replacement for %q changed during write; keep it stable and retry", filename)
 		}
@@ -686,7 +694,7 @@ func ensureParentDirectoriesWith(root *os.Root, filename string, capture bool, m
 			}
 			continue
 		}
-		info, err = root.Lstat(current)
+		info, err = rootTransactionInfo(root, current)
 		if err != nil {
 			return created, fmt.Errorf("inspect created parent %q: %w", current, err)
 		}

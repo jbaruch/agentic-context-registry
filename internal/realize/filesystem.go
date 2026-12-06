@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
@@ -33,6 +32,7 @@ type fileSnapshot struct {
 	mode       os.FileMode
 	hash       string
 	generation fileGeneration
+	security   string
 }
 
 // OpenProjectRoot binds realization to the checkout selected at entry.
@@ -88,7 +88,7 @@ func ReadRootStateFile(root *os.Root, filename string) (StateFile, bool, error) 
 	if err := ValidateParentDirectories(root, filename); err != nil {
 		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), err)
 	}
-	if info, err := root.Lstat(filename); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o444 == 0 {
+	if info, err := rootTransactionInfo(root, filename); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o444 == 0 {
 		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), fmt.Errorf("transactional state path %q has mode %03o; deliberately restore readable permissions and retry realization", filename, info.Mode().Perm()))
 	}
 	snapshot, err := snapshotFile(root, filename)
@@ -123,14 +123,14 @@ func ValidateTargetLocation(root *os.Root, filename string) error {
 			return fmt.Errorf("inspect reserved project state %q: %w", reserved, err)
 		}
 		for current := filename; current != "."; current = path.Dir(current) {
-			info, err := root.Lstat(current)
+			info, err := rootTransactionInfo(root, current)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			if err != nil {
 				return fmt.Errorf("inspect target location %q: %w", current, err)
 			}
-			if os.SameFile(state, info) {
+			if sameTransactionFile(state, info) {
 				return fmt.Errorf("target %q aliases reserved project state %q; choose a target outside reserved project state", filename, reserved)
 			}
 		}
@@ -146,7 +146,7 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 	if err := ValidateParentDirectories(root, filename); err != nil {
 		return fileSnapshot{}, err
 	}
-	info, err := root.Lstat(filename)
+	info, err := rootTransactionInfo(root, filename)
 	if errors.Is(err, os.ErrNotExist) {
 		return fileSnapshot{}, nil
 	}
@@ -156,20 +156,20 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return fileSnapshot{}, fmt.Errorf("target %q must be a regular file, not a symlink or special file", filename)
 	}
-	file, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := openRegular(root, filename, os.O_RDONLY)
 	if err != nil {
 		return fileSnapshot{}, fmt.Errorf("open %q: %w", filename, err)
 	}
 	defer file.Close()
-	opened, err := file.Stat()
+	opened, err := transactionFileInfo(file)
 	if err != nil {
 		return fileSnapshot{}, fmt.Errorf("inspect opened %q: %w", filename, err)
 	}
-	beforeRead, err := root.Lstat(filename)
+	beforeRead, err := rootTransactionInfo(root, filename)
 	if err != nil {
 		return fileSnapshot{}, fmt.Errorf("inspect %q after opening: %w", filename, err)
 	}
-	if beforeRead.Mode()&os.ModeSymlink != 0 || !beforeRead.Mode().IsRegular() || !os.SameFile(opened, beforeRead) {
+	if beforeRead.Mode()&os.ModeSymlink != 0 || !beforeRead.Mode().IsRegular() || !sameTransactionFile(opened, beforeRead) {
 		return fileSnapshot{}, fmt.Errorf("target %q changed while being opened; keep it stable and retry", filename)
 	}
 	content, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
@@ -182,21 +182,25 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 		}
 		return fileSnapshot{}, &FileTooLargeError{Path: filename}
 	}
-	openedAfter, err := file.Stat()
+	openedAfter, err := transactionFileInfo(file)
 	if err != nil {
 		return fileSnapshot{}, fmt.Errorf("inspect opened %q after reading: %w", filename, err)
 	}
-	current, err := root.Lstat(filename)
+	current, err := rootTransactionInfo(root, filename)
 	if err != nil {
 		return fileSnapshot{}, fmt.Errorf("inspect %q after reading: %w", filename, err)
 	}
 	generation := fileGenerationOf(current)
-	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(openedAfter, current) ||
+	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() || !sameTransactionFile(openedAfter, current) ||
 		fileGenerationOf(opened) != generation || fileGenerationOf(openedAfter) != generation ||
 		opened.Size() != openedAfter.Size() || !opened.ModTime().Equal(openedAfter.ModTime()) || opened.Mode() != openedAfter.Mode() || openedAfter.Mode() != current.Mode() {
 		return fileSnapshot{}, fmt.Errorf("target %q changed while being read; keep it stable and retry", filename)
 	}
-	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation}, nil
+	security := transactionSecurity(current)
+	if transactionSecurity(opened) != security || transactionSecurity(openedAfter) != security {
+		return fileSnapshot{}, fmt.Errorf("security metadata for %q changed while being read; keep it stable and retry", filename)
+	}
+	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation, security: security}, nil
 }
 
 // VerifyLedgerFiles checks all committed inventory entries using the same
@@ -233,33 +237,43 @@ func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
 	return nil
 }
 
-// Sync only the regular file that supplied the verified bytes and mode.
-func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generation fileGeneration) (err error) {
+// Open the same regular file that supplied the verified before-state, with
+// the access required by the platform's durability check.
+func openMatchedFileForSync(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (*os.File, error) {
 	if err := ValidateParentDirectories(root, filename); err != nil {
-		return err
+		return nil, err
 	}
-	file, err := root.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := openRegular(root, filename, syncFileAccess)
 	if err != nil {
-		return fmt.Errorf("open %q before syncing: %w", filename, err)
+		return nil, fmt.Errorf("open %q before syncing: %w", filename, err)
 	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-	opened, err := file.Stat()
+	opened, err := transactionFileInfo(file)
 	if err != nil {
-		return fmt.Errorf("inspect opened %q before syncing: %w", filename, err)
+		return nil, errors.Join(fmt.Errorf("inspect opened %q before syncing: %w", filename, err), file.Close())
 	}
 	if !opened.Mode().IsRegular() || opened.Mode().Perm() != mode ||
-		generation == (fileGeneration{}) || fileGenerationOf(opened) != generation {
-		return fmt.Errorf("%q changed before syncing; keep it stable and retry", filename)
+		generation == (fileGeneration{}) || fileGenerationOf(opened) != generation || transactionSecurity(opened) != security {
+		return nil, errors.Join(fmt.Errorf("%q changed before syncing; keep it stable and retry", filename), file.Close())
 	}
+	return file, nil
+}
+
+// Sync only the regular file that supplied the verified bytes and mode.
+func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (err error) {
+	file, err := openMatchedFileForSync(root, filename, mode, generation, security)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("sync %q: %w", filename, err)
 	}
-	current, err := root.Lstat(filename)
+	current, err := rootTransactionInfo(root, filename)
 	if err != nil {
 		return fmt.Errorf("inspect %q after syncing: %w", filename, err)
 	}
 	if !current.Mode().IsRegular() || current.Mode().Perm() != mode ||
-		fileGenerationOf(current) != generation {
+		fileGenerationOf(current) != generation || transactionSecurity(current) != security {
 		return fmt.Errorf("%q changed during sync; keep it stable and retry", filename)
 	}
 	return nil
@@ -280,6 +294,9 @@ func (err *NonDirectoryParentError) Error() string {
 // that need the same parent-component hardening outside the write boundary
 // — such as internal/adapter's RootSnapshot — do not duplicate the logic.
 func ValidateParentDirectories(root *os.Root, filename string) error {
+	if err := validateNativePath(filename); err != nil {
+		return err
+	}
 	directory := path.Dir(filename)
 	if directory == "." {
 		return nil
@@ -291,7 +308,7 @@ func ValidateParentDirectories(root *os.Root, filename string) error {
 		} else {
 			current = path.Join(current, component)
 		}
-		info, err := root.Lstat(current)
+		info, err := rootTransactionInfo(root, current)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -341,7 +358,7 @@ func rootComparisonLedger(root *os.Root, committed, applied Ledger, receiptPaths
 		if err := ValidateParentDirectories(root, filename); err != nil {
 			return nil, WrapProjectAccessError(fmt.Sprintf("inspect comparison target %q", filename), err)
 		}
-		value, err := root.Lstat(filename)
+		value, err := rootTransactionInfo(root, filename)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -362,7 +379,7 @@ func rootComparisonLedger(root *os.Root, committed, applied Ledger, receiptPaths
 	// anything about GOOS or core.ignorecase. Missing leaves cannot supply a
 	// matching observed tuple; their normalized ledger paths still compare.
 	same := func(a, b Target, ai, bi os.FileInfo) bool {
-		return a.Path == b.Path || (ai != nil && bi != nil && os.SameFile(ai, bi))
+		return a.Path == b.Path || (ai != nil && bi != nil && sameTransactionFile(ai, bi))
 	}
 	appliedInfo := make([]os.FileInfo, len(applied.Targets))
 	for i, target := range applied.Targets {

@@ -333,7 +333,7 @@ func TestHostileNonBusyFlockErrorPreservesSources(t *testing.T) {
 			hostileWriteSeed(t, project)
 			before := hostileHashTree(t, project)
 			ops := defaultTransactionClaimOps()
-			ops.flock = func(int, int) error { return injected }
+			ops.lock = func(uintptr, bool) error { return injected }
 
 			engine := hostileEngine()
 			engine.claimOps = &ops

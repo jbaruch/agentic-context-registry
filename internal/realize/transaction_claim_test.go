@@ -158,11 +158,11 @@ func TestApplyProjectRenameRetiresOnlyCurrentClaim(t *testing.T) {
 				}
 				engine.claimOps = &ops
 				if boundary == "after flock" {
-					ops.flock = func(fd, operation int) error {
-						if err := syscall.Flock(fd, operation); err != nil {
+					ops.lock = func(fd uintptr, acquire bool) error {
+						if err := setTransactionLock(fd, acquire); err != nil {
 							return err
 						}
-						if operation != syscall.LOCK_UN {
+						if acquire {
 							if err := os.Rename(project, moved); err != nil {
 								t.Fatal(err)
 							}
@@ -317,11 +317,11 @@ func TestApplyProjectRenameDuringClaimRetirement(t *testing.T) {
 			}
 			ops := defaultTransactionClaimOps()
 			if test.existing == transactionLockPath {
-				ops.flock = func(fd, operation int) error {
-					if operation == syscall.LOCK_UN {
+				ops.lock = func(fd uintptr, acquire bool) error {
+					if !acquire {
 						rename()
 					}
-					return syscall.Flock(fd, operation)
+					return setTransactionLock(fd, acquire)
 				}
 			} else {
 				ops.lstat = func(root *os.Root, name string) (os.FileInfo, error) {
@@ -389,9 +389,9 @@ func TestClaimReleaseKeepsSuccessorExclusive(t *testing.T) {
 	project := t.TempDir()
 	ops := defaultTransactionClaimOps()
 	var successor *transactionClaim
-	ops.flock = func(fd, operation int) error {
-		err := syscall.Flock(fd, operation)
-		if err == nil && operation == syscall.LOCK_UN {
+	ops.lock = func(fd uintptr, acquire bool) error {
+		err := setTransactionLock(fd, acquire)
+		if err == nil && !acquire {
 			successor, err = claimTransactions(project)
 		}
 		return err
@@ -413,13 +413,13 @@ func TestClaimFailedCreatorCannotDetachOwner(t *testing.T) {
 	project := t.TempDir()
 	ops := defaultTransactionClaimOps()
 	var owner *transactionClaim
-	ops.flock = func(fd, operation int) error {
+	ops.lock = func(fd uintptr, acquire bool) error {
 		var err error
 		owner, err = claimTransactions(project)
 		if err != nil {
 			return err
 		}
-		return syscall.Flock(fd, operation)
+		return setTransactionLock(fd, acquire)
 	}
 	failed, err := claimTransactionsWithOps(project, &ops)
 	if failed != nil {
@@ -442,8 +442,8 @@ func TestClaimOpenedBeforeRetirementCannotEnterMutation(t *testing.T) {
 	ops := defaultTransactionClaimOps()
 	var successor *transactionClaim
 	first := true
-	ops.flock = func(fd, operation int) error {
-		if first && operation != syscall.LOCK_UN {
+	ops.lock = func(fd uintptr, acquire bool) error {
+		if first && acquire {
 			first = false
 			closeTestClaim(t, holder)
 			successor, err = claimTransactions(project)
@@ -451,7 +451,7 @@ func TestClaimOpenedBeforeRetirementCannotEnterMutation(t *testing.T) {
 				return err
 			}
 		}
-		return syscall.Flock(fd, operation)
+		return setTransactionLock(fd, acquire)
 	}
 	contender, err := claimTransactionsWithOps(project, &ops)
 	if contender != nil {
@@ -540,9 +540,9 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 			first := true
 			disposed := false
 			var stale os.FileInfo
-			ops.flock = func(fd, operation int) error {
-				err := syscall.Flock(fd, operation)
-				if err == nil && operation != syscall.LOCK_UN && first {
+			ops.lock = func(fd uintptr, acquire bool) error {
+				err := setTransactionLock(fd, acquire)
+				if err == nil && acquire && first {
 					first = false
 					stale, err = os.Stat(lockName)
 					if err != nil {
@@ -717,11 +717,11 @@ func testClaimProductionSchedule(t *testing.T, schedule string) {
 	edits := []FileTransactionEdit{{Path: name, Operation: "splice", Before: []byte("before\n"), After: []byte("after\n"), BeforeMode: 0o600, AfterMode: 0o600}}
 	ops := defaultTransactionClaimOps()
 	var contenderErr error
-	ops.flock = func(fd, operation int) error {
-		if err := syscall.Flock(fd, operation); err != nil {
+	ops.lock = func(fd uintptr, acquire bool) error {
+		if err := setTransactionLock(fd, acquire); err != nil {
 			return err
 		}
-		if (schedule == "release") == (operation == syscall.LOCK_UN) {
+		if (schedule == "release") == !acquire {
 			contenderErr = ApplyFileTransaction(project, edits)
 		}
 		return nil
@@ -785,15 +785,15 @@ func TestClaimErrorsRetainCausesAndDisposeDescriptors(t *testing.T) {
 				}
 				return f.Stat()
 			}
-			ops.flock = func(fd, operation int) error {
-				if operation != syscall.LOCK_UN && (phase == "flock" || phase == "eintr") {
+			ops.lock = func(fd uintptr, acquire bool) error {
+				if acquire && (phase == "flock" || phase == "eintr") {
 					return injected
 				}
-				if operation == syscall.LOCK_UN && phase == "unlock" {
+				if !acquire && phase == "unlock" {
 					return injected
 				}
-				err := syscall.Flock(fd, operation)
-				if err == nil && operation != syscall.LOCK_UN {
+				err := setTransactionLock(fd, acquire)
+				if err == nil && acquire {
 					acquired = true
 				}
 				return err
@@ -851,15 +851,15 @@ func TestClaimRetryExhaustionAndDisposalFailures(t *testing.T) {
 				opens++
 				return root.OpenFile(name, flags, mode)
 			}
-			ops.flock = func(fd, operation int) error {
+			ops.lock = func(fd uintptr, acquire bool) error {
 				if phase == "flock-and-close" {
 					return syscall.ENOLCK
 				}
-				if operation == syscall.LOCK_UN && phase == "unlock-and-close" {
+				if !acquire && phase == "unlock-and-close" {
 					return injectedUnlock
 				}
-				err := syscall.Flock(fd, operation)
-				if err == nil && operation != syscall.LOCK_UN {
+				err := setTransactionLock(fd, acquire)
+				if err == nil && acquire {
 					return os.Remove(filepath.Join(project, transactionLockPath))
 				}
 				return err
@@ -926,11 +926,11 @@ func TestClaimCallersJoinPrimaryAndRetirementErrors(t *testing.T) {
 			ops := defaultTransactionClaimOps()
 			unlockErr, closeErr := errors.New("unlock failed"), errors.New("close failed")
 			closed := false
-			ops.flock = func(fd, operation int) error {
-				if operation == syscall.LOCK_UN {
+			ops.lock = func(fd uintptr, acquire bool) error {
+				if !acquire {
 					return unlockErr
 				}
-				return syscall.Flock(fd, operation)
+				return setTransactionLock(fd, acquire)
 			}
 			ops.close = func(f *os.File) error { closed = true; return errors.Join(f.Close(), closeErr) }
 			var err error

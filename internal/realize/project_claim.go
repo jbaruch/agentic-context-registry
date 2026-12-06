@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"syscall"
 )
 
 const projectClaimLabel = "project directory"
@@ -35,19 +34,27 @@ func ClaimProject(projectDirectory string) (*ProjectClaim, error) {
 // ClaimRootProject locks the exact checkout already opened by the caller,
 // which must keep root open until the claim closes.
 func ClaimRootProject(root *os.Root) (*ProjectClaim, error) {
-	directory, err := root.Open(".")
+	claim, err := openProjectClaim(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockProjectDirectory(claim.directory); err != nil {
+		return nil, errors.Join(transactionLockError(projectClaimLabel, err), claim.directory.Close())
+	}
+	if err := claim.check(); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
+	return claim, nil
+}
+
+func openProjectClaim(root *os.Root) (*ProjectClaim, error) {
+	directory, err := openRegular(root, ".", os.O_RDONLY)
 	if err != nil {
 		return nil, WrapProjectAccessError("open project directory for transaction claim", err)
 	}
 	claim := &ProjectClaim{root: root, directory: directory}
 	if err := claim.check(); err != nil {
 		return nil, errors.Join(err, directory.Close())
-	}
-	if err := syscall.Flock(int(directory.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil, errors.Join(transactionLockError(projectClaimLabel, err), directory.Close())
-	}
-	if err := claim.check(); err != nil {
-		return nil, errors.Join(err, claim.Close())
 	}
 	return claim, nil
 }
@@ -61,7 +68,7 @@ func (claim *ProjectClaim) Close() error {
 	claim.directory = nil
 	// Release explicitly in case a concurrent fork still has a copy of the
 	// descriptor before exec closes it.
-	err := syscall.Flock(int(directory.Fd()), syscall.LOCK_UN)
+	err := unlockProjectDirectory(directory)
 	if err != nil {
 		err = claimError("unlock directory", projectClaimLabel, err)
 	}
@@ -76,7 +83,7 @@ func (claim *ProjectClaim) Close() error {
 func (claim *ProjectClaim) Root() *os.Root { return claim.root }
 
 func transactionLockError(filename string, err error) error {
-	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+	if isTransactionLockBusy(err) {
 		return &TransactionBusyError{Path: filename}
 	}
 	return &TransactionLockUnavailableError{Path: filename, Err: err}
@@ -102,7 +109,7 @@ func (claim *ProjectClaim) idleTransactions() (os.FileInfo, bool) {
 			return nil, false
 		}
 		// Open only directories, even if a special file replaces the name.
-		directory, err := claim.root.OpenFile(transactionDirectory, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+		directory, err := openTransactionDirectory(claim.root)
 		if err != nil {
 			return nil, false
 		}

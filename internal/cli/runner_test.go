@@ -934,6 +934,71 @@ func TestRunnerProjectAccessBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	missing := filepath.Join(directory, "missing project")
+	for _, leaf := range Leaves() {
+		if metaCommandFor(leaf.Command) != metaNone {
+			continue
+		}
+		t.Run(leaf.String(), func(t *testing.T) {
+			args := leaf.Args()
+			switch Command(leaf.Command) {
+			case CommandResume, CommandUninstall:
+				args = append(args, "github:example/plugin")
+			case CommandReconcileExclusion:
+				args = append(args, "fixture-fence")
+			}
+			args = append(args, "--project", missing, "--json")
+			var stdout, stderr bytes.Buffer
+			exit := New(&stdout, &stderr, nil, Build{}).Run(context.Background(), args)
+			var envelope struct {
+				OK      bool   `json:"ok"`
+				Command string `json:"command"`
+				Error   struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			err := json.Unmarshal(stderr.Bytes(), &envelope)
+			if exit != ExitOperational || stdout.Len() != 0 || err != nil ||
+				envelope.OK || envelope.Command != leaf.Command || envelope.Error.Code != "not_implemented" {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q (decode: %v)", exit, stdout.String(), stderr.String(), err)
+			}
+		})
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("refusals changed directory inventory: %v, %v", entries, err)
+	}
+}
+
+func TestRunnerWithoutApplicationKeepsMetaAndUsageBehavior(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		args []string
+		exit int
+		want string
+	}{
+		{nil, ExitSuccess, "Usage:"},
+		{[]string{"-h", "realize"}, ExitSuccess, "acr realize"},
+		{[]string{"install", "--help"}, ExitSuccess, "acr install"},
+		{[]string{"--version", "--json"}, ExitSuccess, "v1.2.3"},
+		{[]string{"realize", "--unknown"}, ExitUsage, "unknown"},
+		{[]string{"realize"}, ExitOperational, "project commands are not available"},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := New(&stdout, &stderr, nil, Build{Version: "v1.2.3"}).Run(context.Background(), test.args)
+		output, other := stdout.String(), stderr.String()
+		if test.exit != ExitSuccess {
+			output, other = other, output
+		}
+		if exit != test.exit || other != "" || !strings.Contains(output, test.want) {
+			t.Errorf("args=%v exit=%d stdout=%q stderr=%q", test.args, exit, stdout.String(), stderr.String())
+		}
+	}
+}
+
 func TestParseIfMissing(t *testing.T) {
 	value, _, err := parseInvocation(CommandInstall, []string{"github:owner/package@v1.0.0", "--if-missing", "--non-interactive"})
 	if err != nil || !value.IfMissing || value.RequestedVersion != "v1.0.0" {

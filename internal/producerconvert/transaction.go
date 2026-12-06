@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"syscall"
 )
 
 // transactionHooks are deterministic fault/race boundaries, never CLI options.
@@ -336,17 +335,6 @@ func verifyLegacyReceipt(root *os.Root, name string, change Change) (fs.FileInfo
 		return nil, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
 	}
 	return info, nil
-}
-
-func preservesReceiptOwnership(original, staged fs.FileInfo) bool {
-	// Ownership grants control regardless of mode. Group identity matters when
-	// setgid selects it or a different group would change who gets which bits.
-	mode := staged.Mode()
-	perms := mode.Perm()
-	preserveGroup := mode&fs.ModeSetgid != 0 || (perms>>3)&0o7 != perms&0o7
-	before, beforeOK := original.Sys().(*syscall.Stat_t)
-	after, afterOK := staged.Sys().(*syscall.Stat_t)
-	return beforeOK && afterOK && before.Uid == after.Uid && (!preserveGroup || before.Gid == after.Gid)
 }
 
 // An excluded selection and its retired manifests may be invisible to the

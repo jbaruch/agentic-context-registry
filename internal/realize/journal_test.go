@@ -625,14 +625,14 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 func TestClaimSetupMutationRechecksAfterClaim(t *testing.T) {
 	root := t.TempDir()
 	ops := defaultTransactionClaimOps()
-	ops.flock = func(fd, how int) error {
-		if how == syscall.LOCK_EX|syscall.LOCK_NB {
+	ops.lock = func(fd uintptr, acquire bool) error {
+		if acquire {
 			// Simulate another owner leaving a durable journal after preflight.
 			writeJournalFixture(t, root, journalManifest{SchemaVersion: journalSchemaVersion, ID: "interrupted", Entries: []journalEntry{{
 				Path: "agents.yaml", AfterExists: true, AfterHash: contentHash([]byte("agents: [cursor]\n")), AfterMode: 0o644,
 			}}}, nil)
 		}
-		return syscall.Flock(fd, how)
+		return setTransactionLock(fd, acquire)
 	}
 	_, release, err := claimSetupMutation(root, false, &ops)
 	if release != nil {
@@ -728,7 +728,7 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			project := t.TempDir()
 			ops := defaultTransactionClaimOps()
-			ops.flock = func(int, int) error { return test.err }
+			ops.lock = func(uintptr, bool) error { return test.err }
 			engine := NewEngine()
 			engine.claimOps = &ops
 			_, err := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
@@ -762,8 +762,8 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 func TestEngineRunReturnsClaimCloseError(t *testing.T) {
 	injected := errors.New("injected unlock failure")
 	ops := defaultTransactionClaimOps()
-	ops.flock = func(_ int, operation int) error {
-		if operation == syscall.LOCK_UN {
+	ops.lock = func(_ uintptr, acquire bool) error {
+		if !acquire {
 			return injected
 		}
 		return nil

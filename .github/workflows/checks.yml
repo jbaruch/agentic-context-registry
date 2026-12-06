@@ -168,6 +168,164 @@ jobs:
       - name: Run acr
         run: '"${{ runner.temp }}/acr-${{ matrix.goos }}-${{ matrix.goarch }}" version'
 
+  test-windows-native:
+    name: Native Windows (windows/amd64)
+    needs: quality
+    runs-on: windows-2025
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The native evidence must describe the candidate, not the PR merge preview.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify native Windows, Git for Windows, and local NTFS
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $processArch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+          Write-Host "Runner: $env:RUNNER_OS/$env:RUNNER_ARCH, OS: $hostArch, PowerShell: $processArch"
+          go version
+          $goEnv = (go env -json GOHOSTOS GOHOSTARCH GOOS GOARCH) -join "`n"
+          Write-Host $goEnv
+          $platform = $goEnv | ConvertFrom-Json
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or
+              $hostArch -ne 'X64' -or $processArch -ne 'X64' -or
+              $platform.GOHOSTOS -ne 'windows' -or $platform.GOHOSTARCH -ne 'amd64' -or
+              $platform.GOOS -ne 'windows' -or $platform.GOARCH -ne 'amd64') {
+            throw 'Expected a native x64 Windows runner, PowerShell, and Go toolchain with no cross target.'
+          }
+
+          $git = (Get-Command git -CommandType Application -TotalCount 1).Source
+          $gitVersion = & $git --version
+          Write-Host "Git: $git ($gitVersion)"
+          if ([IO.Path]::GetFileName($git) -ne 'git.exe' -or $gitVersion -notmatch '^git version \S+\.windows\.\d+$') {
+            throw 'Expected git.exe from Git for Windows on PATH.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value ([IO.Path]::GetDirectoryName($git)) -Encoding utf8
+
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'acr café')
+          $probe = New-Item -ItemType File -Path (Join-Path $fixture.FullName 'volume-probe')
+          $volume = Get-Volume -FilePath $probe.FullName
+          Write-Host "Fixture: $($fixture.FullName), volume: $($volume.Path), $($volume.DriveType), $($volume.FileSystem)"
+          if ($volume.DriveType -ne [IO.DriveType]::Fixed -or $volume.FileSystem -ne 'NTFS') {
+            throw 'Expected the native fixture directory on a local fixed NTFS volume.'
+          }
+          Remove-Item -LiteralPath $probe.FullName
+          # Put Go's t.TempDir fixtures on the volume just measured.
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "TMP=$($fixture.FullName)", "TEMP=$($fixture.FullName)" -Encoding utf8
+      - name: Build native acr
+        shell: pwsh
+        run: go build -trimpath -o "$env:RUNNER_TEMP/acr.exe" ./cmd/acr
+      - name: Run native acr version
+        shell: pwsh
+        run: '& "$env:RUNNER_TEMP/acr.exe" version'
+      - name: Verify Windows project commands refuse without writes
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $fixtureBase = $env:TMP
+
+          function New-RefusalProject($fixture) {
+            $project = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'project')
+            $env:ACR_STATE_HOME = Join-Path $fixture.FullName 'state'
+            $temp = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'temp')
+            $env:TMP = $env:TEMP = $temp.FullName
+            git.exe -C $project.FullName init --quiet
+            Set-Content -LiteralPath (Join-Path $project.FullName 'agents.yaml') -Value 'schemaVersion: 2', 'agents: [codex]' -Encoding utf8
+            $project
+          }
+
+          function Get-FixtureSnapshot($fixture, $expectedDirectoryTicks) {
+            $items = @(Get-Item -LiteralPath $fixture.FullName; Get-ChildItem -LiteralPath $fixture.FullName -Force -Recurse)
+            [string[]]$snapshot = @($items | ForEach-Object {
+              # Read fresh metadata rather than the copy returned by enumeration.
+              $_.Refresh()
+              if (-not $_.Exists) { throw "Fixture entry vanished during snapshot: $($_.FullName)" }
+              $ticks = $_.LastWriteTimeUtc.Ticks
+              if ($_.PSIsContainer -and $null -ne $expectedDirectoryTicks -and $ticks -ne $expectedDirectoryTicks) {
+                throw "Fixture directory seed did not take for $($_.FullName): expected $expectedDirectoryTicks ticks, got $ticks."
+              }
+              $metadata = "$($_.FullName) $($_.Attributes) $ticks"
+              if ($_.PSIsContainer) { return "dir $metadata" }
+              "file $metadata $((Get-FileHash -LiteralPath $_.FullName).Hash)"
+            })
+            [Array]::Sort($snapshot, [StringComparer]::Ordinal)
+            $snapshot
+          }
+
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $fixtureBase 'refusal')
+          $project = New-RefusalProject $fixture
+          # Git and file creation have finished. Set directory times from leaves to root
+          # so any parent metadata updates from setup precede that parent's explicit time.
+          $seed = [datetime]::new(2020, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+          Get-ChildItem -LiteralPath $fixture.FullName -Force -Directory -Recurse |
+            Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
+              [IO.Directory]::SetLastWriteTimeUtc($_.FullName, $seed)
+            }
+          [IO.Directory]::SetLastWriteTimeUtc($fixture.FullName, $seed)
+
+          # The executable must fail on purpose. Check the exit and structured refusal ourselves.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $stderr = Join-Path $env:RUNNER_TEMP 'acr-refusal-stderr.json'
+          # Keep the shell in the checkout, outside the fixture. Only acr.exe runs between snapshots.
+          $before = Get-FixtureSnapshot $fixture $seed.Ticks
+          $stdout = & "$env:RUNNER_TEMP/acr.exe" realize --project $project.FullName --json 2> $stderr
+          $exitCode = $LASTEXITCODE
+          $after = Get-FixtureSnapshot $fixture
+          if (-not [string]::Equals(($before -join "`n"), ($after -join "`n"), [StringComparison]::Ordinal)) {
+            Write-Host 'Refusal fixture differences across acr.exe:'
+            Compare-Object -ReferenceObject $before -DifferenceObject $after -CaseSensitive |
+              Format-Table -AutoSize | Out-String | Write-Host
+            throw 'The disposable Windows refusal tree changed across acr realize.'
+          }
+          if ($null -ne $stdout) { throw 'Expected no stdout from the Windows project refusal.' }
+          $reply = Get-Content -LiteralPath $stderr -Raw
+          Write-Host $reply
+          $result = $reply | ConvertFrom-Json -NoEnumerate
+          if ($exitCode -ne 1 -or $result -isnot [pscustomobject] -or $result.ok -ne $false -or $result.command -ne 'realize' -or
+              $result.error.code -ne 'not_implemented' -or $result.error.message -notmatch 'supported Unix host') {
+            throw "Expected the Windows platform refusal from acr realize, got exit $exitCode."
+          }
+          # pwsh's Actions wrapper otherwise propagates the intentionally nonzero native exit.
+          exit 0
+      - name: Run focused native transaction and Git tests
+        shell: pwsh
+        run: |
+          # A -run filter matching no tests can exit zero. Require actual passes and reject skips.
+          $required = @(
+            'TestWindowsTransactionRefusesPathsBeforeClaim'
+            'TestWindowsNativeJunctionRefusal'
+            'TestWindowsDirectoryFlushHandleValidation'
+            'TestWindowsNativePrivateJournalAndGeneration'
+            'TestWindowsNativeSharingViolationRollsBack'
+            'TestWindowsNativeRemovalRollbackKeepsOriginalObject'
+            'TestWindowsNativeReadOnlyRefusal'
+            'TestWindowsNativeNestedDirectoryRollback'
+            'TestWindowsNativeSharedTransaction'
+            'TestWindowsNativeGitDrainAfterLeaderExit'
+          )
+          $selector = '^(' + ($required -join '|') + ')$'
+          $passed = @{}
+          $skipped = @()
+          $PSNativeCommandUseErrorActionPreference = $false
+          go test -count=1 -json -timeout=10m -run $selector ./internal/realize | ForEach-Object {
+            $event = $_ | ConvertFrom-Json
+            if ($event.Output) { Write-Host -NoNewline $event.Output }
+            if ($event.Action -eq 'skip') { $skipped += $event.Test }
+            if ($event.Action -eq 'pass' -and $event.Test) { $passed[$event.Test] = $true }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Native go test failed with exit $LASTEXITCODE." }
+          if ($skipped.Count) { throw "Native tests skipped: $($skipped -join ', ')" }
+          foreach ($test in $required) {
+            if (-not $passed.ContainsKey($test)) { throw "Required native test did not pass: $test" }
+          }
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest
@@ -185,7 +343,7 @@ jobs:
     name: verify
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, test-census, test-other, build, secrets]
+    needs: [quality, test, test-census, test-other, build, test-windows-native, secrets]
     steps:
       - name: Require every job to succeed
         env:

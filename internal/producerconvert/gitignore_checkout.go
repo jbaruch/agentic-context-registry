@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 const foldedAgentsPathspec = ":(top,icase,glob)" + agentsDir + "/**"
@@ -563,16 +562,12 @@ func readBoundedIgnoreFile(root *os.Root, name string, expected fs.FileInfo) (da
 	if expected.Size() >= gitPatternFileLimit {
 		return nil, ignoreFileLimit(name)
 	}
-	open := os.OpenFile
-	flags := os.O_RDONLY | syscall.O_NONBLOCK
 	if root != nil {
 		if err := checkParents(root, name); err != nil {
 			return nil, err
 		}
-		open = root.OpenFile
-		flags |= syscall.O_NOFOLLOW
 	}
-	f, err := open(name, flags, 0)
+	f, err := openGitIgnoreSource(root, name)
 	if err != nil {
 		return nil, fmt.Errorf("open Git exclude source %q: %w", name, err)
 	}
