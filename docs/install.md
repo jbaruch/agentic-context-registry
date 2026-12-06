@@ -4,7 +4,7 @@ ACR supports project operations on macOS and Linux on amd64 or arm64. WSL uses t
 
 ## Homebrew
 
-Homebrew is the recommended installation path on macOS and Linux. It is the only installation path with an upgrade path: `brew upgrade` moves an installed copy to a newer release.
+Homebrew is the recommended installation path on macOS and Linux. Use `brew upgrade` to move a Homebrew installation to a newer release.
 
 ```shell
 brew install jbaruch/agentic-context-registry/acr
@@ -22,6 +22,28 @@ $ acr version
 The release workflow installs and tests the generated formula on macOS and Linux before it updates the `jbaruch/agentic-context-registry` tap in `jbaruch/homebrew-agentic-context-registry`.
 
 When a newer release exists, an `acr` command run on a terminal prints one line on stderr before its own output, naming the new version and `brew upgrade jbaruch/agentic-context-registry/acr`. [Release notice](cli.md#release-notice) describes when the line appears and how `ACR_VERSION_CHECK=off` silences it.
+
+## Windows installation
+
+These options are for native Windows x64 (AMD64). In WSL, use the Linux build for your architecture.
+
+If you already have Scoop installed, run these commands in PowerShell to add the [ACR bucket](https://github.com/jbaruch/scoop-acr) and install `acr`:
+
+```powershell
+scoop bucket add acr https://github.com/jbaruch/scoop-acr
+scoop install acr/acr
+```
+
+Confirm the installed version:
+
+```console
+$ acr version --json
+# fixture: bare
+# exit: 0
+{"ok":true,"command":"version","result":{"version":"<version>"}}
+```
+
+Scoop is a temporary package-manager option until installation from the default WinGet catalog is verified. To install without Scoop, follow the [verified portable ZIP instructions](#native-windows-amd64).
 
 ## Direct download (supported, not recommended)
 
