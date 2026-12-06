@@ -14,13 +14,62 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // The publisher hash covers the manifest and rule with normalized 0644 modes.
 const windowsProjectPublisherHash = "sha256:c546560a056bfe63b9c045097fb782b59832d1d472947312d53a3e785feac29a"
 
 func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
+	const crashRoot = "ACR_TEST_WINDOWS_RECOVERY_ROOT"
+	if root := os.Getenv(crashRoot); root != "" {
+		interruptWindowsProjectState(t, root)
+		return
+	}
 	remote, source, _, _, _ := windowsProjectPackages(t)
+	t.Run("interrupted state recovery", func(t *testing.T) {
+		root := windowsProjectCheckout(t, "codex")
+		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+		projectPath := filepath.Join(root, dependency.ProjectFilename)
+		original, err := os.ReadFile(projectPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWindowsNativeCodexProjectRoundTrip$")
+		crash.Env = append(crash.Environ(), crashRoot+"="+root)
+		var exited *exec.ExitError
+		if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != windowsRecoveryCrashExit {
+			t.Fatalf("state writer did not exit after publishing its edit: %v\n%s", err, out)
+		}
+		if got, err := os.ReadFile(projectPath); err != nil || string(got) != windowsRecoveryAfterState {
+			t.Fatalf("interrupted project did not contain the journaled after-state: %q, %v", got, err)
+		}
+		before := snapshotProjectTree(t, root)
+		for _, args := range [][]string{{"check"}, {"realize", "--dry-run"}} {
+			failure := journeyError(t, runWindowsProject(t, root, remote, cli.ExitOperational, args...))
+			if failure["code"] != cli.CodePendingTransaction {
+				t.Fatalf("%v did not report the pending journal: %v", args, failure)
+			}
+			assertTreeUnchanged(t, before, root, strings.Join(args, " "))
+		}
+		windowsProjectWrite(t, projectPath, "# Concurrent user edit\n")
+		conflicted := snapshotProjectTree(t, root)
+		failure := journeyError(t, runWindowsProject(t, root, remote, cli.ExitOperational, "realize"))
+		if failure["code"] != cli.CodeRecoveryConflict {
+			t.Fatalf("realize did not refuse the conflicting edit: %v", failure)
+		}
+		assertTreeUnchanged(t, conflicted, root, "recovery conflict")
+
+		windowsProjectWrite(t, projectPath, windowsRecoveryAfterState)
+		runWindowsProject(t, root, remote, 0, "realize")
+		if got, err := os.ReadFile(projectPath); err != nil || !bytes.Equal(got, original) {
+			t.Fatalf("realize did not restore the project state: %q, %v", got, err)
+		}
+		if rendered, err := os.ReadFile(filepath.Join(root, "AGENTS.md")); err != nil || !bytes.Contains(rendered, []byte("Windows fixture rule.")) {
+			t.Fatalf("realize did not render the package from the recovered state: %q, %v", rendered, err)
+		}
+		runWindowsProject(t, root, remote, 0, "check")
+	})
 	for _, userContent := range []string{"", "# My instructions\r\n\r\nKeep this exactly.\r\n"} {
 		name := "generated"
 		if userContent != "" {
@@ -86,6 +135,34 @@ func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
 			runWindowsProject(t, root, remote, 0, "check")
 		})
 	}
+}
+
+const (
+	windowsRecoveryAfterState = "schemaVersion: [interrupted\n"
+	windowsRecoveryCrashExit  = 85
+)
+
+func interruptWindowsProjectState(t *testing.T, root string) {
+	t.Helper()
+	name := filepath.Join(root, dependency.ProjectFilename)
+	before, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := uint32(info.Mode().Perm())
+	err = realize.ApplyFileTransactionWithHooks(root, []realize.FileTransactionEdit{{
+		Path: dependency.ProjectFilename, Operation: "splice", Before: before, BeforeMode: mode,
+		After: []byte(windowsRecoveryAfterState), AfterMode: mode,
+	}}, nil, realize.FileTransactionHooks{AfterEdit: func(int, realize.FileTransactionEdit) error {
+		// Exit without running rollback or claim-release defers.
+		os.Exit(windowsRecoveryCrashExit)
+		return nil
+	}})
+	t.Fatalf("state writer returned instead of interrupting: %v", err)
 }
 
 // This exercises the CLI lifecycle on native Windows. The adapter fixtures

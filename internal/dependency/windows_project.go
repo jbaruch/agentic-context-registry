@@ -135,8 +135,8 @@ func (resolver *Resolver) CheckWindowsPackages(ctx context.Context, state State)
 	return nil
 }
 
-// CheckWindowsProjectTransactions is read-only. Implicit crash recovery of a
-// previous CLI invocation is outside this slice's admission contract.
+// CheckWindowsProjectTransactions is read-only. Only mutating realization
+// can act on a pending journal after taking the project claim.
 func CheckWindowsProjectTransactions(root *os.Root) error {
 	if runtime.GOOS != "windows" {
 		return nil

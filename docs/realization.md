@@ -28,8 +28,10 @@ local or vendor sources, skills, standalone scripts, or other hook types. Native
 stable claim file under `.git` and use the existing transaction journal.
 Windows removal stages the original file in the v6 journal so a failed
 mutation can restore its identity and ACL. If a previous process left a pending
-journal, preserve the checkout, journal and Git fence. This subset does not
-automatically recover a transaction from an earlier invocation.
+journal, preserve the checkout, journal and Git fence. Run plain `acr realize`
+in the owning checkout to recover a supported journal and validate the restored
+state before applying. `acr check` and `acr realize --dry-run` report the pending
+journal without recovering it.
 
 ## Adapter boundary
 

@@ -123,7 +123,9 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	}
 	ctx = dependency.WithPackageCache(ctx, root, publishCache)
 	admitted, err := service.admitWindows(ctx, root, "")
-	if err != nil {
+	var pending *realize.PendingTransactionError
+	needsAdmission := runtime.GOOS == "windows" && mode == realize.ModeApply && errors.As(err, &pending)
+	if err != nil && !needsAdmission {
 		return Result{}, err
 	}
 	var rolledBack bool
@@ -135,10 +137,27 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		}
 		defer func() { err = errors.Join(err, project.Close()) }()
 		if runtime.GOOS == "windows" {
-			if err := dependency.CheckRootStateFiles(root, admitted); err != nil {
-				return Result{}, err
-			}
+			// Reinspect under the claim. The previous writer may have finished,
+			// or left a journal after our journal-free admission.
 			if err := dependency.CheckWindowsProjectTransactions(root); err != nil {
+				if !errors.As(err, &pending) {
+					return Result{}, err
+				}
+				if err := dependency.AuthorizePendingRootRecovery(root); err != nil {
+					return Result{}, err
+				}
+				rolledBack, err = project.Recover(ctx)
+				if err != nil {
+					return Result{RolledBack: rolledBack}, err
+				}
+				needsAdmission = true
+			}
+			if needsAdmission {
+				admitted, err = service.admitWindows(ctx, root, "")
+				if err != nil {
+					return Result{RolledBack: rolledBack}, err
+				}
+			} else if err := dependency.CheckRootStateFiles(root, admitted); err != nil {
 				return Result{}, err
 			}
 		} else {
@@ -167,7 +186,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		return Result{RolledBack: rolledBack}, err
 	}
 	if admitted != nil && !reflect.DeepEqual(admitted, files) {
-		return Result{}, &ConcurrentStateChangeError{}
+		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
 	}
 	desired := state
 	if track {
@@ -178,8 +197,9 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	return result, err
 }
 
-// admitWindows reads the exact checkout before acquiring a write claim. For
-// uninstall, check only packages that will still be rendered.
+// admitWindows checks exact state and packages before claiming a clean
+// checkout, or under the claim after recovery. For uninstall, check only
+// packages that will still be rendered.
 func (service *Service) admitWindows(ctx context.Context, root *os.Root, removal string) ([]realize.StateFile, error) {
 	if runtime.GOOS != "windows" {
 		return nil, nil
