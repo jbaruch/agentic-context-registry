@@ -1,6 +1,6 @@
 # Installing acr
 
-Use macOS or Linux on amd64 or arm64 for supported project operations. WSL uses the Linux build for its architecture, not the Windows ZIP. The release workflow also builds a portable native Windows AMD64 ZIP, but that artifact does not extend project-operation support to native Windows. The Windows release check runs `acr.exe version --json`. For native Windows project support, see [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
+ACR supports project operations on macOS and Linux on amd64 or arm64. WSL uses the Linux build for its architecture, not the Windows ZIP. On native Windows AMD64, `acr install`, `acr check`, `acr realize`, and `acr uninstall` are supported only within the [Codex project subset on local NTFS](realization.md#native-windows-project-subset). For hooks, see the [PowerShell requirements](adapters.md#native-adapters). The release workflow builds a portable native Windows AMD64 ZIP and checks it with `acr.exe version --json`.
 
 ## Homebrew
 
