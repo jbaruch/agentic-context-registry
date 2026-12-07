@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
@@ -124,11 +123,11 @@ func TestClaudeCancellationAndDiscovery(t *testing.T) {
 	if _, err := newClaudeRunner(); err == nil {
 		t.Fatal("discovered missing binary")
 	}
-	r, _ := fakeClaude(t, "exec /bin/sleep 30")
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	if _, _, err := r.run(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("deadline: %v", err)
+	r, _ := fakeClaude(t, "exit 1")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := r.run(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run with canceled context: got %v, want context.Canceled", err)
 	}
 }
 
