@@ -40,7 +40,7 @@
         "condition": {"type": "string"},
         "clauses": {
           "type": "array",
-          "description": "Cite each distinct source line containing the clauses once. If both clauses share a line, use one entry.",
+          "description": "A nonempty array of one-based line labels for nonblank source lines. Cite each line containing any part of the clauses, including all applicable lines of a multiline clause. List each label once. The parser validates every entry, keeps the first occurrence of each label, and quotes that line from the local source.",
           "items": {
             "type": "object",
             "additionalProperties": false,

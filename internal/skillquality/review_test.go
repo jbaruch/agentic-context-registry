@@ -106,13 +106,14 @@ func TestReviewResponseRejections(t *testing.T) {
 		{"model total", strings.Replace(goodAnswer, `"dimensions":`, `"total":9,"dimensions":`, 1)},
 		{"out of range line", strings.Replace(goodAnswer, `"line":2`, `"line":99`, 1)},
 		{"missing line field", strings.Replace(goodAnswer, `"line":2,`, "", 1)},
+		{"no clause lines", withClauses(`[]`)},
 		{"negative clause line", withClauses(`[{"line":-1}]`)},
 		{"out of range clause line", withClauses(`[{"line":99}]`)},
 		{"missing clause line", withClauses(`[{}]`)},
 		{"null clause line", withClauses(`[{"line":null}]`)},
 		{"fractional clause line", withClauses(`[{"line":2.5}]`)},
 		{"blank clause line", withClauses(`[{"line":3}]`)},
-		{"duplicate clause line", withClauses(`[{"line":2},{"line":2}]`)},
+		{"invalid line after valid duplicate", withClauses(`[{"line":2},{"line":4},{"line":5},{"line":2},{"line":99}]`)},
 		{"model quote", withClauses(`[{"line":2,"quote":"Send the result."}]`)},
 		{"invalid UTF-8", strings.Replace(goodAnswer, "result", "\xff", 1)},
 		{"oversized response", goodAnswer + strings.Repeat(" ", maxResponseBytes)},
@@ -141,6 +142,22 @@ func TestAmbiguityQuoteResolution(t *testing.T) {
 	if err != nil || total == nil || *total != 9 || len(got.Ambiguities) != 1 ||
 		!slices.Equal(got.Ambiguities[0].Clauses, []clause{{2, line}, {1, line}}) {
 		t.Fatalf("review did not retain exact evidence and citation order: %+v, total=%v, err=%v", got, total, err)
+	}
+}
+
+func TestAmbiguityClausesAcrossThreeSourceLines(t *testing.T) {
+	lines := []string{"# Review", "On approval, publish", "  immediately.  ", "On approval, wait for sign-off."}
+	want := []clause{{4, lines[3]}, {2, lines[1]}, {3, lines[2]}}
+	for _, tc := range []struct{ name, citations string }{
+		{"distinct", `[{"line":4},{"line":2},{"line":3}]`},
+		{"repeated", `[{"line":4},{"line":2},{"line":4},{"line":3},{"line":2}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := parseReview([]byte(withClauses(tc.citations)), lines)
+			if err != nil || len(got.Ambiguities) != 1 || !slices.Equal(got.Ambiguities[0].Clauses, want) {
+				t.Fatalf("expected three verbatim quotes in first-citation order: %+v, err=%v", got.Ambiguities, err)
+			}
+		})
 	}
 }
 
