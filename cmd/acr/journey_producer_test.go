@@ -16,6 +16,10 @@ func producerJourneys() []journeyCase {
 	return []journeyCase{
 		{leaf: "validate", name: "authored-offline", kind: journeySuccess, run: journeyValidateSuccess},
 		{leaf: "validate", name: "invalid-authored-tree", kind: journeyRefusal, run: journeyValidateRefusals},
+		{leaf: "lint", name: "project-skills-offline", kind: journeySuccess, run: journeyLintProject},
+		{leaf: "lint", name: "invalid-project-skill", kind: journeyRefusal, run: journeyLintRefusal},
+		{leaf: "review", name: "runner-selection-only", kind: journeySuccess, run: journeyReviewRunners},
+		{leaf: "review", name: "missing-explicit-skill", kind: journeyRefusal, run: journeyReviewRefusal},
 		{leaf: "publish", name: "consumer-roundtrip", kind: journeySuccess, run: journeyPublishRoundtrip},
 		{leaf: "publish", name: "immutability-and-worktree", kind: journeyRefusal, run: journeyPublishRefusals},
 		{leaf: "migrate tessl-plugin", name: "convert-publish-consume", kind: journeySuccess, run: journeyMigrateProducerSuccess},
@@ -23,6 +27,67 @@ func producerJourneys() []journeyCase {
 		{leaf: "migrate tessl", name: "mapped-vendor-and-finalize", kind: journeySuccess, run: journeyMigrateConsumerSuccess},
 		{leaf: "migrate tessl", name: "unmapped-package", kind: journeyRefusal, run: journeyMigrateConsumerRefusals},
 	}
+}
+
+func TestSkillQualityJourneys(t *testing.T) {
+	for _, journey := range producerJourneys() {
+		if journey.leaf == "lint" || journey.leaf == "review" {
+			t.Run(journey.leaf+"/"+journey.name, func(t *testing.T) { journey.run(t) })
+		}
+	}
+}
+
+func journeyLintProject(t *testing.T) int {
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, "skills/demo/SKILL.md", "---\nname: demo\ndescription: Demo.\n---\n", 0o644)
+	before := project.snapshot()
+	run := project.run(0, "lint", "--json")
+	result := journeyResult(t, run.stdout)
+	if rows, ok := result["skills"].([]any); !ok || len(rows) != 1 ||
+		!strings.Contains(run.stdout, `"path":"skills/demo/SKILL.md"`) ||
+		!strings.Contains(run.stdout, `"findings":[]`) || run.stderr != "" {
+		t.Fatalf("project lint did not report the clean skill: %q / %q", run.stdout, run.stderr)
+	}
+	project.assertUnchanged(before, "acr lint")
+	return 1
+}
+
+func journeyLintRefusal(t *testing.T) int {
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, "skills/demo/SKILL.md", "No frontmatter.\n", 0o644)
+	before := project.snapshot()
+	run := project.run(1, "lint", "--json")
+	if run.stdout != "" || journeyError(t, run.stderr)["code"] != "skill_lint_failed" ||
+		!strings.Contains(run.stderr, `"code":"frontmatter"`) {
+		t.Fatalf("project lint did not report the failed skill: %q / %q", run.stdout, run.stderr)
+	}
+	project.assertUnchanged(before, "acr lint")
+	return 1
+}
+
+func journeyReviewRunners(t *testing.T) int {
+	project := newJourneyProject(t, nil)
+	t.Setenv("PATH", t.TempDir())
+	before := project.snapshot()
+	run := project.run(0, "review", "--json")
+	result := journeyResult(t, run.stdout)
+	if runners, ok := result["runners"].([]any); !ok || len(runners) != 0 ||
+		!strings.Contains(run.stdout, "acr review --runner claude") || run.stderr != "" {
+		t.Fatalf("runner discovery did not explain explicit selection: %q / %q", run.stdout, run.stderr)
+	}
+	project.assertUnchanged(before, "acr review without --runner")
+	return 1
+}
+
+func journeyReviewRefusal(t *testing.T) int {
+	project := newJourneyProject(t, nil)
+	before := project.snapshot()
+	run := project.run(1, "review", "missing", "--runner", "claude", "--json")
+	if run.stdout != "" || journeyError(t, run.stderr)["code"] != "skill_read_failed" {
+		t.Fatalf("review did not refuse a missing skill: %q / %q", run.stdout, run.stderr)
+	}
+	project.assertUnchanged(before, "acr review")
+	return 1
 }
 
 // journeyPublishRoundtrip is the whole producer-to-consumer arc: a real tagged

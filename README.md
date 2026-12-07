@@ -62,6 +62,9 @@ acr freshness run
 acr resume github:OWNER/REPO
 acr uninstall github:OWNER/REPO
 acr validate
+acr lint
+acr review
+acr review --runner claude
 acr publish
 acr migrate tessl-plugin
 acr migrate tessl
@@ -93,11 +96,12 @@ Remove:
 Publish your own package:
 
 - `acr validate` checks an `agent-plugin.yaml` and the files it names, offline.
+- `acr lint` checks project skills offline. `acr review` lists detected runners, and `acr review --runner claude` scores project skills with your signed-in Claude Code CLI. No API key is required. Add a path to check or score just one skill. See [Skill quality](docs/cli.md#skill-quality).
 - `acr publish` creates a GitHub Release for a tagged commit so others can install it.
 
 Move off Tessl:
 
-- `acr migrate tessl-plugin` converts a Tessl plugin into an ACR package. `--acr-only` converts supported files deterministically and refuses the rest before any write, listing every file and reason for manual migration with your own agent. ACR does not run agents; see the [producer migration guide](docs/migration-producer.md#manual-migration).
+- `acr migrate tessl-plugin` converts a Tessl plugin into an ACR package. `--acr-only` converts supported files deterministically and refuses the rest before any write, listing every file and reason for manual migration with your own agent. Migration does not run agents. See the [producer migration guide](docs/migration-producer.md#manual-migration).
 - `acr migrate tessl` moves a project from Tessl to ACR in stages. Tessl keeps working until `--finalize` removes it.
 
 Commands that change files take `--dry-run`, which prints the plan without writing. The exceptions are `acr prepare-exclusion` and `acr reconcile-exclusion FENCE_DIGEST`. They [retire a pending Git exclusion fence](docs/realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) across owner preparation and Git worktree removal. Every command that reads a project takes `--json` and `--project PATH`.

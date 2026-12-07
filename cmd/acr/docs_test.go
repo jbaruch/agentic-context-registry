@@ -336,6 +336,9 @@ func newCommandFixture(t *testing.T, name string) commandFixture {
 	fixture := commandFixture{root: root, remote: remote}
 	switch name {
 	case "bare":
+	case "skill-quality":
+		writeDocsFile(t, root, "demo/SKILL.md", []byte("---\nname: demo\ndescription: Demonstrate the lint command.\n---\n\nRead the [example](example.md).\n"), 0o644)
+		writeDocsFile(t, root, "demo/example.md", []byte("# Example\n"), 0o644)
 	case "local-source":
 		source := filepath.Join(root, "my-plugin")
 		if err := os.Mkdir(source, 0o755); err != nil {

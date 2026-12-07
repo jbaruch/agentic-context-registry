@@ -1,0 +1,59 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["dimensions", "ambiguities", "highest_value_change"],
+  "properties": {
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "structure", "concision", "clarity"],
+      "properties": {
+        "description": {"$ref": "#/$defs/rating"},
+        "structure": {"$ref": "#/$defs/rating"},
+        "concision": {"$ref": "#/$defs/rating"},
+        "clarity": {"$ref": "#/$defs/rating"}
+      }
+    },
+    "ambiguities": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/ambiguity"}
+    },
+    "highest_value_change": {"type": ["string", "null"]}
+  },
+  "$defs": {
+    "rating": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "reason", "line"],
+      "properties": {
+        "score": {"type": ["integer", "null"], "enum": [0, 1, 2, 3, 4, null]},
+        "reason": {"type": "string"},
+        "line": {"type": ["integer", "null"]}
+      }
+    },
+    "ambiguity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["severity", "condition", "clauses", "first_action", "second_action", "clarification"],
+      "properties": {
+        "severity": {"type": "string", "enum": ["normal-path blocking", "branch consequential", "minor"]},
+        "condition": {"type": "string"},
+        "clauses": {
+          "type": "array",
+          "description": "Cite each distinct source line containing the clauses once. If both clauses share a line, use one entry.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["line"],
+            "properties": {
+              "line": {"type": "integer"}
+            }
+          }
+        },
+        "first_action": {"type": "string"},
+        "second_action": {"type": "string"},
+        "clarification": {"type": "string"}
+      }
+    }
+  }
+}
