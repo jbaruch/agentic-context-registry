@@ -212,6 +212,36 @@ func Load(root string) (Manifest, error) {
 	return result, nil
 }
 
+// LoadSkillPaths checks the manifest identity and reads its declared skill
+// directories without validating artifact files or unrelated metadata.
+func LoadSkillPaths(root *os.Root) ([]string, error) {
+	contents, err := readManifestFromRoot(root, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	value, err := decodeManifest(contents, root.Name())
+	if err != nil {
+		return nil, err
+	}
+	var issues ValidationErrors
+	add := func(code ErrorCode, field, message string) {
+		issues.Issues = append(issues.Issues, ValidationError{Code: code, Field: field, Message: message})
+	}
+	validateSource(value, validateIdentity(value, add), add)
+	validateArtifactPresence(value.Artifacts, add)
+	paths := make([]string, 0, len(value.Artifacts.Skills))
+	for i, skill := range value.Artifacts.Skills {
+		field := fmt.Sprintf("artifacts.skills[%d].path", i)
+		if validateRelativePath(skill.Path, field, add) {
+			paths = append(paths, skill.Path)
+		}
+	}
+	if len(issues.Issues) != 0 {
+		return nil, &issues
+	}
+	return paths, nil
+}
+
 func decodeManifest(contents []byte, root string) (Manifest, error) {
 	manifestPath := filepath.Join(root, Filename)
 	var tree yaml.Node
@@ -579,13 +609,7 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 		validateFilesystemPathFS(packageFS, Filename, Filename, false, add)
 	}
 
-	validPackageName := packageNamePattern.MatchString(value.Name)
-	if !validPackageName {
-		add(CodeInvalidPackageName, "name", "use a lowercase owner/package identity")
-	}
-	if !isSemver(value.Version) {
-		add(CodeInvalidVersion, "version", "use a valid semantic version such as 1.2.3")
-	}
+	validPackageName := validateIdentity(value, add)
 	validateSource(value, validPackageName, add)
 	validateOS(value, add)
 	var listingErr error
@@ -706,6 +730,14 @@ func ValidateArtifactsAt(root string, value Manifest) error {
 	return nil
 }
 
+func validateArtifactPresence(artifacts Artifacts, add func(ErrorCode, string, string)) int {
+	count := len(artifacts.Rules) + len(artifacts.Skills) + len(artifacts.Scripts) + len(artifacts.Hooks)
+	if count == 0 {
+		add(CodeNoArtifacts, "artifacts", "declare at least one rule, skill, script, or hook")
+	}
+	return count
+}
+
 func validateArtifacts(
 	value Manifest,
 	problems *ValidationErrors,
@@ -713,11 +745,7 @@ func validateArtifacts(
 	validatePath func(relative, field string, wantDirectory bool) bool,
 	validateSkillTree func(relative, field string) error,
 ) {
-	artifactCount := len(value.Artifacts.Rules) + len(value.Artifacts.Skills) + len(value.Artifacts.Scripts) + len(value.Artifacts.Hooks)
-	if artifactCount == 0 {
-		add(CodeNoArtifacts, "artifacts", "declare at least one rule, skill, script, or hook")
-	}
-
+	artifactCount := validateArtifactPresence(value.Artifacts, add)
 	seenIDs := make(map[string]string, artifactCount)
 	validateID := func(id, field, artifactPath string) {
 		if !artifactIDPattern.MatchString(id) {
@@ -785,6 +813,17 @@ func validateArtifacts(
 	if len(problems.Issues) != 0 {
 		return
 	}
+}
+
+func validateIdentity(value Manifest, add func(ErrorCode, string, string)) bool {
+	validPackageName := packageNamePattern.MatchString(value.Name)
+	if !validPackageName {
+		add(CodeInvalidPackageName, "name", "use a lowercase owner/package identity")
+	}
+	if !isSemver(value.Version) {
+		add(CodeInvalidVersion, "version", "use a valid semantic version such as 1.2.3")
+	}
+	return validPackageName
 }
 
 func validateSource(value Manifest, validPackageName bool, add func(ErrorCode, string, string)) {

@@ -547,13 +547,18 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	// The static census includes the legacy exclusion and unsupported receipt
 	// notices, the package archive cache notice, the tracked realization codes,
 	// the producer input, public skill hold, missing selected skill, and v2
-	// manifest compatibility refusals, the uninstall notices for retained
-	// incompatible packages and skipped directory cleanup, and the Tessl snapshot
-	// pin notice.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 95 || len(baseline.Codes["notice"]) != 22 || len(baseline.Diagnostics) != 0 {
+	// manifest compatibility refusals, the skill lint and review refusals,
+	// the uninstall notices for retained incompatible packages and skipped
+	// directory cleanup, and the Tessl snapshot pin notice.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 103 || len(baseline.Codes["notice"]) != 22 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
-	for _, code := range []string{"hold_unsupported", "tracked_realization_unverified", "unsupported_adapter_capability", "invalid_plugin_manifest", "package_directory_not_found", "incompatible_package", "invalid_os", "artifact_not_in_package"} {
+	for _, code := range []string{
+		"hold_unsupported", "tracked_realization_unverified", "unsupported_adapter_capability",
+		"invalid_plugin_manifest", "package_directory_not_found", "incompatible_package", "invalid_os", "artifact_not_in_package",
+		"review_response_invalid", "review_runner_unavailable", "skill_discovery_failed", "skill_lint_failed",
+		"skill_operation_cancelled", "skill_read_failed", "skill_review_failed", "skill_root_failed",
+	} {
 		if !slices.Contains(baseline.Codes["refusal"], code) {
 			t.Errorf("missing refusal %s", code)
 		}

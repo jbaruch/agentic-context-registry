@@ -136,6 +136,14 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | More than one local tag points at `HEAD` | 1 | `ambiguous_tag` | Remove the unintended tag, then run `acr publish --dry-run` | [Publishing](publishing.md#publish-a-package) |
 | A command reached an unavailable application seam | 1 | `not_implemented` | Upgrade `acr`, then retry the original `acr` command | [Commands](cli.md#commands) |
 | An uncategorized command failure reaches the CLI boundary | 1 | `operation_failed` | Retry the original `acr` command, then report the failure with its cause | [Output contract](cli.md#output-contract) |
+| A skill has lint errors | 1 | `skill_lint_failed` | Correct the error findings and rerun `acr lint` | [Skill quality](cli.md#skill-quality) |
+| A project skill inventory cannot be read | 1 | `skill_discovery_failed` | Check project access and fix any invalid manifest, then rerun `acr lint` or `acr review --runner claude` | [Skill quality](cli.md#skill-quality) |
+| A skill was skipped after interruption | 1 | `skill_operation_cancelled` | Rerun `acr lint` or `acr review --runner claude` to process remaining skills | [Skill quality](cli.md#skill-quality) |
+| One or more project skill reviews fail | 1 | `skill_review_failed` | Fix the per-skill errors and rerun `acr review --runner claude` | [Skill quality](cli.md#skill-quality) |
+| A skill path is invalid, inaccessible, or too large | 1 | `skill_read_failed` | Supply an accessible UTF-8 `SKILL.md` of at most 256 KiB or its containing directory | [Skill quality](cli.md#skill-quality) |
+| The lint inspection root is unavailable | 1 | `skill_root_failed` | Point `--root` at an accessible package directory | [Skill quality](cli.md#skill-quality) |
+| Claude Code cannot start or complete a review | 1 | `review_runner_unavailable` | Install Claude Code with restricted mode support, verify your native login, then retry with `acr review PATH --runner claude` | [Skill quality](cli.md#skill-quality) |
+| Claude Code returns an invalid structured review | 1 | `review_response_invalid` | Check native CLI compatibility before rerunning `acr review PATH --runner claude` | [Skill quality](cli.md#skill-quality) |
 | Stdout rejects a text or JSON write | 1 | `output_failed` | Make stdout writable, then retry the original `acr` command | [Output contract](cli.md#output-contract) |
 | Publication fails without a narrower refusal | 1 | `publish_failed` | Run `acr publish --dry-run --json`, inspect the cause, and retry | [Publishing](publishing.md#publish-a-package) |
 | A visible release already owns the tag | 1 | `release_already_exists` | Bump the manifest version, commit and tag it, then run `acr publish` | [Immutable failure handling](publishing.md#immutable-failure-handling) |

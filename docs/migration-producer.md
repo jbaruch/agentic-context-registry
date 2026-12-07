@@ -315,7 +315,7 @@ The converter runs `manifest.Validate` on its output before writing and surfaces
 
 ## Manual migration
 
-ACR does not run AI agents or model CLIs. For readable sources that pass ordinary parsing and validation, clean conversion reports every file identified by its deterministic checks as needing manual migration before any write. The text refusal and JSON `blockers` array list repository-relative paths in sorted order, with the first manual-migration reason for each file. Completeness applies to files; the report does not enumerate every unsupported reference, workflow check, hook argument or policy finding within a file. A hook group containing independently incompatible hook files must not hide those files.
+Migration does not run AI agents or model CLIs. For readable sources that pass ordinary parsing and validation, clean conversion reports every file identified by its deterministic checks as needing manual migration before any write. The text refusal and JSON `blockers` array list repository-relative paths in sorted order, with the first manual-migration reason for each file. Completeness applies to files; the report does not enumerate every unsupported reference, workflow check, hook argument or policy finding within a file. A hook group containing independently incompatible hook files must not hide those files.
 
 Ordinary syntax, path, I/O, distribution-inventory, manifest-validation and receipt errors retain their existing error codes and fail-fast behavior. They are not converted into manual-migration findings. The checks detect the literal operations described above; they do not infer arbitrary program behavior.
 

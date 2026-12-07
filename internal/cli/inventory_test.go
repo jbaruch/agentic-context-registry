@@ -16,7 +16,7 @@ func TestLeavesEnumeratesTheExecutableSurface(t *testing.T) {
 
 	want := []string{
 		"init", "install", "realize", "verify", "list", "outdated", "freshness run", "update",
-		"resume", "uninstall", "check", "validate", "publish", "migrate tessl", "migrate tessl-plugin",
+		"resume", "uninstall", "check", "validate", "lint", "review", "publish", "migrate tessl", "migrate tessl-plugin",
 		"prepare-exclusion", "reconcile-exclusion", "version", "help",
 	}
 	leaves := Leaves()

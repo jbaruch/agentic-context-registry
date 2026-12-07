@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
@@ -45,6 +46,8 @@ var commandOrder = []Command{
 	CommandUninstall,
 	CommandCheck,
 	CommandValidate,
+	CommandLint,
+	CommandReview,
 	CommandPublish,
 	CommandMigrate,
 	CommandPrepareExclusion,
@@ -153,6 +156,18 @@ var commandSpecs = map[Command]commandSpec{
 		summary:          "Validate an authored package and its distribution files",
 		maximumArguments: 1,
 	},
+	CommandLint: {
+		command:          CommandLint,
+		usage:            "acr lint [PATH] [--root PATH] [--max-lines N] [--json]",
+		summary:          "Check project skills or one skill's frontmatter and local references offline",
+		maximumArguments: 1,
+	},
+	CommandReview: {
+		command:          CommandReview,
+		usage:            "acr review [PATH] [--runner claude] [--json]",
+		summary:          "List available review runners or score project skills with an explicitly selected runner",
+		maximumArguments: 1,
+	},
 	CommandPublish: {
 		command:          CommandPublish,
 		usage:            "acr publish [PATH] [--dry-run]",
@@ -196,6 +211,9 @@ type parsedFlags struct {
 	vendorUnmapped    bool
 	acceptReviewed    string
 	ifMissing         bool
+	skillPackageRoot  string
+	skillMaxLines     int
+	skillReviewRunner string
 }
 
 func parseInvocation(command Command, args []string) (Invocation, bool, error) {
@@ -238,6 +256,16 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	switch command {
+	case CommandLint, CommandReview:
+		if len(positionals) != 0 {
+			if positionals[0] == "" {
+				return Invocation{}, false, usageError("provide a SKILL.md path or skill directory")
+			}
+			invocation.SkillPath = positionals[0]
+		}
+		invocation.SkillPackageRoot = flags.skillPackageRoot
+		invocation.SkillMaxLines = flags.skillMaxLines
+		invocation.SkillReviewRunner = flags.skillReviewRunner
 	case CommandInstall:
 		if flags.ifMissing && (len(positionals) != 1 || flags.downgrade != DowngradeUnset) {
 			return Invocation{}, false, usageError("--if-missing requires one SOURCE and cannot combine with --hold or --pin")
@@ -532,6 +560,31 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			index = next
 			flags.projectDirectory = value
+		case "--root", "--max-lines", "--runner":
+			if name == "--runner" && spec.command != CommandReview ||
+				name != "--runner" && spec.command != CommandLint {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
+			if err != nil {
+				return parsedFlags{}, nil, err
+			}
+			index = next
+			switch name {
+			case "--root":
+				flags.skillPackageRoot = value
+			case "--max-lines":
+				limit, err := strconv.Atoi(value)
+				if err != nil || limit < 1 {
+					return parsedFlags{}, nil, usageError("--max-lines must be a positive integer")
+				}
+				flags.skillMaxLines = limit
+			case "--runner":
+				if value != "claude" {
+					return parsedFlags{}, nil, usageError("unsupported review runner %q; use --runner claude", value)
+				}
+				flags.skillReviewRunner = value
+			}
 		case "--dry-run":
 			if !spec.allowDryRun {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -806,6 +859,15 @@ func helpFor(command Command) string {
 	fmt.Fprintf(&builder, "Usage:\n  %s\n\n%s.\n\nOptions:\n", spec.usage, spec.summary)
 	builder.WriteString("  --json              Emit machine-readable JSON\n")
 	builder.WriteString("  --project PATH      Use PATH as the project directory (default .)\n")
+	if command == CommandLint {
+		builder.WriteString("  PATH                Check one SKILL.md or skill directory (default: all project skills)\n")
+		builder.WriteString("  --root PATH         Inspect relative references within this package root\n")
+		builder.WriteString("  --max-lines N       Flag skills longer than N lines\n")
+	}
+	if command == CommandReview {
+		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
+		builder.WriteString("  --runner claude      Use the native Claude Code CLI (omit to list detected runners without running them)\n")
+	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
 	}

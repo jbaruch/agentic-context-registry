@@ -20,6 +20,8 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr uninstall SOURCE [--dry-run]` | Remove a dependency and its owned artifacts | Available |
 | `acr check [--agent NAME]` | Report native-layout drift without applying changes | Available |
 | `acr validate [PATH]` | Validate the authored manifest and complete distribution file inventory locally | Available |
+| `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
+| `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -210,7 +212,7 @@ Clean producer conversion maps the source identity through the existing closed v
 
 The generated publisher reserves `.github/workflows/acr-publish.yml`. An existing file at that path refuses before writes, including a recognized Tessl publisher; in-place conversion at the reserved destination is unsupported.
 
-ACR does not run agents or model CLIs. Clean conversion refuses before any write when a file needs changes beyond the deterministic rules. The refusal report lists every such file and its reason. Supply reviewed, source-bound replacements with `--conversion-input PATH` for supported authored text files. Resolve other blockers separately.
+Migration does not run agents or model CLIs. Clean conversion refuses before any write when a file needs changes beyond the deterministic rules. The refusal report lists every such file and its reason. Supply reviewed, source-bound replacements with `--conversion-input PATH` for supported authored text files. Resolve other blockers separately.
 
 Breaking upgrade: producer migration no longer accepts agent selection or widening consent. Existing automation must remove those options. Native hook configurations that omit an ACR adapter must be reconciled manually before conversion. Realization adapter selection on `init`, `install`, `realize`, and `check` is unchanged; those adapters write files for agents to read.
 
@@ -250,6 +252,82 @@ Rollback semantics and the `agents.yaml` shape are documented in [dependency dec
 ### Validation path resolution
 
 Validation resolves a relative `PATH` (default `.`) against `--project`; a relative project is resolved from the process working directory. After the project access check, an absolute `PATH` selects the package independently of `--project`. With neither argument, validation uses the working directory. For example, `acr validate nested --project ../producer` validates `../producer/nested`.
+
+## Skill quality
+
+Omit `PATH` to select all skills in the current project, or set
+`--project PATH` to select another project directory. A root
+`agent-plugin.yaml` supplies the skill inventory via `artifacts.skills`.
+Without it, ACR finds `SKILL.md` recursively, skipping hidden directories,
+`node_modules`, `vendor`, `build`, `dist`, and symlinked directories.
+Results are ordered by project-relative skill path. An unreadable or invalid
+manifest is an error, not a reason to search the filesystem instead.
+
+Supply a `SKILL.md` or its containing directory to select just one skill.
+Relative paths resolve against the project directory. Each skill requires a
+regular, non-symlink UTF-8 `SKILL.md` of at most 256 KiB. Neither command
+validates a package or makes a publication decision.
+
+```console
+$ acr lint --max-lines 40
+# fixture: skill-quality
+# exit: 0
+SKILL            STATUS
+"demo/SKILL.md"  ok
+```
+
+Lint checks YAML frontmatter, including duplicate or non-string mapping keys,
+the 1–64 character lowercase hyphenated name matching the skill directory,
+and the nonempty description of at most 1,024 characters. It checks the shapes
+of `compatibility`, `license`, `metadata`, and `allowed-tools` if declared.
+Extension fields are informational. A declared `script` gets a relative-path
+and regular-file check. No script is read or executed. Set `--max-lines N` to
+check the whole file against a positive line budget. There is no default line
+budget.
+
+Lint checks inline Markdown links relative to the skill directory. It skips
+external URLs, absolute paths, images, reference-style links, and code.
+Fragments and queries are not checked. With no `--root`, references outside the
+skill directory are reported as `not_checked`. Set `--root PATH` to the package
+root to inspect shared files within that boundary. Lint does not follow
+symlinks out of the boundary. A missing in-scope target is an error. The
+`--json` result for one skill contains `lines` and the findings, each with
+`level`, `code`, `detail`, and `line`. Any lint error or unreadable skill
+exits 1. Informational and unchecked findings alone exit 0.
+
+Both commands show a table by default and print failed runs on stderr.
+With `--json`, project runs return a
+`skills` array with each skill's `path`, its `result` when available, and an
+`error` when it fails. A failed skill does not discard the other results.
+Successful JSON runs write to stdout. On failure the error envelope includes
+the available results on stderr. An empty project returns an empty list.
+
+Run `acr review` to list detected runners. It lists `claude` only when it finds
+the executable on an absolute `PATH` entry. Discovery does not launch Claude
+Code, check authentication, or select a runner for you.
+
+Install Claude Code with support for `--restricted` and sign in through the
+installed CLI. ACR uses that existing login and does not require an API key.
+Run `acr review --runner claude` to review all project skills or
+`acr review demo/SKILL.md --runner claude --json` for one skill.
+
+Review supplies only the [v4 rubric](../internal/skillquality/rubric-v4.md)
+and the selected skill text as evidence, plus the response schema. Claude Code
+uses its own account connection for inference. ACR does not call a model API
+itself. The CLI runs in restricted mode in an empty temporary working
+directory, with setting sources and session persistence disabled. ACR only
+accepts a successful result after Claude Code reports a single session with
+empty tool and MCP inventories.
+
+Review records the rubric version, model reported by Claude Code, SHA-256 digest
+of the input, four writing ratings, and their evidence. ACR validates the
+structured response and adds the ratings out of 16. If any dimension is
+unscored, the total is also unscored. No lint findings, linked content,
+scripts, implementation, runtime evaluations, or publication thresholds
+inform the score. A valid low score still exits 0. An unavailable runner,
+failed invocation, or five-minute timeout exits 1 with
+`review_runner_unavailable`. An unusable response exits 1 with
+`review_response_invalid`. Neither failure returns a quality score.
 
 ## Publishing
 
