@@ -4539,6 +4539,6 @@ realization:
               source: github:jbaruch/coding-policy
               sourcePath: agent-plugin.yaml
           mode: 420
-          outputHash: sha256:f2622b7e1af00e48d76d7b380db257bd4e0a874ed22ef0ab1bf8a286e0332ec3
+          outputHash: sha256:962463e0386858aa975cce270a157418d848b5ec702faab12302116bd14f3d7a
           ownership: shared
           path: AGENTS.md
