@@ -32,7 +32,8 @@ func TestPublishFromBranchWorkflowContract(t *testing.T) {
 		Permissions map[string]string `yaml:"permissions"`
 		Concurrency map[string]any    `yaml:"concurrency"`
 		Jobs        map[string]struct {
-			Steps []struct {
+			RunsOn string `yaml:"runs-on"`
+			Steps  []struct {
 				Uses string            `yaml:"uses"`
 				Run  string            `yaml:"run"`
 				Env  map[string]string `yaml:"env"`
@@ -43,9 +44,10 @@ func TestPublishFromBranchWorkflowContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := workflow.On.WorkflowCall.Inputs
-	if len(inputs) != 4 || !inputs["acr-version"].Required || inputs["acr-version"].Default != nil ||
+	if len(inputs) != 5 || !inputs["acr-version"].Required || inputs["acr-version"].Default != nil ||
 		inputs["stamp-changelog"].Type != "boolean" || inputs["stamp-changelog"].Default != false ||
-		inputs["pre-publish-script"].Default != "" || inputs["python-version"].Default != "" {
+		inputs["pre-publish-script"].Default != "" || inputs["python-version"].Default != "" ||
+		inputs["runner-labels"].Type != "string" || inputs["runner-labels"].Default != `["ubuntu-latest"]` {
 		t.Fatalf("inputs = %#v", inputs)
 	}
 	// The fleet publisher's own permissions and concurrency, nothing more.
@@ -54,6 +56,9 @@ func TestPublishFromBranchWorkflowContract(t *testing.T) {
 	}
 	if !reflect.DeepEqual(workflow.Concurrency, map[string]any{"group": "publish-plugin-${{ github.repository }}", "cancel-in-progress": false}) {
 		t.Fatalf("concurrency = %#v", workflow.Concurrency)
+	}
+	if workflow.Jobs["publish"].RunsOn != "${{ fromJSON(inputs.runner-labels) }}" {
+		t.Fatalf("runs-on = %q", workflow.Jobs["publish"].RunsOn)
 	}
 	pinned := regexp.MustCompile(`^[^@]+@[0-9a-f]{40}$`)
 	runs := 0
