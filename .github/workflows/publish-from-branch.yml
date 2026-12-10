@@ -25,6 +25,10 @@ on:
         description: Python to set up before the pre-publish script; empty for the runner default
         type: string
         default: ''
+      runner-labels:
+        description: JSON array of labels for a runner available to the caller; by default the job stays on GitHub-hosted Ubuntu
+        type: string
+        default: '["ubuntu-latest"]'
 
 permissions:
   contents: write
@@ -37,7 +41,9 @@ concurrency:
 jobs:
   publish:
     name: Publish from branch
-    runs-on: ubuntu-latest
+    # The same input as the fleet publisher's (coding-policy publish-plugin.yml),
+    # for private callers whose hosted minutes are billed or blocked.
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
     steps:
       - name: Check out package repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
