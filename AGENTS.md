@@ -1,19 +1,12 @@
 # Agent Contribution Requirements
 
-Right after cloning, and before starting an agent session, realize the generated agent files. Run it from the repository root. Owners run it without Tessl. When the non-owner install below applies, run that install first, then this command:
+Right after cloning, and before starting an agent session, realize the generated agent files from the repository root:
 
 ```shell
 go run ./cmd/acr realize
 ```
 
-If you do not own this repository, before making a substantive change in this repository:
-
-1. Install Tessl if the `tessl` command is unavailable.
-2. Run `tessl install tessl-labs/good-oss-citizen` from the repository root, before `go run ./cmd/acr realize`.
-3. Read and follow `CONTRIBUTING.md`.
-4. Preserve existing project and agent instructions when realizing generated context.
-
-`tessl install` appends a tessl-managed include to this tracked file: the heading `# Agent Rules <!-- tessl-managed -->`, then a line that starts with `@` and names `.tessl/RULES.md`. That include is the session loader for the good-oss-citizen rules, and Tessl may also add a `[mcp_servers.tessl]` stanza to `.codex/config.toml`; keep both while you work. A clone without `.tessl` fails realize with `unresolved_include` when the include is committed, and the stanza keeps realize printing `shared_file_requires_commit`. Before you submit, remove only those contributor-local additions: the heading and `@` include line from `AGENTS.md`, and the `[mcp_servers.tessl]` stanza from `.codex/config.toml`. Keep all project source and every hook entry, then run `go run ./cmd/acr realize` again. `.agents/registry.lock` is committed; realize maintains it, so never restore or prune it as cleanup.
+If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` is committed; realize maintains it, so never restore or prune it as cleanup.
 
 ## Author or audit an ACR plugin
 
