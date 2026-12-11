@@ -23,6 +23,10 @@ var agentCommands = map[string]bool{
 	"cursor": true, "cursor-agent": true, "grok": true,
 }
 
+// isolatedMarker names the environment variable an isolated process sets for
+// its children. Its value is the directory that process owns.
+const isolatedMarker = "ACR_TEST_ISOLATED_MACHINE"
+
 // goEnvironment are the go command settings that default below HOME. They are
 // pinned to the developer's values before HOME moves, so a child go build
 // keeps the shared build and module caches and the user's go env file.
@@ -39,11 +43,18 @@ var goEnvironment = []string{"GOCACHE", "GOENV", "GOMODCACHE", "GOPATH"}
 // It is meant for TestMain. The returned cleanup removes what it created; the
 // environment is left changed because the process exits next.
 //
+// A test binary re-executed by an isolated test inherits that environment and
+// its marker, and reuses it: only the process that allocated the directory
+// removes it, so a child that leaves through os.Exit strands nothing.
+//
 // On Windows it changes nothing. The native binary composes no setup
 // application, so nothing there detects installed agents, and the links the
 // PATH mirror needs fail without the symlink privilege.
 func IsolateMachine() (cleanup func() error, err error) {
 	if runtime.GOOS == "windows" {
+		return func() error { return nil }, nil
+	}
+	if os.Getenv(isolatedMarker) != "" {
 		return func() error { return nil }, nil
 	}
 	root, err := os.MkdirTemp("", "acr-isolated-machine-*")
@@ -69,7 +80,7 @@ func isolate(root string) error {
 	if err != nil {
 		return err
 	}
-	for name, value := range map[string]string{"HOME": home, "PATH": path} {
+	for name, value := range map[string]string{"HOME": home, "PATH": path, isolatedMarker: root} {
 		if err := os.Setenv(name, value); err != nil {
 			return err
 		}

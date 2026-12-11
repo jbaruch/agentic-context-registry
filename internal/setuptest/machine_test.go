@@ -32,7 +32,7 @@ func TestIsolateHidesInstalledAgentsAndKeepsOtherTools(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, name := range goEnvironment {
+	for _, name := range append([]string{isolatedMarker}, goEnvironment...) {
 		t.Setenv(name, os.Getenv(name))
 	}
 	if got := setup.Installed(setup.LocalHost()); len(got) == 0 {
@@ -54,6 +54,34 @@ func TestIsolateHidesInstalledAgentsAndKeepsOtherTools(t *testing.T) {
 	}
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("go no longer resolves: %v", err)
+	}
+}
+
+// A re-executed test binary inherits its parent's isolated environment and
+// may leave through os.Exit, so it must allocate nothing of its own.
+func TestIsolateMachineReusesTheParentsIsolation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("isolation changes nothing on Windows")
+	}
+	temporary := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("TMPDIR", temporary)
+	t.Setenv("HOME", home)
+	t.Setenv(isolatedMarker, filepath.Join(temporary, "owned-by-the-parent"))
+
+	cleanup, err := IsolateMachine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(temporary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 || os.Getenv("HOME") != home {
+		t.Fatalf("temporary entries = %v, HOME = %q; want nothing allocated and the inherited HOME %q", entries, os.Getenv("HOME"), home)
 	}
 }
 
