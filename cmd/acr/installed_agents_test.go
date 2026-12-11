@@ -2,32 +2,24 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
-// withInstalledAgents swaps the machine the composed binary inspects for one
-// with exactly the named commands on PATH. It mutates a package variable, so
-// its callers do not run in parallel.
+// withInstalledAgents puts executables with exactly the named commands ahead
+// of the isolated PATH TestMain set, so the shipped composition finds them
+// through the same exec.LookPath it uses on an operator's machine.
 func withInstalledAgents(t *testing.T, commands ...string) {
 	t.Helper()
-	original := agentHost
-	agentHost = func() setup.Host {
-		return setup.Host{LookPath: func(name string) (string, error) {
-			for _, command := range commands {
-				if command == name {
-					return "/fake/bin/" + name, nil
-				}
-			}
-			return "", errors.New("not found")
-		}}
+	bin := t.TempDir()
+	for _, command := range commands {
+		if err := os.WriteFile(filepath.Join(bin, command), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { agentHost = original })
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func runInstalledAgents(t *testing.T, args ...string) (string, string, int) {

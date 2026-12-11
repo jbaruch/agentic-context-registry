@@ -26,10 +26,6 @@ var (
 	commit  = ""
 )
 
-// agentHost is the machine setup searches for installed agents. Tests replace
-// it so no in-process run depends on what the developer has installed.
-var agentHost = setup.LocalHost
-
 func main() {
 	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, os.Args[1:]))
 }
@@ -83,7 +79,7 @@ func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Wr
 	prompter := setupapp.NewTerminalPrompter(stdin, stderr, interactiveStdin(stdin))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	app := skillquality.NewApplication(setupapp.NewApplication(inner, prompter, agentHost()))
+	app := skillquality.NewApplication(setupapp.NewApplication(inner, prompter, setup.LocalHost()))
 	exitCode := cli.New(stdout, stderr, app, build).Run(ctx, args)
 	if eligible {
 		check.Refresh(ctx)

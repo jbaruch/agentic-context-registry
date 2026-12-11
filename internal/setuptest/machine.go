@@ -1,0 +1,143 @@
+// Package setuptest isolates a test process from the agents installed on the
+// machine that runs it.
+package setuptest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
+)
+
+// agentCommands are the CLI names setup.Installed resolves on PATH.
+// IsolateMachine checks the result with setup.Installed itself, so a command
+// added there without being added here fails loudly instead of leaking.
+var agentCommands = map[string]bool{
+	"agy": true, "antigravity": true, "claude": true, "codex": true,
+	"cursor": true, "cursor-agent": true, "grok": true,
+}
+
+// goEnvironment are the go command settings that default below HOME. They are
+// pinned to the developer's values before HOME moves, so a child go build
+// keeps the shared build and module caches and the user's go env file.
+var goEnvironment = []string{"GOCACHE", "GOENV", "GOMODCACHE", "GOPATH"}
+
+// IsolateMachine points this process, and every child that inherits its
+// environment, at a machine with no agent installed: HOME (and USERPROFILE on
+// Windows) becomes an empty directory, and each PATH directory holding an
+// agent CLI is replaced, in place, by a directory of links to everything else
+// it holds. The shipped binary reads only HOME and PATH, so its detection,
+// notices and default selection stop depending on the developer's machine
+// without a test switch in production code.
+//
+// It is meant for TestMain. The returned cleanup removes what it created; the
+// environment is left changed because the process exits next.
+func IsolateMachine() (cleanup func() error, err error) {
+	root, err := os.MkdirTemp("", "acr-isolated-machine-*")
+	if err != nil {
+		return nil, err
+	}
+	cleanup = func() error { return os.RemoveAll(root) }
+	if err := isolate(root); err != nil {
+		return nil, errors.Join(err, cleanup())
+	}
+	return cleanup, nil
+}
+
+func isolate(root string) error {
+	if err := pinGoEnvironment(); err != nil {
+		return err
+	}
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		return err
+	}
+	path, err := pathWithoutAgents(filepath.Join(root, "path"), os.Getenv("PATH"))
+	if err != nil {
+		return err
+	}
+	settings := map[string]string{"HOME": home, "PATH": path}
+	if runtime.GOOS == "windows" {
+		settings["USERPROFILE"] = home
+	}
+	for name, value := range settings {
+		if err := os.Setenv(name, value); err != nil {
+			return err
+		}
+	}
+	if leaked := setup.Installed(setup.LocalHost()); len(leaked) != 0 {
+		return fmt.Errorf("isolated machine still shows installed agents %v; add their commands to setuptest.agentCommands", leaked)
+	}
+	return nil
+}
+
+func pinGoEnvironment() error {
+	output, err := exec.Command("go", append([]string{"env", "-json"}, goEnvironment...)...).Output()
+	if err != nil {
+		return fmt.Errorf("read the go environment before isolating HOME: %w", err)
+	}
+	values := map[string]string{}
+	if err := json.Unmarshal(output, &values); err != nil {
+		return fmt.Errorf("parse go env -json: %w", err)
+	}
+	for _, name := range goEnvironment {
+		if values[name] == "" {
+			continue
+		}
+		if err := os.Setenv(name, values[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pathWithoutAgents keeps PATH order. A directory with no agent CLI is kept
+// as is; one with an agent CLI becomes a directory under mirrors linking every
+// other entry, so git or go installed beside claude still resolve.
+func pathWithoutAgents(mirrors, path string) (string, error) {
+	directories := filepath.SplitList(path)
+	for index, directory := range directories {
+		// A missing or unlistable PATH entry is common and left in place; the
+		// setup.Installed check in isolate catches a CLI it still resolves.
+		entries, err := os.ReadDir(directory)
+		if err != nil || !holdsAgent(entries) {
+			continue
+		}
+		mirror := filepath.Join(mirrors, fmt.Sprint(index))
+		if err := os.MkdirAll(mirror, 0o755); err != nil {
+			return "", err
+		}
+		for _, entry := range entries {
+			if isAgentCommand(entry.Name()) {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(directory, entry.Name()), filepath.Join(mirror, entry.Name())); err != nil {
+				return "", err
+			}
+		}
+		directories[index] = mirror
+	}
+	return strings.Join(directories, string(os.PathListSeparator)), nil
+}
+
+func holdsAgent(entries []os.DirEntry) bool {
+	for _, entry := range entries {
+		if isAgentCommand(entry.Name()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAgentCommand(name string) bool {
+	if runtime.GOOS == "windows" {
+		name = strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+	}
+	return agentCommands[name]
+}
