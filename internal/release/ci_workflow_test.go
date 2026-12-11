@@ -8,12 +8,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v4"
 )
+
+// exactPythonPin matches a full X.Y.Z version so dependency bumps keep the pin exact without editing this test.
+var exactPythonPin = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 // ciWorkflow returns the repository's own CI workflow, the counterpart to
 // releaseWorkflow for .github/workflows/checks.yml.
@@ -483,7 +487,7 @@ func TestCIWindowsRequiresNativeEvidence(t *testing.T) {
 		t.Errorf("native Windows must set up Go from go.mod, got %q %v", step.Uses, step.With)
 	}
 	if step := job.Steps[6]; !strings.HasPrefix(step.Uses, "actions/setup-python@") ||
-		step.With["python-version"] != "3.13.17" || step.With["architecture"] != "x64" {
+		!exactPythonPin.MatchString(fmt.Sprint(step.With["python-version"])) || step.With["architecture"] != "x64" {
 		t.Errorf("native Windows must set up pinned x64 Python, got %q %v", step.Uses, step.With)
 	}
 	for _, contract := range []struct {
