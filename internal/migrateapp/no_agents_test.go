@@ -12,6 +12,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
 )
 
@@ -189,7 +190,7 @@ func TestMigrationNoAgentsKeepsOtherCommandSelectionGuidance(t *testing.T) {
 	for _, command := range []string{"init", "install"} {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
-			app := setupapp.NewApplication(NewApplication(remigrationRemote(t), "test"), setupapp.NewTerminalPrompter(strings.NewReader(""), io.Discard, false))
+			app := setupapp.NewApplication(NewApplication(remigrationRemote(t), "test"), setupapp.NewTerminalPrompter(strings.NewReader(""), io.Discard, false), setup.Host{})
 			args := []string{command}
 			if command == "install" {
 				args = append(args, "github:example/alpha@v1.0.0")
