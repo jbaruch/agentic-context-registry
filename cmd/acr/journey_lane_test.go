@@ -17,6 +17,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 // journeySubprocessEndpoint hands the fixture address to the
@@ -279,6 +280,9 @@ var journeyBinaryOnce struct {
 // whole process. A per-test cleanup cannot remove a binary its siblings still
 // run, so the removal happens after every consumer has finished.
 func TestMain(m *testing.M) {
+	// No run in this process, or in the composed subprocess that re-executes
+	// it, may see the agents the developer happens to have installed.
+	agentHost = func() setup.Host { return setup.Host{} }
 	code := m.Run()
 	if err := removeJourneyBinary(); err != nil {
 		fmt.Fprintf(os.Stderr, "remove the journey binary directory: %v\n", err)

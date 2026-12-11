@@ -536,6 +536,9 @@ func TestRunnerRejectsInvalidArguments(t *testing.T) {
 		{name: "empty project", args: []string{"check", "--project="}},
 		{name: "empty separated project", args: []string{"check", "--project", ""}},
 		{name: "empty separated agent", args: []string{"init", "--agent", ""}},
+		{name: "all agents beside a name", args: []string{"init", "--agent", "all", "--agent", "codex"}, wantDiagnostic: "cannot be combined with another --agent"},
+		{name: "a name beside all agents", args: []string{"realize", "--agent", "cursor", "--agent=all"}, wantDiagnostic: "cannot be combined with another --agent"},
+		{name: "all agents twice", args: []string{"check", "--agent", "all", "--agent", "all"}, wantDiagnostic: "cannot be combined with another --agent"},
 		{name: "hold and pin together", args: []string{"install", "github:owner/plugin@v1.3.2", "--hold", "--pin"}, wantDiagnostic: "mutually exclusive"},
 		{name: "hold without a version", args: []string{"install", "github:owner/plugin", "--hold"}, wantDiagnostic: "requires an explicit version"},
 		{name: "pin while reconciling", args: []string{"install", "--pin"}, wantDiagnostic: "requires an explicit SOURCE@VERSION"},
@@ -995,6 +998,15 @@ func TestRunnerWithoutApplicationKeepsMetaAndUsageBehavior(t *testing.T) {
 		}
 		if exit != test.exit || other != "" || !strings.Contains(output, test.want) {
 			t.Errorf("args=%v exit=%d stdout=%q stderr=%q", test.args, exit, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestParseAcceptsAgentAllAloneWhereverAgentsAreSelected(t *testing.T) {
+	for _, command := range []Command{CommandInit, CommandInstall, CommandRealize, CommandCheck} {
+		value, _, err := parseInvocation(command, []string{"--agent", AllAgents})
+		if err != nil || len(value.Agents) != 1 || value.Agents[0] != AllAgents {
+			t.Fatalf("%s --agent all parsed to %+v, %v; want the value handed to setup unchanged", command, value.Agents, err)
 		}
 	}
 }

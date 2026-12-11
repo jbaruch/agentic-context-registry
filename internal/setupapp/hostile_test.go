@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 type hostilePromptApplication struct {
@@ -47,7 +48,7 @@ func TestHostileDowngradePromptMatrixLeavesTheTreeUntouchedAndUsesNoNetwork(t *t
 			before := hashTree(t, root)
 			inner := &hostilePromptApplication{}
 			var stdout, stderr bytes.Buffer
-			application := NewApplication(inner, NewTerminalPrompter(strings.NewReader(test.input), &stderr, true))
+			application := NewApplication(inner, NewTerminalPrompter(strings.NewReader(test.input), &stderr, true), setup.Host{})
 
 			exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), []string{
 				"install", heldSource + "@v1.0.0", "--project", root,
@@ -100,7 +101,7 @@ func TestHostileJSONAndNonInteractiveDowngradesNeverConstructAQuestion(t *testin
 			inner := &hostilePromptApplication{}
 			reader := &countingReader{}
 			var stdout, stderr bytes.Buffer
-			application := NewApplication(inner, NewTerminalPrompter(reader, &stderr, true))
+			application := NewApplication(inner, NewTerminalPrompter(reader, &stderr, true), setup.Host{})
 			args := append([]string{"install", heldSource + "@v1.0.0", "--project", root}, test.args...)
 
 			exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), args)
@@ -268,7 +269,7 @@ func TestHostileFirstInstallPromptsOnlyWhenAgentsYAMLIsMissing(t *testing.T) {
 func TestHostilePromptErrorsRemainTyped(t *testing.T) {
 	root := heldProject(t)
 	inner := &hostilePromptApplication{}
-	application := NewApplication(inner, NewTerminalPrompter(strings.NewReader(""), &bytes.Buffer{}, true))
+	application := NewApplication(inner, NewTerminalPrompter(strings.NewReader(""), &bytes.Buffer{}, true), setup.Host{})
 	_, err := application.Execute(context.Background(), installInvocation(root))
 	var commandError *cli.Error
 	if !errors.As(err, &commandError) || commandError.Code != "downgrade_cancelled" {

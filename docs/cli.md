@@ -151,7 +151,7 @@ Would remove github:example/alpha@v1.0.0; deleted 0 target(s) and spliced 0 shar
 
 `acr init --track` records the project's intent to commit native outputs. `acr realize --track` enables tracking as part of a successful full apply and cannot be combined with `--agent`. Once opted in, use a flag-free `acr realize` to refresh the complete record. `acr verify` compares that record with the effective settings, locked resolutions, and realized files without Git, network, or version-cache access. Its JSON result lists the checked paths. See [Tracked realization](realization.md#tracked-realization) for staging, exit behavior, and the limits of verification.
 
-An explicit `--agent` list overrides the persisted selection for that invocation and does not rewrite `agents.yaml`. A project with neither flags nor persisted agents fails with guidance to select an adapter.
+An explicit `--agent` list overrides the persisted selection for that invocation and does not rewrite `agents.yaml`. `--agent all` is that list filled with every [detected agent](#setup-policy). A project with neither flags nor persisted agents fails with guidance to select an adapter.
 
 `--agent` is a pure subset override: the agents it omits keep their realized outputs and their ownership entries, and `acr check --agent` reports only the selected agents' drift. Removing an agent from `agents.yaml` is the persisted change, and the next `acr realize` without flags removes what that agent left behind. A single ownership entry owned by both a selected and an omitted agent cannot be scoped either way, so it exits `4` with `realization_conflict` and names `--agent`.
 
@@ -362,13 +362,33 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 2. `install` reconciles dependencies declared as `latest`.
 3. `none` installs no freshness hook.
 
-On a project with no `agents.yaml`, the detected agents are pre-selected. On a project that already has one, the stored `agents` selection is pre-selected and detection only contributes candidates: a detected agent that is not stored is offered unselected, and a stored agent detection misses stays selected. Accepting the selection unchanged reports `changed:false` and writes nothing. Absence of `agents.yaml`, not an empty `agents` list, triggers the first-install questions, so a project that deliberately selected nothing is never re-asked.
+An agent is detected when the project tree shows evidence of it or when it is installed on the machine. Installed means one of its CLIs resolves on `PATH` or its configuration directory exists in the home directory:
+
+| Agent | CLI on `PATH` | Home directory |
+| --- | --- | --- |
+| `claude-code` | `claude` | `~/.claude` |
+| `codex` | `codex` | `~/.codex` |
+| `cursor` | `cursor-agent` or `cursor` | `~/.cursor` |
+| `antigravity` | `agy` or `antigravity` | `~/.gemini/antigravity` |
+| `grok` | `grok` | `~/.grok` |
+
+The machine check only looks, and it cannot fail setup: a home directory that is unknown or unreadable is no evidence. A project that holds only Codex files on a machine that also has Claude Code therefore selects both.
+
+On a project with no `agents.yaml`, the detected agents are pre-selected, with one exception. `grok` is left out when `claude-code` or `cursor` is also detected, because Grok loads the hook and skill files ACR realizes for those two and realization [refuses that combination](adapters.md#grok) once a package ships a hook. Setup runs before any package is resolved, so it cannot know whether a hook will arrive, and it does not offer a default that the first hook-carrying package would break. The question still lists `grok`, unselected, and a selection that omits it reports the `detected_agent_not_selected` notice with the reason and the `acr init --agent` command that selects it anyway. Grok beside only `codex` or `antigravity` is pre-selected as usual.
+
+On a project that already has one, the stored `agents` selection is pre-selected and detection only contributes candidates: a detected agent that is not stored is offered unselected, and a stored agent detection misses stays selected. Accepting the selection unchanged reports `changed:false` and writes nothing. Absence of `agents.yaml`, not an empty `agents` list, triggers the first-install questions, so a project that deliberately selected nothing is never re-asked.
 
 For Antigravity and Codex, run `acr init --agent codex --agent antigravity --freshness outdated`. This sets `schemaVersion: 6` in `agents.yaml`. Add `sharedSkills: true` to that file, then run `acr realize` and `acr check`. Root `AGENTS.md` carries package rules, `.agents/skills/` carries shared skills and `.agent/hooks.json` registers Antigravity hooks. Setup detects root or workspace `GEMINI.md`, hook configs and distinctive customization directories. Setup ignores a `.agents`, `.agent`, `_agents` or `_agent` root that is a symlink or not a directory, and a `hooks.json`, `rules`, `workflows` or `skills` entry inside a real root that is a symlink or the wrong file type, without following either. Evidence at a real path still selects Antigravity. A path ACR cannot read still stops detection, naming the path and the `--agent` remedy. Root `AGENTS.md` or shared `.agents/skills/` alone leaves Antigravity unselected. [Antigravity discovery](https://antigravity.google/docs/customization-discovery)
 
 Antigravity hooks must join their children before returning. Foreground effects can complete after Antigravity acknowledges cancellation, and cleanup cannot undo completed effects. Keep hooks that require zero effects after acknowledgment out of deployment until Antigravity provides a usable cancellation notification and a native replay confirms cleanup. [Antigravity hook runtime](adapters.md#hook-delivery)
 
-Repeated `--agent NAME` flags win outright: they suppress both detection and the question, and they replace a stored selection, which is the only way to narrow one. `--freshness outdated|install|none` does the same for the policy. Selecting no agent is refused with exit `2` and the code `no_agent_selected` in every mode, because an `agents.yaml` that selects no adapter cannot realize anything. A configured project that cannot prompt returns its stored selection before detection runs at all, so a malformed detected agent file cannot fail an `acr init --non-interactive` that has nothing to decide.
+Repeated `--agent NAME` flags win outright: they suppress both detection and the question, and they replace a stored selection, which is the only way to narrow one. `--freshness outdated|install|none` does the same for the policy.
+
+`--agent all` stands for every detected agent on `init`, `install`, `realize`, and `check`. Pass it alone: `all` beside an agent name, or repeated, is refused with exit `2` and the code `usage`. When nothing is detected it is refused with `no_agent_selected`. On `init` and `install`, a detected set that holds `grok` with `claude-code` or `cursor` is refused with exit `2` and the code `usage` before anything is written, and the message names the agents to pass instead. Naming those agents yourself is still accepted. On `realize` and `check` the packages are known, so `all` selects the whole detected set and the [Grok refusals](adapters.md#grok) decide. There, as with any `--agent` list, it is an override for one invocation and does not rewrite `agents.yaml`.
+
+After a successful `acr realize` or `acr check`, the `installed_agent_not_selected` notice names each installed agent that `agents.yaml` does not select, with the `acr init --agent` command that adds it. The command repeats the stored selection because `--agent` replaces it. The notice never changes the exit code, counts only agents installed on the machine, and leaves out an agent that would form the Grok combination above with the stored selection.
+
+Selecting no agent is refused with exit `2` and the code `no_agent_selected` in every mode, because an `agents.yaml` that selects no adapter cannot realize anything. A configured project that cannot prompt returns its stored selection before detection runs at all, so a malformed detected agent file cannot fail an `acr init --non-interactive` that has nothing to decide.
 
 Declining a question exits `2` with the code `setup_cancelled` and writes nothing. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `outdated` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
 

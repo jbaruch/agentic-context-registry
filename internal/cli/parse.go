@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -227,6 +228,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 	if len(positionals) < spec.minimumArguments || len(positionals) > spec.maximumArguments {
 		return Invocation{}, false, usageError("usage: %s", spec.usage)
+	}
+	if len(flags.agents) > 1 && slices.Contains(flags.agents, AllAgents) {
+		return Invocation{}, false, usageError("--agent all selects every detected agent and cannot be combined with another --agent; pass --agent all alone or name each agent")
 	}
 	if command == CommandRealize && flags.track && len(flags.agents) != 0 {
 		return Invocation{}, false, usageError("--track requires a full realization; remove --agent")
@@ -878,7 +882,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --non-interactive   Never prompt for input\n")
 	}
 	if spec.allowAgents {
-		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, or grok; repeat for multiple agents\n")
+		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, or grok; repeat for multiple agents, or pass all alone for every detected agent\n")
 	}
 	if spec.allowFreshness {
 		builder.WriteString("  --freshness POLICY  Use outdated, install, or none (default outdated)\n")

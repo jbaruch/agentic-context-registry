@@ -16,6 +16,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 const heldSource = "github:owner/plugin"
@@ -65,7 +66,7 @@ func runDowngrade(t *testing.T, input string, invocation cli.Invocation, outcome
 	inner := &scriptedApplication{outcomes: outcomes}
 	var questions bytes.Buffer
 	prompter := NewTerminalPrompter(strings.NewReader(input), &questions, true)
-	result, err := NewApplication(inner, prompter).Execute(context.Background(), invocation)
+	result, err := NewApplication(inner, prompter, setup.Host{}).Execute(context.Background(), invocation)
 	return inner, &questions, result, err
 }
 
@@ -140,7 +141,7 @@ func TestDowngradePromptSkippedUnderJSONAndNonInteractive(t *testing.T) {
 			inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: downgradeRequired()}}}
 			prompter := NewTerminalPrompter(reader, &questions, true)
 
-			_, err := NewApplication(inner, prompter).Execute(context.Background(), invocation)
+			_, err := NewApplication(inner, prompter, setup.Host{}).Execute(context.Background(), invocation)
 
 			var commandErr *cli.Error
 			if !errors.As(err, &commandErr) || commandErr.Code != cli.CodeDowngradeChoiceRequired {
@@ -177,7 +178,7 @@ func TestPromptsWriteQuestionsToStderrOnly(t *testing.T) {
 	before := hashTree(t, root)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	application := NewApplication(dependency.NewApplication(unreachableGitHub{}), NewTerminalPrompter(strings.NewReader("hold\n"), &stderr, true))
+	application := NewApplication(dependency.NewApplication(unreachableGitHub{}), NewTerminalPrompter(strings.NewReader("hold\n"), &stderr, true), setup.Host{})
 
 	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).
 		Run(context.Background(), []string{"install", heldSource + "@v1.0.0", "--project", root})
@@ -218,7 +219,7 @@ func TestDowngradePromptCancelWritesNothing(t *testing.T) {
 			before := hashTree(t, root)
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
-			application := NewApplication(dependency.NewApplication(unreachableGitHub{}), NewTerminalPrompter(strings.NewReader(input), &stderr, true))
+			application := NewApplication(dependency.NewApplication(unreachableGitHub{}), NewTerminalPrompter(strings.NewReader(input), &stderr, true), setup.Host{})
 
 			exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).
 				Run(context.Background(), []string{"install", heldSource + "@v1.0.0", "--project", root})
