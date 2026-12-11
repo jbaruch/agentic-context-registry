@@ -188,9 +188,12 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 			addable = append(addable, agent)
 		}
 	}
-	wanted, _ := setup.CompatibleDefault(setup.Union(stored.Agents, addable))
+	// CompatibleDefault settles conflicts among the addable agents only. The
+	// suggested command repeats every stored agent, because --agent replaces
+	// the selection and a stored grok beside claude-code must not be dropped.
+	compatible, _ := setup.CompatibleDefault(setup.Union(stored.Agents, addable))
 	var missing []string
-	for _, agent := range wanted {
+	for _, agent := range compatible {
 		if !contains(stored.Agents, agent) {
 			missing = append(missing, agent)
 		}
@@ -198,6 +201,7 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 	if len(missing) == 0 {
 		return nil
 	}
+	wanted := setup.Union(stored.Agents, missing)
 	notice := cli.Notice{
 		Code: "installed_agent_not_selected",
 		Message: fmt.Sprintf("installed on this machine but not selected in %s: %s; nothing is realized for an agent the project does not select. To add, run 'acr init %s' and then 'acr realize'.",

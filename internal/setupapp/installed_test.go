@@ -374,6 +374,25 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	}
 }
 
+// A stored grok beside claude-code is valid until a package ships a hook. The
+// suggested command replaces the selection, so it must repeat grok.
+func TestInstalledAgentNoticeKeepsEveryStoredAgentInItsCommand(t *testing.T) {
+	t.Parallel()
+
+	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n")
+	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "grok", "codex")
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "grok"}) {
+		t.Fatalf("fixture agents = %#v, want claude-code and grok readable", got)
+	}
+
+	_, stderr, exitCode := runSetupCLI(t, application, "realize", "--project", root)
+
+	want := "installed_agent_not_selected: installed on this machine but not selected in agents.yaml: codex; nothing is realized for an agent the project does not select. To add, run 'acr init --agent claude-code --agent codex --agent grok' and then 'acr realize'.\n"
+	if exitCode != cli.ExitSuccess || stderr != want {
+		t.Fatalf("realize exit = %d, stderr = %q, want %q", exitCode, stderr, want)
+	}
+}
+
 func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	t.Parallel()
 
