@@ -302,6 +302,46 @@ func TestMarkdownRefusesUnclaimedBlockWithoutLedger(t *testing.T) {
 	})
 }
 
+// TestMarkdownRejectsSeparatorOwnedByPrecedingBlock covers a block whose
+// prefix claims the line ending that closes the block before it. Both spans
+// would own that byte, so the file cannot be spliced and must conflict.
+func TestMarkdownRejectsSeparatorOwnedByPrecedingBlock(t *testing.T) {
+	t.Parallel()
+	first := testMarkdownInsertion("rule-a", "first\n")
+	second := testMarkdownInsertion("rule-b", "second\n")
+	for _, prefix := range []struct{ name, eol string }{{"lf", "\n"}, {"crlf", "\r\n"}} {
+		firstRaw, err := renderMarkdownBlock(first, "none", []byte(prefix.eol))
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondRaw, err := renderMarkdownBlock(second, prefix.name, []byte(prefix.eol))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The second block's separator is the first block's closing line ending.
+		content := append(append([]byte(nil), firstRaw...), secondRaw[len(prefix.eol):]...)
+		ledger := markdownTarget("AGENTS.md", content, realize.OwnershipShared, []adapter.ManagedResult{
+			managedMarkdownResult(first, firstRaw), managedMarkdownResult(second, secondRaw),
+		})
+		targets := map[string]adapter.SharedTarget{
+			"no ledger":    {Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content)},
+			"ledger owned": {Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content), Previous: &ledger},
+		}
+		for name, target := range targets {
+			prefix, target := prefix, target
+			t.Run(prefix.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				_, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+					Target: target, Desired: []adapter.MarkdownInsertion{first, second},
+				})
+				if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) || !strings.Contains(err.Error(), second.BlockID) {
+					t.Fatalf("overlapping block error = %v, want marker_conflict naming %s", err, second.BlockID)
+				}
+			})
+		}
+	}
+}
+
 func TestExistingZeroByteMarkdownFailsClosed(t *testing.T) {
 	t.Parallel()
 	empty := observedFile("CLAUDE.md", nil)
