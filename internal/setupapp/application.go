@@ -28,8 +28,9 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *
 	return &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
 }
 
-// Execute asks whatever the invocation needs, then delegates. A successful
-// realize or check also names installed agents the project does not select.
+// Execute asks whatever the invocation needs, then delegates. A realize or
+// check that succeeded, or a check that reported drift, also names installed
+// agents the project does not select.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {
@@ -54,7 +55,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if err == nil && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) {
+	if (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) && (err == nil || reportsDrift(err)) {
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory)...)
 	}
 	return result, err
@@ -124,6 +125,13 @@ func downgradeQuestion(source, requested string) Question {
 			{Value: "cancel", Label: "cancel — install nothing"},
 		},
 	}
+}
+
+// reportsDrift recognizes the exit-3 answer of a check or dry run that ran to
+// completion and found changes, as opposed to a command that failed.
+func reportsDrift(err error) bool {
+	var commandErr *cli.Error
+	return errors.As(err, &commandErr) && commandErr.Code == "realization_changes"
 }
 
 func downgradeChoiceRequired(err error) bool {

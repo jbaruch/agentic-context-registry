@@ -426,6 +426,22 @@ func TestInstalledAgentNoticeKeepsEveryStoredAgentInItsCommand(t *testing.T) {
 	}
 }
 
+// acr check answers drift with exit 3. That is the run where an operator is
+// reading the output, so the notice must survive it without changing the exit.
+func TestInstalledAgentNoticeAccompaniesCheckDrift(t *testing.T) {
+	t.Parallel()
+
+	drift := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", Message: "1 change"}}}}
+	root := storedProject(t)
+	application := installedApplication(drift, &recordingPrompter{}, nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "check", "--project", root)
+
+	if exitCode != cli.ExitChanges || !strings.Contains(stderr, "installed_agent_not_selected: ") || !strings.Contains(stderr, "1 change") {
+		t.Fatalf("check exit = %d, stderr = %q, want exit 3 with the drift and the notice", exitCode, stderr)
+	}
+}
+
 // First-time setup writes no sharedSkills layout, so an Antigravity that is
 // only installed is left out, by name, with what selecting it takes.
 func TestFirstSetupWithholdsInstalledAntigravityAndNamesIt(t *testing.T) {
