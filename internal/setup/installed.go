@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
 // Host is the read-only view of the machine that Installed inspects. The zero
@@ -81,44 +83,69 @@ func (host Host) hasHomeDirectory(name string) bool {
 	return err == nil && info.IsDir()
 }
 
-// Conflicts reports whether agent and one of selected form the pair
-// realization refuses once a package ships a hook: grok beside claude-code or
-// cursor. Setup runs before any package is resolved, so it cannot know
-// whether a hook will arrive; it treats the pair as conflicting outright
-// rather than offer a default that the first hook-carrying package breaks.
-func Conflicts(agent string, selected []string) bool {
-	for _, other := range selected {
-		if agent == "grok" && isGrokCompanion(other) || other == "grok" && isGrokCompanion(agent) {
-			return true
-		}
+// Layout is what setup knows of the project an agent selection is realized
+// into. Setup runs before any package is resolved, so it judges a selection
+// against a package that ships a hook, a rule and a skill: it withholds an
+// agent the first such package would make realization refuse.
+type Layout struct {
+	// SharedSkills is the sharedSkills setting agents.yaml stores; a project
+	// without the file has none, and setup never writes it.
+	SharedSkills bool
+	// RuleHosts reports the conflicts that depend on the project's
+	// instruction files, as adapter.RuleHostConflicts does. Nil reports none.
+	RuleHosts func(agents []string) []adapter.SelectionConflict
+}
+
+// conflicts asks realization's own predicate about agents.
+func (layout Layout) conflicts(agents []string) []adapter.SelectionConflict {
+	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Hooks: true, Rules: true, Skills: true}.Conflicts()
+	if layout.RuleHosts != nil {
+		conflicts = append(conflicts, layout.RuleHosts(agents)...)
 	}
-	return false
+	return conflicts
 }
 
-// isGrokCompanion names the agents whose hook and skill files Grok also loads.
-func isGrokCompanion(agent string) bool {
-	return agent == "claude-code" || agent == "cursor"
+// Withheld is an agent Compatible left out and the refusal it would cause.
+type Withheld struct {
+	Agent    string
+	Conflict adapter.SelectionConflict
 }
 
-// CompatibleDefault splits detected agents into the set safe to pre-select
-// together and the ones withheld from it. project holds the agents the
-// project tree shows evidence of and installed the ones on the machine.
-//
-// Grok is withheld beside a companion: it loads the instruction, skill and
-// hook files its companions realize, so leaving it out loses the least.
-// Antigravity is withheld when only the machine shows it: it loads package
-// skills only with sharedSkills and package rules only through a codex or
-// claude-code host without cursor, and setup writes none of that layout.
-func CompatibleDefault(project, installed []string) (selected, withheld []string) {
-	detected := Union(project, installed)
-	for _, agent := range detected {
-		if agent == "grok" && Conflicts(agent, detected) || agent == "antigravity" && !slices.Contains(project, agent) {
-			withheld = append(withheld, agent)
+// Compatible splits candidates into the agents realization accepts beside
+// kept and the ones withheld, sorted by agent. kept is a selection setup must
+// not shrink: the agents the project tree shows, or the ones agents.yaml
+// stores. Its agents always stay, and a refusal it already causes on its own
+// withholds nobody; realization reports that one once a package triggers it. Each other
+// refusal withholds the first of its agents that is not kept, which is the
+// one realization tells the operator to remove.
+func Compatible(kept, candidates []string, layout Layout) (selected []string, withheld []Withheld) {
+	selected = Union(kept, candidates)
+	existing := layout.conflicts(Union(kept))
+	for {
+		conflict, agent, found := firstAdded(layout.conflicts(selected), existing, kept)
+		if !found {
+			sort.Slice(withheld, func(left, right int) bool { return withheld[left].Agent < withheld[right].Agent })
+			return selected, withheld
+		}
+		selected = slices.DeleteFunc(selected, func(other string) bool { return other == agent })
+		withheld = append(withheld, Withheld{Agent: agent, Conflict: conflict})
+	}
+}
+
+// firstAdded finds the first conflict that kept does not already cause and
+// the agent to withhold for it.
+func firstAdded(conflicts, existing []adapter.SelectionConflict, kept []string) (adapter.SelectionConflict, string, bool) {
+	for _, conflict := range conflicts {
+		if slices.ContainsFunc(existing, conflict.Equal) {
 			continue
 		}
-		selected = append(selected, agent)
+		for _, agent := range conflict.Agents {
+			if !slices.Contains(kept, agent) {
+				return conflict, agent, true
+			}
+		}
 	}
-	return selected, withheld
+	return adapter.SelectionConflict{}, "", false
 }
 
 // Union merges agent lists into one sorted list without duplicates.

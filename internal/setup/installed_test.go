@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
 // hostWith builds a machine that has exactly the named commands on PATH and
@@ -126,63 +129,87 @@ func TestInstalledWritesNothing(t *testing.T) {
 	}
 }
 
-func TestCompatibleDefaultWithholdsWhatSetupCannotMakeWork(t *testing.T) {
+// The rules are adapter.Selection's, pinned against realization in
+// internal/realizeapp. These cases pin what Compatible does with them: which
+// agent it withholds, and that it never shrinks the kept selection.
+func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 	t.Parallel()
 
+	all := []string{"antigravity", "claude-code", "codex", "cursor", "grok"}
+	override := func(agents []string) []adapter.SelectionConflict {
+		if slices.Contains(agents, "grok") {
+			return []adapter.SelectionConflict{{Kind: adapter.ConflictGrokRuleHost, Agents: []string{"grok"}}}
+		}
+		return nil
+	}
 	tests := map[string]struct {
-		project      []string
-		installed    []string
-		wantSelected []string
-		wantWithheld []string
+		kept, candidates []string
+		layout           Layout
+		wantSelected     []string
+		wantWithheld     map[string]adapter.ConflictKind
 	}{
 		"nothing detected":        {},
-		"grok alone":              {installed: []string{"grok"}, wantSelected: []string{"grok"}},
-		"grok with codex":         {installed: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
-		"grok with claude-code":   {installed: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code"}, wantWithheld: []string{"grok"}},
-		"grok with cursor":        {project: []string{"grok"}, installed: []string{"cursor"}, wantSelected: []string{"cursor"}, wantWithheld: []string{"grok"}},
-		"companions without grok": {installed: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
-		// Installed antigravity has no sharedSkills layout; project files are
-		// the operator's own evidence that the layout is theirs to manage.
-		"installed antigravity":          {project: []string{"codex"}, installed: []string{"antigravity"}, wantSelected: []string{"codex"}, wantWithheld: []string{"antigravity"}},
-		"installed antigravity alone":    {installed: []string{"antigravity"}, wantWithheld: []string{"antigravity"}},
-		"project antigravity":            {project: []string{"antigravity", "codex"}, installed: []string{"antigravity"}, wantSelected: []string{"antigravity", "codex"}},
-		"project antigravity with grok":  {project: []string{"antigravity"}, installed: []string{"grok"}, wantSelected: []string{"antigravity", "grok"}},
-		"every agent installed":          {installed: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}, wantSelected: []string{"claude-code", "codex", "cursor"}, wantWithheld: []string{"antigravity", "grok"}},
-		"every agent in the project too": {project: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}, wantSelected: []string{"antigravity", "claude-code", "codex", "cursor"}, wantWithheld: []string{"grok"}},
+		"grok alone":              {candidates: []string{"grok"}, wantSelected: []string{"grok"}},
+		"grok with codex":         {candidates: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
+		"grok with claude-code":   {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokHooks}},
+		"grok with cursor":        {candidates: []string{"cursor", "grok"}, wantSelected: []string{"cursor"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokHooks}},
+		"companions without grok": {candidates: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
+		"grok where codex rules land in a file it does not load": {
+			candidates: []string{"codex", "grok"}, layout: Layout{RuleHosts: override},
+			wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokRuleHost},
+		},
+		"antigravity without sharedSkills": {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravitySkills}},
+		"antigravity alone":                {candidates: []string{"antigravity"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravitySkills}},
+		"antigravity with sharedSkills":    {candidates: []string{"antigravity", "codex"}, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "codex"}},
+		"antigravity without a rule host":  {candidates: []string{"antigravity", "grok"}, layout: Layout{SharedSkills: true}, wantSelected: []string{"grok"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravityRules}},
+		"cursor beside antigravity and codex": {
+			candidates: []string{"antigravity", "codex", "cursor"}, layout: Layout{SharedSkills: true},
+			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
+		},
+		"every agent": {candidates: all, wantSelected: []string{"claude-code", "codex", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{
+			"antigravity": adapter.ConflictAntigravitySkills, "grok": adapter.ConflictGrokHooks,
+		}},
+		"every agent with sharedSkills": {candidates: all, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "claude-code", "codex"}, wantWithheld: map[string]adapter.ConflictKind{
+			"cursor": adapter.ConflictCursorRules, "grok": adapter.ConflictGrokHooks,
+		}},
+		// A kept selection is never shrunk, and a refusal it already causes
+		// withholds nobody.
+		"kept grok withholds the companion": {kept: []string{"codex", "grok"}, candidates: []string{"claude-code"}, wantSelected: []string{"codex", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"claude-code": adapter.ConflictGrokHooks}},
+		"kept conflict stays":               {kept: []string{"claude-code", "grok"}, candidates: []string{"codex"}, wantSelected: []string{"claude-code", "codex", "grok"}},
+		"kept conflict does not admit a second companion": {
+			kept: []string{"claude-code", "grok"}, candidates: []string{"cursor"},
+			wantSelected: []string{"claude-code", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictGrokHooks},
+		},
+		"kept antigravity withholds cursor": {
+			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"}, layout: Layout{SharedSkills: true},
+			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
+		},
+		"kept antigravity without sharedSkills still withholds cursor": {
+			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"},
+			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
+		},
+		"kept cursor withholds antigravity": {
+			kept: []string{"codex", "cursor"}, candidates: []string{"antigravity"}, layout: Layout{SharedSkills: true},
+			wantSelected: []string{"codex", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictCursorRules},
+		},
+		"kept antigravity gains its rule host": {
+			kept: []string{"antigravity"}, candidates: []string{"codex"}, layout: Layout{SharedSkills: true},
+			wantSelected: []string{"antigravity", "codex"},
+		},
 	}
 	for name, test := range tests {
 		test := test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			selected, withheld := CompatibleDefault(test.project, test.installed)
-			if !reflect.DeepEqual(selected, test.wantSelected) || !reflect.DeepEqual(withheld, test.wantWithheld) {
-				t.Fatalf("CompatibleDefault(%v, %v) = %#v, %#v; want %#v, %#v", test.project, test.installed, selected, withheld, test.wantSelected, test.wantWithheld)
+			selected, withheld := Compatible(test.kept, test.candidates, test.layout)
+			got := map[string]adapter.ConflictKind{}
+			for _, entry := range withheld {
+				got[entry.Agent] = entry.Conflict.Kind
+			}
+			if !slices.Equal(selected, test.wantSelected) || len(got) != len(test.wantWithheld) || len(got) != 0 && !reflect.DeepEqual(got, test.wantWithheld) {
+				t.Fatalf("Compatible(%v, %v) = %#v, %v; want %#v, %v", test.kept, test.candidates, selected, got, test.wantSelected, test.wantWithheld)
 			}
 		})
-	}
-}
-
-func TestConflictsIsSymmetric(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		agent    string
-		selected []string
-		want     bool
-	}{
-		{agent: "grok", selected: []string{"claude-code"}, want: true},
-		{agent: "grok", selected: []string{"codex", "cursor"}, want: true},
-		{agent: "claude-code", selected: []string{"grok"}, want: true},
-		{agent: "cursor", selected: []string{"codex", "grok"}, want: true},
-		{agent: "grok", selected: []string{"codex", "antigravity"}},
-		{agent: "codex", selected: []string{"grok"}},
-		{agent: "claude-code", selected: []string{"cursor"}},
-		{agent: "grok"},
-	}
-	for _, test := range tests {
-		if got := Conflicts(test.agent, test.selected); got != test.want {
-			t.Errorf("Conflicts(%q, %v) = %t, want %t", test.agent, test.selected, got, test.want)
-		}
 	}
 }
 
