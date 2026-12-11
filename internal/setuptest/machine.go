@@ -23,6 +23,12 @@ var agentCommands = map[string]bool{
 	"cursor": true, "cursor-agent": true, "grok": true,
 }
 
+// isAgentCommand ignores case: on a case-insensitive volume, the macOS
+// default, exec.LookPath("claude") resolves a file listed as Claude.
+func isAgentCommand(name string) bool {
+	return agentCommands[strings.ToLower(name)]
+}
+
 // isolatedMarker names the environment variable an isolated process sets for
 // its children. Its value is the directory that process owns.
 const isolatedMarker = "ACR_TEST_ISOLATED_MACHINE"
@@ -135,7 +141,7 @@ func pathWithoutAgents(mirrors, path string) (string, error) {
 			return "", err
 		}
 		for _, entry := range entries {
-			if agentCommands[entry.Name()] {
+			if isAgentCommand(entry.Name()) {
 				continue
 			}
 			if err := os.Symlink(filepath.Join(directory, entry.Name()), filepath.Join(mirror, entry.Name())); err != nil {
@@ -149,7 +155,7 @@ func pathWithoutAgents(mirrors, path string) (string, error) {
 
 func holdsAgent(entries []os.DirEntry) bool {
 	for _, entry := range entries {
-		if agentCommands[entry.Name()] {
+		if isAgentCommand(entry.Name()) {
 			return true
 		}
 	}

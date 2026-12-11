@@ -85,6 +85,29 @@ func TestIsolateMachineReusesTheParentsIsolation(t *testing.T) {
 	}
 }
 
+// On a case-insensitive volume exec.LookPath("claude") resolves a file listed
+// as Claude, so the mirror must leave that spelling out too.
+func TestPathWithoutAgentsIgnoresCommandCase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH mirror needs symlinks, which isolation never creates on Windows")
+	}
+	bin := t.TempDir()
+	writeExecutable(t, bin, "Claude")
+	writeExecutable(t, bin, "acr-isolation-tool")
+
+	path, err := pathWithoutAgents(t.TempDir(), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path == bin || len(entries) != 1 || entries[0].Name() != "acr-isolation-tool" {
+		t.Fatalf("mirrored PATH = %q holding %v, want a mirror with only the other tool", path, entries)
+	}
+}
+
 // The native Windows binary detects no installed agent, and mirroring a PATH
 // directory needs a symlink privilege a contributor may lack, so an agent CLI
 // beside another tool must leave the environment alone there.
