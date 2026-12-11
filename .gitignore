@@ -15,11 +15,10 @@
 .idea/
 *.swp
 
-# Agent context realized locally.
-# registry.lock is the dependency lock (docs/migration-guide.md). Everything
-# else under .agents is generated native output.
+# Agent context realized locally. Everything under these paths is generated
+# native output or per-checkout state, including .agents/registry.lock:
+# `freshness: install` rewrites the lock at every session start.
 /.agents/*
-!/.agents/registry.lock
 /.claude/*
 /.codex/*
 /.cursor/*
@@ -38,7 +37,6 @@
 # only tessl's own paths are listed.
 .tessl/
 .agents/*
-!.agents/registry.lock
 .mcp.json
 .claude/settings.json
 .claude/skills/tessl__*
@@ -57,8 +55,3 @@
 .vscode/mcp.json
 .vscode/skills/tessl__*
 # === end Tessl-generated artifacts ===
-# Shared hosts are project source. docs/realization.md says to commit them.
-# The Tessl block above ignores the same paths; these negations win.
-!/.claude/settings.json
-!/.cursor/hooks.json
-!/.codex/config.toml

@@ -10,10 +10,11 @@ Thank you for helping build Agentic Context Registry. The project welcomes caref
 4. Right after cloning, and before starting an agent session, realize the generated agent files:
 
    ```shell
+   go run ./cmd/acr install
    go run ./cmd/acr realize
    ```
 
-   `.agents/registry.lock` is committed; realize maintains it, so never restore or prune it as cleanup.
+   `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup.
 
 5. Read `AGENTS.md` and the realized rules before editing.
 

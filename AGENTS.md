@@ -3,10 +3,11 @@
 Right after cloning, and before starting an agent session, realize the generated agent files from the repository root:
 
 ```shell
+go run ./cmd/acr install
 go run ./cmd/acr realize
 ```
 
-If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` is committed; realize maintains it, so never restore or prune it as cleanup.
+If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup.
 
 ## Author or audit an ACR plugin
 
