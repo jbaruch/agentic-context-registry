@@ -1,3 +1,9 @@
+//go:build !windows
+
+// Native Windows realizes only a Codex selection and supports neither package
+// skills nor shell hooks, so this matrix of full realizations cannot succeed
+// there. The predicate it checks is platform-independent.
+
 package realizeapp
 
 import (
