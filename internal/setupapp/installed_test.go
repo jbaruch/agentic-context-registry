@@ -521,6 +521,49 @@ func TestAgentAllRefusesAnInstalledAntigravityBeforeWriting(t *testing.T) {
 	assertNoProjectFile(t, root)
 }
 
+// install reads --agent only on a first install of a SOURCE. Elsewhere all is
+// ignored like any agent name, so neither a failing detection nor a detected
+// conflict can refuse an install whose selection it could not change.
+func TestInstallIgnoresAgentAllWhereItSelectsNothing(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		configured bool
+		args       []string
+	}{
+		"configured project":           {configured: true, args: []string{"install", "github:example/team-plugins"}},
+		"bare install":                 {configured: true, args: []string{"install"}},
+		"bare install, no agents.yaml": {args: []string{"install"}},
+	}
+	for name, test := range tests {
+		test := test
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			if test.configured {
+				root = storedProject(t)
+			}
+			inner := succeeding()
+			application := NewApplication(inner, &recordingPrompter{interactive: true}, machineWith("claude", "grok"))
+			application.detect = (&failingDetector{}).detect
+
+			_, stderr, exitCode := runSetupCLI(t, application, append(test.args, "--project", root, "--agent", "all")...)
+
+			if exitCode != cli.ExitSuccess {
+				t.Fatalf("install exit = %d, stderr = %q", exitCode, stderr)
+			}
+			if len(inner.calls) != 1 || len(inner.calls[0].Agents) != 0 {
+				t.Fatalf("inner invocations = %#v, want one install with no agent override", inner.calls)
+			}
+			if test.configured {
+				if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+					t.Fatalf("stored agents = %#v, want them unchanged", got)
+				}
+			}
+		})
+	}
+}
+
 func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	t.Parallel()
 
