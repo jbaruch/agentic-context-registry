@@ -109,7 +109,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		needsRoot := selectedAntigravity || slices.ContainsFunc(scopedRootEntries, func(entry realize.Entry) bool {
 			return entry.ArtifactKind == realize.ArtifactManagedBlock && entry.Source == p.Source
 		})
-		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], "AGENTS.md") {
+		if needsRoot && len(p.Manifest.Artifacts.Rules) > 0 && !slices.Contains(hosts[p.Source], adapter.AntigravityRuleFile) {
 			if slices.Contains(hosts[p.Source], "AGENTS.override.md") {
 				return fmt.Errorf("Antigravity reads package rules from root AGENTS.md. Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md, then run acr realize --dry-run")
 			}

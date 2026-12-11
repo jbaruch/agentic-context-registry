@@ -54,6 +54,78 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	if !hasRules {
 		return nil, nil
 	}
+	hosts, err := planRuleHosts(project, planned, compiler)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]ruleBundleContributions)
+	for _, target := range hosts {
+		host, ownerAdapter := target.path, target.owner
+		if !selected[ownerAdapter] {
+			// The host belongs to an agent this run leaves alone.
+			continue
+		}
+		for _, pkg := range SortedPackages(packages) {
+			if len(pkg.Manifest.Artifacts.Rules) == 0 {
+				continue
+			}
+			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(adapters, ownerAdapter))
+			if err != nil {
+				return nil, err
+			}
+			body, err := renderRuleBundle(pkg, references)
+			if err != nil {
+				return nil, err
+			}
+			owner := OwnerRef{
+				Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source), SourcePath: manifest.Filename, Kind: ArtifactRule,
+			}
+			contribution := result[ownerAdapter]
+			contribution.items = append(contribution.items, PlanItem{Owner: owner, Target: host, Kind: OutputMarkdownInclude, Mode: 0o644})
+			contribution.outputs = append(contribution.outputs, Output{
+				Target: host, Mode: 0o644, Kind: OutputMarkdownInclude,
+				Markdown: []MarkdownInsertion{{Owner: owner, BlockID: CanonicalMarkdownBlockID(owner, ownerAdapter), Body: body}},
+			})
+			result[ownerAdapter] = contribution
+		}
+	}
+	for adapterID, bundle := range result {
+		sort.Slice(bundle.items, func(left, right int) bool {
+			return contributionKey(contribution{Target: bundle.items[left].Target, Kind: bundle.items[left].Kind, Mode: bundle.items[left].Mode, Owner: bundle.items[left].Owner}) <
+				contributionKey(contribution{Target: bundle.items[right].Target, Kind: bundle.items[right].Kind, Mode: bundle.items[right].Mode, Owner: bundle.items[right].Owner})
+		})
+		sort.Slice(bundle.outputs, func(left, right int) bool {
+			if bundle.outputs[left].Target != bundle.outputs[right].Target {
+				return bundle.outputs[left].Target < bundle.outputs[right].Target
+			}
+			return bundle.outputs[left].Markdown[0].BlockID < bundle.outputs[right].Markdown[0].BlockID
+		})
+		result[adapterID] = bundle
+	}
+	return result, nil
+}
+
+// ruleHost is one instruction file that receives package rule blocks and the
+// adapter that owns it.
+type ruleHost struct {
+	owner string
+	path  string
+}
+
+// grokRuleHostError is a host plan Grok cannot load exactly once.
+type grokRuleHostError struct{ message string }
+
+func (err *grokRuleHostError) Error() string { return err.message }
+
+func grokRuleHostErrorf(format string, arguments ...any) error {
+	return &grokRuleHostError{message: fmt.Sprintf(format, arguments...)}
+}
+
+// planRuleHosts decides where package rules land for the planned Markdown
+// adapters, from the project's instruction files and their imports. It is the
+// whole of the decision that does not depend on a package, so
+// RuleHostConflicts answers from it before any package is resolved.
+func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler) ([]ruleHost, error) {
 	var roots []instructionRoot
 	if planned["claude-code"] {
 		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
@@ -108,9 +180,9 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 
 	groups := groupInstructionRoots(roots, graph)
 	if planned["grok"] && len(groups) > 1 {
-		return nil, fmt.Errorf("Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+		return nil, grokRuleHostErrorf("Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
 	}
-	result := make(map[string]ruleBundleContributions)
+	var hosts []ruleHost
 	for _, group := range groups {
 		groupRoots := make([]string, len(group))
 		for index, root := range group {
@@ -126,50 +198,11 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			// block stays in the root and the user's imports stay as written.
 			host = group[0].path
 		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
-			return nil, fmt.Errorf("Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+			return nil, grokRuleHostErrorf("Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
 		}
-		if !selected[ownerAdapter] {
-			// The host belongs to an agent this run leaves alone.
-			continue
-		}
-		for _, pkg := range SortedPackages(packages) {
-			if len(pkg.Manifest.Artifacts.Rules) == 0 {
-				continue
-			}
-			references, err := PackageSkillReferences(pkg, nativeSkillsRoot(adapters, ownerAdapter))
-			if err != nil {
-				return nil, err
-			}
-			body, err := renderRuleBundle(pkg, references)
-			if err != nil {
-				return nil, err
-			}
-			owner := OwnerRef{
-				Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source), SourcePath: manifest.Filename, Kind: ArtifactRule,
-			}
-			contribution := result[ownerAdapter]
-			contribution.items = append(contribution.items, PlanItem{Owner: owner, Target: host, Kind: OutputMarkdownInclude, Mode: 0o644})
-			contribution.outputs = append(contribution.outputs, Output{
-				Target: host, Mode: 0o644, Kind: OutputMarkdownInclude,
-				Markdown: []MarkdownInsertion{{Owner: owner, BlockID: CanonicalMarkdownBlockID(owner, ownerAdapter), Body: body}},
-			})
-			result[ownerAdapter] = contribution
-		}
+		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
 	}
-	for adapterID, bundle := range result {
-		sort.Slice(bundle.items, func(left, right int) bool {
-			return contributionKey(contribution{Target: bundle.items[left].Target, Kind: bundle.items[left].Kind, Mode: bundle.items[left].Mode, Owner: bundle.items[left].Owner}) <
-				contributionKey(contribution{Target: bundle.items[right].Target, Kind: bundle.items[right].Kind, Mode: bundle.items[right].Mode, Owner: bundle.items[right].Owner})
-		})
-		sort.Slice(bundle.outputs, func(left, right int) bool {
-			if bundle.outputs[left].Target != bundle.outputs[right].Target {
-				return bundle.outputs[left].Target < bundle.outputs[right].Target
-			}
-			return bundle.outputs[left].Markdown[0].BlockID < bundle.outputs[right].Markdown[0].BlockID
-		})
-		result[adapterID] = bundle
-	}
-	return result, nil
+	return hosts, nil
 }
 
 func readRuleInstructionRoot(project Snapshot, candidate string) (ObservedFile, string, error) {
