@@ -470,22 +470,44 @@ func TestInstalledAgentNoticeStaysSilentWithoutAProjectFile(t *testing.T) {
 	}
 }
 
-// A stored grok beside claude-code is valid until a package ships a hook. The
-// suggested command replaces the selection, so it must repeat grok.
-func TestInstalledAgentNoticeKeepsEveryStoredAgentInItsCommand(t *testing.T) {
+// The suggested command replaces the selection, so it is printed only when
+// the whole selection it would name, stored agents included, has no conflict
+// in this project. Otherwise the notice gives the refusal and no command.
+func TestInstalledAgentNoticePrintsNoCommandRealizationWouldRefuse(t *testing.T) {
 	t.Parallel()
 
-	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n")
-	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "grok", "codex")
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "grok"}) {
-		t.Fatalf("fixture agents = %#v, want claude-code and grok readable", got)
-	}
+	for name, test := range map[string]struct {
+		stored, file string
+		commands     []string
+		wantReason   string
+	}{
+		"stored selection already conflicts": {
+			stored: "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "grok", "codex"},
+			wantReason: "once a package ships a hook",
+		},
+		"added agent moves the rule host away from a stored one": {
+			stored: "schemaVersion: 7\nagents:\n  - grok\nfreshness: outdated\n", file: "AGENTS.override.md", commands: []string{"grok", "codex"},
+			wantReason: "not AGENTS.override.md",
+		},
+	} {
+		test := test
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := configuredProject(t, test.stored)
+			if test.file != "" {
+				if err := os.WriteFile(filepath.Join(root, test.file), []byte("Project notes.\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			application := installedApplication(succeeding(), &recordingPrompter{}, nil, test.commands...)
 
-	_, stderr, exitCode := runSetupCLI(t, application, "realize", "--project", root)
+			_, stderr, exitCode := runSetupCLI(t, application, "realize", "--project", root)
 
-	want := fmt.Sprintf(noticeLead+noticeAdd+"\n", "codex", "codex", "--agent claude-code --agent codex --agent grok")
-	if exitCode != cli.ExitSuccess || stderr != want {
-		t.Fatalf("realize exit = %d, stderr = %q, want %q", exitCode, stderr, want)
+			lead := fmt.Sprintf(noticeLead+" No 'acr init --agent' command is suggested to add codex, because realization would refuse that selection in this project layout: ", "codex")
+			if exitCode != cli.ExitSuccess || !strings.HasPrefix(stderr, lead) || !strings.Contains(stderr, test.wantReason) || strings.Contains(stderr, "run 'acr init") {
+				t.Fatalf("realize exit = %d, stderr = %q, want the refusal %q and no command", exitCode, stderr, test.wantReason)
+			}
+		})
 	}
 }
 
@@ -561,6 +583,11 @@ func TestFirstSetupNamesAWithheldAntigravityWhenNothingElseIsDetected(t *testing
 
 	if exitCode != cli.ExitUsage || !strings.Contains(stderr, "detected_agent_not_selected: antigravity was detected") || !strings.Contains(stderr, "no agent adapter selected") {
 		t.Fatalf("init exit = %d, stderr = %q, want the refusal and the withheld agent", exitCode, stderr)
+	}
+	// sharedSkills alone leaves antigravity without a rule host, so the
+	// notice must not print a command realization would still refuse.
+	if !strings.Contains(stderr, "No 'acr init --agent' command is suggested") || strings.Contains(stderr, "run 'acr init") {
+		t.Fatalf("stderr = %q, want no acr init command for antigravity alone", stderr)
 	}
 	assertNoProjectFile(t, root)
 }
@@ -660,8 +687,11 @@ func TestFirstSetupWithholdsGrokWhereItCannotLoadTheRuleHost(t *testing.T) {
 			if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, test.wantAgents) {
 				t.Fatalf("written agents = %#v, want %#v", got, test.wantAgents)
 			}
+			// codex beside grok is refused in this project whatever else is
+			// selected, so the notice has no command to give.
 			withheld := strings.Contains(stderr, "detected_agent_not_selected: grok was detected") && strings.Contains(stderr, "not AGENTS.override.md") &&
-				strings.Contains(stderr, "run 'acr init --agent codex --agent grok' in the project directory once package rules land in one file grok loads.")
+				strings.Contains(stderr, "No 'acr init --agent' command is suggested, because realization would refuse that selection in this project layout.") &&
+				!strings.Contains(stderr, "run 'acr init")
 			if want := len(test.wantAgents) == 1; withheld != want {
 				t.Fatalf("withheld notice = %t, want %t; stderr = %q", withheld, want, stderr)
 			}

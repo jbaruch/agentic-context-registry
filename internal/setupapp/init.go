@@ -246,13 +246,21 @@ func explain(conflict adapter.SelectionConflict) explanation {
 // notice asks for. --agent replaces the selection, so the notice says which
 // agents the command leaves out. The command must run in the project it
 // changes, which --project may have named from elsewhere.
+//
+// The command is printed only when that whole selection has no conflict left
+// in that layout. Otherwise the notice gives the remaining refusal instead of
+// a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout) cli.Notice {
 	found := explain(held.Conflict)
 	if held.Conflict.Kind == adapter.ConflictAntigravitySkills {
 		layout.SharedSkills = true
 	}
 	wanted, dropped := setup.Compatible([]string{held.Agent}, selected, layout)
-	remedy := fmt.Sprintf("To select it, run 'acr init %s' in the project directory", agentFlags(wanted))
+	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
+	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
+		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " No 'acr init --agent' command is suggested, because " + refusedSelection(remaining, found.reason)}
+	}
+	remedy := fmt.Sprintf(" To select it, run 'acr init %s' in the project directory", agentFlags(wanted))
 	if len(dropped) != 0 {
 		names := make([]string, len(dropped))
 		for index, other := range dropped {
@@ -260,10 +268,18 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout)
 		}
 		remedy += ", which leaves out " + strings.Join(names, " and ")
 	}
-	return cli.Notice{
-		Code:    "detected_agent_not_selected",
-		Message: fmt.Sprintf("%s was detected but left out of the default selection: %s. %s%s.", held.Agent, found.reason, remedy, found.fix),
+	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + found.fix + "."}
+}
+
+// refusedSelection ends the sentence of a notice that prints no acr init
+// command because the whole selection it would name still has conflicts.
+// given is a reason the notice already printed, which is not repeated.
+func refusedSelection(conflicts []adapter.SelectionConflict, given string) string {
+	const refused = "realization would refuse that selection in this project layout"
+	if reason := explain(conflicts[0]).reason; reason != given {
+		return refused + ": " + reason + "."
 	}
+	return refused + "."
 }
 
 // agentFlags renders agents as the repeated --agent flags that select them.
@@ -273,8 +289,8 @@ func agentFlags(agents []string) string {
 
 // unselectedNotices names every agent installed on this machine that
 // agents.yaml does not select. The agents realization accepts beside the
-// stored selection get the acr init command; the rest get the reason they are
-// not in it. An agents.yaml that
+// stored selection get the acr init command, when the selection it names has
+// no conflict; the rest get the reason they are not in it. An agents.yaml that
 // selects nothing omits every installed agent, so only a project without the
 // file stays silent. The stored selection is read after the command ran, so a
 // read that fails here is a concurrent edit; the advisory is dropped instead
@@ -299,9 +315,10 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 	}
 	omitted = setup.Union(omitted)
 	// The stored selection is kept whole: the suggested command repeats every
-	// stored agent, because --agent replaces the selection and a stored grok
-	// beside claude-code must not be dropped. Only the additions are judged.
-	compatible, withheld := setup.Compatible(stored.Agents, omitted, projectLayout(projectDirectory, stored.SharedSkills))
+	// stored agent, because --agent replaces the selection and must not drop
+	// one. Compatible judges only the additions.
+	layout := projectLayout(projectDirectory, stored.SharedSkills)
+	compatible, withheld := setup.Compatible(stored.Agents, omitted, layout)
 	var missing []string
 	for _, agent := range omitted {
 		if contains(compatible, agent) {
@@ -319,9 +336,15 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 	}
 	message := fmt.Sprintf("installed on this machine but not selected in %s: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others.",
 		dependency.ProjectFilename, strings.Join(omitted, ", "))
-	if len(missing) != 0 {
+	// The command is printed only when the whole selection it names has no
+	// conflict; one the stored selection or the project's instruction files
+	// already cause would make realization refuse the command's result too.
+	proposed := setup.Union(stored.Agents, missing)
+	if remaining := layout.Conflicts(proposed); len(missing) != 0 && len(remaining) != 0 {
+		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
+	} else if len(missing) != 0 {
 		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.",
-			strings.Join(missing, ", "), agentFlags(setup.Union(stored.Agents, missing)))
+			strings.Join(missing, ", "), agentFlags(proposed))
 	}
 	for _, reason := range reasons {
 		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
