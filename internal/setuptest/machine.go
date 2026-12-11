@@ -77,8 +77,15 @@ func isolate(root string) error {
 	return nil
 }
 
+// pinGoEnvironment does nothing when go does not resolve: a process started
+// with a PATH that lacks go, like a test re-executing its binary in a bare
+// environment, has no go build whose caches HOME could move.
 func pinGoEnvironment() error {
-	output, err := exec.Command("go", append([]string{"env", "-json"}, goEnvironment...)...).Output()
+	goCommand, err := exec.LookPath("go")
+	if err != nil {
+		return nil
+	}
+	output, err := exec.Command(goCommand, append([]string{"env", "-json"}, goEnvironment...)...).Output()
 	if err != nil {
 		return fmt.Errorf("read the go environment before isolating HOME: %w", err)
 	}
