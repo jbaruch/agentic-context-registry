@@ -96,8 +96,10 @@ type Layout struct {
 	RuleHosts func(agents []string) []adapter.SelectionConflict
 }
 
-// conflicts asks realization's own predicate about agents.
-func (layout Layout) conflicts(agents []string) []adapter.SelectionConflict {
+// Conflicts asks realization's own predicate about agents as one whole
+// selection. An empty answer is the only one that lets setup write agents or
+// print a command that selects them.
+func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
 	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Hooks: true, Rules: true, Skills: true}.Conflicts()
 	if layout.RuleHosts != nil {
 		conflicts = append(conflicts, layout.RuleHosts(agents)...)
@@ -120,9 +122,9 @@ type Withheld struct {
 // one realization tells the operator to remove.
 func Compatible(kept, candidates []string, layout Layout) (selected []string, withheld []Withheld) {
 	selected = Union(kept, candidates)
-	existing := layout.conflicts(Union(kept))
+	existing := layout.Conflicts(Union(kept))
 	for {
-		conflict, agent, found := firstAdded(layout.conflicts(selected), existing, kept)
+		conflict, agent, found := firstAdded(layout.Conflicts(selected), existing, kept)
 		if !found {
 			sort.Slice(withheld, func(left, right int) bool { return withheld[left].Agent < withheld[right].Agent })
 			return selected, withheld

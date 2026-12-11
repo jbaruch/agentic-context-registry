@@ -122,10 +122,11 @@ func (application *Application) detectAgents(ctx context.Context, projectDirecto
 // has already refused all beside a name.
 //
 // init and install run before packages are resolved, so they refuse a
-// detected set setup.Compatible would not offer whole, beside the agents the
-// project tree shows and in the stored layout, rather than write a selection
-// the first package breaks. realize and check know the
-// packages, so their own refusals decide.
+// detected set that conflicts as a whole in the stored layout, rather than
+// write a selection the first package breaks. Unlike the implicit default,
+// all asks for the set by name, so a conflict the project tree already shows
+// refuses it too. realize and check know the packages, so their own refusals
+// decide.
 //
 // install reads --agent only on the first install of a SOURCE into a project
 // with no agents.yaml. Anywhere else all is dropped unexpanded, like the
@@ -163,16 +164,16 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			return invocation, err
 		}
 		layout := projectLayout(invocation.ProjectDirectory, stored.SharedSkills)
-		if compatible, withheld := setup.Compatible(project, installed, layout); len(withheld) != 0 {
+		if conflicts := layout.Conflicts(detected); len(conflicts) != 0 {
 			example := ""
-			if len(compatible) != 0 {
+			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
 			}
 			return invocation, &cli.Error{
 				ExitCode: cli.ExitUsage,
 				Code:     "usage",
 				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead%s",
-					strings.Join(detected, ", "), explain(withheld[0].Conflict).reason, example),
+					strings.Join(detected, ", "), explain(conflicts[0]).reason, example),
 			}
 		}
 	}

@@ -287,6 +287,33 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 	}
 }
 
+// The implicit default keeps a conflict the project tree already shows, but
+// all names the whole detected set, so the same conflict refuses it.
+func TestAgentAllRefusesAConflictTheProjectTreeShows(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range [][]string{{"init"}, {"install", "github:example/team-plugins"}} {
+		command := command
+		t.Run(command[0], func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			inner := &scriptedApplication{}
+			application := installedApplication(inner, &recordingPrompter{interactive: true}, []string{"claude-code", "grok"})
+
+			stdout, stderr, exitCode := runSetupCLI(t, application, append(command, "--project", root, "--agent", "all")...)
+
+			if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, "--agent all would select claude-code, grok") ||
+				!strings.Contains(stderr, "once a package ships a hook") || strings.Contains(stderr, "for example") {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+			}
+			if len(inner.calls) != 0 {
+				t.Fatalf("a refused --agent all reached the inner application %d time(s)", len(inner.calls))
+			}
+			assertNoProjectFile(t, root)
+		})
+	}
+}
+
 func TestAgentAllWithNothingDetectedRefuses(t *testing.T) {
 	t.Parallel()
 
