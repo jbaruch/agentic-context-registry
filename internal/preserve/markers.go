@@ -73,6 +73,9 @@ func parseMarkdownBlocks(path string, content []byte) ([]markdownBlock, error) {
 			if err != nil {
 				return nil, conflict(CodeMarkerConflict, path, fmt.Sprintf("marker %s: %v", id, err))
 			}
+			if len(blocks) != 0 && start < blocks[len(blocks)-1].end {
+				return nil, conflict(CodeMarkerConflict, path, fmt.Sprintf("marker %s: prefix=%s separator belongs to the preceding managed block", id, prefix))
+			}
 			open = &markdownBlock{
 				id: id, source: source, artifactID: artifactID, adapterID: adapterID,
 				prefix: prefix, start: start, openStart: line.start, bodyStart: line.end,

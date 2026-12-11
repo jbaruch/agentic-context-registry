@@ -13,7 +13,7 @@ Classification uses the observed bytes and the ownership ledger, never a filenam
 - Existing zero-byte targets fail closed; they cannot produce a non-vacuous preservation proof.
 - Shared ownership is sticky. Explicit demotion succeeds only when no unmanaged bytes or entries remain.
 
-Force mode does not change these rules. It cannot adopt unknown marker text, absorb an existing config entry, ignore a damaged managed hash, or replace unmanaged content.
+Force mode does not change these rules. It cannot adopt marker text no current insertion claims, absorb an existing config entry, ignore a damaged managed hash, or replace unmanaged content.
 
 ## Markdown blocks
 
@@ -27,7 +27,9 @@ Managed blocks use complete ASCII HTML-comment lines at column zero:
 
 The ID is `hex(sha256("acr-block-v1\x00" + source + "\x00" + artifactID + "\x00" + adapterID))`. Target paths and version numbers are excluded, so an upgrade replaces the same block in place. `compileOutputs` stamps the registered adapter ID into the compiler request; marker attribution never trusts adapter-supplied identity.
 
-The scanner records byte offsets and splices only ledger-owned spans. Malformed, unmatched, nested, duplicate, attribution-mismatched, or unowned ACR-looking markers conflict. Existing marker line endings remain unchanged. New blocks use the host's first line ending, defaulting to LF.
+The scanner records byte offsets and splices only spans the ledger owns or the current run writes. Malformed, unmatched, nested, duplicate, or attribution-mismatched ACR-looking markers conflict. A ledger-owned block whose bytes differ from its recorded hash conflicts as edited. Existing marker line endings remain unchanged. New blocks use the host's first line ending, defaulting to LF.
+
+A well-formed block with no ledger entry is adopted when a current insertion has the same ID, and conflicts otherwise. This is how another checkout realizes a committed shared file: the ledger lives in an uncommitted `.agents/registry.lock`, so a fresh clone or linked worktree has none. The ID binds the source, artifact, and adapter, so the block names the exact contribution the run writes. Its body may come from an older package release, and without a ledger hash ACR cannot tell older content from an edit inside the markers. Adoption therefore rewrites the whole span to the current output. Text outside the markers is preserved byte for byte. A block for a package, artifact, or adapter the run does not write still conflicts.
 
 `prefix` records a separator inserted before an opening marker. The separator belongs to the managed span. Removing a block from a host that originally lacked a final newline therefore restores the original bytes without leaving an extra newline. BOMs, CRLF, mixed line endings, missing final newlines, and every other unmanaged span remain byte-identical.
 
@@ -59,7 +61,7 @@ The TOML dependency is pinned to v2.4.3. Weekly Go module Renovate updates are t
 
 ## Ownership transitions and removal
 
-Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file.
+Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file. Other checkouts of the commit adopt its managed blocks without a ledger, as described in [Markdown blocks](#markdown-blocks).
 
 Removing the final package from a shared target writes back only unmanaged content and drops the ledger target. A changed generated-only target can take the same path when the compiler proves the exact observed hash, intact managed regions, and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged untracked generated-only target can still be deleted as wholly owned. A tracked target is retained when ownership is dropped, regardless of its former ownership state.
 
