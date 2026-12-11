@@ -16,6 +16,9 @@ type Selection struct {
 	Agents    []string
 	Freshness string
 	Track     bool
+	// SharedSkills is the stored shared skill layout. Stored reports it and
+	// Apply never writes it.
+	SharedSkills bool
 }
 
 // Result reports what the project declares after Apply.
@@ -48,7 +51,7 @@ func Stored(root string) (Selection, error) {
 	if err != nil {
 		return Selection{}, err
 	}
-	return Selection{Agents: append([]string(nil), state.Project.Agents...), Freshness: state.Project.Freshness}, nil
+	return Selection{Agents: append([]string(nil), state.Project.Agents...), Freshness: state.Project.Freshness, SharedSkills: state.Project.SharedSkills}, nil
 }
 
 // Apply writes selection through the ordinary dependency-state transaction, so

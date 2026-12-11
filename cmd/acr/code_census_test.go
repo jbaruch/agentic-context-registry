@@ -549,8 +549,9 @@ func TestCodeCensusErrorResultProductionBoundary(t *testing.T) {
 	// the producer input, public skill hold, missing selected skill, and v2
 	// manifest compatibility refusals, the skill lint and review refusals,
 	// the uninstall notices for retained incompatible packages and skipped
-	// directory cleanup, and the Tessl snapshot pin notice.
-	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 103 || len(baseline.Codes["notice"]) != 22 || len(baseline.Diagnostics) != 0 {
+	// directory cleanup, the Tessl snapshot pin notice, and the detected and
+	// installed agent selection notices.
+	if err != nil || len(sources) == 0 || len(baseline.Codes["refusal"]) != 103 || len(baseline.Codes["notice"]) != 24 || len(baseline.Diagnostics) != 0 {
 		t.Fatalf("baseline files=%d result=%v err=%v", len(sources), baseline, err)
 	}
 	for _, code := range []string{

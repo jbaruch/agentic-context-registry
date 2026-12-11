@@ -17,6 +17,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 // recordingPrompter answers from a script and keeps every question it was
@@ -67,7 +68,7 @@ func (detector *failingDetector) detect(context.Context, string) ([]string, erro
 }
 
 func setupApplicationFor(inner cli.Application, prompter Prompter, detected *detectorCounter) *Application {
-	application := NewApplication(inner, prompter)
+	application := NewApplication(inner, prompter, setup.Host{})
 	application.detect = func(context.Context, string) ([]string, error) {
 		detected.calls++
 		return append([]string(nil), detected.detected...), nil
@@ -263,7 +264,7 @@ func TestInitNonInteractiveKeepsTheStoredSelection(t *testing.T) {
 	prompter := &recordingPrompter{interactive: true}
 	root := storedProject(t)
 	detector := &failingDetector{}
-	application := NewApplication(nil, prompter)
+	application := NewApplication(nil, prompter, setup.Host{})
 	application.detect = detector.detect
 
 	stdout, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root, "--non-interactive")
@@ -317,7 +318,7 @@ func TestInitFreshnessPromptDefaultsToOutdated(t *testing.T) {
 
 			root := t.TempDir()
 			var questions bytes.Buffer
-			application := NewApplication(nil, NewTerminalPrompter(strings.NewReader(test.input), &questions, true))
+			application := NewApplication(nil, NewTerminalPrompter(strings.NewReader(test.input), &questions, true), setup.Host{})
 			application.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
 			args := append([]string{"init", "--project", root}, test.args...)
 
@@ -354,7 +355,7 @@ func TestInitCancelsWhenInputEndsMidQuestion(t *testing.T) {
 			root := t.TempDir()
 			before := hashTree(t, root)
 			var questions bytes.Buffer
-			application := NewApplication(nil, NewTerminalPrompter(strings.NewReader(input), &questions, true))
+			application := NewApplication(nil, NewTerminalPrompter(strings.NewReader(input), &questions, true), setup.Host{})
 			application.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
 
 			_, err := application.Execute(context.Background(),
@@ -602,7 +603,7 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 			inner := &scriptedApplication{outcomes: []scriptedOutcome{
 				{result: cli.Result{Message: "installed", Value: map[string]any{"changed": true}}},
 			}}
-			application := NewApplication(inner, NewTerminalPrompter(answers, &questions, true))
+			application := NewApplication(inner, NewTerminalPrompter(answers, &questions, true), setup.Host{})
 			application.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
 
 			var stdout bytes.Buffer

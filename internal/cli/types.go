@@ -102,6 +102,11 @@ type Invocation struct {
 	SelectedInstallSetup *InstallSetup
 }
 
+// AllAgents is the --agent value that stands for every detected agent. It is
+// never an adapter ID: the setup application replaces it before any command
+// reads Invocation.Agents.
+const AllAgents = "all"
+
 // InstallSetup is the selection for an unconfigured project's first install.
 type InstallSetup struct {
 	Agents    []string

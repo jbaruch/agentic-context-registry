@@ -15,6 +15,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
 	"github.com/jbaruch/agentic-context-registry/internal/migrateapp"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 	"github.com/jbaruch/agentic-context-registry/internal/setupapp"
 	"github.com/jbaruch/agentic-context-registry/internal/skillquality"
 	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
@@ -78,7 +79,7 @@ func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Wr
 	prompter := setupapp.NewTerminalPrompter(stdin, stderr, interactiveStdin(stdin))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	app := skillquality.NewApplication(setupapp.NewApplication(inner, prompter))
+	app := skillquality.NewApplication(setupapp.NewApplication(inner, prompter, setup.LocalHost()))
 	exitCode := cli.New(stdout, stderr, app, build).Run(ctx, args)
 	if eligible {
 		check.Refresh(ctx)

@@ -68,7 +68,7 @@ func TestInitQuestionHintsMatchWhatTheyAccept(t *testing.T) {
 		want     string
 		values   int
 	}{
-		{name: "agents", question: agentQuestion(nil, nil), answer: "1,2\n", want: "Answer with numbers or names: ", values: 2},
+		{name: "agents", question: agentQuestion(nil, nil, nil), answer: "1,2\n", want: "Answer with numbers or names: ", values: 2},
 		{name: "freshness", question: freshnessQuestion(), answer: "1\n", want: "Answer with a number or a name, or press Enter to accept the selection: ", values: 1},
 	}
 	for _, test := range tests {

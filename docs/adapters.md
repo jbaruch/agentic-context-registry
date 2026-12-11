@@ -75,7 +75,7 @@ A Grok 1.0.100 fixture verified generated startup and pre-tool dispatch at the G
 
 A separate no-reply control changed only the prompt command target in the disposable fixture to point at a missing local wrapper. Grok denied the prompt via native `failClosed` and still dispatched `SessionEnd`. The fixture's generated config was restored byte-for-byte. Simultaneous root and nested configs were not tested.
 
-Grok also loads `.claude/settings.json` and `.cursor/hooks.json`. ACR refuses package-hook combinations with Grok and either Claude Code or Cursor before writing, including bindings a subset would retain. To retire stale managed bindings, choose one side and run `acr realize` without `--agent`. Codex and Antigravity keep their own independent hook files. The built-in freshness advisory still realizes for its existing adapters and package scripts remain unsupported by Grok.
+Grok also loads `.claude/settings.json` and `.cursor/hooks.json`. ACR refuses package-hook combinations with Grok and either Claude Code or Cursor before writing, including bindings a subset would retain. First-time setup does not know yet whether a package will ship a hook, so it applies the same rule as if one did: its default selection does not add an installed Grok beside Claude Code or Cursor, or an installed Claude Code or Cursor beside Grok, and `acr init --agent all` refuses that detected set; see [Setup policy](cli.md#setup-policy). To retire stale managed bindings, choose one side and run `acr realize` without `--agent`. Codex and Antigravity keep their own independent hook files. The built-in freshness advisory still realizes for its existing adapters and package scripts remain unsupported by Grok.
 
 ### Antigravity
 

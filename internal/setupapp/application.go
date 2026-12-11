@@ -18,16 +18,24 @@ type Application struct {
 	inner    cli.Application
 	prompter Prompter
 	detect   detector
+	host     setup.Host
 }
 
 // NewApplication wraps the shipped application boundary with the interactive
-// setup flow.
-func NewApplication(inner cli.Application, prompter Prompter) *Application {
-	return &Application{inner: inner, prompter: prompter, detect: detectProject}
+// setup flow. host is the machine searched for installed agents: the binary
+// passes setup.LocalHost() and a test passes the machine it wants.
+func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *Application {
+	return &Application{inner: inner, prompter: prompter, detect: detectProject, host: host}
 }
 
-// Execute asks whatever the invocation needs, then delegates.
+// Execute asks whatever the invocation needs, then delegates. A realize or
+// check that succeeded, or a check that reported drift, also names installed
+// agents the project does not select.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	invocation, err := application.expandAllAgents(ctx, invocation)
+	if err != nil {
+		return cli.Result{}, setupError(err)
+	}
 	if invocation.Command == cli.CommandInit {
 		return application.initialize(ctx, invocation)
 	}
@@ -46,6 +54,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	result, err := application.inner.Execute(ctx, invocation)
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
+	}
+	if (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) && (err == nil || reportsDrift(err)) {
+		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory)...)
 	}
 	return result, err
 }
@@ -114,6 +125,13 @@ func downgradeQuestion(source, requested string) Question {
 			{Value: "cancel", Label: "cancel — install nothing"},
 		},
 	}
+}
+
+// reportsDrift recognizes the exit-3 answer of a check or dry run that ran to
+// completion and found changes, as opposed to a command that failed.
+func reportsDrift(err error) bool {
+	var commandErr *cli.Error
+	return errors.As(err, &commandErr) && commandErr.Code == "realization_changes"
 }
 
 func downgradeChoiceRequired(err error) bool {

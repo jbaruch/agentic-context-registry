@@ -366,7 +366,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	// Grok reads what configured agents write and what an omitted agent keeps.
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
-	grokTrees := grokSkillTrees(projectAgents, state.Project.SharedSkills || retainedShared)
+	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
+	grokTrees := visible.GrokSkillTrees()
 	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, grokTrees)
 	if err != nil {
 		return Result{}, err
@@ -500,7 +501,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else {
 		// The generated freshness hook is added after this check: it only
 		// reports stale packages and guards nothing.
-		if err := refuseGrokOverlap(projectAgents, grokTrees, packages, carried, appliedCarried); err != nil {
+		if err := refuseGrokOverlap(visible, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -874,23 +875,6 @@ func refuseCopiesOfRetainedGrok(selected []string, ownsSharedSkills bool, carrie
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("this --agent selection keeps the Grok rules or skills already realized, and %s would add a second copy that Grok also loads; add --agent grok or run without --agent", strings.Join(copies, " and "))}
 }
 
-// grokSkillTrees lists the skill trees that other agents or the shared
-// surface write and that Grok also loads. grok 1.0.92 inspect listed an ACR
-// skill once per tree, so Grok keeps one of them instead of its own.
-func grokSkillTrees(agents []string, sharedSkills bool) []string {
-	var trees []string
-	if slices.Contains(agents, "claude-code") {
-		trees = append(trees, ".claude/skills")
-	}
-	if slices.Contains(agents, "cursor") {
-		trees = append(trees, ".cursor/skills")
-	}
-	if sharedSkills {
-		trees = append(trees, realize.SharedSurfaceRoot)
-	}
-	return trees
-}
-
 func hasGrokPackageEvent(packages []adapter.Package) bool {
 	for _, pkg := range packages {
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
@@ -905,8 +889,12 @@ func hasGrokPackageEvent(packages []adapter.Package) bool {
 // Grok also discovers Claude Code and Cursor bindings. Do not publish a native
 // gate alongside an imported package binding, or rely on an imported copy
 // when native projection is skipped. A subset can retain either kind.
-func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package, retained ...realize.Ledger) error {
-	grokVisible := slices.Contains(agents, "grok")
+//
+// visible is every agent whose outputs the project holds and its shared skill
+// layout. adapter.Selection decides which of them Grok cannot sit beside, the
+// same question setup asks before any package is known.
+func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, retained ...realize.Ledger) error {
+	grokVisible := slices.Contains(visible.Agents, "grok")
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
 			if target.Path == grok.HooksConfig && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
@@ -919,7 +907,8 @@ func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package, 
 	if !grokVisible {
 		return nil
 	}
-	companion := slices.Contains(agents, "claude-code") || slices.Contains(agents, "cursor")
+	visible.Agents = append(slices.Clone(visible.Agents), "grok")
+	companion := len(visible.GrokHookCompanions()) != 0
 	var hooks, skills []adapter.UnsupportedCombination
 	for _, pkg := range packages {
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
@@ -929,7 +918,8 @@ func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package, 
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
-	if len(hooks) != 0 && companion {
+	visible.Hooks, visible.Skills = len(hooks) != 0, len(skills) != 0
+	if visible.Refuses(adapter.ConflictGrokHooks) {
 		return fmt.Errorf("%w. Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
 	}
 	for _, ledger := range retained {
@@ -948,8 +938,8 @@ func refuseGrokOverlap(agents, skillTrees []string, packages []adapter.Package, 
 			}
 		}
 	}
-	if len(skills) != 0 && len(skillTrees) > 1 {
-		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(skillTrees, " and "))
+	if visible.Refuses(adapter.ConflictGrokSkillTrees) {
+		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
 	}
 	return nil
 }
@@ -969,7 +959,7 @@ func selectAdapters(agentIDs []string, sharedSkills bool, grokTrees []string) ([
 		}
 		switch id {
 		case "antigravity":
-			rules := slices.Contains(ids, "codex") || slices.Contains(ids, "claude-code")
+			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
 			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
 		case "claude-code":
 			adapters = append(adapters, claudecode.New())

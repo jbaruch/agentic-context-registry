@@ -10,6 +10,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 func TestTesterReverifyInitEndOfInputWritesNoState(t *testing.T) {
@@ -36,7 +37,7 @@ func TestTesterReverifyInitEndOfInputWritesNoState(t *testing.T) {
 			}
 			before := hashTree(t, root)
 			var stdout, stderr bytes.Buffer
-			application := NewApplication(nil, NewTerminalPrompter(bytes.NewBufferString(test.input), &stderr, true))
+			application := NewApplication(nil, NewTerminalPrompter(bytes.NewBufferString(test.input), &stderr, true), setup.Host{})
 			application.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
 
 			exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(
@@ -63,7 +64,7 @@ func TestTesterReverifyConfiguredNonInteractiveInitNeverDetects(t *testing.T) {
 	root := storedProject(t)
 	before := hashTree(t, root)
 	prompter := &recordingPrompter{interactive: true}
-	application := NewApplication(nil, prompter)
+	application := NewApplication(nil, prompter, setup.Host{})
 	application.detect = func(context.Context, string) ([]string, error) {
 		panic("configured non-interactive init called the detector")
 	}
