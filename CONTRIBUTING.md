@@ -16,6 +16,16 @@ Thank you for helping build Agentic Context Registry. The project welcomes caref
 
    `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup.
 
+   A checkout realized while these files were still tracked must carry them across the pull once. Git deletes them otherwise, and realize then refuses the leftover generated files:
+
+   ```shell
+   tar -cf "${TMPDIR:-/tmp}/acr-state.tar" .agents/registry.lock .claude/settings.json .codex/config.toml .cursor/hooks.json
+   git restore -- .agents/registry.lock .claude/settings.json .codex/config.toml .cursor/hooks.json
+   git pull --autostash
+   tar -xf "${TMPDIR:-/tmp}/acr-state.tar"
+   go run ./cmd/acr realize
+   ```
+
 5. Read `AGENTS.md` and the realized rules before editing.
 
 ## Use the contributor skills
