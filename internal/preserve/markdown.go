@@ -22,15 +22,6 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	owned, err := bindMarkdownOwnership(target, content, blocks)
-	if err != nil {
-		return adapter.SharedCompilation{}, err
-	}
-	fragments := markdownUnmanagedFragments(content, blocks)
-	ownership, promoted, err := classifyTarget(target, fragments)
-	if err != nil {
-		return adapter.SharedCompilation{}, err
-	}
 
 	desired := make(map[string]adapter.MarkdownInsertion, len(request.Desired))
 	for _, insertion := range request.Desired {
@@ -48,6 +39,15 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 			return adapter.SharedCompilation{}, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("block %s: %v", insertion.BlockID, err))
 		}
 		desired[insertion.BlockID] = insertion
+	}
+	owned, err := bindMarkdownOwnership(target, blocks, desired)
+	if err != nil {
+		return adapter.SharedCompilation{}, err
+	}
+	fragments := markdownUnmanagedFragments(content, blocks)
+	ownership, promoted, err := classifyTarget(target, fragments)
+	if err != nil {
+		return adapter.SharedCompilation{}, err
 	}
 
 	kept := make(map[string]bool, len(target.Retained))
@@ -145,19 +145,30 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	return compilation, nil
 }
 
-func bindMarkdownOwnership(target adapter.SharedTarget, content []byte, blocks []markdownBlock) (map[string]markdownBlock, error) {
+// bindMarkdownOwnership returns the blocks the ledger owns and refuses every
+// other block unless this run rewrites it.
+//
+// A ledger entry binds a block to the exact bytes ACR wrote, so an owned block
+// whose hash differs was edited and conflicts. A block without a ledger entry
+// is adopted only when a current insertion carries its ID: the ID hashes the
+// source, artifact and adapter the parser already checked against the marker,
+// so the span names the very contribution this run writes. That is the shared
+// file committed from another checkout, where the ledger is local and absent:
+// a fresh clone or linked worktree. Its body may be older package content, and
+// without a ledger nothing tells that apart from an edit inside the markers, so
+// adoption rewrites the span to the desired bytes. Text outside the markers is
+// preserved as always. A block no current insertion claims stays a conflict.
+func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, desired map[string]adapter.MarkdownInsertion) (map[string]markdownBlock, error) {
 	byID := make(map[string]markdownBlock, len(blocks))
 	for _, block := range blocks {
 		byID[block.id] = block
 	}
-	if target.Previous == nil {
-		if len(blocks) != 0 {
-			return nil, conflict(CodeMarkerConflict, target.Path, "ACR-looking block has no matching ledger ownership")
-		}
-		return nil, nil
+	var entries []realize.Entry
+	if target.Previous != nil {
+		entries = target.Previous.Entries
 	}
-	owned := make(map[string]markdownBlock, len(target.Previous.Entries))
-	for _, entry := range target.Previous.Entries {
+	owned := make(map[string]markdownBlock, len(entries))
+	for _, entry := range entries {
 		if entry.ArtifactKind != realize.ArtifactManagedBlock {
 			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("ledger entry %s is not a managed Markdown block", entry.ArtifactID))
 		}
@@ -176,8 +187,10 @@ func bindMarkdownOwnership(target adapter.SharedTarget, content []byte, blocks [
 		owned[id] = block
 	}
 	for _, block := range blocks {
-		if _, exists := owned[block.id]; !exists {
-			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("ACR-looking block %s has no matching ledger ownership", block.id))
+		_, isOwned := owned[block.id]
+		_, isDesired := desired[block.id]
+		if !isOwned && !isDesired {
+			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("ACR-looking block %s has no matching ledger ownership and no current contributor", block.id))
 		}
 	}
 	return owned, nil

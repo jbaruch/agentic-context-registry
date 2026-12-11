@@ -215,6 +215,93 @@ func TestMarkdownRejectsEditedOwnedAndAmbiguousMarkersEvenWithForce(t *testing.T
 	}
 }
 
+// committedSharedMarkdown is the AGENTS.md another checkout committed: project
+// text around the block that checkout's realize wrote for insertion.
+func committedSharedMarkdown(t *testing.T, insertion adapter.MarkdownInsertion) (head, block, tail []byte) {
+	t.Helper()
+	return []byte("# Project\r\nkeep me\r\n"), compileMissingMarkdown(t, insertion).Candidate.Content, []byte("## Notes\nend-without-newline")
+}
+
+func TestMarkdownAdoptsCommittedBlockWithoutLedger(t *testing.T) {
+	t.Parallel()
+	insertion := testMarkdownInsertion("rule-a", "release one\n")
+
+	t.Run("identical", func(t *testing.T) {
+		t.Parallel()
+		head, block, tail := committedSharedMarkdown(t, insertion)
+		content := bytes.Join([][]byte{head, block, tail}, nil)
+		compiled := compileObservedMarkdown(t, "AGENTS.md", content, insertion)
+		if !bytes.Equal(compiled.Candidate.Content, content) {
+			t.Fatalf("identical committed block changed:\n got: %q\nwant: %q", compiled.Candidate.Content, content)
+		}
+		if compiled.Candidate.Ownership != realize.OwnershipShared || len(compiled.Notices) != 0 {
+			t.Fatalf("ownership = %q, notices = %#v", compiled.Candidate.Ownership, compiled.Notices)
+		}
+		if len(compiled.Managed) != 1 || compiled.Managed[0].ManagedHash != hashBytes(block) {
+			t.Fatalf("managed = %#v, want the committed block's hash", compiled.Managed)
+		}
+		if len(compiled.Proof.PreservedContent) != 2 || !bytes.Equal(compiled.Proof.PreservedContent[0], head) || !bytes.Equal(compiled.Proof.PreservedContent[1], tail) {
+			t.Fatalf("proof = %q", compiled.Proof.PreservedContent)
+		}
+	})
+
+	t.Run("stale", func(t *testing.T) {
+		t.Parallel()
+		head, block, tail := committedSharedMarkdown(t, insertion)
+		content := bytes.Join([][]byte{head, block, tail}, nil)
+		upgraded := insertion
+		upgraded.Body = []byte("release two\n")
+		compiled := compileObservedMarkdown(t, "AGENTS.md", content, upgraded)
+		want := bytes.Join([][]byte{head, compileMissingMarkdown(t, upgraded).Candidate.Content, tail}, nil)
+		if !bytes.Equal(compiled.Candidate.Content, want) {
+			t.Fatalf("stale committed block was not rewritten in place:\n got: %q\nwant: %q", compiled.Candidate.Content, want)
+		}
+		if len(compiled.Managed) != 1 || compiled.Managed[0].Identity != insertion.BlockID {
+			t.Fatalf("managed = %#v", compiled.Managed)
+		}
+	})
+}
+
+func TestMarkdownRefusesUnclaimedBlockWithoutLedger(t *testing.T) {
+	t.Parallel()
+	committed := testMarkdownInsertion("rule-a", "managed\n")
+	head, block, tail := committedSharedMarkdown(t, committed)
+	content := bytes.Join([][]byte{head, block, tail}, nil)
+	cases := map[string]adapter.SharedTarget{
+		"no ledger": {Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content), Force: true},
+		"ledger lacks the block": {
+			Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content),
+			Previous: ptrTarget(markdownTarget("AGENTS.md", content, realize.OwnershipShared, nil)),
+		},
+	}
+	for name, target := range cases {
+		target := target
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+				Target: target, Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-b", "other\n")},
+			})
+			if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) || !strings.Contains(err.Error(), committed.BlockID) {
+				t.Fatalf("unclaimed block error = %v, want marker_conflict naming %s", err, committed.BlockID)
+			}
+		})
+	}
+
+	t.Run("forged attribution", func(t *testing.T) {
+		t.Parallel()
+		// The marker claims rule-b, which this run writes, but keeps rule-a's
+		// ID, so the span cannot be the contribution it names.
+		forged := bytes.Replace(content, []byte("artifact=rule-a"), []byte("artifact=rule-b"), 1)
+		_, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+			Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", forged), Force: true},
+			Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-b", "other\n")},
+		})
+		if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) || !strings.Contains(err.Error(), "does not match its source, artifact, and adapter attribution") {
+			t.Fatalf("forged attribution error = %v", err)
+		}
+	})
+}
+
 func TestExistingZeroByteMarkdownFailsClosed(t *testing.T) {
 	t.Parallel()
 	empty := observedFile("CLAUDE.md", nil)
