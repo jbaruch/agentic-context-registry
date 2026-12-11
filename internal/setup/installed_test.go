@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -94,6 +95,9 @@ func TestInstalledIgnoresAHomeEntryThatIsNotADirectory(t *testing.T) {
 func TestInstalledTreatsAnUnreadableHomeAsNoEvidence(t *testing.T) {
 	t.Parallel()
 
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Chmod sets only the read-only attribute on Windows, so mode 0 does not make a directory unreadable")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a directory whatever its mode")
 	}

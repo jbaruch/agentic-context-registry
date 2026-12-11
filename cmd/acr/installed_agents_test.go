@@ -1,3 +1,9 @@
+//go:build !windows
+
+// The native Windows binary composes no setup application: it detects no
+// installed agent and refuses init, so these composition tests have nothing
+// to run against there. The fixture CLIs are POSIX shell scripts as well.
+
 package main
 
 import (
