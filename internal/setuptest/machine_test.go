@@ -108,6 +108,34 @@ func TestPathWithoutAgentsIgnoresCommandCase(t *testing.T) {
 	}
 }
 
+// Links mirrored from a relative PATH entry would resolve from the mirror
+// directory and break, and Go resolves no command from such an entry anyway.
+func TestPathWithoutAgentsLeavesRelativeEntriesUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the PATH mirror needs symlinks, which isolation never creates on Windows")
+	}
+	t.Chdir(t.TempDir())
+	relative := filepath.Join("tools", "bin")
+	if err := os.MkdirAll(relative, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, relative, "claude")
+	writeExecutable(t, relative, "acr-isolation-tool")
+	mirrors := t.TempDir()
+
+	path, err := pathWithoutAgents(mirrors, relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(mirrors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != relative || len(entries) != 0 {
+		t.Fatalf("PATH = %q with mirrors %v, want %q unchanged and no mirror", path, entries, relative)
+	}
+}
+
 // The native Windows binary detects no installed agent, and mirroring a PATH
 // directory needs a symlink privilege a contributor may lack, so an agent CLI
 // beside another tool must leave the environment alone there.

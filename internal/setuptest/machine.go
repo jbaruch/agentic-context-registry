@@ -126,12 +126,18 @@ func pinGoEnvironment() error {
 
 // pathWithoutAgents keeps PATH order. A directory with no agent CLI is kept
 // as is; one with an agent CLI becomes a directory under mirrors linking every
-// other entry, so git or go installed beside claude still resolve.
+// other entry, so git or go installed beside claude still resolve. A relative
+// entry is kept as is: links made from it would resolve from the mirror, and
+// an absolute copy would let go run tools it refuses from a relative entry.
+// Go resolves no agent from one either, so isolate's check still holds.
 func pathWithoutAgents(mirrors, path string) (string, error) {
 	directories := filepath.SplitList(path)
 	for index, directory := range directories {
 		// A missing or unlistable PATH entry is common and left in place; the
 		// setup.Installed check in isolate catches a CLI it still resolves.
+		if !filepath.IsAbs(directory) {
+			continue
+		}
 		entries, err := os.ReadDir(directory)
 		if err != nil || !holdsAgent(entries) {
 			continue
