@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -61,7 +62,8 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 //
 // A project with no agents.yaml pre-selects every detected agent, in the
 // project tree or installed on the machine, except one setup.CompatibleDefault
-// withholds. A withheld agent the answer still omits is reported by name.
+// withholds. A withheld agent the answer still omits is reported by name, also
+// when nothing else is left to select.
 //
 // A configured project that cannot prompt returns its stored selection before
 // detection runs. Detection contributes only candidates for a question nobody
@@ -75,17 +77,17 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	if configured && !interactive {
 		return refuseEmptySelection(stored.Agents)
 	}
-	detected, err := application.detectAgents(ctx, invocation.ProjectDirectory)
+	project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
 	if err != nil {
 		return nil, err
 	}
 	preselected, withheld := stored.Agents, []string(nil)
 	if !configured {
-		preselected, withheld = setup.CompatibleDefault(detected)
+		preselected, withheld = setup.CompatibleDefault(project, installed)
 	}
 	selected := preselected
 	if interactive {
-		answer, err := application.prompter.Ask(ctx, agentQuestion(detected, preselected, withheld))
+		answer, err := application.prompter.Ask(ctx, agentQuestion(setup.Union(project, installed), preselected, withheld))
 		if err != nil {
 			return nil, err
 		}
@@ -95,25 +97,22 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 		selected = answer.Values
 	}
 	agents, err := supportedAgents(selected)
-	if err != nil {
-		return nil, err
-	}
 	for _, agent := range withheld {
-		if !contains(agents, agent) {
+		if !contains(selected, agent) {
 			cli.ReportNotice(ctx, withheldNotice(agent, agents))
 		}
 	}
-	return agents, nil
+	return agents, err
 }
 
-// detectAgents merges the agents the project tree shows evidence of with the
+// detectAgents reports the agents the project tree shows evidence of and the
 // agents installed on the machine. Only the project half can fail.
-func (application *Application) detectAgents(ctx context.Context, projectDirectory string) ([]string, error) {
-	project, err := application.detect(ctx, projectDirectory)
+func (application *Application) detectAgents(ctx context.Context, projectDirectory string) (project, installed []string, err error) {
+	project, err = application.detect(ctx, projectDirectory)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return setup.Union(project, setup.Installed(application.host)), nil
+	return project, setup.Installed(application.host), nil
 }
 
 // expandAllAgents replaces --agent all with every detected agent. The parser
@@ -121,16 +120,17 @@ func (application *Application) detectAgents(ctx context.Context, projectDirecto
 //
 // init and install run before packages are resolved, so they refuse a
 // detected set setup.CompatibleDefault would not offer rather than write a
-// selection the first hook-carrying package breaks. realize and check know the
-// packages, so their own refusals decide.
+// selection the first package breaks. realize and check know the packages, so
+// their own refusals decide.
 func (application *Application) expandAllAgents(ctx context.Context, invocation cli.Invocation) (cli.Invocation, error) {
 	if len(invocation.Agents) != 1 || invocation.Agents[0] != cli.AllAgents {
 		return invocation, nil
 	}
-	detected, err := application.detectAgents(ctx, invocation.ProjectDirectory)
+	project, installed, err := application.detectAgents(ctx, invocation.ProjectDirectory)
 	if err != nil {
 		return invocation, err
 	}
+	detected := setup.Union(project, installed)
 	if len(detected) == 0 {
 		return invocation, &cli.Error{
 			ExitCode: cli.ExitUsage,
@@ -139,12 +139,16 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 		}
 	}
 	if invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall {
-		if compatible, withheld := setup.CompatibleDefault(detected); len(withheld) != 0 {
+		if compatible, withheld := setup.CompatibleDefault(project, installed); len(withheld) != 0 {
+			example := ""
+			if len(compatible) != 0 {
+				example = ", for example " + agentFlags(compatible)
+			}
 			return invocation, &cli.Error{
 				ExitCode: cli.ExitUsage,
 				Code:     "usage",
-				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead, for example %s",
-					strings.Join(detected, ", "), withheldReason(withheld[0]), agentFlags(compatible)),
+				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead%s",
+					strings.Join(detected, ", "), withheldReason(withheld[0]), example),
 			}
 		}
 	}
@@ -152,17 +156,31 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 	return invocation, nil
 }
 
-// withheldReason explains why setup keeps agent out of a selection that holds
-// claude-code or cursor. It is the one statement of the rule operators read.
+// withheldReason explains why setup keeps agent out of a selection. It is the
+// one statement of each rule operators read. The Grok sentence also explains
+// claude-code or cursor kept out of a selection that holds grok.
 func withheldReason(agent string) string {
-	return agent + " also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook"
+	if agent == "antigravity" {
+		return "antigravity loads package skills only with 'sharedSkills: true' in " + dependency.ProjectFilename +
+			" and package rules only through codex or claude-code, without cursor, and setup writes none of that"
+	}
+	return "grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook"
 }
 
+// withheldNotice names the command that selects a withheld agent. The command
+// must run in the project it changes, which --project may have named from
+// elsewhere. The Antigravity command leaves cursor out, as its reason says.
 func withheldNotice(agent string, selected []string) cli.Notice {
+	wanted := setup.Union(selected, []string{agent})
+	remedy := fmt.Sprintf("To select it anyway, run 'acr init %s' in the project directory.", agentFlags(wanted))
+	if agent == "antigravity" {
+		wanted = slices.DeleteFunc(wanted, func(other string) bool { return other == "cursor" })
+		remedy = fmt.Sprintf("To select it, run 'acr init %s' in the project directory, then add 'sharedSkills: true' to %s.",
+			agentFlags(wanted), dependency.ProjectFilename)
+	}
 	return cli.Notice{
-		Code: "detected_agent_not_selected",
-		Message: fmt.Sprintf("%s was detected but left out of the default selection: %s. To select it anyway, run 'acr init %s'.",
-			agent, withheldReason(agent), agentFlags(setup.Union(selected, []string{agent}))),
+		Code:    "detected_agent_not_selected",
+		Message: fmt.Sprintf("%s was detected but left out of the default selection: %s. %s", agent, withheldReason(agent), remedy),
 	}
 }
 
@@ -171,43 +189,67 @@ func agentFlags(agents []string) string {
 	return "--agent " + strings.Join(agents, " --agent ")
 }
 
-// unselectedNotices names the agents installed on this machine that
-// agents.yaml does not select, with the command that adds them. An agent that
-// setup.Conflicts with the stored selection is not offered. The stored
-// selection is read after the command succeeded, so a read that fails here is
-// a concurrent edit; the advisory is dropped instead of failing a command
-// that already did its work.
+// unselectedNotices names every agent installed on this machine that
+// agents.yaml does not select. The agents one acr init can add get the
+// command; the rest get the reason they are not in it. An agents.yaml that
+// selects nothing omits every installed agent, so only a project without the
+// file stays silent. The stored selection is read after the command ran, so a
+// read that fails here is a concurrent edit; the advisory is dropped instead
+// of failing a command that already did its work.
 func (application *Application) unselectedNotices(projectDirectory string) []cli.Notice {
-	stored, err := setup.Stored(projectDirectory)
-	if err != nil || len(stored.Agents) == 0 {
+	configured, err := setup.Configured(projectDirectory)
+	if err != nil || !configured {
 		return nil
 	}
-	var addable []string
+	stored, err := setup.Stored(projectDirectory)
+	if err != nil {
+		return nil
+	}
+	var omitted, addable []string
 	for _, agent := range setup.Installed(application.host) {
-		if !contains(stored.Agents, agent) && !setup.Conflicts(agent, stored.Agents) {
+		if contains(stored.Agents, agent) {
+			continue
+		}
+		omitted = append(omitted, agent)
+		if !setup.Conflicts(agent, stored.Agents) {
 			addable = append(addable, agent)
 		}
 	}
-	// CompatibleDefault settles conflicts among the addable agents only. The
-	// suggested command repeats every stored agent, because --agent replaces
-	// the selection and a stored grok beside claude-code must not be dropped.
-	compatible, _ := setup.CompatibleDefault(setup.Union(stored.Agents, addable))
-	var missing []string
-	for _, agent := range compatible {
-		if !contains(stored.Agents, agent) {
-			missing = append(missing, agent)
-		}
-	}
-	if len(missing) == 0 {
+	if len(omitted) == 0 {
 		return nil
 	}
-	wanted := setup.Union(stored.Agents, missing)
-	notice := cli.Notice{
-		Code: "installed_agent_not_selected",
-		Message: fmt.Sprintf("installed on this machine but not selected in %s: %s; nothing is realized for an agent the project does not select. To add, run 'acr init %s' and then 'acr realize'.",
-			dependency.ProjectFilename, strings.Join(missing, ", "), agentFlags(wanted)),
+	omitted = setup.Union(omitted)
+	// CompatibleDefault settles the addable agents only. The suggested command
+	// repeats every stored agent, because --agent replaces the selection and a
+	// stored grok beside claude-code must not be dropped.
+	compatible, _ := setup.CompatibleDefault(stored.Agents, addable)
+	var missing []string
+	held := map[string][]string{}
+	var reasons []string
+	for _, agent := range omitted {
+		if contains(compatible, agent) {
+			missing = append(missing, agent)
+			continue
+		}
+		reason := withheldReason(agent)
+		if held[reason] == nil {
+			reasons = append(reasons, reason)
+		}
+		held[reason] = append(held[reason], agent)
 	}
-	return []cli.Notice{notice}
+	message := fmt.Sprintf("installed on this machine but not selected in %s: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others.",
+		dependency.ProjectFilename, strings.Join(omitted, ", "))
+	if len(missing) != 0 {
+		message += fmt.Sprintf(" To add %s, run 'acr init %s' and then 'acr realize' in the project directory.",
+			strings.Join(missing, ", "), agentFlags(setup.Union(stored.Agents, missing)))
+	}
+	for _, reason := range reasons {
+		message += fmt.Sprintf(" Not offered: %s, because %s.", strings.Join(held[reason], ", "), reason)
+	}
+	if len(reasons) != 0 {
+		message += " To select one anyway, name the whole selection with 'acr init --agent' in the project directory."
+	}
+	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
 }
 
 // chooseFreshness resolves the session-start policy. An explicit --freshness
@@ -251,6 +293,8 @@ func agentQuestion(detected, preselected, withheld []string) Question {
 	for _, agentID := range setup.SupportedAgents() {
 		label := agentID
 		switch {
+		case contains(withheld, agentID) && agentID == "antigravity":
+			label += " (installed, not pre-selected: needs sharedSkills and a codex or claude-code rule host)"
 		case contains(withheld, agentID):
 			label += " (detected, not pre-selected beside claude-code or cursor)"
 		case contains(detected, agentID):

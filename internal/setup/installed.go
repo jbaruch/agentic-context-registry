@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 )
 
@@ -100,12 +101,18 @@ func isGrokCompanion(agent string) bool {
 }
 
 // CompatibleDefault splits detected agents into the set safe to pre-select
-// together and the ones withheld from it. Grok is the one withheld: it loads
-// the instruction, skill and hook files its companions realize, so leaving it
-// out of the selection loses the least.
-func CompatibleDefault(detected []string) (selected, withheld []string) {
+// together and the ones withheld from it. project holds the agents the
+// project tree shows evidence of and installed the ones on the machine.
+//
+// Grok is withheld beside a companion: it loads the instruction, skill and
+// hook files its companions realize, so leaving it out loses the least.
+// Antigravity is withheld when only the machine shows it: it loads package
+// skills only with sharedSkills and package rules only through a codex or
+// claude-code host without cursor, and setup writes none of that layout.
+func CompatibleDefault(project, installed []string) (selected, withheld []string) {
+	detected := Union(project, installed)
 	for _, agent := range detected {
-		if agent == "grok" && Conflicts(agent, detected) {
+		if agent == "grok" && Conflicts(agent, detected) || agent == "antigravity" && !slices.Contains(project, agent) {
 			withheld = append(withheld, agent)
 			continue
 		}

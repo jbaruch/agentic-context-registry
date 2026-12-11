@@ -126,30 +126,37 @@ func TestInstalledWritesNothing(t *testing.T) {
 	}
 }
 
-func TestCompatibleDefaultWithholdsGrokBesideItsCompanions(t *testing.T) {
+func TestCompatibleDefaultWithholdsWhatSetupCannotMakeWork(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
-		detected     []string
+		project      []string
+		installed    []string
 		wantSelected []string
 		wantWithheld []string
 	}{
 		"nothing detected":        {},
-		"grok alone":              {detected: []string{"grok"}, wantSelected: []string{"grok"}},
-		"grok with codex":         {detected: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
-		"grok with antigravity":   {detected: []string{"antigravity", "grok"}, wantSelected: []string{"antigravity", "grok"}},
-		"grok with claude-code":   {detected: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code"}, wantWithheld: []string{"grok"}},
-		"grok with cursor":        {detected: []string{"cursor", "grok"}, wantSelected: []string{"cursor"}, wantWithheld: []string{"grok"}},
-		"every agent":             {detected: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}, wantSelected: []string{"antigravity", "claude-code", "codex", "cursor"}, wantWithheld: []string{"grok"}},
-		"companions without grok": {detected: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
+		"grok alone":              {installed: []string{"grok"}, wantSelected: []string{"grok"}},
+		"grok with codex":         {installed: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
+		"grok with claude-code":   {installed: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code"}, wantWithheld: []string{"grok"}},
+		"grok with cursor":        {project: []string{"grok"}, installed: []string{"cursor"}, wantSelected: []string{"cursor"}, wantWithheld: []string{"grok"}},
+		"companions without grok": {installed: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
+		// Installed antigravity has no sharedSkills layout; project files are
+		// the operator's own evidence that the layout is theirs to manage.
+		"installed antigravity":          {project: []string{"codex"}, installed: []string{"antigravity"}, wantSelected: []string{"codex"}, wantWithheld: []string{"antigravity"}},
+		"installed antigravity alone":    {installed: []string{"antigravity"}, wantWithheld: []string{"antigravity"}},
+		"project antigravity":            {project: []string{"antigravity", "codex"}, installed: []string{"antigravity"}, wantSelected: []string{"antigravity", "codex"}},
+		"project antigravity with grok":  {project: []string{"antigravity"}, installed: []string{"grok"}, wantSelected: []string{"antigravity", "grok"}},
+		"every agent installed":          {installed: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}, wantSelected: []string{"claude-code", "codex", "cursor"}, wantWithheld: []string{"antigravity", "grok"}},
+		"every agent in the project too": {project: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}, wantSelected: []string{"antigravity", "claude-code", "codex", "cursor"}, wantWithheld: []string{"grok"}},
 	}
 	for name, test := range tests {
 		test := test
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			selected, withheld := CompatibleDefault(test.detected)
+			selected, withheld := CompatibleDefault(test.project, test.installed)
 			if !reflect.DeepEqual(selected, test.wantSelected) || !reflect.DeepEqual(withheld, test.wantWithheld) {
-				t.Fatalf("CompatibleDefault(%v) = %#v, %#v; want %#v, %#v", test.detected, selected, withheld, test.wantSelected, test.wantWithheld)
+				t.Fatalf("CompatibleDefault(%v, %v) = %#v, %#v; want %#v, %#v", test.project, test.installed, selected, withheld, test.wantSelected, test.wantWithheld)
 			}
 		})
 	}
