@@ -29,8 +29,8 @@ var agentCommands = map[string]bool{
 var goEnvironment = []string{"GOCACHE", "GOENV", "GOMODCACHE", "GOPATH"}
 
 // IsolateMachine points this process, and every child that inherits its
-// environment, at a machine with no agent installed: HOME (and USERPROFILE on
-// Windows) becomes an empty directory, and each PATH directory holding an
+// environment, at a machine with no agent installed: HOME becomes an empty
+// directory, and each PATH directory holding an
 // agent CLI is replaced, in place, by a directory of links to everything else
 // it holds. The shipped binary reads only HOME and PATH, so its detection,
 // notices and default selection stop depending on the developer's machine
@@ -38,7 +38,14 @@ var goEnvironment = []string{"GOCACHE", "GOENV", "GOMODCACHE", "GOPATH"}
 //
 // It is meant for TestMain. The returned cleanup removes what it created; the
 // environment is left changed because the process exits next.
+//
+// On Windows it changes nothing. The native binary composes no setup
+// application, so nothing there detects installed agents, and the links the
+// PATH mirror needs fail without the symlink privilege.
 func IsolateMachine() (cleanup func() error, err error) {
+	if runtime.GOOS == "windows" {
+		return func() error { return nil }, nil
+	}
 	root, err := os.MkdirTemp("", "acr-isolated-machine-*")
 	if err != nil {
 		return nil, err
@@ -62,11 +69,7 @@ func isolate(root string) error {
 	if err != nil {
 		return err
 	}
-	settings := map[string]string{"HOME": home, "PATH": path}
-	if runtime.GOOS == "windows" {
-		settings["USERPROFILE"] = home
-	}
-	for name, value := range settings {
+	for name, value := range map[string]string{"HOME": home, "PATH": path} {
 		if err := os.Setenv(name, value); err != nil {
 			return err
 		}
@@ -121,7 +124,7 @@ func pathWithoutAgents(mirrors, path string) (string, error) {
 			return "", err
 		}
 		for _, entry := range entries {
-			if isAgentCommand(entry.Name()) {
+			if agentCommands[entry.Name()] {
 				continue
 			}
 			if err := os.Symlink(filepath.Join(directory, entry.Name()), filepath.Join(mirror, entry.Name())); err != nil {
@@ -135,16 +138,9 @@ func pathWithoutAgents(mirrors, path string) (string, error) {
 
 func holdsAgent(entries []os.DirEntry) bool {
 	for _, entry := range entries {
-		if isAgentCommand(entry.Name()) {
+		if agentCommands[entry.Name()] {
 			return true
 		}
 	}
 	return false
-}
-
-func isAgentCommand(name string) bool {
-	if runtime.GOOS == "windows" {
-		name = strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
-	}
-	return agentCommands[name]
 }

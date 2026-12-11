@@ -56,3 +56,31 @@ func TestIsolateHidesInstalledAgentsAndKeepsOtherTools(t *testing.T) {
 		t.Fatalf("go no longer resolves: %v", err)
 	}
 }
+
+// The native Windows binary detects no installed agent, and mirroring a PATH
+// directory needs a symlink privilege a contributor may lack, so an agent CLI
+// beside another tool must leave the environment alone there.
+func TestIsolateMachineLeavesWindowsAlone(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("isolation only stands down on Windows")
+	}
+	bin := t.TempDir()
+	for _, name := range []string{"claude.cmd", "acr-isolation-tool.cmd"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("@exit /b 0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	t.Setenv("PATH", path)
+
+	cleanup, err := IsolateMachine()
+	if err != nil {
+		t.Fatalf("IsolateMachine failed beside an agent CLI: %v", err)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("PATH"); got != path {
+		t.Fatalf("PATH = %q, want it unchanged", got)
+	}
+}
