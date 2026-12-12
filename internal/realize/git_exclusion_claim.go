@@ -35,6 +35,7 @@ type gitExclusionClaim struct {
 	root       *os.Root
 	directory  *os.File
 	lockFile   *os.File
+	legacyLock *os.File
 	layout     gitLayout
 	hasJournal bool
 	preparing  *gitExclusionFence
@@ -399,10 +400,14 @@ func (claim *gitExclusionClaim) sync() error {
 }
 
 func (claim *gitExclusionClaim) close() error {
-	if claim.root == nil {
-		return nil
+	var legacyErr error
+	if claim.legacyLock != nil {
+		legacyErr = claim.legacyLock.Close()
 	}
-	return errors.Join(closeExclusionLock(claim.lockFile), claim.directory.Close(), claim.root.Close())
+	if claim.root == nil {
+		return legacyErr
+	}
+	return errors.Join(legacyErr, closeExclusionLock(claim.lockFile), claim.directory.Close(), claim.root.Close())
 }
 
 func closeExclusionLock(lock *os.File) error {
