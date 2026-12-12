@@ -389,12 +389,47 @@ func TestLostLedgerRefusesIndexAlias(t *testing.T) {
 	}
 }
 
+func TestLostLedgerRefusesUnicodeIndexAlias(t *testing.T) {
+	const hook = ".claude/hooks/acr__example__all-agents__start/start.sh"
+	for _, tc := range []struct{ target, indexed string }{
+		{hook, strings.Replace(hook, "hooks", "hooKs", 1)},
+		{hook, strings.Replace(hook, "start/", "ſtart/", 1)},
+		{".claude/settings.json", ".claude/ſettings.json"},
+	} {
+		t.Run(tc.indexed, func(t *testing.T) {
+			project, _, app := hookCheckout(t)
+			initRepository(t, project)
+			content := []byte("project file\n")
+			if tc.target != hook {
+				content = []byte(sharedAliasConfig)
+			}
+			writeFixture(t, filepath.Join(project, tc.target), content, 0644)
+			if _, err := os.Stat(filepath.Join(project, tc.indexed)); os.IsNotExist(err) {
+				t.Skipf("filesystem does not fold %q to %q", tc.indexed, tc.target)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			// Stage the exact Unicode spelling without Git normalizing the worktree path.
+			blob := strings.TrimSpace(gitFixtureCommand(t, project, "hash-object", "-w", tc.target))
+			gitFixtureCommand(t, project, "update-index", "--add", "--cacheinfo", "100644", blob, tc.indexed)
+			if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, tc.target) {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if !bytes.Equal(readProjectFile(t, project, tc.target), content) {
+				t.Fatal("changed tracked alias")
+			}
+		})
+	}
+}
+
+const sharedAliasConfig = `{"permissions":{"allow":[]},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__start/old.sh","args":["custom"]}]}]}}`
+
 func TestLostLedgerRefusesSharedConfigAlias(t *testing.T) {
 	project, _, app := hookCheckout(t)
 	initRepository(t, project)
 	const name = ".claude/SETTINGS.json"
 	const target = ".claude/settings.json"
-	content := []byte(`{"permissions":{"allow":[]},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__start/old.sh","args":["custom"]}]}]}}`)
+	content := []byte(sharedAliasConfig)
 	writeFixture(t, filepath.Join(project, name), content, 0644)
 	if _, err := os.Stat(filepath.Join(project, target)); os.IsNotExist(err) {
 		t.Skip("case-sensitive filesystem keeps settings files distinct")

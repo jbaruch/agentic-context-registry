@@ -123,6 +123,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	}
 
 	plan := Plan{NextLedger: Ledger{SchemaVersion: CurrentLedgerSchemaVersion}}
+	var indexed map[string]bool
 	seen := make(map[string]struct{}, len(intents))
 	for _, targetPath := range paths {
 		if _, already := seen[targetPath]; already {
@@ -180,7 +181,15 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		case ActionEnsure:
 			if !owned && snapshot.exists && (intent.Ownership == OwnershipGenerated ||
 				slices.ContainsFunc(intent.Entries, func(e Entry) bool { return e.ArtifactKind == ArtifactStructuredEntry })) {
-				exact, err := exactTargetSpelling(ctx, projectRoot, targetPath)
+				// An alias can change even the first directory. List the project
+				// once, then compare entries in matching parent directories.
+				if indexed == nil {
+					indexed, err = RootTrackedPaths(ctx, projectRoot, []string{"."})
+					if err != nil {
+						return Plan{}, err
+					}
+				}
+				exact, err := exactTargetSpelling(projectRoot, targetPath, indexed)
 				if err != nil {
 					return Plan{}, err
 				}
@@ -215,7 +224,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 
 // A case-insensitive lookup can find a project file outside the exact
 // namespace. Check every component before adopting even identical bytes.
-func exactTargetSpelling(ctx context.Context, root *os.Root, target string) (bool, error) {
+func exactTargetSpelling(root *os.Root, target string, tracked map[string]bool) (bool, error) {
 	dir := "."
 	for part := range strings.SplitSeq(target, "/") {
 		entries, err := fs.ReadDir(root.FS(), dir)
@@ -228,12 +237,13 @@ func exactTargetSpelling(ctx context.Context, root *os.Root, target string) (boo
 		dir = path.Join(dir, part)
 	}
 	// Git can check out an indexed alias into an existing, correctly named directory.
-	tracked, err := TrackedPathAliases(ctx, root, target)
+	info, err := root.Lstat(target)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("check spelling of %q: %w", target, err)
 	}
+	parent := path.Dir(target)
 	for indexed := range tracked {
-		if indexed == target {
+		if indexed == target || !strings.EqualFold(path.Dir(indexed), parent) {
 			continue
 		}
 		alias, err := root.Lstat(indexed)
@@ -242,10 +252,6 @@ func exactTargetSpelling(ctx context.Context, root *os.Root, target string) (boo
 		}
 		if err != nil {
 			return false, fmt.Errorf("inspect tracked alias %q: %w", indexed, err)
-		}
-		info, err := root.Lstat(target)
-		if err != nil {
-			return false, fmt.Errorf("check spelling of %q: %w", target, err)
 		}
 		if os.SameFile(info, alias) {
 			return false, nil
