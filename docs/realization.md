@@ -240,7 +240,7 @@ Opt in with `acr init --track` when initializing a project or `acr realize --tra
 
 ACR leaves Git exclusions, any existing ignore blocks, and the Git index unchanged in this mode. It neither creates nor refreshes the checkout-local applied receipt or its ignore rule. Tracking changes no ownership rules. Review any obsolete tracked output left behind by a removal before staging a deletion.
 
-A setup write from `acr init` or first install refuses if a pending transaction owns `agents.yaml` or `.agents/registry.lock`, even when tracking is already enabled. A setup write with `--track` also refuses if the transaction may restore the Git exclusion file or the local receipt ignore rule. Run `acr realize` without `--track` in the owning project, then retry setup. Keep tracking disabled during recovery only if the pending transaction may restore the exclusion file or ignore rule. Dry runs and unchanged selections write nothing and do not take the claim.
+A setup write from `acr init` or first install refuses if a pending transaction owns `agents.yaml` or `.agents/registry.lock`, even when tracking is already enabled. A setup write with `--track` also refuses if the transaction may restore the Git exclusion file or the local receipt ignore rule. Run `acr realize` without `--track` in the owning project, then retry setup. Keep tracking disabled during recovery only if the pending transaction may restore the exclusion file or ignore rule. Dry runs and unchanged selections write no setup state and do not take the claim. The [lock policy block](dependencies.md#committing-the-lockfile) is written under the same claim, with or without `--track`. That write also refuses while a pending transaction may restore `.agents/.gitignore` itself, and proceeds beside one that restores only other paths, such as the Git exclusion file. An `acr init` whose block is already current writes nothing and takes no claim. A rejected `acr init` writes nothing.
 
 A first install with an explicit plugin selector such as `github:owner/repo#plugin` journals the agent selection, dependency declaration, and lock together. If resolution succeeds but a disjoint journal already occupies the transaction slot, the install reports `pending_transaction` without writing project state. Run plain `acr realize` without `--track` in the owning checkout, then retry the same install. Ordinary init and an unqualified first install can still proceed beside a disjoint journal.
 
@@ -250,7 +250,7 @@ When `acr realize` rolls back a pending transaction before planning, it reports 
 
 For a first selected install, ACR verifies and syncs the original state before retiring the recovery journal. If verification or sync fails, keep the journal, address the reported error, and retry plain `acr realize` in the owning checkout.
 
-1. Review `agents.yaml`, `.agents/registry.lock`, all paths in the lock's `realization.targets` (also listed by `acr verify --json`), and any tracked changes outside the new inventory.
+1. To share tracked-realization evidence, select `freshness: outdated` or `freshness: none` before recording the digest. Review `agents.yaml`, `.agents/registry.lock`, all paths in the lock's `realization.targets` (also listed by `acr verify --json`), and any tracked changes outside the new inventory.
 2. Stage the state and each intended path. If an existing repository, global, sibling-worktree, or legacy rule ignores a path, adjust your own ignore rules or use `git --literal-pathspecs add -f -- PATH` for each exact reviewed path. Do not force-add a directory or the local receipt.
 3. Commit the state and output together. In a clean checkout or linked worktree of the reviewed commit, run `acr verify` without first running realize.
 
@@ -282,7 +282,7 @@ Implicit discovery respects Git's ancestor ceilings and stops at a filesystem bo
 
 Recovery resolves the same `info/exclude` file when the project is opened through a directory symlink.
 
-Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. If inspection times out, check the worktree's `core.fsmonitor` setting and fix or disable a stalled helper before retrying.
+Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. ACR disables `core.fsmonitor` during inspection. If inspection times out, check for blocked reads of Git metadata or ignore files before retrying.
 
 ## Safe removal
 

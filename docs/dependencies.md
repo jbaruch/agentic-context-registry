@@ -85,6 +85,41 @@ The package lives at `.agents/vendor/workspace/package`. Realization never downl
 
 The lockfile also carries the versioned target and entry ownership ledger used by the [transactional realization engine](realization.md). Dependency resolution preserves this ledger when it refreshes immutable locks.
 
+## Committing the lockfile
+
+The `freshness` policy in `agents.yaml` decides whether `.agents/registry.lock` belongs in Git:
+
+| `freshness` | The lock is | Git |
+| --- | --- | --- |
+| `install` | Runtime state. Every session start can rewrite it. | Ignored. Do not commit it. |
+| `outdated`, `none` | The reviewed pin. A fresh clone realizes the same commits. | Not ignored. Commit it with `agents.yaml`. |
+
+To share the hash `acr verify` checks for `track_realized: true`, choose `outdated` or `none` and commit the lock.
+
+ACR writes the rule as one block in `.agents/.gitignore`:
+
+```gitignore
+# BEGIN ACR LOCK POLICY
+/registry.lock
+# END ACR LOCK POLICY
+```
+
+`install` writes `/registry.lock`. The other policies write `!/registry.lock`, which is `!.agents/registry.lock` seen from inside the directory. It re-includes the lock under a rule that ignores the directory's contents, such as `.agents/*`. ACR never writes a rule that excludes the directory itself. Commit `.agents/.gitignore` so every clone gets the same rule. ACR uses this file and not `.git/info/exclude` because the exclude file is private to one checkout. A `.gitignore` beside the lock also outranks the root `.gitignore` for that path, so ACR never has to edit your rules.
+
+ACR applies the rule on `acr init`, when a command that fails after storing a policy, such as a first install that cannot resolve its dependency, leaves one behind, and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` stores a different policy. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
+
+When a command writes the block, its JSON result includes `"changed": true` and `"lockPolicyPath": ".agents/.gitignore"`. An unchanged block adds no path.
+
+ACR replaces only its own block and preserves every other byte of the file. Marker lines that do not form exactly one block are refused; remove the stray lines and run `acr init`. It never edits another ignore rule, the root `.gitignore`, or the Git index. When something else decides the lock, a [`lock_policy_conflict`](troubleshooting.md#notices) notice names it and the remedy:
+
+- A rule that excludes the whole `.agents` directory when the lock belongs in Git, such as `.agents/`, reported as `<file>:<line>`. Git cannot re-include a file whose parent directory is excluded, so neither ACR's block nor a `!.agents/registry.lock` line of your own has any effect there. Narrow the rule to the re-includable shape: `.agents/*` followed by `!.agents/registry.lock` and `!.agents/.gitignore`.
+- A rule after the block in `.agents/.gitignore` that ignores the lock when it belongs in Git. Remove it.
+- A rule after the block that un-ignores the lock when it should be ignored. Remove it.
+- A lock that is already tracked despite being disposable. Run `git rm --cached -- .agents/registry.lock` and commit the removal.
+- A rule that ignores `.agents/.gitignore` itself, so the block cannot reach other clones. Un-ignore that file and commit it. This is reported under every policy until the file is tracked, even when another rule ignores the lock in this checkout: ACR cannot tell whether that rule decides the lock in other clones. The shape above includes the `!.agents/.gitignore` line.
+
+Projects outside a Git checkout get the block without Git conflict notices. The write refuses while a pending transaction owns the dependency state or may restore `.agents/.gitignore`; run `acr realize`, then `acr init`. A block that is already current is left alone and needs no claim.
+
 ## Verified package archive cache
 
 `acr realize` and `acr migrate tessl` can reuse compressed GitHub archives for existing locks. The key is the SHA-256 digest of the NUL-separated canonical GitHub source (including any `#plugin` selector), lowercase full commit, and locked content hash. The cache neither resolves mutable tags or releases nor changes the project lock. Local, vendored, npm, skills-sh, and Tessl packages do not use it.
@@ -115,7 +150,7 @@ Run `acr install tessl:workspace/package` (or append `@latest`) to track the hig
 
 ACR downloads the exact version's archive from the anonymous Tessl files API without invoking Tessl or initializing a Tessl project. It checks that the archived manifest matches the requested package and version. When `plugin.json` omits `skills` or `rules`, ACR discovers artifacts in the corresponding `skills/` or `rules/` directory. It treats plain Markdown rules as always-on and includes complete skill trees with their support files. It refuses private packages, hooks, bundled MCP servers, unsupported manifest fields or activation, and unsafe archive entries. File permissions come from the archive, not file extensions. ACR does not run package code.
 
-ACR pins the observed paths, normalized modes, file contents, and artifact mapping with a SHA-256 digest. The registry does not supply an authenticated content digest for this download. Commit both `agents.yaml` and `.agents/registry.lock` to share the reviewed pin. Reinstalling the same version, `acr realize`, and `acr check` verify the exact locked version and refuse drift. `acr verify` remains offline.
+ACR pins the observed paths, normalized modes, file contents, and artifact mapping with a SHA-256 digest. The registry does not supply an authenticated content digest for this download. To share reviewed Tessl pins with fresh clones, choose `outdated` or `none` and commit the lock with `agents.yaml`. Bare install still cannot establish Tessl pins in a fresh clone without a lock. [Issue #398](https://github.com/jbaruch/agentic-context-registry/issues/398) tracks that limitation. Reinstalling the same version, `acr realize`, and `acr check` verify the exact locked version and refuse drift. `acr verify` remains offline.
 
 `acr outdated` compares version metadata only. `acr update tessl:workspace/package` advances a `latest` lock and leaves exact pins unchanged. A lower latest version is refused, and a build-metadata-only difference does not advance a lock. If the selected archive is unavailable or unsupported, the operation fails without falling back to an older version. A targeted install, an explicit update of tracked versions, and `acr resume` can record a new observed snapshot. Bare `acr install`, session-start freshness, and `--if-missing` do not establish or replace Tessl pins.
 

@@ -199,11 +199,12 @@ Unmanaged (preserved)
 
 Effective differences
   (none)
+Wrote .agents/.gitignore.
 ```
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.
 
-A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never applies the remedy. Un-ignore `agents.yaml` and `.agents/registry.lock` before committing: if the lock remains ignored, a fresh clone has to resolve mutable `latest` requests again and can select different commits. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
+A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never edits the reported rule. Un-ignore `agents.yaml` before committing. The lock follows the [freshness policy](dependencies.md#committing-the-lockfile). Under `outdated` or `none`, un-ignore `.agents/registry.lock` and commit it so fresh clones can use the reviewed pins. Under `install`, the lock is ignored runtime state. Choose `outdated` or `none` to share a tracked-realization hash or reviewed Tessl pins with fresh clones. When coexistence apply stores a policy, ACR writes the matching rule in `.agents/.gitignore`. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
 
 On disk now: Tessl remains fully installed and byte-identical; ACR state and equivalent ACR-native output coexist beside it.
 

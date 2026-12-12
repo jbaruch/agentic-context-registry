@@ -1380,8 +1380,9 @@ type gitCheckIgnoreRunner func(string, string) ([]byte, []byte, error)
 func runGitCheckIgnore(projectDirectory, target string) ([]byte, []byte, error) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	command := exec.Command("git", "check-ignore", "-v", "--no-index", "--", target)
+	command := exec.Command("git", "check-ignore", "-v", "-z", "--no-index", "--stdin")
 	command.Dir = projectDirectory
+	command.Stdin = strings.NewReader(target + "\x00")
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	err := command.Run()
@@ -1403,9 +1404,13 @@ func addGitignoreNotesWith(projectDirectory string, report *migrate.MigrationRep
 			}
 			return fmt.Errorf("inspect Git ignore status for %q: %w: %s", target, diagnostic.OpaqueError(err), diagnostic.OpaqueError(errors.New(strings.TrimSpace(string(stderr)))))
 		}
-		fields := strings.SplitN(strings.TrimSpace(string(stdout)), ":", 4)
+		// Verbose Git output also includes matches that re-include a path.
+		fields := strings.SplitN(string(stdout), "\x00", 4)
 		ignoredBy := strings.TrimSpace(string(stdout))
-		if len(fields) >= 2 {
+		if len(fields) == 4 {
+			if strings.HasPrefix(fields[2], "!") {
+				continue
+			}
 			ignoredBy = filepath.ToSlash(fields[0]) + ":" + fields[1]
 		}
 		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "gitignored_state", Path: target, IgnoredBy: ignoredBy})

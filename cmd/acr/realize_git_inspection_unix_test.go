@@ -39,14 +39,27 @@ func TestBuiltRealizeStopsStalledGitInspection(t *testing.T) {
 			runDocsGit(t, project.root, "init", "-q")
 			runDocsGit(t, project.root, "add", "--", "agents.yaml")
 			before := project.snapshot()
-			monitor := filepath.Join(t.TempDir(), "monitor")
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			const shim = `#!/bin/bash
+set -euo pipefail
+if [[ " $* " == *" ls-files "* ]]; then
+    exec "$ACR_TEST_GIT_HOLDER"
+fi
+exec "$ACR_TEST_REAL_GIT" "$@"
+`
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0755); err != nil {
+				t.Fatal(err)
+			}
+			holder := filepath.Join(bin, "hold-git")
 			command := exec.CommandContext(t.Context(), binary, "realize", "--project", project.root)
-			// The snapshot also runs Git. Only the CLI under test gets the
-			// blocking fsmonitor configuration.
-			command.Env = append(command.Environ(),
-				"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0="+monitor)
-			err, output := interruptGitInspection(t, command, monitor, test.signal)
-			assertGitInspectionCLIError(t, err, output, "core.fsmonitor", "context canceled")
+			command.Env = append(command.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"ACR_TEST_REAL_GIT="+git, "ACR_TEST_GIT_HOLDER="+holder)
+			err, output := interruptGitInspection(t, command, holder, test.signal)
+			assertGitInspectionCLIError(t, err, output, "blocked Git inspection reads", "context canceled")
 			project.assertUnchanged(before, "stalled realization")
 		})
 	}
@@ -79,7 +92,7 @@ func TestBuiltRealizeStopsAtFinalGitInspection(t *testing.T) {
 			const shim = `#!/bin/bash
 set -euo pipefail
 # The same receipt inspection runs earlier without the project claim.
-if [[ "${1-}" == -C && "${5-}" == ls-files && "${8-}" == ":(icase,literal).agents/.acr-applied.json" && -f "$2/.agents/.acr-transactions/.lock" ]]; then
+if [[ "${1-}" == -C && "${7-}" == ls-files && "${10-}" == ":(icase,literal).agents/.acr-applied.json" && -f "$2/.agents/.acr-transactions/.lock" ]]; then
     if [[ -n "${ACR_TEST_GIT_HOLDER-}" ]]; then
         exec "$ACR_TEST_GIT_HOLDER"
     fi
@@ -100,7 +113,7 @@ exec "$ACR_TEST_REAL_GIT" "$@"
 				holder := filepath.Join(shimDir, "hold-git")
 				command.Env = append(command.Env, "ACR_TEST_GIT_HOLDER="+holder)
 				err, output := interruptGitInspection(t, command, holder, os.Interrupt)
-				assertGitInspectionCLIError(t, err, output, inspection, "core.fsmonitor", "context canceled")
+				assertGitInspectionCLIError(t, err, output, inspection, "blocked Git inspection reads", "context canceled")
 			} else {
 				output, err := command.CombinedOutput()
 				assertGitInspectionCLIError(t, err, string(output), inspection, "verify the Git worktree",
@@ -108,7 +121,7 @@ exec "$ACR_TEST_REAL_GIT" "$@"
 				if bytes.Contains(output, []byte("synthetic corrupt index")) {
 					t.Errorf("ordinary Git failure exposed raw stderr: %s", output)
 				}
-				if bytes.Contains(output, []byte("core.fsmonitor")) {
+				if bytes.Contains(output, []byte("blocked Git inspection reads")) {
 					t.Errorf("ordinary Git failure reported as a pipe stall: %s", output)
 				}
 			}

@@ -18,7 +18,7 @@ import (
 func TestGitInspectionProjectDirectoryDisappeared(t *testing.T) {
 	requireGit(t)
 	project := filepath.Join(t.TempDir(), "missing")
-	_, err := runInspectionGit(t.Context(), project, "inspect Git worktree", "rev-parse", "--show-toplevel")
+	_, err := RunInspectionGit(t.Context(), project, "inspect Git worktree", "rev-parse", "--show-toplevel")
 	var exit *exec.ExitError
 	var metadata *GitMetadataError
 	if !errors.As(err, &metadata) || !errors.As(err, &exit) || exit.ExitCode() != 128 ||
@@ -339,7 +339,7 @@ exit "$ACR_TEST_GIT_EXIT"
 					}
 				}
 				if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "git ls-files") ||
-					!strings.Contains(err.Error(), "core.fsmonitor") || !strings.Contains(err.Error(), "retry") {
+					!strings.Contains(err.Error(), "Git inspection") || !strings.Contains(err.Error(), "retry") {
 					t.Errorf("pipe stall error = %v, want actionable %v", err, wantErr)
 				}
 				var exitErr *exec.ExitError

@@ -14,7 +14,7 @@ Thank you for helping build Agentic Context Registry. The project welcomes caref
    go run ./cmd/acr realize
    ```
 
-   `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup. This repository ignores the lock on purpose, because `freshness: install` rewrites it at every session start; the [migration guide](docs/migration-guide.md)'s advice that consumers commit their lock still stands.
+   `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup. This repository uses `freshness: install`, which keeps the lock ignored. See [Committing the lockfile](docs/dependencies.md#committing-the-lockfile) for the rule under each policy.
 
    A checkout realized while these files were still tracked must carry them across the pull once. Git deletes them otherwise, and realize then refuses the leftover generated files:
 
