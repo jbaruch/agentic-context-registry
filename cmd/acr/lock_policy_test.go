@@ -25,35 +25,13 @@ func newLockPolicyProject(t *testing.T) *journeyProject {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	project := newJourneyProject(t, nil)
-	lockPolicyGit(t, project, "init", "-q")
-	return project
-}
-
-func lockPolicyGit(t *testing.T, project *journeyProject, args ...string) string {
-	t.Helper()
-	command := exec.Command("git", args...)
-	command.Dir = project.root
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
-	}
-	return string(output)
-}
-
-func lockPolicyIgnoreFile(t *testing.T, project *journeyProject) string {
-	t.Helper()
-	content, err := os.ReadFile(project.path(".agents/.gitignore"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(content)
+	return newGitJourneyProject(t)
 }
 
 // lockCommittable reports whether Git offers the lock for staging.
 func lockCommittable(t *testing.T, project *journeyProject) bool {
 	t.Helper()
-	return strings.Contains(lockPolicyGit(t, project, "status", "--porcelain", "-uall"), dependency.LockFilename)
+	return strings.Contains(journeyGit(t, project.root, "status", "--porcelain", "-uall"), dependency.LockFilename)
 }
 
 func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
@@ -63,7 +41,7 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	if run.stderr != "" {
 		t.Fatalf("init reported: %s", run.stderr)
 	}
-	if got := lockPolicyIgnoreFile(t, project); got != lockCommitBlock {
+	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockCommitBlock {
 		t.Fatalf(".agents/.gitignore = %q, want %q", got, lockCommitBlock)
 	}
 	if !lockCommittable(t, project) {
@@ -75,7 +53,7 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	project.assertUnchanged(before, "init with the rule already current")
 
 	project.run(0, "init", "--freshness", "install", "--non-interactive")
-	if got := lockPolicyIgnoreFile(t, project); got != lockIgnoreBlock {
+	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockIgnoreBlock {
 		t.Fatalf(".agents/.gitignore = %q, want %q", got, lockIgnoreBlock)
 	}
 	if lockCommittable(t, project) {
@@ -113,15 +91,17 @@ func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run := project.run(0, "install", source, "--agent", "codex", "--freshness", "install", "--non-interactive", "--json")
-	if !strings.Contains(run.stdout, `"lockPolicyPath":".agents/.gitignore"`) {
+	run := project.run(0, "install", source, "--lock-only", "--agent", "codex", "--freshness", "install", "--non-interactive", "--json")
+	result := journeyResult(t, run.stdout)
+	notices, _ := result["notices"].([]any)
+	if result["lockPolicyPath"] != ".agents/.gitignore" || len(notices) != 1 || notices[0].(map[string]any)["code"] != "local_dependency" {
 		t.Fatal(run.stdout)
 	}
-	if got := lockPolicyIgnoreFile(t, project); got != lockIgnoreBlock {
+	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockIgnoreBlock {
 		t.Fatalf("after first install: .agents/.gitignore = %q, want %q", got, lockIgnoreBlock)
 	}
 	project.run(0, "realize")
-	if got := lockPolicyIgnoreFile(t, project); got != lockIgnoreBlock+"/.acr-applied.json\n" {
+	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockIgnoreBlock+"/.acr-applied.json\n" {
 		t.Fatalf("after realize: .agents/.gitignore = %q", got)
 	}
 	if lockCommittable(t, project) {
@@ -131,7 +111,7 @@ func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 	// A later install that stores another policy flips the rule in place.
 	project.run(0, "install", source, "--freshness", "outdated", "--non-interactive")
 	const want = lockCommitBlock + "/.acr-applied.json\n"
-	if got := lockPolicyIgnoreFile(t, project); got != want {
+	if got := readProjectFile(t, project, ".agents/.gitignore"); got != want {
 		t.Fatalf("after outdated: .agents/.gitignore = %q, want %q", got, want)
 	}
 	if !lockCommittable(t, project) {
@@ -141,7 +121,7 @@ func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 	// second receipt rule.
 	project.run(0, "realize")
 	project.run(0, "check")
-	if got := lockPolicyIgnoreFile(t, project); got != want {
+	if got := readProjectFile(t, project, ".agents/.gitignore"); got != want {
 		t.Fatalf("after realize: .agents/.gitignore = %q, want %q", got, want)
 	}
 }
@@ -158,8 +138,8 @@ func TestInitReportsAUserRuleItWillNotEdit(t *testing.T) {
 			t.Errorf("notice %q does not name %q", run.stderr, fragment)
 		}
 	}
-	if content, err := os.ReadFile(project.path(".gitignore")); err != nil || string(content) != userRules {
-		t.Fatalf("root .gitignore = %q, %v; want it untouched", content, err)
+	if content := readProjectFile(t, project, ".gitignore"); content != userRules {
+		t.Fatalf("root .gitignore = %q, want it untouched", content)
 	}
 }
 
@@ -177,7 +157,7 @@ func TestInitReportsOnlyActualLockPolicyWrites(t *testing.T) {
 		if strings.Contains(run.stdout, `"lockPolicyPath":".agents/.gitignore"`) != changed ||
 			strings.Contains(run.stdout, `"changed":true`) != changed ||
 			strings.Contains(run.stdout, `"changed":false`) == changed ||
-			lockPolicyIgnoreFile(t, project) != lockIgnoreBlock {
+			readProjectFile(t, project, ".agents/.gitignore") != lockIgnoreBlock {
 			t.Fatalf("want changed=%t, got %s", changed, run.stdout)
 		}
 	}
@@ -207,7 +187,7 @@ func TestFailedFirstInstallRendersLockPolicyFailure(t *testing.T) {
 					t.Errorf("diagnostic lacks %q: %s", want, message)
 				}
 			}
-			if strings.Contains(message, "the command completed") || lockPolicyIgnoreFile(t, project) != broken {
+			if strings.Contains(message, "the command completed") || readProjectFile(t, project, ".agents/.gitignore") != broken {
 				t.Fatalf("failed install reported completion or rewrote the rule: %s", message)
 			}
 		})

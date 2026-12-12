@@ -168,17 +168,6 @@ func TestInitAppliesTheRuleForEachPolicy(t *testing.T) {
 	}
 }
 
-func TestFirstInstallAppliesTheRule(t *testing.T) {
-	root := gitProject(t)
-	assertNoNotices(t, execute(t, root, cli.CommandInstall, "install"))
-	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
-		t.Fatalf("%s = %q, want %q", IgnorePath, got, ignoreBlock)
-	}
-	if !lockIgnored(t, root) {
-		t.Fatal("lock is not ignored after the first install selected freshness install")
-	}
-}
-
 func TestPolicyChangeFlipsTheRuleAndKeepsUserLines(t *testing.T) {
 	root := gitProject(t)
 	execute(t, root, cli.CommandInit, "outdated")
@@ -273,9 +262,11 @@ func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
 	for name, test := range map[string]struct {
 		invocation cli.Invocation
 		policy     string
+		configured bool
 		err        error
 	}{
 		"dry run":             {invocation: cli.Invocation{Command: cli.CommandInit, DryRun: true}},
+		"rejected init":       {invocation: cli.Invocation{Command: cli.CommandInit}, configured: true, err: &cli.Error{Code: "usage", ExitCode: cli.ExitUsage, Message: "unknown agent"}},
 		"failed command":      {invocation: cli.Invocation{Command: cli.CommandInit}, err: failure},
 		"unconfigured":        {invocation: cli.Invocation{Command: cli.CommandInit}},
 		"other command":       {invocation: cli.Invocation{Command: cli.CommandCheck}},
@@ -283,6 +274,9 @@ func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := gitProject(t)
+			if test.configured {
+				setPolicy(t, root, "install", false)
+			}
 			test.invocation.ProjectDirectory = root
 			inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
 				if test.policy != "" {
@@ -375,27 +369,21 @@ func TestIgnoredRuleFileUnderCommittablePolicyIsReported(t *testing.T) {
 	}
 }
 
-func TestUserRuleThatReignoresTheLockIsReportedNotEdited(t *testing.T) {
-	root := gitProject(t)
-	execute(t, root, cli.CommandInit, "none")
-	edited := commitBlock + "/registry.lock\n"
-	writeFile(t, root, IgnorePath, edited)
-	result := execute(t, root, cli.CommandInit, "")
-	assertOneConflict(t, result, IgnorePath+":4", dependency.LockFilename, "freshness none", "ACR did not edit", "remove it", "acr init")
-	if got := readFile(t, root, IgnorePath); got != edited {
-		t.Fatalf("%s was rewritten: %q", IgnorePath, got)
-	}
-}
-
-func TestUserRuleThatUnignoresTheLockIsReportedNotEdited(t *testing.T) {
-	root := gitProject(t)
-	execute(t, root, cli.CommandInit, "install")
-	edited := ignoreBlock + "!/registry.lock\n"
-	writeFile(t, root, IgnorePath, edited)
-	result := execute(t, root, cli.CommandInit, "")
-	assertOneConflict(t, result, IgnorePath+":4", dependency.LockFilename, "freshness install", "ACR did not edit", "acr init")
-	if got := readFile(t, root, IgnorePath); got != edited {
-		t.Fatalf("%s was rewritten: %q", IgnorePath, got)
+func TestConflictingUserRuleIsReportedNotEdited(t *testing.T) {
+	for policy, edited := range map[string]string{
+		"none":    commitBlock + "/registry.lock\n",
+		"install": ignoreBlock + "!/registry.lock\n",
+	} {
+		t.Run(policy, func(t *testing.T) {
+			root := gitProject(t)
+			execute(t, root, cli.CommandInit, policy)
+			writeFile(t, root, IgnorePath, edited)
+			result := execute(t, root, cli.CommandInit, "")
+			assertOneConflict(t, result, IgnorePath+":4", dependency.LockFilename, "freshness "+policy, "ACR did not edit", "remove it", "acr init")
+			if got := readFile(t, root, IgnorePath); got != edited {
+				t.Fatalf("%s was rewritten: %q", IgnorePath, got)
+			}
+		})
 	}
 }
 
@@ -410,21 +398,12 @@ func TestTrackedLockUnderInstallIsReportedNotUntracked(t *testing.T) {
 	}
 }
 
-func TestIgnoredRuleFileUnderInstallIsReported(t *testing.T) {
-	root := gitProject(t)
-	writeFile(t, root, ".gitignore", "/.agents/*\n!/.agents/registry.lock\n")
-	result := execute(t, root, cli.CommandInit, "install")
-	assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "lock policy")
-	if !lockIgnored(t, root) {
-		t.Fatal("lock is not ignored")
-	}
-}
-
 // Another rule ignoring the lock here says nothing reliable about other
 // clones: it may be checkout-local, or a negation may decide the lock there.
 // The block is what has to reach them, so an ignored block file is reported.
 func TestIgnoredRuleFileUnderInstallIsReportedWhateverElseIgnoresTheLock(t *testing.T) {
 	for name, test := range map[string]struct{ file, rules, location string }{
+		"literal negation":       {".gitignore", "/.agents/*\n!/.agents/registry.lock\n", ".gitignore:1"},
 		"checkout-local exclude": {".git/info/exclude", ".agents/*\n", ".git/info/exclude:1"},
 		"wildcard negation":      {".gitignore", ".agents/*\n!.agents/*.lock\n", ".gitignore:1"},
 		"broad negation":         {".gitignore", ".agents/*\n!*.lock\n", ".gitignore:1"},
@@ -547,23 +526,6 @@ func TestBlockWriteWaitsForARecoveryThatOwnsTheIgnoreFile(t *testing.T) {
 			t.Fatalf("%s = %q, want %q", IgnorePath, got, commitBlock)
 		}
 	})
-}
-
-// A rejected init stored nothing, so it has no rule to apply.
-func TestRejectedInitWritesNothing(t *testing.T) {
-	root := gitProject(t)
-	setPolicy(t, root, "install", false)
-	rejected := &cli.Error{Code: "usage", ExitCode: cli.ExitUsage, Message: "unknown agent"}
-	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
-		return cli.Result{}, rejected
-	})
-	_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root})
-	if !errors.Is(err, rejected) {
-		t.Fatalf("error = %v, want the command's own rejection", err)
-	}
-	if got := readFile(t, root, IgnorePath); got != "" {
-		t.Fatalf("a rejected init wrote %s: %q", IgnorePath, got)
-	}
 }
 
 // When the command failed and the rule could not be applied either, both
