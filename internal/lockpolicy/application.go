@@ -270,10 +270,7 @@ func decidingRule(ctx context.Context, projectDirectory, target string) (rule, e
 }
 
 func git(ctx context.Context, projectDirectory string, args ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, "git", args...)
-	command.Dir = projectDirectory
-	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
-	output, err := command.Output()
+	output, err := realize.RunInspectionGit(ctx, projectDirectory, "git "+args[0], args...)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) != 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
