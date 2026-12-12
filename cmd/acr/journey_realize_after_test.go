@@ -1,0 +1,385 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+)
+
+// realizeAfterJourneys covers the realization that closes install, update and
+// uninstall, and the --lock-only flag that stops before it. `acr check` is the
+// observer throughout: it exits 0 when the native files match the lock and 3
+// when realization is still owed.
+func realizeAfterJourneys() []journeyCase {
+	return []journeyCase{
+		{leaf: "install", name: "realizes-unless-lock-only", kind: journeySuccess, run: journeyInstallRealizes},
+		{leaf: "install", name: "realization-fails-after-resolve", kind: journeyRefusal, run: journeyInstallRealizationFailure},
+		{leaf: "install", name: "dry-run-previews-the-real-selection", kind: journeySuccess, run: journeyInstallPreviewsSelection},
+		{leaf: "install", name: "dry-run-keeps-other-local-refusals", kind: journeyRefusal, run: journeyInstallPreviewLocalRefusal},
+		{leaf: "update", name: "realizes-unless-lock-only", kind: journeySuccess, run: journeyUpdateRealizes},
+		{leaf: "uninstall", name: "lock-only-leaves-outputs", kind: journeySuccess, run: journeyUninstallLockOnly},
+	}
+}
+
+const realizeFollowUp = "run 'acr realize' to materialize locked artifacts"
+
+func journeyInstallRealizes(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	guide := nativeSkillDirectory(".codex", alpha.fullName, "advocate") + "/references/guide.md"
+
+	// The default install leaves nothing for a second command.
+	project := newJourneyProject(t, github)
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	installed := project.run(0, "install", alpha.source, "--non-interactive", "--json")
+	result := journeyResult(t, installed.stdout)
+	realization, ok := result["realization"].(map[string]any)
+	if result["changed"] != true || !ok || len(realization["agents"].([]any)) != 1 {
+		t.Fatalf("install result = %#v, want the change and its codex realization", result)
+	}
+	assertProjectFile(t, project, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+	project.run(0, "check")
+
+	// A first install selects its agents and realizes them in one command.
+	first := newJourneyProject(t, github)
+	text := first.run(0, "install", alpha.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	if strings.Contains(text.stdout, realizeFollowUp) || !strings.Contains(text.stdout, "realization change(s) for codex") {
+		t.Fatalf("first install = %q, want the applied realization and no follow-up", text.stdout)
+	}
+	first.run(0, "check")
+
+	// --lock-only stops after the state files and names the follow-up.
+	lockOnly := newJourneyProject(t, github)
+	lockOnly.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	stopped := lockOnly.run(0, "install", alpha.source, "--non-interactive", "--lock-only")
+	if !strings.Contains(stopped.stdout, realizeFollowUp) {
+		t.Fatalf("install --lock-only = %q, want the realize follow-up", stopped.stdout)
+	}
+	if len(loadJourneyState(t, lockOnly).Lock.Dependencies) != 1 {
+		t.Fatal("install --lock-only did not write the lock row")
+	}
+	assertProjectAbsent(t, lockOnly, guide)
+	lockOnly.run(3, "check")
+	// A repeat changes nothing, and realization is still owed.
+	repeated := lockOnly.run(0, "install", alpha.source, "--non-interactive", "--lock-only")
+	if !strings.Contains(repeated.stdout, "already current") || !strings.Contains(repeated.stdout, realizeFollowUp) {
+		t.Fatalf("unchanged install --lock-only = %q, want the realize follow-up", repeated.stdout)
+	}
+	lockOnly.run(0, "install", alpha.source, "--if-missing", "--lock-only")
+	assertProjectAbsent(t, lockOnly, guide)
+	lockOnly.run(0, "install", alpha.source, "--if-missing")
+	assertProjectFile(t, lockOnly, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+	lockOnly.run(0, "check")
+
+	// A dry run previews both steps and writes neither.
+	dry := newJourneyProject(t, github)
+	dry.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	before := dry.snapshot()
+	preview := dry.run(0, "install", alpha.source, "--non-interactive", "--dry-run")
+	if !strings.Contains(preview.stdout, "install would update dependency state") || !strings.Contains(preview.stdout, "Realization would apply") {
+		t.Fatalf("install --dry-run = %q, want both previews", preview.stdout)
+	}
+	dry.assertUnchanged(before, "acr install --dry-run")
+
+	// Without configured agents there is nothing to realize, and install says so.
+	unselected := newJourneyProject(t, github)
+	reverify2Put(t, unselected.root, "agents.yaml", "schemaVersion: 1\nfreshness: none\n", 0o644)
+	bare := unselected.run(0, "install", alpha.source, "--non-interactive")
+	if !strings.Contains(bare.stdout, "nothing was realized") || strings.Contains(bare.stdout, realizeFollowUp) {
+		t.Fatalf("install without agents = %q, want the no-agents explanation", bare.stdout)
+	}
+	return 6
+}
+
+// journeyInstallPreviewsSelection proves a dry run realizes, on paper, what
+// the same install then realizes: the agents a first install detects and the
+// freshness policy an install changes.
+func journeyInstallPreviewsSelection(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	realization := func(run journeyRun) map[string]any {
+		t.Helper()
+		realized, ok := journeyResult(t, run.stdout)["realization"].(map[string]any)
+		if !ok {
+			t.Fatalf("acr %s = %q, want a realization", strings.Join(run.args, " "), run.stdout)
+		}
+		return realized
+	}
+
+	// No agents.yaml and no --agent: the project tree selects the agents.
+	first := newJourneyProject(t, github)
+	reverify2Put(t, first.root, "CLAUDE.md", "# User guidance\n", 0o644)
+	before := first.snapshot()
+	text := first.run(0, "install", alpha.source, "--non-interactive", "--dry-run")
+	if !strings.Contains(text.stdout, "Realization would apply") || strings.Contains(text.stdout, "acr init") {
+		t.Fatalf("first install --dry-run = %q, want the realization preview", text.stdout)
+	}
+	preview := realization(first.run(0, "install", alpha.source, "--non-interactive", "--dry-run", "--json"))
+	first.assertUnchanged(before, "a first install preview")
+	applied := realization(first.run(0, "install", alpha.source, "--non-interactive", "--json"))
+	agents, _ := applied["agents"].([]any)
+	if !slicesContain(agents, "claude-code") || !reflect.DeepEqual(preview["agents"], applied["agents"]) {
+		t.Fatalf("previewed agents = %v, installed agents = %v, want the same detected selection", preview["agents"], applied["agents"])
+	}
+	if previewed, written := operationPaths(t, preview), operationPaths(t, applied); !reflect.DeepEqual(previewed, written) {
+		t.Fatalf("previewed targets = %v, installed targets = %v", previewed, written)
+	}
+
+	// An install that changes the freshness policy previews the new policy.
+	policy := newJourneyProject(t, github)
+	policy.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	before = policy.snapshot()
+	preview = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--dry-run", "--json"))
+	policy.assertUnchanged(before, "an install preview that changes freshness")
+	applied = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--json"))
+	if loadJourneyState(t, policy).Project.Freshness != "outdated" {
+		t.Fatal("install --freshness outdated did not persist the policy")
+	}
+	if previewed, written := operationPaths(t, preview), operationPaths(t, applied); !reflect.DeepEqual(previewed, written) {
+		t.Fatalf("previewed targets = %v, installed targets = %v, want the new policy's hook previewed", previewed, written)
+	}
+
+	// With nothing selected a preview says so in the tense of a preview.
+	unselected := newJourneyProject(t, github)
+	reverify2Put(t, unselected.root, "agents.yaml", "schemaVersion: 1\nfreshness: none\n", 0o644)
+	none := unselected.run(0, "install", alpha.source, "--non-interactive", "--dry-run")
+	if !strings.Contains(none.stdout, "nothing would be realized") {
+		t.Fatalf("install --dry-run without agents = %q, want the preview wording", none.stdout)
+	}
+	return 3
+}
+
+func slicesContain(values []any, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+// operationPaths lists the kind and target of every planned native operation.
+// The state files are left out: a preview plans them and an install has
+// already written them.
+func operationPaths(t *testing.T, realization map[string]any) []string {
+	t.Helper()
+	plan, _ := realization["plan"].(map[string]any)
+	operations, _ := plan["operations"].([]any)
+	if len(operations) == 0 {
+		t.Fatalf("realization = %v, want planned operations", realization)
+	}
+	paths := make([]string, 0, len(operations))
+	for _, entry := range operations {
+		operation, _ := entry.(map[string]any)
+		if path := operation["path"]; path == dependency.ProjectFilename || path == dependency.LockFilename {
+			continue
+		}
+		paths = append(paths, operation["kind"].(string)+" "+operation["path"].(string))
+	}
+	return paths
+}
+
+func journeyInstallPreviewLocalRefusal(t *testing.T) int {
+	localPackage := func(project *journeyProject, fullName string) string {
+		t.Helper()
+		source := filepath.Join(t.TempDir(), "plugin")
+		if err := os.Mkdir(source, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := dependency.ExtractPackageArchive(newJourneySmallPackage(t, fullName, "1.0.0").archive, source); err != nil {
+			t.Fatal(err)
+		}
+		relative, err := filepath.Rel(project.root, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "file:" + filepath.ToSlash(relative)
+	}
+	project := newJourneyProject(t, nil)
+	retained := localPackage(project, "local/beta")
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+
+	// The directory being installed is not authorized until the install runs.
+	before := project.snapshot()
+	storeBefore := snapshotProjectTree(t, project.stateHome)
+	preview := project.run(0, "install", retained, "--non-interactive", "--dry-run")
+	if !strings.Contains(preview.stdout, "Realization would apply") {
+		t.Errorf("local install --dry-run = %q, want a realization plan", preview.stdout)
+	}
+	project.assertUnchanged(before, "a local install preview")
+	assertTreeUnchanged(t, storeBefore, project.stateHome, "local preview authorization store")
+	installed := project.run(0, "install", retained, "--non-interactive", "--json")
+	result := journeyResult(t, installed.stdout)
+	if _, nested := result["realization"].(map[string]any)["notices"]; nested || strings.Count(installed.stdout, `"local_dependency"`) != 1 {
+		t.Fatalf("want one top-level local notice, got %s", installed.stdout)
+	}
+
+	// A second machine holds the same project without the first authorization.
+	project.stateHome = t.TempDir()
+	t.Setenv("ACR_STATE_HOME", project.stateHome)
+	for _, name := range []string{"local/zeta", "local/alpha"} {
+		added := localPackage(project, name)
+		before = project.snapshot()
+		refused := project.run(1, "install", added, "--non-interactive", "--dry-run", "--json")
+		failure := journeyError(t, refused.stderr)
+		if message, _ := failure["message"].(string); failure["code"] != "local_source_unauthorized" || !strings.Contains(message, "local/beta") {
+			t.Fatalf("preview beside an unauthorized dependency = %q, want its refusal", refused.stderr)
+		}
+		project.assertUnchanged(before, "a refused local install preview")
+	}
+	return 2
+}
+
+// journeyInstallRealizationFailure proves a realization refusal after a
+// successful resolve keeps the realization exit and code, says the state files
+// were written, and is finished by plain realize once the cause is gone.
+func journeyInstallRealizationFailure(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	occupied := nativeSkillDirectory(".claude", alpha.fullName, "advocate") + "/SKILL.md"
+	reverify2Put(t, project.root, occupied, "# Written by the operator\n", 0o644)
+
+	pin := alpha.source + "@" + alpha.commit
+	before := project.snapshot()
+	preview := project.run(4, "install", pin, "--non-interactive", "--dry-run", "--json")
+	if failure := journeyError(t, preview.stderr); failure["code"] != "realization_conflict" || !strings.Contains(failure["message"].(string), "nothing was written") {
+		t.Fatalf("install --dry-run over an occupied target = %q", preview.stderr)
+	}
+	project.assertUnchanged(before, "a refused install preview")
+
+	refused := project.run(4, "install", pin, "--non-interactive", "--json")
+	failure := journeyError(t, refused.stderr)
+	message, _ := failure["message"].(string)
+	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run 'acr realize'") {
+		t.Fatalf("install over an occupied target = %q, want the realization conflict naming the written state and plain realize", refused.stderr)
+	}
+	if journeyEnvelope(t, refused.stderr)["result"].(map[string]any)["changed"] != true {
+		t.Fatalf("failed install result = %q, want the committed dependency change", refused.stderr)
+	}
+	if len(loadJourneyState(t, project).Lock.Dependencies) != 1 {
+		t.Fatal("the resolved lock row was not kept after realization failed")
+	}
+	assertProjectFile(t, project, occupied, "# Written by the operator\n", 0o644)
+
+	// The same pin still writes state when only freshness changes.
+	before = project.snapshot()
+	dry := project.run(4, "install", pin, "--freshness", "outdated", "--dry-run", "--json")
+	if journeyEnvelope(t, dry.stderr)["result"].(map[string]any)["changed"] != true {
+		t.Errorf("missing prospective freshness change: %s", dry.stderr)
+	}
+	project.assertUnchanged(before, "freshness-only preview")
+	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
+		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written") ||
+		loadJourneyState(t, project).Project.Freshness != "outdated" {
+		t.Fatalf("missing committed freshness change: %s", changed.stderr)
+	}
+	repeated := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || !strings.Contains(repeated.stderr, "already current") {
+		t.Fatalf("unchanged freshness reported a write: %s", repeated.stderr)
+	}
+
+	if err := os.Remove(project.path(occupied)); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "realize")
+	project.run(0, "check")
+	return 2
+}
+
+func journeyUpdateRealizes(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	v1 := newJourneyPackage(t, "example/alpha", "1.0.0")
+	v2 := newJourneyPackage(t, "example/alpha", "2.0.0")
+	v3 := newJourneyPackage(t, "example/alpha", "3.0.0")
+	github.SeedRelease(v1.fullName, v1.tag, v1.commit, v1.archive)
+	project := journeyConsumer(t, github, v1, "codex")
+	guide := nativeSkillDirectory(".codex", v1.fullName, "advocate") + "/references/guide.md"
+
+	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
+	stopped := project.run(0, "update", "--lock-only")
+	if !strings.Contains(stopped.stdout, realizeFollowUp) {
+		t.Fatalf("update --lock-only = %q, want the realize follow-up", stopped.stdout)
+	}
+	if lockedCommits(t, project)[v2.source] != v2.commit {
+		t.Fatal("update --lock-only did not advance the lock")
+	}
+	assertProjectFile(t, project, guide, v1.body(t, "skills/advocate/references/guide.md"), 0o644)
+	project.run(3, "check")
+
+	github.SeedRelease(v3.fullName, v3.tag, v3.commit, v3.archive)
+	settled := project.snapshot()
+	preview := project.run(0, "update", "--dry-run")
+	if !strings.Contains(preview.stdout, "Realization would apply") {
+		t.Fatalf("update --dry-run = %q, want the realization preview", preview.stdout)
+	}
+	project.assertUnchanged(settled, "acr update --dry-run")
+
+	updated := project.run(0, "update", "--json")
+	if _, ok := journeyResult(t, updated.stdout)["realization"].(map[string]any); !ok {
+		t.Fatalf("update result = %q, want its realization", updated.stdout)
+	}
+	assertProjectFile(t, project, guide, v3.body(t, "skills/advocate/references/guide.md"), 0o644)
+	project.run(0, "check")
+	return 3
+}
+
+func journeyUninstallLockOnly(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	project := journeyConsumer(t, github, alpha, "codex")
+	guide := nativeSkillDirectory(".codex", alpha.fullName, "advocate") + "/references/guide.md"
+
+	settled := project.snapshot()
+	project.run(0, "uninstall", alpha.source, "--lock-only", "--dry-run")
+	project.assertUnchanged(settled, "acr uninstall --lock-only --dry-run")
+
+	stopped := project.run(0, "uninstall", alpha.source, "--lock-only")
+	if !strings.Contains(stopped.stdout, realizeFollowUp) {
+		t.Fatalf("uninstall --lock-only = %q, want the realize follow-up", stopped.stdout)
+	}
+	state := loadJourneyState(t, project)
+	if len(state.Project.Dependencies) != 0 || len(state.Lock.Dependencies) != 0 {
+		t.Fatalf("uninstall --lock-only state = %#v, want the dependency pruned", state)
+	}
+	assertProjectFile(t, project, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+
+	project.run(0, "realize")
+	assertProjectAbsent(t, project, guide)
+	project.run(0, "check")
+
+	// With agents: emptied, only the ledger still names the agent whose
+	// outputs remain, so the follow-up has to name it too.
+	emptied := journeyConsumer(t, github, alpha, "codex")
+	selection, err := os.ReadFile(emptied.path("agents.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := strings.Replace(string(selection), "agents:\n    - codex\n", "agents: []\n", 1)
+	if cleared == string(selection) {
+		t.Fatalf("agents.yaml = %q, want a codex selection to clear", selection)
+	}
+	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
+	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
+	const followUp = "run 'acr realize --agent codex'"
+	if !strings.Contains(stranded.stdout, followUp) {
+		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
+	}
+	assertProjectFile(t, emptied, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+	emptied.run(0, "realize", "--agent", "codex")
+	assertProjectAbsent(t, emptied, guide)
+	if agents := loadJourneyState(t, emptied).Project.Agents; len(agents) != 0 {
+		t.Fatalf("agents after the follow-up = %v, want the empty selection kept", agents)
+	}
+	return 3
+}

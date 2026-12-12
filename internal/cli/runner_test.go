@@ -138,6 +138,21 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 			want: Invocation{Command: CommandUninstall, ProjectDirectory: ".", Output: OutputText, Source: "github:owner/plugin"},
 		},
 		{
+			name: "install lock only",
+			args: []string{"install", "--lock-only"},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, LockOnly: true, Freshness: FreshnessOutdated, Reconcile: true},
+		},
+		{
+			name: "update lock only",
+			args: []string{"update", "--lock-only", "--dry-run"},
+			want: Invocation{Command: CommandUpdate, ProjectDirectory: ".", Output: OutputText, DryRun: true, LockOnly: true},
+		},
+		{
+			name: "uninstall lock only",
+			args: []string{"uninstall", "github:owner/plugin", "--lock-only"},
+			want: Invocation{Command: CommandUninstall, ProjectDirectory: ".", Output: OutputText, LockOnly: true, Source: "github:owner/plugin"},
+		},
+		{
 			name: "check",
 			args: []string{"check", "--project=" + project, "--agent", "claude-code"},
 			want: Invocation{Command: CommandCheck, ProjectDirectory: project, Output: OutputText, Agents: []string{"claude-code"}},
@@ -521,6 +536,9 @@ func TestRunnerRejectsInvalidArguments(t *testing.T) {
 		{name: "unknown help command", args: []string{"help", "missing"}, wantDiagnostic: "acr help"},
 		{name: "unsupported flag", args: []string{"list", "--dry-run"}, wantDiagnostic: "acr list --help"},
 		{name: "unsupported version flag", args: []string{"version", "--verbose"}, wantDiagnostic: "acr version --help"},
+		{name: "lock-only on realize", args: []string{"realize", "--lock-only"}, wantDiagnostic: "acr realize --help"},
+		{name: "lock-only on resume", args: []string{"resume", "github:owner/plugin", "--lock-only"}, wantDiagnostic: "acr resume --help"},
+		{name: "lock-only with a value", args: []string{"install", "--lock-only=true"}, wantDiagnostic: "--lock-only does not accept a value"},
 		{name: "missing uninstall source", args: []string{"uninstall"}},
 		{name: "too many install sources", args: []string{"install", "one", "two"}},
 		{name: "empty install source", args: []string{"install", ""}, wantDiagnostic: "omit SOURCE to reconcile"},

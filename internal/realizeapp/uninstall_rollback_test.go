@@ -22,13 +22,14 @@ const interruptedNote = "operator-notes.txt"
 
 func TestUninstallRollbackBeforePlanning(t *testing.T) {
 	for _, tc := range []struct {
-		name, agent, stop      string
-		single, cleanupFailure bool
+		name, agent, stop                string
+		single, cleanupFailure, lockOnly bool
 	}{
 		{name: "agent", agent: "cursor", stop: dependency.ProjectFilename},
 		{name: "no-agent-project-only", stop: dependency.ProjectFilename, single: true},
 		{name: "no-agent-lock-only", stop: dependency.LockFilename, single: true},
 		{name: "no-agent-disjoint", stop: interruptedNote},
+		{name: "lock-only-disjoint", agent: "cursor", stop: interruptedNote, lockOnly: true},
 		{name: "confirmed-despite-cleanup-failure", agent: "cursor", stop: dependency.LockFilename, cleanupFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +76,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			authorization := hashProjectTree(t, authHome)
 			siblingDeclaration, siblingLock := siblingRows(t, project)
 			siblingTargets := siblingLedgerPaths(t, project)
+			ledger := projectLedger(t, project)
 			if tc.agent != "" && len(siblingTargets) == 0 {
 				t.Fatal("fixture realized no sibling outputs")
 			}
@@ -91,8 +93,11 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			}
 
 			args := []string{"uninstall", firstSource, "--project", project, "--json"}
+			if tc.lockOnly {
+				args = append(args, "--lock-only")
+			}
 			crashed := hashProjectTree(t, project)
-			assertUninstallRecoveryRefusal(t, application, append(slices.Clone(args), "--dry-run"), cli.CodePendingTransaction, false, "requires a mutating command")
+			assertRecoveryRefusal(t, application, append(slices.Clone(args), "--dry-run"), cli.CodePendingTransaction, false, "requires a mutating command")
 			if !reflect.DeepEqual(crashed, hashProjectTree(t, project)) || !reflect.DeepEqual(authorization, hashProjectTree(t, authHome)) {
 				t.Fatal("dry-run changed project files, the pending journal, or the authorization store")
 			}
@@ -110,12 +115,12 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 						}
 					}()
 					messages = append(messages, "remove stale transaction staging")
-					assertUninstallRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
+					assertRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
 					if err := os.Chmod(staging, 0o755); err != nil {
 						t.Fatal(err)
 					}
 				} else {
-					assertUninstallRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
+					assertRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
 				}
 				if _, err := realize.InspectRootTransactions(root); err != nil {
 					t.Fatalf("journal not retired: %v", err)
@@ -129,7 +134,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			}
 			var retryNotices []dependency.Declaration
 			var retryAgents []string
-			if tc.agent != "" {
+			if tc.agent != "" && !tc.lockOnly {
 				retryNotices = []dependency.Declaration{siblingDeclaration}
 				retryAgents = []string{tc.agent}
 			}
@@ -166,6 +171,12 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 					t.Errorf("retry changed sibling output %q", target)
 				}
 			}
+			if tc.lockOnly {
+				if !reflect.DeepEqual(projectLedger(t, project), ledger) {
+					t.Fatal("lock-only uninstall changed ownership")
+				}
+				return
+			}
 			for _, target := range projectLedger(t, project).Targets {
 				for _, entry := range target.Entries {
 					if entry.Source == firstSource {
@@ -177,7 +188,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 	}
 }
 
-func assertUninstallRecoveryRefusal(t *testing.T, application *Application, args []string, wantCode string, rolledBack bool, messages ...string) {
+func assertRecoveryRefusal(t *testing.T, application *Application, args []string, wantCode string, rolledBack bool, messages ...string) {
 	t.Helper()
 	stdout, stderr, code := runCLI(t, application, args...)
 	var envelope struct {
@@ -195,7 +206,7 @@ func assertUninstallRecoveryRefusal(t *testing.T, application *Application, args
 	}
 	if code != cli.ExitOperational || stdout != "" || envelope.OK || envelope.Error.Code != wantCode ||
 		(rolledBack && (envelope.Result == nil || !envelope.Result.RolledBack)) || (!rolledBack && envelope.Result != nil) {
-		t.Fatalf("uninstall recovery error: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		t.Fatalf("recovery error: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	for _, message := range messages {
 		if !strings.Contains(envelope.Error.Message, message) {
@@ -312,4 +323,46 @@ func TestUninstallCrashChild(t *testing.T) {
 		},
 	})
 	t.Fatalf("transaction did not interrupt after %s: %v", stop, err)
+}
+
+func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
+	root := interruptedUpdate(t, []string{"codex"})
+	before := hashProjectTree(t, root)
+	assertRecoveryRefusal(t, NewApplication(noRemote{}), []string{"update", "--lock-only", "--project", root, "--json"}, cli.CodePendingTransaction, false, "acr realize")
+	if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatal("update changed pending state")
+	}
+	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
+	if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
+		t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	}
+	state, err := dependency.LoadState(root)
+	if err != nil || len(state.Lock.Dependencies) != 2 || state.Lock.Dependencies[0].Source != firstSource {
+		t.Fatalf("expected recovered lock, got %+v, %v", state.Lock, err)
+	}
+}
+
+func interruptedUpdate(t *testing.T, agents []string) string {
+	t.Helper()
+	root, _, _ := sharedSkillFixture(t, agents, true, firstSource, secondSource)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Dependencies[1].Requested = "v1.1.0"
+	state.Lock.Dependencies[1].Requested = "v1.1.0"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	interruptUninstallFixture(t, root, dependency.LockFilename, false)
+	return root
+}
+
+func TestUnselectedUpdateRefusesPendingState(t *testing.T) {
+	root := interruptedUpdate(t, nil)
+	before := hashProjectTree(t, root)
+	assertRecoveryRefusal(t, NewApplication(noRemote{}), []string{"update", "--project", root, "--json"}, cli.CodePendingTransaction, false, "acr realize")
+	if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatal("update changed pending state")
+	}
 }

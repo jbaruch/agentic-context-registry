@@ -35,7 +35,7 @@ func TestConvergedApplyWithVerifiedArchive(t *testing.T) {
 						journeyGit(t, project.root, "init", "-q")
 					}
 					project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-					project.run(0, "install", pkg.source, "--non-interactive")
+					project.run(0, "install", pkg.source, "--non-interactive", "--lock-only")
 				}
 				project.run(0, args...)
 				if github.RequestCount("https://"+journeyCodeloadHost+"/") == 0 {
@@ -155,7 +155,7 @@ func TestFreshnessInstallLeavesArchiveCacheUntouched(t *testing.T) {
 				t.Helper()
 				pkg := newJourneySmallPackage(t, repository, "1.0.0")
 				github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
-				project.run(0, "install", pkg.source, "--non-interactive")
+				project.run(0, "install", pkg.source, "--non-interactive", "--lock-only")
 			}
 			cache := filepath.Join(project.stateHome, "package-archives")
 			var before map[string]fs.FileInfo
@@ -221,7 +221,7 @@ artifacts:
 				args = []string{"migrate", "tessl", "--map", pkg.fullName + "=" + pkg.source + "@latest"}
 				wantCode = "migrate_failed"
 			} else {
-				project.run(0, "install", pkg.source, "--non-interactive")
+				project.run(0, "install", pkg.source, "--non-interactive", "--lock-only")
 			}
 			project.run(0, args...)
 			before := project.snapshot()

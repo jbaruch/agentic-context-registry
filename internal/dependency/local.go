@@ -184,11 +184,39 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 	return size, nil
 }
 
-func materializeLocal(project string, locked LockedDependency) (MaterializedPackage, func() error, error) {
+type localPreview struct {
+	source, path, root string
+}
+
+type localPreviewKey struct{}
+
+// PreviewContext lets realization re-read only the explicit install argument
+// without publishing machine authorization or trusting paths from the lock.
+func (result ChangeResult) PreviewContext(ctx context.Context) context.Context {
+	if result.localPreview == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, localPreviewKey{}, result.localPreview)
+}
+
+func materializeLocal(ctx context.Context, project string, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	declaration := Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path}
-	root, err := authorizeLocal(project, declaration)
-	if err != nil {
-		return MaterializedPackage{}, nil, err
+	var root string
+	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == locked.Source && preview.path == locked.Path {
+		canonical, err := localRoot(project, preview.path)
+		if err != nil {
+			return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceUnavailable, declaration, err)
+		}
+		if canonical != preview.root {
+			return MaterializedPackage{}, nil, localError(cli.CodeLocalSourceUnauthorized, declaration, errors.New("the install path changed directories during preview"))
+		}
+		root = canonical
+	} else {
+		var err error
+		root, err = authorizeLocal(project, declaration)
+		if err != nil {
+			return MaterializedPackage{}, nil, err
+		}
 	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
@@ -266,8 +294,9 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 		// Only this explicit argument is authorized by this invocation. Other rows
 		// are retained, never adopted or refreshed as a side effect.
 		sortState(&state.Project, &state.Lock)
-		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies}
+		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
 		if dryRun {
+			result.localPreview = &localPreview{source: locked.Source, path: localPath, root: root}
 			return nil
 		}
 		if !result.Changed {

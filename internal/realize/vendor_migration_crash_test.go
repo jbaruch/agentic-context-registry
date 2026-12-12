@@ -314,6 +314,10 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 		assertStatePreserved(t, lockBytes, ruleBytes)
 		assertVendorContents(t, root, journal, originalJournal)
 	}
+	app = migrateapp.NewApplication(mappedVendorRemote(t), "test")
+	assertFailure(t, []string{"update", "--lock-only"}, cli.CodePendingTransaction, nil, "finish vendor cleanup")
+	assertPreserved(t, after, "Rule for alpha.\n")
+	app = migrateapp.NewApplication(remote, "test")
 	for _, args := range [][]string{{"prepare-exclusion"}, {"check"}, {"realize", "--dry-run"}} {
 		assertFailure(t, args, cli.CodePendingTransaction, nil, "preserve the owning worktree", "finish vendor cleanup")
 		assertPreserved(t, after, "Rule for alpha.\n")

@@ -482,7 +482,7 @@ func initMessage(result setup.Result, dryRun bool) string {
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s; rerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization; run 'acr install SOURCE' to add a package, then run 'acr realize'.", dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization; run 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
 	}
 	switch {
 	case !result.Changed:

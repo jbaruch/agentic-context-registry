@@ -47,7 +47,7 @@ func TestTesterReverifyBuiltBinaryJSONUsesStdoutOnly(t *testing.T) {
 	t.Run("install SOURCE --json", func(t *testing.T) {
 		root := testerReverifyPinnedProject(t)
 		stdout, stderr, exitCode := reverifyRunACR(t, binary, t.TempDir(),
-			"install", testerReverifySource+"@v1.0.0", "--project", root, "--json")
+			"install", testerReverifySource+"@v1.0.0", "--project", root, "--json", "--lock-only")
 		assertTesterReverifyJSONStdout(t, "install", stdout, stderr, exitCode)
 	})
 	if calls := networkCalls.Load(); calls != 0 {

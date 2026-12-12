@@ -170,7 +170,7 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 	}
 	github.ResetRequests()
 	installed := project.snapshot()
-	project.run(0, "install", alpha+"@v9.0.0", "--if-missing", "--non-interactive")
+	project.run(0, "install", alpha+"@v9.0.0", "--if-missing", "--non-interactive", "--lock-only")
 	project.assertUnchanged(installed, "selected --if-missing")
 	if len(github.Requests()) != 0 {
 		t.Fatalf("selected --if-missing queried GitHub: %v", github.Requests())
@@ -481,7 +481,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	reverify2Put(t, project.root, dependency.LockFilename, lock, 0o640)
 	reverify2Put(t, project.root, ".agents/.acr-transactions/interrupted/manifest.json", journal, 0o640)
 	pending := project.snapshot()
-	install := []string{"install", source + "#alpha", "--agent", "codex", "--freshness", "none", "--non-interactive", "--json"}
+	install := []string{"install", source + "#alpha", "--agent", "codex", "--freshness", "none", "--non-interactive", "--json", "--lock-only"}
 	github.ResetRequests()
 	refused := project.run(cli.ExitOperational, install...)
 	if journeyError(t, refused.stderr)["code"] != cli.CodeRecoveryConflict || !strings.Contains(refused.stderr, dependency.LockFilename) {
@@ -573,7 +573,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	t.Run("ordinary setup leaves a disjoint journal alone", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"init", "--agent", "codex", "--freshness", "none", "--non-interactive"},
-			{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive"},
+			{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only"},
 		} {
 			project := newJourneyProject(t, github)
 			putDisjoint(t, project)
@@ -721,7 +721,7 @@ func TestBareInstallChecksUnchangedSelectedState(t *testing.T) {
 	github := newJourneyGitHub(t)
 	commit := journeyCommit(repository, "1.0.0")
 	github.SeedRelease(repository, "v1.0.0", commit, journeyGitHubArchive(t, journeyArchiveRoot(repository, commit), commit, selectedPluginFiles(repository, "1.0.0")))
-	install := []string{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive"}
+	install := []string{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only"}
 	seed := newJourneyProject(t, github)
 	seed.run(0, install...)
 	var edits []realize.FileTransactionEdit
@@ -751,7 +751,7 @@ func TestBareInstallChecksUnchangedSelectedState(t *testing.T) {
 				if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy || refused.stdout != "" {
 					t.Fatalf("bare install acknowledged state under the writer's claim: %s", refused.output())
 				}
-				assertAcknowledged(t, project.run(0, "install", "--dry-run", "--json"))
+				assertAcknowledged(t, project.run(0, "install", "--dry-run", "--json", "--lock-only"))
 				project.assertUnchanged(published, "bare installs before selected journal retirement")
 				return outcome.err
 			}, realize.FileTransactionHooks{})
@@ -763,7 +763,7 @@ func TestBareInstallChecksUnchangedSelectedState(t *testing.T) {
 				project.run(0, install...)
 			}
 			committed := project.snapshot()
-			assertAcknowledged(t, project.run(0, "install", "--json"))
+			assertAcknowledged(t, project.run(0, "install", "--json", "--lock-only"))
 			project.assertUnchanged(committed, "quiescent bare reconcile")
 			state := loadJourneyState(t, project)
 			if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != source ||

@@ -439,7 +439,7 @@ func materializeVerifiedLock(archive []byte, repository Repository, plugin strin
 // their persistent tree and a no-op cleanup.
 func (resolver *Resolver) MaterializeLockedAt(ctx context.Context, projectDirectory string, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	if locked.Kind == ResolutionLocal {
-		return materializeLocal(projectDirectory, locked)
+		return materializeLocal(ctx, projectDirectory, locked)
 	}
 	if locked.Kind == ResolutionVendor {
 		resolver.previewMu.RLock()

@@ -11,7 +11,7 @@ local NTFS volume. Start with an existing `agents.yaml` that selects only
 `codex` and sets `freshness: none`. Leave shared skills and tracked realization
 off. Install an explicit remote GitHub package compatible with Windows. This
 subset accepts rules and, for v2 packages explicitly listing `windows`, Codex
-`pre-tool-use` hooks with `.ps1` paths. Then use `acr check` to see pending realization work,
+`pre-tool-use` hooks with `.ps1` paths. The install realizes it unless `--lock-only` is given. Then use `acr check` to see pending realization work,
 `acr realize` to apply it, and `acr uninstall SOURCE` to remove its ownership.
 Uninstall leaves unrelated instructions and Codex configuration in place.
 Ordinary writable data uses the native Windows file mode. ACR refuses metadata

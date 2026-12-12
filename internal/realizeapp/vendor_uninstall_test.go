@@ -154,7 +154,11 @@ func TestVendorUninstallPreparationFailurePreservesState(t *testing.T) {
 func TestVendorUninstallDryRunPlansTreeAndWritesNothing(t *testing.T) {
 	project, application := vendorUninstallFixture(t)
 	before := hashProjectTree(t, project)
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", vendorUninstallSource, "--dry-run", "--json", "--project", project)
+	stdout, stderr, exitCode := runCLI(t, application, "uninstall", vendorUninstallSource, "--lock-only", "--dry-run", "--project", project)
+	if exitCode != 0 || !strings.Contains(stdout, ".agents/vendor/example/orphan") {
+		t.Fatalf("missing vendor removal preview: %q %q", stdout, stderr)
+	}
+	stdout, stderr, exitCode = runCLI(t, application, "uninstall", vendorUninstallSource, "--dry-run", "--json", "--project", project)
 	if exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("vendor dry-run exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}

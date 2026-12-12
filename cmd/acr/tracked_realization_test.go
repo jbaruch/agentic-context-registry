@@ -170,7 +170,8 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "realize")
 	project.run(0, "verify") // A recorded empty realization is valid.
 	writeProjectText(t, project.root, "AGENTS.md", "# Maintainer notes\n")
-	project.run(0, "install", seed.source, "--non-interactive")
+	// A lock that moved without realization leaves the tracked digest stale.
+	project.run(0, "install", seed.source, "--non-interactive", "--lock-only")
 	refuse("stale or invalid")
 	project.run(0, "realize")
 	state := loadJourneyState(t, project)
@@ -245,7 +246,7 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "verify")
 	next := newJourneyPackage(t, seed.fullName, "1.1.0")
 	github.SeedRelease(next.fullName, next.tag, next.commit, next.archive)
-	project.run(0, "install", "--non-interactive")
+	project.run(0, "install", "--non-interactive", "--lock-only")
 	resolved := loadJourneyState(t, project)
 	if resolved.Lock.Dependencies[0].Commit == state.Lock.Dependencies[0].Commit ||
 		!reflect.DeepEqual(resolved.Lock.Realization, state.Lock.Realization) || readProjectText(t, project.root, path) != body {

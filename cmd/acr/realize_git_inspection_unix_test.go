@@ -68,7 +68,7 @@ func TestBuiltRealizeStopsAtFinalGitInspection(t *testing.T) {
 			project := newJourneyProject(t, nil)
 			runDocsGit(t, project.root, "init", "-q")
 			writeProjectText(t, project.root, gitExcludePath, "keep-*.local\n")
-			project.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive")
+			project.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--lock-only")
 			runDocsGit(t, project.root, "add", "--", "agents.yaml")
 			before := project.snapshot()
 			if _, err := os.Stat(project.path(".cursor/rules/acr__local__example__boundaries.mdc")); !errors.Is(err, os.ErrNotExist) {

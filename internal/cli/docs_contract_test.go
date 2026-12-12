@@ -92,7 +92,23 @@ func TestSafetyMatrixMatchesMutatingCommandSurface(t *testing.T) {
 				t.Errorf("safety row %q column %d has no contract", row[0], column+1)
 			}
 		}
+		if plainCode(row[0]) == "acr install --if-missing" && (!strings.Contains(row[1], "realiz") || !strings.Contains(row[3], "--lock-only")) {
+			t.Errorf("--if-missing must document realization and the --lock-only exception: %q", row)
+		}
+		switch command := plainCode(row[0]); {
+		case strings.HasPrefix(command, "acr install [SOURCE"), command == "acr update [SOURCE]":
+			if !strings.Contains(row[1], "acr realize") || !strings.Contains(row[1], "cache") || !strings.Contains(row[2], "evict") {
+				t.Errorf("missing realization and cache effects: %q", row)
+			}
+		case command == "acr install --lock-only", command == "acr uninstall SOURCE --lock-only":
+			if !strings.Contains(row[1]+row[2], "authorization") {
+				t.Errorf("missing local authorization effects: %q", row)
+			}
+		}
 		actual[plainCode(row[0])] = true
+	}
+	if !strings.Contains(helpFor(CommandUninstall), "vendor") {
+		t.Error("uninstall help must disclose vendor cleanup under --lock-only")
 	}
 
 	expected := map[string]bool{}
@@ -361,6 +377,7 @@ func mutatingHelpFlags(help string) []string {
 		"--freshness":               true,
 		"--hold":                    true,
 		"--if-missing":              true,
+		"--lock-only":               true,
 		"--map":                     true,
 		"--mapping-file":            true,
 		"--non-interactive":         true,
@@ -390,6 +407,7 @@ func safetyFlagKey(base, flag string) string {
 		"--freshness":               "--freshness POLICY",
 		"--hold":                    "--hold",
 		"--if-missing":              "--if-missing",
+		"--lock-only":               "--lock-only",
 		"--map":                     "--map FROM=SOURCE",
 		"--mapping-file":            "--mapping-file PATH",
 		"--non-interactive":         "--non-interactive",
@@ -505,6 +523,16 @@ func TestSourceCensusRepositoryCorrections(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestArchiveCachePublicationDocs(t *testing.T) {
+	doc := readDocsFile(t, filepath.Join(docsRepositoryRoot(t), "docs", "dependencies.md"))
+	_, cache, _ := strings.Cut(doc, "## Verified package archive cache")
+	for _, claim := range []string{"automatic realization after `acr install` and `acr update`", "`acr uninstall` does not publish"} {
+		if !strings.Contains(cache, claim) {
+			t.Errorf("missing archive cache guidance %q", claim)
 		}
 	}
 }

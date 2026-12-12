@@ -128,12 +128,12 @@ func TestCLITesslExactMixedSourceJourney(t *testing.T) {
 	github.SeedRelease(gitPkg.fullName, gitPkg.tag, gitPkg.commit, gitPkg.archive)
 	project := newJourneyProject(t, github)
 	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: none\n", 0o644)
-	project.run(0, "install", gitPkg.source+"@"+gitPkg.tag)
-	preview := project.run(0, "install", tesslFixturePin, "--dry-run")
+	project.run(0, "install", gitPkg.source+"@"+gitPkg.tag, "--lock-only")
+	preview := project.run(0, "install", tesslFixturePin, "--dry-run", "--lock-only")
 	if !strings.Contains(preview.output(), "Would pin the observed public Tessl snapshot") {
 		t.Fatalf("missing human pin notice: %s", preview.output())
 	}
-	install := project.run(0, "install", tesslFixturePin, "--json")
+	install := project.run(0, "install", tesslFixturePin, "--json", "--lock-only")
 	for _, token := range []string{"tessl_snapshot_pin", "Pinned the observed public Tessl snapshot", "did not provide an authenticated content digest"} {
 		if !strings.Contains(install.output(), token) {
 			t.Fatalf("missing %q in install result: %s", token, install.output())
@@ -193,8 +193,8 @@ func TestCLITesslExactMixedSourceJourney(t *testing.T) {
 		project.assertUnchanged(before, "invalid Tessl state")
 		reverify2Put(t, project.root, draft.file, valid, 0o644)
 	}
-	project.run(0, "install", tesslFixturePin, "--if-missing")
-	project.run(0, "update", tesslFixtureSource)
+	project.run(0, "install", tesslFixturePin, "--if-missing", "--lock-only")
+	project.run(0, "update", tesslFixtureSource, "--lock-only")
 	project.run(0, "outdated")
 	project.run(0, "verify")
 	if len(registry.calls) != calls {
@@ -205,7 +205,7 @@ func TestCLITesslExactMixedSourceJourney(t *testing.T) {
 	files := tesslJourneyFiles()
 	slices.Reverse(files)
 	registry.seed(t, files)
-	project.run(0, "install", tesslFixturePin)
+	project.run(0, "install", tesslFixturePin, "--lock-only")
 	project.run(0, "check")
 	project.assertUnchanged(settled, "repacked Tessl snapshot")
 	replay.run(0, "realize")
@@ -413,7 +413,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	registry.pages[cursor] = strings.Replace(tesslStablePage(first+"+build.1", "2.9.0"), `"next":null`, `"next":"?page%5Bafter%5D=last"`, 1)
 	registry.pages["last"] = tesslStablePage(first)
 	registry.seedVersion(t, first)
-	project.run(0, "install", tesslFixtureSource)
+	project.run(0, "install", tesslFixtureSource, "--lock-only")
 	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != first || row.Kind != dependency.ResolutionVersion {
 		t.Fatalf("install did not lock the highest stable version: %+v", row)
 	}
@@ -431,8 +431,8 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	if got := project.run(0, "freshness", "run", "--policy", "outdated").output(); !strings.Contains(got, "acr update "+tesslFixtureSource) {
 		t.Fatalf("freshness did not recommend explicit update: %s", got)
 	}
-	project.run(0, "install")
-	project.run(0, "install", tesslFixtureSource, "--if-missing")
+	project.run(0, "install", "--lock-only")
+	project.run(0, "install", tesslFixtureSource, "--if-missing", "--lock-only")
 	if len(registry.calls) != calls+2 || !strings.HasPrefix(registry.calls[calls], "application/json ") || !strings.HasPrefix(registry.calls[calls+1], "application/json ") {
 		t.Fatalf("expected metadata only from outdated and no install requests: %v", registry.calls[calls:])
 	}
@@ -490,7 +490,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	project.run(cli.ExitUsage, "install", tesslFixtureSource+"@"+good, "--json")
 	registry.listingStatus = http.StatusServiceUnavailable
 	calls = len(registry.calls)
-	project.run(0, "install", tesslFixtureSource+"@"+good, "--hold")
+	project.run(0, "install", tesslFixtureSource+"@"+good, "--hold", "--lock-only")
 	if len(registry.calls) != calls+1 || registry.calls[calls] != "application/gzip "+tesslVersionURL+"/"+good+"/files" {
 		t.Fatalf("explicit hold must fetch only the exact rollback archive when listing returns 503: %v", registry.calls[calls:])
 	}
@@ -505,7 +505,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	}
 	registry.pages[""] = tesslStablePage(later)
 	project.run(0, "outdated")
-	if got := project.run(0, "update", tesslFixtureSource).output(); !strings.Contains(got, "acr resume "+tesslFixtureSource) {
+	if got := project.run(0, "update", tesslFixtureSource, "--lock-only").output(); !strings.Contains(got, "acr resume "+tesslFixtureSource) {
 		t.Fatalf("held update did not suggest resume: %s", got)
 	}
 	project.assertUnchanged(settled, "hold preserved despite newer stable release")
@@ -521,7 +521,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	project.run(0, "install", tesslFixturePin, "--pin")
 	settled = project.snapshot()
 	calls = len(registry.calls)
-	project.run(0, "update", tesslFixtureSource)
+	project.run(0, "update", tesslFixtureSource, "--lock-only")
 	project.run(0, "outdated")
 	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "1.2.3" || row.PackageVersion != row.Requested || row.Hold != nil || len(registry.calls) != calls {
 		t.Fatalf("permanent pin was not preserved: %+v, later calls %v", row, registry.calls[calls:])
