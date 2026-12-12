@@ -249,8 +249,8 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
-	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
-	occupied := nativeSkillDirectory(".claude", alpha.fullName, "advocate") + "/SKILL.md"
+	project.run(0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	occupied := ".cursor/hooks/acr-hook.py"
 	reverify2Put(t, project.root, occupied, "# Written by the operator\n", 0o644)
 
 	pin := alpha.source + "@" + alpha.commit
