@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -354,31 +353,18 @@ func settledState(state dependency.State) dependency.State {
 	return state
 }
 
-// coveredAgents is the sorted union of the agents agents.yaml selects and every
-// agent recorded in the ownership ledger. A coordinator-owned target belongs to
-// no agent adapter, so its entries are skipped: feeding "coordinator" to
-// selectAdapters would fail every uninstall on a shared-surface project.
+// coveredAgents includes configured agents and owners of existing outputs.
 func coveredAgents(state dependency.State) ([]string, error) {
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
 		return nil, err
 	}
-	covered := make(map[string]struct{}, len(state.Project.Agents))
-	for _, agentID := range state.Project.Agents {
-		covered[agentID] = struct{}{}
+	agents, shared := retainedOutputs(ledger)
+	agents = append(agents, state.Project.Agents...)
+	if shared && len(agents) == 0 {
+		// Coordinator-only skills need a real adapter to drive cleanup.
+		agents = append(agents, "antigravity")
 	}
-	for _, target := range ledger.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			continue
-		}
-		for _, entry := range target.Entries {
-			covered[entry.Adapter] = struct{}{}
-		}
-	}
-	agents := make([]string, 0, len(covered))
-	for agentID := range covered {
-		agents = append(agents, agentID)
-	}
-	sort.Strings(agents)
-	return agents, nil
+	slices.Sort(agents)
+	return slices.Compact(agents), nil
 }

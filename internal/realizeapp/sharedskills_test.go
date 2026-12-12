@@ -1148,3 +1148,41 @@ func TestSkillRemovalPreservesBytecodeInEnclosingGitRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallLockOnlySharedSkill(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, true, firstSource)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: first\ndescription: Help with testing\n---\n# First\n"), 0644)
+	initRepository(t, root)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	app := &Application{service: service}
+	if _, stderr, exit := runCLI(t, app, "realize", "--project", root); exit != 0 {
+		t.Fatal(stderr)
+	}
+	state, err = dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = nil
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, exit := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
+	if exit != 0 || !strings.Contains(stdout, "run 'acr realize --agent antigravity'") {
+		t.Fatalf("uninstall exit %d: %s %s", exit, stdout, stderr)
+	}
+	const skill = ".agents/skills/acr__example__first__skill0/SKILL.md"
+	readProjectFile(t, root, skill)
+	if _, stderr, exit := runCLI(t, app, "realize", "--agent", "antigravity", "--project", root); exit != 0 {
+		t.Fatal(stderr)
+	}
+	if _, err := os.Stat(filepath.Join(root, skill)); !os.IsNotExist(err) {
+		t.Fatalf("shared skill after cleanup: %v", err)
+	}
+}
