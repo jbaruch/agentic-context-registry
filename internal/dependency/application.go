@@ -119,9 +119,17 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 		// Without a write or an apply, no later claim checks the journal.
 		if !invocation.DryRun && !result.Changed && (invocation.LockOnly || len(result.proposed.Project.Agents) == 0) {
-			images, err := realize.RecoveryBeforeImages(invocation.ProjectDirectory, ProjectFilename, LockFilename)
+			root, err := openStateRoot(invocation.ProjectDirectory)
 			if err != nil {
 				return cli.Result{}, dependencyError(err)
+			}
+			defer root.Close()
+			images, committed, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
+			if err != nil {
+				return cli.Result{}, dependencyError(err)
+			}
+			if committed != nil {
+				return cli.Result{}, dependencyError(committed)
 			}
 			if len(images) != 0 {
 				return cli.Result{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: cli.CodePendingTransaction,
