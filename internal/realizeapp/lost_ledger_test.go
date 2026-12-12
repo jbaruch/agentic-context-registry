@@ -171,7 +171,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 					pkg.manifest.Artifacts.Hooks[0].Path = "hooks/session start.sh"
 					writeFixture(t, filepath.Join(pkg.root, "hooks/session start.sh"), []byte("#!/bin/sh\n"), 0755)
 				}
-				pkg.manifest.Artifacts.Hooks[0].Args = []string{"old-argument", "a ' quote", ""}
+				pkg.manifest.Artifacts.Hooks[0].Args = []string{"old-argument", "a ' quote", "", "cursor", "session-start", "foo"}
 				loader.packages[firstSource] = pkg
 				if err := dependency.WriteState(project, state); err != nil {
 					t.Fatal(err)

@@ -103,8 +103,10 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	if !ok {
 		return false, nil
 	}
-	// A diagnostic filename can contain the invocation before the real command.
-	if strings.Contains(oldRest, invocation) && strings.Contains(priorCommand, directory) {
+	// A diagnostic filename can precede the real invocation. Once the
+	// executable starts in this directory, repeated words can be arguments.
+	if !strings.HasPrefix(strings.TrimPrefix(oldRest, "'"), directory) &&
+		strings.Contains(oldPrefix, "ACR hook "+directory) && strings.Contains(oldRest, invocation) {
 		return false, fmt.Errorf("ambiguous hook invocation in %q; remove the stale entry, then run 'acr realize'", directory)
 	}
 	word := literalWord.FindString(oldRest)
