@@ -7,11 +7,10 @@ Thank you for helping build Agentic Context Registry. The project welcomes caref
 1. Search the [open issues](https://github.com/jbaruch/agentic-context-registry/issues) for existing work and dependencies.
 2. For a substantial change without an issue, open one before implementing it.
 3. If an issue is already assigned or has an active pull request, coordinate before starting competing work.
-4. Right after cloning, and before starting an agent session, realize the generated agent files:
+4. Right after cloning, and before starting an agent session, realize the generated agent files; `install` resolves the lock and realizes in one step:
 
    ```shell
    go run ./cmd/acr install
-   go run ./cmd/acr realize
    ```
 
    `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup. This repository ignores the lock on purpose, because `freshness: install` rewrites it at every session start; the [migration guide](docs/migration-guide.md)'s advice that consumers commit their lock still stands.
