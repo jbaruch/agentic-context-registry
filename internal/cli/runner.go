@@ -83,7 +83,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return ExitOperational
 	}
 	switch command {
-	case CommandInit, CommandInstall, CommandUpdate, CommandUninstall, CommandRealize, CommandMigrate:
+	case CommandInit, CommandInstall, CommandUpdate, CommandResume, CommandUninstall, CommandRealize, CommandMigrate:
 		if r.build.IsDevelopment() {
 			notice := Notice{
 				Code:    developmentBuildCode,
