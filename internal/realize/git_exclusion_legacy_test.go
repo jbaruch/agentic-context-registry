@@ -174,3 +174,35 @@ func TestLegacyScanChecksDistinctGitCaseVariant(t *testing.T) {
 		t.Fatalf(".GIT aliases metadata = %t, scan error = %v", alias, err)
 	}
 }
+
+func TestLegacyRetirementReportsUnavailableGuard(t *testing.T) {
+	skipWhenPermissionsDoNotBind(t)
+	dir := t.TempDir()
+	initGit(t, dir)
+	writeFile(t, dir, gitExcludePath, legacyGenerated)
+	marker := filepath.Join(dir, ".git")
+	if err := os.Chmod(marker, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(marker, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	layout, err := legacyWorktreeLayout(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := gitExclusionClaim{}
+	defer claim.close()
+	state := gitContext{layout: layout}
+	after, _, _, err := state.rewriteExclude([]byte(legacyGenerated), []string{"generated.txt"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = state.retireLegacyExclude(t.Context(), &claim, after, 0)
+	var unavailable *TransactionLockUnavailableError
+	if !errors.As(err, &unavailable) || readFile(t, dir, gitExcludePath) != legacyGenerated {
+		t.Fatalf("expected unavailable guard and no exclusion edit, got %v", err)
+	}
+}

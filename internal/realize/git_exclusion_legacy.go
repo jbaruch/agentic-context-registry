@@ -95,7 +95,11 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 	// Lock each physical worktree before looking for local journals.
 	for _, worktree := range worktrees {
 		if err := claim.guardWorktree(worktree.layout.project.path, true); err != nil {
-			return false, ctx.Err()
+			var busy *TransactionBusyError
+			if errors.As(err, &busy) {
+				return false, ctx.Err()
+			}
+			return false, err
 		}
 		if err := inspectWorktreeJournals(ctx, worktree.path, worktree.layout); err != nil {
 			return false, ctx.Err()
