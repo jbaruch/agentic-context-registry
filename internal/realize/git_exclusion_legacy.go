@@ -150,21 +150,34 @@ func (claim *gitExclusionClaim) guardJournal(project *os.Root) error {
 
 func (claim *gitExclusionClaim) guardWorktree(dir string, exclusive bool) error {
 	marker := filepath.Join(dir, ".git")
-	if claim.legacyLocks[marker] != nil {
+	info, err := namedTransactionLstat(marker)
+	if !exclusive && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	info, err := readGitMarker(marker)
-	if err != nil || info == nil && !exclusive {
+	if err != nil {
 		return err
 	}
-	lock, err := lockLegacyMarker(marker, exclusive)
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		if !exclusive {
+			return nil // Unsupported markers cannot participate in retirement.
+		}
+		return gitMetadata(gitVerifyOperation, gitMarker, gitInvalid, nil)
+	}
+	id, ok := gitWorktreeFileIdentity(info)
+	if !ok {
+		return gitMetadata(gitVerifyOperation, gitMarker, gitUnknown, nil)
+	}
+	if claim.legacyLocks[id] != nil {
+		return nil
+	}
+	lock, err := lockLegacyMarker(marker, info, exclusive)
 	if err != nil {
 		return transactionLockError(legacyExclusionClaimLabel, err)
 	}
 	if claim.legacyLocks == nil {
 		claim.legacyLocks = make(map[string]*os.File)
 	}
-	claim.legacyLocks[marker] = lock
+	claim.legacyLocks[id] = lock
 	return nil
 }
 
