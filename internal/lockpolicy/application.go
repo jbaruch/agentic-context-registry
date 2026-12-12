@@ -159,6 +159,9 @@ func write(projectDirectory string) (project dependency.Project, err error) {
 // line that decides it and left alone.
 func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool) ([]cli.Notice, error) {
 	worktree, err := git(ctx, projectDirectory, "rev-parse", "--is-inside-work-tree")
+	if contextErr := ctx.Err(); contextErr != nil {
+		return nil, contextErr
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 128 &&

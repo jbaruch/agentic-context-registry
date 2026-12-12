@@ -595,6 +595,23 @@ func TestGitDiscoveryFailureIsReported(t *testing.T) {
 	}
 }
 
+func TestGitDiscoveryCancellationIsReturned(t *testing.T) {
+	root := gitProject(t)
+	setPolicy(t, root, "install", false)
+	writeFile(t, root, IgnorePath, ignoreBlock)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		cancel()
+		return cli.Result{}, nil
+	})
+
+	result, err := NewApplication(inner).Execute(ctx, cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root})
+	if !errors.Is(err, context.Canceled) || len(result.Notices) != 0 {
+		t.Fatalf("Execute = %+v, %v, want a cancellation error", result, err)
+	}
+}
+
 func TestAgreeingIgnoreSymlinkIsRefused(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
