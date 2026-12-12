@@ -339,7 +339,7 @@ exit "$ACR_TEST_GIT_EXIT"
 					}
 				}
 				if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "git ls-files") ||
-					!strings.Contains(err.Error(), "core.fsmonitor") || !strings.Contains(err.Error(), "retry") {
+					!strings.Contains(err.Error(), "Git inspection") || !strings.Contains(err.Error(), "retry") {
 					t.Errorf("pipe stall error = %v, want actionable %v", err, wantErr)
 				}
 				var exitErr *exec.ExitError

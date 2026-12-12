@@ -282,7 +282,7 @@ Implicit discovery respects Git's ancestor ceilings and stops at a filesystem bo
 
 Recovery resolves the same `info/exclude` file when the project is opened through a directory symlink.
 
-Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. If inspection times out, check the worktree's `core.fsmonitor` setting and fix or disable a stalled helper before retrying.
+Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. ACR disables `core.fsmonitor` during inspection. If inspection times out, check for blocked reads of Git metadata or ignore files before retrying.
 
 ## Safe removal
 
