@@ -410,16 +410,17 @@ func TestLostLedgerRefusesSharedConfigAlias(t *testing.T) {
 	}
 }
 
-func TestLostLedgerRefusesUnmatchedCodexHandler(t *testing.T) {
+func TestLostLedgerRefusesUnmatchedHandler(t *testing.T) {
 	for _, tc := range []struct {
-		old, next string
-		event     manifest.HookEvent
+		agent, config, old, next string
+		event                    manifest.HookEvent
 	}{
-		{"a&b.sh", "renamed.sh", manifest.HookSessionStart},
-		{"old.ps1", "new.ps1", manifest.HookPreToolUse},
+		{"cursor", ".cursor/hooks.json", "before cursor session-start test.sh", "new.sh", manifest.HookSessionStart},
+		{"codex", ".codex/config.toml", "a&b.sh", "renamed.sh", manifest.HookSessionStart},
+		{"codex", ".codex/config.toml", "old.ps1", "new.ps1", manifest.HookPreToolUse},
 	} {
 		t.Run(tc.old, func(t *testing.T) {
-			project, loader, app := uninstallFixtureWithHooks(t, []string{"codex"}, firstSource)
+			project, loader, app := uninstallFixtureWithHooks(t, []string{tc.agent}, firstSource)
 			state := loadStateForRecovery(t, project)
 			state.Project.Freshness = "none"
 			pkg := loader.packages[firstSource]
@@ -441,13 +442,16 @@ func TestLostLedgerRefusesUnmatchedCodexHandler(t *testing.T) {
 					requireRealizedAndCurrent(t, app, project)
 				}
 			}
-			const config = ".codex/config.toml"
-			before := readProjectFile(t, project, config)
+			want := tc.old
+			if tc.agent == "cursor" {
+				want = "ambiguous hook invocation"
+			}
+			before := readProjectFile(t, project, tc.config)
 			_, stderr, code := runCLI(t, app, "realize", "--project", project)
-			if code != cli.ExitConflict || !strings.Contains(stderr, tc.old) || !strings.Contains(stderr, "remove the stale entry") || !strings.Contains(stderr, "acr realize") {
+			if code != cli.ExitConflict || !strings.Contains(stderr, want) || !strings.Contains(stderr, "remove the stale entry") || !strings.Contains(stderr, "acr realize") {
 				t.Fatalf("exit %d: %s", code, stderr)
 			}
-			if !bytes.Equal(before, readProjectFile(t, project, config)) {
+			if !bytes.Equal(before, readProjectFile(t, project, tc.config)) {
 				t.Fatal("changed config despite unmatched handler")
 			}
 		})
