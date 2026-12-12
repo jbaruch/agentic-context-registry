@@ -92,9 +92,7 @@ func (state gitContext) legacyCoverage(ctx context.Context, project *os.Root, cl
 	if !seen[state.layout.worktreeID] || !preservesOrder {
 		return false, nil
 	}
-	// The exclusion claim keeps ordinary realization and finalization
-	// writers out. Tracked mode takes a shared lock on the common directory
-	// for its local-only journal, so it cannot publish during retirement.
+	// Journal publishers without the exclusion claim take the shared lock.
 	claim.legacyLock, err = lockLegacyExclusion(project, state.layout, true)
 	if err != nil {
 		var busy *TransactionBusyError
