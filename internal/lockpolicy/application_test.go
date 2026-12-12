@@ -11,6 +11,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // gitProject is an empty Git checkout isolated from the machine's Git config.
@@ -408,6 +409,75 @@ func TestLockAlreadyIgnoredWithoutTheBlockNeedsNoNotice(t *testing.T) {
 	if !lockIgnored(t, root) {
 		t.Fatal("lock is not ignored")
 	}
+}
+
+// An interrupted realization that journaled .agents/.gitignore still has to
+// restore it. Writing the block first would leave bytes matching neither
+// journal image and strand every later recovery, so the write waits.
+func TestBlockWriteWaitsForARecoveryThatOwnsTheIgnoreFile(t *testing.T) {
+	const crashRoot, crashTarget = "ACR_LOCKPOLICY_CRASH_ROOT", "ACR_LOCKPOLICY_CRASH_TARGET"
+	const before, after = "# mine\n", "# mine\n# theirs\n"
+	if root := os.Getenv(crashRoot); root != "" {
+		err := realize.ApplyFileTransactionWithHooks(root, []realize.FileTransactionEdit{{
+			Path: os.Getenv(crashTarget), Operation: "splice", Before: []byte(before), After: []byte(after), BeforeMode: 0o644, AfterMode: 0o644,
+		}}, nil, realize.FileTransactionHooks{AfterEdit: func(int, realize.FileTransactionEdit) error {
+			os.Exit(85)
+			return nil
+		}})
+		t.Fatalf("writer returned instead of crashing: %v", err)
+	}
+	crash := func(t *testing.T, root, target string) {
+		t.Helper()
+		writeFile(t, root, target, before)
+		child := exec.Command(os.Args[0], "-test.run=^TestBlockWriteWaitsForARecoveryThatOwnsTheIgnoreFile$")
+		child.Env = append(os.Environ(), crashRoot+"="+root, crashTarget+"="+target)
+		output, err := child.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 85 {
+			t.Fatalf("interrupted writer: %v\n%s", err, output)
+		}
+	}
+	initTo := func(root, policy string) error {
+		inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+			setPolicy(t, root, policy, false)
+			return cli.Result{}, nil
+		})
+		_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root})
+		return err
+	}
+	t.Run("journal owns the ignore file", func(t *testing.T) {
+		root := gitProject(t)
+		setPolicy(t, root, "install", false)
+		crash(t, root, IgnorePath)
+		err := initTo(root, "none")
+		var conflict *realize.RecoveryConflictError
+		if !errors.As(err, &conflict) || !strings.Contains(err.Error(), IgnorePath) {
+			t.Fatalf("error = %v, want a recovery conflict naming %s", err, IgnorePath)
+		}
+		if got := readFile(t, root, IgnorePath); got != after {
+			t.Fatalf("%s = %q, want the interrupted bytes %q left alone", IgnorePath, got, after)
+		}
+		if err := realize.RecoverTransactions(context.Background(), root); err != nil {
+			t.Fatalf("recovery after the refused write: %v", err)
+		}
+		if err := initTo(root, "none"); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, root, IgnorePath); got != before+commitBlock {
+			t.Fatalf("%s = %q, want %q after recovery", IgnorePath, got, before+commitBlock)
+		}
+	})
+	t.Run("journal owns another file", func(t *testing.T) {
+		root := gitProject(t)
+		setPolicy(t, root, "install", false)
+		crash(t, root, ".cursor/rules/generated.mdc")
+		if err := initTo(root, "none"); err != nil {
+			t.Fatalf("a disjoint journal blocked the block write: %v", err)
+		}
+		if got := readFile(t, root, IgnorePath); got != commitBlock {
+			t.Fatalf("%s = %q, want %q", IgnorePath, got, commitBlock)
+		}
+	})
 }
 
 func TestProjectOutsideGitGetsTheRuleAndNoNotices(t *testing.T) {

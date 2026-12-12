@@ -105,9 +105,10 @@ func Apply(ctx context.Context, projectDirectory string) ([]cli.Notice, error) {
 	return conflicts(ctx, projectDirectory, project.Freshness, ignores(project))
 }
 
-// write takes the setup claim that also covers this file, so it never
-// overwrites an ignore file an interrupted realization still has to restore,
-// and never recovers that realization as a side effect. It decides from the
+// write takes the setup claim and names this file as one it writes, so it
+// never overwrites an ignore file an interrupted realization still has to
+// restore, and never recovers that realization as a side effect. A journal
+// that restores only other paths, such as the Git exclusion file, is disjoint. It decides from the
 // policy as stored under that claim, because a concurrent init may have
 // changed it since the command finished. A file that already states the
 // decision is left alone without a claim, so an unchanged init still works
@@ -120,7 +121,7 @@ func write(projectDirectory string) (project dependency.Project, err error) {
 	if blockAgrees(projectDirectory, ignores(state.Project)) {
 		return state.Project, nil
 	}
-	root, release, err := realize.ClaimSetupMutation(projectDirectory, false)
+	root, release, err := realize.ClaimSetupMutation(projectDirectory, false, IgnorePath)
 	if err != nil {
 		return project, err
 	}
