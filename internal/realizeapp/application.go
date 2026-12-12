@@ -137,22 +137,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // names the plain 'acr realize' that finishes it.
 func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	result, err := application.fallback.Execute(ctx, invocation)
-	if err != nil {
+	if err != nil || invocation.LockOnly {
 		return result, err
-	}
-	if invocation.LockOnly {
-		if !invocation.DryRun {
-			// Unchanged state can still be unrealized, so the follow-up stays.
-			result.Message = strings.Replace(result.Message, dependency.StateCurrent+".", dependency.StateCurrent+dependency.RealizeFollowUp, 1)
-		}
-		return result, nil
 	}
 	change, _ := result.Value.(dependency.ChangeResult)
 	state, ok := change.Proposed()
 	if !ok {
 		return result, nil
 	}
-	result.Message = strings.Replace(result.Message, dependency.RealizeFollowUp, ".", 1)
 	if len(state.Project.Agents) == 0 {
 		outcome := "nothing was realized"
 		if invocation.DryRun {

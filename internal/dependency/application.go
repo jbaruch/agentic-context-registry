@@ -93,7 +93,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message})
 			}
 		}
-		return cli.Result{Message: changeMessage("install", result, invocation.DryRun), Value: result, Notices: notices}, nil
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandList:
 		statuses, err := application.service.List(invocation.ProjectDirectory)
 		if err != nil {
@@ -117,13 +117,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage("update", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage("resume", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
@@ -363,26 +363,27 @@ func outdatedMessage(report OutdatedReport) string {
 }
 
 // RealizeFollowUp ends the message of a command that wrote dependency state
-// without realizing it. A caller that realizes in the same command replaces it.
+// without realizing it.
 const RealizeFollowUp = "; run 'acr realize' to materialize locked artifacts."
 
-// StateCurrent opens the message of a command that left dependency state as
-// it was.
-const StateCurrent = "Dependency state is already current"
-
-func changeMessage(command string, result ChangeResult, dryRun bool) string {
-	message := StateCurrent + "."
-	switch {
-	case result.Changed && dryRun:
-		message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s.", command, ProjectFilename, LockFilename)
-	case result.Changed:
-		message = fmt.Sprintf("Dependency state updated in %s and %s%s", ProjectFilename, LockFilename, RealizeFollowUp)
+func changeMessage(invocation cli.Invocation, result ChangeResult) string {
+	message := "Dependency state is already current"
+	if result.Changed {
+		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
+		if invocation.DryRun {
+			message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
+		}
+	}
+	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
+		message += RealizeFollowUp
+	} else {
+		message += "."
 	}
 	for _, version := range result.Versions {
 		message += "\n" + versionLine(version)
 	}
 	if len(result.Resumed) != 0 {
-		if dryRun {
+		if invocation.DryRun {
 			message += fmt.Sprintf("\nWould resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", "))
 		} else {
 			message += fmt.Sprintf("\nResumed latest for %s; its rollback barrier is retired.", strings.Join(result.Resumed, ", "))
