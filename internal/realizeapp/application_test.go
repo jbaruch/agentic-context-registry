@@ -592,7 +592,7 @@ func TestApplicationDryRunAndConflictExitContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-	target := filepath.Join(projectRoot, ".cursor", "rules", "acr__example__all-agents__guidance.mdc")
+	target := filepath.Join(projectRoot, ".cursor", "hooks", "acr-hook.py")
 
 	stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--dry-run", "--json")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"ledgerChanged":true`) {

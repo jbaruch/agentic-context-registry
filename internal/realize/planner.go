@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 )
 
 // Planner produces a deterministic, precondition-bound realization plan.
@@ -174,6 +178,17 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 				planner.planRemoval(&plan, previous, intent, snapshot, gitState.tracked[targetPath], unmodified)
 			}
 		case ActionEnsure:
+			if !owned && snapshot.exists && (intent.Ownership == OwnershipGenerated ||
+				slices.ContainsFunc(intent.Entries, func(e Entry) bool { return e.ArtifactKind == ArtifactStructuredEntry })) {
+				exact, err := exactTargetSpelling(ctx, projectRoot, targetPath)
+				if err != nil {
+					return Plan{}, err
+				}
+				if !exact {
+					plan.addConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling; move the conflicting file before running 'acr realize'")
+					continue
+				}
+			}
 			planner.planEnsure(&plan, previous, owned, intent, snapshot, unmodified)
 		default:
 			return Plan{}, fmt.Errorf("intent for %q has unsupported action %q", targetPath, action)
@@ -198,6 +213,47 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	return plan, nil
 }
 
+// A case-insensitive lookup can find a project file outside the exact
+// namespace. Check every component before adopting even identical bytes.
+func exactTargetSpelling(ctx context.Context, root *os.Root, target string) (bool, error) {
+	dir := "."
+	for part := range strings.SplitSeq(target, "/") {
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			return false, fmt.Errorf("check spelling of %q: %w", target, err)
+		}
+		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == part }) {
+			return false, nil
+		}
+		dir = path.Join(dir, part)
+	}
+	// Git can check out an indexed alias into an existing, correctly named directory.
+	tracked, err := TrackedPathAliases(ctx, root, target)
+	if err != nil {
+		return false, err
+	}
+	for indexed := range tracked {
+		if indexed == target {
+			continue
+		}
+		alias, err := root.Lstat(indexed)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("inspect tracked alias %q: %w", indexed, err)
+		}
+		info, err := root.Lstat(target)
+		if err != nil {
+			return false, fmt.Errorf("check spelling of %q: %w", target, err)
+		}
+		if os.SameFile(info, alias) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, intent Intent, snapshot fileSnapshot, unmodified bool) {
 	if len(intent.Content) > maxTargetBytes {
 		plan.addConflict(intent.Path, ownershipBefore(owned, previous), fmt.Sprintf("rendered target exceeds %d MiB", maxTargetBytes>>20))
@@ -213,10 +269,9 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 			mode = uint32(snapshot.mode.Perm())
 		}
 	}
-	// An unowned file that already holds exactly a generated-only output is a
-	// generated file whose ledger was lost, such as by a pull that removed a
-	// tracked registry lock. Owning it replaces nothing, so it is adopted.
-	adopted := !owned && snapshot.exists && intent.Ownership == OwnershipGenerated && snapshot.hash == contentHash(intent.Content)
+	// The coordinator constructs shared skill paths directly. Other proofs
+	// are bound to the exact snapshot the compiler inspected.
+	recoverable := intent.RecoverGenerated && (intent.Owner == OwnerCoordinator || intent.ObservedHash == snapshot.hash)
 	next := Target{
 		Path: intent.Path, Owner: intent.Owner, Mode: mode, Ownership: intent.Ownership,
 		OutputHash: contentHash(intent.Content), Entries: append([]Entry(nil), intent.Entries...),
@@ -246,10 +301,10 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		return
 	}
 
-	if adopted {
+	if !owned && next.Ownership == OwnershipGenerated && (snapshot.hash == next.OutputHash || recoverable) {
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, next)
-		if uint32(snapshot.mode.Perm()) != next.Mode {
-			plan.Operations = append(plan.Operations, mutation(OperationUpdate, previous, false, snapshot, next, intent.Content, "restore the mode of an adopted generated output"))
+		if snapshot.hash != next.OutputHash || uint32(snapshot.mode.Perm()) != next.Mode {
+			plan.Operations = append(plan.Operations, mutation(OperationUpdate, previous, false, snapshot, next, intent.Content, "restore an adopted generated output"))
 		}
 		return
 	}

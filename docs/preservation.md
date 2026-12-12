@@ -4,16 +4,16 @@
 
 ## Classification
 
-Classification uses the observed bytes and the ownership ledger, never a filename:
+Shared compilation uses the observed bytes, the ownership ledger and validated contributions.
 
 - A missing target containing only desired managed regions is `generated-only`.
 - A ledger-proven generated target remains `generated-only` while its managed regions are intact and exhaustive.
 - Intact generated output that gains an unowned byte or structural entry is promoted to `shared`.
-- Existing nonempty content without a ledger is `shared` immediately.
+- Existing nonempty content without a ledger starts as `shared`. [Recovery](realization.md#adopting-output-after-a-lost-ledger) can establish generated ownership for a complete set of managed blocks or a config consisting entirely of recognized handlers.
 - Existing zero-byte targets fail closed; they cannot produce a non-vacuous preservation proof.
 - Shared ownership is sticky. Explicit demotion succeeds only when no unmanaged bytes or entries remain.
 
-Force mode does not change these rules. It cannot adopt marker text no current insertion claims, absorb an existing config entry that holds another value, ignore a damaged managed hash, or replace unmanaged content.
+Force mode does not change these rules. It cannot adopt marker text no current insertion claims, ignore a damaged managed hash, or replace unmanaged content.
 
 ## Markdown blocks
 
@@ -59,7 +59,9 @@ A structured managed hash binds a domain separator, format, decoded container pa
 
 A desired entry with no ledger entry is adopted when exactly one unowned entry sits in the container the run writes to and already holds the value the run writes. This is how another checkout realizes a committed `.claude/settings.json`, `.codex/config.toml`, or `.cursor/hooks.json`: the ledger lives in an uncommitted `.agents/registry.lock`, so a fresh clone or linked worktree has none. Adoption uses the managed-hash matcher above, so a re-indented JSON entry is adopted in its layout and a Codex hook is matched as the array tables ACR renders. The file's bytes do not change; only the ledger gains the entry.
 
-Unlike a Markdown block, a config entry carries no marker naming its owner, so its place and value are its only identity. An entry holding any other value stays unmanaged content. A field in the way conflicts. An array element is kept, and the run adds its own element beside it; when both elements run the same hook command, the adapter's validation refuses the result. A committed entry from an older release is therefore not rewritten: realize in a checkout that has the ledger and commit the result. Two unowned entries that both equal the value the run writes are ambiguous and conflict as `duplicate_config_entry`.
+When the target has no ledger record, ACR also recognizes a hook by its native command in the same event and container. The executable must point into the exact `acr__` hook directory for the adapter, package and hook ID. ACR can update the executable name and literal arguments. The surrounding handler and translator wrapper must match. For paired Codex commands the encoded Windows arguments and executable must agree with the POSIX invocation. A path mentioned in a shell command, an extra handler, or an added project field grants no ownership. Multiple matches conflict as `duplicate_config_entry`.
+
+Other differing entries stay unmanaged. An occupied field conflicts. ACR retains an unrelated array element beside the new one. Adapter validation can refuse conflicting handlers.
 
 The TOML dependency is pinned to v2.4.3. Weekly Go module Renovate updates are the renewal mechanism; position and merge contract tests protect upgrades.
 

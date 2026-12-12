@@ -68,12 +68,13 @@ func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 				}
 				content := RebasePackageFileReferences(file, references)
 				intents = append(intents, realize.Intent{
-					Action:    realize.ActionEnsure,
-					Path:      target,
-					Owner:     realize.OwnerCoordinator,
-					Content:   content,
-					Mode:      uint32(mode),
-					Ownership: realize.OwnershipGenerated,
+					Action:           realize.ActionEnsure,
+					RecoverGenerated: true,
+					Path:             target,
+					Owner:            realize.OwnerCoordinator,
+					Content:          content,
+					Mode:             uint32(mode),
+					Ownership:        realize.OwnershipGenerated,
 					Entries: []realize.Entry{{
 						Source: pkg.Source, ArtifactID: skill.ID, ArtifactKind: realize.ArtifactFile,
 						SourcePath: file.Path, Adapter: SharedSkillsAdapter, AdapterVersion: SharedSkillsVersion,
