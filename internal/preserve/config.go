@@ -108,6 +108,11 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
+	if len(request.Desired) != 0 && whollyGenerated(request.Target, func(missing adapter.SharedTarget) (adapter.SharedCompilation, error) {
+		return compileConfig(adapter.ConfigCompileRequest{Target: missing, Format: request.Format, Desired: request.Desired})
+	}) {
+		ownership = realize.OwnershipGenerated
+	}
 	proofFragments := unmanaged
 	if ownership == realize.OwnershipGenerated {
 		proofFragments = nil

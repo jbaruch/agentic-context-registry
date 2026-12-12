@@ -2057,13 +2057,17 @@ func TestPlannerAdoptsUnownedOutputAlreadyHoldingRenderedBytes(t *testing.T) {
 		}
 	})
 
-	t.Run("shared compilation with nothing unmanaged", func(t *testing.T) {
+	t.Run("shared intent without preserved content still conflicts", func(t *testing.T) {
 		t.Parallel()
+		root := t.TempDir()
+		writeFile(t, root, "rules.md", "managed\n")
 		intent := testIntent("rules.md", "managed\n", OwnershipShared)
 		intent.ManagedIntact, intent.ObservedHash = true, contentHash([]byte("managed\n"))
-		if plan := adopt(t, 0o644, intent); len(plan.Operations) != 0 {
-			t.Fatalf("operations = %#v, want none", plan.Operations)
+		plan, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: 1}, []Intent{intent})
+		if err != nil {
+			t.Fatal(err)
 		}
+		assertConflict(t, plan, "existing unmanaged target requires a shared merge")
 	})
 
 	t.Run("mode is restored", func(t *testing.T) {

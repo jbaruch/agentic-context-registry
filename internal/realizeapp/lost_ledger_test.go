@@ -66,6 +66,26 @@ func TestRealizeRecoversCheckoutThatLostItsLedger(t *testing.T) {
 		}
 	})
 
+	t.Run("leftover config gained a project setting", func(t *testing.T) {
+		t.Parallel()
+		const config = ".codex/config.toml"
+		project, state, application, _ := realized(t)
+		edited := append([]byte("notify = []\n"), readFile(t, filepath.Join(project, filepath.FromSlash(config)))...)
+		writeFixture(t, filepath.Join(project, filepath.FromSlash(config)), edited, 0o644)
+		if err := dependency.WriteState(project, state); err != nil {
+			t.Fatal(err)
+		}
+		// An empty array yields no preservation fragment, so the file can be
+		// neither adopted as generated-only nor merged as shared.
+		stdout, stderr, code := runCLI(t, application, "realize", "--project", project)
+		if code != cli.ExitConflict || !strings.Contains(stderr, config) {
+			t.Fatalf("realize exit = %d, stdout = %q, stderr = %q; want a refusal naming %s", code, stdout, stderr, config)
+		}
+		if got := readFile(t, filepath.Join(project, filepath.FromSlash(config))); !bytes.Equal(got, edited) {
+			t.Fatalf("refused realize changed %s: %q", config, got)
+		}
+	})
+
 	t.Run("leftover file differs from the output", func(t *testing.T) {
 		t.Parallel()
 		project, state, application, _ := realized(t)

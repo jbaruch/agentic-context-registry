@@ -661,3 +661,34 @@ func TestConfigAdoptionLeavesOtherValuesUnmanaged(t *testing.T) {
 		}
 	})
 }
+
+// The preservation proof lists no fragment for an unowned empty TOML array, so
+// whole-target adoption must not rest on the proof being empty.
+func TestConfigWholeTargetAdoptionRequiresTheExactRender(t *testing.T) {
+	t.Parallel()
+	entry := testConfigEntry(adapter.ConfigTOML, []string{"hooks", "SessionStart"}, adapter.ConfigElement, "owner-key", `{ hooks = [{ type = "command", command = "echo ready", timeout = 600 }] }`)
+	entry.Representation = adapter.ConfigEntryTOMLHookTables
+	rendered := string(compileMissingConfig(t, adapter.ConfigTOML, entry).Candidate.Content)
+	for _, test := range []struct {
+		name, content string
+		want          realize.Ownership
+	}{
+		{name: "only what ACR renders", content: rendered, want: realize.OwnershipGenerated},
+		{name: "project empty array beside it", content: "notify = []\n" + rendered, want: realize.OwnershipShared},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			observed := observedFile("settings.toml", []byte(test.content))
+			compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+				Target: adapter.SharedTarget{Path: "settings.toml", Observed: &observed}, Format: adapter.ConfigTOML,
+				Desired: []adapter.ConfigEntry{entry},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compiled.Candidate.Ownership != test.want || string(compiled.Candidate.Content) != test.content {
+				t.Fatalf("ownership = %s, content = %q; want %s and unchanged bytes", compiled.Candidate.Ownership, compiled.Candidate.Content, test.want)
+			}
+		})
+	}
+}
