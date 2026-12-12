@@ -409,6 +409,10 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
+	} else if !dryRun {
+		if err := checkClaimedState(project, beforeFiles); err != nil {
+			return ChangeResult{}, err
+		}
 	}
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins, proposed: &state}, nil
 }

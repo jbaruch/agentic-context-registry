@@ -178,6 +178,7 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 		{name: "dry-run", interrupt: true, editGuidance: true},
 		{name: "settled-no-change"},
 		{name: "interrupted-no-change", interrupt: true},
+		{name: "interrupted-update", interrupt: true},
 		{name: "interrupted-no-change-cli", interrupt: true},
 		{name: "explicit-repair", interrupt: true, editGuidance: true},
 	} {
@@ -242,6 +243,8 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 				e = AuthorizeLocalRecovery(p)
 			case "reconcile", "dry-run", "settled-no-change", "interrupted-no-change":
 				result, e = svc.Reconcile(ctx, p, tc.name == "dry-run")
+			case "interrupted-update":
+				result, e = svc.Update(ctx, p, "", false)
 			case "interrupted-no-change-cli":
 				out, e = exec.Command(review6Binary, "install", "--json", "--project", p).Output()
 			case "explicit-repair":
@@ -283,13 +286,13 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 				if e != nil || result.Changed || !reflect.DeepEqual(result.Dependencies, committed) {
 					t.Fatalf("settled reconcile = %+v, %v; want unchanged with committed rows %+v", result, e, committed)
 				}
-			case "interrupted-no-change":
+			case "interrupted-no-change", "interrupted-update":
 				var conflict *realize.RecoveryConflictError
 				if !errors.As(e, &conflict) || !strings.Contains(e.Error(), ProjectFilename) || !strings.Contains(e.Error(), journal) {
 					t.Fatalf("expected recovery conflict naming %s and %s, got %v", ProjectFilename, journal, e)
 				}
 				if !reflect.DeepEqual(result, ChangeResult{}) {
-					t.Fatalf("interrupted reconcile returned %+v, want zero ChangeResult", result)
+					t.Fatalf("interrupted command returned %+v, want zero ChangeResult", result)
 				}
 			case "interrupted-no-change-cli":
 				var exit *exec.ExitError
