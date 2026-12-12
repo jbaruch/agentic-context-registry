@@ -375,6 +375,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 	grokTrees := visible.GrokSkillTrees()
+	// A shared-only ledger can be reconciled by the coordinator alone.
+	if len(agentIDs) == 0 {
+		owners, shared := retainedOutputs(committed)
+		if !shared || len(owners) != 0 {
+			return Result{}, errNoAgentsSelected
+		}
+	}
 	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, grokTrees)
 	if err != nil {
 		return Result{}, err
@@ -612,11 +619,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		// Coordinator-only cleanup already has ownership for surviving skills.
-		sharedOnly := len(state.Project.Agents) == 0 && len(agentIDs) == 1 && len(committed.Targets) > 0 && !slices.ContainsFunc(committed.Targets, func(target realize.Target) bool {
-			return target.Owner != realize.OwnerCoordinator
-		})
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity && !sharedOnly); err != nil {
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
 			return Result{}, err
 		}
 	}
@@ -958,9 +961,6 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 var errNoAgentsSelected = fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
 
 func selectAdapters(agentIDs []string, sharedSkills bool, grokTrees []string) ([]adapter.Adapter, []string, error) {
-	if len(agentIDs) == 0 {
-		return nil, nil, errNoAgentsSelected
-	}
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1033,16 +1033,20 @@ func changeCount(plan realize.Plan) int {
 }
 
 func realizationMessage(mode realize.Mode, result Result) string {
+	selection := strings.Join(result.Agents, ", ")
+	if selection == "" {
+		selection = "shared skills"
+	}
 	changes := changeCount(result.Plan)
 	switch mode {
 	case realize.ModeDryRun:
-		return fmt.Sprintf("Realization would apply %d change(s) for %s.", changes, strings.Join(result.Agents, ", "))
+		return fmt.Sprintf("Realization would apply %d change(s) for %s.", changes, selection)
 	case realize.ModeCheck:
-		return fmt.Sprintf("Realization is current for %s.", strings.Join(result.Agents, ", "))
+		return fmt.Sprintf("Realization is current for %s.", selection)
 	default:
 		if changes == 0 {
-			return fmt.Sprintf("Realization is already current for %s.", strings.Join(result.Agents, ", "))
+			return fmt.Sprintf("Realization is already current for %s.", selection)
 		}
-		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, strings.Join(result.Agents, ", "))
+		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, selection)
 	}
 }

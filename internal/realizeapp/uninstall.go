@@ -183,8 +183,8 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		if err != nil {
 			return false, err
 		}
-		agents, err := coveredAgents(state)
-		if err != nil || len(agents) == 0 {
+		agents, shared, err := coveredAgents(state)
+		if err != nil || len(agents) == 0 && !shared {
 			return false, err
 		}
 	}
@@ -206,7 +206,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, err := coveredAgents(state)
+	agents, shared, err := coveredAgents(state)
 	if err != nil {
 		return UninstallResult{}, err
 	}
@@ -218,7 +218,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
-	if len(agents) == 0 {
+	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
 		if dryRun {
@@ -357,17 +357,13 @@ func settledState(state dependency.State) dependency.State {
 }
 
 // coveredAgents includes configured agents and owners of existing outputs.
-func coveredAgents(state dependency.State) ([]string, error) {
+func coveredAgents(state dependency.State) ([]string, bool, error) {
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	agents, shared := retainedOutputs(ledger)
 	agents = append(agents, state.Project.Agents...)
-	if shared && len(agents) == 0 {
-		// Coordinator-only skills need a real adapter to drive cleanup.
-		agents = append(agents, "antigravity")
-	}
 	slices.Sort(agents)
-	return slices.Compact(agents), nil
+	return slices.Compact(agents), shared, nil
 }
