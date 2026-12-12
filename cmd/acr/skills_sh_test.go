@@ -377,7 +377,7 @@ func TestSkillsSHFreshnessUnmanagedDestination(t *testing.T) {
 		name, path string
 		directory  bool
 	}{
-		{"unmanaged skill", target, false},
+		{"reserved skill", target, false},
 		{"directory at skill", target, true},
 		{"file at parent", parent, false},
 	} {
@@ -397,6 +397,14 @@ func TestSkillsSHFreshnessUnmanagedDestination(t *testing.T) {
 			before := snapshotProjectTree(t, root)
 			f.tip = strings.Repeat("b", 40)
 
+			if tc.path == target && !tc.directory {
+				// The selected skill has an exact reserved destination. Without
+				// a ledger, a stale regular file there is recoverable.
+				run(0, "freshness", "run", "--policy", "install", "--json")
+				ffaAssertFile(t, root, target, "---\nname: advocate\ndescription: Selected skill fixture\n---\n"+f.tip+"\n", 0644)
+				run(0, "check")
+				return
+			}
 			output := run(4, "freshness", "run", "--policy", "install", "--json")
 			command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
 			for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
