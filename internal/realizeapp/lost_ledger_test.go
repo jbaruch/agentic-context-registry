@@ -110,7 +110,7 @@ func TestRealizeRecoversCheckoutThatLostItsLedger(t *testing.T) {
 // The second package sorts before the first by Claude block ID but after
 // it by Codex block ID. Incremental realization appends it to both hosts.
 func TestLostLedgerIncrementalRuleHosts(t *testing.T) {
-	project, _, app := uninstallFixture(t, []string{"claude-code", "codex"}, firstSource, secondSource)
+	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource, secondSource)
 	state := loadStateForRecovery(t, project)
 	state.Project.Freshness = "none"
 	first := state
@@ -167,6 +167,10 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				if tc.agent == "grok" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 					t.Skip("Grok native hooks require Linux or macOS")
 				}
+				if leaf == "renamed.sh" {
+					pkg.manifest.Artifacts.Hooks[0].Path = "hooks/session start.sh"
+					writeFixture(t, filepath.Join(pkg.root, "hooks/session start.sh"), []byte("#!/bin/sh\n"), 0755)
+				}
 				pkg.manifest.Artifacts.Hooks[0].Args = []string{"old-argument", "a ' quote", ""}
 				loader.packages[firstSource] = pkg
 				if err := dependency.WriteState(project, state); err != nil {
@@ -197,7 +201,6 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 			})
 		}
 	}
-
 }
 
 func TestLostLedgerPreservesProjectContent(t *testing.T) {
@@ -259,5 +262,59 @@ func TestLostLedgerRefusesAmbiguousHook(t *testing.T) {
 	}
 	if !bytes.Equal(readProjectFile(t, project, name), content) {
 		t.Fatal("changed ambiguous config")
+	}
+}
+
+func TestLostLedgerWindowsHook(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"codex"}, firstSource)
+	state := loadStateForRecovery(t, project)
+	state.Project.Freshness = "none"
+	pkg := loader.packages[firstSource]
+	pkg.manifest.SchemaVersion = 2
+	pkg.manifest.OS = []string{"linux", "darwin", "windows"}
+	for _, version := range []string{"old", "new"} {
+		hook := &pkg.manifest.Artifacts.Hooks[0]
+		hook.Event = manifest.HookPreToolUse
+		hook.Path = "hooks/" + version + ".ps1"
+		hook.Args = []string{version, "two words"}
+		writeFixture(t, filepath.Join(pkg.root, hook.Path), []byte("exit 0\n"), 0755)
+		loader.packages[firstSource] = pkg
+		if err := dependency.WriteState(project, state); err != nil {
+			t.Fatal(err)
+		}
+		requireRealizedAndCurrent(t, app, project)
+	}
+	const config = ".codex/config.toml"
+	got := string(readProjectFile(t, project, config))
+	if strings.Count(got, "command_windows = ") != 1 || strings.Contains(got, "old.ps1") || !strings.Contains(got, "new.ps1") {
+		t.Fatal("expected one current pair of commands")
+	}
+	requireLedgerOwnership(t, project, config, realize.OwnershipGenerated)
+	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(project, config)); !os.IsNotExist(err) {
+		t.Fatalf("config after uninstall: %v", err)
+	}
+}
+
+func TestLostLedgerAddedHook(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource)
+	state := loadStateForRecovery(t, project)
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	requireRealizedAndCurrent(t, app, project)
+	pkg := loader.packages[firstSource]
+	pkg.manifest.Artifacts.Hooks = append(pkg.manifest.Artifacts.Hooks, manifest.HookArtifact{ID: "finish", Path: "hooks/finish.sh", Event: manifest.HookStop})
+	writeFixture(t, filepath.Join(pkg.root, "hooks/finish.sh"), []byte("#!/bin/sh\n"), 0755)
+	loader.packages[firstSource] = pkg
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	requireRealizedAndCurrent(t, app, project)
+	for _, config := range []string{".claude/settings.json", ".codex/config.toml"} {
+		requireLedgerOwnership(t, project, config, realize.OwnershipGenerated)
 	}
 }
