@@ -186,21 +186,43 @@ func TestPolicyChangeFlipsTheRuleAndKeepsUserLines(t *testing.T) {
 	}
 }
 
-func TestAgreeingBlockIsLeftAloneAndDisagreeingOneConverges(t *testing.T) {
+func TestUnchangedPolicyLeavesTheFileToInit(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
-	// A first install that failed after storing the policy left no block; the
-	// successful retry changes no policy but must still create it.
-	execute(t, root, cli.CommandInstall, "install")
-	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
-		t.Fatalf("retry with a stored policy and no block: %q, want %q", got, ignoreBlock)
-	}
-	writeFile(t, root, IgnorePath, "notes/\n"+ignoreBlock)
-	for _, command := range []cli.Command{cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall, cli.CommandInit} {
+	for _, command := range []cli.Command{cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall} {
 		assertNoNotices(t, execute(t, root, command, "install"))
 	}
-	if got := readFile(t, root, IgnorePath); got != "notes/\n"+ignoreBlock {
-		t.Fatalf("an agreeing block was rewritten: %q", got)
+	if got := readFile(t, root, IgnorePath); got != "" {
+		t.Fatalf("a command that changed no policy wrote %s: %q", IgnorePath, got)
+	}
+	// An existing project adopts the rule by running init again, and an
+	// agreeing block is not rewritten.
+	execute(t, root, cli.CommandInit, "")
+	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
+		t.Fatalf("init on an existing project: %q, want %q", got, ignoreBlock)
+	}
+}
+
+// A first install stores its policy before it resolves the dependency. When
+// that fails, the rule is still applied, and the command's error is kept.
+func TestFailedFirstInstallStillAppliesTheStoredPolicy(t *testing.T) {
+	root := gitProject(t)
+	failure := errors.New("cannot resolve the dependency")
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		setPolicy(t, root, "install", false)
+		return cli.Result{}, failure
+	})
+	_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root})
+	if !errors.Is(err, failure) {
+		t.Fatalf("error = %v, want the command's own failure", err)
+	}
+	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
+		t.Fatalf("%s = %q, want %q after the failed install", IgnorePath, got, ignoreBlock)
+	}
+	// The retry changes no policy and must leave the converged file alone.
+	assertNoNotices(t, execute(t, root, cli.CommandInstall, "install"))
+	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
+		t.Fatalf("retry rewrote %s: %q", IgnorePath, got)
 	}
 }
 
@@ -234,7 +256,7 @@ func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
 		err        error
 	}{
 		"dry run":             {invocation: cli.Invocation{Command: cli.CommandInit, DryRun: true}},
-		"failed command":      {invocation: cli.Invocation{Command: cli.CommandInit}, policy: "install", err: failure},
+		"failed command":      {invocation: cli.Invocation{Command: cli.CommandInit}, err: failure},
 		"unconfigured":        {invocation: cli.Invocation{Command: cli.CommandInit}},
 		"other command":       {invocation: cli.Invocation{Command: cli.CommandCheck}},
 		"producer conversion": {invocation: cli.Invocation{Command: cli.CommandMigrate, Subcommand: "tessl-plugin"}, policy: "install"},
