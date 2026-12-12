@@ -89,3 +89,25 @@ func TestRealizationRejectsConcurrentDependencyStateChange(t *testing.T) {
 		t.Fatalf("concurrent state = %#v, want preserved %#v", loaded, persistedLive)
 	}
 }
+
+func TestAutomaticRealizationRefusesReplacedLock(t *testing.T) {
+	root, _, service := sharedSkillFixture(t, []string{"codex"}, true, firstSource)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := dependency.ChangeResult{Dependencies: state.Lock.Dependencies}
+	state, _, err = dependency.PruneDependency(state, firstSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	before := hashProjectTree(t, root)
+	_, err = service.run(context.Background(), root, nil, realize.ModeApply, false, true, &resolved)
+	var changed *ConcurrentStateChangeError
+	if !errors.As(err, &changed) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("wanted refusal without writes after lock replacement, got %v", err)
+	}
+}

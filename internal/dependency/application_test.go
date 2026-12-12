@@ -52,6 +52,24 @@ func TestApplicationInstallDefaultsToLatestAndWritesLock(t *testing.T) {
 	}
 }
 
+func TestChangeFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		command                           cli.Command
+		changed, lockOnly, dryRun, follow bool
+	}{
+		{cli.CommandInstall, true, false, false, false},
+		{cli.CommandUpdate, false, true, false, true},
+		{cli.CommandInstall, true, true, true, false},
+		{cli.CommandResume, true, false, false, true},
+		{cli.CommandResume, false, false, false, false},
+	} {
+		message := changeMessage(cli.Invocation{Command: tc.command, LockOnly: tc.lockOnly, DryRun: tc.dryRun}, ChangeResult{Changed: tc.changed})
+		if strings.Contains(message, "run 'acr realize'") != tc.follow {
+			t.Errorf("%+v: got %q", tc, message)
+		}
+	}
+}
+
 func TestApplicationMalformedArchiveLeavesProjectUnchanged(t *testing.T) {
 	t.Parallel()
 

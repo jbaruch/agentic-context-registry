@@ -9,15 +9,15 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr version [--json]` | Report the release version and source commit when known; `--version` and `-v` are aliases | Available |
 | `acr help [COMMAND]` | Show root help or the exact usage and options for one command | Available |
 | `acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]` | Initialize project agent and freshness selections | Available |
-| `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
+| `acr install [SOURCE[@VERSION] \| PATH] [--hold \| --pin \| --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]` | Resolve one package, or reconcile declared dependencies when no source is supplied | Available |
 | `acr realize [--agent NAME \| --track] [--dry-run]` | Verify and reapply locked packages into selected native layouts | Available |
 | `acr verify` | Verify a complete tracked realization offline | Available |
 | `acr list` | List declared and resolved dependencies | Available |
 | `acr outdated` | Check `latest` dependencies without modifying project state | Available |
 | `acr freshness run [--policy POLICY]` | Run the throttled session-start policy for this project | Available |
-| `acr update [SOURCE] [--dry-run]` | Update one dependency or all eligible dependencies | Available |
+| `acr update [SOURCE] [--lock-only] [--dry-run]` | Update one dependency or all eligible dependencies | Available |
 | `acr resume SOURCE [--dry-run]` | Clear a rollback hold and resume `latest` | Available |
-| `acr uninstall SOURCE [--dry-run]` | Remove a dependency and its owned artifacts | Available |
+| `acr uninstall SOURCE [--lock-only] [--dry-run]` | Remove a dependency and its owned artifacts | Available |
 | `acr check [--agent NAME]` | Report native-layout drift without applying changes | Available |
 | `acr validate [PATH]` | Validate the authored manifest and complete distribution file inventory locally | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
@@ -28,7 +28,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr prepare-exclusion` | Roll back and record retirement in the owning linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
 | `acr reconcile-exclusion FENCE_DIGEST` | Retire the exact prepared fence after the linked worktree is removed | Available |
 
-Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`. `init`, `install`, `realize`, and `check` accept repeated `--agent claude-code|codex|cursor|antigravity|grok`; without flags, `realize` and `check` use the sorted `agents` selection in `agents.yaml`. `acr init` detects Grok from a regular `.grok/config.toml`, and selecting Grok sets `schemaVersion: 7` in `agents.yaml`; see [schema versions](dependencies.md#schema-versions). Grok realization writes `.grok/skills/<name>/` and one rules block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md`. The block stays in that file when it imports another. It reuses the Claude Code or Codex host when one of those adapters is selected, and fails with `realization_failed` before any write when that host is not one of those three files or there is more than one host. It writes no skill tree of its own when Claude Code, Cursor, or `sharedSkills: true` writes a tree Grok also loads, and its instruction links point at that tree. `--agent grok` must also name any `claude-code`, `codex`, or `cursor` that is configured or keeps outputs, and an `--agent` run that omits `grok` must not add a second copy of the Grok rules or skills it keeps; otherwise it exits `2` with `usage`. On Linux and macOS Git checkouts, it writes package hooks other than Stop to `.grok/hooks/acr.json`. It reports unsupported hooks with `adapter_hook_skipped`. Grok beside Claude Code or Cursor refuses any package hook with `unsupported_adapter_capability`, because Grok would run their copy from the git root and let the call proceed when it cannot start. Grok with two of Claude Code, Cursor, and `sharedSkills: true` refuses package skills the same way, and Grok refuses package scripts. The layout and the vendor links are in [Grok](adapters.md#grok). `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
+Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`. `init`, `install`, `realize`, and `check` accept repeated `--agent claude-code|codex|cursor|antigravity|grok`; without flags, `realize` and `check` use the sorted `agents` selection in `agents.yaml`. `acr init` detects Grok from a regular `.grok/config.toml`, and selecting Grok sets `schemaVersion: 7` in `agents.yaml`; see [schema versions](dependencies.md#schema-versions). Grok realization writes `.grok/skills/<name>/` and one rules block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md`. The block stays in that file when it imports another. It reuses the Claude Code or Codex host when one of those adapters is selected, and fails with `realization_failed` before any write when that host is not one of those three files or there is more than one host. It writes no skill tree of its own when Claude Code, Cursor, or `sharedSkills: true` writes a tree Grok also loads, and its instruction links point at that tree. `--agent grok` must also name any `claude-code`, `codex`, or `cursor` that is configured or keeps outputs, and an `--agent` run that omits `grok` must not add a second copy of the Grok rules or skills it keeps; otherwise it exits `2` with `usage`. On Linux and macOS Git checkouts, it writes package hooks other than Stop to `.grok/hooks/acr.json`. It reports unsupported hooks with `adapter_hook_skipped`. Grok beside Claude Code or Cursor refuses any package hook with `unsupported_adapter_capability`, because Grok would run their copy from the git root and let the call proceed when it cannot start. Grok with two of Claude Code, Cursor, and `sharedSkills: true` refuses package skills the same way, and Grok refuses package scripts. The layout and the vendor links are in [Grok](adapters.md#grok). `install`, `update` and `uninstall` accept `--lock-only`. `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
 
 See [Producer migration](#producer-migration) for package path selection and the [producer migration reference](migration-producer.md) for the full conversion workflow.
 
@@ -56,6 +56,7 @@ $ acr install github:example/alpha --agent codex --freshness none --non-interact
 # fixture: bare
 # exit: 0
 install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
+Realization would apply 4 change(s) for codex.
 ```
 
 GitHub is the default for dependency source arguments to `install`, `update`,
@@ -106,6 +107,7 @@ $ acr update github:example/alpha --dry-run
 # exit: 0
 Dependency state is already current.
 github:example/alpha v1.0.0 unchanged
+Realization would apply 3 change(s) for codex.
 ```
 
 `update` names the version it locked for each dependency it reports: `SOURCE OLD -> NEW` when the lock row moved, or `SOURCE VERSION unchanged` when it did not. A dependency that was declared but not locked reads `SOURCE none -> NEW`. The version is the release tag, pinned commit, npm or vendored package version, or `local PATH`. Without `SOURCE`, every locked dependency is reported; with `SOURCE`, that dependency and any other row that moved. `--json` carries the same rows in `result.versions`, each with `source`, `from`, `to`, and `changed`; `from` is omitted when there was no lock.
@@ -154,6 +156,16 @@ Would remove github:example/alpha@v1.0.0; deleted 0 target(s) and spliced 0 shar
 An explicit `--agent` list overrides the persisted selection for that invocation and does not rewrite `agents.yaml`. `--agent all` is that list filled with every [detected agent](#setup-policy). A project with neither flags nor persisted agents fails with guidance to select an adapter.
 
 `--agent` is a pure subset override: the agents it omits keep their realized outputs and their ownership entries, and `acr check --agent` reports only the selected agents' drift. Removing an agent from `agents.yaml` is the persisted change, and the next `acr realize` without flags removes what that agent left behind. A single ownership entry owned by both a selected and an omitted agent cannot be scoped either way, so it exits `4` with `realization_conflict` and names `--agent`.
+
+## Realizing after a dependency change
+
+`acr install`, `acr update` and `acr uninstall` realize the configured agents after they write `agents.yaml` and `.agents/registry.lock`. `acr realize` stays the rebuild-only command: from an existing lock, for an `--agent` subset or `--track`, and to recover an interrupted run. `acr resume` still stops after the state files.
+
+- `--lock-only` skips native realization. Local installs still authorize the source directory. Uninstall still revokes local authorization or deletes the entire vendor tree, including edits. `acr uninstall --lock-only` leaves the removed package's outputs for that `acr realize` to delete. If the selection is empty, uninstall names each remaining owner with `--agent NAME`. When only shared skills remain, plain `acr realize` reconciles them without selecting an adapter.
+- `--dry-run` previews both steps and writes nothing. A first install with no `agents.yaml` previews realization for the agents and freshness policy the real install would select, and `--freshness` previews the policy it would store. For `acr install PATH`, the preview reads the explicitly named directory without saving authorization. Every retained local dependency still requires machine authorization.
+- With no configured agents, install and update skip realization. An unchanged update that skips realization still refuses a pending transaction covering either state file. Run `acr realize` to recover it before retrying.
+- If resolution succeeds and realization fails, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
+- With `--json`, `install` and `update` add `result.realization`, with the agents, plan and rollback status. Notices appear only in `result.notices`. The realization is absent under `--lock-only` and when no agents are configured.
 
 ## Removing a dependency
 
@@ -509,11 +521,12 @@ Project operations are supported on macOS and Linux. WSL uses the Linux build. O
 $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # fixture: local-source
 # exit: 0
-Dependency state updated in agents.yaml and .agents/registry.lock; run 'acr realize' to materialize locked artifacts.
+Dependency state updated in agents.yaml and .agents/registry.lock.
+Applied 3 realization change(s) for codex.
 ```
 
-Run `acr realize` to materialize the locked inventory. After editing a declared
-plugin file, run bare `acr install` to refresh, then `acr realize` again.
+The install realizes the locked inventory. After editing a declared
+plugin file, run bare `acr install` to refresh and realize again.
 `acr install file:../my-plugin` selects a sibling directory.
 
 `acr install my-plugin`, with no `./` or `file:`, is an invalid source and

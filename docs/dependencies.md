@@ -95,7 +95,9 @@ The dependency runtime owns `package-archives/v1` under `ACR_STATE_HOME`, or und
 
 Each mode-`0600` record is named for its hex key and contains the `ACR package archive schema_version=1` line, the raw 32-byte key, the raw 32-byte SHA-256 checksum of the compressed bytes, and the gzip archive. Readers only interpret this version.
 
-Only explicit realize apply and migration coexistence apply can publish after verification. A nonblocking directory lock serializes cleanup and publication. ACR writes and syncs a staging file in that directory before atomically renaming it to the key. It reuses the 100 MiB compressed archive limit and bounds the version directory to 512 MiB and 128 files, including staging. To make space it removes the oldest recognized publications by modification time. It leaves unrecognized data and other versions alone and skips publishing when it cannot safely make space. Freshness install, dry-run, check, and migration finalization can read verified hits but never create, update, or clean the persistent package cache.
+Like `acr realize`, automatic realization after `acr install` and `acr update` can publish verified GitHub archives, even when native files are already current. Migration coexistence apply can also publish. `acr uninstall` does not publish archives for remaining packages. If you run `acr realize` after `acr uninstall --lock-only`, that separate apply can publish them.
+
+A nonblocking directory lock serializes cleanup and publication. ACR writes and syncs a staging file in that directory before atomically renaming it to the key. It reuses the 100 MiB compressed archive limit and bounds the version directory to 512 MiB and 128 files, including staging. To make space it removes the oldest recognized publications by modification time. It leaves unrecognized data and other versions alone and skips publishing when it cannot safely make space. Freshness install, dry-run, check, and migration finalization can read verified hits but never create, update, or clean the persistent package cache.
 
 To recover or reclaim space, remove the `package-archives/v1` directory while ACR is idle. The next apply can rebuild it from verified downloads. There is no in-place conversion of old or unknown cache versions.
 
@@ -111,7 +113,7 @@ For npm holds, `hold.pin` and `hold.rejected` are exact stable versions. The loc
 
 ## Public Tessl registry packages
 
-Run `acr install tessl:workspace/package` (or append `@latest`) to track the highest public stable semantic version, then run `acr realize`. Both name components use lowercase letters and digits with optional hyphen-separated segments. ACR uses Tessl's paginated `GET /v1/plugins/{workspace}/{package}/versions` endpoint and excludes archived versions and prereleases. To pin a specific publication, run `acr install tessl:workspace/package@1.2.3`. Exact versions may include prerelease and build metadata. Version ranges are not supported.
+Run `acr install tessl:workspace/package` (or append `@latest`) to track the highest public stable semantic version. `install` also realizes the configured agents. Both name components use lowercase letters and digits with optional hyphen-separated segments. ACR uses Tessl's paginated `GET /v1/plugins/{workspace}/{package}/versions` endpoint and excludes archived versions and prereleases. To pin a specific publication, run `acr install tessl:workspace/package@1.2.3`. Exact versions may include prerelease and build metadata. Version ranges are not supported.
 
 ACR downloads the exact version's archive from the anonymous Tessl files API without invoking Tessl or initializing a Tessl project. It checks that the archived manifest matches the requested package and version. When `plugin.json` omits `skills` or `rules`, ACR discovers artifacts in the corresponding `skills/` or `rules/` directory. It treats plain Markdown rules as always-on and includes complete skill trees with their support files. It refuses private packages, hooks, bundled MCP servers, unsupported manifest fields or activation, and unsafe archive entries. File permissions come from the archive, not file extensions. ACR does not run package code.
 
@@ -300,7 +302,7 @@ are non-actionable and make no remote lookup. Do not commit local dependency row
 
 After changing a declared file, `acr realize` and `acr check` refuse with
 `local_source_changed`. Refresh with `acr install file:../my-plugin`, or bare
-`acr install` on an already authorized directory, then run `acr realize`.
+`acr install` on an already authorized directory; `install` also realizes.
 The freshness `install` policy can also refresh an authorized directory.
 Implicit commands never authorize a new directory. Changing a path or replacing
 its symlink target requires a new explicit path install, even with identical bytes.

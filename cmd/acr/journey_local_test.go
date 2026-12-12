@@ -1023,7 +1023,7 @@ func minimalPluginArg(t *testing.T) string {
 }
 
 func installArgs(pkg string, agents ...string) []string {
-	args := []string{"install", pkg, "--freshness", "none", "--non-interactive"}
+	args := []string{"install", pkg, "--freshness", "none", "--non-interactive", "--lock-only"}
 	for _, agent := range agents {
 		args = append(args, "--agent", agent)
 	}

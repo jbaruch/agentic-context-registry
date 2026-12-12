@@ -288,6 +288,7 @@ $ acr install github:example/alpha@v1.0.0 --hold --dry-run
 # exit: 0
 install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Held behind a rollback barrier: github:example/alpha.
+Realization would apply 4 change(s) for codex.
 ```
 
 Without `--hold` or `--pin`, a rollback refuses with `downgrade_choice_required`. A hold preserves `latest` behind its rejected-release barrier; only `acr resume SOURCE` moves forward again. A complete journal is recovered by retrying the original mutating command. Neither mechanism restores Tessl after finalization; that requires committed Tessl evidence.

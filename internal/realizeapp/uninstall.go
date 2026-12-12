@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -27,6 +26,10 @@ type UninstallResult struct {
 	Plan              realize.Plan                   `json:"plan"`
 	VendorTreeRemoval *realize.VendorTreeRemovalPlan `json:"vendorTreeRemoval,omitempty"`
 	Notices           []adapter.Notice               `json:"notices,omitempty"`
+
+	// unselected names the ledger's agents when agents.yaml selects none, so
+	// a --lock-only follow-up can name what plain realize would not select.
+	unselected []string
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
@@ -65,7 +68,14 @@ func (err *RemainingPackagesError) Unwrap() error {
 // Uninstall accepts no --agent. It realizes across the union of the declared
 // agents and every agent recorded in the ownership ledger, so a narrowed
 // selection cannot leave another agent's outputs behind.
-func (service *Service) Uninstall(ctx context.Context, projectDirectory, source string, dryRun bool) (_ UninstallResult, err error) {
+func (service *Service) Uninstall(ctx context.Context, projectDirectory, source string, dryRun bool) (UninstallResult, error) {
+	return service.uninstall(ctx, projectDirectory, source, dryRun, false)
+}
+
+// uninstall is Uninstall with --lock-only: lockOnly stops after the pruned
+// agents.yaml and lock, leaving the owned artifacts and their ledger for a
+// later 'acr realize' to remove.
+func (service *Service) uninstall(ctx context.Context, projectDirectory, source string, dryRun, lockOnly bool) (_ UninstallResult, err error) {
 	scheme, err := dependency.SourceScheme(source)
 	if err != nil {
 		return UninstallResult{}, err
@@ -98,7 +108,7 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 				return UninstallResult{}, err
 			}
 		} else {
-			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme)
+			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme, lockOnly)
 			if rolledBack {
 				return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
 			}
@@ -129,11 +139,11 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 	if localSource && !dryRun {
 		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
 			var runErr error
-			result, runErr = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, &removal)
+			result, runErr = service.uninstallState(ctx, root, project, before, dryRun, lockOnly, scheme, state, pruned, removed, &removal)
 			return runErr
 		})
 	} else {
-		result, err = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, &removal)
+		result, err = service.uninstallState(ctx, root, project, before, dryRun, lockOnly, scheme, state, pruned, removed, &removal)
 	}
 	if err == nil && !dryRun {
 		for _, note := range removal.cleanup.Prune(project) {
@@ -143,7 +153,7 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 	return result, err
 }
 
-func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme) (bool, error) {
+func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
 	root := project.Root()
 	images, committed, err := realize.RootRecoveryBeforeImages(root, dependency.ProjectFilename, dependency.LockFilename)
 	if err != nil {
@@ -164,21 +174,24 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		return false, err
 	}
 	if len(images) == 0 && scheme != dependency.SchemeVendor {
+		if lockOnly {
+			return false, nil
+		}
 		// A state-only write leaves an unrelated journal alone. Since neither
 		// state file is in the journal, it is safe to load state to select this path.
 		state, _, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
 			return false, err
 		}
-		agents, err := coveredAgents(state)
-		if err != nil || len(agents) == 0 {
+		agents, shared, err := coveredAgents(state)
+		if err != nil || len(agents) == 0 && !shared {
 			return false, err
 		}
 	}
 	return project.Recover(ctx)
 }
 
-func (service *Service) uninstallState(ctx context.Context, root *os.Root, project *realize.ProjectClaim, before []realize.StateFile, dryRun bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency, removal *uninstallRecovery) (UninstallResult, error) {
+func (service *Service) uninstallState(ctx context.Context, root *os.Root, project *realize.ProjectClaim, before []realize.StateFile, dryRun, lockOnly bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency, removal *uninstallRecovery) (UninstallResult, error) {
 	source := removal.source
 	var vendorRemoval *realize.VendorTreeRemovalPlan
 	if scheme == dependency.SchemeVendor {
@@ -193,12 +206,19 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, err := coveredAgents(state)
+	agents, shared, err := coveredAgents(state)
 	if err != nil {
 		return UninstallResult{}, err
 	}
-	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval}
-	if len(agents) == 0 {
+	var unselected []string
+	if lockOnly {
+		if len(state.Project.Agents) == 0 {
+			unselected = agents
+		}
+		agents = []string{}
+	}
+	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
+	if lockOnly || len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
 		if dryRun {
@@ -336,31 +356,14 @@ func settledState(state dependency.State) dependency.State {
 	return state
 }
 
-// coveredAgents is the sorted union of the agents agents.yaml selects and every
-// agent recorded in the ownership ledger. A coordinator-owned target belongs to
-// no agent adapter, so its entries are skipped: feeding "coordinator" to
-// selectAdapters would fail every uninstall on a shared-surface project.
-func coveredAgents(state dependency.State) ([]string, error) {
+// coveredAgents includes configured agents and owners of existing outputs.
+func coveredAgents(state dependency.State) ([]string, bool, error) {
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	covered := make(map[string]struct{}, len(state.Project.Agents))
-	for _, agentID := range state.Project.Agents {
-		covered[agentID] = struct{}{}
-	}
-	for _, target := range ledger.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			continue
-		}
-		for _, entry := range target.Entries {
-			covered[entry.Adapter] = struct{}{}
-		}
-	}
-	agents := make([]string, 0, len(covered))
-	for agentID := range covered {
-		agents = append(agents, agentID)
-	}
-	sort.Strings(agents)
-	return agents, nil
+	agents, shared := retainedOutputs(ledger)
+	agents = append(agents, state.Project.Agents...)
+	slices.Sort(agents)
+	return slices.Compact(agents), shared, nil
 }

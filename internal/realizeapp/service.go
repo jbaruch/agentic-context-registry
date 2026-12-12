@@ -109,10 +109,10 @@ type Result struct {
 // Run renders and executes one realization mode against the project's own
 // persisted dependency state.
 func (service *Service) Run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode) (Result, error) {
-	return service.run(ctx, projectDirectory, selected, mode, false, false)
+	return service.run(ctx, projectDirectory, selected, mode, false, false, nil)
 }
 
-func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool) (result Result, err error) {
+func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
@@ -186,6 +186,13 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		return Result{RolledBack: rolledBack}, err
 	}
 	if admitted != nil && !reflect.DeepEqual(admitted, files) {
+		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
+	}
+	// Recovery or another writer can replace the lock between resolution and
+	// this claim. Never realize different versions from the ones we report.
+	if resolved != nil && !slices.EqualFunc(resolved.Dependencies, state.Lock.Dependencies, func(a, b dependency.LockedDependency) bool {
+		return reflect.DeepEqual(a, b)
+	}) {
 		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
 	}
 	desired := state
@@ -368,6 +375,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 	grokTrees := visible.GrokSkillTrees()
+	// A shared-only ledger can be reconciled by the coordinator alone.
+	if len(agentIDs) == 0 {
+		owners, shared := retainedOutputs(committed)
+		if !shared || len(owners) != 0 {
+			return Result{}, errNoAgentsSelected
+		}
+	}
 	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, grokTrees)
 	if err != nil {
 		return Result{}, err
@@ -947,9 +961,6 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 var errNoAgentsSelected = fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
 
 func selectAdapters(agentIDs []string, sharedSkills bool, grokTrees []string) ([]adapter.Adapter, []string, error) {
-	if len(agentIDs) == 0 {
-		return nil, nil, errNoAgentsSelected
-	}
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1022,16 +1033,20 @@ func changeCount(plan realize.Plan) int {
 }
 
 func realizationMessage(mode realize.Mode, result Result) string {
+	selection := strings.Join(result.Agents, ", ")
+	if selection == "" {
+		selection = "shared skills"
+	}
 	changes := changeCount(result.Plan)
 	switch mode {
 	case realize.ModeDryRun:
-		return fmt.Sprintf("Realization would apply %d change(s) for %s.", changes, strings.Join(result.Agents, ", "))
+		return fmt.Sprintf("Realization would apply %d change(s) for %s.", changes, selection)
 	case realize.ModeCheck:
-		return fmt.Sprintf("Realization is current for %s.", strings.Join(result.Agents, ", "))
+		return fmt.Sprintf("Realization is current for %s.", selection)
 	default:
 		if changes == 0 {
-			return fmt.Sprintf("Realization is already current for %s.", strings.Join(result.Agents, ", "))
+			return fmt.Sprintf("Realization is already current for %s.", selection)
 		}
-		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, strings.Join(result.Agents, ", "))
+		return fmt.Sprintf("Applied %d realization change(s) for %s.", changes, selection)
 	}
 }

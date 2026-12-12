@@ -27,9 +27,19 @@ func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
 		return
 	}
 	remote, source, _, _, _ := windowsProjectPackages(t)
-	t.Run("interrupted state recovery", func(t *testing.T) {
+	t.Run("install realizes", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
 		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+		if rendered, err := os.ReadFile(filepath.Join(root, "AGENTS.md")); err != nil || !bytes.Contains(rendered, []byte("Windows fixture rule.")) {
+			t.Fatalf("install did not realize the package: %q, %v", rendered, err)
+		}
+		before := snapshotProjectTree(t, root)
+		runWindowsProject(t, root, remote, 0, "check")
+		assertTreeUnchanged(t, before, root, "check after a realizing install")
+	})
+	t.Run("interrupted state recovery", func(t *testing.T) {
+		root := windowsProjectCheckout(t, "codex")
+		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
 		projectPath := filepath.Join(root, dependency.ProjectFilename)
 		original, err := os.ReadFile(projectPath)
 		if err != nil {
@@ -90,7 +100,7 @@ func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
 			before := snapshotProjectTree(t, root)
 			runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--dry-run")
 			assertTreeUnchanged(t, before, root, "install dry run")
-			runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+			runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
 			installed, _, err := dependency.LoadStateFiles(root)
 			if err != nil || len(installed.Lock.Dependencies) != 1 || installed.Lock.Dependencies[0].ContentHash != windowsProjectPublisherHash {
 				t.Fatalf("installed lock does not match the publisher fixture: %+v, %v", installed.Lock.Dependencies, err)
@@ -194,7 +204,7 @@ func TestWindowsNativeCodexHookProjectRoundTrip(t *testing.T) {
 	before := snapshotProjectTree(t, root)
 	runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--dry-run")
 	assertTreeUnchanged(t, before, root, "hook install dry run")
-	runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+	runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
 	before = snapshotProjectTree(t, root)
 	if stderr := runWindowsProject(t, root, remote, cli.ExitChanges, "check"); !strings.Contains(stderr, "realization_changes") {
 		t.Fatalf("hook check diagnostic = %s", stderr)
@@ -340,7 +350,7 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 	t.Run("alternate Codex host", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
 		windowsProjectWrite(t, filepath.Join(root, "AGENTS.override.md"), "# Keep this override\r\n")
-		runWindowsProject(t, root, remote, 0, "install", source)
+		runWindowsProject(t, root, remote, 0, "install", source, "--lock-only")
 		before := snapshotProjectTree(t, root)
 		for _, command := range []string{"check", "realize"} {
 			stderr := runWindowsProject(t, root, remote, cli.ExitOperational, command)
@@ -352,7 +362,7 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 	})
 	t.Run("named stream on generated target", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
-		runWindowsProject(t, root, remote, 0, "install", source)
+		runWindowsProject(t, root, remote, 0, "install", source, "--lock-only")
 		runWindowsProject(t, root, remote, 0, "realize")
 		target := filepath.Join(root, "AGENTS.md")
 		stream := target + ":note"

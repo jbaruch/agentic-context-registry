@@ -72,6 +72,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return verify(invocation.ProjectDirectory)
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
+	case cli.CommandInstall, cli.CommandUpdate:
+		return application.resolveThenRealize(ctx, invocation)
 	case cli.CommandPrepareExclusion:
 		authorize := func(projectDirectory string) error {
 			err := dependency.AuthorizePendingLocalRecovery(projectDirectory)
@@ -99,7 +101,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
-	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply)
+	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply, nil)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
 		var pending *realize.PendingTransactionError
@@ -128,6 +130,93 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	return cli.Result{Message: message, Value: result, Notices: realizationNotices(result.Notices)}, nil
 }
 
+// resolveThenRealize runs the dependency step, which writes agents.yaml and
+// the lock, then realizes the project's selected agents through the service
+// 'acr realize' and the freshness install policy use. --lock-only stops after
+// the first step. A failed realization leaves the written state in place and
+// names the plain 'acr realize' that finishes it.
+func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	result, err := application.fallback.Execute(ctx, invocation)
+	if err != nil || invocation.LockOnly {
+		return result, err
+	}
+	change, _ := result.Value.(dependency.ChangeResult)
+	state, ok := change.Proposed()
+	if !ok {
+		return result, nil
+	}
+	if len(state.Project.Agents) == 0 {
+		outcome := "nothing was realized"
+		if invocation.DryRun {
+			outcome = "nothing would be realized"
+		}
+		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + "; run 'acr init' to select agents."
+		return result, nil
+	}
+	mode := realize.ModeApply
+	var realized Result
+	if invocation.DryRun {
+		mode = realize.ModeDryRun
+		realized, err = application.service.RunState(change.PreviewContext(ctx), invocation.ProjectDirectory, state, nil, mode)
+	} else {
+		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true, &change)
+	}
+	if err != nil {
+		return result, afterResolveError(err, invocation, change.Changed)
+	}
+	message := realizationMessage(mode, realized)
+	if realized.RolledBack {
+		message = "Rolled back the interrupted transaction.\n" + message
+	}
+	result.Notices = mergeNotices(result.Notices, realizationNotices(realized.Notices))
+	realized.Notices = nil
+	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
+	result.Message += "\n" + message
+	return result, nil
+}
+
+// mergeNotices appends the realization notices the dependency step has not
+// already reported, such as the local-dependency notice both steps emit.
+func mergeNotices(resolved, realized []cli.Notice) []cli.Notice {
+	for _, notice := range realized {
+		if !slices.Contains(resolved, notice) {
+			resolved = append(resolved, notice)
+		}
+	}
+	return resolved
+}
+
+// resolvedRealization is the JSON result of a command that resolved and
+// realized: the dependency change plus the realization that followed it.
+type resolvedRealization struct {
+	dependency.ChangeResult
+	Realization Result `json:"realization"`
+}
+
+// afterResolveError keeps the exit classification of a realization failure
+// and says what the dependency step already wrote. A dry run wrote nothing.
+func afterResolveError(err error, invocation cli.Invocation, changed bool) error {
+	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
+	if classified := (*cli.Error)(nil); errors.As(realizationError(err, invocation.Command), &classified) {
+		failure = *classified
+	}
+	var concurrent *ConcurrentStateChangeError
+	switch {
+	case errors.As(err, &concurrent):
+		failure.Message = concurrent.Error()
+	case invocation.DryRun:
+		failure.Message = "realization preview failed after resolving dependencies; nothing was written: " + failure.Message
+	case changed:
+		failure.Message = fmt.Sprintf("realization failed after %s and %s were written: %s; fix the cause, then run 'acr realize'",
+			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
+	default:
+		failure.Message = fmt.Sprintf("realization failed; %s and %s were already current: %s; fix the cause, then run 'acr realize'",
+			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
+	}
+	failure.Actionable = true
+	return &failure
+}
+
 // uninstall refuses a malformed SOURCE at the command boundary, where an
 // invalid argument belongs, and hands everything else to the service.
 // SourceSchemeError is that argument's typed refusal. Any other error from
@@ -140,7 +229,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, realizationError(err, cli.CommandUninstall)
 	}
-	result, err := application.service.Uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
+	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
 	if err != nil {
 		if errors.Is(err, errUninstallRolledBack) {
 			return cli.Result{Value: map[string]bool{"rolledBack": true}}, cli.NewActionableError(cli.Error{
@@ -150,7 +239,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		return cli.Result{}, uninstallError(err)
 	}
 	return cli.Result{
-		Message: uninstallMessage(result, invocation.DryRun),
+		Message: uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:   result,
 		Notices: realizationNotices(result.Notices),
 	}, nil
@@ -168,8 +257,9 @@ func uninstallError(err error) error {
 }
 
 // uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered.
-func uninstallMessage(result UninstallResult, dryRun bool) string {
+// outright, how many kept unmanaged content, and the agents it covered. Under
+// --lock-only nothing was realized, so it names the follow-up instead.
+func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	deleted, spliced := 0, 0
 	for _, operation := range result.Plan.Operations {
 		if operation.Kind != realize.OperationRemove {
@@ -188,6 +278,20 @@ func uninstallMessage(result UninstallResult, dryRun bool) string {
 	verb := "Removed"
 	if dryRun {
 		verb = "Would remove"
+	}
+	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
+		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
+	}
+	if lockOnly && dryRun {
+		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+	}
+	if lockOnly && len(result.unselected) != 0 {
+		// Plain realize selects nothing here; only --agent reaches the outputs.
+		return fmt.Sprintf("%s %s from %s and %s; run 'acr realize --agent %s' to remove its native outputs.",
+			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
+	}
+	if lockOnly {
+		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp)
 	}
 	message := fmt.Sprintf("%s %s; deleted %d target(s) and spliced %d shared target(s)", verb, removed, deleted, spliced)
 	if len(result.Agents) != 0 {

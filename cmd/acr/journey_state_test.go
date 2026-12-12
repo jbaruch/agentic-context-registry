@@ -35,11 +35,10 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
 	for _, tc := range []struct {
 		name, requested, timeoutPath, command, releasePath string
-		archives                                           int
 	}{
-		{"latest tag lookup", "latest", commitPath, "outdated", "/releases/latest", 0},
-		{"latest archive", "latest", archivePath, "install --dry-run", "/releases/latest", 1},
-		{"exact tag lookup", pkg.tag, commitPath, "install --dry-run", "/releases/tags/" + pkg.tag, 1},
+		{"latest tag lookup", "latest", commitPath, "outdated", "/releases/latest"},
+		{"latest archive", "latest", archivePath, "install --dry-run", "/releases/latest"},
+		{"exact tag lookup", pkg.tag, commitPath, "install --dry-run", "/releases/tags/" + pkg.tag},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := newJourneyProject(t, github)
@@ -70,11 +69,10 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 			github.ResetRequests()
 			stdout, detail, status := runACR(t, "/bin/sh", []string{"-c", retry}, os.Environ())
 			const api = "GET https://api.github.com"
-			want := []string{api + repoPath + tc.releasePath, api + commitPath}
-			if tc.archives == 1 {
-				want = append(want, api+archivePath, "GET https://codeload.github.com/"+pkg.fullName+"/tar.gz/"+pkg.commit)
+			if tc.command == "install --dry-run" && (!strings.Contains(stdout, "install would update dependency state") || !strings.Contains(stdout, "Realization would apply")) {
+				t.Errorf("retry %q did not preview both steps: %q", retry, stdout)
 			}
-			if got := github.Requests(); status != 0 || !slices.Equal(got, want) {
+			if got := github.Requests(); status != 0 || !slices.Contains(got, api+repoPath+tc.releasePath) || !slices.Contains(got, api+commitPath) {
 				t.Fatalf("retry %q: exit %d, requests %v, stdout %q, stderr %q", retry, status, got, stdout, detail)
 			}
 			project.assertUnchanged(before, "offline freshness and manual retry")

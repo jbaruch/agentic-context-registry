@@ -19,6 +19,7 @@ type commandSpec struct {
 	minimumArguments    int
 	maximumArguments    int
 	allowDryRun         bool
+	allowLockOnly       bool
 	allowTrack          bool
 	allowNonInteractive bool
 	allowAgents         bool
@@ -80,10 +81,11 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandInstall: {
 		command:             CommandInstall,
-		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--dry-run]",
+		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]",
 		summary:             "Install a package or reconcile declared dependencies",
 		maximumArguments:    1,
 		allowDryRun:         true,
+		allowLockOnly:       true,
 		allowNonInteractive: true,
 		allowAgents:         true,
 		allowFreshness:      true,
@@ -124,10 +126,11 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandUpdate: {
 		command:          CommandUpdate,
-		usage:            "acr update [SOURCE] [--dry-run]",
+		usage:            "acr update [SOURCE] [--lock-only] [--dry-run]",
 		summary:          "Update one dependency or all eligible dependencies",
 		maximumArguments: 1,
 		allowDryRun:      true,
+		allowLockOnly:    true,
 	},
 	CommandResume: {
 		command:          CommandResume,
@@ -139,11 +142,12 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandUninstall: {
 		command:          CommandUninstall,
-		usage:            "acr uninstall SOURCE [--dry-run]",
+		usage:            "acr uninstall SOURCE [--lock-only] [--dry-run]",
 		summary:          "Remove a dependency and its owned artifacts",
 		minimumArguments: 1,
 		maximumArguments: 1,
 		allowDryRun:      true,
+		allowLockOnly:    true,
 	},
 	CommandCheck: {
 		command:     CommandCheck,
@@ -195,6 +199,7 @@ type parsedFlags struct {
 	output            OutputFormat
 	projectDirectory  string
 	dryRun            bool
+	lockOnly          bool
 	track             bool
 	nonInteractive    bool
 	agents            []string
@@ -241,6 +246,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		ProjectDirectory:  flags.projectDirectory,
 		Output:            flags.output,
 		DryRun:            flags.dryRun,
+		LockOnly:          flags.lockOnly,
 		Track:             flags.track,
 		NonInteractive:    flags.nonInteractive,
 		IfMissing:         flags.ifMissing,
@@ -597,6 +603,14 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--dry-run does not accept a value; remove the value")
 			}
 			flags.dryRun = true
+		case "--lock-only":
+			if !spec.allowLockOnly {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			if hasInlineValue {
+				return parsedFlags{}, nil, usageError("--lock-only does not accept a value; remove the value")
+			}
+			flags.lockOnly = true
 		case "--track":
 			if !spec.allowTrack {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -874,6 +888,15 @@ func helpFor(command Command) string {
 	}
 	if spec.allowDryRun {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
+	}
+	if spec.allowLockOnly {
+		builder.WriteString("  --lock-only         Skip native output changes. Run 'acr realize' later.\n")
+		switch command {
+		case CommandInstall:
+			builder.WriteString("                      Local installs still authorize the source directory.\n")
+		case CommandUninstall:
+			builder.WriteString("                      Still revoke local authorization or delete the vendor tree.\n")
+		}
 	}
 	if spec.allowTrack {
 		builder.WriteString("  --track             Opt into committing realized files; never stage files automatically\n")

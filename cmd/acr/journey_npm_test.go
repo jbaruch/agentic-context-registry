@@ -150,7 +150,7 @@ func TestCLINPMFreshnessReplayTransaction(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	clock := newJourneyClock()
 	project.useClock(clock)
-	project.run(0, "install", journeyNPMSource, "--agent", "codex", "--freshness", "install", "--non-interactive")
+	project.run(0, "install", journeyNPMSource, "--agent", "codex", "--freshness", "install", "--non-interactive", "--lock-only")
 	project.run(0, "realize")
 	const support = journeyNPMSkillDir + "/references/guide.md"
 	assertProjectFile(t, project, support, "old support\n", 0o644)
@@ -341,12 +341,12 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatal("GitHub marker did not use its existing source")
 	}
 
-	project.run(0, "install", journeyNPMSource+"@1.2.0")
+	project.run(0, "install", journeyNPMSource+"@1.2.0", "--lock-only")
 	npm.assertCalls(t, journeyNPMPackage+"/1.2.0", "/@acme/demo/-/demo-1.2.0.tgz")
 	if row := npmJourneyLock(t, project, journeyNPMSource); row.Requested != "1.2.0" || row.PackageVersion != "1.2.0" {
 		t.Fatalf("exact install = %+v", row)
 	}
-	project.run(0, "install", journeyNPMSource)
+	project.run(0, "install", journeyNPMSource, "--lock-only")
 	npm.assertCalls(t, journeyNPMPackage, "/@acme/demo/-/demo-1.10.0.tgz")
 	row := npmJourneyLock(t, project, journeyNPMSource)
 	// Fixed vector for this tarball and the single advocate skill descriptor.
@@ -410,7 +410,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 	project.run(0, "freshness", "run", "--policy", "install", "--json")
 	npm.assertCalls(t, journeyNPMPackage, "/@acme/demo/-/demo-2.0.0.tgz", journeyNPMPackage+"/2.0.0", "/@acme/demo/-/demo-2.0.0.tgz")
 	assertProjectFile(t, project, journeyNPMSkillDir+"/references/guide.md", "2.0.0\n", 0o644)
-	project.run(0, "install", journeyNPMSource+"@1.10.0", "--hold", "--non-interactive")
+	project.run(0, "install", journeyNPMSource+"@1.10.0", "--hold", "--non-interactive", "--lock-only")
 	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage+"/1.10.0", "/@acme/demo/-/demo-1.10.0.tgz")
 	row = npmJourneyLock(t, project, journeyNPMSource)
 	if row.PackageVersion != "1.10.0" || row.Hold == nil || row.Hold.RejectedTag != "2.0.0" || row.Hold.RejectedCommit != "" || row.Hold.RejectedReleaseID != 0 {
@@ -420,7 +420,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("equal barrier produced a resume suggestion: %s", output)
 	}
 	npm.seed("3.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "3.0.0", "3.0.0\n")))
-	if output := project.run(0, "update", journeyNPMSource).output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {
+	if output := project.run(0, "update", journeyNPMSource, "--lock-only").output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {
 		t.Fatalf("newer candidate did not produce a resume suggestion: %s", output)
 	}
 	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage)
@@ -476,7 +476,7 @@ func TestCLINPMLongNativeNameJourney(t *testing.T) {
 	}
 	npm.assertCalls(t, packagePath+"/1.0.0")
 	project.assertUnchanged(empty, "failed first install")
-	project.run(0, "install", source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", source, "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only")
 	npm.assertCalls(t, packagePath, archivePath)
 	locked := npmJourneyLock(t, project, source)
 	if locked.PackageVersion != lockedVersion || locked.Requested != "latest" {
@@ -626,7 +626,7 @@ func TestCLINPMVerificationFailuresPreserveProject(t *testing.T) {
 	project.assertUnchanged(empty, "refused npm installs")
 
 	npm.seed(version, archive)
-	project.run(0, "install", journeyNPMSource)
+	project.run(0, "install", journeyNPMSource, "--lock-only")
 	project.run(0, "realize")
 	npm.assertCalls(t, journeyNPMPackage, tarball, exact, tarball)
 	settled := project.snapshot()

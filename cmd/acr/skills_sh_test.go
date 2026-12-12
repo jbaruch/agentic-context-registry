@@ -123,7 +123,7 @@ func TestSkillsSHPublicArchiveCLI(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 	})}))
 	run := func(exit int, args ...string) string { t.Helper(); return ffaRun(t, client, root, exit, args...) }
-	run(0, "install", skillSource, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	run(0, "install", skillSource, "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only")
 	archiveURL := api + "/tarball/" + commit
 	if !slices.Equal(requests, []string{api, api + "/git/ref/heads/main", archiveURL}) {
 		t.Fatalf("install requests = %v", requests)
@@ -227,14 +227,14 @@ func TestSkillsSHCLI(t *testing.T) {
 		t.Fatalf("invalid input reached provider")
 	}
 	assertTreeUnchanged(t, before, root, "invalid operands")
-	run(0, "install", skillSource, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	run(0, "install", skillSource, "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only")
 	if f.lookups != 1 || !slices.Equal(f.reads, []string{"advocate@" + a}) {
 		t.Fatalf("latest calls = %d, %v", f.lookups, f.reads)
 	}
 	sibling := "skills-sh:acme/demo#other"
-	run(0, "install", sibling+"@"+a)
-	run(0, "install", journeyNPMSource+"@1.2.0")
-	run(0, "install", gitPkg.source)
+	run(0, "install", sibling+"@"+a, "--lock-only")
+	run(0, "install", journeyNPMSource+"@1.2.0", "--lock-only")
+	run(0, "install", gitPkg.source, "--lock-only")
 	run(0, "realize")
 	run(0, "check")
 	if output := run(0, "list"); !strings.Contains(output, skillSource+"@latest") || !strings.Contains(output, a) {
@@ -272,7 +272,7 @@ func TestSkillsSHCLI(t *testing.T) {
 	assertTreeUnchanged(t, original, root, "dry run")
 	f.lookups, f.reads = 0, nil
 	f.onRead = func(string, string) error { f.tip = a; return nil }
-	run(0, "update", skillSource)
+	run(0, "update", skillSource, "--lock-only")
 	if f.lookups != 1 || !slices.Equal(f.reads, []string{"advocate@" + b}) {
 		t.Fatalf("update calls = %d %v", f.lookups, f.reads)
 	}
@@ -281,8 +281,8 @@ func TestSkillsSHCLI(t *testing.T) {
 	ffaAssertFile(t, root, support, b, 0755)
 	f.reads = nil
 	f.lookups = 0
-	run(0, "install", skillSource+"@"+b, "--pin")
-	run(0, "update", skillSource)
+	run(0, "install", skillSource+"@"+b, "--pin", "--lock-only")
+	run(0, "update", skillSource, "--lock-only")
 	run(0, "outdated")
 	if f.lookups != 0 || !slices.Equal(f.reads, []string{"advocate@" + b}) {
 		t.Fatalf("pin calls = %d, %v", f.lookups, f.reads)
@@ -386,7 +386,7 @@ func TestSkillsSHFreshnessUnmanagedDestination(t *testing.T) {
 			t.Setenv("ACR_STATE_HOME", t.TempDir())
 			f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("a", 40)}
 			run := func(exit int, args ...string) string { t.Helper(); return ffaRun(t, f, root, exit, args...) }
-			run(0, "install", skillSource, "--agent", "codex", "--freshness", "install", "--non-interactive")
+			run(0, "install", skillSource, "--agent", "codex", "--freshness", "install", "--non-interactive", "--lock-only")
 			if tc.directory {
 				if err := os.MkdirAll(filepath.Join(root, tc.path), 0750); err != nil {
 					t.Fatal(err)
@@ -554,7 +554,7 @@ func TestSkillsSHMissingLockAndBareInstall(t *testing.T) {
 	}
 	assertTreeUnchanged(t, before, root, "missing lock inspection")
 	f.lookups = 0
-	run(0, "install")
+	run(0, "install", "--lock-only")
 	if f.lookups != 1 || !slices.Equal(f.reads, []string{"advocate@" + f.tip}) {
 		t.Fatalf("bare install calls = %d %v", f.lookups, f.reads)
 	}

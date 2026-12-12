@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -75,9 +76,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 		// Local installs and transactional first installs already persisted their freshness.
 		if runtime.GOOS != "windows" && !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
-			if err := persistFreshness(invocation); err != nil {
+			if err := result.persistFreshness(invocation); err != nil {
 				return cli.Result{}, dependencyError(err)
 			}
+		}
+		if invocation.DryRun && runtime.GOOS != "windows" {
+			result.previewSetup(invocation)
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
 		for _, locked := range result.Dependencies {
@@ -89,7 +93,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message})
 			}
 		}
-		return cli.Result{Message: changeMessage("install", result, invocation.DryRun), Value: result, Notices: notices}, nil
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
 	case cli.CommandList:
 		statuses, err := application.service.List(invocation.ProjectDirectory)
 		if err != nil {
@@ -113,19 +117,59 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage("update", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		// Without a write or an apply, no later claim checks the journal.
+		if !invocation.DryRun && !result.Changed && (invocation.LockOnly || len(result.proposed.Project.Agents) == 0) {
+			root, err := openStateRoot(invocation.ProjectDirectory)
+			if err != nil {
+				return cli.Result{}, dependencyError(err)
+			}
+			defer root.Close()
+			images, committed, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
+			if err != nil {
+				return cli.Result{}, dependencyError(err)
+			}
+			if committed != nil {
+				return cli.Result{}, dependencyError(committed)
+			}
+			if len(images) != 0 {
+				return cli.Result{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: cli.CodePendingTransaction,
+					Message: "A pending transaction may restore dependency state. Run 'acr realize' in the owning project before retrying update."})
+			}
+		}
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
-		return cli.Result{Message: changeMessage("resume", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
+		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
 }
 
-func persistFreshness(invocation cli.Invocation) error {
+// previewSetup carries into a dry run's proposed state the agent selection
+// and freshness policy the real install persists, so a realization preview
+// renders what that install would realize.
+func (result *ChangeResult) previewSetup(invocation cli.Invocation) {
+	if result.proposed == nil {
+		return
+	}
+	project := &result.proposed.Project
+	if selected := invocation.SelectedInstallSetup; selected != nil {
+		project.Agents = slices.Sorted(slices.Values(selected.Agents))
+		project.Freshness = selected.Freshness
+		if selected.Track {
+			project.EnableTrackedRealization()
+		}
+	}
+	if policy, persist := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit); persist {
+		result.Changed = result.Changed || project.Freshness != string(policy)
+		project.Freshness = string(policy)
+	}
+}
+
+func (result *ChangeResult) persistFreshness(invocation cli.Invocation) error {
 	project, err := openStateRoot(invocation.ProjectDirectory)
 	if err != nil {
 		return err
@@ -140,12 +184,16 @@ func persistFreshness(invocation cli.Invocation) error {
 		string(invocation.Freshness),
 		invocation.FreshnessExplicit,
 	)
-	if !persist {
+	if !persist || state.Project.Freshness == string(policy) {
 		return nil
 	}
 	state.Project.Freshness = string(policy)
-	_, err = WriteRootStateFrom(project, before, state)
-	return err
+	if _, err := WriteRootStateFrom(project, before, state); err != nil {
+		return err
+	}
+	result.Changed = true
+	result.proposed = &state
+	return nil
 }
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
@@ -333,19 +381,28 @@ func outdatedMessage(report OutdatedReport) string {
 	return message
 }
 
-func changeMessage(command string, result ChangeResult, dryRun bool) string {
-	message := "Dependency state is already current."
-	switch {
-	case result.Changed && dryRun:
-		message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s.", command, ProjectFilename, LockFilename)
-	case result.Changed:
-		message = fmt.Sprintf("Dependency state updated in %s and %s; run 'acr realize' to materialize locked artifacts.", ProjectFilename, LockFilename)
+// RealizeFollowUp ends the message of a command that wrote dependency state
+// without realizing it.
+const RealizeFollowUp = "; run 'acr realize' to materialize locked artifacts."
+
+func changeMessage(invocation cli.Invocation, result ChangeResult) string {
+	message := "Dependency state is already current"
+	if result.Changed {
+		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
+		if invocation.DryRun {
+			message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
+		}
+	}
+	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
+		message += RealizeFollowUp
+	} else {
+		message += "."
 	}
 	for _, version := range result.Versions {
 		message += "\n" + versionLine(version)
 	}
 	if len(result.Resumed) != 0 {
-		if dryRun {
+		if invocation.DryRun {
 			message += fmt.Sprintf("\nWould resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", "))
 		} else {
 			message += fmt.Sprintf("\nResumed latest for %s; its rollback barrier is retired.", strings.Join(result.Resumed, ", "))
