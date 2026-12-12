@@ -29,7 +29,7 @@ func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
 	remote, source, _, _, _ := windowsProjectPackages(t)
 	t.Run("interrupted state recovery", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
-		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
 		projectPath := filepath.Join(root, dependency.ProjectFilename)
 		original, err := os.ReadFile(projectPath)
 		if err != nil {
@@ -340,7 +340,7 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 	t.Run("alternate Codex host", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
 		windowsProjectWrite(t, filepath.Join(root, "AGENTS.override.md"), "# Keep this override\r\n")
-		runWindowsProject(t, root, remote, 0, "install", source)
+		runWindowsProject(t, root, remote, 0, "install", source, "--lock-only")
 		before := snapshotProjectTree(t, root)
 		for _, command := range []string{"check", "realize"} {
 			stderr := runWindowsProject(t, root, remote, cli.ExitOperational, command)
@@ -352,7 +352,7 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 	})
 	t.Run("named stream on generated target", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
-		runWindowsProject(t, root, remote, 0, "install", source)
+		runWindowsProject(t, root, remote, 0, "install", source, "--lock-only")
 		runWindowsProject(t, root, remote, 0, "realize")
 		target := filepath.Join(root, "AGENTS.md")
 		stream := target + ":note"
