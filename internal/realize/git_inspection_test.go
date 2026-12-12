@@ -18,7 +18,7 @@ import (
 func TestGitInspectionProjectDirectoryDisappeared(t *testing.T) {
 	requireGit(t)
 	project := filepath.Join(t.TempDir(), "missing")
-	_, err := runInspectionGit(t.Context(), project, "inspect Git worktree", "rev-parse", "--show-toplevel")
+	_, err := RunInspectionGit(t.Context(), project, "inspect Git worktree", "rev-parse", "--show-toplevel")
 	var exit *exec.ExitError
 	var metadata *GitMetadataError
 	if !errors.As(err, &metadata) || !errors.As(err, &exit) || exit.ExitCode() != 128 ||

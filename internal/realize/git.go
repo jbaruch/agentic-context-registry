@@ -67,7 +67,7 @@ func inspectGit(ctx context.Context, project *os.Root, action string, args ...st
 	var output []byte
 	var indexErr error
 	if len(args) != 0 {
-		output, indexErr = runInspectionGit(ctx, project.Name(), action, args...)
+		output, indexErr = RunInspectionGit(ctx, project.Name(), action, args...)
 	}
 	if err := verifyGitProject(project); err != nil {
 		return gitContext{}, err
@@ -233,11 +233,12 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 
 func newInspectionGitCommand(ctx context.Context, root string, args ...string) (*exec.Cmd, context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(ctx, gitInspectionTimeout)
-	command := exec.CommandContext(ctx, inspectionGitExecutable, append([]string{"-C", root}, args...)...)
+	command := exec.CommandContext(ctx, inspectionGitExecutable, append([]string{"-C", root, "-c", "core.fsmonitor=false"}, args...)...)
 	return command, ctx, cancel
 }
 
-func runInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
+// RunInspectionGit runs a read-only Git query with the inspection timeout and pipe cleanup.
+func RunInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
 	command, ctx, cancel := newInspectionGitCommand(ctx, root, args...)
 	defer cancel()
 	return runPreparedInspectionGit(ctx, command, action)
