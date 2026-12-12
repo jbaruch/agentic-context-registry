@@ -94,7 +94,7 @@ The `freshness` policy in `agents.yaml` decides whether `.agents/registry.lock` 
 | `install` | Runtime state. Every session start can rewrite it. | Ignored. Do not commit it. |
 | `outdated`, `none` | The reviewed pin. A fresh clone realizes the same commits. | Not ignored. Commit it with `agents.yaml`. |
 
-A project with `track_realized: true` commits the lock under every policy, because the lock carries the hash `acr verify` checks.
+To share the hash `acr verify` checks for `track_realized: true`, choose `outdated` or `none` and commit the lock.
 
 ACR writes the rule as one block in `.agents/.gitignore`:
 

@@ -58,8 +58,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, applyError(err)
 	}
 	policy := after.Project.Freshness
-	stored := before.Project.Freshness != policy || before.Project.TrackRealized != after.Project.TrackRealized ||
-		ignores(before.Project) != ignores(after.Project)
+	stored := before.Project.Freshness != policy
 	// A command that fails after storing a policy, such as a first install
 	// that cannot resolve its dependency, still leaves that policy stored, so
 	// its rule is applied and the command's own error is kept. A failed
@@ -83,16 +82,7 @@ func applyError(err error) error {
 }
 
 func ignores(project dependency.Project) bool {
-	return project.Freshness == string(freshness.PolicyInstall) && !project.TrackRealized && !hasTessl(project)
-}
-
-func hasTessl(project dependency.Project) bool {
-	for _, declaration := range project.Dependencies {
-		if strings.HasPrefix(declaration.Source, "tessl:") {
-			return true
-		}
-	}
-	return false
+	return project.Freshness == string(freshness.PolicyInstall)
 }
 
 // blockAgrees reports whether the shared file already states the decision.
@@ -123,11 +113,7 @@ func apply(ctx context.Context, projectDirectory string, project dependency.Proj
 			return nil, err
 		}
 	}
-	notices, err := conflicts(ctx, projectDirectory, project.Freshness, ignores(project))
-	if project.Freshness == string(freshness.PolicyInstall) && hasTessl(project) {
-		notices = append(notices, cli.Notice{Code: "tessl_lock_required", Message: "Commit " + dependency.LockFilename + " even under freshness install. Fresh clones need the reviewed Tessl content pins because bare install cannot recreate them."})
-	}
-	return notices, err
+	return conflicts(ctx, projectDirectory, project.Freshness, ignores(project))
 }
 
 // write takes the setup claim and names this file as one it writes, so it
