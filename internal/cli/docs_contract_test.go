@@ -513,3 +513,13 @@ func TestSourceCensusRepositoryCorrections(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveCachePublicationDocs(t *testing.T) {
+	doc := readDocsFile(t, filepath.Join(docsRepositoryRoot(t), "docs", "dependencies.md"))
+	_, cache, _ := strings.Cut(doc, "## Verified package archive cache")
+	for _, claim := range []string{"automatic realization after `acr install` and `acr update`", "`acr uninstall` does not publish"} {
+		if !strings.Contains(cache, claim) {
+			t.Errorf("missing archive cache guidance %q", claim)
+		}
+	}
+}
