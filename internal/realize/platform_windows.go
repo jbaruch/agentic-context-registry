@@ -306,7 +306,17 @@ func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
 	return lockWindowsClaimFileMode(root, name, true)
 }
 
-func lockLegacyMarker(marker string, exclusive bool) (*os.File, error) {
+func lockLegacyMarker(marker string, info os.FileInfo, exclusive bool) (*os.File, error) {
+	if !info.IsDir() {
+		layout, err := legacyWorktreeLayout(WithoutGitExclusion(context.Background()), filepath.Dir(marker))
+		if err != nil {
+			return nil, err
+		}
+		if !layout.marker.matches(info) {
+			return nil, gitMetadata(gitVerifyOperation, gitMarker, gitChanged, nil)
+		}
+		marker = layout.private.Path
+	}
 	root, err := os.OpenRoot(marker)
 	if err != nil {
 		return nil, err

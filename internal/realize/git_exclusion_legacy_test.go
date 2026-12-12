@@ -124,3 +124,34 @@ func TestLegacyRetirementPreservesEditDuringRelist(t *testing.T) {
 		t.Fatalf("lost concurrent edit: %v", err)
 	}
 }
+
+func TestLegacyGuardPhysicalPaths(t *testing.T) {
+	outer := t.TempDir()
+	dir := filepath.Join(outer, "checkout")
+	initGit(t, dir)
+	alias := filepath.Join(outer, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	var claim gitExclusionClaim
+	defer claim.close()
+	if err := claim.guardWorktree(alias, true); err != nil {
+		t.Fatal(err)
+	}
+	project, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer project.Close()
+	if err := claim.guardJournal(project); err != nil {
+		t.Errorf("reusing guard through alias: %v", err)
+	}
+	if err := os.Symlink(dir, filepath.Join(outer, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	var publisher gitExclusionClaim
+	defer publisher.close()
+	if err := publisher.guardWorktree(outer, false); err != nil {
+		t.Errorf("unrelated outer symlink blocked publication: %v", err)
+	}
+}
