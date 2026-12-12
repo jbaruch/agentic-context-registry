@@ -300,19 +300,20 @@ func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
 	}
 }
 
-func TestTrackedRealizationIgnoresTheLockUnderInstall(t *testing.T) {
+func TestEnablingTrackingMakesTheInstallLockCommittable(t *testing.T) {
 	root := gitProject(t)
+	execute(t, root, cli.CommandInit, "install")
 	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
 		setPolicy(t, root, "install", true)
 		return cli.Result{}, nil
 	})
-	result, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root})
+	result, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandRealize, ProjectDirectory: root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertNoNotices(t, result)
-	if !lockIgnored(t, root) {
-		t.Fatal("freshness install left the tracked-realization lock committable")
+	if lockIgnored(t, root) {
+		t.Fatal("enabling tracking left the lock ignored")
 	}
 }
 

@@ -64,7 +64,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, applyError(commandErr, err)
 	}
 	policy := after.Project.Freshness
-	stored := before.Project.Freshness != policy
+	stored := before.Project.Freshness != policy || before.Project.TrackRealized != after.Project.TrackRealized
 	// A command that fails after storing a policy, such as a first install
 	// that cannot resolve its dependency, still leaves that policy stored, so
 	// its rule is applied and the command's own error is kept. A failed
@@ -97,7 +97,7 @@ func applyError(commandErr, policyErr error) error {
 }
 
 func ignores(project dependency.Project) bool {
-	return project.Freshness == string(freshness.PolicyInstall)
+	return !project.TrackRealized && project.Freshness == string(freshness.PolicyInstall)
 }
 
 // blockAgrees reports whether the shared file already states the decision.

@@ -87,6 +87,21 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	project.assertUnchanged(before, "dry-run init")
 }
 
+func TestTrackedRealizationVerifiesInFreshClone(t *testing.T) {
+	for _, policy := range []string{"install", "outdated", "none"} {
+		t.Run(policy, func(t *testing.T) {
+			project := newLockPolicyProject(t)
+			project.run(0, "init", "--track", "--agent", "codex", "--freshness", policy, "--non-interactive")
+			project.run(0, "realize")
+			journeyGit(t, project.root, "add", "-A")
+			journeyGit(t, project.root, "commit", "-qm", "Record tracked realization")
+			clone := newJourneyProject(t, nil)
+			journeyGit(t, clone.root, "clone", "-q", project.root, ".")
+			clone.run(0, "verify")
+		})
+	}
+}
+
 func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 	project := newLockPolicyProject(t)
 	pkg := newJourneyPackage(t, "local/example", "1.0.0")

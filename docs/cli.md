@@ -382,7 +382,7 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 2. `install` reconciles dependencies declared as `latest`.
 3. `none` installs no freshness hook.
 
-The policy also decides whether `.agents/registry.lock` is committed: `install` keeps it ignored and the other two keep it committable. ACR writes that rule to `.agents/.gitignore` here and whenever a command stores a different policy. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
+Only `install` with tracking disabled ignores `.agents/registry.lock`. Commit it in all other configurations. ACR writes that rule to `.agents/.gitignore` here and whenever a command stores a different policy. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 
 An agent is detected when the project tree shows evidence of it or when it is installed on the machine. Installed means one of its CLIs resolves on `PATH` or its configuration directory exists in the home directory:
 

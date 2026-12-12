@@ -87,14 +87,14 @@ The lockfile also carries the versioned target and entry ownership ledger used b
 
 ## Committing the lockfile
 
-The `freshness` policy in `agents.yaml` decides whether `.agents/registry.lock` belongs in Git:
+With `track_realized: true`, commit `.agents/registry.lock` under every freshness policy. It carries the hash that `acr verify` checks in a fresh clone.
+
+Otherwise, follow the `freshness` policy in `agents.yaml`.
 
 | `freshness` | The lock is | Git |
 | --- | --- | --- |
 | `install` | Runtime state. Every session start can rewrite it. | Ignored. Do not commit it. |
 | `outdated`, `none` | The reviewed pin. A fresh clone realizes the same commits. | Not ignored. Commit it with `agents.yaml`. |
-
-To share the hash `acr verify` checks for `track_realized: true`, choose `outdated` or `none` and commit the lock.
 
 ACR writes the rule as one block in `.agents/.gitignore`:
 
@@ -104,9 +104,9 @@ ACR writes the rule as one block in `.agents/.gitignore`:
 # END ACR LOCK POLICY
 ```
 
-`install` writes `/registry.lock`. The other policies write `!/registry.lock`, which is `!.agents/registry.lock` seen from inside the directory. It re-includes the lock under a rule that ignores the directory's contents, such as `.agents/*`. ACR never writes a rule that excludes the directory itself. Commit `.agents/.gitignore` so every clone gets the same rule. ACR uses this file and not `.git/info/exclude` because the exclude file is private to one checkout. A `.gitignore` beside the lock also outranks the root `.gitignore` for that path, so ACR never has to edit your rules.
+Only `install` with tracking disabled writes `/registry.lock`. All other configurations write `!/registry.lock`, which is `!.agents/registry.lock` seen from inside the directory. It re-includes the lock under a rule that ignores the directory's contents, such as `.agents/*`. ACR never writes a rule that excludes the directory itself. Commit `.agents/.gitignore` so every clone gets the same rule. ACR uses this file and not `.git/info/exclude` because the exclude file is private to one checkout. A `.gitignore` beside the lock also outranks the root `.gitignore` for that path, so ACR never has to edit your rules.
 
-ACR applies the rule on `acr init`, when a command that fails after storing a policy, such as a first install that cannot resolve its dependency, leaves one behind, and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` stores a different policy. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
+ACR applies the rule on `acr init`, when a command that fails after storing a policy, such as a first install that cannot resolve its dependency, leaves one behind, and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` changes freshness or tracking. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
 
 When a command writes the block, its JSON result includes `"changed": true` and `"lockPolicyPath": ".agents/.gitignore"`. An unchanged block adds no path.
 

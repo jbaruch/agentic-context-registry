@@ -1,9 +1,7 @@
 // Package lockpolicy keeps Git's treatment of .agents/registry.lock in line
-// with the project's freshness policy.
-//
-// With freshness install every session start rewrites the lock, so it is
-// runtime state and stays out of commits. With outdated or none the lock is
-// the reviewed pin and has to be committable. The rule lives in
+// with freshness and tracking. Tracked realization needs the verification
+// hash in every clone. Only untracked install projects ignore the lock.
+// The rule lives in
 // .agents/.gitignore rather than .git/info/exclude because it has to reach
 // every clone: the exclude file is private to one checkout, while a
 // .gitignore beside the lock is committed with the project and outranks the
