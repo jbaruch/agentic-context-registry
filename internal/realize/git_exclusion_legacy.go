@@ -113,8 +113,17 @@ func (state gitContext) legacyCoverage(ctx context.Context, project *os.Root, cl
 			return false, ctx.Err()
 		}
 	}
-	current, err := runInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
-	return err == nil && bytes.Equal(list, current), ctx.Err()
+	claim.checkWorktrees = func() error {
+		current, err := runInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(list, current) {
+			return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+		}
+		return nil
+	}
+	return true, ctx.Err()
 }
 
 const legacyExclusionClaimLabel = "legacy Git exclusion cleanup"

@@ -172,7 +172,12 @@ func (change *gitExclusionChange) recheck(root *os.Root, target string) error {
 func applyGitExclusion(journalRoot *os.Root, id string, claim *gitExclusionClaim, target string, content []byte, mode os.FileMode, change *gitExclusionChange) error {
 	root := claim.root
 	edit := change.journalEdit()
-	if err := replaceFileAtomic(root, target, content, mode, func() error { return change.recheck(root, target) }, &edit.AfterGeneration); err != nil {
+	if err := replaceFileAtomic(root, target, content, mode, func() error {
+		if err := change.recheck(root, target); err != nil || claim.checkWorktrees == nil {
+			return err
+		}
+		return claim.checkWorktrees()
+	}, &edit.AfterGeneration); err != nil {
 		return err
 	}
 	hash := contentHash(content)
