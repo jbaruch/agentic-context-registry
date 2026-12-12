@@ -400,14 +400,45 @@ func TestIgnoredRuleFileUnderInstallIsReported(t *testing.T) {
 	}
 }
 
-// A broader rule already keeps the lock out of every clone, so the block
-// reaching them is not needed and nothing is reported.
-func TestLockAlreadyIgnoredWithoutTheBlockNeedsNoNotice(t *testing.T) {
-	root := gitProject(t)
-	writeFile(t, root, ".gitignore", "/.agents/*\n")
-	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
-	if !lockIgnored(t, root) {
-		t.Fatal("lock is not ignored")
+// Another rule ignoring the lock here says nothing reliable about other
+// clones: it may be checkout-local, or a negation may decide the lock there.
+// The block is what has to reach them, so an ignored block file is reported.
+func TestIgnoredRuleFileUnderInstallIsReportedWhateverElseIgnoresTheLock(t *testing.T) {
+	for name, test := range map[string]struct{ file, rules, location string }{
+		"checkout-local exclude": {".git/info/exclude", ".agents/*\n", ".git/info/exclude:1"},
+		"wildcard negation":      {".gitignore", ".agents/*\n!.agents/*.lock\n", ".gitignore:1"},
+		"broad negation":         {".gitignore", ".agents/*\n!*.lock\n", ".gitignore:1"},
+		"broader rule alone":     {".gitignore", "/.agents/*\n", ".gitignore:1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := gitProject(t)
+			writeFile(t, root, test.file, test.rules)
+			result := execute(t, root, cli.CommandInit, "install")
+			assertOneConflict(t, result, test.location, IgnorePath, "other clones", "out of commits")
+			if !lockIgnored(t, root) {
+				t.Fatal("lock is not ignored")
+			}
+		})
+	}
+}
+
+// A tracked block file is committed whatever the rules say, so it reaches
+// other clones and nothing is reported under any policy.
+func TestTrackedRuleFileIsNotReported(t *testing.T) {
+	for _, policy := range []string{"install", "outdated", "none"} {
+		t.Run(policy, func(t *testing.T) {
+			root := gitProject(t)
+			writeFile(t, root, ".gitignore", ".agents/*\n")
+			if policy != "install" {
+				writeFile(t, root, ".gitignore", ".agents/*\n!.agents/registry.lock\n")
+			}
+			execute(t, root, cli.CommandInit, policy)
+			runGit(t, root, "add", "-f", "--", IgnorePath)
+			assertNoNotices(t, execute(t, root, cli.CommandInit, ""))
+			if lockIgnored(t, root) != (policy == "install") {
+				t.Fatalf("lock ignored = %t under %s", policy != "install", policy)
+			}
+		})
 	}
 }
 
