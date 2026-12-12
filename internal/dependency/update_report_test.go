@@ -153,28 +153,40 @@ func TestUpdateTextReportsEachLockedVersion(t *testing.T) {
 	}
 }
 
-func TestUpdateJSONCarriesEachLockedVersion(t *testing.T) {
+func TestUpdateJSONReportsMovedDependencies(t *testing.T) {
 	t.Parallel()
 
 	pinnedUnchanged := map[string]any{"source": reportPinned, "from": reportPinnedCommit, "to": reportPinnedCommit, "changed": false}
 	tests := []struct {
-		name    string
-		prepare func(*testing.T, string, *perSourceGitHub)
-		want    []map[string]any
+		name        string
+		prepare     func(*testing.T, string, *perSourceGitHub)
+		want        []map[string]any
+		wantChanges []map[string]any
 	}{
 		{
 			name:    "new release",
 			prepare: publishReportRelease,
 			want:    []map[string]any{pinnedUnchanged, {"source": reportLatest, "from": "v1.0.0", "to": "v2.0.0", "changed": true}},
+			wantChanges: []map[string]any{{
+				"source":   reportLatest,
+				"previous": map[string]any{"tag": "v1.0.0", "packageVersion": "1.0.0", "commit": reportV1Commit},
+				"new":      map[string]any{"tag": "v2.0.0", "packageVersion": "2.0.0", "commit": reportV2Commit},
+			}},
 		},
 		{
-			name: "nothing moved",
-			want: []map[string]any{pinnedUnchanged, {"source": reportLatest, "from": "v1.0.0", "to": "v1.0.0", "changed": false}},
+			name:        "nothing moved",
+			want:        []map[string]any{pinnedUnchanged, {"source": reportLatest, "from": "v1.0.0", "to": "v1.0.0", "changed": false}},
+			wantChanges: []map[string]any{},
 		},
 		{
 			name:    "declared but not locked",
 			prepare: dropReportLock,
 			want:    []map[string]any{pinnedUnchanged, {"source": reportLatest, "to": "v1.0.0", "changed": true}},
+			wantChanges: []map[string]any{{
+				"source":   reportLatest,
+				"previous": nil,
+				"new":      map[string]any{"tag": "v1.0.0", "packageVersion": "1.0.0", "commit": reportV1Commit},
+			}},
 		},
 	}
 	for _, test := range tests {
@@ -192,8 +204,10 @@ func TestUpdateJSONCarriesEachLockedVersion(t *testing.T) {
 				OK      bool   `json:"ok"`
 				Command string `json:"command"`
 				Result  struct {
-					Changed  bool             `json:"changed"`
-					Versions []map[string]any `json:"versions"`
+					Changed      bool               `json:"changed"`
+					Dependencies []LockedDependency `json:"dependencies"`
+					Versions     []map[string]any   `json:"versions"`
+					Changes      []map[string]any   `json:"changes"`
 				} `json:"result"`
 			}
 			if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
@@ -211,6 +225,14 @@ func TestUpdateJSONCarriesEachLockedVersion(t *testing.T) {
 			}
 			if !reflect.DeepEqual(envelope.Result.Versions, test.want) {
 				t.Fatalf("result.versions = %#v, want %#v", envelope.Result.Versions, test.want)
+			}
+			if !reflect.DeepEqual(envelope.Result.Changes, test.wantChanges) {
+				t.Fatalf("result.changes = %#v, want %#v", envelope.Result.Changes, test.wantChanges)
+			}
+			rows := envelope.Result.Dependencies
+			if len(rows) != 2 || rows[0].Source != reportPinned || rows[0].Commit != reportPinnedCommit ||
+				rows[1].Source != reportLatest || rows[1].Tag != test.want[1]["to"] {
+				t.Fatalf("result.dependencies = %#v, want both post-update lock rows", rows)
 			}
 		})
 	}

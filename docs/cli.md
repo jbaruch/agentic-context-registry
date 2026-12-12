@@ -167,6 +167,18 @@ An explicit `--agent` list overrides the persisted selection for that invocation
 - If resolution succeeds and realization fails, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
 - With `--json`, `install` and `update` add `result.realization`, with the agents, plan and rollback status. Notices appear only in `result.notices`. The realization is absent under `--lock-only` and when no agents are configured.
 
+## Keeping a workspace fresh from automation
+
+Run `acr outdated --json` to check for updates without writing to the workspace. A successful check exits 0. Read `result.outdated` (which can be `null`) and look for rows with `status: "update"`. Rows marked `held` or `beyond-barrier` require an explicit `acr resume` to lift the hold.
+
+Run `acr update --json` to apply eligible updates. Check the exit status and `ok` before reading `result.changed`.
+
+- Exit 0 with `ok: true` and `result.changed: false` means there was nothing to update in dependency state. Realization can still reconcile native files.
+- Exit 0 with `ok: true` and `result.changed: true` means dependency state was updated and configured agents were realized, unless `--lock-only` was passed. With `--dry-run`, the result describes the proposed update.
+- A non-zero exit with `ok: false` reports a failure with `error.code` on stderr. If realization fails after the update writes dependency state, fix the cause and run `acr realize`.
+
+`result.changes` contains only lock rows that moved and is `[]` when none moved. Each entry has `source`, `previous`, and `new` with the available `tag`, `packageVersion`, and `commit`. `previous` is `null` for a newly locked dependency. `result.dependencies` still contains the full post-update lock list.
+
 ## Removing a dependency
 
 `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, `agents`, `freshness`, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched.
