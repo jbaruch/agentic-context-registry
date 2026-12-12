@@ -114,7 +114,7 @@ ACR replaces only its own block and preserves every other byte of the file. Mark
 - A rule after the block in `.agents/.gitignore` that ignores the lock under `outdated` or `none`. Remove it.
 - A rule after the block that un-ignores the lock under `install`. Remove it.
 - A lock that is already tracked under `install`. Run `git rm --cached -- .agents/registry.lock` and commit the removal.
-- A rule that ignores `.agents/.gitignore` itself, so the block cannot reach other clones. Un-ignore that file and commit it. Under `install` this is reported only when a broader rule is not already ignoring the lock in every clone; under `outdated` or `none` it is always reported, and the shape above includes the `!.agents/.gitignore` line.
+- A rule that ignores `.agents/.gitignore` itself, so the block cannot reach other clones. Un-ignore that file and commit it. This is reported under every policy until the file is tracked, even when another rule ignores the lock in this checkout: ACR cannot tell whether that rule decides the lock in other clones. The shape above includes the `!.agents/.gitignore` line.
 
 Projects outside a Git checkout get the block and no notices. The write refuses while a pending transaction owns the dependency state or may restore `.agents/.gitignore`; run `acr realize`, then `acr init`. A block that is already current is left alone and needs no claim.
 

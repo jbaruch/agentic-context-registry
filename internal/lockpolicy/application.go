@@ -190,7 +190,7 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 			"%s keeps %s out of Git's ignore rules, but freshness install rewrites it every session and it must not be committed. ACR did not edit that rule: remove it, then run 'acr init'.",
 			lock.location, dependency.LockFilename)})
 	}
-	tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{dependency.LockFilename, IgnorePath})
+	tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{dependency.LockFilename})
 	if err != nil {
 		return nil, err
 	}
@@ -199,44 +199,23 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 			"%s is tracked by Git, but freshness install rewrites it every session and it must not be committed. ACR did not change the index: run 'git rm --cached -- %s' and commit the removal.",
 			dependency.LockFilename, dependency.LockFilename)})
 	}
-	if !tracked[IgnorePath] {
-		// A lock a broader rule already ignores needs no block to stay out of
-		// commits in other clones. The probe is a sibling the block never names.
-		probe, err := decidingRule(ctx, projectDirectory, path.Join(path.Dir(dependency.LockFilename), ".acr-lock-policy-probe"))
-		if err != nil {
-			return nil, err
-		}
-		if !probe.ignores || probe.location == "" || negatesLock(projectDirectory, probe.location) {
-			shared, err := sharedFileNotice(ctx, projectDirectory, true)
-			return append(notices, shared...), err
-		}
-	}
-	return notices, nil
-}
-
-// negatesLock reports whether the file holding a rule, named as
-// "<file>:<line>", also has a line that un-ignores the lock. That line would
-// make the lock committable in other clones, and only ACR's block, which has
-// to reach them, then keeps it out. An unreadable file counts as one.
-func negatesLock(projectDirectory, location string) bool {
-	name, _, _ := strings.Cut(location, ":")
-	content, err := os.ReadFile(filepath.Join(projectDirectory, filepath.FromSlash(name)))
-	if err != nil {
-		return true
-	}
-	for _, line := range strings.Split(string(content), "\n") {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "!") && strings.Contains(line, path.Base(dependency.LockFilename)) {
-			return true
-		}
-	}
-	return false
+	shared, err := sharedFileNotice(ctx, projectDirectory, true)
+	return append(notices, shared...), err
 }
 
 // sharedFileNotice reports a rule that ignores the shared file the block
-// lives in: the block then never reaches another clone.
+// lives in: the block then never reaches another clone. A file already in the
+// index is committed whatever the rules say, so it is not reported. Whether
+// some other rule would decide the lock the same way in every clone is not
+// guessed at: that depends on files and negations this checkout cannot vouch
+// for, and the notice is advisory.
 func sharedFileNotice(ctx context.Context, projectDirectory string, ignore bool) ([]cli.Notice, error) {
 	shared, err := decidingRule(ctx, projectDirectory, IgnorePath)
 	if err != nil || !shared.ignores {
+		return nil, err
+	}
+	tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{IgnorePath})
+	if err != nil || tracked[IgnorePath] {
 		return nil, err
 	}
 	effect := "keeps " + dependency.LockFilename + " committable"
