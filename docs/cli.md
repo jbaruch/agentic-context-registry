@@ -125,7 +125,7 @@ $ acr check
 Realization is current for codex.
 ```
 
-A current checkout passes `check` even when its local receipt is missing, stale, invalid or oversized. The receipt and ignore rule are maintained by successful `acr realize`, the realization phase of `acr uninstall`, non-finalizing `acr migrate tessl` coexistence apply, and install-mode freshness. `acr migrate tessl --finalize` leaves them unchanged; a subsequent realization may refresh them. Check, dry-run and none/outdated freshness do not maintain them. The ignore file converges when the canonical receipt rule `/.acr-applied.json` occurs after every unescaped negation. A later unrelated negation may cause one appended canonical rule. Fully converged auxiliary files remain untouched on subsequent runs. Auxiliary-only maintenance does not count as a realization change.
+A current checkout passes `check` even when its local receipt is missing, stale, invalid or oversized. The receipt and ignore rule are maintained by successful `acr realize`, the realization phase of `acr uninstall`, non-finalizing `acr migrate tessl` coexistence apply, and install-mode freshness. `acr migrate tessl --finalize` leaves them unchanged; a subsequent realization may refresh them. Check, dry-run and none/outdated freshness do not maintain them. The ignore file converges when the canonical receipt rule `/.acr-applied.json` occurs after every unescaped negation. A later unrelated negation may cause one appended canonical rule; ACR's own `!/registry.lock` [lock rule](dependencies.md#committing-the-lockfile) does not. Fully converged auxiliary files remain untouched on subsequent runs. Auxiliary-only maintenance does not count as a realization change.
 
 Receipt reads are bounded at 32 MiB. Check and dry-run treat an oversized receipt as unusable evidence and compare against the committed ledger. Apply refuses an oversized receipt before journaling: back up/remove the named local receipt and retry `acr realize`, preserving `.agents/registry.lock`. Mode-000 receipt or ignore files are refused before opening; deliberately restore readable permissions and retry. When the native plan has no changes, apply renders and compares the receipt before journaling. Plans with native changes render the receipt after output renames bind its final metadata.
 
@@ -361,6 +361,8 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 1. `outdated` checks for updates and is the default.
 2. `install` reconciles dependencies declared as `latest`.
 3. `none` installs no freshness hook.
+
+The policy also decides whether `.agents/registry.lock` is committed: `install` keeps it ignored and the other two keep it committable. ACR writes that rule to `.agents/.gitignore` here and whenever a command stores a different policy. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 
 An agent is detected when the project tree shows evidence of it or when it is installed on the machine. Installed means one of its CLIs resolves on `PATH` or its configuration directory exists in the home directory:
 
