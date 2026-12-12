@@ -69,6 +69,16 @@ type ChangeResult struct {
 	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins []LockedDependency
+	proposed  *State
+}
+
+// Proposed returns the dependency state this change wrote, or would write
+// under --dry-run, so a caller can preview realization of that exact state.
+func (result ChangeResult) Proposed() (State, bool) {
+	if result.proposed == nil {
+		return State{}, false
+	}
+	return cloneState(*result.proposed), true
 }
 
 // VersionChange reports one dependency's locked version before and after an
@@ -236,7 +246,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 				return ChangeResult{}, err
 			}
 		}
-		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
+		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, proposed: &state}, nil
 	}
 	if selectedSetup != nil && !dryRun {
 		state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
@@ -286,7 +296,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, tesslPins: outcome.tesslPins}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
 // Reconcile refreshes latest declarations without accepting new Tessl snapshots.
@@ -347,7 +357,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, proposed: &state}, nil
 }
 
 // Update refreshes one or all latest declarations without changing pins.
@@ -399,7 +409,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
 // versionChanges compares each resulting lock row with the row it replaced. A

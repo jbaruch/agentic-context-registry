@@ -90,7 +90,7 @@ func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
 			before := snapshotProjectTree(t, root)
 			runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--dry-run")
 			assertTreeUnchanged(t, before, root, "install dry run")
-			runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+			runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
 			installed, _, err := dependency.LoadStateFiles(root)
 			if err != nil || len(installed.Lock.Dependencies) != 1 || installed.Lock.Dependencies[0].ContentHash != windowsProjectPublisherHash {
 				t.Fatalf("installed lock does not match the publisher fixture: %+v, %v", installed.Lock.Dependencies, err)
@@ -194,7 +194,7 @@ func TestWindowsNativeCodexHookProjectRoundTrip(t *testing.T) {
 	before := snapshotProjectTree(t, root)
 	runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--dry-run")
 	assertTreeUnchanged(t, before, root, "hook install dry run")
-	runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+	runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
 	before = snapshotProjectTree(t, root)
 	if stderr := runWindowsProject(t, root, remote, cli.ExitChanges, "check"); !strings.Contains(stderr, "realization_changes") {
 		t.Fatalf("hook check diagnostic = %s", stderr)

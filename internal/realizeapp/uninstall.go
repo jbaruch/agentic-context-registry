@@ -65,7 +65,14 @@ func (err *RemainingPackagesError) Unwrap() error {
 // Uninstall accepts no --agent. It realizes across the union of the declared
 // agents and every agent recorded in the ownership ledger, so a narrowed
 // selection cannot leave another agent's outputs behind.
-func (service *Service) Uninstall(ctx context.Context, projectDirectory, source string, dryRun bool) (_ UninstallResult, err error) {
+func (service *Service) Uninstall(ctx context.Context, projectDirectory, source string, dryRun bool) (UninstallResult, error) {
+	return service.uninstall(ctx, projectDirectory, source, dryRun, false)
+}
+
+// uninstall is Uninstall with --lock-only: lockOnly stops after the pruned
+// agents.yaml and lock, leaving the owned artifacts and their ledger for a
+// later 'acr realize' to remove.
+func (service *Service) uninstall(ctx context.Context, projectDirectory, source string, dryRun, lockOnly bool) (_ UninstallResult, err error) {
 	scheme, err := dependency.SourceScheme(source)
 	if err != nil {
 		return UninstallResult{}, err
@@ -129,11 +136,11 @@ func (service *Service) Uninstall(ctx context.Context, projectDirectory, source 
 	if localSource && !dryRun {
 		err = dependency.ChangeLocalRemoval(projectDirectory, source, func() error {
 			var runErr error
-			result, runErr = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, &removal)
+			result, runErr = service.uninstallState(ctx, root, project, before, dryRun, lockOnly, scheme, state, pruned, removed, &removal)
 			return runErr
 		})
 	} else {
-		result, err = service.uninstallState(ctx, root, project, before, dryRun, scheme, state, pruned, removed, &removal)
+		result, err = service.uninstallState(ctx, root, project, before, dryRun, lockOnly, scheme, state, pruned, removed, &removal)
 	}
 	if err == nil && !dryRun {
 		for _, note := range removal.cleanup.Prune(project) {
@@ -178,7 +185,7 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 	return project.Recover(ctx)
 }
 
-func (service *Service) uninstallState(ctx context.Context, root *os.Root, project *realize.ProjectClaim, before []realize.StateFile, dryRun bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency, removal *uninstallRecovery) (UninstallResult, error) {
+func (service *Service) uninstallState(ctx context.Context, root *os.Root, project *realize.ProjectClaim, before []realize.StateFile, dryRun, lockOnly bool, scheme dependency.Scheme, state, pruned dependency.State, removed *dependency.LockedDependency, removal *uninstallRecovery) (UninstallResult, error) {
 	source := removal.source
 	var vendorRemoval *realize.VendorTreeRemovalPlan
 	if scheme == dependency.SchemeVendor {
@@ -196,6 +203,9 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	agents, err := coveredAgents(state)
 	if err != nil {
 		return UninstallResult{}, err
+	}
+	if lockOnly {
+		agents = []string{}
 	}
 	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval}
 	if len(agents) == 0 {

@@ -69,6 +69,7 @@ type Invocation struct {
 	ProjectDirectory      string
 	Output                OutputFormat
 	DryRun                bool
+	LockOnly              bool
 	Track                 bool
 	NonInteractive        bool
 	Agents                []string

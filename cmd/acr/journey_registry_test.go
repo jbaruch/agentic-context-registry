@@ -39,6 +39,7 @@ func cliJourneys() []journeyCase {
 	cases = append(cases, metaJourneys()...)
 	cases = append(cases, consumerJourneys()...)
 	cases = append(cases, stateJourneys()...)
+	cases = append(cases, realizeAfterJourneys()...)
 	cases = append(cases, producerJourneys()...)
 	cases = append(cases, streamJourneys()...)
 	cases = append(cases, terminalJourneys()...)
