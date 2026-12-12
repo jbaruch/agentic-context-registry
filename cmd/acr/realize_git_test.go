@@ -367,9 +367,10 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 		t.Fatalf("Git should treat the embedded BOM as part of the pattern: %v\n%s", err, out)
 	}
 
-	const journalChild = "ACR_TEST_LEGACY_EXCLUSION_JOURNAL"
 	nested := filepath.Join(second.root, "nested")
-	writeProjectText(t, second.root, "nested/state.txt", "before\n")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	writeExclude(prefix + legacy + owned + suffix)
 	ready, resume, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
@@ -399,11 +400,7 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 		assertRetained() // The tracked writer holds the guard before publishing its journal.
 	}()
 
-	crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLegacyExclusionJournalCrash$")
-	crash.Env = append(crash.Environ(), journalChild+"="+nested)
-	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
-		t.Fatalf("writer did not leave a pending local journal: %v\n%s", err, out)
-	}
+	interruptFirstInstall(t, nested)
 	assertRetained()
 	if recovered, err := realize.RecoverTransactionsWithStatus(t.Context(), nested); err != nil || !recovered {
 		t.Fatalf("recover nested journal: %t, %v", recovered, err)
@@ -425,24 +422,6 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 	if readExclude() != prefix+owned+suffix {
 		t.Fatal("repeated realization changed the retired exclusion file")
 	}
-}
-
-func TestLegacyExclusionJournalCrash(t *testing.T) {
-	project := os.Getenv("ACR_TEST_LEGACY_EXCLUSION_JOURNAL")
-	if project == "" {
-		return
-	}
-	edit := realize.FileTransactionEdit{
-		Path: "state.txt", Operation: "splice", Before: []byte("before\n"), After: []byte("after\n"),
-		BeforeMode: 0o644, AfterMode: 0o644,
-	}
-	err := realize.ApplyFileTransactionWithHooks(project, []realize.FileTransactionEdit{edit}, nil, realize.FileTransactionHooks{
-		AfterEdit: func(int, realize.FileTransactionEdit) error {
-			os.Exit(85)
-			return nil
-		},
-	})
-	t.Fatalf("local writer returned instead of crashing: %v", err)
 }
 
 func TestBuiltRealizeAndUninstallPreserveGitExcludeUserBytes(t *testing.T) {
