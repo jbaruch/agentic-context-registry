@@ -119,8 +119,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 		// Without a write or an apply, no later claim checks the journal.
 		if !invocation.DryRun && !result.Changed && (invocation.LockOnly || len(result.proposed.Project.Agents) == 0) {
-			if err := realize.CheckSetupMutation(invocation.ProjectDirectory, false); err != nil {
+			images, err := realize.RecoveryBeforeImages(invocation.ProjectDirectory, ProjectFilename, LockFilename)
+			if err != nil {
 				return cli.Result{}, dependencyError(err)
+			}
+			if len(images) != 0 {
+				return cli.Result{}, cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: cli.CodePendingTransaction,
+					Message: "A pending transaction may restore dependency state. Run 'acr realize' in the owning project before retrying update."})
 			}
 		}
 		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil

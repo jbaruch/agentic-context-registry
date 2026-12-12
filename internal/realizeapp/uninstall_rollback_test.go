@@ -97,7 +97,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 				args = append(args, "--lock-only")
 			}
 			crashed := hashProjectTree(t, project)
-			assertUninstallRecoveryRefusal(t, application, append(slices.Clone(args), "--dry-run"), cli.CodePendingTransaction, false, "requires a mutating command")
+			assertRecoveryRefusal(t, application, append(slices.Clone(args), "--dry-run"), cli.CodePendingTransaction, false, "requires a mutating command")
 			if !reflect.DeepEqual(crashed, hashProjectTree(t, project)) || !reflect.DeepEqual(authorization, hashProjectTree(t, authHome)) {
 				t.Fatal("dry-run changed project files, the pending journal, or the authorization store")
 			}
@@ -115,12 +115,12 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 						}
 					}()
 					messages = append(messages, "remove stale transaction staging")
-					assertUninstallRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
+					assertRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
 					if err := os.Chmod(staging, 0o755); err != nil {
 						t.Fatal(err)
 					}
 				} else {
-					assertUninstallRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
+					assertRecoveryRefusal(t, application, args, "realization_failed", true, messages...)
 				}
 				if _, err := realize.InspectRootTransactions(root); err != nil {
 					t.Fatalf("journal not retired: %v", err)
@@ -188,7 +188,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 	}
 }
 
-func assertUninstallRecoveryRefusal(t *testing.T, application *Application, args []string, wantCode string, rolledBack bool, messages ...string) {
+func assertRecoveryRefusal(t *testing.T, application *Application, args []string, wantCode string, rolledBack bool, messages ...string) {
 	t.Helper()
 	stdout, stderr, code := runCLI(t, application, args...)
 	var envelope struct {
@@ -206,7 +206,7 @@ func assertUninstallRecoveryRefusal(t *testing.T, application *Application, args
 	}
 	if code != cli.ExitOperational || stdout != "" || envelope.OK || envelope.Error.Code != wantCode ||
 		(rolledBack && (envelope.Result == nil || !envelope.Result.RolledBack)) || (!rolledBack && envelope.Result != nil) {
-		t.Fatalf("uninstall recovery error: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		t.Fatalf("recovery error: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	for _, message := range messages {
 		if !strings.Contains(envelope.Error.Message, message) {
@@ -328,11 +328,11 @@ func TestUninstallCrashChild(t *testing.T) {
 func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
 	root := interruptedUpdate(t, []string{"codex"})
 	before := hashProjectTree(t, root)
-	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--lock-only", "--project", root)
-	if exit == 0 || stdout != "" || !strings.Contains(stderr, "acr realize") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatalf("lock-only update accepted or changed pending state: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	assertRecoveryRefusal(t, NewApplication(noRemote{}), []string{"update", "--lock-only", "--project", root, "--json"}, cli.CodePendingTransaction, false, "acr realize")
+	if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatal("update changed pending state")
 	}
-	stdout, stderr, exit = runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
+	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
 	if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
 		t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
@@ -361,8 +361,8 @@ func interruptedUpdate(t *testing.T, agents []string) string {
 func TestUnselectedUpdateRefusesPendingState(t *testing.T) {
 	root := interruptedUpdate(t, nil)
 	before := hashProjectTree(t, root)
-	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
-	if exit == 0 || stdout != "" || !strings.Contains(stderr, "acr realize") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatalf("update accepted or changed pending state: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	assertRecoveryRefusal(t, NewApplication(noRemote{}), []string{"update", "--project", root, "--json"}, cli.CodePendingTransaction, false, "acr realize")
+	if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatal("update changed pending state")
 	}
 }
