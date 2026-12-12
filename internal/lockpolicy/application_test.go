@@ -186,19 +186,43 @@ func TestPolicyChangeFlipsTheRuleAndKeepsUserLines(t *testing.T) {
 	}
 }
 
-func TestUnchangedPolicyLeavesTheFileToInit(t *testing.T) {
+func TestAgreeingBlockIsLeftAloneAndDisagreeingOneConverges(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
-	for _, command := range []cli.Command{cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall} {
+	// A first install that failed after storing the policy left no block; the
+	// successful retry changes no policy but must still create it.
+	execute(t, root, cli.CommandInstall, "install")
+	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
+		t.Fatalf("retry with a stored policy and no block: %q, want %q", got, ignoreBlock)
+	}
+	writeFile(t, root, IgnorePath, "notes/\n"+ignoreBlock)
+	for _, command := range []cli.Command{cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall, cli.CommandInit} {
 		assertNoNotices(t, execute(t, root, command, "install"))
 	}
-	if got := readFile(t, root, IgnorePath); got != "" {
-		t.Fatalf("a command that changed no policy wrote %s: %q", IgnorePath, got)
+	if got := readFile(t, root, IgnorePath); got != "notes/\n"+ignoreBlock {
+		t.Fatalf("an agreeing block was rewritten: %q", got)
 	}
-	// An existing project adopts the rule by running init again.
-	execute(t, root, cli.CommandInit, "")
-	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
-		t.Fatalf("init on an existing project: %q, want %q", got, ignoreBlock)
+}
+
+// A command that finished before another init changed the policy must apply
+// the policy stored when it holds the claim, not the one it saw.
+func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
+	root := gitProject(t)
+	setPolicy(t, root, "install", false)
+	project, err := write(root)
+	if err != nil || project.Freshness != "install" {
+		t.Fatalf("write = %+v, %v", project, err)
+	}
+	setPolicy(t, root, "none", false) // the concurrent init finished
+	notices, err := Apply(context.Background(), root)
+	if err != nil || len(notices) != 0 {
+		t.Fatalf("Apply = %+v, %v", notices, err)
+	}
+	if got := readFile(t, root, IgnorePath); got != commitBlock {
+		t.Fatalf("%s = %q, want the stored policy's block %q", IgnorePath, got, commitBlock)
+	}
+	if lockIgnored(t, root) {
+		t.Fatal("lock is ignored under the stored policy none")
 	}
 }
 
@@ -283,14 +307,27 @@ func TestWholeDirectoryExclusionIsReportedNotEdited(t *testing.T) {
 	}
 }
 
-// The remedy the notice names is the shape ACR's block can re-include under.
+// The remedy the notice names is the shape ACR's block can re-include under,
+// and it keeps the shared file itself committable.
 func TestReincludableShapeLeavesTheLockCommittable(t *testing.T) {
-	for _, rules := range []string{".agents/*\n!.agents/registry.lock\n", ".agents/*\n", "/.agents/**\n"} {
+	for _, rules := range []string{".agents/*\n!.agents/registry.lock\n!.agents/.gitignore\n", "/.agents/**\n!/.agents/.gitignore\n"} {
 		root := gitProject(t)
 		writeFile(t, root, ".gitignore", rules)
 		assertNoNotices(t, execute(t, root, cli.CommandInit, "outdated"))
 		if lockIgnored(t, root) {
 			t.Fatalf("lock is ignored under %q", rules)
+		}
+	}
+}
+
+func TestIgnoredRuleFileUnderCommittablePolicyIsReported(t *testing.T) {
+	for _, policy := range []string{"outdated", "none"} {
+		root := gitProject(t)
+		writeFile(t, root, ".gitignore", ".agents/*\n!.agents/registry.lock\n")
+		result := execute(t, root, cli.CommandInit, policy)
+		assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "committable")
+		if lockIgnored(t, root) {
+			t.Fatalf("lock is ignored under %s", policy)
 		}
 	}
 }
@@ -332,9 +369,20 @@ func TestTrackedLockUnderInstallIsReportedNotUntracked(t *testing.T) {
 
 func TestIgnoredRuleFileUnderInstallIsReported(t *testing.T) {
 	root := gitProject(t)
-	writeFile(t, root, ".gitignore", "/.agents/*\n")
+	writeFile(t, root, ".gitignore", "/.agents/*\n!/.agents/registry.lock\n")
 	result := execute(t, root, cli.CommandInit, "install")
-	assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones")
+	assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "out of commits")
+	if !lockIgnored(t, root) {
+		t.Fatal("lock is not ignored")
+	}
+}
+
+// A broader rule already keeps the lock out of every clone, so the block
+// reaching them is not needed and nothing is reported.
+func TestLockAlreadyIgnoredWithoutTheBlockNeedsNoNotice(t *testing.T) {
+	root := gitProject(t)
+	writeFile(t, root, ".gitignore", "/.agents/*\n")
+	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
 	if !lockIgnored(t, root) {
 		t.Fatal("lock is not ignored")
 	}
