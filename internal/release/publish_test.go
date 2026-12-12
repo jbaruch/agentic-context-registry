@@ -11,6 +11,7 @@ import (
 )
 
 const fixtureCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const fixtureNotes = "Changes\n\n- Fix"
 const fixtureTagObject = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 func TestGuardRefusesPublishedTag(t *testing.T) {
@@ -42,7 +43,7 @@ func TestPublishRefusesForeignDraft(t *testing.T) {
 		tagObject: fixtureTagObject, tagExists: true, exists: true,
 		release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: "notes.txt"}}},
 	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeForeignDraft)
 	if remote.writeCalls() != 0 {
 		t.Fatalf("Publish() performed %d writes", remote.writeCalls())
@@ -59,7 +60,7 @@ func TestPublishRefusesDraftAtDifferentCommit(t *testing.T) {
 			Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}},
 		},
 	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeForeignDraft)
 	if remote.writeCalls() != 0 {
 		t.Fatalf("Publish() performed %d writes", remote.writeCalls())
@@ -73,12 +74,15 @@ func TestPublishReusesOwnStaleDraft(t *testing.T) {
 		tagObject: fixtureTagObject, tagExists: true, exists: true,
 		release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}}},
 	}
-	result, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	result, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if remote.deleteCalls != 1 || remote.createCalls != 1 || remote.uploadCalls != 12 || remote.publishCalls != 1 {
 		t.Fatalf("Publish() calls = delete %d create %d upload %d publish %d", remote.deleteCalls, remote.createCalls, remote.uploadCalls, remote.publishCalls)
+	}
+	if remote.notes != fixtureNotes {
+		t.Fatalf("draft body = %q, want %q", remote.notes, fixtureNotes)
 	}
 	if len(result.Assets) != 12 || result.ReleaseID != 2 || result.ReleaseURL == "" {
 		t.Fatalf("Publish() result = %#v", result)
@@ -89,7 +93,7 @@ func TestTornUploadStaysDraft(t *testing.T) {
 	t.Parallel()
 
 	remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, uploadErrorAt: 4}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeReleaseUpload)
 	if remote.createCalls != 1 || remote.uploadCalls != 4 || remote.publishCalls != 0 || !remote.draft {
 		t.Fatalf("Publish() state = create %d upload %d publish %d draft %t", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
@@ -100,7 +104,7 @@ func TestPublishKeepsDraftWhenRemoteBytesDiffer(t *testing.T) {
 	t.Parallel()
 
 	remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, corruptAt: 4}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeReleaseUpload)
 	if remote.uploadCalls != 4 || remote.publishCalls != 0 || !remote.draft {
 		t.Fatalf("Publish() state = upload %d publish %d draft %t", remote.uploadCalls, remote.publishCalls, remote.draft)
@@ -114,7 +118,7 @@ func TestPublishRefusesReplacedTagObjectBeforeDraftWrites(t *testing.T) {
 		tagObject: strings.Repeat("c", 40), tagExists: true, exists: true,
 		release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}}},
 	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeTagCommit)
 	if remote.writeCalls() != 0 {
 		t.Fatalf("Publish() performed %d writes after the approved tag object changed", remote.writeCalls())
@@ -127,7 +131,7 @@ func TestPublishKeepsDraftWhenTagObjectChangesBeforePublication(t *testing.T) {
 	remote := &fakeRemote{
 		tagObject: fixtureTagObject, tagObjects: []string{fixtureTagObject, strings.Repeat("c", 40)}, tagExists: true,
 	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeTagCommit)
 	if remote.tagCalls != 2 || remote.uploadCalls != 12 || remote.publishCalls != 0 || !remote.draft {
 		t.Fatalf("Publish() state = tag %d upload %d publish %d draft %t", remote.tagCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
@@ -141,7 +145,7 @@ func TestPublishRefusesLostCreateRace(t *testing.T) {
 		tagObject: fixtureTagObject, tagExists: true,
 		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
 	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 	assertReleaseCode(t, err, CodeReleaseExists)
 	if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 {
 		t.Fatalf("Publish() calls = create %d upload %d publish %d", remote.createCalls, remote.uploadCalls, remote.publishCalls)
@@ -253,6 +257,7 @@ type fakeRemote struct {
 	lookupCalls   int
 	tagCalls      int
 	createCalls   int
+	notes         string
 	uploadCalls   int
 	publishCalls  int
 	deleteCalls   int
@@ -275,8 +280,9 @@ func (fake *fakeRemote) TagObject(context.Context, dependency.Repository, string
 	return fake.tagObject, fake.tagExists, nil
 }
 
-func (fake *fakeRemote) CreateRelease(_ context.Context, _ dependency.Repository, tag, commit string) (dependency.Release, error) {
+func (fake *fakeRemote) CreateReleaseWithNotes(_ context.Context, _ dependency.Repository, tag, commit, notes string) (dependency.Release, error) {
 	fake.createCalls++
+	fake.notes = notes
 	if fake.createErr != nil {
 		return dependency.Release{}, fake.createErr
 	}

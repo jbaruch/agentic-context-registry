@@ -45,7 +45,7 @@ func (err *Error) Unwrap() error { return err.Cause }
 type Remote interface {
 	LookupRelease(context.Context, dependency.Repository, string) (dependency.Release, bool, error)
 	TagObject(context.Context, dependency.Repository, string) (string, bool, error)
-	CreateRelease(context.Context, dependency.Repository, string, string) (dependency.Release, error)
+	CreateReleaseWithNotes(context.Context, dependency.Repository, string, string, string) (dependency.Release, error)
 	UploadAsset(context.Context, dependency.Repository, int64, string, string, []byte) (dependency.ReleaseAsset, []byte, error)
 	PublishRelease(context.Context, dependency.Repository, int64) (dependency.Release, error)
 	DeleteRelease(context.Context, dependency.Repository, int64) error
@@ -117,7 +117,7 @@ func Guard(ctx context.Context, remote Remote, repository dependency.Repository,
 // Publish validates, uploads, re-reads, and exposes exactly one complete
 // CLI release for the tag object approved by the workflow guard. A tag object
 // mismatch after uploads leaves the release as a draft.
-func Publish(ctx context.Context, remote Remote, repository dependency.Repository, tag, commit, tagObjectSHA string, assets []Asset) (PublishResult, error) {
+func Publish(ctx context.Context, remote Remote, repository dependency.Repository, tag, commit, tagObjectSHA, notes string, assets []Asset) (PublishResult, error) {
 	version, err := releaseVersion(tag)
 	if err != nil {
 		return PublishResult{}, err
@@ -135,7 +135,7 @@ func Publish(ctx context.Context, remote Remote, repository dependency.Repositor
 			return PublishResult{}, refusalWith(err, CodeReleaseUpload, "delete stale acr draft release %s: %v", tag, err)
 		}
 	}
-	draft, err := remote.CreateRelease(ctx, repository, tag, commit)
+	draft, err := remote.CreateReleaseWithNotes(ctx, repository, tag, commit, notes)
 	if err != nil {
 		if dependency.IsGitHubStatus(err, http.StatusUnprocessableEntity) {
 			return PublishResult{}, refusalWith(err, CodeReleaseExists, "release %s already exists and was not overwritten; create and push a new semantic version tag", tag)
