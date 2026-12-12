@@ -2,6 +2,7 @@ package realize
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,7 +54,7 @@ type gitExclusionReceiptEdit struct {
 	RollbackHash string `json:"rollbackHash,omitempty"`
 }
 
-func (state gitContext) planExcludeRewrite(root *os.Root, target string, targets []string) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
+func (state gitContext) planExcludeRewrite(ctx context.Context, project, root *os.Root, target string, targets []string, retirement *gitExclusionClaim) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
 	before, err := snapshotFile(root, target)
 	if err != nil {
 		return fileSnapshot{}, nil, nil, nil, gitMetadata("read the Git exclusion file", gitExclude, "", err)
@@ -67,6 +68,13 @@ func (state gitContext) planExcludeRewrite(root *os.Root, target string, targets
 		separator = provenGitSeparator(receipt.content, before.content, before.hash, before.generation)
 	}
 	after, next, note, err := state.rewriteExclude(before.content, targets, separator)
+	if err == nil && note != nil && retirement != nil && retirement.root != nil {
+		var retired bool
+		after, next, retired, err = state.retireLegacyExclude(ctx, project, retirement, after, next)
+		if retired {
+			note = nil
+		}
+	}
 	if note != nil {
 		notes = append(notes, *note)
 	}
