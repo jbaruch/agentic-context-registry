@@ -49,7 +49,7 @@ func TestReleaseNoticeSurroundsARealizationTransaction(t *testing.T) {
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	project.run(0, "install", alpha.source, "--non-interactive")
+	project.run(0, "install", alpha.source, "--non-interactive", "--lock-only")
 	harness := attachNoticeHarness(t, project)
 	harness.seedCache(noticeLatest)
 	claimDirectory := project.path(".agents/.acr-transactions")

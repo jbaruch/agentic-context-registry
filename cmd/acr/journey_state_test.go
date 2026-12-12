@@ -72,7 +72,10 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 			const api = "GET https://api.github.com"
 			want := []string{api + repoPath + tc.releasePath, api + commitPath}
 			if tc.archives == 1 {
-				want = append(want, api+archivePath, "GET https://codeload.github.com/"+pkg.fullName+"/tar.gz/"+pkg.commit)
+				// Resolving downloads the archive once and the realization preview once more.
+				for range 2 {
+					want = append(want, api+archivePath, "GET https://codeload.github.com/"+pkg.fullName+"/tar.gz/"+pkg.commit)
+				}
 			}
 			if got := github.Requests(); status != 0 || !slices.Equal(got, want) {
 				t.Fatalf("retry %q: exit %d, requests %v, stdout %q, stderr %q", retry, status, got, stdout, detail)
