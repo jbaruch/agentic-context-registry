@@ -318,3 +318,42 @@ func TestLostLedgerAddedHook(t *testing.T) {
 		requireLedgerOwnership(t, project, config, realize.OwnershipGenerated)
 	}
 }
+
+func TestLostLedgerRefusesTrackedAlias(t *testing.T) {
+	for _, name := range []string{
+		".claude/hooks/ACR__example__first__session/session.sh",
+		".agents/skills/ACR__example__first__demo/SKILL.md",
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource)
+			initRepository(t, project)
+			state := loadStateForRecovery(t, project)
+			state.Project.SchemaVersion = dependency.CurrentSchemaVersion
+			state.Project.SharedSkills = true
+			state.Project.Freshness = "none"
+			pkg := loader.packages[firstSource]
+			pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
+			loader.packages[firstSource] = pkg
+			writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# Demo\n"), 0644)
+			if err := dependency.WriteState(project, state); err != nil {
+				t.Fatal(err)
+			}
+			content := []byte("project file\n")
+			writeFixture(t, filepath.Join(project, name), content, 0644)
+			target := strings.Replace(name, "ACR__", "acr__", 1)
+			if _, err := os.Stat(filepath.Join(project, target)); os.IsNotExist(err) {
+				t.Skip("case-sensitive filesystem keeps ACR__ and acr__ distinct")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			gitFixtureCommand(t, project, "add", "-f", "--", name)
+			lock := readProjectFile(t, project, ".agents/registry.lock")
+			if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, target) {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if !bytes.Equal(readProjectFile(t, project, name), content) || !bytes.Equal(readProjectFile(t, project, ".agents/registry.lock"), lock) {
+				t.Fatal("changed tracked file or ledger")
+			}
+		})
+	}
+}
