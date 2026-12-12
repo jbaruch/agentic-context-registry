@@ -68,8 +68,9 @@ type ChangeResult struct {
 	// Versions is reported by update only.
 	Versions []VersionChange `json:"versions,omitempty"`
 
-	tesslPins []LockedDependency
-	proposed  *State
+	tesslPins    []LockedDependency
+	proposed     *State
+	localPreview *localPreview
 }
 
 // Proposed returns the dependency state this change wrote, or would write

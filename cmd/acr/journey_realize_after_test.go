@@ -182,9 +182,6 @@ func operationPaths(t *testing.T, realization map[string]any) []string {
 	return paths
 }
 
-// journeyInstallPreviewLocalRefusal proves a local install preview excuses
-// only the directory it would authorize. Another local dependency this
-// machine never authorized fails the preview as it fails the install.
 func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 	localPackage := func(project *journeyProject, fullName string) string {
 		t.Helper()
@@ -202,29 +199,34 @@ func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 		return "file:" + filepath.ToSlash(relative)
 	}
 	project := newJourneyProject(t, nil)
-	retained, added := localPackage(project, "local/alpha"), localPackage(project, "local/beta")
+	retained := localPackage(project, "local/beta")
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 
 	// The directory being installed is not authorized until the install runs.
 	before := project.snapshot()
-	excused := project.run(0, "install", retained, "--non-interactive", "--dry-run")
-	if !strings.Contains(excused.stdout, "Realization was not previewed") {
-		t.Fatalf("local install --dry-run = %q, want the skipped preview explained", excused.stdout)
+	storeBefore := snapshotProjectTree(t, project.stateHome)
+	preview := project.run(0, "install", retained, "--non-interactive", "--dry-run")
+	if !strings.Contains(preview.stdout, "Realization would apply") {
+		t.Errorf("local install --dry-run = %q, want a realization plan", preview.stdout)
 	}
 	project.assertUnchanged(before, "a local install preview")
+	assertTreeUnchanged(t, storeBefore, project.stateHome, "local preview authorization store")
 	project.run(0, "install", retained, "--non-interactive")
 
 	// A second machine holds the same project without the first authorization.
 	project.stateHome = t.TempDir()
 	t.Setenv("ACR_STATE_HOME", project.stateHome)
-	before = project.snapshot()
-	refused := project.run(1, "install", added, "--non-interactive", "--dry-run", "--json")
-	failure := journeyError(t, refused.stderr)
-	if message, _ := failure["message"].(string); failure["code"] != "local_source_unauthorized" || !strings.Contains(message, "local/alpha") {
-		t.Fatalf("preview beside an unauthorized dependency = %q, want its refusal", refused.stderr)
+	for _, name := range []string{"local/zeta", "local/alpha"} {
+		added := localPackage(project, name)
+		before = project.snapshot()
+		refused := project.run(1, "install", added, "--non-interactive", "--dry-run", "--json")
+		failure := journeyError(t, refused.stderr)
+		if message, _ := failure["message"].(string); failure["code"] != "local_source_unauthorized" || !strings.Contains(message, "local/beta") {
+			t.Fatalf("preview beside an unauthorized dependency = %q, want its refusal", refused.stderr)
+		}
+		project.assertUnchanged(before, "a refused local install preview")
 	}
-	project.assertUnchanged(before, "a refused local install preview")
-	return 1
+	return 2
 }
 
 // journeyInstallRealizationFailure proves a realization refusal after a
