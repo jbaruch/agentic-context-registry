@@ -349,7 +349,7 @@ func TestIgnoredRuleFileUnderCommittablePolicyIsReported(t *testing.T) {
 		root := gitProject(t)
 		writeFile(t, root, ".gitignore", ".agents/*\n!.agents/registry.lock\n")
 		result := execute(t, root, cli.CommandInit, policy)
-		assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "committable")
+		assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "lock policy")
 		if lockIgnored(t, root) {
 			t.Fatalf("lock is ignored under %s", policy)
 		}
@@ -395,7 +395,7 @@ func TestIgnoredRuleFileUnderInstallIsReported(t *testing.T) {
 	root := gitProject(t)
 	writeFile(t, root, ".gitignore", "/.agents/*\n!/.agents/registry.lock\n")
 	result := execute(t, root, cli.CommandInit, "install")
-	assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "out of commits")
+	assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "lock policy")
 	if !lockIgnored(t, root) {
 		t.Fatal("lock is not ignored")
 	}
@@ -415,7 +415,7 @@ func TestIgnoredRuleFileUnderInstallIsReportedWhateverElseIgnoresTheLock(t *test
 			root := gitProject(t)
 			writeFile(t, root, test.file, test.rules)
 			result := execute(t, root, cli.CommandInit, "install")
-			assertOneConflict(t, result, test.location, IgnorePath, "other clones", "out of commits")
+			assertOneConflict(t, result, test.location, IgnorePath, "other clones", "lock policy")
 			if !lockIgnored(t, root) {
 				t.Fatal("lock is not ignored")
 			}
