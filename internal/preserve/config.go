@@ -108,13 +108,16 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	// With every desired entry bound, apply only replaces proven values.
-	// Compare the entire result to a fresh render: an empty fragment list
-	// alone can miss project constructs such as empty TOML arrays.
-	if request.Target.Previous == nil && request.Target.Observed != nil && len(request.Desired) > 0 && len(previous) == len(request.Desired) {
-		fresh, err := compileConfig(adapter.ConfigCompileRequest{Target: adapter.SharedTarget{Path: request.Target.Path}, Format: request.Format, Desired: request.Desired})
-		if err == nil && fresh.Candidate != nil && bytes.Equal(fresh.Candidate.Content, candidate) {
+	// Prove ownership of the input, before additions. Incremental installs
+	// can leave handlers in a different order from a fresh render.
+	if request.Target.Previous == nil && request.Target.Observed != nil && len(previous) > 0 {
+		if completeHookConfig(document, request.Desired, previous) {
 			ownership = realize.OwnershipGenerated
+		} else if len(previous) == len(request.Desired) {
+			fresh, err := compileConfig(adapter.ConfigCompileRequest{Target: adapter.SharedTarget{Path: request.Target.Path}, Format: request.Format, Desired: request.Desired})
+			if err == nil && fresh.Candidate != nil && bytes.Equal(fresh.Candidate.Content, content) {
+				ownership = realize.OwnershipGenerated
+			}
 		}
 	}
 	proofFragments := unmanaged
@@ -423,4 +426,39 @@ func applyConfigEdits(content []byte, edits []configEdit) ([]byte, error) {
 		lastStart = edit.start
 	}
 	return result, nil
+}
+
+// completeHookConfig requires every leaf of the original document to be a
+// bound handler. Empty containers, comments and fields such as notify = []
+// can be absent from unmanagedFragments, so an empty proof is insufficient.
+func completeHookConfig(document configDocument, desired []adapter.ConfigEntry, previous map[string]*configLocation) bool {
+	for _, entry := range desired {
+		if previous[desiredOwnerKey(entry)] != nil && entry.Owner.Kind != adapter.ArtifactHook {
+			return false
+		}
+	}
+	switch doc := document.(type) {
+	case *jsonDocument:
+		var covered func(*jsonNode) bool
+		covered = func(node *jsonNode) bool {
+			for _, member := range node.members {
+				if !member.location.managed && (node.kind != jsonObject || !covered(member.value)) {
+					return false
+				}
+			}
+			return len(node.members) > 0
+		}
+		_, changed := compactJSON(adapter.ConfigJSON, bytes.TrimSuffix(doc.content, []byte("\n")))
+		return !changed && covered(doc.root)
+	case *tomlDocument:
+		offset := 0
+		for _, group := range doc.nativeHookGroups {
+			if !group.location.managed || group.start != offset {
+				return false
+			}
+			offset = group.end
+		}
+		return offset == len(doc.content)
+	}
+	return false
 }

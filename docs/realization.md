@@ -55,9 +55,9 @@ An unrecorded file that exactly matches a fresh render returns to `generated-onl
 
 - The exact `acr__` path the selected adapter generates for a skill tree, hook, script or Cursor rule, including shared skills under `.agents/skills`. ACR replaces only files the current release renders. Local edits at these reserved paths can be lost without the ledger.
 - Validated Markdown markers claimed by current contributors. A file consisting entirely of those blocks can return to generated ownership even if incremental installs left them in a different order.
-- [Native hook commands](preservation.md#json-and-toml) in the corresponding package and artifact namespace. ACR classifies the config as `generated-only` when every desired entry matches and the updated file equals a fresh render. ACR preserves project settings in shared files.
+- [Native hook commands](preservation.md#json-and-toml) in the corresponding package and artifact namespace. ACR can recover a config made entirely of recognized handlers even when a new hook is added or earlier installations left handlers in a different order. Empty project containers and comments fall outside this proof. ACR preserves project settings in shared files.
 
-A differing whole file outside the namespace, such as a hook translator, still conflicts. Review the file and move any local work to safety before retrying. Files the current packages no longer produce stay on disk without ownership. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
+A differing whole file outside the namespace, such as a hook translator, still conflicts. Review the file and move any local work to safety before retrying. Files the current packages no longer produce stay on disk without ownership. An unexpected file in a skill tree still fails native validation. Move it outside the skill tree after reviewing its contents. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
 
 ## Plan operations
 

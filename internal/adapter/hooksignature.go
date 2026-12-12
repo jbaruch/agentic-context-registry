@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -62,7 +63,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 	}
 	previous := old[len(before)+len(key):]
 	prior, err := strconv.QuotedPrefix(previous)
-	if err != nil || previous[len(prior):] != value[len(quoted):] {
+	if err != nil {
 		return false
 	}
 	command, err := strconv.Unquote(quoted)
@@ -87,36 +88,94 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 		}
 		priorCommand = "/bin/bash -c '" + inner + "'"
 	}
-	// A package can rename its executable within the same artifact directory.
-	// Only substitute a simple basename, then verify the whole wrapper.
-	if !strings.Contains(priorCommand, "ACR hook "+target+" (") {
-		_, after, found := strings.Cut(priorCommand, "ACR hook "+directory)
-		leaf, _, ok := strings.Cut(after, " (")
-		if !found || !ok || !simpleHookLeaf.MatchString(leaf) || !hookLeaf(leaf) || !simpleHookLeaf.MatchString(SourceBasename(target)) {
-			return false
-		}
-		command = strings.ReplaceAll(command, target, directory+leaf)
-		target = directory + leaf
+	// Identify the actual invocation, not a path in a diagnostic. The
+	// command uses shell quoting around the executable, while the same
+	// path inside diagnostic messages is already part of a quoted string.
+	invocation := ShellJoin("", []string{entry.AdapterID, string(entry.Owner.Event)}) + " "
+	prefix, rest, ok := strings.Cut(command, invocation+ShellQuote(target))
+	if !ok {
+		return false
 	}
-	invocation := ShellJoin("", []string{entry.AdapterID, string(entry.Owner.Event), target})
-	prefix, rest, ok := strings.Cut(command, invocation)
-	if !ok || !strings.HasPrefix(priorCommand, prefix+invocation) {
+	oldPrefix, oldRest, ok := strings.Cut(priorCommand, invocation)
+	if !ok {
+		return false
+	}
+	word := literalWord.FindString(oldRest)
+	if word == "" {
+		return false
+	}
+	oldTarget := word
+	if word[0] == '\'' {
+		oldTarget = strings.ReplaceAll(word[1:len(word)-1], `'"'"'`, "'")
+	}
+	leaf, ok := strings.CutPrefix(oldTarget, directory)
+	if !ok || !hookLeaf(leaf) || ShellQuote(oldTarget) != word {
 		return false
 	}
 	_, suffix, ok := strings.Cut(rest, end)
 	if !ok {
 		return false
 	}
-	args, ok := strings.CutSuffix(priorCommand[len(prefix)+len(invocation):], end+suffix)
-	return ok && literalHookArgs.MatchString(args)
+	if oldTarget != target {
+		prefix = replaceDiagnosticPath(prefix, target, oldTarget)
+		suffix = replaceDiagnosticPath(suffix, target, oldTarget)
+	}
+	args, ok := strings.CutSuffix(oldRest[len(word):], end+suffix)
+	if !ok || oldPrefix != prefix || !literalHookArgs.MatchString(args) {
+		return false
+	}
+	wantTail, oldTail := value[len(quoted):], previous[len(prior):]
+	if entry.AdapterID == "codex" && strings.Contains(wantTail, "command_windows = ") {
+		return matchesWindowsPayload(wantTail, oldTail, oldTarget, args)
+	}
+	return wantTail == oldTail
 }
 
 func hookLeaf(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
-var simpleHookLeaf = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+// ACR prints the same diagnostic as plain text and, for some events,
+// inside JSON. Both are single-quoted shell literals.
+func replaceDiagnosticPath(text, target, oldTarget string) string {
+	escape := func(value string) string { return strings.ReplaceAll(value, "'", `'"'"'`) }
+	encoded := func(value string) string {
+		raw, _ := json.Marshal(value)
+		return escape(string(raw[1 : len(raw)-1]))
+	}
+	return strings.NewReplacer("ACR hook "+escape(target)+" (", "ACR hook "+escape(oldTarget)+" (",
+		"ACR hook "+encoded(target)+" (", "ACR hook "+encoded(oldTarget)+" (").Replace(text)
+}
+
+// The Windows launcher carries the same executable and arguments as a
+// base64 JSON vector. Require both commands to agree and the rest of the
+// PowerShell launcher to be byte-identical.
+func matchesWindowsPayload(want, old, target, args string) bool {
+	const marker = " -I $runtime codex pre-tool-use '"
+	before, rest, ok := strings.Cut(want, marker)
+	if !ok {
+		return false
+	}
+	_, after, ok := strings.Cut(rest, "'")
+	if !ok {
+		return false
+	}
+	payload, ok := strings.CutPrefix(old, before+marker)
+	if !ok {
+		return false
+	}
+	payload, ok = strings.CutSuffix(payload, "'"+after)
+	if !ok {
+		return false
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(payload)
+	var argv []string
+	return err == nil && json.Unmarshal(raw, &argv) == nil && len(argv) > 0 && argv[0] == target && ShellJoin("", argv[1:]) == args
+}
 
 // ShellJoin emits plain words or single-quoted literals with escaped quotes.
 // Never accept additional shell commands, substitutions or redirections.
-var literalHookArgs = regexp.MustCompile("^(?: (?:[^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!#~][^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!]*|'[^']*'(?:\"'\"'[^']*')*))*$")
+const hookWord = "(?:[^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!#~][^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!]*|'[^']*'(?:\"'\"'[^']*')*)"
+
+var literalWord = regexp.MustCompile("^" + hookWord)
+var literalHookArgs = regexp.MustCompile("^(?: " + hookWord + ")*$")
