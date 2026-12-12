@@ -240,18 +240,11 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 		switch strings.ToLower(path.Base(name)) {
 		case ".git":
 			if entry.IsDir() {
-				if entry.Name() == ".git" {
-					return fs.SkipDir
-				}
-				canonical, err := root.Lstat(path.Join(path.Dir(name), ".git"))
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					return err
-				}
 				info, err := entry.Info()
 				if err != nil {
 					return err
 				}
-				if os.SameFile(info, canonical) {
+				if sameTransactionFile(info, layout.marker.info) {
 					return fs.SkipDir
 				}
 			}
@@ -265,10 +258,6 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 			}
 			_, err = InspectRootTransactions(project)
 			return errors.Join(err, project.Close())
-		case path.Base(transactionDirectory):
-			if entry.IsDir() && strings.EqualFold(path.Base(path.Dir(name)), ".agents") {
-				return fs.SkipDir // Already inspected by InspectRootTransactions.
-			}
 		}
 		return nil
 	})

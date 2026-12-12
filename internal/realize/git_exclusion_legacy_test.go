@@ -206,3 +206,20 @@ func TestLegacyRetirementReportsUnavailableGuard(t *testing.T) {
 		t.Fatalf("expected unavailable guard and no exclusion edit, got %v", err)
 	}
 }
+
+func TestLegacyScanChecksNestedMetadataNames(t *testing.T) {
+	for _, name := range []string{"fixtures/.git/example", "fixtures/.AGENTS/.acr-transactions/example"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGit(t, dir)
+			layout, err := legacyWorktreeLayout(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, dir, name+"/.agents", "unverifiable")
+			if err := inspectWorktreeJournals(t.Context(), dir, layout); err == nil {
+				t.Fatal("missed nested project")
+			}
+		})
+	}
+}
