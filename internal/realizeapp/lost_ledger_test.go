@@ -358,6 +358,37 @@ func TestLostLedgerRefusesTrackedAlias(t *testing.T) {
 	}
 }
 
+func TestLostLedgerRefusesIndexAlias(t *testing.T) {
+	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
+	initRepository(t, project)
+	const indexed = ".claude/hooks/ACR__example__first__session/session.sh"
+	const target = ".claude/hooks/acr__example__first__session/session.sh"
+	content := []byte("project file\n")
+	old, current := filepath.Join(project, indexed), filepath.Join(project, target)
+	writeFixture(t, old, content, 0644)
+	gitFixtureCommand(t, project, "add", "-f", "--", indexed)
+	if err := os.Rename(filepath.Dir(old), filepath.Dir(current)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); os.IsNotExist(err) {
+		// Exercise the same identity check on case-sensitive filesystems.
+		if err := os.Mkdir(filepath.Dir(old), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(current, old); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, target) {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !bytes.Equal(readProjectFile(t, project, target), content) {
+		t.Fatal("changed tracked alias")
+	}
+}
+
 func TestLostLedgerRefusesUnmatchedCodexHandler(t *testing.T) {
 	for _, tc := range []struct {
 		old, next string
