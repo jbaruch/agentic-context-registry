@@ -18,6 +18,11 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, project *os.Roo
 	if err != nil || start < 0 {
 		return content, separator, false, err
 	}
+	// Git strips a UTF-8 BOM only at the start of an exclude file.
+	// Exposing one by removing the first block can change a user rule.
+	if start == 0 && bytes.HasPrefix(content[end:], []byte("\xef\xbb\xbf")) {
+		return content, separator, false, nil
+	}
 	legacy := exclusionBlockPatterns(content[start:end])
 	for _, pattern := range legacy {
 		// ACR emits anchored positive patterns. Leave unfamiliar block

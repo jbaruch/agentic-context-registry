@@ -359,6 +359,13 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 	writeExclude(prefix + owned + "!/" + generated + "\n" + legacy + suffix)
 	assertRetained() // Removing a later positive pattern would expose the negation.
 	runDocsGit(t, main.root, "check-ignore", "-q", "--", generated)
+	writeExclude(legacy + "\ufeff/notes.txt\n" + owned + suffix)
+	assertRetained() // Moving the BOM to byte zero would turn it into a matching rule.
+	var exited *exec.ExitError
+	check := exec.CommandContext(t.Context(), "git", "-C", main.root, "check-ignore", "-q", "--", "notes.txt")
+	if out, err := check.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 1 {
+		t.Fatalf("Git should treat the embedded BOM as part of the pattern: %v\n%s", err, out)
+	}
 
 	const journalChild = "ACR_TEST_LEGACY_EXCLUSION_JOURNAL"
 	nested := filepath.Join(second.root, "nested")
@@ -394,7 +401,6 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 
 	crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLegacyExclusionJournalCrash$")
 	crash.Env = append(crash.Environ(), journalChild+"="+nested)
-	var exited *exec.ExitError
 	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
 		t.Fatalf("writer did not leave a pending local journal: %v\n%s", err, out)
 	}
