@@ -644,6 +644,27 @@ func lockFor(state State, source string) *LockedDependency {
 	return &locked
 }
 
+// ResolveMissingTessl fills gaps in a migration plan without refreshing unrelated packages.
+func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) error {
+	pending := State{Project: Project{Freshness: state.Project.Freshness}}
+	for _, declaration := range state.Project.Dependencies {
+		if strings.HasPrefix(declaration.Source, "tessl:") && lockFor(*state, declaration.Source) == nil {
+			pending.Project.Dependencies = append(pending.Project.Dependencies, declaration)
+		}
+	}
+	if len(pending.Project.Dependencies) == 0 {
+		return nil
+	}
+	resolved, _, err := service.resolveState(ctx, "", pending, nil)
+	if err != nil {
+		return err
+	}
+	state.Lock.Dependencies = append(state.Lock.Dependencies, resolved.Lock.Dependencies...)
+	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, resolved.Lock.SchemaVersion)
+	sortState(&state.Project, &state.Lock)
+	return nil
+}
+
 // resolveOutcome reports what one resolution pass did beyond the state itself.
 type resolveOutcome struct {
 	notices   []string

@@ -23,7 +23,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
-| `acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
+| `acr migrate tessl [--freshness POLICY] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
 | `acr prepare-exclusion` | Roll back and record retirement in the owning linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
 | `acr reconcile-exclusion FENCE_DIGEST` | Retire the exact prepared fence after the linked worktree is removed | Available |

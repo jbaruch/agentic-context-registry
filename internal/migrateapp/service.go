@@ -43,6 +43,7 @@ func (err *Error) Unwrap() error { return err.Cause }
 
 // Options controls one coexistence migration.
 type Options struct {
+	Freshness      cli.FreshnessPolicy
 	DryRun         bool
 	Finalize       bool
 	VendorUnmapped bool
@@ -318,6 +319,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	defer service.resolver.ClearVendorPreviews()
 	desired, mappings, err := service.resolveState(ctx, existing, mappings, vendorPlans)
 	if err != nil {
+		return migrate.MigrationReport{}, err
+	}
+	if options.Freshness != "" {
+		desired.Project.Freshness = string(options.Freshness)
+	}
+	if err := dependency.NewService(service.resolver).ResolveMissingTessl(ctx, &desired); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	desired.Project.Agents = selectedAgents(inventory)

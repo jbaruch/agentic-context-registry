@@ -182,7 +182,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandMigrate: {
 		command:             CommandMigrate,
-		usage:               "acr migrate tessl [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]",
+		usage:               "acr migrate tessl [--freshness POLICY] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]",
 		summary:             "Migrate a Tessl consumer project or plugin package",
 		minimumArguments:    1,
 		maximumArguments:    2,
@@ -190,6 +190,7 @@ var commandSpecs = map[Command]commandSpec{
 		allowNonInteractive: true,
 		allowRepository:     true,
 		allowMigration:      true,
+		allowFreshness:      true,
 		subcommands:         []string{"tessl", "tessl-plugin"},
 		subcommandNoun:      "migration target",
 	},
@@ -356,6 +357,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			}
 			invocation.Subcommand = "tessl"
 		case "tessl-plugin":
+			if flags.freshnessExplicit {
+				return Invocation{}, false, usageError("--freshness is only supported by acr migrate tessl")
+			}
 			if flags.nonInteractive {
 				return Invocation{}, false, usageError("--non-interactive is not supported by acr migrate tessl-plugin; remove the flag")
 			}
@@ -794,7 +798,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		}
 	}
 
-	if (spec.allowFreshness || spec.allowPolicy) && flags.freshness == "" {
+	if (spec.allowFreshness || spec.allowPolicy) && spec.command != CommandMigrate && flags.freshness == "" {
 		flags.freshness = FreshnessOutdated
 	}
 	return flags, positionals, nil

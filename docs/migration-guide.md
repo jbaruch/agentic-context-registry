@@ -203,7 +203,9 @@ Effective differences
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.
 
-A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never applies the remedy. Un-ignore `agents.yaml` and `.agents/registry.lock` before committing: if the lock remains ignored, a fresh clone has to resolve mutable `latest` requests again and can select different commits. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
+Commit `agents.yaml`. Consumer migration keeps the project's freshness policy (default `outdated`) unless you pass `--freshness`. With `freshness: install` or `acr migrate tessl --freshness install`, migration resolves missing `tessl:` declarations that request `latest` and records the observed snapshot locally. Keep `.agents/registry.lock` out of Git. Tessl content is not a reviewed pin, and a fresh clone can resolve a different snapshot with bare `acr install`.
+
+With `outdated` or `none`, commit the lock alongside `agents.yaml` to share reviewed pins. A `gitignored_state` notice identifies the ignored path and the exact `<file>:<line>` rule to adjust. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
 
 On disk now: Tessl remains fully installed and byte-identical; ACR state and equivalent ACR-native output coexist beside it.
 

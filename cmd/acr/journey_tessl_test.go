@@ -610,3 +610,25 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 		})
 	}
 }
+
+func TestCLITesslLatestMigration(t *testing.T) {
+	for _, policy := range []string{"install", "outdated"} {
+		t.Run(policy, func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			registry.pages[""] = tesslStablePage("1.2.3")
+			project := newJourneyProject(t, newJourneyGitHub(t))
+			journeyTesslConsumer(t, project, newJourneySmallPackage(t, "example/alpha", "1.0.0"))
+			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: "+policy+"\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n", 0o644)
+			args := []string{"migrate", "tessl", "--vendor-unmapped", "--non-interactive"}
+			if policy == "outdated" {
+				args = append(args, "--freshness", "install")
+			}
+			project.run(0, args...)
+			state := loadJourneyState(t, project)
+			row := journeyLock(t, state, tesslFixtureSource)
+			if state.Project.Freshness != "install" || row.Requested != "latest" || row.PackageVersion != "1.2.3" || row.ContentHash == "" {
+				t.Fatalf("migration policy %q, snapshot %+v", state.Project.Freshness, row)
+			}
+		})
+	}
+}
