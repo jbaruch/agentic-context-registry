@@ -103,3 +103,24 @@ func TestLegacyRetirementProbeDefersOwnedEdit(t *testing.T) {
 		t.Fatalf("probe should propose only the owned edit: %q, %v", after, err)
 	}
 }
+
+func TestLegacyRetirementPreservesEditDuringRelist(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	writeFile(t, dir, gitExcludeName, legacyGenerated)
+	before, err := snapshotFile(root, gitExcludeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := gitExclusionClaim{root: root, checkWorktrees: func() error {
+		return root.WriteFile(gitExcludeName, []byte("user edit\n"), 0o644)
+	}}
+	err = applyGitExclusion(root, "test", &claim, gitExcludeName, nil, 0o644, &gitExclusionChange{before: before})
+	if err == nil || readFile(t, dir, gitExcludeName) != "user edit\n" {
+		t.Fatalf("lost concurrent edit: %v", err)
+	}
+}
