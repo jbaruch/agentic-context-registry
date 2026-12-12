@@ -117,6 +117,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err != nil {
 			return cli.Result{}, dependencyError(err)
 		}
+		// Without a write or an apply, no later claim checks the journal.
+		if !invocation.DryRun && !result.Changed && (invocation.LockOnly || len(result.proposed.Project.Agents) == 0) {
+			if err := realize.CheckSetupMutation(invocation.ProjectDirectory, false); err != nil {
+				return cli.Result{}, dependencyError(err)
+			}
+		}
 		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)

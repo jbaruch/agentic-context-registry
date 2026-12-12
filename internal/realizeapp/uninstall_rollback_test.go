@@ -326,7 +326,25 @@ func TestUninstallCrashChild(t *testing.T) {
 }
 
 func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
-	root, _, _ := sharedSkillFixture(t, []string{"codex"}, true, firstSource, secondSource)
+	root := interruptedUpdate(t, []string{"codex"})
+	before := hashProjectTree(t, root)
+	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--lock-only", "--project", root)
+	if exit == 0 || stdout != "" || !strings.Contains(stderr, "acr realize") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("lock-only update accepted or changed pending state: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	}
+	stdout, stderr, exit = runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
+	if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
+		t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	}
+	state, err := dependency.LoadState(root)
+	if err != nil || len(state.Lock.Dependencies) != 2 || state.Lock.Dependencies[0].Source != firstSource {
+		t.Fatalf("expected recovered lock, got %+v, %v", state.Lock, err)
+	}
+}
+
+func interruptedUpdate(t *testing.T, agents []string) string {
+	t.Helper()
+	root, _, _ := sharedSkillFixture(t, agents, true, firstSource, secondSource)
 	state, err := dependency.LoadState(root)
 	if err != nil {
 		t.Fatal(err)
@@ -337,12 +355,14 @@ func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
 		t.Fatal(err)
 	}
 	interruptUninstallFixture(t, root, dependency.LockFilename, false)
+	return root
+}
+
+func TestUnselectedUpdateRefusesPendingState(t *testing.T) {
+	root := interruptedUpdate(t, nil)
+	before := hashProjectTree(t, root)
 	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
-	if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
-		t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
-	}
-	state, err = dependency.LoadState(root)
-	if err != nil || len(state.Lock.Dependencies) != 2 || state.Lock.Dependencies[0].Source != firstSource {
-		t.Fatalf("expected recovered lock, got %+v, %v", state.Lock, err)
+	if exit == 0 || stdout != "" || !strings.Contains(stderr, "acr realize") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("update accepted or changed pending state: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
 }
