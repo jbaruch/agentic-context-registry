@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 )
 
 // Planner produces a deterministic, precondition-bound realization plan.
@@ -174,6 +178,16 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 				planner.planRemoval(&plan, previous, intent, snapshot, gitState.tracked[targetPath], unmodified)
 			}
 		case ActionEnsure:
+			if !owned && snapshot.exists && intent.Ownership == OwnershipGenerated {
+				exact, err := exactTargetSpelling(projectRoot.FS(), targetPath)
+				if err != nil {
+					return Plan{}, err
+				}
+				if !exact {
+					plan.addConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling; move the conflicting file before running 'acr realize'")
+					continue
+				}
+			}
 			planner.planEnsure(&plan, previous, owned, intent, snapshot, unmodified)
 		default:
 			return Plan{}, fmt.Errorf("intent for %q has unsupported action %q", targetPath, action)
@@ -196,6 +210,23 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		return plan.Operations[left].Path < plan.Operations[right].Path
 	})
 	return plan, nil
+}
+
+// A case-insensitive lookup can find a project file outside the exact
+// namespace. Check every component before adopting even identical bytes.
+func exactTargetSpelling(root fs.FS, target string) (bool, error) {
+	dir := "."
+	for part := range strings.SplitSeq(target, "/") {
+		entries, err := fs.ReadDir(root, dir)
+		if err != nil {
+			return false, fmt.Errorf("check spelling of %q: %w", target, err)
+		}
+		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == part }) {
+			return false, nil
+		}
+		dir = path.Join(dir, part)
+	}
+	return true, nil
 }
 
 func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, intent Intent, snapshot fileSnapshot, unmodified bool) {
