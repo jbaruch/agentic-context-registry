@@ -206,7 +206,7 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 	if claim == nil {
 		defer excludeRoot.Close()
 	}
-	snapshot, updated, change, note, err := state.planExcludeRewrite(ctx, project, excludeRoot, gitExcludeName, excluded, nil)
+	snapshot, updated, change, note, err := state.planExcludeRewrite(ctx, excludeRoot, gitExcludeName, excluded, nil)
 	if err != nil {
 		return Ledger{}, nil, nil, err
 	}

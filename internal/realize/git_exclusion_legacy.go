@@ -13,7 +13,7 @@ import (
 
 // retireLegacyExclude runs under the shared exclusion claim. Verify against
 // the proposed owned block, since the current realization may change it.
-func (state gitContext) retireLegacyExclude(ctx context.Context, project *os.Root, claim *gitExclusionClaim, content []byte, separator int) ([]byte, int, bool, error) {
+func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclusionClaim, content []byte, separator int) ([]byte, int, bool, error) {
 	start, end, err := state.legacyExcludeBlock(content)
 	if err != nil || start < 0 {
 		return content, separator, false, err
@@ -35,7 +35,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, project *os.Roo
 		return content, separator, false, nil
 	}
 
-	retirable, err := state.legacyCoverage(ctx, project, claim, content, start, legacy)
+	retirable, err := state.legacyCoverage(ctx, claim, content, start, legacy)
 	if !retirable || err != nil {
 		return content, separator, false, err
 	}
@@ -43,7 +43,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, project *os.Roo
 	return after, next, true, nil
 }
 
-func (state gitContext) legacyCoverage(ctx context.Context, project *os.Root, claim *gitExclusionClaim, content []byte, legacyStart int, patterns []string) (covered bool, err error) {
+func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionClaim, content []byte, legacyStart int, patterns []string) (bool, error) {
 	const action = "list worktrees for legacy Git exclusion cleanup"
 	list, err := runInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -92,23 +92,11 @@ func (state gitContext) legacyCoverage(ctx context.Context, project *os.Root, cl
 	if !seen[state.layout.worktreeID] || !preservesOrder {
 		return false, nil
 	}
-	// Journal publishers without the exclusion claim take the shared lock.
-	claim.legacyLock, err = lockLegacyExclusion(project, state.layout, true)
-	if err != nil {
-		var busy *TransactionBusyError
-		if errors.As(err, &busy) {
-			return false, nil
-		}
-		return false, err
-	}
-	defer func() {
-		if !covered {
-			err = errors.Join(err, claim.legacyLock.Close())
-			claim.legacyLock = nil
-		}
-	}()
-	// Include journals without an exclusion fence and nested projects.
+	// Lock each physical worktree before looking for local journals.
 	for _, worktree := range worktrees {
+		if err := claim.guardWorktree(worktree.layout.project.path, true); err != nil {
+			return false, ctx.Err()
+		}
 		if err := inspectWorktreeJournals(ctx, worktree.path, worktree.layout); err != nil {
 			return false, ctx.Err()
 		}
@@ -128,35 +116,47 @@ func (state gitContext) legacyCoverage(ctx context.Context, project *os.Root, cl
 
 const legacyExclusionClaimLabel = "legacy Git exclusion cleanup"
 
-func lockLegacyExclusion(project *os.Root, layout gitLayout, exclusive bool) (locked *os.File, err error) {
-	common, err := os.OpenRoot(layout.common.Path)
+// The scan includes nested projects even when Git discovery stops at a
+// ceiling or a different repository. Guard every enclosing worktree.
+func (claim *gitExclusionClaim) guardJournal(project *os.Root) error {
+	dir, err := filepath.Abs(project.Name())
 	if err != nil {
-		return nil, gitMetadata("open common Git directory for legacy exclusion cleanup", gitCommonDir, "", err)
+		return err
 	}
-	defer func() {
-		if closeErr := common.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-			if locked != nil {
-				err = errors.Join(err, locked.Close())
-				locked = nil
-			}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	for {
+		if err := claim.guardWorktree(dir, false); err != nil {
+			return err
 		}
-	}()
-	info, err := rootTransactionInfo(common, ".")
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+}
+
+func (claim *gitExclusionClaim) guardWorktree(dir string, exclusive bool) error {
+	marker := filepath.Join(dir, ".git")
+	if claim.legacyLocks[marker] != nil {
+		return nil
+	}
+	info, err := readGitMarker(marker)
+	if err != nil || info == nil && !exclusive {
+		return err
+	}
+	lock, err := lockLegacyMarker(marker, exclusive)
 	if err != nil {
-		return nil, gitMetadata("inspect common Git directory for legacy exclusion cleanup", gitCommonDir, "", err)
+		return transactionLockError(legacyExclusionClaimLabel, err)
 	}
-	if !layout.common.matches(info) {
-		return nil, gitMetadata(gitVerifyOperation, gitCommonDir, gitChanged, nil)
+	if claim.legacyLocks == nil {
+		claim.legacyLocks = make(map[string]*os.File)
 	}
-	lock, err := lockLegacyExclusionDirectory(common, exclusive)
-	if err != nil {
-		return nil, transactionLockError(legacyExclusionClaimLabel, err)
-	}
-	if err := layout.verify(project); err != nil {
-		return nil, errors.Join(err, lock.Close())
-	}
-	return lock, nil
+	claim.legacyLocks[marker] = lock
+	return nil
 }
 
 func legacyWorktreeLayout(ctx context.Context, worktree string) (gitLayout, error) {

@@ -35,7 +35,7 @@ type gitExclusionClaim struct {
 	root           *os.Root
 	directory      *os.File
 	lockFile       *os.File
-	legacyLock     *os.File
+	legacyLocks    map[string]*os.File
 	checkWorktrees func() error
 	layout         gitLayout
 	hasJournal     bool
@@ -402,8 +402,8 @@ func (claim *gitExclusionClaim) sync() error {
 
 func (claim *gitExclusionClaim) close() error {
 	var legacyErr error
-	if claim.legacyLock != nil {
-		legacyErr = claim.legacyLock.Close()
+	for _, lock := range claim.legacyLocks {
+		legacyErr = errors.Join(legacyErr, lock.Close())
 	}
 	if claim.root == nil {
 		return legacyErr
