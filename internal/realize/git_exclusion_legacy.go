@@ -93,15 +93,7 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 	if !seen[state.layout.worktreeID] || !preservesOrder {
 		return false, nil
 	}
-	// Lock each physical worktree before looking for local journals.
 	for _, worktree := range worktrees {
-		if err := claim.guardWorktree(worktree.layout.project.path, true); err != nil {
-			var busy *TransactionBusyError
-			if errors.As(err, &busy) {
-				return false, ctx.Err()
-			}
-			return false, err
-		}
 		if err := inspectWorktreeJournals(ctx, worktree.path, worktree.layout); err != nil {
 			return false, ctx.Err()
 		}
@@ -121,71 +113,10 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 			if layout.project.verify() != nil || layout.verifyAnchors() != nil {
 				return changed
 			}
-
 		}
 		return nil
 	}
 	return true, ctx.Err()
-}
-
-var errWindowsReparsePoint = errors.New("Windows reparse points are not supported by the transaction")
-
-const legacyExclusionClaimLabel = "legacy Git exclusion cleanup"
-
-// The scan includes nested projects even when Git discovery stops at a
-// ceiling or a different repository. Guard every enclosing worktree.
-func (claim *gitExclusionClaim) guardJournal(project *os.Root) error {
-	dir, err := filepath.Abs(project.Name())
-	if err != nil {
-		return err
-	}
-	dir, err = filepath.EvalSymlinks(dir)
-	if err != nil {
-		return err
-	}
-	for {
-		if err := claim.guardWorktree(dir, false); err != nil {
-			return err
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return nil
-		}
-		dir = parent
-	}
-}
-
-func (claim *gitExclusionClaim) guardWorktree(dir string, exclusive bool) error {
-	marker := filepath.Join(dir, ".git")
-	info, err := namedTransactionLstat(marker)
-	if !exclusive && (errors.Is(err, os.ErrNotExist) || errors.Is(err, errWindowsReparsePoint)) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() && !info.Mode().IsRegular() {
-		if !exclusive {
-			return nil // Unsupported markers cannot participate in retirement.
-		}
-		return gitMetadata(gitVerifyOperation, gitMarker, gitInvalid, nil)
-	}
-	id, ok := gitWorktreeFileIdentity(info)
-	if !ok {
-		return gitMetadata(gitVerifyOperation, gitMarker, gitUnknown, nil)
-	}
-	if claim.legacyLocks[id] != nil {
-		return nil
-	}
-	lock, err := lockLegacyMarker(marker, info, exclusive)
-	if err != nil {
-		return transactionLockError(legacyExclusionClaimLabel, err)
-	}
-	if claim.legacyLocks == nil {
-		claim.legacyLocks = make(map[string]*os.File)
-	}
-	claim.legacyLocks[id] = lock
-	return nil
 }
 
 func legacyWorktreeLayout(ctx context.Context, worktree string) (gitLayout, error) {
@@ -194,8 +125,8 @@ func legacyWorktreeLayout(ctx context.Context, worktree string) (gitLayout, erro
 		return gitLayout{}, err
 	}
 	defer root.Close()
-	// A publisher and a retiring worktree must resolve the same physical
-	// marker even when the caller selected a different Git repository.
+	// Resolve the registered worktree even when the caller selected a
+	// different Git repository.
 	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		key, _, _ := strings.Cut(variable, "=")
 		return strings.EqualFold(key, "GIT_DIR") || strings.EqualFold(key, "GIT_WORK_TREE") || strings.EqualFold(key, "GIT_COMMON_DIR")
@@ -237,6 +168,15 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 	}
 	defer root.Close()
 	if err := layout.verify(root); err != nil {
+		return err
+	}
+	// The walk skips verified Git metadata. Check that it can be opened
+	// before treating this worktree as covered.
+	metadata, err := os.Open(layout.private.Path)
+	if err != nil {
+		return err
+	}
+	if err := metadata.Close(); err != nil {
 		return err
 	}
 	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {

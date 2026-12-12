@@ -67,13 +67,12 @@ func TestWindowsNativeJunctionRefusal(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "Alias"), filepath.Join(dir, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	var claim gitExclusionClaim
-	defer claim.close()
-	if err := claim.guardWorktree(dir, false); err != nil {
-		t.Fatalf("unrelated junction blocked publication: %v", err)
-	}
-	if err := claim.guardWorktree(dir, true); err == nil {
-		t.Fatal("retirement accepted a junction")
+	project := filepath.Join(dir, "nested")
+	initGit(t, project)
+	if err := ApplyFileTransaction(project, []FileTransactionEdit{{
+		Path: "generated.txt", Operation: "splice", BeforeAbsent: true, After: []byte("generated"), AfterMode: 0o666,
+	}}); err != nil {
+		t.Fatalf("ancestor junction blocked journal publication: %v", err)
 	}
 }
 

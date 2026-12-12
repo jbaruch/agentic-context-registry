@@ -5,34 +5,27 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 const legacyGenerated = excludeBegin + "\n/generated.txt\n" + excludeEnd + "\n"
 
-func TestLegacyRetirementBlocksSelectedInstall(t *testing.T) {
-	dir := t.TempDir()
-	initGit(t, dir)
-	var claim gitExclusionClaim
-	if err := claim.guardWorktree(dir, true); err != nil {
-		t.Fatal(err)
-	}
-	defer claim.close()
-	nested := filepath.Join(dir, "nested")
-	if err := os.Mkdir(nested, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CEILING_DIRECTORIES", dir)
+func TestLegacyJournalPublishIgnoresUnreadableAncestorGit(t *testing.T) {
+	skipWhenPermissionsDoNotBind(t)
+	outer := t.TempDir()
+	initGit(t, outer)
+	nested := filepath.Join(outer, "nested")
+	initGit(t, nested)
+	makeGitDirectorySearchOnly(t, filepath.Join(outer, ".git"))
 	project, err := os.OpenRoot(nested)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer project.Close()
-	err = CommitSelectedInstall(t.Context(), project, false, selectedInstallTestEdits(t, project))
-	var busy *TransactionBusyError
-	if !errors.As(err, &busy) || busy.Path != legacyExclusionClaimLabel {
-		t.Fatalf("install during retirement = %v, want retirement guard contention", err)
+	if err := CommitSelectedInstall(t.Context(), project, false, selectedInstallTestEdits(t, project)); err != nil {
+		t.Fatalf("ancestor Git metadata blocked local journal publication: %v", err)
 	}
 }
 
@@ -125,37 +118,6 @@ func TestLegacyRetirementPreservesEditDuringRelist(t *testing.T) {
 	}
 }
 
-func TestLegacyGuardPhysicalPaths(t *testing.T) {
-	outer := t.TempDir()
-	dir := filepath.Join(outer, "checkout")
-	initGit(t, dir)
-	alias := filepath.Join(outer, "alias")
-	if err := os.Symlink(dir, alias); err != nil {
-		t.Fatal(err)
-	}
-	var claim gitExclusionClaim
-	defer claim.close()
-	if err := claim.guardWorktree(alias, true); err != nil {
-		t.Fatal(err)
-	}
-	project, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer project.Close()
-	if err := claim.guardJournal(project); err != nil {
-		t.Errorf("reusing guard through alias: %v", err)
-	}
-	if err := os.Symlink(dir, filepath.Join(outer, ".git")); err != nil {
-		t.Fatal(err)
-	}
-	var publisher gitExclusionClaim
-	defer publisher.close()
-	if err := publisher.guardWorktree(outer, false); err != nil {
-		t.Errorf("unrelated outer symlink blocked publication: %v", err)
-	}
-}
-
 func TestLegacyScanChecksDistinctGitCaseVariant(t *testing.T) {
 	dir := t.TempDir()
 	initGit(t, dir)
@@ -175,35 +137,61 @@ func TestLegacyScanChecksDistinctGitCaseVariant(t *testing.T) {
 	}
 }
 
-func TestLegacyRetirementReportsUnavailableGuard(t *testing.T) {
+func TestLegacyRetirementDefersUnreadablePeerMetadata(t *testing.T) {
 	skipWhenPermissionsDoNotBind(t)
-	dir := t.TempDir()
-	initGit(t, dir)
-	writeFile(t, dir, gitExcludePath, legacyGenerated)
-	marker := filepath.Join(dir, ".git")
-	if err := os.Chmod(marker, 0o311); err != nil {
+	main := t.TempDir()
+	initGit(t, main)
+	if out, err := exec.Command("git", "-C", main, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed").CombinedOutput(); err != nil {
+		t.Fatalf("seed: %v: %s", err, out)
+	}
+	peer := filepath.Join(t.TempDir(), "peer")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "--detach", peer).CombinedOutput(); err != nil {
+		t.Fatalf("worktree add: %v: %s", err, out)
+	}
+	marker := filepath.Join(main, ".git")
+	makeGitDirectorySearchOnly(t, marker)
+	layout, err := legacyWorktreeLayout(t.Context(), main)
+	if err != nil {
+		t.Fatalf("Git must still be able to verify the peer: %v", err)
+	}
+	begin, end := ownedExcludeMarkers(layout.worktreeID, "")
+	before := legacyGenerated + string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+	writeFile(t, main, gitExcludePath, before)
+
+	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+	plan, err := NewEngine().Run(peer, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+	if err != nil {
+		t.Fatalf("realize with unreadable peer metadata: %v", err)
+	}
+	if after := readFile(t, main, gitExcludePath); !strings.HasPrefix(after, before) || after == before {
+		t.Fatalf("expected legacy block and new owned block, got %q", after)
+	}
+	if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
+		return note.Code == "ambiguous_legacy_git_exclusion"
+	}) {
+		t.Fatalf("missing legacy exclusion notice: %v", plan.TransactionNotes)
+	}
+}
+
+func makeGitDirectorySearchOnly(t *testing.T, directory string) {
+	t.Helper()
+	if err := os.Chmod(directory, 0o311); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(marker, 0o755); err != nil {
+		if err := os.Chmod(directory, 0o755); err != nil {
 			t.Error(err)
 		}
 	})
-	layout, err := legacyWorktreeLayout(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
+	file, err := os.Open(directory)
+	if err == nil {
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("chmod did not prevent opening the Git directory")
 	}
-	claim := gitExclusionClaim{}
-	defer claim.close()
-	state := gitContext{layout: layout}
-	after, _, _, err := state.rewriteExclude([]byte(legacyGenerated), []string{"generated.txt"}, 0)
-	if err != nil {
+	if !errors.Is(err, os.ErrPermission) {
 		t.Fatal(err)
-	}
-	_, _, _, err = state.retireLegacyExclude(t.Context(), &claim, after, 0)
-	var unavailable *TransactionLockUnavailableError
-	if !errors.As(err, &unavailable) || readFile(t, dir, gitExcludePath) != legacyGenerated {
-		t.Fatalf("expected unavailable guard and no exclusion edit, got %v", err)
 	}
 }
 

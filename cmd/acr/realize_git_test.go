@@ -343,7 +343,7 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 
 	writeExclude(prefix + legacy)
 	for _, checkout := range []*journeyProject{main, &first, &second} {
-		checkout.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive")
+		checkout.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--lock-only")
 		if checkout != &second {
 			checkout.runBinary(binary, 0, "realize")
 		}
@@ -372,6 +372,17 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeExclude(prefix + legacy + owned + suffix)
+	interruptFirstInstall(t, nested)
+	assertRetained()
+	if recovered, err := realize.RecoverTransactionsWithStatus(t.Context(), nested); err != nil || !recovered {
+		t.Fatalf("recover nested journal: %t, %v", recovered, err)
+	}
+
+	before := readExclude()
+	main.runBinary(binary, 0, "realize", "--dry-run")
+	if readExclude() != before {
+		t.Fatal("dry run changed the shared exclusion file")
+	}
 	ready, resume, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
 		ctx := realize.WithoutGitExclusion(t.Context())
@@ -397,24 +408,12 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 				t.Errorf("tracked writer failed: %v", err)
 			}
 		}()
-		assertRetained() // The tracked writer holds the guard before publishing its journal.
+		run := main.runBinary(binary, 0, "realize")
+		if got := readExclude(); got != prefix+owned+suffix || strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") {
+			t.Fatalf("realize should retire only the legacy block while a peer prepares publication: %q\n%s", got, run.output())
+		}
 	}()
 
-	interruptFirstInstall(t, nested)
-	assertRetained()
-	if recovered, err := realize.RecoverTransactionsWithStatus(t.Context(), nested); err != nil || !recovered {
-		t.Fatalf("recover nested journal: %t, %v", recovered, err)
-	}
-
-	before := readExclude()
-	main.runBinary(binary, 0, "realize", "--dry-run")
-	if readExclude() != before {
-		t.Fatal("dry run changed the shared exclusion file")
-	}
-	run := main.runBinary(binary, 0, "realize")
-	if got := readExclude(); got != prefix+owned+suffix || strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") {
-		t.Fatalf("realize should retire only the legacy block: %q\n%s", got, run.output())
-	}
 	for _, checkout := range []*journeyProject{main, &first, &second} {
 		runDocsGit(t, checkout.root, "check-ignore", "-q", "--", generated)
 	}
