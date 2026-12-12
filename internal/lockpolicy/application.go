@@ -171,24 +171,17 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 	if strings.TrimSpace(string(worktree)) == "false" {
 		return nil, nil
 	}
-	lock, err := decidingRule(ctx, projectDirectory, dependency.LockFilename)
+	lock, err := decidingRule(ctx, projectDirectory, dependency.LockFilename, ignore)
 	if err != nil {
 		return nil, err
 	}
 	if !ignore {
 		if !lock.ignores {
-			return sharedFileNotice(ctx, projectDirectory, false)
-		}
-		tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{dependency.LockFilename})
-		if err != nil {
-			return nil, err
-		}
-		if tracked[dependency.LockFilename] {
-			return sharedFileNotice(ctx, projectDirectory, false)
+			return sharedFileNotice(ctx, projectDirectory)
 		}
 		// Git never looks inside an excluded directory, so neither ACR's
 		// negation nor one of the user's own can re-include the lock there.
-		directory, err := decidingRule(ctx, projectDirectory, path.Dir(dependency.LockFilename))
+		directory, err := decidingRule(ctx, projectDirectory, path.Dir(dependency.LockFilename), false)
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +209,7 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 			"%s is tracked by Git, but freshness install rewrites it every session and it must not be committed. ACR did not change the index: run 'git rm --cached -- %s' and commit the removal.",
 			dependency.LockFilename, dependency.LockFilename)})
 	}
-	shared, err := sharedFileNotice(ctx, projectDirectory, true)
+	shared, err := sharedFileNotice(ctx, projectDirectory)
 	return append(notices, shared...), err
 }
 
@@ -226,22 +219,14 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 // some other rule would decide the lock the same way in every clone is not
 // guessed at: that depends on files and negations this checkout cannot vouch
 // for, and the notice is advisory.
-func sharedFileNotice(ctx context.Context, projectDirectory string, ignore bool) ([]cli.Notice, error) {
-	shared, err := decidingRule(ctx, projectDirectory, IgnorePath)
+func sharedFileNotice(ctx context.Context, projectDirectory string) ([]cli.Notice, error) {
+	shared, err := decidingRule(ctx, projectDirectory, IgnorePath, false)
 	if err != nil || !shared.ignores {
 		return nil, err
 	}
-	tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{IgnorePath})
-	if err != nil || tracked[IgnorePath] {
-		return nil, err
-	}
-	effect := "keeps " + dependency.LockFilename + " committable"
-	if ignore {
-		effect = "keeps " + dependency.LockFilename + " out of commits"
-	}
 	return []cli.Notice{{Code: CodeConflict, Message: fmt.Sprintf(
-		"%s ignores %s, so the rule that %s cannot reach other clones. ACR did not edit that rule: un-ignore %s and commit it.",
-		shared.location, IgnorePath, effect, IgnorePath)}}, nil
+		"%s ignores %s, so the lock policy cannot reach other clones. ACR did not edit that rule: un-ignore %s and commit it.",
+		shared.location, IgnorePath, IgnorePath)}}, nil
 }
 
 type rule struct {
@@ -249,10 +234,13 @@ type rule struct {
 	ignores  bool
 }
 
-// decidingRule asks Git which pattern decides target. --no-index keeps the
-// answer about the rules alone, whether or not the path is tracked.
-func decidingRule(ctx context.Context, projectDirectory, target string) (rule, error) {
-	output, err := git(ctx, projectDirectory, "check-ignore", "-v", "--no-index", "--", target)
+// Only an ignored lock needs rule evidence even when already tracked.
+func decidingRule(ctx context.Context, projectDirectory, target string, includeTracked bool) (rule, error) {
+	args := []string{"check-ignore", "-v"}
+	if includeTracked {
+		args = append(args, "--no-index")
+	}
+	output, err := git(ctx, projectDirectory, append(args, "--", target)...)
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
