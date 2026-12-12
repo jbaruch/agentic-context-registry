@@ -14,7 +14,7 @@ import (
 const (
 	reportLatest  = "github:owner/plugin"
 	reportPinned  = "github:owner/pinned"
-	reportWritten = "Dependency state updated in agents.yaml and .agents/registry.lock; run 'acr realize' to materialize locked artifacts."
+	reportWritten = "Dependency state updated in agents.yaml and .agents/registry.lock."
 	reportCurrent = "Dependency state is already current."
 )
 
