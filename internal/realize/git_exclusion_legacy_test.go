@@ -37,23 +37,45 @@ func TestLegacyRetirementBlocksSelectedInstall(t *testing.T) {
 }
 
 func TestLegacyRetirementRechecksWorktreesBeforeWrite(t *testing.T) {
+	t.Run("added", func(t *testing.T) { testRegistrationChange(t, false) })
+	t.Run("replaced", func(t *testing.T) { testRegistrationChange(t, true) })
+}
+
+func testRegistrationChange(t *testing.T, replace bool) {
 	dir := t.TempDir()
 	initGit(t, dir)
 	if out, err := exec.Command("git", "-C", dir, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed").CombinedOutput(); err != nil {
 		t.Fatalf("seed: %v: %s", err, out)
 	}
-	writeFile(t, dir, gitExcludePath, legacyGenerated)
+	peer := filepath.Join(t.TempDir(), "peer")
+	git := func(args ...string) {
+		if out, err := exec.Command("git", append([]string{"-C", dir, "worktree"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("worktree %v: %v: %s", args, err, out)
+		}
+	}
+	before := legacyGenerated
+	if replace {
+		git("add", "--detach", peer)
+		layout, err := legacyWorktreeLayout(t.Context(), peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		begin, end := ownedExcludeMarkers(layout.worktreeID, "")
+		before += string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+	}
+	writeFile(t, dir, gitExcludePath, before)
 	original := transactionID
 	t.Cleanup(func() { transactionID = original })
 	transactionID = func() (string, error) {
-		if out, err := exec.Command("git", "-C", dir, "worktree", "add", "--detach", filepath.Join(t.TempDir(), "peer")).CombinedOutput(); err != nil {
-			t.Fatalf("add worktree: %v: %s", err, out)
+		if replace {
+			git("remove", peer)
 		}
+		git("add", "--detach", peer)
 		return "registration-change", nil
 	}
 	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
 	_, err := NewEngine().Run(dir, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
-	if err == nil || !strings.Contains(err.Error(), "worktree registrations changed") || readFile(t, dir, gitExcludePath) != legacyGenerated {
+	if err == nil || !strings.Contains(err.Error(), "worktree registrations changed") || readFile(t, dir, gitExcludePath) != before {
 		t.Fatalf("expected retirement rollback after registration change, got %v, exclude %q", err, readFile(t, dir, gitExcludePath))
 	}
 }

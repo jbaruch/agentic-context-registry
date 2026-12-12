@@ -106,8 +106,17 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 		if err != nil {
 			return err
 		}
+		changed := errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
 		if !bytes.Equal(list, current) {
-			return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+			return changed
+		}
+		// Reusing a path and commit can leave the porcelain list identical.
+		for _, worktree := range worktrees {
+			layout := worktree.layout
+			if layout.project.verify() != nil || layout.verifyAnchors() != nil {
+				return changed
+			}
+
 		}
 		return nil
 	}
