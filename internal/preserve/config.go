@@ -303,7 +303,10 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 				if compact, changed := compactJSON(format, value); changed {
 					value = compact
 				}
-				matched = adapter.MatchesHookSignature(entry, raw, value)
+				matched, err = adapter.MatchesHookSignature(entry, raw, value)
+				if err != nil {
+					return nil, conflict(CodeConfigConflict, target.Path, err.Error())
+				}
 			}
 			if matched {
 				matches = append(matches, location)

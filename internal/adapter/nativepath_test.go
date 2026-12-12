@@ -467,7 +467,7 @@ func TestHookSignatureRejectsForeignContent(t *testing.T) {
 		strings.ReplaceAll(command, target, ".cursor/hooks/acr__example__other__start/start.sh"),
 		command + "\necho project",
 	} {
-		if MatchesHookSignature(entry, current, encode(edited)) {
+		if matched, _ := MatchesHookSignature(entry, current, encode(edited)); matched {
 			t.Errorf("adopted edited command %q", edited)
 		}
 	}
@@ -479,7 +479,7 @@ func TestHookSignatureRequiresStringArguments(t *testing.T) {
 	const marker = " -I $runtime codex pre-tool-use '"
 	for _, arg := range []string{"null", "1", "false", "{}", "[]"} {
 		old := []byte(`{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/` + target + `","args":[` + arg + `]}]}`)
-		if MatchesHookSignature(entry, nil, old) {
+		if matched, err := MatchesHookSignature(entry, nil, old); matched || err == nil {
 			t.Errorf("Claude accepted %s", arg)
 		}
 		payload := base64.StdEncoding.EncodeToString([]byte(`["` + target + `",` + arg + `]`))
