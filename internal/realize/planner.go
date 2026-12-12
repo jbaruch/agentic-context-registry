@@ -213,8 +213,17 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 			mode = uint32(snapshot.mode.Perm())
 		}
 	}
+	// An unowned file that already holds exactly the rendered output, with no
+	// unmanaged content to preserve, is a generated file whose ledger was
+	// lost, such as by a pull that removed a tracked registry lock. Owning it
+	// replaces nothing, so it is adopted as generated-only.
+	adopted := !owned && snapshot.exists && snapshot.hash == contentHash(intent.Content) && !hasNonEmptyFragment(intent.PreservedContent)
+	ownership := intent.Ownership
+	if adopted {
+		ownership = OwnershipGenerated
+	}
 	next := Target{
-		Path: intent.Path, Owner: intent.Owner, Mode: mode, Ownership: intent.Ownership,
+		Path: intent.Path, Owner: intent.Owner, Mode: mode, Ownership: ownership,
 		OutputHash: contentHash(intent.Content), Entries: append([]Entry(nil), intent.Entries...),
 	}
 	if owned && next.Ownership == OwnershipGenerated {
@@ -242,6 +251,13 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		return
 	}
 
+	if adopted {
+		plan.NextLedger.Targets = append(plan.NextLedger.Targets, next)
+		if uint32(snapshot.mode.Perm()) != next.Mode {
+			plan.Operations = append(plan.Operations, mutation(OperationUpdate, previous, false, snapshot, next, intent.Content, "restore the mode of an adopted generated output"))
+		}
+		return
+	}
 	if !owned {
 		if next.Ownership != OwnershipShared || !intent.ManagedIntact || intent.ObservedHash != snapshot.hash || !preserves(intent.Content, intent.PreservedContent) || hasUnpreservedContent(snapshot, intent) {
 			plan.addConflict(intent.Path, OwnershipUnmanaged, "existing unmanaged target requires a shared merge bound to its observed hash and preserved unmanaged content")

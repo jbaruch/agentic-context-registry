@@ -47,6 +47,14 @@ The planner's own `preserves()` check is vacuously true for an empty `PreservedC
 
 Generated-only output that gains unmanaged content must move through an explicit `promote` plan. The adapter binds its merge to the exact observed file hash, confirms that managed content is intact, and supplies unmanaged byte fragments that the rendered result must preserve. Shared ownership is sticky: a plan cannot move back to generated-only without `ExplicitDemotion`.
 
+### Adopting output after a lost ledger
+
+A checkout can lose its ledger while its generated files stay on disk. The usual cause is a pull that removes a tracked `.agents/registry.lock` after the project stops committing it. `acr install` then writes a lock with no ledger. Run `acr install`, then `acr realize`.
+
+An existing target the ledger does not record is adopted as `generated-only` when it already holds exactly the bytes the run renders and the compiler found no unmanaged content in it. Nothing is replaced, so no ownership proof is needed; a differing mode is restored with an `update`. This covers whole-file output such as rules, skills, and hook scripts, and a Markdown or config target that holds only what ACR writes. A shared target with project content is adopted entry by entry instead, as described in [Preservation](preservation.md).
+
+A leftover file whose bytes differ from the current output is still refused, because without a ledger ACR cannot tell an older release's output from an edit. That happens when `acr install` resolves a newer release than the one last realized. Review the named files, delete them, and run `acr realize` again. A leftover file the current packages no longer produce is not recorded and stays on disk. A leftover `.cursor/hooks.json` returns as `shared`, because Cursor treats a `version` field it finds without a ledger as the project's.
+
 ## Plan operations
 
 Plans use the following stable operation names:
