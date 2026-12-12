@@ -179,7 +179,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 			}
 		case ActionEnsure:
 			if !owned && snapshot.exists && intent.Ownership == OwnershipGenerated {
-				exact, err := exactTargetSpelling(projectRoot.FS(), targetPath)
+				exact, err := exactTargetSpelling(ctx, projectRoot, targetPath)
 				if err != nil {
 					return Plan{}, err
 				}
@@ -214,10 +214,10 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 
 // A case-insensitive lookup can find a project file outside the exact
 // namespace. Check every component before adopting even identical bytes.
-func exactTargetSpelling(root fs.FS, target string) (bool, error) {
+func exactTargetSpelling(ctx context.Context, root *os.Root, target string) (bool, error) {
 	dir := "."
 	for part := range strings.SplitSeq(target, "/") {
-		entries, err := fs.ReadDir(root, dir)
+		entries, err := fs.ReadDir(root.FS(), dir)
 		if err != nil {
 			return false, fmt.Errorf("check spelling of %q: %w", target, err)
 		}
@@ -225,6 +225,30 @@ func exactTargetSpelling(root fs.FS, target string) (bool, error) {
 			return false, nil
 		}
 		dir = path.Join(dir, part)
+	}
+	// Git can check out an indexed alias into an existing, correctly named directory.
+	tracked, err := TrackedPathAliases(ctx, root, target)
+	if err != nil {
+		return false, err
+	}
+	for indexed := range tracked {
+		if indexed == target {
+			continue
+		}
+		alias, err := root.Lstat(indexed)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("inspect tracked alias %q: %w", indexed, err)
+		}
+		info, err := root.Lstat(target)
+		if err != nil {
+			return false, fmt.Errorf("check spelling of %q: %w", target, err)
+		}
+		if os.SameFile(info, alias) {
+			return false, nil
+		}
 	}
 	return true, nil
 }
