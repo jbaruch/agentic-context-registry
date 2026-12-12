@@ -108,7 +108,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 				return UninstallResult{}, err
 			}
 		} else {
-			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme)
+			rolledBack, err := recoverBeforeUninstall(ctx, project, scheme, lockOnly)
 			if rolledBack {
 				return UninstallResult{}, errors.Join(errUninstallRolledBack, err)
 			}
@@ -153,7 +153,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	return result, err
 }
 
-func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme) (bool, error) {
+func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, scheme dependency.Scheme, lockOnly bool) (bool, error) {
 	root := project.Root()
 	images, committed, err := realize.RootRecoveryBeforeImages(root, dependency.ProjectFilename, dependency.LockFilename)
 	if err != nil {
@@ -174,6 +174,9 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		return false, err
 	}
 	if len(images) == 0 && scheme != dependency.SchemeVendor {
+		if lockOnly {
+			return false, nil
+		}
 		// A state-only write leaves an unrelated journal alone. Since neither
 		// state file is in the journal, it is safe to load state to select this path.
 		state, _, err := dependency.LoadRootStateFiles(root)

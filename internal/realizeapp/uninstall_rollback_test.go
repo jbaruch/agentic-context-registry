@@ -22,13 +22,14 @@ const interruptedNote = "operator-notes.txt"
 
 func TestUninstallRollbackBeforePlanning(t *testing.T) {
 	for _, tc := range []struct {
-		name, agent, stop      string
-		single, cleanupFailure bool
+		name, agent, stop                string
+		single, cleanupFailure, lockOnly bool
 	}{
 		{name: "agent", agent: "cursor", stop: dependency.ProjectFilename},
 		{name: "no-agent-project-only", stop: dependency.ProjectFilename, single: true},
 		{name: "no-agent-lock-only", stop: dependency.LockFilename, single: true},
 		{name: "no-agent-disjoint", stop: interruptedNote},
+		{name: "lock-only-disjoint", agent: "cursor", stop: interruptedNote, lockOnly: true},
 		{name: "confirmed-despite-cleanup-failure", agent: "cursor", stop: dependency.LockFilename, cleanupFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +76,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			authorization := hashProjectTree(t, authHome)
 			siblingDeclaration, siblingLock := siblingRows(t, project)
 			siblingTargets := siblingLedgerPaths(t, project)
+			ledger := projectLedger(t, project)
 			if tc.agent != "" && len(siblingTargets) == 0 {
 				t.Fatal("fixture realized no sibling outputs")
 			}
@@ -91,6 +93,9 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			}
 
 			args := []string{"uninstall", firstSource, "--project", project, "--json"}
+			if tc.lockOnly {
+				args = append(args, "--lock-only")
+			}
 			crashed := hashProjectTree(t, project)
 			assertUninstallRecoveryRefusal(t, application, append(slices.Clone(args), "--dry-run"), cli.CodePendingTransaction, false, "requires a mutating command")
 			if !reflect.DeepEqual(crashed, hashProjectTree(t, project)) || !reflect.DeepEqual(authorization, hashProjectTree(t, authHome)) {
@@ -129,7 +134,7 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 			}
 			var retryNotices []dependency.Declaration
 			var retryAgents []string
-			if tc.agent != "" {
+			if tc.agent != "" && !tc.lockOnly {
 				retryNotices = []dependency.Declaration{siblingDeclaration}
 				retryAgents = []string{tc.agent}
 			}
@@ -165,6 +170,12 @@ func TestUninstallRollbackBeforePlanning(t *testing.T) {
 				if after[target] != before[target] {
 					t.Errorf("retry changed sibling output %q", target)
 				}
+			}
+			if tc.lockOnly {
+				if !reflect.DeepEqual(projectLedger(t, project), ledger) {
+					t.Fatal("lock-only uninstall changed ownership")
+				}
+				return
 			}
 			for _, target := range projectLedger(t, project).Targets {
 				for _, entry := range target.Entries {
