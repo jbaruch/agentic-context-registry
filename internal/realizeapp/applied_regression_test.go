@@ -377,6 +377,7 @@ func TestAppliedIgnoreLayoutsConvergeWithoutRewriting(t *testing.T) {
 		{name: "negation-after", before: "/.acr-applied.json\n!/.acr-applied.json\n", want: "/.acr-applied.json\n!/.acr-applied.json\n/.acr-applied.json\n", ignoredBefore: false},
 		{name: "negation-before", before: "!/.acr-applied.json\n/.acr-applied.json\n", want: "!/.acr-applied.json\n/.acr-applied.json\n", ignoredBefore: true},
 		{name: "unrelated-negation-after", before: "/.acr-applied.json\n!/notes.txt\n", want: "/.acr-applied.json\n!/notes.txt\n/.acr-applied.json\n", ignoredBefore: true},
+		{name: "lock-policy-negation-after", before: "/.acr-applied.json\n# BEGIN ACR LOCK POLICY\n!/registry.lock\n# END ACR LOCK POLICY\n", want: "/.acr-applied.json\n# BEGIN ACR LOCK POLICY\n!/registry.lock\n# END ACR LOCK POLICY\n", ignoredBefore: true},
 		{name: "escaped-negation-after", before: "/.acr-applied.json\n\\!/notes.txt\n", want: "/.acr-applied.json\n\\!/notes.txt\n", ignoredBefore: true},
 		{name: "broad-negation-after", before: "/.acr-applied.json\n!*\n", want: "/.acr-applied.json\n!*\n/.acr-applied.json\n", ignoredBefore: false},
 		{name: "bare-negation-after", before: "/.acr-applied.json\n!\n", want: "/.acr-applied.json\n!\n/.acr-applied.json\n", ignoredBefore: true},

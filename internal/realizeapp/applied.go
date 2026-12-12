@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -58,9 +59,10 @@ func appliedIgnore(before realize.StateFile, exists bool) realize.StateFile {
 	content := append([]byte(nil), before.Content...)
 	// Require a canonical rule after every unescaped negation while preserving
 	// existing bytes. Append a separator after an unterminated line if needed.
+	// ACR's own lock negation names another file and cannot re-include the receipt.
 	found := false
 	for _, line := range strings.Split(string(content), "\n") {
-		if strings.HasPrefix(line, "!") {
+		if strings.HasPrefix(line, "!") && strings.TrimSuffix(line, "\r") != lockpolicy.CommitRule {
 			found = false
 		} else if strings.TrimRight(strings.TrimSuffix(line, "\r"), " ") == "/.acr-applied.json" {
 			found = true
