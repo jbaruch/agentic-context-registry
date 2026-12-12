@@ -43,9 +43,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	if len(selection.Agents) != 0 && !invocation.DryRun {
-		if err := realize.CheckSetupMutation(invocation.ProjectDirectory, selection.Track); err != nil {
-			return cli.Result{}, setupError(err)
+	if len(selection.Agents) != 0 {
+		if !invocation.DryRun {
+			if err := realize.CheckSetupMutation(invocation.ProjectDirectory, selection.Track); err != nil {
+				return cli.Result{}, setupError(err)
+			}
 		}
 		invocation.SelectedInstallSetup = &cli.InstallSetup{
 			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
@@ -85,8 +87,14 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 		// Install persists this selection with the dependency only after resolution.
 		return selection, nil
 	}
-	_, err = setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun)
-	return setup.Selection{}, err
+	if _, err := setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
+		return setup.Selection{}, err
+	}
+	if invocation.DryRun {
+		// Nothing was written, so the preview carries the selection instead.
+		return selection, nil
+	}
+	return setup.Selection{}, nil
 }
 
 // chooseDowngrade asks the three-option rollback question and re-invokes the

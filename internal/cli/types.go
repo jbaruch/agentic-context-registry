@@ -99,7 +99,8 @@ type Invocation struct {
 	ExclusionFenceHash    string
 
 	// Set by setup, not the parser. Install publishes this selection with the
-	// dependency only after resolution succeeds.
+	// dependency only after resolution succeeds. Under --dry-run it is the
+	// selection the real install would make, and nothing publishes it.
 	SelectedInstallSetup *InstallSetup
 }
 

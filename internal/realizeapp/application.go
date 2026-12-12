@@ -152,13 +152,13 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if !ok {
 		return result, nil
 	}
-	if len(state.Project.Agents) == 0 && invocation.DryRun {
-		// A dry-run first install has not written its --agent selection yet.
-		state.Project.Agents = append([]string(nil), invocation.Agents...)
-	}
 	result.Message = strings.Replace(result.Message, dependency.RealizeFollowUp, ".", 1)
 	if len(state.Project.Agents) == 0 {
-		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so nothing was realized; run 'acr init' to select agents."
+		outcome := "nothing was realized"
+		if invocation.DryRun {
+			outcome = "nothing would be realized"
+		}
+		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + "; run 'acr init' to select agents."
 		return result, nil
 	}
 	mode := realize.ModeApply

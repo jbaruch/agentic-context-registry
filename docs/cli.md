@@ -56,7 +56,7 @@ $ acr install github:example/alpha --agent codex --freshness none --non-interact
 # fixture: bare
 # exit: 0
 install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
-Realization would apply 7 change(s) for codex.
+Realization would apply 4 change(s) for codex.
 ```
 
 GitHub is the default for dependency source arguments to `install`, `update`,

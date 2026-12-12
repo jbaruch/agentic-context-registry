@@ -2,8 +2,11 @@ package main
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 // realizeAfterJourneys covers the realization that closes install, update and
@@ -14,6 +17,7 @@ func realizeAfterJourneys() []journeyCase {
 	return []journeyCase{
 		{leaf: "install", name: "realizes-unless-lock-only", kind: journeySuccess, run: journeyInstallRealizes},
 		{leaf: "install", name: "realization-fails-after-resolve", kind: journeyRefusal, run: journeyInstallRealizationFailure},
+		{leaf: "install", name: "dry-run-previews-the-real-selection", kind: journeySuccess, run: journeyInstallPreviewsSelection},
 		{leaf: "update", name: "realizes-unless-lock-only", kind: journeySuccess, run: journeyUpdateRealizes},
 		{leaf: "uninstall", name: "lock-only-leaves-outputs", kind: journeySuccess, run: journeyUninstallLockOnly},
 	}
@@ -81,10 +85,99 @@ func journeyInstallRealizes(t *testing.T) int {
 	unselected := newJourneyProject(t, github)
 	reverify2Put(t, unselected.root, "agents.yaml", "schemaVersion: 1\nfreshness: none\n", 0o644)
 	bare := unselected.run(0, "install", alpha.source, "--non-interactive")
-	if !strings.Contains(bare.stdout, "No agents are configured") || strings.Contains(bare.stdout, realizeFollowUp) {
+	if !strings.Contains(bare.stdout, "nothing was realized") || strings.Contains(bare.stdout, realizeFollowUp) {
 		t.Fatalf("install without agents = %q, want the no-agents explanation", bare.stdout)
 	}
-	return 5
+	return 6
+}
+
+// journeyInstallPreviewsSelection proves a dry run realizes, on paper, what
+// the same install then realizes: the agents a first install detects and the
+// freshness policy an install changes.
+func journeyInstallPreviewsSelection(t *testing.T) int {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	realization := func(run journeyRun) map[string]any {
+		t.Helper()
+		realized, ok := journeyResult(t, run.stdout)["realization"].(map[string]any)
+		if !ok {
+			t.Fatalf("acr %s = %q, want a realization", strings.Join(run.args, " "), run.stdout)
+		}
+		return realized
+	}
+
+	// No agents.yaml and no --agent: the project tree selects the agents.
+	first := newJourneyProject(t, github)
+	reverify2Put(t, first.root, "CLAUDE.md", "# User guidance\n", 0o644)
+	before := first.snapshot()
+	text := first.run(0, "install", alpha.source, "--non-interactive", "--dry-run")
+	if !strings.Contains(text.stdout, "Realization would apply") || strings.Contains(text.stdout, "acr init") {
+		t.Fatalf("first install --dry-run = %q, want the realization preview", text.stdout)
+	}
+	preview := realization(first.run(0, "install", alpha.source, "--non-interactive", "--dry-run", "--json"))
+	first.assertUnchanged(before, "a first install preview")
+	applied := realization(first.run(0, "install", alpha.source, "--non-interactive", "--json"))
+	agents, _ := applied["agents"].([]any)
+	if !slicesContain(agents, "claude-code") || !reflect.DeepEqual(preview["agents"], applied["agents"]) {
+		t.Fatalf("previewed agents = %v, installed agents = %v, want the same detected selection", preview["agents"], applied["agents"])
+	}
+	if previewed, written := operationPaths(t, preview), operationPaths(t, applied); !reflect.DeepEqual(previewed, written) {
+		t.Fatalf("previewed targets = %v, installed targets = %v", previewed, written)
+	}
+
+	// An install that changes the freshness policy previews the new policy.
+	policy := newJourneyProject(t, github)
+	policy.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	before = policy.snapshot()
+	preview = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--dry-run", "--json"))
+	policy.assertUnchanged(before, "an install preview that changes freshness")
+	applied = realization(policy.run(0, "install", alpha.source, "--freshness", "outdated", "--non-interactive", "--json"))
+	if loadJourneyState(t, policy).Project.Freshness != "outdated" {
+		t.Fatal("install --freshness outdated did not persist the policy")
+	}
+	if previewed, written := operationPaths(t, preview), operationPaths(t, applied); !reflect.DeepEqual(previewed, written) {
+		t.Fatalf("previewed targets = %v, installed targets = %v, want the new policy's hook previewed", previewed, written)
+	}
+
+	// With nothing selected a preview says so in the tense of a preview.
+	unselected := newJourneyProject(t, github)
+	reverify2Put(t, unselected.root, "agents.yaml", "schemaVersion: 1\nfreshness: none\n", 0o644)
+	none := unselected.run(0, "install", alpha.source, "--non-interactive", "--dry-run")
+	if !strings.Contains(none.stdout, "nothing would be realized") {
+		t.Fatalf("install --dry-run without agents = %q, want the preview wording", none.stdout)
+	}
+	return 3
+}
+
+func slicesContain(values []any, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+// operationPaths lists the kind and target of every planned native operation.
+// The state files are left out: a preview plans them and an install has
+// already written them.
+func operationPaths(t *testing.T, realization map[string]any) []string {
+	t.Helper()
+	plan, _ := realization["plan"].(map[string]any)
+	operations, _ := plan["operations"].([]any)
+	if len(operations) == 0 {
+		t.Fatalf("realization = %v, want planned operations", realization)
+	}
+	paths := make([]string, 0, len(operations))
+	for _, entry := range operations {
+		operation, _ := entry.(map[string]any)
+		if path := operation["path"]; path == dependency.ProjectFilename || path == dependency.LockFilename {
+			continue
+		}
+		paths = append(paths, operation["kind"].(string)+" "+operation["path"].(string))
+	}
+	return paths
 }
 
 // journeyInstallRealizationFailure proves a realization refusal after a

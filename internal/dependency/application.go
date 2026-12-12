@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -79,6 +80,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				return cli.Result{}, dependencyError(err)
 			}
 		}
+		if invocation.DryRun && runtime.GOOS != "windows" {
+			result.previewSetup(invocation)
+		}
 		notices := dependencyNotices(result, invocation.DryRun)
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
@@ -122,6 +126,26 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return cli.Result{Message: changeMessage("resume", result, invocation.DryRun), Value: result, Notices: dependencyNotices(result, invocation.DryRun)}, nil
 	default:
 		return application.fallback.Execute(ctx, invocation)
+	}
+}
+
+// previewSetup carries into a dry run's proposed state the agent selection
+// and freshness policy the real install persists, so a realization preview
+// renders what that install would realize.
+func (result *ChangeResult) previewSetup(invocation cli.Invocation) {
+	if result.proposed == nil {
+		return
+	}
+	project := &result.proposed.Project
+	if selected := invocation.SelectedInstallSetup; selected != nil {
+		project.Agents = slices.Sorted(slices.Values(selected.Agents))
+		project.Freshness = selected.Freshness
+		if selected.Track {
+			project.EnableTrackedRealization()
+		}
+	}
+	if policy, persist := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit); persist {
+		project.Freshness = string(policy)
 	}
 }
 
