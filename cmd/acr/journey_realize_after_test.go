@@ -184,5 +184,29 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	project.run(0, "realize")
 	assertProjectAbsent(t, project, guide)
 	project.run(0, "check")
-	return 2
+
+	// With agents: emptied, only the ledger still names the agent whose
+	// outputs remain, so the follow-up has to name it too.
+	emptied := journeyConsumer(t, github, alpha, "codex")
+	selection, err := os.ReadFile(emptied.path("agents.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := strings.Replace(string(selection), "agents:\n    - codex\n", "agents: []\n", 1)
+	if cleared == string(selection) {
+		t.Fatalf("agents.yaml = %q, want a codex selection to clear", selection)
+	}
+	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
+	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
+	const followUp = "run 'acr realize --agent codex'"
+	if !strings.Contains(stranded.stdout, followUp) {
+		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
+	}
+	assertProjectFile(t, emptied, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+	emptied.run(0, "realize", "--agent", "codex")
+	assertProjectAbsent(t, emptied, guide)
+	if agents := loadJourneyState(t, emptied).Project.Agents; len(agents) != 0 {
+		t.Fatalf("agents after the follow-up = %v, want the empty selection kept", agents)
+	}
+	return 3
 }

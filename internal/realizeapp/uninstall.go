@@ -27,6 +27,10 @@ type UninstallResult struct {
 	Plan              realize.Plan                   `json:"plan"`
 	VendorTreeRemoval *realize.VendorTreeRemovalPlan `json:"vendorTreeRemoval,omitempty"`
 	Notices           []adapter.Notice               `json:"notices,omitempty"`
+
+	// unselected names the ledger's agents when agents.yaml selects none, so
+	// a --lock-only follow-up can name what plain realize would not select.
+	unselected []string
 }
 
 var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
@@ -204,10 +208,14 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		return UninstallResult{}, err
 	}
+	var unselected []string
 	if lockOnly {
+		if len(state.Project.Agents) == 0 {
+			unselected = agents
+		}
 		agents = []string{}
 	}
-	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval}
+	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
 	if len(agents) == 0 {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
