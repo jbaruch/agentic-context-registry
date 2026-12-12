@@ -569,6 +569,13 @@ func (document *tomlDocument) validateDesired(entry adapter.ConfigEntry) error {
 	return nil
 }
 
+func (document *tomlDocument) written(entry adapter.ConfigEntry) ([]byte, error) {
+	if isNativeTOMLHookEntry(entry) {
+		return renderNativeTOMLHookEntry(entry, document.eol)
+	}
+	return entry.EncodedValue, nil
+}
+
 func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[string]*configLocation) ([]byte, map[string][]byte, error) {
 	if document.missing {
 		candidate, raw, err := renderNewTOML(desired, document.eol)

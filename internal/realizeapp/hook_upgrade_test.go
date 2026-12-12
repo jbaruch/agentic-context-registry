@@ -199,13 +199,12 @@ func TestHookAdapterRollbackBeforeRestoringLock(t *testing.T) {
 						t.Fatalf("receipt-only translator was removed: %v", err)
 					}
 				}
-				before := snapshotClaudeUpgrade(t, project)
-				out, stderr, code := runCLI(t, application, "realize", "--project", project, "--json")
-				if code != cli.ExitConflict || !strings.Contains(stderr, "realization_conflict") {
-					t.Fatalf("unsupported re-upgrade: %d; %s %s", code, out, stderr)
-				}
-				if !reflect.DeepEqual(before, snapshotClaudeUpgrade(t, project)) {
-					t.Fatal("conflicting re-upgrade wrote files")
+				// The orphans hold exactly what the upgrade writes, so it owns
+				// them again instead of refusing them as unproven content.
+				current("realize")
+				current("check")
+				for _, id := range state.Project.Agents {
+					requireLedgerOwnership(t, project, "."+id+"/hooks/acr-hook.py", realize.OwnershipGenerated)
 				}
 				return
 			}

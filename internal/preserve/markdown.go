@@ -110,6 +110,11 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	}
 	sort.Slice(managed, func(left, right int) bool { return managed[left].Identity < managed[right].Identity })
 
+	if len(request.Desired) != 0 && whollyGenerated(target, func(missing adapter.SharedTarget) (adapter.SharedCompilation, error) {
+		return compileMarkdown(adapter.MarkdownCompileRequest{Target: missing, Desired: request.Desired})
+	}) {
+		ownership, fragments = realize.OwnershipGenerated, nil
+	}
 	if err := verifyPreservedOrder(candidate.Bytes(), fragments); err != nil {
 		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, err.Error())
 	}

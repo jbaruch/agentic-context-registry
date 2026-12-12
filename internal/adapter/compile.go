@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -305,7 +306,7 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 	tagged := group[0]
 	file := tagged.output.File
 
-	_, exists, err := readOptional(project, target)
+	observed, exists, err := readOptional(project, target)
 	if err != nil {
 		if strings.HasPrefix(file.Owner.Source, "skills-sh:") {
 			var leaf *NonRegularFileError
@@ -321,10 +322,15 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 	}
 	if exists {
 		ledgerTarget, owned := findLedgerTarget(previous, target)
-		if !owned || ledgerTarget.Ownership != realize.OwnershipGenerated {
+		// A file the ledger does not record is still safe to own when it
+		// already holds the bytes this output writes: nothing is replaced.
+		// That is a generated file left behind when the checkout lost its
+		// ledger, such as a pull that removed a tracked registry lock.
+		adoptable := !owned && bytes.Equal(observed.Content, file.Content)
+		if !adoptable && (!owned || ledgerTarget.Ownership != realize.OwnershipGenerated) {
 			return realize.Intent{}, &MalformedOutputError{
 				Target: target,
-				Reason: "a whole-file generated-file output can never replace shared or unproven content; render it through a markdown-include or config-merge output instead",
+				Reason: "a whole-file generated-file output can never replace shared or unproven content; render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run 'acr realize'",
 			}
 		}
 	}

@@ -2027,3 +2027,54 @@ func TestSkillRemovalUsesPlannedGitState(t *testing.T) {
 		t.Fatalf("cache after removal = %q", got)
 	}
 }
+
+// A checkout that lost its ledger still has the generated files ACR wrote. A
+// file already holding the rendered bytes is owned again without a write.
+func TestPlannerAdoptsUnownedOutputAlreadyHoldingRenderedBytes(t *testing.T) {
+	t.Parallel()
+	adopt := func(t *testing.T, mode os.FileMode, intent Intent) Plan {
+		t.Helper()
+		root := t.TempDir()
+		writeFile(t, root, "rules.md", "managed\n")
+		if err := os.Chmod(filepath.Join(root, "rules.md"), mode); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: 1}, []Intent{intent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.HasConflicts() || !plan.LedgerChanged || len(plan.NextLedger.Targets) != 1 ||
+			plan.NextLedger.Targets[0].Path != "rules.md" || plan.NextLedger.Targets[0].Ownership != OwnershipGenerated {
+			t.Fatalf("plan = %#v, want rules.md adopted as generated-only", plan)
+		}
+		return plan
+	}
+
+	t.Run("whole file", func(t *testing.T) {
+		t.Parallel()
+		if plan := adopt(t, 0o644, testIntent("rules.md", "managed\n", OwnershipGenerated)); len(plan.Operations) != 0 {
+			t.Fatalf("operations = %#v, want none", plan.Operations)
+		}
+	})
+
+	t.Run("shared intent without preserved content still conflicts", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeFile(t, root, "rules.md", "managed\n")
+		intent := testIntent("rules.md", "managed\n", OwnershipShared)
+		intent.ManagedIntact, intent.ObservedHash = true, contentHash([]byte("managed\n"))
+		plan, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: 1}, []Intent{intent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertConflict(t, plan, "existing unmanaged target requires a shared merge")
+	})
+
+	t.Run("mode is restored", func(t *testing.T) {
+		t.Parallel()
+		plan := adopt(t, 0o600, testIntent("rules.md", "managed\n", OwnershipGenerated))
+		if len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationUpdate || plan.Operations[0].Mode != 0o644 {
+			t.Fatalf("operations = %#v, want one mode update", plan.Operations)
+		}
+	})
+}

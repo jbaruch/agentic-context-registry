@@ -47,6 +47,14 @@ The planner's own `preserves()` check is vacuously true for an empty `PreservedC
 
 Generated-only output that gains unmanaged content must move through an explicit `promote` plan. The adapter binds its merge to the exact observed file hash, confirms that managed content is intact, and supplies unmanaged byte fragments that the rendered result must preserve. Shared ownership is sticky: a plan cannot move back to generated-only without `ExplicitDemotion`.
 
+### Adopting output after a lost ledger
+
+A checkout can lose its ledger while its generated files stay on disk. The usual cause is a pull that removes a tracked `.agents/registry.lock` after the project stops committing it. `acr install` then writes a lock with no ledger. Run `acr install`, then `acr realize`.
+
+An existing target the ledger does not record is adopted as `generated-only` when it already holds exactly the bytes ACR renders for a missing file. Nothing is replaced, so no ownership proof is needed; a differing mode is restored with an `update`. This covers whole-file output such as rules, skills, and hook scripts, and a Markdown or config target that is byte for byte what ACR generates. Any other byte in a Markdown or config target, including another tool's layout, makes it a shared target that needs preserved project content. A shared target with project content is adopted entry by entry instead, as described in [Preservation](preservation.md).
+
+A leftover file whose bytes differ from the current output is still refused, because without a ledger ACR cannot tell an older release's output from an edit. That happens when `acr install` resolves a newer release than the one last realized. Review the named files, delete them, and run `acr realize` again. A leftover file the current packages no longer produce is not recorded and stays on disk. A leftover `.cursor/hooks.json` returns as `shared`, because Cursor treats a `version` field it finds without a ledger as the project's.
+
 ## Plan operations
 
 Plans use the following stable operation names:
@@ -109,7 +117,7 @@ The committed ledger alone determines ownership, planning paths, adapter coverag
 
 When rolling back from adapter 1.1.0 to the preceding 1.0.x adapters, keep the current `.agents/registry.lock` and native output in place. Run the older ACR CLI’s `acr realize`, followed by `acr check`, before restoring historical project state. The current lock still records ownership of `.codex/hooks/acr-hook.py` and `.cursor/hooks/acr-hook.py`, allowing the older CLI to remove them and restore its hook definitions. After both commands succeed, restore any required historical `agents.yaml`, lockfile and corresponding tracked shared configuration together, then run the older CLI’s `acr realize` and `acr check` again.
 
-Do not restore the historical lock first. That removes the translator ownership records before cleanup; the local receipt cannot authorize their deletion. The older CLI can then report a current state while leaving orphan translators, and a later upgrade can fail with `realization_conflict`. If this already happened, restore the matching upgraded lock and shared configuration before performing the ordered rollback. Preserve edited files and resolve reported conflicts; do not grant receipt-only files deletion authority.
+Do not restore the historical lock first. That removes the translator ownership records before cleanup; the local receipt cannot authorize their deletion. The older CLI can then report a current state while leaving orphan translators. A later upgrade [adopts](#adopting-output-after-a-lost-ledger) an orphan that still holds the bytes it writes, and fails with `realization_conflict` on one that differs. To remove the orphans with the older CLI instead, restore the matching upgraded lock and shared configuration before performing the ordered rollback. Preserve edited files and resolve reported conflicts; do not grant receipt-only files deletion authority.
 
 ### Receipt maintenance
 

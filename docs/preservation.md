@@ -13,7 +13,7 @@ Classification uses the observed bytes and the ownership ledger, never a filenam
 - Existing zero-byte targets fail closed; they cannot produce a non-vacuous preservation proof.
 - Shared ownership is sticky. Explicit demotion succeeds only when no unmanaged bytes or entries remain.
 
-Force mode does not change these rules. It cannot adopt marker text no current insertion claims, absorb an existing config entry, ignore a damaged managed hash, or replace unmanaged content.
+Force mode does not change these rules. It cannot adopt marker text no current insertion claims, absorb an existing config entry that holds another value, ignore a damaged managed hash, or replace unmanaged content.
 
 ## Markdown blocks
 
@@ -57,11 +57,15 @@ Existing key order, whitespace, comments, and unowned raw values remain in place
 
 A structured managed hash binds a domain separator, format, decoded container path, entry kind, field key where applicable, and exact raw value. Array elements are found by this hash instead of their position, so reordering unowned siblings does not transfer ownership. A JSON entry also matches when its whitespace-compacted value carries the hash: ACR writes entries compact, and another tool that rewrites a shared file, such as Tessl re-indenting `.claude/settings.json`, changes only their whitespace. An owned value that differs from the desired one only in whitespace stays in that tool's layout, while the ledger keeps the compact value's hash, so a later layout change still matches. Finalization uses the same matcher, so a re-indented ACR entry is never counted as unmanaged content or removed as foreign. Any other change to an owned entry still conflicts, and the conflict names the container and the value ACR would write.
 
+A desired entry with no ledger entry is adopted when exactly one unowned entry sits in the container the run writes to and already holds the value the run writes. This is how another checkout realizes a committed `.claude/settings.json`, `.codex/config.toml`, or `.cursor/hooks.json`: the ledger lives in an uncommitted `.agents/registry.lock`, so a fresh clone or linked worktree has none. Adoption uses the managed-hash matcher above, so a re-indented JSON entry is adopted in its layout and a Codex hook is matched as the array tables ACR renders. The file's bytes do not change; only the ledger gains the entry.
+
+Unlike a Markdown block, a config entry carries no marker naming its owner, so its place and value are its only identity. An entry holding any other value stays unmanaged content. A field in the way conflicts. An array element is kept, and the run adds its own element beside it; when both elements run the same hook command, the adapter's validation refuses the result. A committed entry from an older release is therefore not rewritten: realize in a checkout that has the ledger and commit the result. Two unowned entries that both equal the value the run writes are ambiguous and conflict as `duplicate_config_entry`.
+
 The TOML dependency is pinned to v2.4.3. Weekly Go module Renovate updates are the renewal mechanism; position and merge contract tests protect upgrades.
 
 ## Ownership transitions and removal
 
-Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file. Other checkouts of the commit adopt its managed blocks without a ledger, as described in [Markdown blocks](#markdown-blocks).
+Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file. Other checkouts of the commit adopt its managed blocks and config entries without a ledger, as described in [Markdown blocks](#markdown-blocks) and [JSON and TOML](#json-and-toml).
 
 Removing the final package from a shared target writes back only unmanaged content and drops the ledger target. A changed generated-only target can take the same path when the compiler proves the exact observed hash, intact managed regions, and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged untracked generated-only target can still be deleted as wholly owned. A tracked target is retained when ownership is dropped, regardless of its former ownership state.
 
