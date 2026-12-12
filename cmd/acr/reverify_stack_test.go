@@ -16,7 +16,7 @@ import (
 func reverifyBuildACR(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "acr")
-	command := exec.Command("go", "build", "-o", binary, "./cmd/acr")
+	command := exec.Command("go", "build", "-ldflags", "-X main.version="+fixtureBuildVersion, "-o", binary, "./cmd/acr")
 	command.Dir = filepath.Join("..", "..")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("build acr: %v\n%s", err, output)
