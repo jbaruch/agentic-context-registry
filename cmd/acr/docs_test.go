@@ -44,7 +44,7 @@ func TestDocumentedCommands(t *testing.T) {
 	assertDocumentedCommandMinimums(t, root, commands)
 
 	originalVersion, originalCommit := version, commit
-	version, commit = "docs-test-version", ""
+	version, commit = fixtureBuildVersion, ""
 	t.Cleanup(func() {
 		version, commit = originalVersion, originalCommit
 	})

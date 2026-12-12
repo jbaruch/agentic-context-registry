@@ -1,7 +1,12 @@
 // Package buildinfo resolves the version and source revision embedded in acr.
 package buildinfo
 
-import "runtime/debug"
+import (
+	"runtime/debug"
+	"strings"
+
+	"golang.org/x/mod/semver"
+)
 
 // Build identifies the source used to produce an acr executable.
 type Build struct {
@@ -15,6 +20,17 @@ func (build Build) String() string {
 		return build.Version
 	}
 	return build.Version + " (" + build.Commit + ")"
+}
+
+// IsDevelopment recognizes local development markers and SemVer prereleases,
+// including Go pseudo-versions.
+func (build Build) IsDevelopment() bool {
+	switch build.Version {
+	case "dev", "devel", "(devel)":
+		return true
+	default:
+		return semver.Prerelease("v"+strings.TrimPrefix(build.Version, "v")) != ""
+	}
 }
 
 // Resolve applies release linker values before Go's embedded module and VCS

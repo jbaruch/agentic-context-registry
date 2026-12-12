@@ -437,6 +437,10 @@ Remote checks are limited to one attempt per project and policy in each 24-hour 
 
 The direct `acr freshness run` command preserves the normal process exit contract: operational, network, authentication, update, state-write, and lock-release failures exit `1`; preservation or ownership conflicts use the [exit-4 contract](#exit-4-refusal-codes); lock contention exits `0`. `--policy none` runs no check and exits `0` even when `agents.yaml` cannot be read, and reports that unreadable project state as a `freshness_update_failed` notice rather than staying silent. The generated wrapper converts all of these outcomes to `0`.
 
+## Development build notice
+
+`acr init`, `acr install`, `acr update`, `acr uninstall`, `acr realize`, and `acr migrate` report one `development_build` notice when `acr version` reports `dev`, a Go pseudo-version, or a SemVer prerelease. This includes dry runs and application errors. Text mode writes the notice to stderr. With `--json` it appears in `result.notices` of the normal result or error envelope. Stable builds and read-only commands omit this notice.
+
 ## Release notice
 
 On a terminal, before a command's own output, `acr` prints one line on stderr when a stable release newer than the running build exists:
