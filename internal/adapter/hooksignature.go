@@ -3,6 +3,7 @@ package adapter
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,14 +12,14 @@ import (
 // MatchesHookSignature recognizes the same adapter-rendered handler with
 // older package arguments or executable name. Require the entire native envelope, including
 // sibling fields and the translator wrapper, not a path in arbitrary text.
-func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
+func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, error) {
 	if entry.Owner.Kind != ArtifactHook {
-		return false
+		return false, nil
 	}
 	name, err := NativeArtifactName(entry.Owner.Source, entry.Owner.ArtifactID)
 	root := nativeRoot(entry.AdapterID)
 	if err != nil || root == "" {
-		return false
+		return false, nil
 	}
 	directory := root + "/hooks/" + name + "/"
 	target := directory + SourceBasename(entry.Owner.SourcePath)
@@ -28,23 +29,26 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 		const prefix = `{"hooks":[{"type":"command","command":`
 		const suffix = `}]}`
 		if !strings.HasPrefix(old, prefix) || !strings.HasSuffix(old, suffix) {
-			return false
+			return false, nil
 		}
 		value := old[len(prefix) : len(old)-len(suffix)]
 		quoted, err := strconv.QuotedPrefix(value)
 		if err != nil {
-			return false
+			return false, nil
 		}
 		var command string
 		if json.Unmarshal([]byte(quoted), &command) != nil {
-			return false
+			return false, nil
 		}
 		leaf, ok := strings.CutPrefix(command, "${CLAUDE_PROJECT_DIR}/"+directory)
 		if !ok || !hookLeaf(leaf) {
-			return false
+			return false, nil
 		}
 		vector, ok := strings.CutPrefix(value[len(quoted):], `,"args":`)
-		return ok && stringArgs([]byte(vector)) != nil
+		if !ok || stringArgs([]byte(vector)) == nil {
+			return false, fmt.Errorf("invalid Claude command handler shape for %q; remove the stale entry, then run 'acr realize'", command)
+		}
+		return true, nil
 	}
 	// Compare everything outside the command string byte for byte. This also
 	// keeps comments, extra handlers, and unrelated TOML keys out of ownership.
@@ -54,24 +58,24 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 	}
 	before, value, ok := strings.Cut(want, key)
 	if !ok || !strings.HasPrefix(old, before+key) {
-		return false
+		return false, nil
 	}
 	quoted, err := strconv.QuotedPrefix(value)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	previous := old[len(before)+len(key):]
 	prior, err := strconv.QuotedPrefix(previous)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	command, err := strconv.Unquote(quoted)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	priorCommand, err := strconv.Unquote(prior)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	end := "\nacr_hook_status=$?\n"
 	if entry.AdapterID == "grok" {
@@ -79,11 +83,11 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 		command = strings.ReplaceAll(command, `'"'"'`, "'")
 		inner, ok := strings.CutPrefix(priorCommand, "/bin/bash -c '")
 		if !ok || !strings.HasSuffix(inner, "'") {
-			return false
+			return false, nil
 		}
 		inner = strings.ReplaceAll(inner[:len(inner)-1], `'"'"'`, "'")
 		if "/bin/bash -c "+SingleQuote(inner) != priorCommand {
-			return false
+			return false, nil
 		}
 		priorCommand = "/bin/bash -c '" + inner + "'"
 	}
@@ -93,15 +97,15 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 	invocation := ShellJoin("", []string{entry.AdapterID, string(entry.Owner.Event)}) + " "
 	prefix, rest, ok := strings.Cut(command, invocation+ShellQuote(target))
 	if !ok {
-		return false
+		return false, nil
 	}
 	oldPrefix, oldRest, ok := strings.Cut(priorCommand, invocation)
 	if !ok {
-		return false
+		return false, nil
 	}
 	word := literalWord.FindString(oldRest)
 	if word == "" {
-		return false
+		return false, nil
 	}
 	oldTarget := word
 	if word[0] == '\'' {
@@ -109,11 +113,16 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 	}
 	leaf, ok := strings.CutPrefix(oldTarget, directory)
 	if !ok || !hookLeaf(leaf) || ShellQuote(oldTarget) != word {
-		return false
+		return false, nil
+	}
+	// Once the invocation identifies this handler, treating it as unrelated
+	// would append a second active command.
+	stale := func() error {
+		return fmt.Errorf("cannot verify hook handler %q; remove the stale entry, then run 'acr realize'", oldTarget)
 	}
 	_, suffix, ok := strings.Cut(rest, end)
 	if !ok {
-		return false
+		return false, stale()
 	}
 	if oldTarget != target {
 		prefix = replaceDiagnosticPath(prefix, target, oldTarget)
@@ -121,13 +130,17 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 	}
 	args, ok := strings.CutSuffix(oldRest[len(word):], end+suffix)
 	if !ok || oldPrefix != prefix || !literalHookArgs.MatchString(args) {
-		return false
+		return false, stale()
 	}
 	wantTail, oldTail := value[len(quoted):], previous[len(prior):]
+	matched := wantTail == oldTail
 	if entry.AdapterID == "codex" && strings.Contains(wantTail, "command_windows = ") {
-		return matchesWindowsPayload(wantTail, oldTail, oldTarget, args)
+		matched = matchesWindowsPayload(wantTail, oldTail, oldTarget, args)
 	}
-	return wantTail == oldTail
+	if !matched {
+		return false, stale()
+	}
+	return true, nil
 }
 
 func hookLeaf(name string) bool {

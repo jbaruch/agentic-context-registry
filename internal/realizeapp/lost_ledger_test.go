@@ -357,3 +357,47 @@ func TestLostLedgerRefusesTrackedAlias(t *testing.T) {
 		})
 	}
 }
+
+func TestLostLedgerRefusesUnmatchedCodexHandler(t *testing.T) {
+	for _, tc := range []struct {
+		old, next string
+		event     manifest.HookEvent
+	}{
+		{"a&b.sh", "renamed.sh", manifest.HookSessionStart},
+		{"old.ps1", "new.ps1", manifest.HookPreToolUse},
+	} {
+		t.Run(tc.old, func(t *testing.T) {
+			project, loader, app := uninstallFixtureWithHooks(t, []string{"codex"}, firstSource)
+			state := loadStateForRecovery(t, project)
+			state.Project.Freshness = "none"
+			pkg := loader.packages[firstSource]
+			pkg.manifest.SchemaVersion = 2
+			pkg.manifest.OS = []string{"linux", "darwin"}
+			hook := &pkg.manifest.Artifacts.Hooks[0]
+			hook.Event = tc.event
+			for _, leaf := range []string{tc.old, tc.next} {
+				if leaf == "new.ps1" {
+					pkg.manifest.OS = append(pkg.manifest.OS, "windows")
+				}
+				hook.Path = "hooks/" + leaf
+				writeFixture(t, filepath.Join(pkg.root, hook.Path), []byte("exit 0\n"), 0755)
+				loader.packages[firstSource] = pkg
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
+				}
+				if leaf == tc.old {
+					requireRealizedAndCurrent(t, app, project)
+				}
+			}
+			const config = ".codex/config.toml"
+			before := readProjectFile(t, project, config)
+			_, stderr, code := runCLI(t, app, "realize", "--project", project)
+			if code != cli.ExitConflict || !strings.Contains(stderr, tc.old) || !strings.Contains(stderr, "remove the stale entry") || !strings.Contains(stderr, "acr realize") {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if !bytes.Equal(before, readProjectFile(t, project, config)) {
+				t.Fatal("changed config despite unmatched handler")
+			}
+		})
+	}
+}
