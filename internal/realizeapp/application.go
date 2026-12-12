@@ -101,7 +101,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	default:
 		return application.fallback.Execute(ctx, invocation)
 	}
-	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply)
+	result, err := application.service.run(ctx, invocation.ProjectDirectory, invocation.Agents, mode, invocation.Track, mode == realize.ModeApply, nil)
 	const rollbackMessage = "Rolled back the interrupted transaction."
 	if err != nil {
 		var pending *realize.PendingTransactionError
@@ -159,7 +159,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		mode = realize.ModeDryRun
 		realized, err = application.service.RunState(change.PreviewContext(ctx), invocation.ProjectDirectory, state, nil, mode)
 	} else {
-		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true)
+		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true, &change)
 	}
 	if err != nil {
 		return result, afterResolveError(err, invocation, change.Changed)
@@ -200,7 +200,10 @@ func afterResolveError(err error, invocation cli.Invocation, changed bool) error
 	if classified := (*cli.Error)(nil); errors.As(realizationError(err, invocation.Command), &classified) {
 		failure = *classified
 	}
+	var concurrent *ConcurrentStateChangeError
 	switch {
+	case errors.As(err, &concurrent):
+		failure.Message = concurrent.Error()
 	case invocation.DryRun:
 		failure.Message = "realization preview failed after resolving dependencies; nothing was written: " + failure.Message
 	case changed:

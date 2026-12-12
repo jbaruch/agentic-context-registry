@@ -109,10 +109,10 @@ type Result struct {
 // Run renders and executes one realization mode against the project's own
 // persisted dependency state.
 func (service *Service) Run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode) (Result, error) {
-	return service.run(ctx, projectDirectory, selected, mode, false, false)
+	return service.run(ctx, projectDirectory, selected, mode, false, false, nil)
 }
 
-func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool) (result Result, err error) {
+func (service *Service) run(ctx context.Context, projectDirectory string, selected []string, mode realize.Mode, track, publishCache bool, resolved *dependency.ChangeResult) (result Result, err error) {
 	root, err := realize.OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return Result{}, err
@@ -186,6 +186,13 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 		return Result{RolledBack: rolledBack}, err
 	}
 	if admitted != nil && !reflect.DeepEqual(admitted, files) {
+		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
+	}
+	// Recovery or another writer can replace the lock between resolution and
+	// this claim. Never realize different versions from the ones we report.
+	if resolved != nil && !slices.EqualFunc(resolved.Dependencies, state.Lock.Dependencies, func(a, b dependency.LockedDependency) bool {
+		return reflect.DeepEqual(a, b)
+	}) {
 		return Result{RolledBack: rolledBack}, &ConcurrentStateChangeError{}
 	}
 	desired := state

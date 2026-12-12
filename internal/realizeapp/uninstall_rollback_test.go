@@ -324,3 +324,25 @@ func TestUninstallCrashChild(t *testing.T) {
 	})
 	t.Fatalf("transaction did not interrupt after %s: %v", stop, err)
 }
+
+func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
+	root, _, _ := sharedSkillFixture(t, []string{"codex"}, true, firstSource, secondSource)
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Dependencies[1].Requested = "v1.1.0"
+	state.Lock.Dependencies[1].Requested = "v1.1.0"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	interruptUninstallFixture(t, root, dependency.LockFilename, false)
+	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
+	if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
+		t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	}
+	state, err = dependency.LoadState(root)
+	if err != nil || len(state.Lock.Dependencies) != 2 || state.Lock.Dependencies[0].Source != firstSource {
+		t.Fatalf("expected recovered lock, got %+v, %v", state.Lock, err)
+	}
+}
