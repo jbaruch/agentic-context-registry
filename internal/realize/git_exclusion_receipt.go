@@ -174,10 +174,12 @@ func applyGitExclusion(journalRoot *os.Root, id string, claim *gitExclusionClaim
 	root := claim.root
 	edit := change.journalEdit()
 	if err := replaceFileAtomic(root, target, content, mode, func() error {
-		if err := change.recheck(root, target); err != nil || claim.checkWorktrees == nil {
-			return err
+		if claim.checkWorktrees != nil {
+			if err := claim.checkWorktrees(); err != nil {
+				return err
+			}
 		}
-		return claim.checkWorktrees()
+		return change.recheck(root, target)
 	}, &edit.AfterGeneration); err != nil {
 		return err
 	}
