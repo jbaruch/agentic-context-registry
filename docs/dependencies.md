@@ -110,6 +110,8 @@ When the lock is disposable, `install` writes `/registry.lock`. All committable 
 
 ACR applies the rule on `acr init`, when a command that fails after storing a policy, such as a first install that cannot resolve its dependency, leaves one behind, and when `acr install`, `acr realize`, `acr uninstall` or `acr migrate tessl` stores a different policy. Dry runs write nothing. To apply it to an existing project, or after editing `freshness` by hand, run `acr init`.
 
+When a command writes the block, its JSON result includes `"changed": true` and `"lockPolicyPath": ".agents/.gitignore"`. An unchanged block adds no path.
+
 ACR replaces only its own block and preserves every other byte of the file. Marker lines that do not form exactly one block are refused; remove the stray lines and run `acr init`. It never edits another ignore rule, the root `.gitignore`, or the Git index. When something else decides the lock, a [`lock_policy_conflict`](troubleshooting.md#notices) notice names it and the remedy:
 
 - A rule that excludes the whole `.agents` directory when the lock belongs in Git, such as `.agents/`, reported as `<file>:<line>`. Git cannot re-include a file whose parent directory is excluded, so neither ACR's block nor a `!.agents/registry.lock` line of your own has any effect there. Narrow the rule to the re-includable shape: `.agents/*` followed by `!.agents/registry.lock` and `!.agents/.gitignore`.

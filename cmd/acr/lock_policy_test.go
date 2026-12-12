@@ -98,7 +98,10 @@ func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	project.run(0, "install", source, "--agent", "codex", "--freshness", "install", "--non-interactive")
+	run := project.run(0, "install", source, "--agent", "codex", "--freshness", "install", "--non-interactive", "--json")
+	if !strings.Contains(run.stdout, `"lockPolicyPath":".agents/.gitignore"`) {
+		t.Fatal(run.stdout)
+	}
 	if got := lockPolicyIgnoreFile(t, project); got != lockIgnoreBlock {
 		t.Fatalf("after first install: .agents/.gitignore = %q, want %q", got, lockIgnoreBlock)
 	}
@@ -142,5 +145,25 @@ func TestInitReportsAUserRuleItWillNotEdit(t *testing.T) {
 	}
 	if content, err := os.ReadFile(project.path(".gitignore")); err != nil || string(content) != userRules {
 		t.Fatalf("root .gitignore = %q, %v; want it untouched", content, err)
+	}
+}
+
+func TestInitReportsOnlyActualLockPolicyWrites(t *testing.T) {
+	project := newLockPolicyProject(t)
+	run := project.run(0, "init", "--agent", "codex", "--freshness", "install", "--non-interactive")
+	if !strings.Contains(run.stdout, "Wrote .agents/.gitignore") {
+		t.Fatal(run.stdout)
+	}
+	if err := os.Remove(project.path(".agents/.gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []bool{true, false} {
+		run := project.run(0, "init", "--non-interactive", "--json")
+		if strings.Contains(run.stdout, `"lockPolicyPath":".agents/.gitignore"`) != changed ||
+			strings.Contains(run.stdout, `"changed":true`) != changed ||
+			strings.Contains(run.stdout, `"changed":false`) == changed ||
+			lockPolicyIgnoreFile(t, project) != lockIgnoreBlock {
+			t.Fatalf("want changed=%t, got %s", changed, run.stdout)
+		}
 	}
 }

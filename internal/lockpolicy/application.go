@@ -67,7 +67,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if policy == "" || !stored && (invocation.Command != cli.CommandInit || commandErr != nil) {
 		return result, commandErr
 	}
-	notices, err := apply(ctx, invocation.ProjectDirectory, after.Project)
+	notices, err := apply(ctx, invocation.ProjectDirectory, after.Project, &result)
 	result.Notices = append(result.Notices, notices...)
 	if err == nil {
 		return result, commandErr
@@ -106,10 +106,19 @@ func blockAgrees(projectDirectory string, ignore bool) bool {
 	return err == nil && bytes.Equal(before.Content, after)
 }
 
-func apply(ctx context.Context, projectDirectory string, project dependency.Project) ([]cli.Notice, error) {
+func apply(ctx context.Context, projectDirectory string, project dependency.Project, result *cli.Result) ([]cli.Notice, error) {
 	if !blockAgrees(projectDirectory, ignores(project)) {
 		var err error
-		project, err = write(projectDirectory)
+		var written bool
+		project, written, err = write(projectDirectory)
+		if written {
+			result.LockPolicyPath = IgnorePath
+			result.Message = strings.TrimRight(result.Message, "\n")
+			if result.Message != "" {
+				result.Message += "\n"
+			}
+			result.Message += "Wrote " + IgnorePath + "."
+		}
 		if err != nil || project.Freshness == "" {
 			return nil, err
 		}
@@ -129,40 +138,38 @@ func apply(ctx context.Context, projectDirectory string, project dependency.Proj
 // changed it since the command finished. A file that already states the
 // decision is left alone without a claim, so an unchanged init still works
 // beside a pending recovery.
-func write(projectDirectory string) (project dependency.Project, err error) {
+func write(projectDirectory string) (project dependency.Project, written bool, err error) {
 	root, release, err := realize.ClaimSetupMutation(projectDirectory, false, IgnorePath)
 	if err != nil {
-		return project, err
+		return project, false, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
 	return writeClaimed(root)
 }
 
-func writeClaimed(root *os.Root) (dependency.Project, error) {
+func writeClaimed(root *os.Root) (dependency.Project, bool, error) {
 	state, _, err := dependency.LoadRootStateFiles(root)
 	project := state.Project
-	if err != nil {
-		return project, err
-	}
-	if project.Freshness == "" {
-		return project, nil
+	if err != nil || project.Freshness == "" {
+		return project, false, err
 	}
 	before, exists, err := realize.ReadRootStateFile(root, IgnorePath)
 	if err != nil {
-		return project, err
+		return project, false, err
 	}
 	after, err := Rewrite(before.BeforeContent, ignores(project))
 	if err != nil || bytes.Equal(before.BeforeContent, after) {
-		return project, err
+		return project, false, err
 	}
 	before.Content = after
 	if !exists {
 		before.Mode = 0o644
 		if err := root.Mkdir(path.Dir(IgnorePath), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-			return project, realize.WrapProjectAccessError("create "+path.Dir(IgnorePath), err)
+			return project, false, realize.WrapProjectAccessError("create "+path.Dir(IgnorePath), err)
 		}
 	}
-	return project, realize.WriteSetupFile(root, before)
+	err = realize.WriteSetupFile(root, before)
+	return project, err == nil, err
 }
 
 // conflicts compares the decision with what Git will actually do. ACR owns

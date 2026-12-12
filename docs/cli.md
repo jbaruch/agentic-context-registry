@@ -512,6 +512,7 @@ $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # fixture: local-source
 # exit: 0
 Dependency state updated in agents.yaml and .agents/registry.lock; run 'acr realize' to materialize locked artifacts.
+Wrote .agents/.gitignore.
 ```
 
 Run `acr realize` to materialize the locked inventory. After editing a declared

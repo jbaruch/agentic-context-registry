@@ -116,10 +116,11 @@ type InstallSetup struct {
 
 // Result is returned by the application layer for rendering by the CLI.
 type Result struct {
-	Message  string
-	Value    any
-	Notices  []Notice
-	ExitCode int
+	LockPolicyPath string // Set only when this command wrote the shared lock rule.
+	Message        string
+	Value          any
+	Notices        []Notice
+	ExitCode       int
 }
 
 // Notice is one non-fatal diagnostic rendered on stderr and echoed in a JSON
