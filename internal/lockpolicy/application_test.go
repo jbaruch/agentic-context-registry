@@ -285,7 +285,7 @@ func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
 	}
 }
 
-func TestTrackedRealizationCommitsTheLockUnderInstall(t *testing.T) {
+func TestTrackedRealizationIgnoresTheLockUnderInstall(t *testing.T) {
 	root := gitProject(t)
 	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
 		setPolicy(t, root, "install", true)
@@ -296,8 +296,8 @@ func TestTrackedRealizationCommitsTheLockUnderInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoNotices(t, result)
-	if got := readFile(t, root, IgnorePath); got != commitBlock {
-		t.Fatalf("%s = %q, want %q", IgnorePath, got, commitBlock)
+	if !lockIgnored(t, root) {
+		t.Fatal("freshness install left the tracked-realization lock committable")
 	}
 }
 
@@ -680,33 +680,5 @@ func TestClaimedPolicySurvivesCheckoutReplacement(t *testing.T) {
 	}
 	if got := readFile(t, moved, IgnorePath); got != ignoreBlock {
 		t.Fatalf("original checkout got %q", got)
-	}
-}
-
-func TestInstallKeepsTesslPinsUntilLastDeclarationIsRemoved(t *testing.T) {
-	root := gitProject(t)
-	execute(t, root, cli.CommandInit, "install")
-	inner := cli.ApplicationFunc(func(_ context.Context, inv cli.Invocation) (cli.Result, error) {
-		state, err := dependency.LoadState(root)
-		if err != nil {
-			return cli.Result{}, err
-		}
-		state.Project.Dependencies = nil
-		if inv.Command == cli.CommandInstall {
-			state.Project.Dependencies = []dependency.Declaration{
-				{Source: "tessl:org/first", Requested: "latest"},
-				{Source: "tessl:org/second", Requested: "1.2.3"},
-			}
-		}
-		return cli.Result{}, dependency.WriteState(root, state)
-	})
-	app := NewApplication(inner)
-	result, err := app.Execute(t.Context(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root})
-	if err != nil || len(result.Notices) != 1 || result.Notices[0].Code != "tessl_lock_required" || lockIgnored(t, root) {
-		t.Fatalf("Tessl install: %+v, %v", result, err)
-	}
-	result, err = app.Execute(t.Context(), cli.Invocation{Command: cli.CommandUninstall, ProjectDirectory: root})
-	if err != nil || len(result.Notices) != 0 || !lockIgnored(t, root) {
-		t.Fatalf("Tessl removal: %+v, %v", result, err)
 	}
 }

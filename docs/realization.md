@@ -250,7 +250,7 @@ When `acr realize` rolls back a pending transaction before planning, it reports 
 
 For a first selected install, ACR verifies and syncs the original state before retiring the recovery journal. If verification or sync fails, keep the journal, address the reported error, and retry plain `acr realize` in the owning checkout.
 
-1. Review `agents.yaml`, `.agents/registry.lock`, all paths in the lock's `realization.targets` (also listed by `acr verify --json`), and any tracked changes outside the new inventory.
+1. To share tracked-realization evidence, select `freshness: outdated` or `freshness: none` before recording the digest. Review `agents.yaml`, `.agents/registry.lock`, all paths in the lock's `realization.targets` (also listed by `acr verify --json`), and any tracked changes outside the new inventory.
 2. Stage the state and each intended path. If an existing repository, global, sibling-worktree, or legacy rule ignores a path, adjust your own ignore rules or use `git --literal-pathspecs add -f -- PATH` for each exact reviewed path. Do not force-add a directory or the local receipt.
 3. Commit the state and output together. In a clean checkout or linked worktree of the reviewed commit, run `acr verify` without first running realize.
 

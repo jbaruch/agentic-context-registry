@@ -167,7 +167,6 @@ var NoticeCodes = []string{
 	CodeDependencyHoldResumable,
 	"detected_agent_not_selected",
 	"directory_cleanup_skipped",
-	"tessl_lock_required",
 	CodeTesslSnapshotPin,
 	"duplicate-effect",
 	"freshness_busy",
