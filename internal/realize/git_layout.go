@@ -76,6 +76,10 @@ func (layout gitLayout) verify(project *os.Root) (err error) {
 	if err := verifyGitProjectBinding(held, layout.project.path); err != nil {
 		return err
 	}
+	return layout.verifyAnchors()
+}
+
+func (layout gitLayout) verifyAnchors() error {
 	if err := layout.marker.verify(); err != nil {
 		return err
 	}
