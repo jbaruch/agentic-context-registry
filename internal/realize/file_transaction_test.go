@@ -11,6 +11,52 @@ import (
 	"testing"
 )
 
+func TestWriteSetupFileRefusesChangedBeforeImage(t *testing.T) {
+	const filename = ".agents/.gitignore"
+	for _, change := range []string{"edited", "created", "removed", "chmod"} {
+		t.Run(change, func(t *testing.T) {
+			project := t.TempDir()
+			if err := os.Mkdir(filepath.Join(project, ".agents"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if change != "created" {
+				writeFile(t, project, filename, "notes/\n")
+			}
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			state, _, err := ReadRootStateFile(root, filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Content = []byte("notes/\n/registry.lock\n")
+			state.Mode = 0o644
+
+			switch change {
+			case "edited", "created":
+				writeFile(t, project, filename, "editor-backups/\n")
+			case "removed":
+				if err := root.Remove(filename); err != nil {
+					t.Fatal(err)
+				}
+			case "chmod":
+				if err := root.Chmod(filename, 0o444); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := treeSnapshot(t, project)
+			if err := WriteSetupFile(root, state); err == nil || !strings.Contains(err.Error(), "changed before replacement") {
+				t.Errorf("WriteSetupFile error = %v, want stale before-image refusal", err)
+			}
+			if !reflect.DeepEqual(want, treeSnapshot(t, project)) {
+				t.Error("setup write changed the externally edited tree")
+			}
+		})
+	}
+}
+
 func TestFileTransactionMoveDoesNotClaimRollback(t *testing.T) {
 	parent := t.TempDir()
 	project, moved := filepath.Join(parent, "project"), filepath.Join(parent, "moved")
