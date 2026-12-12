@@ -44,8 +44,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) bool {
 			return false
 		}
 		vector, ok := strings.CutPrefix(value[len(quoted):], `,"args":`)
-		var args []string
-		return ok && json.Unmarshal([]byte(vector), &args) == nil && args != nil
+		return ok && stringArgs([]byte(vector)) != nil
 	}
 	// Compare everything outside the command string byte for byte. This also
 	// keeps comments, extra handlers, and unrelated TOML keys out of ownership.
@@ -169,8 +168,24 @@ func matchesWindowsPayload(want, old, target, args string) bool {
 		return false
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(payload)
-	var argv []string
-	return err == nil && json.Unmarshal(raw, &argv) == nil && len(argv) > 0 && argv[0] == target && ShellJoin("", argv[1:]) == args
+	argv := stringArgs(raw)
+	return err == nil && len(argv) > 0 && argv[0] == target && ShellJoin("", argv[1:]) == args
+}
+
+// Unmarshalling into []string silently turns JSON null into "".
+func stringArgs(raw []byte) []string {
+	var values []*string
+	if json.Unmarshal(raw, &values) != nil || values == nil {
+		return nil
+	}
+	args := make([]string, len(values))
+	for i, value := range values {
+		if value == nil {
+			return nil
+		}
+		args[i] = *value
+	}
+	return args
 }
 
 // ShellJoin emits plain words or single-quoted literals with escaped quotes.

@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -468,6 +469,22 @@ func TestHookSignatureRejectsForeignContent(t *testing.T) {
 	} {
 		if MatchesHookSignature(entry, current, encode(edited)) {
 			t.Errorf("adopted edited command %q", edited)
+		}
+	}
+}
+
+func TestHookSignatureRequiresStringArguments(t *testing.T) {
+	entry := ConfigEntry{AdapterID: "claude-code", Owner: OwnerRef{Source: "github:example/pkg", ArtifactID: "start", Kind: ArtifactHook, SourcePath: "hooks/start.sh"}}
+	const target = ".claude/hooks/acr__example__pkg__start/start.sh"
+	const marker = " -I $runtime codex pre-tool-use '"
+	for _, arg := range []string{"null", "1", "false", "{}", "[]"} {
+		old := []byte(`{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/` + target + `","args":[` + arg + `]}]}`)
+		if MatchesHookSignature(entry, nil, old) {
+			t.Errorf("Claude accepted %s", arg)
+		}
+		payload := base64.StdEncoding.EncodeToString([]byte(`["` + target + `",` + arg + `]`))
+		if matchesWindowsPayload(marker+"current'", marker+payload+"'", target, ShellJoin("", []string{""})) {
+			t.Errorf("Windows accepted %s", arg)
 		}
 	}
 }
