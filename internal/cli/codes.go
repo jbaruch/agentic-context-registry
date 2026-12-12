@@ -173,6 +173,7 @@ var NoticeCodes = []string{
 	"freshness_outdated",
 	"gitignored_state",
 	"installed_agent_not_selected",
+	"lock_policy_conflict",
 	"lossy",
 	"no-version-control",
 	CodeArchiveCacheUnavailable,

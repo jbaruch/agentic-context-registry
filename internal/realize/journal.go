@@ -408,6 +408,12 @@ func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (*os.Roo
 	return claimSetupMutation(projectDirectory, requestsTracking, nil)
 }
 
+// WriteSetupFile atomically replaces one project file through the root that
+// ClaimSetupMutation returned. Its parent directory must already exist.
+func WriteSetupFile(project *os.Root, filename string, content []byte, mode os.FileMode) error {
+	return writeFileAtomic(project, filename, content, mode)
+}
+
 // CheckSetupMutation checks the journal without acquiring or retiring a claim.
 // A caller must still use ClaimSetupMutation when it is ready to write.
 func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
