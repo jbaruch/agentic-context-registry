@@ -155,3 +155,22 @@ func TestLegacyGuardPhysicalPaths(t *testing.T) {
 		t.Errorf("unrelated outer symlink blocked publication: %v", err)
 	}
 }
+
+func TestLegacyScanChecksDistinctGitCaseVariant(t *testing.T) {
+	dir := t.TempDir()
+	initGit(t, dir)
+	layout, err := legacyWorktreeLayout(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variant := filepath.Join(dir, ".GIT")
+	err = os.Mkdir(variant, 0o755)
+	alias := errors.Is(err, os.ErrExist)
+	if err != nil && !alias {
+		t.Fatal(err)
+	}
+	writeFile(t, variant, "nested/.agents", "unverifiable")
+	if err := inspectWorktreeJournals(t.Context(), dir, layout); (err == nil) != alias {
+		t.Fatalf(".GIT aliases metadata = %t, scan error = %v", alias, err)
+	}
+}

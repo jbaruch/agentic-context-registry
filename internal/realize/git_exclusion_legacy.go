@@ -236,7 +236,20 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 		switch strings.ToLower(path.Base(name)) {
 		case ".git":
 			if entry.IsDir() {
-				return fs.SkipDir
+				if entry.Name() == ".git" {
+					return fs.SkipDir
+				}
+				canonical, err := root.Lstat(path.Join(path.Dir(name), ".git"))
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				if os.SameFile(info, canonical) {
+					return fs.SkipDir
+				}
 			}
 		case ".agents":
 			if !entry.IsDir() {
