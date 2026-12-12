@@ -303,6 +303,29 @@ func lockExclusionDirectory(root *os.Root, _ *os.File) (*os.File, error) {
 }
 
 func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
+	return lockWindowsClaimFileMode(root, name, true)
+}
+
+func lockLegacyMarker(marker string, info os.FileInfo, exclusive bool) (*os.File, error) {
+	if !info.IsDir() {
+		layout, err := legacyWorktreeLayout(WithoutGitExclusion(context.Background()), filepath.Dir(marker))
+		if err != nil {
+			return nil, err
+		}
+		if !layout.marker.matches(info) {
+			return nil, gitMetadata(gitVerifyOperation, gitMarker, gitChanged, nil)
+		}
+		marker = layout.private.Path
+	}
+	root, err := os.OpenRoot(marker)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return lockWindowsClaimFileMode(root, "acr-legacy-exclusion-lock", exclusive)
+}
+
+func lockWindowsClaimFileMode(root *os.Root, name string, exclusive bool) (*os.File, error) {
 	if err := validateWindowsTransactionPaths(root, []string{name}); err != nil {
 		return nil, err
 	}
@@ -320,7 +343,13 @@ func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.Join(errors.New("Windows transaction claim must be a regular file"), lock.Close())
 	}
-	if err := setTransactionLock(lock.Fd(), true); err != nil {
+	const failImmediately = 1
+	flags := uintptr(failImmediately)
+	if exclusive {
+		flags |= 2 // LOCKFILE_EXCLUSIVE_LOCK
+	}
+	var offset syscall.Overlapped
+	if ok, _, err := lockFileEx.Call(lock.Fd(), flags, 0, 1, 0, uintptr(unsafe.Pointer(&offset))); ok == 0 {
 		return nil, errors.Join(err, lock.Close())
 	}
 	current, err := rootTransactionInfo(root, name)

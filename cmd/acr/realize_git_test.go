@@ -311,6 +311,119 @@ func TestBuiltRealizeUsesEnclosingGitWorktree(t *testing.T) {
 	}
 }
 
+func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
+	binary := journeyBuiltBinary(t)
+	main := newGitJourneyProject(t)
+	runDocsGit(t, main.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed")
+	peers := t.TempDir()
+	first, second := *main, *main
+	first.root, second.root = filepath.Join(peers, "first worktree"), filepath.Join(peers, "second worktree")
+	for _, checkout := range []*journeyProject{&first, &second} {
+		runDocsGit(t, main.root, "worktree", "add", "--quiet", "--detach", checkout.root)
+	}
+	source := t.TempDir()
+	pkg := newJourneyPackage(t, "local/example", "1.0.0")
+	if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
+		t.Fatal(err)
+	}
+	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const prefix = "# user comment\r\n*.local\n"
+	const suffix = "# keep this unterminated comment"
+	legacy := "# BEGIN ACR GENERATED OUTPUTS\r\n/" + generated + "\r\n# END ACR GENERATED OUTPUTS\r\n"
+	writeExclude := func(content string) { writeProjectText(t, main.root, gitExcludePath, content) }
+	readExclude := func() string { return readProjectText(t, main.root, gitExcludePath) }
+	assertRetained := func() {
+		t.Helper()
+		before := readExclude()
+		run := main.runBinary(binary, 0, "realize")
+		if !strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") || readExclude() != before {
+			t.Fatalf("realize should retain the legacy block and report why: %s", run.output())
+		}
+	}
+
+	writeExclude(prefix + legacy)
+	for _, checkout := range []*journeyProject{main, &first, &second} {
+		checkout.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive")
+		if checkout != &second {
+			checkout.runBinary(binary, 0, "realize")
+		}
+	}
+	assertRetained() // Git already ignores the pattern via two owned blocks, but the third is missing.
+
+	// Add a second legacy pattern that none of the three owned blocks covers.
+	partial := strings.Replace(legacy, "# END", "/uncovered.md\r\n# END", 1)
+	writeExclude(strings.Replace(readExclude(), legacy, partial, 1))
+	second.runBinary(binary, 0, "realize")
+	assertRetained()
+	owned := strings.TrimPrefix(readExclude(), prefix+partial)
+	writeExclude(prefix + owned + "!/" + generated + "\n" + legacy + suffix)
+	assertRetained() // Removing a later positive pattern would expose the negation.
+	runDocsGit(t, main.root, "check-ignore", "-q", "--", generated)
+	writeExclude(legacy + "\ufeff/notes.txt\n" + owned + suffix)
+	assertRetained() // Moving the BOM to byte zero would turn it into a matching rule.
+	var exited *exec.ExitError
+	check := exec.CommandContext(t.Context(), "git", "-C", main.root, "check-ignore", "-q", "--", "notes.txt")
+	if out, err := check.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 1 {
+		t.Fatalf("Git should treat the embedded BOM as part of the pattern: %v\n%s", err, out)
+	}
+
+	nested := filepath.Join(second.root, "nested")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExclude(prefix + legacy + owned + suffix)
+	ready, resume, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		ctx := realize.WithoutGitExclusion(t.Context())
+		finished <- realize.ApplyFileTransactionWithGitExclusion(ctx, nested, realize.Ledger{}, func(realize.Ledger) ([]realize.FileTransactionEdit, error) {
+			return []realize.FileTransactionEdit{
+				{Path: "tracked.txt", Operation: "splice", BeforeAbsent: true, After: []byte("created\n"), AfterMode: 0o644},
+			}, nil
+		}, nil, realize.FileTransactionHooks{TransactionID: func() (string, error) {
+			close(ready)
+			<-resume
+			return "tracked-writer", nil
+		}})
+	}()
+	select {
+	case <-ready:
+	case err := <-finished:
+		t.Fatalf("tracked writer did not reach journal preparation: %v", err)
+	}
+	func() {
+		defer func() {
+			close(resume)
+			if err := <-finished; err != nil {
+				t.Errorf("tracked writer failed: %v", err)
+			}
+		}()
+		assertRetained() // The tracked writer holds the guard before publishing its journal.
+	}()
+
+	interruptFirstInstall(t, nested)
+	assertRetained()
+	if recovered, err := realize.RecoverTransactionsWithStatus(t.Context(), nested); err != nil || !recovered {
+		t.Fatalf("recover nested journal: %t, %v", recovered, err)
+	}
+
+	before := readExclude()
+	main.runBinary(binary, 0, "realize", "--dry-run")
+	if readExclude() != before {
+		t.Fatal("dry run changed the shared exclusion file")
+	}
+	run := main.runBinary(binary, 0, "realize")
+	if got := readExclude(); got != prefix+owned+suffix || strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") {
+		t.Fatalf("realize should retire only the legacy block: %q\n%s", got, run.output())
+	}
+	for _, checkout := range []*journeyProject{main, &first, &second} {
+		runDocsGit(t, checkout.root, "check-ignore", "-q", "--", generated)
+	}
+	main.runBinary(binary, 0, "realize")
+	if readExclude() != prefix+owned+suffix {
+		t.Fatal("repeated realization changed the retired exclusion file")
+	}
+}
+
 func TestBuiltRealizeAndUninstallPreserveGitExcludeUserBytes(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	pkg := newJourneyPackage(t, "local/example", "1.0.0")

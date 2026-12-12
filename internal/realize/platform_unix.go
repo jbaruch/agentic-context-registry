@@ -76,6 +76,21 @@ func lockExclusionDirectory(_ *os.Root, dir *os.File) (*os.File, error) {
 	return nil, setTransactionLock(dir.Fd(), true)
 }
 
+func lockLegacyMarker(marker string, _ os.FileInfo, exclusive bool) (*os.File, error) {
+	dir, err := os.OpenFile(marker, os.O_RDONLY|noFollowFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	mode := syscall.LOCK_SH
+	if exclusive {
+		mode = syscall.LOCK_EX
+	}
+	if err := syscall.Flock(int(dir.Fd()), mode|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return dir, nil
+}
+
 func syncTransactionDirectory(dir *os.File) error { return dir.Sync() }
 
 func configureInspectionGit(command *exec.Cmd) {

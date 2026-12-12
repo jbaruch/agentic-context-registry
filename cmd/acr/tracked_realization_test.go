@@ -468,10 +468,21 @@ func TestInitRefusesPendingStateRecovery(t *testing.T) {
 	}
 }
 
+const firstInstallChildRoot = "ACR_TEST_FIRST_INSTALL_RECOVERY_ROOT"
+
+func interruptFirstInstall(t *testing.T, root string) {
+	t.Helper()
+	crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFirstInstallRecoveryAndRetry$")
+	crash.Env = append(crash.Environ(), firstInstallChildRoot+"="+root)
+	var exited *exec.ExitError
+	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
+		t.Fatalf("fixture did not crash after writing the lock: %v\n%s", err, out)
+	}
+}
+
 func TestFirstInstallRecoveryAndRetry(t *testing.T) {
-	const childRoot = "ACR_TEST_FIRST_INSTALL_RECOVERY_ROOT"
 	const lock = "schemaVersion: 2\n# Interrupted lock write\n"
-	if root := os.Getenv(childRoot); root != "" {
+	if root := os.Getenv(firstInstallChildRoot); root != "" {
 		err := realize.ApplyFileTransactionWithHooks(root, []realize.FileTransactionEdit{{
 			Path: dependency.LockFilename, Operation: "splice", BeforeAbsent: true, After: []byte(lock), AfterMode: 0o640,
 		}}, nil, realize.FileTransactionHooks{AfterEdit: func(int, realize.FileTransactionEdit) error {
@@ -493,12 +504,7 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantRecovered := project.snapshot()
-			crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestFirstInstallRecoveryAndRetry$")
-			crash.Env = append(crash.Environ(), childRoot+"="+project.root)
-			var exited *exec.ExitError
-			if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
-				t.Fatalf("fixture did not crash after writing the lock: %v\n%s", err, out)
-			}
+			interruptFirstInstall(t, project.root)
 			if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
 				t.Fatalf("interrupted lock = %q, want %q", got, lock)
 			}
