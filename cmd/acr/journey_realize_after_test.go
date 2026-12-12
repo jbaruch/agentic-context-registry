@@ -214,7 +214,11 @@ func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 	}
 	project.assertUnchanged(before, "a local install preview")
 	assertTreeUnchanged(t, storeBefore, project.stateHome, "local preview authorization store")
-	project.run(0, "install", retained, "--non-interactive")
+	installed := project.run(0, "install", retained, "--non-interactive", "--json")
+	result := journeyResult(t, installed.stdout)
+	if _, nested := result["realization"].(map[string]any)["notices"]; nested || strings.Count(installed.stdout, `"local_dependency"`) != 1 {
+		t.Fatalf("want one top-level local notice, got %s", installed.stdout)
+	}
 
 	// A second machine holds the same project without the first authorization.
 	project.stateHome = t.TempDir()

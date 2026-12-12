@@ -176,11 +176,11 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	return cli.Result{
-		Message: result.Message + "\n" + message,
-		Value:   withRealization(change, realized),
-		Notices: mergeNotices(result.Notices, realizationNotices(realized.Notices)),
-	}, nil
+	result.Notices = mergeNotices(result.Notices, realizationNotices(realized.Notices))
+	realized.Notices = nil
+	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
+	result.Message += "\n" + message
+	return result, nil
 }
 
 // mergeNotices appends the realization notices the dependency step has not
@@ -198,22 +198,7 @@ func mergeNotices(resolved, realized []cli.Notice) []cli.Notice {
 // realized: the dependency change plus the realization that followed it.
 type resolvedRealization struct {
 	dependency.ChangeResult
-	Realization nestedRealization `json:"realization"`
-}
-
-func withRealization(change dependency.ChangeResult, realized Result) resolvedRealization {
-	return resolvedRealization{ChangeResult: change, Realization: nestedRealization{
-		Agents: realized.Agents, Plan: realized.Plan, Notices: realizationNotices(realized.Notices), RolledBack: realized.RolledBack,
-	}}
-}
-
-// nestedRealization is Result with its notices in the shape result.notices
-// has. The runner rewrites only the top-level notices of a result.
-type nestedRealization struct {
-	Agents     []string     `json:"agents"`
-	Plan       realize.Plan `json:"plan"`
-	Notices    []cli.Notice `json:"notices,omitempty"`
-	RolledBack bool         `json:"rolledBack,omitempty"`
+	Realization Result `json:"realization"`
 }
 
 // afterResolveError keeps the exit classification of a realization failure
