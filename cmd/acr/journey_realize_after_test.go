@@ -59,6 +59,11 @@ func journeyInstallRealizes(t *testing.T) int {
 	}
 	assertProjectAbsent(t, lockOnly, guide)
 	lockOnly.run(3, "check")
+	// A repeat changes nothing, and realization is still owed.
+	repeated := lockOnly.run(0, "install", alpha.source, "--non-interactive", "--lock-only")
+	if !strings.Contains(repeated.stdout, "already current") || !strings.Contains(repeated.stdout, realizeFollowUp) {
+		t.Fatalf("unchanged install --lock-only = %q, want the realize follow-up", repeated.stdout)
+	}
 	lockOnly.run(0, "realize")
 	lockOnly.run(0, "check")
 

@@ -337,8 +337,12 @@ func outdatedMessage(report OutdatedReport) string {
 // without realizing it. A caller that realizes in the same command replaces it.
 const RealizeFollowUp = "; run 'acr realize' to materialize locked artifacts."
 
+// StateCurrent opens the message of a command that left dependency state as
+// it was.
+const StateCurrent = "Dependency state is already current"
+
 func changeMessage(command string, result ChangeResult, dryRun bool) string {
-	message := "Dependency state is already current."
+	message := StateCurrent + "."
 	switch {
 	case result.Changed && dryRun:
 		message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s.", command, ProjectFilename, LockFilename)
