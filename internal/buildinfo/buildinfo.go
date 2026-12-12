@@ -22,10 +22,15 @@ func (build Build) String() string {
 	return build.Version + " (" + build.Commit + ")"
 }
 
-// IsDevelopment reports whether the resolved version identifies a non-release build.
+// IsDevelopment recognizes local development markers and SemVer prereleases,
+// including Go pseudo-versions.
 func (build Build) IsDevelopment() bool {
-	version := "v" + strings.TrimPrefix(build.Version, "v")
-	return build.Version != "" && (!semver.IsValid(version) || semver.Prerelease(version) != "")
+	switch build.Version {
+	case "dev", "devel", "(devel)":
+		return true
+	default:
+		return semver.Prerelease("v"+strings.TrimPrefix(build.Version, "v")) != ""
+	}
 }
 
 // Resolve applies release linker values before Go's embedded module and VCS

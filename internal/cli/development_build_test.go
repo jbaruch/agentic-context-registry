@@ -18,11 +18,13 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 	}{
 		{[]string{"init", "--dry-run"}, "dev", true},
 		{[]string{"install"}, "(devel)", true},
+		{[]string{"install"}, "devel", true},
 		{[]string{"update"}, "0.14.1-0.20201212040310-496e62281bd4", true},
 		{[]string{"uninstall", "github:owner/plugin"}, "v0.0.0-20201212040310-496e62281bd4", true},
 		{[]string{"realize"}, "v1.2.3-rc.1", true},
 		{[]string{"migrate", "tessl"}, "1.2.3-beta.2", true},
 		{[]string{"install"}, "1.2.3", false},
+		{[]string{"install"}, "test", false},
 		{[]string{"realize"}, "v1.2.3+build.5", false},
 		{[]string{"version"}, "dev", false},
 		{[]string{"list"}, "dev", false},

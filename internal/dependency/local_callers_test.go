@@ -17,7 +17,7 @@ import (
 func localCallerBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "acr")
-	if out, err := exec.Command("go", "build", "-o", binary, "../../cmd/acr").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X main.version=1.2.3", "-o", binary, "../../cmd/acr").CombinedOutput(); err != nil {
 		t.Fatalf("build: %s %v", out, err)
 	}
 	return binary
