@@ -68,6 +68,19 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 	}
 }
 
+func TestApplicationDevelopmentBuildNotice(t *testing.T) {
+	t.Parallel()
+
+	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
+		return Result{Notices: []Notice{{Code: "development_build", Message: "plugin preview"}}}, nil
+	})
+	var stdout, stderr bytes.Buffer
+	runner := New(&stdout, &stderr, app, Build{Version: "dev"})
+	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitSuccess || stderr.String() != "development_build: plugin preview\n" {
+		t.Fatalf("JSON exit = %d, stderr = %q", exit, stderr.String())
+	}
+}
+
 func TestDevelopmentBuildNoticeOnApplicationError(t *testing.T) {
 	t.Parallel()
 

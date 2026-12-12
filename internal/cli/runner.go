@@ -78,28 +78,32 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	var notices []Notice
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if reportsDevelopmentBuild(command) && r.build.IsDevelopment() {
-		result.Notices = append(result.Notices, Notice{
-			Code:    developmentBuildCode,
-			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
-		})
+	jsonOutput := invocation.Output == OutputJSON
+	if (err == nil || !jsonOutput) && r.renderNotices(result.Notices) != ExitSuccess {
+		return ExitOperational
 	}
-	if err != nil {
-		if invocation.Output != OutputJSON {
-			if r.renderNotices(result.Notices, invocation.Output) != ExitSuccess {
+	switch command {
+	case CommandInit, CommandInstall, CommandUpdate, CommandUninstall, CommandRealize, CommandMigrate:
+		if r.build.IsDevelopment() {
+			notice := Notice{
+				Code:    developmentBuildCode,
+				Message: fmt.Sprintf("Running development build %s.", r.build.Version),
+			}
+			if jsonOutput {
+				result.Notices = append(result.Notices, notice)
+			} else if r.renderNotices([]Notice{notice}) != ExitSuccess {
 				return ExitOperational
 			}
 		}
-		return r.renderApplicationError(string(command), invocation.Output == OutputJSON, result, installSourceError(invocation, err))
 	}
-	if r.renderNotices(result.Notices, invocation.Output) != ExitSuccess {
-		return ExitOperational
+	if err != nil {
+		return r.renderApplicationError(string(command), jsonOutput, result, installSourceError(invocation, err))
 	}
 	exitCode := result.ExitCode
 	if exitCode != ExitSuccess && !isFailureExitCode(exitCode) {
 		exitCode = ExitOperational
 	}
-	if invocation.Output == OutputJSON {
+	if jsonOutput {
 		if rendered := r.renderJSONResult(string(command), result, exitCode == ExitSuccess); rendered != ExitSuccess {
 			return rendered
 		}
@@ -111,15 +115,6 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 	return exitCode
-}
-
-func reportsDevelopmentBuild(command Command) bool {
-	switch command {
-	case CommandInit, CommandInstall, CommandUpdate, CommandUninstall, CommandRealize, CommandMigrate:
-		return true
-	default:
-		return false
-	}
 }
 
 type noticeContextKey struct{}
@@ -268,11 +263,8 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 	return json.Marshal(object)
 }
 
-func (r *Runner) renderNotices(notices []Notice, output OutputFormat) int {
+func (r *Runner) renderNotices(notices []Notice) int {
 	for _, notice := range notices {
-		if output == OutputJSON && notice.Code == developmentBuildCode {
-			continue
-		}
 		if _, err := writeAll(r.stderr, []byte(notice.Code+": "+notice.Message+"\n")); err != nil {
 			return ExitOperational
 		}
