@@ -51,9 +51,13 @@ Generated-only output that gains unmanaged content must move through an explicit
 
 A checkout can lose its ledger while its generated files stay on disk. The usual cause is a pull that removes a tracked `.agents/registry.lock` after the project stops committing it. `acr install` then writes a lock with no ledger. Run `acr install`, then `acr realize`.
 
-An existing target the ledger does not record is adopted as `generated-only` when it already holds exactly the bytes ACR renders for a missing file. Nothing is replaced, so no ownership proof is needed; a differing mode is restored with an `update`. This covers whole-file output such as rules, skills, and hook scripts, and a Markdown or config target that is byte for byte what ACR generates. Any other byte in a Markdown or config target, including another tool's layout, makes it a shared target that needs preserved project content. A shared target with project content is adopted entry by entry instead, as described in [Preservation](preservation.md).
+An unrecorded file that exactly matches a fresh render returns to `generated-only` ownership. ACR restores a differing file mode. When a release changes the bytes, ACR uses the following signatures.
 
-A leftover file whose bytes differ from the current output is still refused, because without a ledger ACR cannot tell an older release's output from an edit. That happens when `acr install` resolves a newer release than the one last realized. Review the named files, delete them, and run `acr realize` again. A leftover file the current packages no longer produce is not recorded and stays on disk. A leftover `.cursor/hooks.json` returns as `shared`, because Cursor treats a `version` field it finds without a ledger as the project's.
+- The exact `acr__` path the selected adapter generates for a skill tree, hook, script or Cursor rule, including shared skills under `.agents/skills`. ACR replaces only files the current release renders. Local edits at these reserved paths can be lost without the ledger.
+- Validated Markdown markers claimed by current contributors. A file consisting entirely of those blocks can return to generated ownership even if incremental installs left them in a different order.
+- [Native hook commands](preservation.md#json-and-toml) in the corresponding package and artifact namespace. ACR classifies the config as `generated-only` when every desired entry matches and the updated file equals a fresh render. ACR preserves project settings in shared files.
+
+A differing whole file outside the namespace, such as a hook translator, still conflicts. Review the file and move any local work to safety before retrying. Files the current packages no longer produce stay on disk without ownership. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
 
 ## Plan operations
 
