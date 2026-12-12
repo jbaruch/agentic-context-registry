@@ -92,6 +92,9 @@ func TestSafetyMatrixMatchesMutatingCommandSurface(t *testing.T) {
 				t.Errorf("safety row %q column %d has no contract", row[0], column+1)
 			}
 		}
+		if plainCode(row[0]) == "acr install --if-missing" && (!strings.Contains(row[1], "realiz") || !strings.Contains(row[3], "--lock-only")) {
+			t.Errorf("--if-missing must document realization and the --lock-only exception: %q", row)
+		}
 		actual[plainCode(row[0])] = true
 	}
 

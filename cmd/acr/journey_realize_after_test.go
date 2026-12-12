@@ -70,7 +70,10 @@ func journeyInstallRealizes(t *testing.T) int {
 	if !strings.Contains(repeated.stdout, "already current") || !strings.Contains(repeated.stdout, realizeFollowUp) {
 		t.Fatalf("unchanged install --lock-only = %q, want the realize follow-up", repeated.stdout)
 	}
-	lockOnly.run(0, "realize")
+	lockOnly.run(0, "install", alpha.source, "--if-missing", "--lock-only")
+	assertProjectAbsent(t, lockOnly, guide)
+	lockOnly.run(0, "install", alpha.source, "--if-missing")
+	assertProjectFile(t, lockOnly, guide, alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
 	lockOnly.run(0, "check")
 
 	// A dry run previews both steps and writes neither.
