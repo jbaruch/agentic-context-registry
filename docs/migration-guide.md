@@ -199,6 +199,7 @@ Unmanaged (preserved)
 
 Effective differences
   (none)
+Wrote .agents/.gitignore.
 ```
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.

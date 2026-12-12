@@ -533,6 +533,7 @@ $ acr install ./my-plugin --agent codex --freshness none --non-interactive
 # exit: 0
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 3 realization change(s) for codex.
+Wrote .agents/.gitignore.
 ```
 
 The install realizes the locked inventory. After editing a declared

@@ -92,7 +92,7 @@ func execute(t *testing.T, root string, command cli.Command, policy string) cli.
 	if err != nil {
 		t.Fatalf("%s: %v", command, err)
 	}
-	if result.Message != "done" {
+	if result.Message != "done" && result.Message != "done\nWrote "+IgnorePath+"." {
 		t.Fatalf("%s result = %+v, want the command's own result", command, result)
 	}
 	return result
@@ -213,7 +213,10 @@ func TestFailedFirstInstallStillAppliesTheStoredPolicy(t *testing.T) {
 		setPolicy(t, root, "install", false)
 		return cli.Result{}, failure
 	})
-	_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root})
+	result, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root})
+	if result.LockPolicyPath != IgnorePath {
+		t.Fatalf("missing policy write: %+v", result)
+	}
 	if !errors.Is(err, failure) {
 		t.Fatalf("error = %v, want the command's own failure", err)
 	}
@@ -232,13 +235,13 @@ func TestFailedFirstInstallStillAppliesTheStoredPolicy(t *testing.T) {
 func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
-	project, err := write(root)
+	project, _, err := write(root)
 	if err != nil || project.Freshness != "install" {
 		t.Fatalf("write = %+v, %v", project, err)
 	}
 	setPolicy(t, root, "none", false) // the concurrent init finished
 	writeFile(t, root, IgnorePath, "")
-	notices, err := apply(t.Context(), root, project)
+	notices, err := apply(t.Context(), root, project, &cli.Result{})
 	if err != nil || len(notices) != 0 {
 		t.Fatalf("Apply = %+v, %v", notices, err)
 	}
@@ -623,7 +626,7 @@ func TestAgreeingIgnoreSymlinkIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := apply(t.Context(), root, dependency.Project{Freshness: "install"})
+	_, err := apply(t.Context(), root, dependency.Project{Freshness: "install"}, &cli.Result{})
 	if err == nil || !strings.Contains(err.Error(), IgnorePath) || !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("Apply error = %v, want a regular-file refusal for %s", err, IgnorePath)
 	}
@@ -672,7 +675,7 @@ func TestClaimedPolicySurvivesCheckoutReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	setPolicy(t, dir, "none", false)
-	if _, err := writeClaimed(root); err != nil {
+	if _, _, err := writeClaimed(root); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, moved, IgnorePath); got != ignoreBlock {

@@ -182,7 +182,7 @@ func (r *Runner) renderText(output string) int {
 }
 
 func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
-	value := valueWithNotices(result.Value, result.Notices)
+	value := result.jsonValue()
 	envelope := struct {
 		OK      bool   `json:"ok"`
 		Command string `json:"command"`
@@ -215,39 +215,40 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 	return ExitSuccess
 }
 
-type noticesEnvelope struct {
-	Value   any
-	Notices []Notice
-}
+type resultEnvelope Result
 
-func valueWithNotices(value any, notices []Notice) any {
-	if len(notices) == 0 {
-		return value
+func (result Result) jsonValue() any {
+	if len(result.Notices) == 0 && result.LockPolicyPath == "" {
+		return result.Value
 	}
-	return noticesEnvelope{Value: value, Notices: notices}
+	return resultEnvelope(result)
 }
 
-func (envelope noticesEnvelope) MarshalJSON() ([]byte, error) {
+func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 	encoded, err := json.Marshal(envelope.Value)
 	if err != nil {
 		return nil, err
 	}
-	if len(encoded) != 0 && encoded[0] == '{' {
-		var object map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &object); err != nil {
+	object := make(map[string]any)
+	if encoded[0] == '{' {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
 			return nil, fmt.Errorf("decode JSON result object: %w", err)
 		}
-		notices, err := json.Marshal(envelope.Notices)
-		if err != nil {
-			return nil, err
+		for key, value := range fields {
+			object[key] = value
 		}
-		object["notices"] = notices
-		return json.Marshal(object)
+	} else if envelope.Value != nil {
+		object["value"] = json.RawMessage(encoded)
 	}
-	return json.Marshal(struct {
-		Value   any      `json:"value,omitempty"`
-		Notices []Notice `json:"notices"`
-	}{Value: envelope.Value, Notices: envelope.Notices})
+	if len(envelope.Notices) != 0 {
+		object["notices"] = envelope.Notices
+	}
+	if envelope.LockPolicyPath != "" {
+		object["changed"] = true
+		object["lockPolicyPath"] = envelope.LockPolicyPath
+	}
+	return json.Marshal(object)
 }
 
 func (r *Runner) renderNotices(notices []Notice) int {
@@ -278,7 +279,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 		}{
 			OK:      false,
 			Command: command,
-			Result:  valueWithNotices(result.Value, result.Notices),
+			Result:  result.jsonValue(),
 		}
 		envelope.Error.Code = err.Code
 		envelope.Error.Message = err.Message
