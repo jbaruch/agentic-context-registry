@@ -890,7 +890,13 @@ func helpFor(command Command) string {
 		builder.WriteString("  --dry-run           Plan without applying changes\n")
 	}
 	if spec.allowLockOnly {
-		builder.WriteString("  --lock-only         Stop after agents.yaml and the lock; run 'acr realize' to materialize them\n")
+		builder.WriteString("  --lock-only         Skip native output changes. Run 'acr realize' later.\n")
+		switch command {
+		case CommandInstall:
+			builder.WriteString("                      Local installs still authorize the source directory.\n")
+		case CommandUninstall:
+			builder.WriteString("                      Still revoke local authorization or delete the vendor tree.\n")
+		}
 	}
 	if spec.allowTrack {
 		builder.WriteString("  --track             Opt into committing realized files; never stage files automatically\n")

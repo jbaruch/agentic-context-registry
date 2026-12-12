@@ -95,7 +95,20 @@ func TestSafetyMatrixMatchesMutatingCommandSurface(t *testing.T) {
 		if plainCode(row[0]) == "acr install --if-missing" && (!strings.Contains(row[1], "realiz") || !strings.Contains(row[3], "--lock-only")) {
 			t.Errorf("--if-missing must document realization and the --lock-only exception: %q", row)
 		}
+		switch command := plainCode(row[0]); {
+		case strings.HasPrefix(command, "acr install [SOURCE"), command == "acr update [SOURCE]":
+			if !strings.Contains(row[1], "acr realize") || !strings.Contains(row[1], "cache") || !strings.Contains(row[2], "evict") {
+				t.Errorf("missing realization and cache effects: %q", row)
+			}
+		case command == "acr install --lock-only", command == "acr uninstall SOURCE --lock-only":
+			if !strings.Contains(row[1]+row[2], "authorization") {
+				t.Errorf("missing local authorization effects: %q", row)
+			}
+		}
 		actual[plainCode(row[0])] = true
+	}
+	if !strings.Contains(helpFor(CommandUninstall), "vendor") {
+		t.Error("uninstall help must disclose vendor cleanup under --lock-only")
 	}
 
 	expected := map[string]bool{}
