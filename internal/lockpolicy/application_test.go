@@ -237,7 +237,8 @@ func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
 		t.Fatalf("write = %+v, %v", project, err)
 	}
 	setPolicy(t, root, "none", false) // the concurrent init finished
-	notices, err := Apply(context.Background(), root)
+	writeFile(t, root, IgnorePath, "")
+	notices, err := apply(t.Context(), root, project)
 	if err != nil || len(notices) != 0 {
 		t.Fatalf("Apply = %+v, %v", notices, err)
 	}
@@ -622,7 +623,7 @@ func TestAgreeingIgnoreSymlinkIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := Apply(t.Context(), root)
+	_, err := apply(t.Context(), root, dependency.Project{Freshness: "install"})
 	if err == nil || !strings.Contains(err.Error(), IgnorePath) || !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("Apply error = %v, want a regular-file refusal for %s", err, IgnorePath)
 	}
@@ -648,5 +649,33 @@ func TestBrokenMarkersFailAfterTheCommandWithARetry(t *testing.T) {
 	}
 	if got := readFile(t, root, IgnorePath); got != broken {
 		t.Fatalf("%s was rewritten: %q", IgnorePath, got)
+	}
+}
+
+func TestClaimedPolicySurvivesCheckoutReplacement(t *testing.T) {
+	dir := gitProject(t)
+	setPolicy(t, dir, "install", false)
+	root, release, err := realize.ClaimSetupMutation(dir, false, IgnorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	moved := filepath.Join(t.TempDir(), "original")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	setPolicy(t, dir, "none", false)
+	if _, err := writeClaimed(root); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, moved, IgnorePath); got != ignoreBlock {
+		t.Fatalf("original checkout got %q", got)
 	}
 }
