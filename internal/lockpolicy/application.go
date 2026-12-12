@@ -47,15 +47,21 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.DryRun || invocation.Command == cli.CommandMigrate && invocation.Subcommand != "tessl" {
 		return application.inner.Execute(ctx, invocation)
 	}
-	// State the command cannot load is the command's to refuse.
-	before, _ := dependency.LoadState(invocation.ProjectDirectory)
-	result, commandErr := application.inner.Execute(ctx, invocation)
-	after, err := dependency.LoadState(invocation.ProjectDirectory)
+	root, err := realize.OpenProjectRoot(invocation.ProjectDirectory)
 	if err != nil {
-		if commandErr != nil {
-			return result, commandErr
-		}
-		return result, applyError(err)
+		result, commandErr := application.inner.Execute(ctx, invocation)
+		return result, applyError(commandErr, err)
+	}
+	defer root.Close()
+	// State the command cannot load is the command's to refuse.
+	before, _, _ := dependency.LoadRootStateFiles(root)
+	result, commandErr := application.inner.Execute(ctx, invocation)
+	if err := realize.VerifyProjectRoot(root); err != nil {
+		return result, applyError(commandErr, err)
+	}
+	after, _, err := dependency.LoadRootStateFiles(root)
+	if err != nil {
+		return result, applyError(commandErr, err)
 	}
 	policy := after.Project.Freshness
 	stored := before.Project.Freshness != policy
@@ -66,19 +72,28 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if policy == "" || !stored && (invocation.Command != cli.CommandInit || commandErr != nil) {
 		return result, commandErr
 	}
-	notices, err := apply(ctx, invocation.ProjectDirectory, after.Project, &result)
+	notices, err := apply(ctx, root, after.Project, &result)
 	result.Notices = append(result.Notices, notices...)
-	if err == nil {
-		return result, commandErr
-	}
-	if commandErr != nil {
-		return result, errors.Join(commandErr, fmt.Errorf("ACR also could not apply the lockfile ignore rule: %w; resolve that and run 'acr init' to apply it", err))
-	}
-	return result, applyError(err)
+	return result, applyError(commandErr, err)
 }
 
-func applyError(err error) error {
-	return fmt.Errorf("the command completed, but ACR could not apply the lockfile ignore rule: %w; resolve that and run 'acr init' to apply it", err)
+func applyError(commandErr, policyErr error) error {
+	if policyErr == nil {
+		return commandErr
+	}
+	policyErr = fmt.Errorf("ACR could not apply the lockfile ignore rule: %w; resolve that and run 'acr init' to apply it", policyErr)
+	if commandErr == nil {
+		return fmt.Errorf("the command completed, but %w", policyErr)
+	}
+	joined := errors.Join(commandErr, policyErr)
+	var primary *cli.Error
+	if errors.As(commandErr, &primary) {
+		diagnostic := *primary
+		diagnostic.Message += "; " + policyErr.Error()
+		diagnostic.Cause = joined
+		return &diagnostic
+	}
+	return joined
 }
 
 func ignores(project dependency.Project) bool {
@@ -87,8 +102,8 @@ func ignores(project dependency.Project) bool {
 
 // blockAgrees reports whether the shared file already states the decision.
 // It reads without a claim, so it can only skip a write, never make one.
-func blockAgrees(projectDirectory string, ignore bool) bool {
-	before, _, err := realize.ReadStateFile(projectDirectory, IgnorePath)
+func blockAgrees(root *os.Root, ignore bool) bool {
+	before, _, err := realize.ReadRootStateFile(root, IgnorePath)
 	if err != nil {
 		return false
 	}
@@ -96,11 +111,11 @@ func blockAgrees(projectDirectory string, ignore bool) bool {
 	return err == nil && bytes.Equal(before.Content, after)
 }
 
-func apply(ctx context.Context, projectDirectory string, project dependency.Project, result *cli.Result) ([]cli.Notice, error) {
-	if !blockAgrees(projectDirectory, ignores(project)) {
+func apply(ctx context.Context, root *os.Root, project dependency.Project, result *cli.Result) ([]cli.Notice, error) {
+	if !blockAgrees(root, ignores(project)) {
 		var err error
 		var written bool
-		project, written, err = write(projectDirectory)
+		project, written, err = write(root)
 		if written {
 			result.LockPolicyPath = IgnorePath
 			result.Message = strings.TrimRight(result.Message, "\n")
@@ -113,7 +128,14 @@ func apply(ctx context.Context, projectDirectory string, project dependency.Proj
 			return nil, err
 		}
 	}
-	return conflicts(ctx, projectDirectory, project.Freshness, ignores(project))
+	if err := realize.VerifyProjectRoot(root); err != nil {
+		return nil, err
+	}
+	notices, err := conflicts(ctx, root.Name(), project.Freshness, ignores(project))
+	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
+		return nil, errors.Join(err, bindingErr)
+	}
+	return notices, err
 }
 
 // write takes the setup claim and names this file as one it writes, so it
@@ -124,8 +146,8 @@ func apply(ctx context.Context, projectDirectory string, project dependency.Proj
 // changed it since the command finished. A file that already states the
 // decision is left alone without a claim, so an unchanged init still works
 // beside a pending recovery.
-func write(projectDirectory string) (project dependency.Project, written bool, err error) {
-	root, release, err := realize.ClaimSetupMutation(projectDirectory, false, IgnorePath)
+func write(root *os.Root) (project dependency.Project, written bool, err error) {
+	release, err := realize.ClaimRootSetupMutation(root, IgnorePath)
 	if err != nil {
 		return project, false, err
 	}

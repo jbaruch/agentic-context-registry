@@ -167,3 +167,34 @@ func TestInitReportsOnlyActualLockPolicyWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedFirstInstallRendersLockPolicyFailure(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			project := newLockPolicyProject(t)
+			const broken = "# BEGIN ACR LOCK POLICY\n/registry.lock\n"
+			writeProjectText(t, project.root, ".agents/.gitignore", broken)
+			args := []string{"install", "./missing", "--agent", "codex", "--freshness", "install", "--non-interactive"}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+			run := project.run(1, args...)
+			message := run.stderr
+			if format == "json" {
+				diagnostic := journeyError(t, run.stderr)
+				if diagnostic["code"] != "local_source_unavailable" {
+					t.Fatalf("install error code changed: %s", run.stderr)
+				}
+				message, _ = diagnostic["message"].(string)
+			}
+			for _, want := range []string{"no such file or directory", "lockfile ignore rule", "acr init"} {
+				if !strings.Contains(message, want) {
+					t.Errorf("diagnostic lacks %q: %s", want, message)
+				}
+			}
+			if strings.Contains(message, "the command completed") || lockPolicyIgnoreFile(t, project) != broken {
+				t.Fatalf("failed install reported completion or rewrote the rule: %s", message)
+			}
+		})
+	}
+}

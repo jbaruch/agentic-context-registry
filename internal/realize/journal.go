@@ -410,6 +410,15 @@ func ClaimSetupMutation(projectDirectory string, requestsTracking bool, alsoWrit
 	return claimSetupMutation(projectDirectory, requestsTracking, nil, alsoWrites...)
 }
 
+// ClaimRootSetupMutation admits a setup write in the caller's open checkout.
+func ClaimRootSetupMutation(root *os.Root, alsoWrites ...string) (func() error, error) {
+	project, err := ClaimRootProject(root)
+	if err != nil {
+		return nil, err
+	}
+	return holdSetupMutation(project, false, nil, alsoWrites...)
+}
+
 // WriteSetupFile atomically replaces one project file through the root that
 // ClaimSetupMutation returned, provided it still matches the prepared
 // before-image. Its parent directory must already exist.
@@ -445,19 +454,27 @@ func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *tra
 	if err != nil {
 		return nil, nil, err
 	}
+	release, err := holdSetupMutation(project, requestsTracking, ops, alsoWrites...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return project.Root(), release, nil
+}
+
+func holdSetupMutation(project *ProjectClaim, requestsTracking bool, ops *transactionClaimOps, alsoWrites ...string) (func() error, error) {
 	// Refuse an incompatible journal before touching its lock.
 	if _, err := setupMutationPending(project.Root(), requestsTracking, alsoWrites...); err != nil {
-		return nil, nil, errors.Join(err, project.Close())
+		return nil, errors.Join(err, project.Close())
 	}
 	claim, err := project.claimJournal(ops)
 	if err != nil {
-		return nil, nil, errors.Join(err, project.Close())
+		return nil, errors.Join(err, project.Close())
 	}
 	release := func() error { return errors.Join(claim.Close(), project.Close()) }
 	if _, err := setupMutationPending(claim.project, requestsTracking, alsoWrites...); err != nil {
-		return nil, nil, errors.Join(err, release())
+		return nil, errors.Join(err, release())
 	}
-	return project.Root(), release, nil
+	return release, nil
 }
 
 // ClaimRootStateMutation fences an ordinary dependency state write in the

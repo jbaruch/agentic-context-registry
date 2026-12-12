@@ -112,6 +112,20 @@ func assertNoNotices(t *testing.T, result cli.Result) {
 	}
 }
 
+func openProject(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := realize.OpenProjectRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return root
+}
+
 func assertOneConflict(t *testing.T, result cli.Result, fragments ...string) {
 	t.Helper()
 	if len(result.Notices) != 1 || result.Notices[0].Code != CodeConflict {
@@ -235,13 +249,14 @@ func TestFailedFirstInstallStillAppliesTheStoredPolicy(t *testing.T) {
 func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
-	project, _, err := write(root)
+	selected := openProject(t, root)
+	project, _, err := write(selected)
 	if err != nil || project.Freshness != "install" {
 		t.Fatalf("write = %+v, %v", project, err)
 	}
 	setPolicy(t, root, "none", false) // the concurrent init finished
 	writeFile(t, root, IgnorePath, "")
-	notices, err := apply(t.Context(), root, project, &cli.Result{})
+	notices, err := apply(t.Context(), selected, project, &cli.Result{})
 	if err != nil || len(notices) != 0 {
 		t.Fatalf("Apply = %+v, %v", notices, err)
 	}
@@ -570,6 +585,23 @@ func TestFailedCommandAndFailedRuleDoNotClaimCompletion(t *testing.T) {
 	}
 }
 
+func TestFailedCommandReportsPostCommandStateReadFailure(t *testing.T) {
+	dir := t.TempDir()
+	failure := errors.New("cannot resolve the dependency")
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		writeFile(t, dir, dependency.ProjectFilename, "schemaVersion: [")
+		return cli.Result{}, failure
+	})
+	result, err := NewApplication(inner).Execute(t.Context(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: dir})
+	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "load agents.yaml") ||
+		!strings.Contains(err.Error(), "acr init") || strings.Contains(err.Error(), "the command completed") {
+		t.Fatalf("error = %v, want both failures and recovery guidance", err)
+	}
+	if result.LockPolicyPath != "" || readFile(t, dir, IgnorePath) != "" {
+		t.Fatalf("wrote a rule for unreadable state: %+v", result)
+	}
+}
+
 func TestProjectOutsideGitGetsTheRuleAndNoNotices(t *testing.T) {
 	root := t.TempDir()
 	// A parent checkout must not make this directory look like one.
@@ -626,7 +658,7 @@ func TestAgreeingIgnoreSymlinkIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := apply(t.Context(), root, dependency.Project{Freshness: "install"}, &cli.Result{})
+	_, err := apply(t.Context(), openProject(t, root), dependency.Project{Freshness: "install"}, &cli.Result{})
 	if err == nil || !strings.Contains(err.Error(), IgnorePath) || !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("Apply error = %v, want a regular-file refusal for %s", err, IgnorePath)
 	}
@@ -680,5 +712,32 @@ func TestClaimedPolicySurvivesCheckoutReplacement(t *testing.T) {
 	}
 	if got := readFile(t, moved, IgnorePath); got != ignoreBlock {
 		t.Fatalf("original checkout got %q", got)
+	}
+}
+
+func TestLockPolicyRefusesCheckoutReplacementDuringDelegation(t *testing.T) {
+	parent := t.TempDir()
+	dir, moved := filepath.Join(parent, "checkout"), filepath.Join(parent, "original")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		setPolicy(t, dir, "install", false)
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setPolicy(t, dir, "none", false)
+		return cli.Result{}, nil
+	})
+	result, err := NewApplication(inner).Execute(t.Context(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: dir})
+	if err == nil || !strings.Contains(err.Error(), "verify selected project directory") ||
+		!strings.Contains(err.Error(), "acr init") {
+		t.Fatalf("error = %v, want checkout replacement refusal and recovery guidance", err)
+	}
+	if result.LockPolicyPath != "" || readFile(t, dir, IgnorePath) != "" || readFile(t, moved, IgnorePath) != "" {
+		t.Fatalf("wrote a rule after checkout replacement: %+v", result)
 	}
 }
