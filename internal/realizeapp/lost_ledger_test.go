@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -86,7 +88,8 @@ func TestRealizeRecoversCheckoutThatLostItsLedger(t *testing.T) {
 		}
 	})
 
-	t.Run("leftover file differs from the output", func(t *testing.T) {
+	t.Run("unsigned translator differs from the output", func(t *testing.T) {
+		const hook = ".codex/hooks/acr-hook.py"
 		t.Parallel()
 		project, state, application, _ := realized(t)
 		edited := []byte("#!/bin/sh\necho edited\n")
@@ -102,4 +105,159 @@ func TestRealizeRecoversCheckoutThatLostItsLedger(t *testing.T) {
 			t.Fatalf("refused realize changed %s: %q", hook, got)
 		}
 	})
+}
+
+// The second package sorts before the first by Claude block ID but after
+// it by Codex block ID. Incremental realization appends it to both hosts.
+func TestLostLedgerIncrementalRuleHosts(t *testing.T) {
+	project, _, app := uninstallFixture(t, []string{"claude-code", "codex"}, firstSource, secondSource)
+	state := loadStateForRecovery(t, project)
+	state.Project.Freshness = "none"
+	first := state
+	first.Project.Dependencies = first.Project.Dependencies[:1]
+	first.Lock.Dependencies = first.Lock.Dependencies[:1]
+	if err := dependency.WriteState(project, first); err != nil {
+		t.Fatal(err)
+	}
+	requireRealizedAndCurrent(t, app, project)
+	state.Lock.Realization = loadStateForRecovery(t, project).Lock.Realization
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	requireRealizedAndCurrent(t, app, project)
+	before := readProjectFile(t, project, "CLAUDE.md")
+	state.Lock.Realization = nil
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	requireRealizedAndCurrent(t, app, project)
+	if !bytes.Equal(before, readProjectFile(t, project, "CLAUDE.md")) {
+		t.Fatal("reordered existing blocks")
+	}
+	for _, host := range []string{"CLAUDE.md", "AGENTS.md"} {
+		requireLedgerOwnership(t, project, host, realize.OwnershipGenerated)
+	}
+}
+
+func loadStateForRecovery(t *testing.T, project string) dependency.State {
+	t.Helper()
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestLostLedgerReleaseBump(t *testing.T) {
+	for _, tc := range []struct{ agent, root, config string }{
+		{"claude-code", ".claude", ".claude/settings.json"},
+		{"codex", ".codex", ".codex/config.toml"},
+		{"cursor", ".cursor", ".cursor/hooks.json"},
+		{"grok", ".grok", ".grok/hooks/acr.json"},
+		{"antigravity", ".agent", ".agent/hooks.json"},
+	} {
+		for _, leaf := range []string{"session.sh", "renamed.sh"} {
+			t.Run(tc.agent+"/"+leaf, func(t *testing.T) {
+				project, loader, app := uninstallFixtureWithHooks(t, []string{tc.agent}, firstSource)
+				initRepository(t, project)
+				state := loadStateForRecovery(t, project)
+				state.Project.Freshness = "none"
+				pkg := loader.packages[firstSource]
+				pkg.manifest.Artifacts.Rules = nil
+				if tc.agent == "grok" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+					t.Skip("Grok native hooks require Linux or macOS")
+				}
+				pkg.manifest.Artifacts.Hooks[0].Args = []string{"old-argument", "a ' quote", ""}
+				loader.packages[firstSource] = pkg
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
+				}
+				requireRealizedAndCurrent(t, app, project)
+				locked := &state.Lock.Dependencies[0]
+				locked.ReleaseID, locked.Tag, locked.PackageVersion = 2, "v2.0.0", "2.0.0"
+				locked.Commit, locked.ContentHash = strings.Repeat("b", 40), "sha256:"+strings.Repeat("1", 64)
+				pkg.manifest.Artifacts.Hooks[0].Args = []string{"new-argument"}
+				pkg.manifest.Artifacts.Hooks[0].Path = "hooks/" + leaf
+				const updated = "#!/bin/sh\necho new\n"
+				writeFixture(t, filepath.Join(pkg.root, "hooks/"+leaf), []byte(updated), 0755)
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
+				}
+				requireRealizedAndCurrent(t, app, project)
+				if got := string(readProjectFile(t, project, tc.root+"/hooks/acr__example__first__session/"+leaf)); got != updated {
+					t.Fatal(got)
+				}
+				config := string(readProjectFile(t, project, tc.config))
+				if strings.Contains(config, "old-argument") || !strings.Contains(config, "/"+leaf) || !strings.Contains(config, "new-argument") {
+					t.Fatalf("stale command in %s", tc.config)
+				}
+				if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+
+}
+
+func TestLostLedgerPreservesProjectContent(t *testing.T) {
+	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex", "cursor"}, firstSource)
+	state := loadStateForRecovery(t, project)
+	state.Project.SchemaVersion = dependency.CurrentSchemaVersion
+	state.Project.SharedSkills = true
+	state.Project.Freshness = "none"
+	pkg := loader.packages[firstSource]
+	pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
+	pkg.manifest.Artifacts.Scripts = []manifest.ScriptArtifact{{ID: "run", Path: "run.sh"}}
+	loader.packages[firstSource] = pkg
+	const local = "Local instructions\n"
+	writeFixture(t, filepath.Join(project, "AGENTS.md"), []byte(local), 0644)
+	for name, content := range projectConfig {
+		writeFixture(t, filepath.Join(project, name), []byte(content), 0644)
+	}
+	for _, version := range []string{"older", "newer"} {
+		writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# "+version+"\n"), 0644)
+		writeFixture(t, filepath.Join(pkg.root, "run.sh"), []byte("#!/bin/sh\necho "+version+"\n"), 0755)
+		writeFixture(t, filepath.Join(pkg.root, "rules/guidance.md"), []byte("# "+version+"\n"), 0644)
+		pkg.manifest.Artifacts.Hooks[0].Args = []string{version}
+		if err := dependency.WriteState(project, state); err != nil {
+			t.Fatal(err)
+		}
+		requireRealizedAndCurrent(t, app, project)
+	}
+	for _, name := range []string{
+		".agents/skills/acr__example__first__demo/SKILL.md",
+		".claude/skills/acr__example__first__demo/SKILL.md",
+		".codex/scripts/acr__example__first__run/run.sh",
+		".cursor/rules/acr__example__first__guidance.mdc",
+		"CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
+	} {
+		got := string(readProjectFile(t, project, name))
+		if strings.Contains(got, "older") || !strings.Contains(got, "newer") {
+			t.Fatalf("wrong release in %s", name)
+		}
+	}
+	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"AGENTS.md": local, ".claude/settings.json": `"permissions": {"allow": []}`, ".codex/config.toml": projectConfig[".codex/config.toml"], ".cursor/hooks.json": `"stop": []`} {
+		got := string(readProjectFile(t, project, name))
+		if !strings.Contains(got, want) || strings.Contains(got, "acr__") || strings.Contains(got, "acr:begin") {
+			t.Fatalf("after uninstall %s = %q", name, got)
+		}
+	}
+}
+
+func TestLostLedgerRefusesAmbiguousHook(t *testing.T) {
+	project, _, app := hookCheckout(t)
+	const name = ".claude/settings.json"
+	const handler = `{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__start/start.sh","args":["old"]}]}`
+	content := []byte(`{"hooks":{"SessionStart":[` + handler + "," + handler + `]}}`)
+	writeFixture(t, filepath.Join(project, name), content, 0644)
+	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, "duplicate_config_entry") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !bytes.Equal(readProjectFile(t, project, name), content) {
+		t.Fatal("changed ambiguous config")
+	}
 }
