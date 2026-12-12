@@ -44,10 +44,11 @@ func TestDocumentedCommands(t *testing.T) {
 	assertDocumentedCommandMinimums(t, root, commands)
 
 	originalVersion, originalCommit := version, commit
-	version, commit = fixtureBuildVersion, ""
+	version, commit = "docs-test-version", ""
 	t.Cleanup(func() {
 		version, commit = originalVersion, originalCommit
 	})
+	compareDocumentedStdout(t, normalizeCommandOutput("acr "+version+" plugin 1.2.3", root), "acr <version> plugin 1.2.3")
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
