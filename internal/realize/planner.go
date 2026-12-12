@@ -178,7 +178,8 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 				planner.planRemoval(&plan, previous, intent, snapshot, gitState.tracked[targetPath], unmodified)
 			}
 		case ActionEnsure:
-			if !owned && snapshot.exists && intent.Ownership == OwnershipGenerated {
+			if !owned && snapshot.exists && (intent.Ownership == OwnershipGenerated ||
+				slices.ContainsFunc(intent.Entries, func(e Entry) bool { return e.ArtifactKind == ArtifactStructuredEntry })) {
 				exact, err := exactTargetSpelling(ctx, projectRoot, targetPath)
 				if err != nil {
 					return Plan{}, err
