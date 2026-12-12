@@ -276,6 +276,9 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	if dryRun {
 		verb = "Would remove"
 	}
+	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
+		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
+	}
 	if lockOnly && dryRun {
 		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 	}
