@@ -414,6 +414,9 @@ func ClaimSetupMutation(projectDirectory string, requestsTracking bool, alsoWrit
 // ClaimSetupMutation returned, provided it still matches the prepared
 // before-image. Its parent directory must already exist.
 func WriteSetupFile(project *os.Root, state StateFile) error {
+	if len(state.Content) > maxTargetBytes {
+		return &FileTooLargeError{Path: state.Path}
+	}
 	return replaceFileAtomic(project, state.Path, state.Content, os.FileMode(state.Mode), func() error {
 		current, exists, err := ReadRootStateFile(project, state.Path)
 		if err != nil {

@@ -227,3 +227,29 @@ func TestRemovalRecoveryRestoresSymlinkFromRemovedArea(t *testing.T) {
 		t.Fatalf("recovery did not return the staged symlink with its original mode: %v", err)
 	}
 }
+
+func TestWriteSetupFileKeepsReplacementReadable(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const name = ".agents/.gitignore"
+	if err := root.Mkdir(".agents", 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, name, "# original\n")
+	state, _, err := ReadRootStateFile(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Content = make([]byte, maxTargetBytes+1)
+	var tooLarge *FileTooLargeError
+	if err := WriteSetupFile(root, state); !errors.As(err, &tooLarge) || tooLarge.Path != name {
+		t.Fatalf("expected size refusal for %s, got %v", name, err)
+	}
+	if got, err := root.ReadFile(name); err != nil || string(got) != "# original\n" {
+		t.Fatalf("original changed: size %d, %v", len(got), err)
+	}
+}
