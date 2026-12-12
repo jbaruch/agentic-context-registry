@@ -389,6 +389,27 @@ func TestLostLedgerRefusesIndexAlias(t *testing.T) {
 	}
 }
 
+func TestLostLedgerRefusesSharedConfigAlias(t *testing.T) {
+	project, _, app := hookCheckout(t)
+	initRepository(t, project)
+	const name = ".claude/SETTINGS.json"
+	const target = ".claude/settings.json"
+	content := []byte(`{"permissions":{"allow":[]},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__start/old.sh","args":["custom"]}]}]}}`)
+	writeFixture(t, filepath.Join(project, name), content, 0644)
+	if _, err := os.Stat(filepath.Join(project, target)); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem keeps settings files distinct")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	gitFixtureCommand(t, project, "add", "-f", "--", name)
+	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, target) {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !bytes.Equal(readProjectFile(t, project, name), content) {
+		t.Fatal("changed shared config")
+	}
+}
+
 func TestLostLedgerRefusesUnmatchedCodexHandler(t *testing.T) {
 	for _, tc := range []struct {
 		old, next string
