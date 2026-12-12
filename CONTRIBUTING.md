@@ -31,16 +31,17 @@ Thank you for helping build Agentic Context Registry. The project welcomes caref
 
 ## Use the contributor skills
 
-After setup, run these commands from the root of a dedicated contributor
+After setup, run this command from the root of a dedicated contributor
 checkout to make the [ACR contributor skills](README.md#contributor-skills)
 available to that checkout's configured agents:
 
 ```shell
 go run ./cmd/acr install file:.
-go run ./cmd/acr realize
 ```
 
-Repeat both commands after editing a skill to refresh its lock and native
+`install` realizes the configured agents after it updates `agents.yaml` and the lock. Add `--lock-only` to stop before that and run `go run ./cmd/acr realize` yourself.
+
+Repeat the command after editing a skill to refresh its lock and native
 copies. Start a new agent session in this checkout to discover the skills.
 They read the project's guidance from the checkout and do not replace
 `AGENTS.md`, `CLAUDE.md`, or the required contribution policy. Do not commit

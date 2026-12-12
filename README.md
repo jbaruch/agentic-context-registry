@@ -15,14 +15,13 @@ See [Installing acr](docs/install.md) for verified direct downloads and `go inst
 
 ## Try it
 
-Two commands, in any project directory:
+One command, in any project directory:
 
 ```text non-executable
 acr install github:OWNER/REPO
-acr realize
 ```
 
-The first `acr install` asks which agents you use. `acr realize` then writes their files. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
+The first `acr install` asks which agents you use, then writes their files. Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
 
 Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. The project's own test package, `github:jbaruch/ffa-acr-dogfood`, is one you can install right now.
 
@@ -79,7 +78,8 @@ Set up and install:
 - `acr init` picks the agents to write for and the update policy. The first `acr install` in a fresh project asks the same questions.
 - `acr install github:OWNER/REPO` adds a package. Add `@v1.2.3` or `@COMMIT` to pin it. Without a version it follows the latest release.
 - Private repositories work too. ACR reads `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`, then your Git credentials.
-- `acr realize` writes the agent files for every package in `agents.yaml`.
+- `acr install`, `acr update` and `acr uninstall` write the agent files after they change `agents.yaml` and the lock. `--lock-only` stops before that.
+- `acr realize` rebuilds the agent files from the existing lock, for example after a fresh clone, for a subset with `--agent`, or to recover an interrupted run.
 
 Keep it current:
 
@@ -114,8 +114,7 @@ The run, with the setup questions answered by flags and the version pinned so th
 
 ```text non-executable
 $ acr install github:jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
-Dependency state updated in agents.yaml and .agents/registry.lock; run 'acr realize' to materialize locked artifacts.
-$ acr realize
+Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 56 realization change(s) for claude-code, codex, cursor.
 ```
 
@@ -215,5 +214,5 @@ skills locally](CONTRIBUTING.md#use-the-contributor-skills) in an ACR checkout.
 
 [Apache License 2.0](LICENSE).
 
-Test a plugin before publishing with `acr install ./my-plugin`, then `acr realize`.
+Test a plugin before publishing with `acr install ./my-plugin`.
 See [local plugin development](docs/cli.md#local-plugin-development).

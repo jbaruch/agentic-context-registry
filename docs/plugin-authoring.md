@@ -370,6 +370,6 @@ Changes made: none | <explicitly requested changes>
 Next action: <smallest step needed for the user's requested outcome>
 ```
 
-Field-test a valid package with `acr install file:../my-plugin` and `acr realize`;
+Field-test a valid package with `acr install file:../my-plugin`;
 see [local plugin development](cli.md#local-plugin-development). Local installation
 of a nested root does not verify its selected GitHub source or release.
