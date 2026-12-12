@@ -81,7 +81,7 @@ func transactionFileInfo(file *os.File) (os.FileInfo, error) {
 		return nil, err
 	}
 	if id.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return nil, errors.New("Windows reparse points are not supported by the transaction")
+		return nil, errWindowsReparsePoint
 	}
 	if !info.IsDir() && !info.Mode().IsRegular() {
 		return nil, errors.New("Windows transaction objects must be regular files or directories")

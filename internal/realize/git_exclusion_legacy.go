@@ -128,6 +128,8 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 	return true, ctx.Err()
 }
 
+var errWindowsReparsePoint = errors.New("Windows reparse points are not supported by the transaction")
+
 const legacyExclusionClaimLabel = "legacy Git exclusion cleanup"
 
 // The scan includes nested projects even when Git discovery stops at a
@@ -156,14 +158,10 @@ func (claim *gitExclusionClaim) guardJournal(project *os.Root) error {
 func (claim *gitExclusionClaim) guardWorktree(dir string, exclusive bool) error {
 	marker := filepath.Join(dir, ".git")
 	info, err := namedTransactionLstat(marker)
-	if !exclusive && errors.Is(err, os.ErrNotExist) {
+	if !exclusive && (errors.Is(err, os.ErrNotExist) || errors.Is(err, errWindowsReparsePoint)) {
 		return nil
 	}
 	if err != nil {
-		// Windows rejects junctions before returning transaction metadata.
-		if link, statErr := os.Lstat(marker); !exclusive && statErr == nil && link.Mode()&os.ModeSymlink != 0 {
-			return nil
-		}
 		return err
 	}
 	if !info.IsDir() && !info.Mode().IsRegular() {
