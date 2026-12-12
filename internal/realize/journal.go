@@ -1799,8 +1799,8 @@ func createJournal(ctx context.Context, owner *transactionClaim, mutations []pre
 // Afterward, publish and sync the canonical name even if the checkout moved:
 // the verified owner needs both records for recovery before touching targets.
 func (owner *transactionClaim) publishJournal(ctx context.Context, idGenerator func() (string, error), prepare func(*os.Root, *journalManifest) error) (_ string, err error) {
-	if skipsGitExclusion(ctx) {
-		layout, err := discoverGitLayout(ctx, owner.project)
+	if owner.exclusion.root == nil && owner.exclusion.legacyLock == nil {
+		layout, err := discoverGitLayout(WithoutGitExclusion(ctx), owner.project)
 		if err != nil {
 			return "", err
 		}
