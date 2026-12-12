@@ -170,8 +170,10 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, true)
 	}
 	var local *dependency.LocalSourceError
-	if invocation.DryRun && invocation.LocalPath != "" && errors.As(err, &local) && local.Code == cli.CodeLocalSourceUnauthorized {
+	if invocation.DryRun && invocation.LocalPath != "" && errors.As(err, &local) &&
+		local.Code == cli.CodeLocalSourceUnauthorized && local.Path == invocation.LocalPath {
 		// Only the real install authorizes the directory a preview would read.
+		// A refusal of any other local dependency is one the install keeps.
 		result.Message += "\nRealization was not previewed because " + invocation.LocalPath + " is not authorized on this machine yet; the install authorizes it."
 		return result, nil
 	}

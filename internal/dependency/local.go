@@ -22,6 +22,8 @@ import (
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
 	Code string
+	// Path is the declared path of the local dependency that was refused.
+	Path string
 	Err  error
 }
 
@@ -38,7 +40,7 @@ func LocalCLIError(err error) *cli.Error {
 }
 
 func localError(code string, declaration Declaration, err error) error {
-	return &LocalSourceError{Code: code, Err: fmt.Errorf("%s at %q: %w; run 'acr install %s' to authorize and refresh, 'acr install %s' to use a release, or 'acr uninstall %s'", declaration.Source, declaration.Path, err, localInstallArgument(declaration.Path), declaration.Source, declaration.Source)}
+	return &LocalSourceError{Code: code, Path: declaration.Path, Err: fmt.Errorf("%s at %q: %w; run 'acr install %s' to authorize and refresh, 'acr install %s' to use a release, or 'acr uninstall %s'", declaration.Source, declaration.Path, err, localInstallArgument(declaration.Path), declaration.Source, declaration.Source)}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }
