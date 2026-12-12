@@ -84,6 +84,10 @@ func (document *jsonDocument) validateDesired(entry adapter.ConfigEntry) error {
 	return nil
 }
 
+func (document *jsonDocument) written(entry adapter.ConfigEntry) ([]byte, error) {
+	return entry.EncodedValue, nil
+}
+
 func (document *jsonDocument) indexNode(node *jsonNode, container []string) {
 	if node == nil {
 		return

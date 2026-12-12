@@ -524,3 +524,140 @@ func assertConfigCompilationConflictsWithoutWrite(t *testing.T, path string, con
 		t.Fatalf("conflicting real compiler intent changed tree: got %q, want %q", got, content)
 	}
 }
+
+// A fresh clone or linked worktree has no ledger for a committed shared config,
+// so each entry the run writes must be recognised by where it sits and what it
+// holds.
+func TestConfigAdoptsEntriesTheRunWritesWithoutLedger(t *testing.T) {
+	t.Parallel()
+	nativeHook := testConfigEntry(adapter.ConfigTOML, []string{"hooks", "SessionStart"}, adapter.ConfigElement, "owner-key", `{ hooks = [{ type = "command", command = "echo ready", timeout = 600 }] }`)
+	nativeHook.Representation = adapter.ConfigEntryTOMLHookTables
+	jsonHook := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "Stop"}, adapter.ConfigElement, "owner-key", `{"command":"echo ready","args":[]}`)
+	for _, test := range []struct {
+		name    string
+		format  adapter.ConfigFormat
+		entry   adapter.ConfigEntry
+		content string
+	}{
+		{
+			name: "JSON array element", format: adapter.ConfigJSON, entry: jsonHook,
+			content: `{"user":true,"hooks":{"Stop":[{"command":"mine"},{"command":"echo ready","args":[]}]}}`,
+		},
+		{
+			name: "JSON array element another tool re-indented", format: adapter.ConfigJSON, entry: jsonHook,
+			content: "{\n  \"user\": true,\n  \"hooks\": {\"Stop\": [{\n    \"command\": \"echo ready\",\n    \"args\": []\n  }]}\n}\n",
+		},
+		{
+			name: "JSON field", format: adapter.ConfigJSON,
+			entry:   testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "version", `1`),
+			content: `{"user":true,"version":1}`,
+		},
+		{
+			name: "TOML hook tables", format: adapter.ConfigTOML, entry: nativeHook,
+			content: "# project\nmodel = \"gpt\"\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ntimeout = 600\ncommand = \"echo ready\"\n",
+		},
+		{
+			name: "TOML field", format: adapter.ConfigTOML,
+			entry:   testConfigEntry(adapter.ConfigTOML, nil, adapter.ConfigField, "managed", `"value"`),
+			content: "user = true\nmanaged = \"value\"\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			path := "settings." + string(test.format)
+			observed := observedFile(path, []byte(test.content))
+			compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+				Target: adapter.SharedTarget{Path: path, Observed: &observed}, Format: test.format,
+				Desired: []adapter.ConfigEntry{test.entry},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(compiled.Candidate.Content); got != test.content {
+				t.Fatalf("candidate = %q, want the committed bytes %q", got, test.content)
+			}
+			if len(compiled.Managed) != 1 || compiled.Managed[0].Owner != test.entry.Owner || compiled.Candidate.Ownership != realize.OwnershipShared {
+				t.Fatalf("compilation = %#v, want one adopted entry in a shared target", compiled)
+			}
+
+			// The recorded ownership must bind the adopted entry on the next run.
+			previous := configTarget(path, compiled.Candidate.Content, realize.OwnershipShared, compiled.Managed)
+			again, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+				Target: adapter.SharedTarget{Path: path, Observed: &observed, Previous: &previous}, Format: test.format,
+				Desired: []adapter.ConfigEntry{test.entry},
+			})
+			if err != nil || string(again.Candidate.Content) != test.content {
+				t.Fatalf("second compilation = %#v, %v; want the same bytes", again, err)
+			}
+		})
+	}
+}
+
+func TestConfigAdoptsEntryMissingFromExistingLedger(t *testing.T) {
+	t.Parallel()
+	owned := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "owned", `1`)
+	added := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigElement, "added", `{"command":"echo ready"}`)
+	initial := compileMissingConfig(t, adapter.ConfigJSON, owned)
+	content := []byte(`{"owned":1,"user":true,"hooks":[{"command":"echo ready"}]}`)
+	previous := configTarget("settings.json", content, realize.OwnershipShared, initial.Managed)
+	observed := observedFile("settings.json", content)
+	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Previous: &previous},
+		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{owned, added},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(compiled.Candidate.Content, content) || len(compiled.Managed) != 2 {
+		t.Fatalf("compilation = %s with %d managed entries, want the same bytes and both entries owned", compiled.Candidate.Content, len(compiled.Managed))
+	}
+}
+
+func TestConfigAdoptionLeavesOtherValuesUnmanaged(t *testing.T) {
+	t.Parallel()
+
+	t.Run("array element with another value is kept beside the new one", func(t *testing.T) {
+		t.Parallel()
+		entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigElement, "owner-key", `{"command":"echo ready"}`)
+		content := []byte(`{"hooks":[{"command":"echo older"}]}`)
+		observed := observedFile("settings.json", content)
+		compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed}, Format: adapter.ConfigJSON,
+			Desired: []adapter.ConfigEntry{entry},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(compiled.Candidate.Content), `{"hooks":[{"command":"echo older"},{"command":"echo ready"}]}`; got != want {
+			t.Fatalf("candidate = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("field with another value conflicts", func(t *testing.T) {
+		t.Parallel()
+		entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "version", `1`)
+		observed := observedFile("settings.json", []byte(`{"version":2}`))
+		_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed}, Format: adapter.ConfigJSON,
+			Desired: []adapter.ConfigEntry{entry},
+		})
+		var conflict *ConflictError
+		if !errors.As(err, &conflict) || conflict.Code != CodeConfigConflict {
+			t.Fatalf("error = %v, want %s", err, CodeConfigConflict)
+		}
+	})
+
+	t.Run("two copies of the written entry are ambiguous", func(t *testing.T) {
+		t.Parallel()
+		entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigElement, "owner-key", `{"command":"echo ready"}`)
+		observed := observedFile("settings.json", []byte(`{"hooks":[{"command":"echo ready"},{"command":"echo ready"}]}`))
+		_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed}, Format: adapter.ConfigJSON,
+			Desired: []adapter.ConfigEntry{entry},
+		})
+		var conflict *ConflictError
+		if !errors.As(err, &conflict) || conflict.Code != CodeDuplicateConfigEntry {
+			t.Fatalf("error = %v, want %s", err, CodeDuplicateConfigEntry)
+		}
+	})
+}

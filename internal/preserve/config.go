@@ -43,6 +43,9 @@ type configDocument interface {
 	locations() []*configLocation
 	validateDesired(adapter.ConfigEntry) error
 	apply(desired []adapter.ConfigEntry, previous map[string]*configLocation) ([]byte, map[string][]byte, error)
+	// written returns the bytes apply stores for a desired entry, which is
+	// what an entry ACR wrote earlier still reads as.
+	written(adapter.ConfigEntry) ([]byte, error)
 	unmanagedFragments(previous map[string]*configLocation, desired []adapter.ConfigEntry) [][]byte
 	// tableSpan reports the disjoint byte ranges covering one whole named
 	// table and the field locations inside it. Only TOML has tables: a JSON
@@ -66,14 +69,14 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	previous, err := bindConfigOwnership(request.Target, request.Format, document.locations(), request.Desired)
-	if err != nil {
-		return adapter.SharedCompilation{}, err
-	}
 	for _, desired := range request.Desired {
 		if err := document.validateDesired(desired); err != nil {
 			return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, err.Error())
 		}
+	}
+	previous, err := bindConfigOwnership(request.Target, request.Format, document, request.Desired)
+	if err != nil {
+		return adapter.SharedCompilation{}, err
 	}
 	retained := make(map[string]*configLocation, len(request.Target.Retained))
 	for _, entry := range request.Target.Retained {
@@ -168,7 +171,7 @@ func verifyRetainedConfig(request adapter.ConfigCompileRequest, candidate []byte
 	if err != nil {
 		return err
 	}
-	after, err := bindConfigOwnership(target, request.Format, document.locations(), nil)
+	after, err := bindConfigOwnership(target, request.Format, document, nil)
 	if err != nil {
 		return err
 	}
@@ -232,12 +235,27 @@ func parseConfigDocument(format adapter.ConfigFormat, path string, content []byt
 	}
 }
 
-func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigFormat, locations []*configLocation, desired []adapter.ConfigEntry) (map[string]*configLocation, error) {
-	if target.Previous == nil {
-		return nil, nil
+// bindConfigOwnership returns the entries the ledger owns plus the entries
+// this run adopts.
+//
+// A ledger entry binds an owner to the exact value ACR wrote, so an owned entry
+// with no match was edited or removed and conflicts. A desired entry without a
+// ledger entry is adopted when exactly one unowned entry sits where the run
+// would write it and already holds the value the run would write. That is the
+// shared config committed from another checkout, where the ledger is local and
+// absent: a fresh clone or linked worktree. A config entry carries no marker
+// naming its owner, so its place and value are the only identity it has, and
+// adopting it changes no byte ACR would not write itself. An entry holding
+// any other value stays unmanaged content: a field in the way conflicts and an
+// array element is kept beside the new one.
+func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigFormat, document configDocument, desired []adapter.ConfigEntry) (map[string]*configLocation, error) {
+	locations := document.locations()
+	var entries []realize.Entry
+	if target.Previous != nil {
+		entries = target.Previous.Entries
 	}
-	previous := make(map[string]*configLocation, len(target.Previous.Entries))
-	for _, entry := range target.Previous.Entries {
+	previous := make(map[string]*configLocation, len(entries))
+	for _, entry := range entries {
 		if entry.ArtifactKind != realize.ArtifactStructuredEntry {
 			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger entry %s is not a structured config entry", entry.ArtifactID))
 		}
@@ -257,6 +275,31 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		matches[0].managed = true
 		matches[0].ownerKey = ownerKey
 		previous[ownerKey] = matches[0]
+	}
+	for _, entry := range desired {
+		ownerKey := desiredOwnerKey(entry)
+		if _, owned := previous[ownerKey]; owned {
+			continue
+		}
+		raw, err := document.written(entry)
+		if err != nil {
+			return nil, conflict(CodeConfigConflict, target.Path, err.Error())
+		}
+		managedHash := structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw)
+		var matches []*configLocation
+		for _, location := range locations {
+			if !location.managed && ownedEntryMatches(format, location, managedHash) {
+				matches = append(matches, location)
+			}
+		}
+		if len(matches) > 1 {
+			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("%d existing entries equal the entry ACR would write for %s; keep one", len(matches), entry.Owner.ArtifactID))
+		}
+		if len(matches) == 1 {
+			matches[0].managed = true
+			matches[0].ownerKey = ownerKey
+			previous[ownerKey] = matches[0]
+		}
 	}
 	return previous, nil
 }
