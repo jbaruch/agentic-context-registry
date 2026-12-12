@@ -511,6 +511,43 @@ func TestBlockWriteWaitsForARecoveryThatOwnsTheIgnoreFile(t *testing.T) {
 	})
 }
 
+// A rejected init stored nothing, so it has no rule to apply.
+func TestRejectedInitWritesNothing(t *testing.T) {
+	root := gitProject(t)
+	setPolicy(t, root, "install", false)
+	rejected := &cli.Error{Code: "usage", ExitCode: cli.ExitUsage, Message: "unknown agent"}
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		return cli.Result{}, rejected
+	})
+	_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root})
+	if !errors.Is(err, rejected) {
+		t.Fatalf("error = %v, want the command's own rejection", err)
+	}
+	if got := readFile(t, root, IgnorePath); got != "" {
+		t.Fatalf("a rejected init wrote %s: %q", IgnorePath, got)
+	}
+}
+
+// When the command failed and the rule could not be applied either, both
+// failures are reported and neither claims the command completed.
+func TestFailedCommandAndFailedRuleDoNotClaimCompletion(t *testing.T) {
+	root := gitProject(t)
+	const broken = "# BEGIN ACR LOCK POLICY\n/registry.lock\n"
+	writeFile(t, root, IgnorePath, broken)
+	failure := errors.New("cannot resolve the dependency")
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		setPolicy(t, root, "none", false)
+		return cli.Result{}, failure
+	})
+	_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root})
+	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "lockfile ignore rule") || !strings.Contains(err.Error(), "acr init") {
+		t.Fatalf("error = %v, want the command's failure and the rule's", err)
+	}
+	if strings.Contains(err.Error(), "the command completed") {
+		t.Fatalf("error = %v, claims a failed command completed", err)
+	}
+}
+
 func TestProjectOutsideGitGetsTheRuleAndNoNotices(t *testing.T) {
 	root := t.TempDir()
 	// A parent checkout must not make this directory look like one.

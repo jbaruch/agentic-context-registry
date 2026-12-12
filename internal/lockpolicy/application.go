@@ -59,19 +59,23 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, applyError(err)
 	}
 	policy := after.Project.Freshness
+	stored := before.Project.Freshness != policy || before.Project.TrackRealized != after.Project.TrackRealized
 	// A command that fails after storing a policy, such as a first install
 	// that cannot resolve its dependency, still leaves that policy stored, so
-	// its rule is applied and the command's own error is kept.
-	if policy == "" || invocation.Command != cli.CommandInit &&
-		before.Project.Freshness == policy && before.Project.TrackRealized == after.Project.TrackRealized {
+	// its rule is applied and the command's own error is kept. A failed
+	// command that stored nothing, such as a rejected init, writes nothing.
+	if policy == "" || !stored && (invocation.Command != cli.CommandInit || commandErr != nil) {
 		return result, commandErr
 	}
 	notices, err := Apply(ctx, invocation.ProjectDirectory)
 	result.Notices = append(result.Notices, notices...)
-	if err != nil {
-		err = applyError(err)
+	if err == nil {
+		return result, commandErr
 	}
-	return result, errors.Join(commandErr, err)
+	if commandErr != nil {
+		return result, errors.Join(commandErr, fmt.Errorf("ACR also could not apply the lockfile ignore rule: %w; resolve that and run 'acr init' to apply it", err))
+	}
+	return result, applyError(err)
 }
 
 func applyError(err error) error {
