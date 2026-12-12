@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -89,12 +88,12 @@ func ignores(project dependency.Project) bool {
 // blockAgrees reports whether the shared file already states the decision.
 // It reads without a claim, so it can only skip a write, never make one.
 func blockAgrees(projectDirectory string, ignore bool) bool {
-	content, err := os.ReadFile(filepath.Join(projectDirectory, filepath.FromSlash(IgnorePath)))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	before, _, err := realize.ReadStateFile(projectDirectory, IgnorePath)
+	if err != nil {
 		return false
 	}
-	after, err := Rewrite(content, ignore)
-	return err == nil && bytes.Equal(content, after)
+	after, err := Rewrite(before.Content, ignore)
+	return err == nil && bytes.Equal(before.Content, after)
 }
 
 // Apply writes the lock decision for the stored project policy into
@@ -145,25 +144,32 @@ func write(projectDirectory string) (project dependency.Project, err error) {
 	if err != nil || bytes.Equal(before.BeforeContent, after) {
 		return project, err
 	}
-	mode := os.FileMode(0o644)
-	if exists {
-		mode = os.FileMode(before.BeforeMode)
-	} else if err := root.Mkdir(path.Dir(IgnorePath), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return project, realize.WrapProjectAccessError("create "+path.Dir(IgnorePath), err)
+	before.Content = after
+	if !exists {
+		before.Mode = 0o644
+		if err := root.Mkdir(path.Dir(IgnorePath), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return project, realize.WrapProjectAccessError("create "+path.Dir(IgnorePath), err)
+		}
 	}
-	return project, realize.WriteSetupFile(root, IgnorePath, after, mode)
+	return project, realize.WriteSetupFile(root, before)
 }
 
 // conflicts compares the decision with what Git will actually do. ACR owns
 // only its block, so anything else that decides the lock is reported with the
 // line that decides it and left alone.
 func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool) ([]cli.Notice, error) {
-	if _, err := git(ctx, projectDirectory, "rev-parse", "--is-inside-work-tree"); err != nil {
+	worktree, err := git(ctx, projectDirectory, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
 		var exit *exec.ExitError
-		if errors.Is(err, exec.ErrNotFound) || errors.As(err, &exit) {
-			return nil, nil // No Git, or not a checkout: nothing can contradict the rule.
+		if errors.As(err, &exit) && exit.ExitCode() == 128 &&
+			bytes.HasPrefix(exit.Stderr, []byte("fatal: not a git repository (or any ")) {
+			return nil, nil
 		}
-		return nil, fmt.Errorf("inspect Git checkout: %w", err)
+		return []cli.Notice{{Code: "git_access_failed", Message: fmt.Sprintf(
+			"could not inspect the Git checkout for lockfile policy conflicts: %v; restore Git access and run 'acr init' to retry", err)}}, nil
+	}
+	if strings.TrimSpace(string(worktree)) == "false" {
+		return nil, nil
 	}
 	lock, err := decidingRule(ctx, projectDirectory, dependency.LockFilename)
 	if err != nil {
@@ -171,6 +177,13 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 	}
 	if !ignore {
 		if !lock.ignores {
+			return sharedFileNotice(ctx, projectDirectory, false)
+		}
+		tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{dependency.LockFilename})
+		if err != nil {
+			return nil, err
+		}
+		if tracked[dependency.LockFilename] {
 			return sharedFileNotice(ctx, projectDirectory, false)
 		}
 		// Git never looks inside an excluded directory, so neither ACR's
@@ -260,11 +273,10 @@ func git(ctx context.Context, projectDirectory string, args ...string) ([]byte, 
 	command := exec.CommandContext(ctx, "git", args...)
 	command.Dir = projectDirectory
 	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
 	output, err := command.Output()
-	if err != nil && stderr.Len() != 0 {
-		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) != 0 {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
 	}
 	return output, err
 }

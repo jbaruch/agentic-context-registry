@@ -442,6 +442,24 @@ func TestTrackedRuleFileIsNotReported(t *testing.T) {
 	}
 }
 
+func TestTrackedLockUnderCommittablePolicy(t *testing.T) {
+	for _, policy := range []string{"outdated", "none"} {
+		t.Run(policy, func(t *testing.T) {
+			root := gitProject(t)
+			assertNoNotices(t, execute(t, root, cli.CommandInit, policy))
+			writeFile(t, root, dependency.LockFilename, readFile(t, root, dependency.LockFilename))
+			runGit(t, root, "add", "--", dependency.LockFilename)
+			writeFile(t, root, ".gitignore", ".agents/\n")
+
+			result := execute(t, root, cli.CommandInit, "")
+			assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones")
+
+			runGit(t, root, "add", "-f", "--", IgnorePath)
+			assertNoNotices(t, execute(t, root, cli.CommandInit, ""))
+		})
+	}
+}
+
 // An interrupted realization that journaled .agents/.gitignore still has to
 // restore it. Writing the block first would leave bytes matching neither
 // journal image and strand every later recovery, so the write waits.
@@ -555,6 +573,44 @@ func TestProjectOutsideGitGetsTheRuleAndNoNotices(t *testing.T) {
 	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
 	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
 		t.Fatalf("%s = %q, want %q", IgnorePath, got, ignoreBlock)
+	}
+}
+
+func TestBareGitRepositoryGetsTheRuleAndNoNotices(t *testing.T) {
+	root := t.TempDir()
+	runGit(t, root, "init", "--bare", "-q")
+	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
+}
+
+func TestGitDiscoveryFailureIsReported(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, ".git", "invalid gitfile\n")
+	setPolicy(t, root, "install", false)
+	writeFile(t, root, IgnorePath, ignoreBlock)
+
+	result := execute(t, root, cli.CommandInit, "")
+	if len(result.Notices) != 1 || result.Notices[0].Code != "git_access_failed" ||
+		!strings.Contains(result.Notices[0].Message, "invalid gitfile format") {
+		t.Fatalf("notices = %+v, want Git's discovery diagnostic", result.Notices)
+	}
+}
+
+func TestAgreeingIgnoreSymlinkIsRefused(t *testing.T) {
+	root := gitProject(t)
+	setPolicy(t, root, "install", false)
+	external := t.TempDir()
+	writeFile(t, external, "ignore", ignoreBlock)
+	target := filepath.Join(external, "ignore")
+	if err := os.Symlink(target, filepath.Join(root, IgnorePath)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Apply(t.Context(), root)
+	if err == nil || !strings.Contains(err.Error(), IgnorePath) || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("Apply error = %v, want a regular-file refusal for %s", err, IgnorePath)
+	}
+	if got := readFile(t, external, "ignore"); got != ignoreBlock {
+		t.Fatalf("symlink target = %q, want it preserved", got)
 	}
 }
 

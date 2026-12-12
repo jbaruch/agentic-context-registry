@@ -411,9 +411,20 @@ func ClaimSetupMutation(projectDirectory string, requestsTracking bool, alsoWrit
 }
 
 // WriteSetupFile atomically replaces one project file through the root that
-// ClaimSetupMutation returned. Its parent directory must already exist.
-func WriteSetupFile(project *os.Root, filename string, content []byte, mode os.FileMode) error {
-	return writeFileAtomic(project, filename, content, mode)
+// ClaimSetupMutation returned, provided it still matches the prepared
+// before-image. Its parent directory must already exist.
+func WriteSetupFile(project *os.Root, state StateFile) error {
+	return replaceFileAtomic(project, state.Path, state.Content, os.FileMode(state.Mode), func() error {
+		current, exists, err := ReadRootStateFile(project, state.Path)
+		if err != nil {
+			return err
+		}
+		if exists != state.BeforeExists || exists &&
+			(current.Mode != state.BeforeMode || !bytes.Equal(current.Content, state.BeforeContent)) {
+			return fmt.Errorf("setup file %q changed before replacement; keep it stable and retry", state.Path)
+		}
+		return nil
+	}, nil)
 }
 
 // CheckSetupMutation checks the journal without acquiring or retiring a claim.
