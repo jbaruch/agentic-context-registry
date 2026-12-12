@@ -34,8 +34,12 @@ func TestReleaseToolBindsNotesToTheExactTagObject(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "Previous commit")
 	git("commit", "-q", "--allow-empty", "-m", "Release commit", "-m", "Only a commit message.")
 	commit := git("rev-parse", "HEAD")
-	git("tag", "-a", "v1.2.3", "-m", "acr v1.2.3", "-m", "Explains a release change.")
+	const notes = "Explains a release change.\n\n- Keep `Markdown`."
+	git("tag", "-a", "v1.2.3", "-m", "ACR v1.2.3", "-m", notes)
 	approvedObject := git("rev-parse", "refs/tags/v1.2.3")
+	if sha, body, err := release.RequireTagReleaseNotes(t.Context(), "v1.2.3", commit); err != nil || sha != approvedObject || body != notes {
+		t.Fatalf("tag notes = %q, %q, %v, want approved object and notes without title", sha, body, err)
+	}
 	git("tag", "-f", "-a", "v1.2.3", "-m", "acr v1.2.3", "-m", "Different release notes.")
 	alteredObject := git("rev-parse", "refs/tags/v1.2.3")
 	git("tag", "-f", "-a", "v1.2.3", "-m", "acr v1.2.3")
@@ -274,7 +278,7 @@ func (rejectingRemote) TagObject(context.Context, dependency.Repository, string)
 	panic("unexpected GitHub access")
 }
 
-func (rejectingRemote) CreateRelease(context.Context, dependency.Repository, string, string) (dependency.Release, error) {
+func (rejectingRemote) CreateReleaseWithNotes(context.Context, dependency.Repository, string, string, string) (dependency.Release, error) {
 	panic("unexpected GitHub access")
 }
 

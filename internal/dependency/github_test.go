@@ -131,6 +131,7 @@ func TestGitHubClientReleasePublishingContracts(t *testing.T) {
 			writeTestResponse(t, writer, `{"sha":"`+commit+`"}`)
 		case request.Method == http.MethodPost && request.URL.Path == "/repos/owner/plugin/releases":
 			var payload struct {
+				Body       string `json:"body"`
 				Tag        string `json:"tag_name"`
 				Target     string `json:"target_commitish"`
 				Draft      bool   `json:"draft"`
@@ -139,7 +140,7 @@ func TestGitHubClientReleasePublishingContracts(t *testing.T) {
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 				t.Errorf("decode create payload: %v", err)
 			}
-			if payload.Tag != "v1.2.3" || payload.Target != commit || !payload.Draft || payload.Prerelease {
+			if payload.Body != "Changes\n\n- Fix" || payload.Tag != "v1.2.3" || payload.Target != commit || !payload.Draft || payload.Prerelease {
 				t.Errorf("create payload = %#v", payload)
 			}
 			created = true
@@ -181,7 +182,7 @@ func TestGitHubClientReleasePublishingContracts(t *testing.T) {
 	if err != nil || !exists || gotCommit != commit {
 		t.Fatalf("TagCommit() = %q, %t, %v", gotCommit, exists, err)
 	}
-	draft, err := client.CreateRelease(context.Background(), repository, "v1.2.3", commit)
+	draft, err := client.CreateReleaseWithNotes(context.Background(), repository, "v1.2.3", commit, "Changes\n\n- Fix")
 	if err != nil || draft.ID != 77 || !draft.Draft {
 		t.Fatalf("CreateRelease() = %#v, %v", draft, err)
 	}

@@ -112,13 +112,19 @@ func (client *GitHubClient) TagObject(ctx context.Context, repository Repository
 
 // CreateRelease creates an unpublished draft for one immutable tag.
 func (client *GitHubClient) CreateRelease(ctx context.Context, repository Repository, tag, commit string) (Release, error) {
+	return client.CreateReleaseWithNotes(ctx, repository, tag, commit, "")
+}
+
+// CreateReleaseWithNotes includes the release notes in the initial draft.
+func (client *GitHubClient) CreateReleaseWithNotes(ctx context.Context, repository Repository, tag, commit, notes string) (Release, error) {
 	payload := struct {
+		Body       string `json:"body,omitempty"`
 		Tag        string `json:"tag_name"`
 		Target     string `json:"target_commitish"`
 		Name       string `json:"name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
-	}{Tag: tag, Target: commit, Name: tag, Draft: true}
+	}{Tag: tag, Target: commit, Name: tag, Body: notes, Draft: true}
 	var response releaseResponse
 	endpoint := fmt.Sprintf("/repos/%s/%s/releases", url.PathEscape(repository.Owner), url.PathEscape(repository.Name))
 	if err := client.sendJSON(ctx, http.MethodPost, endpoint, payload, http.StatusCreated, &response); err != nil {

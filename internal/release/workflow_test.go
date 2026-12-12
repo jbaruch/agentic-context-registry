@@ -62,6 +62,19 @@ func TestReleaseWorkflowContract(t *testing.T) {
 	if releaseJob.Permissions["contents"] != "write" || releaseJob.Permissions["id-token"] != "write" || releaseJob.Permissions["attestations"] != "write" {
 		t.Fatalf("release permissions = %#v", releaseJob.Permissions)
 	}
+	var publish string
+	for _, step := range releaseJob.Steps {
+		if strings.Contains(step.Run, "go run ./internal/releasetool publish") {
+			publish = step.Run
+			if step.Env["TAG_OBJECT"] != "${{ needs.guard.outputs.tag_object }}" {
+				t.Error("publisher must read notes from the guard-approved tag object")
+			}
+		}
+	}
+	if !strings.Contains(publish, `--tag-object "${TAG_OBJECT}"`) ||
+		!strings.Contains(publish, `gh release view "${GITHUB_REF_NAME}" --json body | jq -e '.body | strings | test("\\S")'`) {
+		t.Error("publisher must use the approved tag and check the published release body")
+	}
 	for _, name := range []string{"guard", "build", "verify", "formula", "brew", "tap"} {
 		permissions := workflow.Jobs[name].Permissions
 		if permissions["contents"] != "read" || len(permissions) != 1 {

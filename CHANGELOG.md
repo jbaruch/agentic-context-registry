@@ -1,5 +1,7 @@
 # Changelog
 
+For ACR 0.7 and later, [GitHub Releases](https://github.com/jbaruch/agentic-context-registry/releases) shows the notes from each release tag’s annotation.
+
 ## 0.6.0 — 2026-11-18
 
 ### Breaking changes

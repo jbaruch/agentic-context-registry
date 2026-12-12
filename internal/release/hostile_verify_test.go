@@ -214,7 +214,7 @@ func TestHostileGuardNeverOverwritesPublishedRelease(t *testing.T) {
 	t.Run("nonDraft", func(t *testing.T) {
 		t.Parallel()
 		remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, exists: true, release: published}
-		_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+		_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 		assertReleaseCode(t, err, CodeReleaseExists)
 		if remote.createCalls != 0 || remote.uploadCalls != 0 || remote.deleteCalls != 0 || remote.publishCalls != 0 {
 			t.Fatalf("Publish() writes = create %d upload %d delete %d publish %d", remote.createCalls, remote.uploadCalls, remote.deleteCalls, remote.publishCalls)
@@ -240,7 +240,7 @@ func TestHostileGuardNeverOverwritesPublishedRelease(t *testing.T) {
 			tagObject: fixtureTagObject, tagExists: true,
 			createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
 		}
-		_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureReleaseAssets(t))
+		_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
 		assertReleaseCode(t, err, CodeReleaseExists)
 		if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.deleteCalls != 0 || remote.publishCalls != 0 {
 			t.Fatalf("Publish() writes = create %d upload %d delete %d publish %d", remote.createCalls, remote.uploadCalls, remote.deleteCalls, remote.publishCalls)

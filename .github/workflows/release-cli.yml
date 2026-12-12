@@ -326,7 +326,7 @@ jobs:
           for asset in release-assets/acr-*.tar.gz release-assets/acr-windows-amd64.zip; do
             gh attestation verify "${asset}" --repo "${GITHUB_REPOSITORY}"
           done
-      - name: Publish the immutable draft
+      - name: Publish the immutable draft with notes from the approved tag
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -344,6 +344,9 @@ jobs:
             echo "Release publisher returned no URL; inspect the draft state before retrying." >&2
             exit 1
           fi
+          gh release view "${GITHUB_REF_NAME}" --json body | jq -e '.body | strings | test("\\S")' > /dev/null || {
+            echo "::warning::Could not confirm release notes on ${url}. Compare the published body with the approved tag annotation." >&2
+          }
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
 
   formula:

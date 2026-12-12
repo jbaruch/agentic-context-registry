@@ -61,7 +61,7 @@ func runGuard(ctx context.Context, args []string, remote release.Remote) (releas
 	if flags.NArg() != 0 || *tag == "" || *commit == "" {
 		return release.GuardResult{}, errors.New("guard requires --tag and --commit with no positional arguments")
 	}
-	tagObjectSHA, err := release.RequireTagReleaseNotes(ctx, *tag, *commit)
+	tagObjectSHA, _, err := release.RequireTagReleaseNotes(ctx, *tag, *commit)
 	if err != nil {
 		return release.GuardResult{}, err
 	}
@@ -148,7 +148,7 @@ func runPublish(ctx context.Context, args []string, remote release.Remote) (rele
 	if err != nil {
 		return release.PublishResult{}, err
 	}
-	localObjectSHA, err := release.RequireTagReleaseNotes(ctx, *tag, *commit)
+	localObjectSHA, notes, err := release.RequireTagReleaseNotes(ctx, *tag, *commit)
 	if err != nil {
 		return release.PublishResult{}, err
 	}
@@ -162,7 +162,7 @@ func runPublish(ctx context.Context, args []string, remote release.Remote) (rele
 	if err != nil {
 		return release.PublishResult{}, err
 	}
-	return release.Publish(ctx, remote, repository, *tag, *commit, *tagObjectSHA, assets)
+	return release.Publish(ctx, remote, repository, *tag, *commit, *tagObjectSHA, notes, assets)
 }
 
 func runFormula(args []string) (struct {
