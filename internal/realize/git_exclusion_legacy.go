@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -159,6 +160,10 @@ func (claim *gitExclusionClaim) guardWorktree(dir string, exclusive bool) error 
 		return nil
 	}
 	if err != nil {
+		// Windows rejects junctions before returning transaction metadata.
+		if link, statErr := os.Lstat(marker); !exclusive && statErr == nil && link.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
 		return err
 	}
 	if !info.IsDir() && !info.Mode().IsRegular() {
@@ -191,7 +196,13 @@ func legacyWorktreeLayout(ctx context.Context, worktree string) (gitLayout, erro
 		return gitLayout{}, err
 	}
 	defer root.Close()
-	return discoverGitLayout(ctx, root)
+	// A publisher and a retiring worktree must resolve the same physical
+	// marker even when the caller selected a different Git repository.
+	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		key, _, _ := strings.Cut(variable, "=")
+		return strings.EqualFold(key, "GIT_DIR") || strings.EqualFold(key, "GIT_WORK_TREE") || strings.EqualFold(key, "GIT_COMMON_DIR")
+	})
+	return discoverGitLayoutWithEnv(ctx, root, env)
 }
 
 func (state gitContext) ownedBlockCovers(content []byte, worktreeID string, patterns []string) (int, bool) {

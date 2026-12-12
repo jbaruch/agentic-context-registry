@@ -223,3 +223,14 @@ func TestLegacyScanChecksNestedMetadataNames(t *testing.T) {
 		})
 	}
 }
+func TestLegacyWorktreeLayoutIgnoresRepositoryOverrides(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	initGit(t, dir)
+	initGit(t, other)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", dir)
+	layout, err := legacyWorktreeLayout(t.Context(), dir)
+	if err != nil || filepath.Base(filepath.Dir(layout.private.Path)) != filepath.Base(dir) {
+		t.Fatalf("private directory = %s, %v", layout.private.Path, err)
+	}
+}
