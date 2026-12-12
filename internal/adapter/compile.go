@@ -320,13 +320,11 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 		}
 		return realize.Intent{}, err
 	}
+	var recoverGenerated bool
 	if exists {
 		ledgerTarget, owned := findLedgerTarget(previous, target)
-		// A file the ledger does not record is still safe to own when it
-		// already holds the bytes this output writes: nothing is replaced.
-		// That is a generated file left behind when the checkout lost its
-		// ledger, such as a pull that removed a tracked registry lock.
-		adoptable := !owned && bytes.Equal(observed.Content, file.Content)
+		recoverGenerated = !owned && namespacedOutput(tagged.descriptor.ID, target, file.Owner)
+		adoptable := recoverGenerated || (!owned && bytes.Equal(observed.Content, file.Content))
 		if !adoptable && (!owned || ledgerTarget.Ownership != realize.OwnershipGenerated) {
 			return realize.Intent{}, &MalformedOutputError{
 				Target: target,
@@ -343,7 +341,7 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 	return realize.Intent{
 		Action: realize.ActionEnsure, Path: target, Content: file.Content,
 		Mode: uint32(tagged.output.Mode.Perm()), Ownership: realize.OwnershipGenerated,
-		Entries: []realize.Entry{entry},
+		Entries: []realize.Entry{entry}, RecoverGenerated: recoverGenerated, ObservedHash: observed.Hash,
 	}, nil
 }
 
@@ -472,6 +470,8 @@ func intentFromCompilation(target string, sharedTarget SharedTarget, compilation
 		intent.Content = compilation.Candidate.Content
 		intent.Mode = uint32(compilation.Candidate.Mode.Perm())
 		intent.Ownership = compilation.Candidate.Ownership
+		intent.RecoverGenerated = sharedTarget.Previous == nil && sharedTarget.Observed != nil &&
+			intent.Ownership == realize.OwnershipGenerated && intent.ManagedIntact && len(intent.PreservedContent) == 0
 	}
 	return intent
 }

@@ -108,10 +108,14 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	if err != nil {
 		return adapter.SharedCompilation{}, err
 	}
-	if len(request.Desired) != 0 && whollyGenerated(request.Target, func(missing adapter.SharedTarget) (adapter.SharedCompilation, error) {
-		return compileConfig(adapter.ConfigCompileRequest{Target: missing, Format: request.Format, Desired: request.Desired})
-	}) {
-		ownership = realize.OwnershipGenerated
+	// With every desired entry bound, apply only replaces proven values.
+	// Compare the entire result to a fresh render: an empty fragment list
+	// alone can miss project constructs such as empty TOML arrays.
+	if request.Target.Previous == nil && request.Target.Observed != nil && len(request.Desired) > 0 && len(previous) == len(request.Desired) {
+		fresh, err := compileConfig(adapter.ConfigCompileRequest{Target: adapter.SharedTarget{Path: request.Target.Path}, Format: request.Format, Desired: request.Desired})
+		if err == nil && fresh.Candidate != nil && bytes.Equal(fresh.Candidate.Content, candidate) {
+			ownership = realize.OwnershipGenerated
+		}
 	}
 	proofFragments := unmanaged
 	if ownership == realize.OwnershipGenerated {
@@ -244,15 +248,9 @@ func parseConfigDocument(format adapter.ConfigFormat, path string, content []byt
 // this run adopts.
 //
 // A ledger entry binds an owner to the exact value ACR wrote, so an owned entry
-// with no match was edited or removed and conflicts. A desired entry without a
-// ledger entry is adopted when exactly one unowned entry sits where the run
-// would write it and already holds the value the run would write. That is the
-// shared config committed from another checkout, where the ledger is local and
-// absent: a fresh clone or linked worktree. A config entry carries no marker
-// naming its owner, so its place and value are the only identity it has, and
-// adopting it changes no byte ACR would not write itself. An entry holding
-// any other value stays unmanaged content: a field in the way conflicts and an
-// array element is kept beside the new one.
+// with no match was edited or removed and conflicts. Unowned values must
+// match exactly unless the target has no ledger and the adapter recognizes
+// its own namespaced command at this location.
 func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigFormat, document configDocument, desired []adapter.ConfigEntry) (map[string]*configLocation, error) {
 	locations := document.locations()
 	var entries []realize.Entry
@@ -293,12 +291,23 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		managedHash := structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw)
 		var matches []*configLocation
 		for _, location := range locations {
-			if !location.managed && ownedEntryMatches(format, location, managedHash) {
+			if location.managed {
+				continue
+			}
+			matched := ownedEntryMatches(format, location, managedHash)
+			if !matched && target.Previous == nil && location.kind == entry.Kind && slices.Equal(location.container, entry.Container) && (entry.Kind == adapter.ConfigElement || entry.Key == location.key) {
+				value := location.raw
+				if compact, changed := compactJSON(format, value); changed {
+					value = compact
+				}
+				matched = adapter.MatchesHookSignature(entry, raw, value)
+			}
+			if matched {
 				matches = append(matches, location)
 			}
 		}
 		if len(matches) > 1 {
-			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("%d existing entries equal the entry ACR would write for %s; keep one", len(matches), entry.Owner.ArtifactID))
+			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("%d existing entries match the entry ACR would write for %s; keep one", len(matches), entry.Owner.ArtifactID))
 		}
 		if len(matches) == 1 {
 			matches[0].managed = true

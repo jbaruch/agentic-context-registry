@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -440,5 +441,33 @@ func TestSkillsSHNativeFilename(t *testing.T) {
 	}
 	if _, err := NativeArtifactName("skills-sh:acme/repo", "show-me"); err == nil {
 		t.Fatal("unselected skill got a native path")
+	}
+}
+
+func TestHookSignatureRejectsForeignContent(t *testing.T) {
+	owner := OwnerRef{Source: "github:example/pkg", ArtifactID: "start", Kind: ArtifactHook, SourcePath: "hooks/start.sh", Event: manifest.HookSessionStart}
+	entry := ConfigEntry{AdapterID: "cursor", Owner: owner}
+	const target = ".cursor/hooks/acr__example__pkg__start/start.sh"
+	encode := func(command string) []byte {
+		t.Helper()
+		value, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	command := TranslatedHookCommand(".cursor/hooks/acr-hook.py", "cursor", owner.Event, target, []string{"original"})
+	current := encode(command)
+	for _, edited := range []string{
+		"echo " + target,
+		strings.Replace(command, " original", "; echo project", 1),
+		strings.Replace(command, " original", " $(project)", 1),
+		strings.ReplaceAll(command, target, ".cursor/hooks/acr__example__pkg__start/../project.sh"),
+		strings.ReplaceAll(command, target, ".cursor/hooks/acr__example__other__start/start.sh"),
+		command + "\necho project",
+	} {
+		if MatchesHookSignature(entry, current, encode(edited)) {
+			t.Errorf("adopted edited command %q", edited)
+		}
 	}
 }

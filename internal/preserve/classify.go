@@ -1,7 +1,6 @@
 package preserve
 
 import (
-	"bytes"
 	"fmt"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -50,17 +49,4 @@ func nonEmptyFragments(fragments [][]byte) bool {
 		}
 	}
 	return false
-}
-
-// whollyGenerated reports whether an existing target with no ledger holds
-// exactly what ACR renders for the same contributions into a missing file.
-// That is a generated file whose ledger was lost, so it is generated-only, not
-// shared. The comparison is against a full render because the unmanaged
-// fragments of a preservation proof need not list every unowned construct.
-func whollyGenerated(target adapter.SharedTarget, render func(adapter.SharedTarget) (adapter.SharedCompilation, error)) bool {
-	if target.Previous != nil || target.Observed == nil {
-		return false
-	}
-	fresh, err := render(adapter.SharedTarget{Path: target.Path})
-	return err == nil && fresh.Candidate != nil && bytes.Equal(fresh.Candidate.Content, target.Observed.Content)
 }

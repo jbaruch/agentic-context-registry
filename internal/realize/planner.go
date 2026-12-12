@@ -213,10 +213,9 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 			mode = uint32(snapshot.mode.Perm())
 		}
 	}
-	// An unowned file that already holds exactly a generated-only output is a
-	// generated file whose ledger was lost, such as by a pull that removed a
-	// tracked registry lock. Owning it replaces nothing, so it is adopted.
-	adopted := !owned && snapshot.exists && intent.Ownership == OwnershipGenerated && snapshot.hash == contentHash(intent.Content)
+	// The coordinator constructs shared skill paths directly. Other proofs
+	// are bound to the exact snapshot the compiler inspected.
+	recoverable := intent.RecoverGenerated && (intent.Owner == OwnerCoordinator || intent.ObservedHash == snapshot.hash)
 	next := Target{
 		Path: intent.Path, Owner: intent.Owner, Mode: mode, Ownership: intent.Ownership,
 		OutputHash: contentHash(intent.Content), Entries: append([]Entry(nil), intent.Entries...),
@@ -246,10 +245,10 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		return
 	}
 
-	if adopted {
+	if !owned && next.Ownership == OwnershipGenerated && (snapshot.hash == next.OutputHash || recoverable) {
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, next)
-		if uint32(snapshot.mode.Perm()) != next.Mode {
-			plan.Operations = append(plan.Operations, mutation(OperationUpdate, previous, false, snapshot, next, intent.Content, "restore the mode of an adopted generated output"))
+		if snapshot.hash != next.OutputHash || uint32(snapshot.mode.Perm()) != next.Mode {
+			plan.Operations = append(plan.Operations, mutation(OperationUpdate, previous, false, snapshot, next, intent.Content, "restore an adopted generated output"))
 		}
 		return
 	}
