@@ -50,29 +50,28 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	// State the command cannot load is the command's to refuse.
 	before, _ := dependency.LoadState(invocation.ProjectDirectory)
-	result, err := application.inner.Execute(ctx, invocation)
-	if err != nil {
-		return result, err
-	}
+	result, commandErr := application.inner.Execute(ctx, invocation)
 	after, err := dependency.LoadState(invocation.ProjectDirectory)
 	if err != nil {
+		if commandErr != nil {
+			return result, commandErr
+		}
 		return result, applyError(err)
 	}
 	policy := after.Project.Freshness
-	// A command that changed nothing still applies the rule when the stored
-	// policy and the block disagree, which is how a retry after a failed
-	// first install, or a project that predates the rule, converges.
+	// A command that fails after storing a policy, such as a first install
+	// that cannot resolve its dependency, still leaves that policy stored, so
+	// its rule is applied and the command's own error is kept.
 	if policy == "" || invocation.Command != cli.CommandInit &&
-		before.Project.Freshness == policy && before.Project.TrackRealized == after.Project.TrackRealized &&
-		blockAgrees(invocation.ProjectDirectory, ignores(after.Project)) {
-		return result, nil
+		before.Project.Freshness == policy && before.Project.TrackRealized == after.Project.TrackRealized {
+		return result, commandErr
 	}
 	notices, err := Apply(ctx, invocation.ProjectDirectory)
 	result.Notices = append(result.Notices, notices...)
 	if err != nil {
-		return result, applyError(err)
+		err = applyError(err)
 	}
-	return result, nil
+	return result, errors.Join(commandErr, err)
 }
 
 func applyError(err error) error {
@@ -121,7 +120,7 @@ func write(projectDirectory string) (project dependency.Project, err error) {
 	if blockAgrees(projectDirectory, ignores(state.Project)) {
 		return state.Project, nil
 	}
-	root, release, err := realize.ClaimSetupMutation(projectDirectory, true)
+	root, release, err := realize.ClaimSetupMutation(projectDirectory, false)
 	if err != nil {
 		return project, err
 	}
