@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -58,11 +59,15 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return result, applyError(err)
 	}
 	policy := after.Project.Freshness
+	// A command that changed nothing still applies the rule when the stored
+	// policy and the block disagree, which is how a retry after a failed
+	// first install, or a project that predates the rule, converges.
 	if policy == "" || invocation.Command != cli.CommandInit &&
-		before.Project.Freshness == policy && before.Project.TrackRealized == after.Project.TrackRealized {
+		before.Project.Freshness == policy && before.Project.TrackRealized == after.Project.TrackRealized &&
+		blockAgrees(invocation.ProjectDirectory, ignores(after.Project)) {
 		return result, nil
 	}
-	notices, err := Apply(ctx, invocation.ProjectDirectory, after.Project)
+	notices, err := Apply(ctx, invocation.ProjectDirectory)
 	result.Notices = append(result.Notices, notices...)
 	if err != nil {
 		return result, applyError(err)
@@ -74,41 +79,75 @@ func applyError(err error) error {
 	return fmt.Errorf("the command completed, but ACR could not apply the lockfile ignore rule: %w; resolve that and run 'acr init' to apply it", err)
 }
 
-// Apply writes the lock decision for project into .agents/.gitignore and
-// reports Git state that contradicts it. Tracked realization commits the lock
-// under every policy, because the lock carries the hash acr verify checks.
-func Apply(ctx context.Context, projectDirectory string, project dependency.Project) ([]cli.Notice, error) {
-	ignore := project.Freshness == string(freshness.PolicyInstall) && !project.TrackRealized
-	if err := write(projectDirectory, ignore); err != nil {
+func ignores(project dependency.Project) bool {
+	return project.Freshness == string(freshness.PolicyInstall) && !project.TrackRealized
+}
+
+// blockAgrees reports whether the shared file already states the decision.
+// It reads without a claim, so it can only skip a write, never make one.
+func blockAgrees(projectDirectory string, ignore bool) bool {
+	content, err := os.ReadFile(filepath.Join(projectDirectory, filepath.FromSlash(IgnorePath)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	after, err := Rewrite(content, ignore)
+	return err == nil && bytes.Equal(content, after)
+}
+
+// Apply writes the lock decision for the stored project policy into
+// .agents/.gitignore and reports Git state that contradicts it. Tracked
+// realization commits the lock under every policy, because the lock carries
+// the hash acr verify checks.
+func Apply(ctx context.Context, projectDirectory string) ([]cli.Notice, error) {
+	project, err := write(projectDirectory)
+	if err != nil || project.Freshness == "" {
 		return nil, err
 	}
-	return conflicts(ctx, projectDirectory, project.Freshness, ignore)
+	return conflicts(ctx, projectDirectory, project.Freshness, ignores(project))
 }
 
 // write takes the setup claim that also covers this file, so it never
 // overwrites an ignore file an interrupted realization still has to restore,
-// and never recovers that realization as a side effect.
-func write(projectDirectory string, ignore bool) (err error) {
-	project, release, err := realize.ClaimSetupMutation(projectDirectory, true)
+// and never recovers that realization as a side effect. It decides from the
+// policy as stored under that claim, because a concurrent init may have
+// changed it since the command finished. A file that already states the
+// decision is left alone without a claim, so an unchanged init still works
+// beside a pending recovery.
+func write(projectDirectory string) (project dependency.Project, err error) {
+	state, err := dependency.LoadState(projectDirectory)
 	if err != nil {
-		return err
+		return project, err
+	}
+	if blockAgrees(projectDirectory, ignores(state.Project)) {
+		return state.Project, nil
+	}
+	root, release, err := realize.ClaimSetupMutation(projectDirectory, true)
+	if err != nil {
+		return project, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	before, exists, err := realize.ReadRootStateFile(project, IgnorePath)
-	if err != nil {
-		return err
+	if state, err = dependency.LoadState(projectDirectory); err != nil {
+		return project, err
 	}
-	after, err := Rewrite(before.BeforeContent, ignore)
+	project = state.Project
+	if project.Freshness == "" {
+		return project, nil
+	}
+	before, exists, err := realize.ReadRootStateFile(root, IgnorePath)
+	if err != nil {
+		return project, err
+	}
+	after, err := Rewrite(before.BeforeContent, ignores(project))
 	if err != nil || bytes.Equal(before.BeforeContent, after) {
-		return err
+		return project, err
 	}
 	mode := os.FileMode(0o644)
 	if exists {
 		mode = os.FileMode(before.BeforeMode)
-	} else if err := project.Mkdir(path.Dir(IgnorePath), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return realize.WrapProjectAccessError("create "+path.Dir(IgnorePath), err)
+	} else if err := root.Mkdir(path.Dir(IgnorePath), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return project, realize.WrapProjectAccessError("create "+path.Dir(IgnorePath), err)
 	}
-	return realize.WriteSetupFile(project, IgnorePath, after, mode)
+	return project, realize.WriteSetupFile(root, IgnorePath, after, mode)
 }
 
 // conflicts compares the decision with what Git will actually do. ACR owns
@@ -128,7 +167,7 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 	}
 	if !ignore {
 		if !lock.ignores {
-			return nil, nil
+			return sharedFileNotice(ctx, projectDirectory, false)
 		}
 		// Git never looks inside an excluded directory, so neither ACR's
 		// negation nor one of the user's own can re-include the lock there.
@@ -138,8 +177,8 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 		}
 		if directory.ignores {
 			return []cli.Notice{{Code: CodeConflict, Message: fmt.Sprintf(
-				"%s excludes the whole %s directory, and Git cannot re-include a file whose parent directory is excluded, so %s stays ignored although it is this project's reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: narrow it so it no longer matches the directory, for example to '%s/*' followed by '!%s', then run 'acr init'.",
-				directory.location, path.Dir(dependency.LockFilename), dependency.LockFilename, policy, path.Dir(dependency.LockFilename), dependency.LockFilename)}}, nil
+				"%s excludes the whole %s directory, and Git cannot re-include a file whose parent directory is excluded, so %s stays ignored although it is this project's reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: narrow it so it no longer matches the directory, for example to '%s/*' followed by '!%s' and '!%s', then run 'acr init'.",
+				directory.location, path.Dir(dependency.LockFilename), dependency.LockFilename, policy, path.Dir(dependency.LockFilename), dependency.LockFilename, IgnorePath)}}, nil
 		}
 		return []cli.Notice{{Code: CodeConflict, Message: fmt.Sprintf(
 			"%s ignores %s, but this project's lock is the reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: remove it, then run 'acr init'.",
@@ -161,17 +200,52 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 			dependency.LockFilename, dependency.LockFilename)})
 	}
 	if !tracked[IgnorePath] {
-		shared, err := decidingRule(ctx, projectDirectory, IgnorePath)
+		// A lock a broader rule already ignores needs no block to stay out of
+		// commits in other clones. The probe is a sibling the block never names.
+		probe, err := decidingRule(ctx, projectDirectory, path.Join(path.Dir(dependency.LockFilename), ".acr-lock-policy-probe"))
 		if err != nil {
 			return nil, err
 		}
-		if shared.ignores {
-			notices = append(notices, cli.Notice{Code: CodeConflict, Message: fmt.Sprintf(
-				"%s ignores %s, so the rule that keeps %s out of commits cannot reach other clones. ACR did not edit that rule: un-ignore %s and commit it.",
-				shared.location, IgnorePath, dependency.LockFilename, IgnorePath)})
+		if !probe.ignores || probe.location == "" || negatesLock(projectDirectory, probe.location) {
+			shared, err := sharedFileNotice(ctx, projectDirectory, true)
+			return append(notices, shared...), err
 		}
 	}
 	return notices, nil
+}
+
+// negatesLock reports whether the file holding a rule, named as
+// "<file>:<line>", also has a line that un-ignores the lock. That line would
+// make the lock committable in other clones, and only ACR's block, which has
+// to reach them, then keeps it out. An unreadable file counts as one.
+func negatesLock(projectDirectory, location string) bool {
+	name, _, _ := strings.Cut(location, ":")
+	content, err := os.ReadFile(filepath.Join(projectDirectory, filepath.FromSlash(name)))
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(content), "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "!") && strings.Contains(line, path.Base(dependency.LockFilename)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedFileNotice reports a rule that ignores the shared file the block
+// lives in: the block then never reaches another clone.
+func sharedFileNotice(ctx context.Context, projectDirectory string, ignore bool) ([]cli.Notice, error) {
+	shared, err := decidingRule(ctx, projectDirectory, IgnorePath)
+	if err != nil || !shared.ignores {
+		return nil, err
+	}
+	effect := "keeps " + dependency.LockFilename + " committable"
+	if ignore {
+		effect = "keeps " + dependency.LockFilename + " out of commits"
+	}
+	return []cli.Notice{{Code: CodeConflict, Message: fmt.Sprintf(
+		"%s ignores %s, so the rule that %s cannot reach other clones. ACR did not edit that rule: un-ignore %s and commit it.",
+		shared.location, IgnorePath, effect, IgnorePath)}}, nil
 }
 
 type rule struct {
