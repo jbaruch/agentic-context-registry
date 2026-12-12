@@ -27,6 +27,16 @@ func TestWindowsNativeCodexProjectRoundTrip(t *testing.T) {
 		return
 	}
 	remote, source, _, _, _ := windowsProjectPackages(t)
+	t.Run("install realizes", func(t *testing.T) {
+		root := windowsProjectCheckout(t, "codex")
+		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0")
+		if rendered, err := os.ReadFile(filepath.Join(root, "AGENTS.md")); err != nil || !bytes.Contains(rendered, []byte("Windows fixture rule.")) {
+			t.Fatalf("install did not realize the package: %q, %v", rendered, err)
+		}
+		before := snapshotProjectTree(t, root)
+		runWindowsProject(t, root, remote, 0, "check")
+		assertTreeUnchanged(t, before, root, "check after a realizing install")
+	})
 	t.Run("interrupted state recovery", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
 		runWindowsProject(t, root, remote, 0, "install", source+"@v1.0.0", "--lock-only")
