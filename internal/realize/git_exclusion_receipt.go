@@ -68,7 +68,8 @@ func (state gitContext) planExcludeRewrite(ctx context.Context, project, root *o
 		separator = provenGitSeparator(receipt.content, before.content, before.hash, before.generation)
 	}
 	after, next, note, err := state.rewriteExclude(before.content, targets, separator)
-	if err == nil && note != nil && retirement != nil && retirement.root != nil {
+	if err == nil && note != nil && retirement != nil && retirement.root != nil &&
+		(!retirement.probeOnly || bytes.Equal(before.content, after)) {
 		var retired bool
 		after, next, retired, err = state.retireLegacyExclude(ctx, project, retirement, after, next)
 		if retired {

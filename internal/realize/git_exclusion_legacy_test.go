@@ -56,3 +56,27 @@ func TestLegacyRetirementRechecksWorktreesBeforeWrite(t *testing.T) {
 		t.Fatalf("expected retirement rollback after registration change, got %v, exclude %q", err, readFile(t, dir, gitExcludePath))
 	}
 }
+
+func TestLegacyRetirementProbeDefersOwnedEdit(t *testing.T) {
+	dir := t.TempDir()
+	initGit(t, dir)
+	writeFile(t, dir, gitExcludePath, legacyGenerated)
+	project, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer project.Close()
+	state, err := inspectGit(t.Context(), project, gitIndexOperation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := gitExclusionClaim{probeOnly: true}
+	if err := probe.acquire(t.Context(), project, state.layout, ""); err != nil {
+		t.Fatal(err)
+	}
+	defer probe.close()
+	_, after, _, _, err := state.planExcludeRewrite(t.Context(), project, probe.root, gitExcludeName, []string{"generated.txt"}, &probe)
+	if err != nil || !strings.Contains(string(after), legacyGenerated) || !strings.Contains(string(after), worktreeExcludeBegin) {
+		t.Fatalf("probe should propose only the owned edit: %q, %v", after, err)
+	}
+}
