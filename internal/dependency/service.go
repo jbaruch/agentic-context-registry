@@ -302,7 +302,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
-// Reconcile refreshes latest declarations without accepting new Tessl snapshots.
+// Reconcile refreshes latest declarations and reuses existing Tessl snapshots.
 func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool) (ChangeResult, error) {
 	return service.reconcile(ctx, root, dryRun, nil)
 }
@@ -676,11 +676,15 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 		refreshRequested := refresh[declaration.Source]
 		tesslInstall := tessl && selection.installSource == declaration.Source && !selection.ifMissing
 		if tessl && !tesslInstall && !(selection.allowTesslUpdates && refreshRequested) {
-			if existing := lockFor(state, declaration.Source); existing != nil && existing.Requested == declaration.Requested {
+			existing := lockFor(state, declaration.Source)
+			if existing != nil && existing.Requested == declaration.Requested {
 				locks = append(locks, *existing)
 				continue
 			}
-			return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+			if existing != nil || selection.installSource != "" || selection.allowTesslUpdates ||
+				declaration.Requested != "latest" || state.Project.Freshness != string(cli.FreshnessInstall) {
+				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+			}
 		}
 		if declaration.Requested == RequestedLocal {
 			sourceRoot, err := authorizeLocal(root, declaration)

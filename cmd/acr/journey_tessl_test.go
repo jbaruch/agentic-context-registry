@@ -576,3 +576,37 @@ func TestCLITesslLatestRefusesIncompleteVersionListings(t *testing.T) {
 		t.Fatalf("explicit update did not establish the first tracked lock: %+v", row)
 	}
 }
+
+func TestCLITesslLatestFreshClone(t *testing.T) {
+	const manifest = "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n"
+	for _, args := range [][]string{{"install"}, {"freshness", "run"}, {"update"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			registry.pages[""] = tesslStablePage("1.2.3")
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, manifest+"freshness: install\n", 0o644)
+			project.run(0, args...)
+			row := npmJourneyLock(t, project, tesslFixtureSource)
+			if row.Requested != "latest" || row.PackageVersion != "1.2.3" || row.ContentHash == "" {
+				t.Fatalf("missing observed snapshot: %+v", row)
+			}
+			registry.pages[""] = tesslStablePage("2.0.0")
+			project.run(0, "install")
+			if got := npmJourneyLock(t, project, tesslFixtureSource); got.ContentHash != row.ContentHash || got.PackageVersion != row.PackageVersion {
+				t.Fatalf("bare install replaced the local snapshot: %+v", got)
+			}
+		})
+	}
+	for _, policy := range []string{"freshness: outdated\n", ""} {
+		t.Run("reviewed "+strings.TrimSpace(policy), func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, manifest+policy, 0o644)
+			before := project.snapshot()
+			if got := project.run(cli.ExitOperational, "install").output(); !strings.Contains(got, "has no content pin") || len(registry.calls) != 0 {
+				t.Fatalf("expected a missing pin refusal before registry access: %s, %v", got, registry.calls)
+			}
+			project.assertUnchanged(before, "missing reviewed Tessl pin")
+		})
+	}
+}
