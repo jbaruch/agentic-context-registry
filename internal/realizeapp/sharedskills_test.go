@@ -1150,8 +1150,9 @@ func TestSkillRemovalPreservesBytecodeInEnclosingGitRoot(t *testing.T) {
 }
 
 func TestUninstallLockOnlySharedSkill(t *testing.T) {
-	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, true, firstSource)
+	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, true, firstSource, secondSource)
 	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: first\ndescription: Help with testing\n---\n# First\n"), 0644)
+	writeFixture(t, filepath.Join(loader.packages[secondSource].root, "skills/skill1/SKILL.md"), []byte("---\nname: second\ndescription: Help with testing\n---\n# Second\n"), 0644)
 	initRepository(t, root)
 	state, err := dependency.LoadState(root)
 	if err != nil {
@@ -1182,6 +1183,7 @@ func TestUninstallLockOnlySharedSkill(t *testing.T) {
 	if _, stderr, exit := runCLI(t, app, "realize", "--agent", "antigravity", "--project", root); exit != 0 {
 		t.Fatal(stderr)
 	}
+	readProjectFile(t, root, ".agents/skills/acr__example__second__skill1/SKILL.md")
 	if _, err := os.Stat(filepath.Join(root, skill)); !os.IsNotExist(err) {
 		t.Fatalf("shared skill after cleanup: %v", err)
 	}

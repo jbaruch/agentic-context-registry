@@ -605,7 +605,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity); err != nil {
+		// Coordinator-only cleanup already has ownership for surviving skills.
+		sharedOnly := len(state.Project.Agents) == 0 && len(agentIDs) == 1 && len(committed.Targets) > 0 && !slices.ContainsFunc(committed.Targets, func(target realize.Target) bool {
+			return target.Owner != realize.OwnerCoordinator
+		})
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, selectedAntigravity, selectedAntigravity && !configuredAntigravity && !sharedOnly); err != nil {
 			return Result{}, err
 		}
 	}
