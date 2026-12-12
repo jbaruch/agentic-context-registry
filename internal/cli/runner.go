@@ -16,6 +16,8 @@ import (
 // Build is the CLI-facing alias for the resolved executable identity.
 type Build = buildinfo.Build
 
+const developmentBuildCode = "development_build"
+
 // Runner parses commands, invokes the application boundary, and renders output.
 type Runner struct {
 	stdout io.Writer
@@ -76,15 +78,21 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	var notices []Notice
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
+	if reportsDevelopmentBuild(command) && r.build.IsDevelopment() {
+		result.Notices = append(result.Notices, Notice{
+			Code:    developmentBuildCode,
+			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
+		})
+	}
 	if err != nil {
 		if invocation.Output != OutputJSON {
-			if r.renderNotices(result.Notices) != ExitSuccess {
+			if r.renderNotices(result.Notices, invocation.Output) != ExitSuccess {
 				return ExitOperational
 			}
 		}
 		return r.renderApplicationError(string(command), invocation.Output == OutputJSON, result, installSourceError(invocation, err))
 	}
-	if r.renderNotices(result.Notices) != ExitSuccess {
+	if r.renderNotices(result.Notices, invocation.Output) != ExitSuccess {
 		return ExitOperational
 	}
 	exitCode := result.ExitCode
@@ -103,6 +111,15 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 	return exitCode
+}
+
+func reportsDevelopmentBuild(command Command) bool {
+	switch command {
+	case CommandInit, CommandInstall, CommandUpdate, CommandUninstall, CommandRealize, CommandMigrate:
+		return true
+	default:
+		return false
+	}
 }
 
 type noticeContextKey struct{}
@@ -250,8 +267,11 @@ func (envelope noticesEnvelope) MarshalJSON() ([]byte, error) {
 	}{Value: envelope.Value, Notices: envelope.Notices})
 }
 
-func (r *Runner) renderNotices(notices []Notice) int {
+func (r *Runner) renderNotices(notices []Notice, output OutputFormat) int {
 	for _, notice := range notices {
+		if output == OutputJSON && notice.Code == developmentBuildCode {
+			continue
+		}
 		if _, err := writeAll(r.stderr, []byte(notice.Code+": "+notice.Message+"\n")); err != nil {
 			return ExitOperational
 		}
