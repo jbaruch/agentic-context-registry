@@ -306,7 +306,12 @@ func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
 	return lockWindowsClaimFileMode(root, name, true)
 }
 
-func lockLegacyExclusionDirectory(root *os.Root, exclusive bool) (*os.File, error) {
+func lockLegacyMarker(marker string, exclusive bool) (*os.File, error) {
+	root, err := os.OpenRoot(marker)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	return lockWindowsClaimFileMode(root, "acr-legacy-exclusion-lock", exclusive)
 }
 

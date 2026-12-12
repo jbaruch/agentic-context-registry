@@ -76,8 +76,8 @@ func lockExclusionDirectory(_ *os.Root, dir *os.File) (*os.File, error) {
 	return nil, setTransactionLock(dir.Fd(), true)
 }
 
-func lockLegacyExclusionDirectory(root *os.Root, exclusive bool) (*os.File, error) {
-	dir, err := root.Open(".")
+func lockLegacyMarker(marker string, exclusive bool) (*os.File, error) {
+	dir, err := os.OpenFile(marker, os.O_RDONLY|noFollowFlags, 0)
 	if err != nil {
 		return nil, err
 	}

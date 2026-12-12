@@ -54,7 +54,7 @@ type gitExclusionReceiptEdit struct {
 	RollbackHash string `json:"rollbackHash,omitempty"`
 }
 
-func (state gitContext) planExcludeRewrite(ctx context.Context, project, root *os.Root, target string, targets []string, retirement *gitExclusionClaim) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
+func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, target string, targets []string, retirement *gitExclusionClaim) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
 	before, err := snapshotFile(root, target)
 	if err != nil {
 		return fileSnapshot{}, nil, nil, nil, gitMetadata("read the Git exclusion file", gitExclude, "", err)
@@ -71,7 +71,7 @@ func (state gitContext) planExcludeRewrite(ctx context.Context, project, root *o
 	if err == nil && note != nil && retirement != nil && retirement.root != nil &&
 		(!retirement.probeOnly || bytes.Equal(before.content, after)) {
 		var retired bool
-		after, next, retired, err = state.retireLegacyExclude(ctx, project, retirement, after, next)
+		after, next, retired, err = state.retireLegacyExclude(ctx, retirement, after, next)
 		if retired {
 			note = nil
 		}

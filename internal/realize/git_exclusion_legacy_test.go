@@ -14,20 +14,21 @@ const legacyGenerated = excludeBegin + "\n/generated.txt\n" + excludeEnd + "\n"
 func TestLegacyRetirementBlocksSelectedInstall(t *testing.T) {
 	dir := t.TempDir()
 	initGit(t, dir)
-	project, err := os.OpenRoot(dir)
+	var claim gitExclusionClaim
+	if err := claim.guardWorktree(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	defer claim.close()
+	nested := filepath.Join(dir, "nested")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CEILING_DIRECTORIES", dir)
+	project, err := os.OpenRoot(nested)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer project.Close()
-	layout, err := discoverGitLayout(t.Context(), project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock, err := lockLegacyExclusion(project, layout, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
 	err = CommitSelectedInstall(t.Context(), project, false, selectedInstallTestEdits(t, project))
 	var busy *TransactionBusyError
 	if !errors.As(err, &busy) || busy.Path != legacyExclusionClaimLabel {
@@ -75,7 +76,7 @@ func TestLegacyRetirementProbeDefersOwnedEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer probe.close()
-	_, after, _, _, err := state.planExcludeRewrite(t.Context(), project, probe.root, gitExcludeName, []string{"generated.txt"}, &probe)
+	_, after, _, _, err := state.planExcludeRewrite(t.Context(), probe.root, gitExcludeName, []string{"generated.txt"}, &probe)
 	if err != nil || !strings.Contains(string(after), legacyGenerated) || !strings.Contains(string(after), worktreeExcludeBegin) {
 		t.Fatalf("probe should propose only the owned edit: %q, %v", after, err)
 	}
