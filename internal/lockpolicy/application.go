@@ -66,7 +66,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if policy == "" || !stored && (invocation.Command != cli.CommandInit || commandErr != nil) {
 		return result, commandErr
 	}
-	notices, err := Apply(ctx, invocation.ProjectDirectory)
+	notices, err := apply(ctx, invocation.ProjectDirectory, after.Project)
 	result.Notices = append(result.Notices, notices...)
 	if err == nil {
 		return result, commandErr
@@ -96,14 +96,13 @@ func blockAgrees(projectDirectory string, ignore bool) bool {
 	return err == nil && bytes.Equal(before.Content, after)
 }
 
-// Apply writes the lock decision for the stored project policy into
-// .agents/.gitignore and reports Git state that contradicts it. Tracked
-// realization commits the lock under every policy, because the lock carries
-// the hash acr verify checks.
-func Apply(ctx context.Context, projectDirectory string) ([]cli.Notice, error) {
-	project, err := write(projectDirectory)
-	if err != nil || project.Freshness == "" {
-		return nil, err
+func apply(ctx context.Context, projectDirectory string, project dependency.Project) ([]cli.Notice, error) {
+	if !blockAgrees(projectDirectory, ignores(project)) {
+		var err error
+		project, err = write(projectDirectory)
+		if err != nil || project.Freshness == "" {
+			return nil, err
+		}
 	}
 	return conflicts(ctx, projectDirectory, project.Freshness, ignores(project))
 }
@@ -117,22 +116,20 @@ func Apply(ctx context.Context, projectDirectory string) ([]cli.Notice, error) {
 // decision is left alone without a claim, so an unchanged init still works
 // beside a pending recovery.
 func write(projectDirectory string) (project dependency.Project, err error) {
-	state, err := dependency.LoadState(projectDirectory)
-	if err != nil {
-		return project, err
-	}
-	if blockAgrees(projectDirectory, ignores(state.Project)) {
-		return state.Project, nil
-	}
 	root, release, err := realize.ClaimSetupMutation(projectDirectory, false, IgnorePath)
 	if err != nil {
 		return project, err
 	}
 	defer func() { err = errors.Join(err, release()) }()
-	if state, err = dependency.LoadState(projectDirectory); err != nil {
+	return writeClaimed(root)
+}
+
+func writeClaimed(root *os.Root) (dependency.Project, error) {
+	state, _, err := dependency.LoadRootStateFiles(root)
+	project := state.Project
+	if err != nil {
 		return project, err
 	}
-	project = state.Project
 	if project.Freshness == "" {
 		return project, nil
 	}
