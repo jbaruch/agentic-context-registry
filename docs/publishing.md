@@ -111,7 +111,7 @@ git tag -a v0.7.0 -m 'acr v0.7.0' -m 'Record the changes users need to know.'
 git show --no-patch v0.7.0
 ```
 
-The CLI release guard reads the notes from the fetched tag and returns `release_notes_missing` for a lightweight tag or an empty annotation body. The tag itself records the notes, so release PRs need no `CHANGELOG.md` edit. Earlier tags retain the release workflow from their tagged source.
+The CLI release guard reads the notes from the fetched tag and returns `release_notes_missing` for a lightweight tag or an empty annotation body. The publisher uses the annotation body without the subject or signature as the release description on [GitHub Releases](https://github.com/jbaruch/agentic-context-registry/releases). Release PRs need no `CHANGELOG.md` edit. Earlier tags retain the release workflow from their tagged source.
 
 The CLI guard returns `tag_commit_mismatch` if the tag is missing from the local checkout, Git cannot read it, or Git returns unexpected annotation data. An annotated tag with release notes also gets this error if it resolves to a non-commit object or to a commit that differs from the workflow commit.
 
