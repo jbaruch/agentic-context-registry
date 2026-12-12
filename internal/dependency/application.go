@@ -76,7 +76,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 		// Local installs and transactional first installs already persisted their freshness.
 		if runtime.GOOS != "windows" && !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
-			if err := persistFreshness(invocation); err != nil {
+			if err := result.persistFreshness(invocation); err != nil {
 				return cli.Result{}, dependencyError(err)
 			}
 		}
@@ -145,11 +145,12 @@ func (result *ChangeResult) previewSetup(invocation cli.Invocation) {
 		}
 	}
 	if policy, persist := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit); persist {
+		result.Changed = result.Changed || project.Freshness != string(policy)
 		project.Freshness = string(policy)
 	}
 }
 
-func persistFreshness(invocation cli.Invocation) error {
+func (result *ChangeResult) persistFreshness(invocation cli.Invocation) error {
 	project, err := openStateRoot(invocation.ProjectDirectory)
 	if err != nil {
 		return err
@@ -164,12 +165,16 @@ func persistFreshness(invocation cli.Invocation) error {
 		string(invocation.Freshness),
 		invocation.FreshnessExplicit,
 	)
-	if !persist {
+	if !persist || state.Project.Freshness == string(policy) {
 		return nil
 	}
 	state.Project.Freshness = string(policy)
-	_, err = WriteRootStateFrom(project, before, state)
-	return err
+	if _, err := WriteRootStateFrom(project, before, state); err != nil {
+		return err
+	}
+	result.Changed = true
+	result.proposed = &state
+	return nil
 }
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {

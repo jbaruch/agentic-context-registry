@@ -241,14 +241,15 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 	occupied := nativeSkillDirectory(".claude", alpha.fullName, "advocate") + "/SKILL.md"
 	reverify2Put(t, project.root, occupied, "# Written by the operator\n", 0o644)
 
+	pin := alpha.source + "@" + alpha.commit
 	before := project.snapshot()
-	preview := project.run(4, "install", alpha.source, "--non-interactive", "--dry-run", "--json")
+	preview := project.run(4, "install", pin, "--non-interactive", "--dry-run", "--json")
 	if failure := journeyError(t, preview.stderr); failure["code"] != "realization_conflict" || !strings.Contains(failure["message"].(string), "nothing was written") {
 		t.Fatalf("install --dry-run over an occupied target = %q", preview.stderr)
 	}
 	project.assertUnchanged(before, "a refused install preview")
 
-	refused := project.run(4, "install", alpha.source, "--non-interactive", "--json")
+	refused := project.run(4, "install", pin, "--non-interactive", "--json")
 	failure := journeyError(t, refused.stderr)
 	message, _ := failure["message"].(string)
 	if failure["code"] != "realization_conflict" || !strings.Contains(message, "agents.yaml and .agents/registry.lock were written") || !strings.Contains(message, "run 'acr realize'") {
@@ -261,6 +262,24 @@ func journeyInstallRealizationFailure(t *testing.T) int {
 		t.Fatal("the resolved lock row was not kept after realization failed")
 	}
 	assertProjectFile(t, project, occupied, "# Written by the operator\n", 0o644)
+
+	// The same pin still writes state when only freshness changes.
+	before = project.snapshot()
+	dry := project.run(4, "install", pin, "--freshness", "outdated", "--dry-run", "--json")
+	if journeyEnvelope(t, dry.stderr)["result"].(map[string]any)["changed"] != true {
+		t.Errorf("missing prospective freshness change: %s", dry.stderr)
+	}
+	project.assertUnchanged(before, "freshness-only preview")
+	changed := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	if journeyEnvelope(t, changed.stderr)["result"].(map[string]any)["changed"] != true ||
+		!strings.Contains(changed.stderr, "agents.yaml and .agents/registry.lock were written") ||
+		loadJourneyState(t, project).Project.Freshness != "outdated" {
+		t.Fatalf("missing committed freshness change: %s", changed.stderr)
+	}
+	repeated := project.run(4, "install", pin, "--freshness", "outdated", "--json")
+	if journeyEnvelope(t, repeated.stderr)["result"].(map[string]any)["changed"] != false || !strings.Contains(repeated.stderr, "already current") {
+		t.Fatalf("unchanged freshness reported a write: %s", repeated.stderr)
+	}
 
 	if err := os.Remove(project.path(occupied)); err != nil {
 		t.Fatal(err)
