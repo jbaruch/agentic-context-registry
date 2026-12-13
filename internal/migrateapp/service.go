@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -346,7 +347,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	if err := compatibleMigrationState(existing, desired, len(superseded) != 0, mappings); err != nil {
+	if err := compatibleMigrationState(existing, desired, superseded, mappings); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	// The detected agents are the full persisted selection, not a temporary subset.
@@ -714,14 +715,20 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 	return result, nil
 }
 
-func compatibleMigrationState(existing, desired dependency.State, superseding bool, mappings []migrate.Mapping) error {
-	if !superseding {
-		return compatibleProjectState(existing, desired, mappings...)
+func compatibleMigrationState(existing, desired dependency.State, superseded []realize.VendorTreeRetirement, mappings []migrate.Mapping) error {
+	if len(superseded) != 0 {
+		retiredSources := make(map[string]bool, len(superseded))
+		for _, retirement := range superseded {
+			retiredSources["vendor:"+strings.TrimPrefix(retirement.Path(), ".agents/vendor/")] = true
+		}
+		existing.Project.Dependencies = slices.DeleteFunc(slices.Clone(existing.Project.Dependencies), func(declaration dependency.Declaration) bool {
+			return retiredSources[declaration.Source]
+		})
+		existing.Lock.Dependencies = slices.DeleteFunc(slices.Clone(existing.Lock.Dependencies), func(locked dependency.LockedDependency) bool {
+			return retiredSources[locked.Source]
+		})
 	}
-	copy := existing
-	copy.Project.Dependencies = desired.Project.Dependencies
-	copy.Lock.Dependencies = desired.Lock.Dependencies
-	return compatibleProjectState(copy, desired, mappings...)
+	return compatibleProjectState(existing, desired, mappings...)
 }
 
 func (service *Service) planVendors(projectDirectory string, mappings []migrate.Mapping) (plans []migrate.VendorPlan, err error) {
