@@ -256,18 +256,18 @@ func RunInspectionGitWithStdin(ctx context.Context, root, action string, stdin i
 	command, ctx, cancel := newInspectionGitCommand(ctx, root, args...)
 	defer cancel()
 	command.Stdin = stdin
-	return runPreparedInspectionGit(ctx, command, action)
+	return runPreparedInspectionGit(ctx, command, action, args...)
 }
 
-func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action string) ([]byte, error) {
-	return runInspectionGitCommand(ctx, command, action, setInspectionPipeDeadlines)
+func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action string, args ...string) ([]byte, error) {
+	return runInspectionGitCommand(ctx, command, action, setInspectionPipeDeadlines, args...)
 }
 
-func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action string, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, error) {
+func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action string, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error, args ...string) ([]byte, error) {
 	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	configureInspectionGit(command)
 	output, diagnostic, err := inspectionGitOutput(ctx, command, drain)
-	if err == nil && len(command.Args) > 5 && command.Args[5] == "check-ignore" && len(diagnostic) != 0 {
+	if err == nil && len(args) > 0 && args[0] == "check-ignore" && len(diagnostic) != 0 {
 		return nil, errors.New("git check-ignore wrote to stderr: " + string(bytes.TrimSpace(diagnostic)))
 	}
 	if err == nil {
