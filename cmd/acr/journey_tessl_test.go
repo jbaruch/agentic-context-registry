@@ -657,6 +657,18 @@ func TestCLITesslLatestMigration(t *testing.T) {
 	}
 }
 
+func TestCLITesslMigrationFreshness(t *testing.T) {
+	for _, policy := range []string{"none", "outdated"} {
+		project := newJourneyProject(t, nil)
+		before := project.snapshot()
+		got := project.run(cli.ExitUsage, "migrate", "tessl", "--freshness", policy)
+		if !strings.Contains(got.output(), "--freshness install") {
+			t.Fatalf("missing install-only guidance: %s", got.output())
+		}
+		project.assertUnchanged(before, "unsupported migration policy")
+	}
+}
+
 func TestCLITesslMixedPins(t *testing.T) {
 	registry := newTesslJourneyRegistry(t)
 	registry.pages[""] = tesslStablePage("1.2.3")

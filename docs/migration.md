@@ -5,7 +5,7 @@
 ## Command
 
 ```text non-executable
-acr migrate tessl [--freshness POLICY] [--mapping-file PATH] [--map FROM=github:owner/repository[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--dry-run] [--json] [--project PATH]
+acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=github:owner/repository[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--dry-run] [--json] [--project PATH]
 ```
 
 Follow the [end-to-end migration guide](migration-guide.md) for the staged producer and consumer journey.

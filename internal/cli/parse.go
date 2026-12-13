@@ -182,7 +182,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandMigrate: {
 		command:             CommandMigrate,
-		usage:               "acr migrate tessl [--freshness POLICY] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]",
+		usage:               "acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]\n  acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]",
 		summary:             "Migrate a Tessl consumer project or plugin package",
 		minimumArguments:    1,
 		maximumArguments:    2,
@@ -190,7 +190,6 @@ var commandSpecs = map[Command]commandSpec{
 		allowNonInteractive: true,
 		allowRepository:     true,
 		allowMigration:      true,
-		allowFreshness:      true,
 		subcommands:         []string{"tessl", "tessl-plugin"},
 		subcommandNoun:      "migration target",
 	},
@@ -724,7 +723,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			index = next
 			flags.agents = append(flags.agents, value)
 		case "--freshness":
-			if !spec.allowFreshness {
+			if !spec.allowFreshness && spec.command != CommandMigrate {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
@@ -732,6 +731,9 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, err
 			}
 			index = next
+			if spec.command == CommandMigrate && value != string(FreshnessInstall) {
+				return parsedFlags{}, nil, usageError("use --freshness install or omit --freshness to keep the project policy")
+			}
 			flags.freshness, err = parseFreshness(value)
 			if err != nil {
 				return parsedFlags{}, nil, err
@@ -798,7 +800,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		}
 	}
 
-	if (spec.allowFreshness || spec.allowPolicy) && spec.command != CommandMigrate && flags.freshness == "" {
+	if (spec.allowFreshness || spec.allowPolicy) && flags.freshness == "" {
 		flags.freshness = FreshnessOutdated
 	}
 	return flags, positionals, nil
@@ -911,7 +913,9 @@ func helpFor(command Command) string {
 	if spec.allowAgents {
 		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, or grok; repeat for multiple agents, or pass all alone for every detected agent\n")
 	}
-	if spec.allowFreshness {
+	if spec.command == CommandMigrate {
+		builder.WriteString("  --freshness install  Resolve migrated Tessl versions as latest (consumer only)\n")
+	} else if spec.allowFreshness {
 		builder.WriteString("  --freshness POLICY  Use outdated, install, or none (default outdated)\n")
 	}
 	if spec.command == CommandInstall {
