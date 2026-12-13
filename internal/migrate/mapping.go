@@ -161,12 +161,12 @@ func ResolveMappings(packages []PackageReport, fileMappings, cliMappings []Mappi
 // ResolveMappingsWithVendor permits an unmapped package to fall back to its
 // local Tessl identity. Explicit mapping tiers still win.
 func ResolveMappingsWithVendor(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool) ([]Mapping, error) {
-	return ResolveMappingsWithVendorSources(packages, fileMappings, cliMappings, vendorUnmapped, nil)
+	return ResolveMappingsWithVendorSources(packages, fileMappings, cliMappings, vendorUnmapped, nil, false)
 }
 
 // ResolveMappingsWithVendorSources also preserves already-vendored package
 // identities when a later migration invocation omits --vendor-unmapped.
-func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool, existing map[string]bool) ([]Mapping, error) {
+func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cliMappings []Mapping, vendorUnmapped bool, existing map[string]bool, installLatest bool) ([]Mapping, error) {
 	fileTier, err := canonicalTier(fileMappings, MappingOriginFile)
 	if err != nil {
 		return nil, err
@@ -192,19 +192,24 @@ func ResolveMappingsWithVendorSources(packages []PackageReport, fileMappings, cl
 		if mapping, ok := cliByPackage[pkg.TesslIdentity]; ok {
 			tiers = append(tiers, mapping)
 		}
+		if len(tiers) == 0 && (vendorUnmapped || existing[pkg.TesslIdentity]) {
+			tiers = append(tiers, Mapping{From: pkg.TesslIdentity, Source: "vendor:" + pkg.TesslIdentity, Requested: "vendored", Origin: MappingOriginVendor, Explicit: true})
+		}
 		if len(tiers) == 0 {
-			if !vendorUnmapped && !existing[pkg.TesslIdentity] {
+			if !installLatest {
 				return nil, &UnmappedPackageError{Package: pkg.TesslIdentity, Candidate: pkg.MappingCandidate}
 			}
-			tiers = append(tiers, Mapping{From: pkg.TesslIdentity, Source: "vendor:" + pkg.TesslIdentity, Requested: "vendored", Origin: MappingOriginVendor, Explicit: true})
+			tiers = append(tiers, Mapping{From: pkg.TesslIdentity, Source: "tessl:" + pkg.TesslIdentity, Origin: MappingOriginManifest})
+		}
+		requested := pkg.Version
+		if installLatest || requested == "" {
+			requested = "latest"
 		}
 		selected := tiers[len(tiers)-1]
 		selected.TesslVersion = pkg.Version
-		if selected.Requested == "" {
-			selected.Requested = pkg.Version
-		}
+		selected.Requested = effectiveRequested(selected, requested)
 		for index := len(tiers) - 2; index >= 0; index-- {
-			if tiers[index].Source != selected.Source || effectiveRequested(tiers[index], pkg.Version) != selected.Requested {
+			if tiers[index].Source != selected.Source || effectiveRequested(tiers[index], requested) != selected.Requested {
 				selected.Overrides = append(selected.Overrides, tiers[index].Origin)
 			}
 		}

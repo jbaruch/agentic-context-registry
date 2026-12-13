@@ -100,13 +100,13 @@ Effective differences
   (none)
 ```
 
-The result must report no unexpected effective differences. `--dry-run` writes nothing. ACR packages the project already installed are carried through untouched, so a gradual migration can run beside them. If nonempty pre-existing ACR state selects different agents, or requests a different version of a package the mapping names, the command exits `1` with `project_state_conflict`; run `acr migrate tessl --dry-run --json` and follow the diagnostic. A dependency request conflict names the source and both requests, with an explicit `--map` override to keep the current request. Keep the other original migration options when retrying. For agent-selection or lock conflicts, review the corresponding `agents.yaml` or `.agents/registry.lock` state before retrying. If a package lacks repository evidence, `unmapped_package` writes nothing; continue to [stage 2](#stage-2-resolve-missing-mappings) for the mapping retry. Empty or absent state is synthesized, so prior initialization is neither required nor desirable.
+The result must report no unexpected effective differences. `--dry-run` writes nothing. ACR packages the project already installed are carried through untouched, so a gradual migration can run beside them. If nonempty pre-existing ACR state selects different agents, or requests a different version of a package the mapping names, the command exits `1` with `project_state_conflict`; run `acr migrate tessl --dry-run --json` and follow the diagnostic. A dependency request conflict names the source and both requests, with an explicit `--map` override to keep the current request. Keep the other original migration options when retrying. For agent-selection or lock conflicts, review the corresponding `agents.yaml` or `.agents/registry.lock` state before retrying. Under the default policy, if a package lacks repository evidence, `unmapped_package` writes nothing; continue to [stage 2](#stage-2-resolve-missing-mappings) for the mapping retry. Empty or absent state is synthesized, so prior initialization is neither required nor desirable.
 
 On disk now: nothing changed; the report shows the ACR state and native plan that coexistence would create.
 
 ## Stage 2: resolve missing mappings
 
-ACR never guesses a repository from a Tessl package name. A package without repository evidence exits `1` with `unmapped_package` and writes nothing:
+ACR never guesses a repository from a Tessl package name. With the default policy, a package without repository evidence exits `1` with `unmapped_package` and writes nothing:
 
 ```console
 $ acr migrate tessl --dry-run
@@ -203,7 +203,7 @@ Effective differences
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.
 
-Commit `agents.yaml`. Consumer migration keeps the project's freshness policy (default `outdated`) unless you pass `--freshness`. With `freshness: install` or `acr migrate tessl --freshness install`, migration resolves missing `tessl:` declarations that request `latest` and records the observed snapshot locally. Keep `.agents/registry.lock` out of Git. Tessl content is not a reviewed pin, and a fresh clone can resolve a different snapshot with bare `acr install`.
+Commit `agents.yaml`. Consumer migration keeps the project's freshness policy (default `outdated`) unless you pass `--freshness install`. Under `install`, migration replaces exact versions from `tessl.json` with `latest`. It uses the mapped GitHub release or, without a mapping, the public Tessl registry. Explicit mapping versions and vendor choices take precedence. ACR also records missing `tessl:` snapshots for existing `latest` requests. Keep `.agents/registry.lock` out of Git. Tessl content is not a reviewed pin, and a fresh clone can resolve a different snapshot with bare `acr install`.
 
 With `outdated` or `none`, commit the lock alongside `agents.yaml` to share reviewed pins. A `gitignored_state` notice identifies the ignored path and the exact `<file>:<line>` rule to adjust. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
 

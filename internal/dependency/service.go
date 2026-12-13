@@ -673,6 +673,7 @@ func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) e
 		return err
 	}
 	state.Lock.Dependencies = append(state.Lock.Dependencies, resolved.Lock.Dependencies...)
+	state.Project.SchemaVersion = max(state.Project.SchemaVersion, resolved.Project.SchemaVersion)
 	state.Lock.SchemaVersion = max(state.Lock.SchemaVersion, resolved.Lock.SchemaVersion)
 	sortState(&state.Project, &state.Lock)
 	return nil
