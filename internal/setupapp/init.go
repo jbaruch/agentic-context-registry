@@ -357,10 +357,10 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 
 // chooseFreshness resolves the session-start policy. An explicit --freshness
 // wins, then the stored value, and only an unconfigured project is asked;
-// pressing Enter accepts the preselected outdated.
+// pressing Enter accepts the preselected install.
 //
 // A cancelled answer is not that default. Only an operator who answered the
-// question chose outdated, so end of input refuses instead of writing a policy
+// question chose install, so end of input refuses instead of writing a policy
 // nobody selected.
 func (application *Application) chooseFreshness(ctx context.Context, invocation cli.Invocation, stored setup.Selection) (freshness.Policy, error) {
 	policy, _ := freshness.Resolve(stored.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)

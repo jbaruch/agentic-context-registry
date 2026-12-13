@@ -800,9 +800,6 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		}
 	}
 
-	if (spec.allowFreshness || spec.allowPolicy) && flags.freshness == "" {
-		flags.freshness = FreshnessInstall
-	}
 	return flags, positionals, nil
 }
 
