@@ -42,6 +42,7 @@ func TestRemigrationNamesRemainingRequestConflict(t *testing.T) {
 			if scenario == "supersede-vendor" {
 				state := loadRemigrationState(t, root)
 				state.Project.Freshness = ""
+				retained.Project.Freshness = "install"
 				if err := dependency.WriteState(root, state); err != nil {
 					t.Fatal(err)
 				}
