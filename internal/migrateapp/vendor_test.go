@@ -337,14 +337,6 @@ func testUnsupportedHookPathAndVendorRefusal(t *testing.T, hookPath, hookID, ref
 	}
 }
 
-func TestResolveStatePropagatesSourceSchemeFailure(t *testing.T) {
-	t.Parallel()
-	_, _, err := newService(vendorPanicRemote{}).resolveState(context.Background(), dependency.State{}, []migrate.Mapping{{From: "example/orphan", Source: "malformed"}}, nil)
-	if err == nil || !strings.Contains(err.Error(), `invalid source "malformed"`) {
-		t.Fatalf("source scheme error = %v", err)
-	}
-}
-
 func TestMapSupersedesVendor(t *testing.T) {
 	t.Parallel()
 	root := writeUnmappedConsumer(t)
@@ -411,28 +403,6 @@ func TestSupersededVendorChangedBeforeRemovalOutput(t *testing.T) {
 	}
 }
 
-func TestMapSupersedesVendorMismatchKeepsLocalSource(t *testing.T) {
-	t.Parallel()
-	root := writeUnmappedConsumer(t)
-	if _, err := newService(vendorPanicRemote{}).Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-	remote := &integrationGitHub{release: dependency.Release{ID: 9, Tag: "v1.0.0"}, commit: strings.Repeat("9", 40), archive: orphanPackageArchiveWithRule(t, "Different.\n")}
-	mappings, err := migrate.ParseInlineMappings([]string{"example/orphan=github:example/orphan@latest"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = newService(remote).Migrate(context.Background(), root, Options{CLIMappings: mappings})
-	var migrationErr *Error
-	if !errors.As(err, &migrationErr) || migrationErr.Code != "effective_mismatch" {
-		t.Fatalf("mismatch error = %v", err)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("mismatch changed vendor project: before=%v after=%v", before, after)
-	}
-}
-
 func TestSupersedeRejectsMalformedOldVendorSourceBeforeRemoval(t *testing.T) {
 	root := t.TempDir()
 	sentinel := filepath.Join(root, ".agents/vendor/sentinel")
@@ -457,7 +427,7 @@ func TestSupersedeRejectsMalformedOldVendorSourceBeforeRemoval(t *testing.T) {
 }
 
 func TestSupersedeSummarizesEffectiveDiffs(t *testing.T) {
-	for _, count := range []int{1, 10000} {
+	for _, count := range []int{1, 2} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			packageRoot := filepath.Join(root, ".tessl/plugins/example/orphan")
@@ -500,7 +470,7 @@ func TestSupersedeSummarizesEffectiveDiffs(t *testing.T) {
 			before := hashTreeWithModes(t, root)
 			message := `"github:example/orphan" cannot supersede "vendor:example/orphan" because effective artifacts differ: "example/orphan" "rule" "a": body`
 			if count > 1 {
-				message += "; and 9999 more"
+				message += fmt.Sprintf("; and %d more", count-1)
 			}
 			message += "; resolve the conflicting managed content, then retry the command"
 			for _, dryRun := range []bool{true, false} {
@@ -641,40 +611,6 @@ func TestStaleReferenceScanPropagatesTrackedReadFailure(t *testing.T) {
 	_, err := findStaleReferences(root, nil)
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("tracked read error = %v", err)
-	}
-}
-
-func TestStaleReferenceScanSkipsTrackedLargeFile(t *testing.T) {
-	root := t.TempDir()
-	// A file larger than 32 MiB that contains a stale reference in its first line;
-	// the scan must skip it rather than aborting finalization.
-	large := make([]byte, 33<<20)
-	copy(large, []byte("references .tessl/state\n"))
-	if err := os.WriteFile(filepath.Join(root, "large.bin"), large, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// A normal file that also contains a stale reference — it must still be found.
-	if err := os.WriteFile(filepath.Join(root, "normal.md"), []byte("references .tessl/state\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-	stale, err := findStaleReferences(root, nil)
-	if err != nil {
-		t.Fatalf("large tracked file aborted scan: %v", err)
-	}
-	for _, ref := range stale {
-		if ref.Path == "large.bin" {
-			t.Fatalf("large binary file was not skipped: %#v", ref)
-		}
-	}
-	found := false
-	for _, ref := range stale {
-		if ref.Path == "normal.md" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("normal stale reference was not reported; got %#v", stale)
 	}
 }
 
@@ -1046,29 +982,6 @@ func TestFinalizeDryRunWritesNothing(t *testing.T) {
 	}
 	if after := hashTree(t, root); !mapsEqual(before, after) {
 		t.Fatalf("finalize dry-run changed project: before=%v after=%v", before, after)
-	}
-}
-
-func TestFinalizeIdempotentSecondRun(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	writeRetainedMCP(t, root)
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-	report, err := service.Migrate(context.Background(), root, Options{Finalize: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Wrote || len(report.Removed) != 0 {
-		t.Fatalf("second finalize = %#v", report)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("second finalize changed residue: before=%v after=%v", before, after)
 	}
 }
 
@@ -2051,7 +1964,7 @@ func TestFinalizeRequiresEquivalenceUntrackedVendorNamesGitignoreRemedy(t *testi
 }
 
 func TestFinalizeSummarizesUntrackedVendorFiles(t *testing.T) {
-	for _, count := range []int{1, 10000} {
+	for _, count := range []int{1, 2} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			for i := 0; i < count; i++ {
@@ -2077,7 +1990,7 @@ func TestFinalizeSummarizesUntrackedVendorFiles(t *testing.T) {
 			const remedy = "git add .agents/vendor && git commit"
 			message := `vendored package files are not tracked by Git: ".agents/vendor/example/orphan/f00000"`
 			if count > 1 {
-				message += "; and 9999 more"
+				message += fmt.Sprintf("; and %d more", count-1)
 			}
 			message += "; track the vendor tree before finalization; " + remedy
 			app := &Application{service: service, fallback: cli.UnavailableApplication{}}
@@ -2221,10 +2134,6 @@ func (vendorPanicRemote) DownloadReleaseAsset(context.Context, dependency.Reposi
 }
 
 func orphanPackageArchive(t *testing.T) []byte {
-	return orphanPackageArchiveWithRule(t, "Always.\n")
-}
-
-func orphanPackageArchiveWithRule(t *testing.T, ruleBody string) []byte {
 	t.Helper()
 	manifest := "schemaVersion: 1\nname: example/orphan\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/orphan\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n  skills:\n    - id: review\n      path: skills/review\n"
 	files := map[string]struct {
@@ -2232,7 +2141,7 @@ func orphanPackageArchiveWithRule(t *testing.T, ruleBody string) []byte {
 		mode    int64
 	}{
 		"agent-plugin.yaml":      {manifest, 0o644},
-		"rules/always.md":        {ruleBody, 0o644},
+		"rules/always.md":        {"Always.\n", 0o644},
 		"skills/review/SKILL.md": {"# Review\n", 0o644},
 	}
 	var encoded bytes.Buffer

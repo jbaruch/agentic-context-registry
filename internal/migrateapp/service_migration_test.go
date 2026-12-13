@@ -470,19 +470,6 @@ func TestMigrateDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-func TestFinalizeRequiresCurrentCoexistenceState(t *testing.T) {
-	project := seedConsumer(t)
-	github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("d", 40), archive: migrationPackageArchive(t)}
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	_, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--finalize", "--json", "--project", project, "--map", "example/alpha=github:example/alpha@latest")
-	if exitCode != cli.ExitConflict || !strings.Contains(stderr, `"code":"finalization_blocked"`) {
-		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(project, dependency.ProjectFilename)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("finalize wrote project state: %v", err)
-	}
-}
-
 func TestEffectiveConfigDiffBlocksFinalization(t *testing.T) {
 	project := seedConsumer(t)
 	github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("e", 40), archive: migrationPackageArchiveWithRule(t, "# Different\n")}

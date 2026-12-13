@@ -427,6 +427,9 @@ func TestHostileFinalizationRequiresCurrentCoexistenceState(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(project, "tessl.json")); err != nil {
 		t.Fatalf("blocked finalize removed tessl.json: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(project, dependency.ProjectFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("blocked finalize wrote project state: %v", err)
+	}
 	if _, stderr, exitCode = runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("coexistence apply exit = %d, stderr = %q", exitCode, stderr)
 	}
