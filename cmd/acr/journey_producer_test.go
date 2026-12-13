@@ -29,14 +29,6 @@ func producerJourneys() []journeyCase {
 	}
 }
 
-func TestSkillQualityJourneys(t *testing.T) {
-	for _, journey := range producerJourneys() {
-		if journey.leaf == "lint" || journey.leaf == "review" {
-			t.Run(journey.leaf+"/"+journey.name, func(t *testing.T) { journey.run(t) })
-		}
-	}
-}
-
 func journeyLintProject(t *testing.T) int {
 	project := newJourneyProject(t, nil)
 	reverify2Put(t, project.root, "skills/demo/SKILL.md", "---\nname: demo\ndescription: Demo.\n---\n", 0o644)

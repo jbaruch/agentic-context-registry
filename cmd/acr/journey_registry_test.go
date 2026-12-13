@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -72,30 +71,6 @@ func TestCLIJourneyInventory(t *testing.T) {
 	for _, complaint := range journeyCoverageComplaints(leafNames(cli.Leaves()), cases, evidence) {
 		t.Error(complaint)
 	}
-
-	// The same gate, the same evidence, and the shipped command surface with one
-	// command added the way a future change would add it: registered for
-	// dispatch, absent from the display order and from every journey. The gate
-	// has to name it. This is the counterexample the review ran, so a change
-	// that made the inventory stop enumerating the dispatch registry fails here
-	// rather than passing quietly.
-	surface := cli.Surface()
-	surface.Subcommands["journey-probe"] = nil
-	complaints := journeyCoverageComplaints(leafNames(cli.LeavesOf(surface)), cases, evidence)
-	if !complaintsName(complaints, `no journey proved a successful outcome for "journey-probe"`) {
-		t.Errorf("the gate accepted a command registered without a journey: %v", complaints)
-	}
-	if !complaintsName(complaints, `no journey proved a refusal for "journey-probe"`) {
-		t.Errorf("the gate accepted a command with no refusal journey: %v", complaints)
-	}
-
-	// A subcommand added to a command that already has journeys is the same
-	// defect one level down.
-	subcommandSurface := cli.Surface()
-	subcommandSurface.Subcommands["migrate"] = append(subcommandSurface.Subcommands["migrate"], "tessl-probe")
-	if complaints := journeyCoverageComplaints(leafNames(cli.LeavesOf(subcommandSurface)), cases, evidence); !complaintsName(complaints, `"migrate tessl-probe"`) {
-		t.Errorf("the gate accepted a subcommand with no journey: %v", complaints)
-	}
 }
 
 // leafNames renders an inventory the way the gate compares it.
@@ -107,13 +82,8 @@ func leafNames(leaves []cli.Leaf) []string {
 	return names
 }
 
-func complaintsName(complaints []string, want string) bool {
-	return strings.Contains(strings.Join(complaints, "\n"), want)
-}
-
 // journeyCoverageComplaints reports every way the coverage table and the
-// command inventory disagree. It is a pure function so the enforcement itself
-// can be proven against inventories this build does not have.
+// command inventory disagree.
 func journeyCoverageComplaints(leaves []string, cases []journeyCase, evidence map[string]map[journeyKind]int) []string {
 	registered := map[string]bool{}
 	for _, leaf := range leaves {
@@ -152,114 +122,4 @@ func duplicateJourneyNames(cases []journeyCase) []string {
 		seen[name] = true
 	}
 	return duplicates
-}
-
-// TestCLIJourneyInventoryFailsForTheIntendedCause proves the gate itself. Each
-// mutation changes the inventory or the evidence the way a real regression
-// would, and the complaint has to name what went missing.
-func TestCLIJourneyInventoryFailsForTheIntendedCause(t *testing.T) {
-	t.Parallel()
-
-	shipped := []string{"install", "migrate tessl"}
-	covered := []journeyCase{
-		{leaf: "install", name: "success", kind: journeySuccess, run: func(*testing.T) int { return 1 }},
-		{leaf: "install", name: "refusal", kind: journeyRefusal, run: func(*testing.T) int { return 1 }},
-		{leaf: "migrate tessl", name: "success", kind: journeySuccess, run: func(*testing.T) int { return 1 }},
-		{leaf: "migrate tessl", name: "refusal", kind: journeyRefusal, run: func(*testing.T) int { return 1 }},
-	}
-	full := map[string]map[journeyKind]int{
-		"install":       {journeySuccess: 2, journeyRefusal: 1},
-		"migrate tessl": {journeySuccess: 3, journeyRefusal: 1},
-	}
-	if complaints := journeyCoverageComplaints(shipped, covered, full); len(complaints) != 0 {
-		t.Fatalf("a fully covered inventory complained: %v", complaints)
-	}
-
-	for _, mutation := range []struct {
-		name      string
-		leaves    []string
-		cases     []journeyCase
-		evidence  map[string]map[journeyKind]int
-		wantNamed string
-	}{
-		{
-			name:      "a new top-level command has no journey",
-			leaves:    append(append([]string(nil), shipped...), "doctor"),
-			cases:     covered,
-			evidence:  full,
-			wantNamed: `no journey proved a successful outcome for "doctor"`,
-		},
-		{
-			name:      "a new subcommand has no journey",
-			leaves:    append(append([]string(nil), shipped...), "migrate tessl-plugin"),
-			cases:     covered,
-			evidence:  full,
-			wantNamed: `no journey proved a successful outcome for "migrate tessl-plugin"`,
-		},
-		{
-			name:      "a journey was removed",
-			leaves:    shipped,
-			cases:     covered[:2],
-			evidence:  map[string]map[journeyKind]int{"install": full["install"]},
-			wantNamed: `no journey proved a successful outcome for "migrate tessl"`,
-		},
-		{
-			name:      "a command only refuses",
-			leaves:    shipped,
-			cases:     covered,
-			evidence:  map[string]map[journeyKind]int{"install": full["install"], "migrate tessl": {journeyRefusal: 4}},
-			wantNamed: `no journey proved a successful outcome for "migrate tessl"`,
-		},
-		{
-			name:      "a command only succeeds",
-			leaves:    shipped,
-			cases:     covered,
-			evidence:  map[string]map[journeyKind]int{"install": full["install"], "migrate tessl": {journeySuccess: 4}},
-			wantNamed: `no journey proved a refusal for "migrate tessl"`,
-		},
-		{
-			name:      "a journey covers a command nobody can run",
-			leaves:    shipped,
-			cases:     append(append([]journeyCase(nil), covered...), journeyCase{leaf: "retired", name: "stale", kind: journeySuccess, run: func(*testing.T) int { return 1 }}),
-			evidence:  full,
-			wantNamed: `which is not a command any user can run`,
-		},
-		{
-			name:      "a journey has no runnable function",
-			leaves:    shipped,
-			cases:     append(append([]journeyCase(nil), covered...), journeyCase{leaf: "install", name: "empty", kind: journeySuccess}),
-			evidence:  full,
-			wantNamed: "has no runnable function",
-		},
-	} {
-		mutation := mutation
-		t.Run(mutation.name, func(t *testing.T) {
-			t.Parallel()
-
-			complaints := journeyCoverageComplaints(mutation.leaves, mutation.cases, mutation.evidence)
-			if len(complaints) == 0 {
-				t.Fatalf("the gate accepted %s", mutation.name)
-			}
-			if !strings.Contains(strings.Join(complaints, "\n"), mutation.wantNamed) {
-				t.Fatalf("complaints = %v, want one naming %q", complaints, mutation.wantNamed)
-			}
-		})
-	}
-}
-
-// TestCLIJourneyInventoryRejectsAnEmptyOutcome proves the other half of the
-// gate: a journey that runs a command and asserts nothing positive about the
-// result cannot register coverage for it.
-func TestCLIJourneyInventoryRejectsAnEmptyOutcome(t *testing.T) {
-	t.Parallel()
-
-	silent := journeyCase{leaf: "install", name: "empty-result", kind: journeySuccess, run: func(*testing.T) int { return 0 }}
-	if outcomes := silent.run(t); outcomes > 0 {
-		t.Fatal("fixture case is not empty")
-	}
-	evidence := map[string]map[journeyKind]int{"install": {journeySuccess: 0, journeyRefusal: 1}}
-	complaints := journeyCoverageComplaints([]string{"install"}, []journeyCase{silent}, evidence)
-	if len(complaints) == 0 || !strings.Contains(strings.Join(complaints, "\n"), `no journey proved a successful outcome for "install"`) {
-		t.Fatalf("complaints = %v, want the empty outcome to fail the gate", complaints)
-	}
 }

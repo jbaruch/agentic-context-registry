@@ -654,29 +654,6 @@ func TestAcceptanceCleanLegacyReceiptCleanupFailure(t *testing.T) {
 	}
 }
 
-// TestAcceptanceCleanIdentityRejectsCloneSuffix pins criterion 1's identity
-// derivation: the target identity is OWNER/REPO. The canonical clone URL ends
-// in .git, which is not part of the repository name, so it must be refused or
-// normalized rather than becoming part of the published identity.
-func TestAcceptanceCleanIdentityRejectsCloneSuffix(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	project := newJourneyProject(t, nil)
-	root := acceptanceNestedPackage(t)
-	before := snapshotProjectTree(t, root)
-	args := append(acceptanceCleanArgs(filepath.Join(root, "pkgs/telescope"), acceptanceNestedRepository+".git", "--dry-run"), "--project", project.root)
-	stdout, stderr, exit := hostileRunBinary(t, binary, project.stateHome, strings.NewReader(""), args...)
-	assertTreeUnchanged(t, before, root, "clone-suffix dry-run")
-	if exit != 0 {
-		if journeyError(t, stderr)["code"] == "" {
-			t.Fatalf("refusal without a code: %s", stderr)
-		}
-		return
-	}
-	if result := journeyResult(t, stdout); result["package"] != "newowner/telescope-acr" {
-		t.Fatalf("a .git clone URL became package identity %q; OWNER/REPO must not carry the clone suffix", result["package"])
-	}
-}
-
 // TestAcceptanceCleanOwnedLegacyPathNeverSurvivesSilently pins criterion 2's
 // "unsupported owned paths refuse" boundary for published text. Once the
 // clean output drops source.tesslIdentity, an owned `.tessl/plugins/<source>/`
@@ -723,6 +700,12 @@ func TestAcceptanceCleanCloneRerunAndRelevantChanges(t *testing.T) {
 	acceptancePut(t, root, "pkgs/telescope/skills/focus/scripts/focus.sh", "#!/bin/sh\nprintf 'focused\\n'\n", 0o700)
 	acceptancePut(t, root, "pkgs/telescope/skills/focus/private.txt", "fixed data\n", 0o600)
 	args := acceptanceCleanArgs(filepath.Join(root, "pkgs/telescope"), acceptanceNestedRepository+".git", "--package-version", "4.0.0")
+	before := snapshotProjectTree(t, root)
+	preview := journeyResult(t, project.runBinary(binary, 0, append(append([]string(nil), args...), "--dry-run")...).stdout)
+	if preview["package"] != "newowner/telescope-acr" {
+		t.Fatalf("preview clone identity=%v", preview)
+	}
+	assertTreeUnchanged(t, before, root, "clone-suffix dry-run")
 	applied := journeyResult(t, project.runBinary(binary, 0, args...).stdout)
 	if applied["package"] != "newowner/telescope-acr" || applied["version"] != "4.0.0" {
 		t.Fatalf("clone identity=%v", applied)
