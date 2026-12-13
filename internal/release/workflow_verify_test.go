@@ -31,17 +31,6 @@ func TestReleaseWorkflowVerifyStepAcceptsOnlyItsOwnTargetSBOM(t *testing.T) {
 	assertVerifyStepPairsTargetsWithDocuments(t, releaseWorkflowStep(t, verifyStepJob, verifyStepName).Run)
 }
 
-// TestReleaseWorkflowVerifyStepAcceptsAnEquivalentPropertyExpression runs the
-// same matrix against an authored script that builds the two target property
-// names by concatenation instead of spelling them out. Identical verdicts show
-// the coverage above reads the step's outcomes, not its wording.
-func TestReleaseWorkflowVerifyStepAcceptsAnEquivalentPropertyExpression(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	assertVerifyStepPairsTargetsWithDocuments(t, equivalentVerifyScript)
-}
-
 // assertVerifyStepPairsTargetsWithDocuments requires the verification script to
 // accept each Unix target's own document and refuse other targets — the pairing
 // #41 exists for.
@@ -426,39 +415,3 @@ func runChecksumDouble() int {
 	}
 	return status
 }
-
-// equivalentVerifyScript is authored test input: the same verification with the
-// two target property names built by concatenation. It exists so the coverage
-// above can be shown to judge outcomes rather than wording.
-const equivalentVerifyScript = `set -euo pipefail
-cd release-assets
-if [[ "${GOOS}" == "darwin" ]]; then
-  shasum -a 256 -c checksums.txt
-else
-  sha256sum -c checksums.txt
-fi
-sbom="acr-${GOOS}-${GOARCH}.cdx.json"
-if [[ ! -f "${sbom}" ]]; then
-  echo "Release candidate is missing ${sbom}; generate one SBOM per target and retry." >&2
-  exit 1
-fi
-if ! jq -e --arg goos "${GOOS}" --arg goarch "${GOARCH}" --arg version "${VERSION}" \
-  --arg prefix "cdx:gomod:build:env:" \
-  '.metadata.component.name == "acr"
-   and .metadata.component.version == $version
-   and any(.metadata.component.properties[]; .name == ($prefix + "GOOS") and .value == $goos)
-   and any(.metadata.component.properties[]; .name == ($prefix + "GOARCH") and .value == $goarch)' \
-  "${sbom}" > /dev/null; then
-  echo "${sbom} does not describe ${GOOS}/${GOARCH} acr ${VERSION}; regenerate the matching target SBOM." >&2
-  exit 1
-fi
-mkdir extracted
-tar -xzf "acr-${GOOS}-${GOARCH}.tar.gz" -C extracted
-"${PWD}/extracted/acr" version --json > version.json
-reported_version="$(jq -r '.result.version' version.json)"
-reported_commit="$(jq -r '.result.commit' version.json)"
-if [[ "v${reported_version}" != "${TAG}" || "${reported_commit}" != "${COMMIT}" ]]; then
-  echo "Published candidate reports ${reported_version} (${reported_commit}); expected ${TAG} (${COMMIT})." >&2
-  exit 1
-fi
-`

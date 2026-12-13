@@ -2,7 +2,6 @@ package release
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,26 +39,22 @@ func TestReleaseBinaryIsReproducible(t *testing.T) {
 		t.Fatal("two release builds from the same source and flags produced different bytes")
 	}
 
-	command := exec.Command(first, "version", "--json")
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("run stamped acr: %v, stderr = %q", err, stderr.String())
+	unstamped := filepath.Join(output, "acr-unstamped")
+	command := exec.Command("go", "build", "-o", unstamped, "./cmd/acr")
+	command.Dir = root
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("build unstamped acr: %v\n%s", err, output)
 	}
-	var envelope struct {
-		OK      bool   `json:"ok"`
-		Command string `json:"command"`
-		Result  struct {
-			Version string `json:"version"`
-			Commit  string `json:"commit"`
-		} `json:"result"`
+
+	stampedVersion := runVersionJSON(t, first)
+	if !dependency.TagMatchesVersion("v"+version, stampedVersion.Version) || !dependency.TagMatchesVersion(version, stampedVersion.Version) || stampedVersion.Commit != commit {
+		t.Fatalf("stamped version = %#v", stampedVersion)
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-		t.Fatalf("decode stamped version JSON %q: %v", stdout.String(), err)
+	if dependency.TagMatchesVersion("v1.2.4", stampedVersion.Version) {
+		t.Fatal("TagMatchesVersion accepted a version that does not match the tag")
 	}
-	if !envelope.OK || envelope.Command != "version" || !dependency.TagMatchesVersion("v"+version, envelope.Result.Version) || envelope.Result.Commit != commit || stderr.Len() != 0 {
-		t.Fatalf("stamped version = %#v, stderr = %q", envelope, stderr.String())
+	unstampedVersion := runVersionJSON(t, unstamped)
+	if unstampedVersion.Version == version || unstampedVersion.Commit == commit || dependency.TagMatchesVersion("v"+version, unstampedVersion.Version) {
+		t.Fatalf("unstamped version = %#v, collided with the release stamp", unstampedVersion)
 	}
 }

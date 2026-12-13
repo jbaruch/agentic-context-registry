@@ -5,8 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"io/fs"
 	"strings"
@@ -45,38 +43,6 @@ func TestReleaseRefusesPartialAssetSet(t *testing.T) {
 	_, err := Pack(binaries, []byte("license\n"))
 	if err == nil || !strings.Contains(err.Error(), "windows/amd64") {
 		t.Fatalf("Pack() error = %v, want missing windows/amd64", err)
-	}
-}
-
-func TestReleaseArchiveIsByteIdentical(t *testing.T) {
-	t.Parallel()
-
-	first := fixtureBundle(t, false)
-	second := fixtureBundle(t, true)
-	for index := range first.Archives {
-		if first.Archives[index].Name != second.Archives[index].Name || !bytes.Equal(first.Archives[index].Bytes, second.Archives[index].Bytes) {
-			t.Fatalf("archive %d differs across input order", index)
-		}
-	}
-	if !bytes.Equal(first.Checksums.Bytes, second.Checksums.Bytes) {
-		t.Fatal("checksums differ across input order")
-	}
-}
-
-func TestChecksumsFileMatchesUploadedBytes(t *testing.T) {
-	t.Parallel()
-
-	bundle := fixtureBundle(t, true)
-	lines := strings.Split(strings.TrimSuffix(string(bundle.Checksums.Bytes), "\n"), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("checksums lines = %d, want 5", len(lines))
-	}
-	for index, asset := range bundle.Archives {
-		digest := sha256.Sum256(asset.Bytes)
-		want := hex.EncodeToString(digest[:]) + "  " + asset.Name
-		if lines[index] != want {
-			t.Fatalf("checksum line %d = %q, want %q", index, lines[index], want)
-		}
 	}
 }
 

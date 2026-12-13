@@ -162,38 +162,8 @@ func TestHostileReleaseAssetNaming(t *testing.T) {
 	}
 }
 
-func TestHostileStampedBinaryMatchesTag(t *testing.T) {
+func TestReleaseStampMatchesTagInWorkflow(t *testing.T) {
 	t.Parallel()
-
-	root := filepath.Join("..", "..")
-	output := t.TempDir()
-	stamped := filepath.Join(output, "acr-stamped")
-	unstamped := filepath.Join(output, "acr-unstamped")
-	const version = "1.2.3"
-	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	ldflags := "-s -w -X main.version=" + version + " -X main.commit=" + commit
-	command := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", stamped, "./cmd/acr")
-	command.Dir = root
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build stamped acr: %v\n%s", err, output)
-	}
-	command = exec.Command("go", "build", "-o", unstamped, "./cmd/acr")
-	command.Dir = root
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build unstamped acr: %v\n%s", err, output)
-	}
-
-	stampedVersion := runVersionJSON(t, stamped)
-	if !dependency.TagMatchesVersion("v"+version, stampedVersion.Version) || !dependency.TagMatchesVersion(version, stampedVersion.Version) || stampedVersion.Commit != commit {
-		t.Fatalf("stamped version = %#v", stampedVersion)
-	}
-	if dependency.TagMatchesVersion("v1.2.4", stampedVersion.Version) {
-		t.Fatal("TagMatchesVersion accepted a version that does not match the tag")
-	}
-	unstampedVersion := runVersionJSON(t, unstamped)
-	if unstampedVersion.Version == version || unstampedVersion.Commit == commit || dependency.TagMatchesVersion("v"+version, unstampedVersion.Version) {
-		t.Fatalf("unstamped version = %#v, collided with the release stamp", unstampedVersion)
-	}
 
 	source := string(releaseWorkflow(t))
 	for _, required := range []string{
