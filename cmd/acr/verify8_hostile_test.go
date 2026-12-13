@@ -104,7 +104,7 @@ func verify8Envelope(t *testing.T, stdout string) map[string]any {
 // codes, and the on-disk outcome are checked at the process contract the users
 // of this feature actually see.
 func TestVerify8BuiltBinaryVendorsAndFinalizesATesslConsumer(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	root := verify8SeedTesslConsumer(t)
 	reverify2Put(t, root, "agents.yaml", "schemaVersion: 2\nfreshness: outdated\n", 0o644)
 	stateHome := t.TempDir()
@@ -241,7 +241,7 @@ func TestVerify8BuiltBinaryVendorsAndFinalizesATesslConsumer(t *testing.T) {
 // edited byte inside .agents/vendor stops realize and check with a refusal
 // naming the recovery, rather than silently realizing drifted content.
 func TestVerify8BuiltBinaryRefusesAHandEditedVendorTree(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	root := verify8SeedTesslConsumer(t)
 	stateHome := t.TempDir()
 

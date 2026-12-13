@@ -18,7 +18,7 @@ import (
 )
 
 func TestMigrationPreviewShowsSelectedAgentsAndRemovalEffects(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	for _, tc := range []struct {
 		name, effect, label string
 		tracked             bool

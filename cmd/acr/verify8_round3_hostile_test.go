@@ -18,7 +18,7 @@ import (
 // never reaches `git ls-files` and would make the fixture vacuous.
 func verify8Round3StaleReferences(t *testing.T, root string) ([]map[string]any, string, string) {
 	t.Helper()
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	stateHome := t.TempDir()
 	verify8GitCommit(t, root)
 
