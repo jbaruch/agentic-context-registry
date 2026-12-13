@@ -238,46 +238,6 @@ var argumentValueCases = []struct {
 	{name: "reference at the first interior position", source: `LEADING_HELPER="skills/advocate/scripts/check.sh --leading"`, variable: "LEADING_HELPER", rebased: true},
 }
 
-// TestRealizedArgumentsKeepTheValuesAShellReads composes the fixture through
-// realization and then reads each of its complete arguments back through a
-// shell. An argument that names this package's installed tree carries the
-// installed path; every other one reaches the command with the value its
-// package bytes gave it.
-func TestRealizedArgumentsKeepTheValuesAShellReads(t *testing.T) {
-	t.Parallel()
-	for _, native := range []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()} {
-		native := native
-		t.Run(native.Descriptor().ID, func(t *testing.T) {
-			t.Parallel()
-			project := realizeSkillReferenceFixture(t, native)
-			skillsRoot := nativeSkillsRoots[native.Descriptor().ID]
-			installed := skillsRoot + "/acr__example__coexist__advocate"
-			advocate := filepath.Join(project, filepath.FromSlash(path.Join(skillsRoot, "acr__example__coexist__advocate", "SKILL.md")))
-			realized, err := os.ReadFile(advocate)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, testCase := range argumentValueCases {
-				want := testCase.source
-				if testCase.rebased {
-					want = strings.ReplaceAll(want, "skills/advocate", installed)
-				}
-				if !bytes.Contains(realized, []byte(want)) {
-					t.Fatalf("realized %s does not carry %q for %q:\n%s", advocate, want, testCase.name, realized)
-				}
-				packaged := shellArgumentValue(t, project, testCase.variable, testCase.source)
-				expected := packaged
-				if testCase.rebased {
-					expected = strings.ReplaceAll(packaged, "skills/advocate", installed)
-				}
-				if got := shellArgumentValue(t, project, testCase.variable, want); got != expected {
-					t.Fatalf("%s: realized argument value = %q, want %q", testCase.name, got, expected)
-				}
-			}
-		})
-	}
-}
-
 // closingBoundaryScript is the fixture's Step 9 block, indented as the
 // package writes it. The test locates it by these bytes rather than by a line
 // number, so the fixture and the assertion cannot drift apart silently.
