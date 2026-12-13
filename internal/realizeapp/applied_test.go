@@ -1,9 +1,7 @@
 package realizeapp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -301,77 +299,6 @@ func TestAppliedReceiptsAreIndependentInLinkedWorktrees(t *testing.T) {
 	}
 	if string(readFile(t, filepath.Join(a, appliedPath))) != before {
 		t.Fatal("linked worktree shared last-applied evidence")
-	}
-}
-
-func TestAppliedReceiptStrictValidation(t *testing.T) {
-	a, _, _, _, _ := appliedPullFixture(t, false)
-	valid := readFile(t, filepath.Join(a, appliedPath))
-	for name, corrupt := range map[string]func([]byte) []byte{
-		"missing-version": func(data []byte) []byte {
-			var receipt map[string]json.RawMessage
-			if err := json.Unmarshal(data, &receipt); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := receipt["schema_version"]; !ok {
-				t.Fatal("fixture has no schema_version")
-			}
-			delete(receipt, "schema_version")
-			encoded, err := json.Marshal(receipt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return encoded
-		},
-		"missing-ledger":  func([]byte) []byte { return []byte(`{"schema_version":1}`) },
-		"trailing":        func(data []byte) []byte { return append(data, []byte(" {}")...) },
-		"unknown-wrapper": func(data []byte) []byte { return append([]byte(`{"unknown":true,`), data[1:]...) },
-		"unknown-target": func(data []byte) []byte {
-			return []byte(strings.Replace(string(data), `"mode":`, `"unknown":true,"mode":`, 1))
-		},
-		"duplicate-path": func(data []byte) []byte {
-			ledger, err := realize.DecodeAppliedReceipt(data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ledger.Targets = append(ledger.Targets, ledger.Targets[0])
-			encoded, err := marshalAppliedLedger(data, ledger)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return encoded
-		},
-		"shared": func(data []byte) []byte {
-			return []byte(strings.Replace(string(data), `"generated-only"`, `"shared"`, 1))
-		},
-		"understamped-npm-ownership": func(data []byte) []byte {
-			return replaceAppliedField(t, data, "source", `"npm:acme/demo"`)
-		},
-		"invalid-ledger-version": func(data []byte) []byte {
-			return []byte(strings.Replace(string(data), `"schemaVersion": 2`, `"schemaVersion": 99`, 1))
-		},
-		"hash-mismatch": func(data []byte) []byte {
-			ledger, err := realize.DecodeAppliedReceipt(data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ledger.Targets[0].OutputHash = "sha256:" + strings.Repeat("e", 64)
-			encoded, err := marshalAppliedLedger(data, ledger)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return encoded
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			bad := corrupt(bytes.Clone(valid))
-			if bytes.Equal(bad, valid) {
-				t.Fatal("mutation did not change the fixture")
-			}
-			if _, err := realize.DecodeAppliedReceipt(bad); err == nil {
-				t.Fatal("invalid evidence accepted")
-			}
-		})
 	}
 }
 

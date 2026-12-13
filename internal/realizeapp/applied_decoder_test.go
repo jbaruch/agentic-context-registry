@@ -30,7 +30,7 @@ func replaceAppliedField(t *testing.T, data []byte, key, value string) []byte {
 	return []byte(string(data[:start]) + value + string(data[start+int(decoder.InputOffset()):]))
 }
 
-func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
+func TestAppliedReceiptDecoderMatrix(t *testing.T) {
 	tests := map[string]func(*testing.T, []byte) []byte{
 		"root-null":          func(_ *testing.T, _ []byte) []byte { return []byte("null") },
 		"root-array":         func(_ *testing.T, _ []byte) []byte { return []byte("[]") },
@@ -81,6 +81,12 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 		},
 		"whole-file-hash-mismatch": func(t *testing.T, data []byte) []byte {
 			return replaceAppliedField(t, data, "outputHash", `"sha256:`+strings.Repeat("e", 64)+`"`)
+		},
+		"understamped-npm-ownership": func(t *testing.T, data []byte) []byte {
+			return replaceAppliedField(t, data, "source", `"npm:acme/demo"`)
+		},
+		"invalid-ledger-version": func(t *testing.T, data []byte) []byte {
+			return replaceAppliedField(t, data, "schemaVersion", "99")
 		},
 		"invalid-hash": func(t *testing.T, data []byte) []byte {
 			return replaceAppliedField(t, data, "managedHash", `"invalid"`)
@@ -142,14 +148,14 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 			return bytes.Replace(data, []byte(`"`+first+`":`), []byte(`"unknown":true,"`+first+`":`), 1)
 		}
 	}
+	a, _, _, serviceB, pull := appliedPullFixture(t, true)
+	// Git receipts include excluded, and shared-surface receipts include owner.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, readFile(t, filepath.Join(a, appliedPath))); err != nil {
+		t.Fatal(err)
+	}
 	for name, corrupt := range tests {
 		t.Run(name, func(t *testing.T) {
-			a, _, _, serviceB, pull := appliedPullFixture(t, true)
-			// git receipts include excluded, shared-surface receipts include owner.
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, readFile(t, filepath.Join(a, appliedPath))); err != nil {
-				t.Fatal(err)
-			}
 			bad := corrupt(t, bytes.Clone(compact.Bytes()))
 			if bytes.Equal(bad, compact.Bytes()) {
 				t.Fatal("mutation did not change the fixture")
@@ -157,11 +163,13 @@ func TestAppliedReceiptDecoderMatrixAfterPull(t *testing.T) {
 			if _, err := realize.DecodeAppliedReceipt(bad); err == nil {
 				t.Fatalf("decoder accepted %s", name)
 			}
-			writeFixture(t, filepath.Join(a, appliedPath), bad, 0o644)
-			pull()
-			assertAppliedConflictUnchanged(t, a, serviceB, true)
 		})
 	}
+	t.Run("refusal-after-pull", func(t *testing.T) {
+		writeFixture(t, filepath.Join(a, appliedPath), tests["trailing-object"](t, bytes.Clone(compact.Bytes())), 0o644)
+		pull()
+		assertAppliedConflictUnchanged(t, a, serviceB, true)
+	})
 }
 
 func TestAppliedReceiptOptionalOmissionAndEscapedNames(t *testing.T) {

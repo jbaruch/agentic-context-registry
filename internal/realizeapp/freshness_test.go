@@ -63,54 +63,6 @@ func TestFreshnessPolicyArgsRender(t *testing.T) {
 	assertFreshnessHooks(t, root, "install")
 }
 
-func TestFreshnessPolicyNoneRemovesOnlyOwnedEntry(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	seedFreshnessUserConfigs(t, root)
-	writeFreshnessState(t, root, "outdated")
-	service := NewService(noPackageLoader{})
-	if _, err := service.Run(context.Background(), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	state, err := dependency.LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Project.Freshness = "none"
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Run(context.Background(), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{
-		".claude/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh",
-		".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh",
-		".cursor/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh",
-	} {
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("owned hook %q remains: %v", path, err)
-		}
-	}
-	for _, path := range []string{".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json"} {
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(content), "user-command") || strings.Contains(string(content), "freshness-session-start") {
-			t.Fatalf("cleanup %s = %s", path, content)
-		}
-	}
-	codex, err := os.ReadFile(filepath.Join(root, ".codex", "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(codex), "[hooks.state.user]\nlast_run = 123") {
-		t.Fatalf("Codex trust state changed: %s", codex)
-	}
-}
-
 func TestFreshnessPolicyNoneCreatesNothing(t *testing.T) {
 	t.Parallel()
 

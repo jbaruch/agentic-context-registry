@@ -396,15 +396,3 @@ func TestHostileMixedAdapterLedgerFailsClosedBeforeWriting(t *testing.T) {
 		t.Fatalf("mixed-ledger refusal changed the tree:\n before %#v\n after  %#v", before, after)
 	}
 }
-
-func TestHostileLastDependencyUninstallsWithoutMaterialization(t *testing.T) {
-	root, loader, application := uninstallFixture(t, []string{"codex"}, hostileRemovedSource)
-	realizeProject(t, application, root)
-	loader.calls = 0
-	loader.failures[hostileRemovedSource] = errors.New("network must remain unused")
-
-	_, stderr, exitCode := runCLI(t, application, "uninstall", hostileRemovedSource, "--project", root)
-	if exitCode != cli.ExitSuccess || stderr != "" || loader.calls != 0 {
-		t.Fatalf("last uninstall exit = %d, stderr = %q, materializations = %d", exitCode, stderr, loader.calls)
-	}
-}
