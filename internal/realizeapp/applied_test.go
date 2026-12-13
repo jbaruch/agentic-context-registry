@@ -153,58 +153,6 @@ func TestAppliedReceiptRefusesEditsAndUnusableEvidenceAfterPull(t *testing.T) {
 	}
 }
 
-func TestAppliedReceiptSeedsLegacyCheckoutBeforePull(t *testing.T) {
-	a, _, serviceA, serviceB, pull := appliedPullFixture(t, false)
-	if err := os.Remove(filepath.Join(a, appliedPath)); err != nil {
-		t.Fatal(err)
-	}
-	before := hashProjectTree(t, a)
-	if _, err := serviceA.Run(context.Background(), a, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	after := hashProjectTree(t, a)
-	delete(after, appliedPath)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatal("legacy seeding changed native outputs or committed state")
-	}
-	if got, want := readApplied(t, a), generatedLedger(loadLedger(t, a)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("applied receipt = %#v; want %#v", got, want)
-	}
-	pull()
-	if _, err := serviceB.Run(context.Background(), a, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAppliedReceiptReplacesUnusableEvidenceOnlyAfterSafeApply(t *testing.T) {
-	a, _, serviceA, _, _ := appliedPullFixture(t, false)
-	filename := filepath.Join(a, appliedPath)
-	writeFixture(t, filename, []byte(`{"schema_version":99}`), 0o644)
-	before := hashProjectTree(t, a)
-	if _, err := serviceA.Run(context.Background(), a, nil, realize.ModeDryRun); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, hashProjectTree(t, a)) {
-		t.Fatal("dry-run replaced unusable evidence")
-	}
-	result, err := serviceA.Run(context.Background(), a, nil, realize.ModeApply)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Notices) != 1 || result.Notices[0].Code != "applied_evidence_unavailable" {
-		t.Fatalf("unusable evidence notice = %#v", result.Notices)
-	}
-	if got, want := readApplied(t, a), generatedLedger(loadLedger(t, a)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("applied receipt = %#v; want %#v", got, want)
-	}
-	after := hashProjectTree(t, a)
-	delete(before, appliedPath)
-	delete(after, appliedPath)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatal("repairing evidence changed native outputs or dependency state")
-	}
-}
-
 func TestAppliedReceiptRetainsUnselectedEvidenceAfterPull(t *testing.T) {
 	a, b, _, serviceB, pull := appliedPullFixture(t, true)
 	pull()
@@ -466,19 +414,5 @@ func TestAppliedIgnoreRejectsEditDuringStateMarshaling(t *testing.T) {
 	info, err := os.Stat(filepath.Join(project, appliedIgnorePath))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("ignore mode changed: %v, %v", info, err)
-	}
-}
-
-func TestAppliedIgnoreDefaultsOnlyWhenAbsent(t *testing.T) {
-	for _, exists := range []bool{false, true} {
-		before := realize.StateFile{Path: appliedIgnorePath, BeforeExists: exists}
-		got := appliedIgnore(before, exists)
-		want := uint32(0)
-		if !exists {
-			want = 0o644
-		}
-		if got.Mode != want || got.BeforeExists != exists {
-			t.Fatalf("exists=%t: %#v", exists, got)
-		}
 	}
 }

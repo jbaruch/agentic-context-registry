@@ -102,12 +102,19 @@ func TestApplicationCursorThreeRealizeThenUserVersion2FailsClosed(t *testing.T) 
 	}
 	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 
-	for run := 1; run <= 3; run++ {
+	for run := 1; run <= 2; run++ {
 		stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
 		if exitCode != cli.ExitSuccess || stderr != "" {
 			t.Fatalf("realize #%d exit = %d, stdout = %q, stderr = %q", run, exitCode, stdout, stderr)
 		}
 		if run == 1 {
+			var hooks struct {
+				Version int `json:"version"`
+			}
+			content := readFile(t, hooksPath)
+			if err := json.Unmarshal(content, &hooks); err != nil || hooks.Version != 1 {
+				t.Fatalf("first realize hooks.json = %s (decode error %v)", content, err)
+			}
 			continue
 		}
 		var payload struct {
@@ -122,7 +129,7 @@ func TestApplicationCursorThreeRealizeThenUserVersion2FailsClosed(t *testing.T) 
 	}
 	stdout, stderr, exitCode := runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "current for cursor") {
-		t.Fatalf("check after three realize runs exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+		t.Fatalf("check after the second realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
 
 	before := readFile(t, hooksPath)

@@ -165,30 +165,21 @@ func TestAppliedReceiptDecoderMatrix(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct{ name, data string }{
+		{name: "omitted optional targets", data: `{"schema_version":2,"ledger":{"schemaVersion":1},"checkout":{"device":0,"inode":0},"files":[]}`},
+		{name: "escaped exact key", data: `{"schema_vers\u0069on":2,"ledger":{"schemaVersion":1,"targets":[]},"checkout":{"device":0,"inode":0},"files":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := realize.DecodeAppliedReceipt([]byte(tc.data)); err != nil {
+				t.Fatalf("valid receipt rejected: %v", err)
+			}
+		})
+	}
 	t.Run("refusal-after-pull", func(t *testing.T) {
 		writeFixture(t, filepath.Join(a, appliedPath), tests["trailing-object"](t, bytes.Clone(compact.Bytes())), 0o644)
 		pull()
 		assertAppliedConflictUnchanged(t, a, serviceB, true)
 	})
-}
-
-func TestAppliedReceiptOptionalOmissionAndEscapedNames(t *testing.T) {
-	for _, data := range []string{
-		`{"schema_version":2,"ledger":{"schemaVersion":1},"checkout":{"device":0,"inode":0},"files":[]}`,
-		`{"schema_vers\u0069on":2,"ledger":{"schemaVersion":1,"targets":[]},"checkout":{"device":0,"inode":0},"files":[]}`,
-	} {
-		if _, err := realize.DecodeAppliedReceipt([]byte(data)); err != nil {
-			t.Fatalf("valid optional omission/escaped exact key rejected: %v", err)
-		}
-	}
-	a, _, _, _, _ := appliedPullFixture(t, false)
-	ledger := readApplied(t, a)
-	for _, target := range ledger.Targets {
-		if target.Owner == "" && !target.Excluded {
-			return // The exact generated fixture successfully decoded both omissions.
-		}
-	}
-	t.Fatal("fixture did not exercise omitted owner and excluded")
 }
 
 func TestAppliedReceiptCanonicalAliasDuplicatesAreUnusable(t *testing.T) {

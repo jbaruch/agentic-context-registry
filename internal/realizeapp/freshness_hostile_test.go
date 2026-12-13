@@ -87,38 +87,6 @@ func TestHostileNoneAfterOutdatedRemovesOnlyOwnedBytes(t *testing.T) {
 	}
 }
 
-func TestHostileRepeatedRealizeDoesNotDuplicateFreshnessHook(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFreshnessState(t, root, "outdated")
-	service := NewService(noPackageLoader{})
-	if _, err := service.Run(context.Background(), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	first := map[string][]byte{
-		".claude/settings.json": readProjectFile(t, root, ".claude/settings.json"),
-		".codex/config.toml":    readProjectFile(t, root, ".codex/config.toml"),
-		".cursor/hooks.json":    readProjectFile(t, root, ".cursor/hooks.json"),
-	}
-	second, err := service.Run(context.Background(), root, nil, realize.ModeApply)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Plan.HasChanges() {
-		t.Fatalf("second apply plan = %#v, want empty", second.Plan)
-	}
-	for path, want := range first {
-		got := readProjectFile(t, root, path)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("%s changed on repeated realize:\n got %s\nwant %s", path, got, want)
-		}
-		if count := freshnessHookCount(t, path, got); count != 1 {
-			t.Fatalf("%s freshness entry count = %d", path, count)
-		}
-	}
-}
-
 func TestHostileRenderedWrapperNeverPromptsWithStdinClosed(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).

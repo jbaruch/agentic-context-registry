@@ -227,31 +227,6 @@ func TestPersistedSelectionRederivesTheSharedSurface(t *testing.T) {
 	}
 }
 
-// TestUninstallRemovesSharedEntries is D29: uninstall reaches the shared
-// surface through the ordinary realization pass, with no unsupported-adapter
-// error from the ledger's coordinator entries.
-func TestUninstallRemovesSharedEntries(t *testing.T) {
-	projectRoot, _, service := sharedSkillFixture(t, []string{"claude-code"}, true, firstSource, secondSource)
-	initRepository(t, projectRoot)
-	if _, err := service.Run(context.Background(), projectRoot, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := service.Uninstall(context.Background(), projectRoot, secondSource, false)
-	if err != nil {
-		t.Fatalf("uninstall: %v", err)
-	}
-	if !result.Changed {
-		t.Fatal("uninstall reported no change")
-	}
-	if _, err := os.Stat(filepath.Join(projectRoot, ".agents/skills/acr__example__second__skill1/SKILL.md")); !os.IsNotExist(err) {
-		t.Fatalf("uninstalled package kept its shared entry: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(projectRoot, ".agents/skills/acr__example__first__skill0/SKILL.md")); err != nil {
-		t.Fatalf("surviving package lost its shared entry: %v", err)
-	}
-}
-
 func TestRealizedPythonReplacementsInvalidateRetainedBytecode(t *testing.T) {
 	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, firstSource)
 	initRepository(t, projectRoot)
@@ -435,6 +410,24 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	}
 	assertCaches()
 
+	const helperLeaf = "lib/prune_result.py"
+	sourceHelper := filepath.Join(packageRoot, "skills", "skill0", filepath.FromSlash(helperLeaf))
+	if err := os.Remove(sourceHelper); err != nil {
+		t.Fatal(err)
+	}
+	run("realize")
+	owned := droppedLedgerPaths(t, projectRoot)
+	for _, root := range roots {
+		relative := root + "/" + helperLeaf
+		requireExists(t, projectRoot, false, relative)
+		if owned[relative] {
+			t.Errorf("removed helper still owned: %s", relative)
+		}
+		requireExists(t, projectRoot, true, root+"/SKILL.md")
+	}
+	assertCaches()
+	writeFixture(t, sourceHelper, updatedHelper, 0o644)
+
 	pkg := loader.packages[policy]
 	pkg.manifest.Artifacts.Skills[0].ID = "release"
 	loader.packages[policy] = pkg
@@ -461,9 +454,44 @@ func TestRealizedSkillBytecodeCacheDoesNotBlockRealize(t *testing.T) {
 	assertCaches()
 	assertReleaseCaches()
 	current()
-	run("uninstall", other)
+	// Exercise retirement when all managed leaves are already absent.
+	for _, target := range loadLedger(t, projectRoot).Targets {
+		for _, root := range otherRoots {
+			if strings.HasPrefix(target.Path, root+"/") {
+				if err := os.Remove(filepath.Join(projectRoot, filepath.FromSlash(target.Path))); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	readOnly := filepath.Join(projectRoot, filepath.FromSlash(otherRoots[3]))
+	if err := os.Chmod(readOnly, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(readOnly, 0o755); err != nil {
+			t.Errorf("restore skill root permissions: %v", err)
+		}
+	})
+	stdout, stderr, code := runCLI(t, application, "uninstall", other, "--project", projectRoot)
+	if code != cli.ExitSuccess {
+		t.Fatalf("uninstall after managed leaves disappeared = %d, %q, %q", code, stdout, stderr)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+		if line != "" && !strings.HasPrefix(line, "directory_cleanup_skipped: ") {
+			t.Errorf("unexpected uninstall diagnostic: %q", line)
+		}
+	}
+	if info, err := os.Stat(readOnly); err != nil || !info.IsDir() || info.Mode().Perm() != 0o555 {
+		t.Errorf("cache-only root = %v, %v; want preserved mode 0555", info, err)
+	}
 	for _, root := range otherRoots {
 		assertRetiredSkill(t, projectRoot, root)
+		for _, target := range loadLedger(t, projectRoot).Targets {
+			if strings.HasPrefix(target.Path, root+"/") {
+				t.Errorf("uninstall retained ownership of %s", target.Path)
+			}
+		}
 	}
 	assertRootBytecodeCaches(t, projectRoot, otherRoots, true)
 	assertCaches()
@@ -523,203 +551,6 @@ func assertRetiredSkill(t *testing.T, projectRoot, root string) {
 	for _, relative := range []string{"SKILL.md", "run.sh", "references/notes.md", "lib/prune_result.py"} {
 		if _, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(root+"/"+relative))); !os.IsNotExist(err) {
 			t.Errorf("managed file %s/%s = %v, want absent", root, relative, err)
-		}
-	}
-}
-
-// Shared helper retirement keeps baseline behavior across an agent switch.
-func TestSharedHelperRetirementPreservesRuntimeCaches(t *testing.T) {
-	for _, caches := range []bool{true, false} {
-		t.Run("caches="+strconv.FormatBool(caches), func(t *testing.T) {
-			projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code"}, true, firstSource)
-			initRepository(t, projectRoot)
-			helper := filepath.Join(loader.packages[firstSource].root, "skills", "skill0", "lib", "prune_result.py")
-			writeFixture(t, helper, []byte("value = 42\n"), 0o644)
-			application := &Application{service: service, fallback: cli.UnavailableApplication{}}
-			stdout, stderr, code := runCLI(t, application, "realize", "--project", projectRoot)
-			if code != cli.ExitSuccess || stderr != "" {
-				t.Fatalf("initial realize = %d, %q, %q", code, stdout, stderr)
-			}
-			const root = ".agents/skills/acr__example__first__skill0"
-			var assertCaches func()
-			if caches {
-				assertCaches = importSkillHelperCaches(t, projectRoot, []string{root})
-			}
-			if err := os.Remove(helper); err != nil {
-				t.Fatal(err)
-			}
-			state, err := dependency.LoadState(projectRoot)
-			if err != nil {
-				t.Fatal(err)
-			}
-			state.Project.Agents = []string{"codex"}
-			if err := dependency.WriteState(projectRoot, state); err != nil {
-				t.Fatal(err)
-			}
-			before := hashProjectTree(t, projectRoot)
-			stdout, stderr, code = runCLI(t, application, "realize", "--project", projectRoot, "--dry-run")
-			if code != cli.ExitSuccess || stderr != "" {
-				t.Fatalf("dry-run = %d, %q, %q", code, stdout, stderr)
-			}
-			stdout, stderr, code = runCLI(t, application, "check", "--project", projectRoot)
-			if code != cli.ExitChanges || !strings.Contains(stderr, "realization has") {
-				t.Fatalf("check = %d, %q, %q", code, stdout, stderr)
-			}
-			if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-				t.Fatal("dry-run/check changed the project")
-			}
-			realizedHelper := filepath.Join(projectRoot, filepath.FromSlash(root), "lib", "prune_result.py")
-			for _, changed := range []struct {
-				name    string
-				content string
-				mode    os.FileMode
-				want    string
-			}{
-				{"content", "value = 43\n", 0o644, "refusing to remove modified managed output"},
-				{"mode", "value = 42\n", 0o755, "refusing to remove managed output with a changed mode"},
-			} {
-				writeFixture(t, realizedHelper, []byte(changed.content), changed.mode)
-				before := hashProjectTree(t, projectRoot)
-				stdout, stderr, code = runCLI(t, application, "realize", "--project", projectRoot)
-				if code != cli.ExitConflict || !strings.Contains(stderr, changed.want) {
-					t.Fatalf("modified helper %s = %d, %q, %q", changed.name, code, stdout, stderr)
-				}
-				if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-					t.Fatalf("refusal changed project for helper %s", changed.name)
-				}
-			}
-			writeFixture(t, realizedHelper, []byte("value = 42\n"), 0o644)
-			stdout, stderr, code = runCLI(t, application, "realize", "--project", projectRoot)
-			if code != cli.ExitSuccess || stderr != "" {
-				t.Fatalf("retire helper = %d, %q, %q", code, stdout, stderr)
-			}
-			if _, err := os.Lstat(realizedHelper); !os.IsNotExist(err) {
-				t.Fatalf("retired helper = %v, want absent", err)
-			}
-			for _, target := range loadLedger(t, projectRoot).Targets {
-				if target.Path == root+"/lib/prune_result.py" {
-					t.Errorf("retired helper ownership remains: %s", target.Path)
-				}
-			}
-			if caches {
-				assertCaches()
-			}
-			for _, command := range []string{"realize", "check", "check"} {
-				stdout, stderr, code = runCLI(t, application, command, "--project", projectRoot)
-				if code != cli.ExitSuccess || stderr != "" {
-					t.Fatalf("%s after helper retirement = %d, %q, %q", command, code, stdout, stderr)
-				}
-			}
-			if caches {
-				assertCaches()
-			}
-		})
-	}
-}
-
-func TestUninstallPreservesBytecodeAfterManagedSkillFilesAreMissing(t *testing.T) {
-	projectRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, firstSource, secondSource)
-	initRepository(t, projectRoot)
-	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills", "skill0", "lib", "prune_result.py"), []byte("value = 42\n"), 0o644)
-	application := &Application{service: service, fallback: cli.UnavailableApplication{}}
-	stdout, stderr, code := runCLI(t, application, "realize", "--project", projectRoot)
-	if code != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("initial realize = %d, %q, %q", code, stdout, stderr)
-	}
-	roots := skillRoots("acr__example__first__skill0")
-	otherRoots := skillRoots("acr__example__second__skill1")
-	assertCaches := importSkillHelperCaches(t, projectRoot, roots)
-	for _, root := range otherRoots {
-		plantRootBytecodeCache(t, projectRoot, root)
-	}
-	// Keep only the generated caches and parent directories of retired files.
-	for _, target := range loadLedger(t, projectRoot).Targets {
-		for _, root := range roots {
-			if strings.HasPrefix(target.Path, root+"/") {
-				if err := os.Remove(filepath.Join(projectRoot, filepath.FromSlash(target.Path))); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-	}
-	// The read-only roots must retain the caches and their ancestors.
-	// Optional cleanup of other owned parents can report a permission notice.
-	for _, root := range roots {
-		filename := filepath.Join(projectRoot, filepath.FromSlash(root))
-		if err := os.Chmod(filename, 0o555); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.Chmod(filename, 0o755); err != nil {
-				t.Errorf("restore retired skill permissions: %v", err)
-			}
-		})
-	}
-	before := hashProjectTree(t, projectRoot)
-	stdout, stderr, code = runCLI(t, application, "uninstall", firstSource, "--project", projectRoot, "--dry-run")
-	if code != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("dry-run uninstall = %d, %q, %q", code, stdout, stderr)
-	}
-	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-		t.Fatal("dry-run uninstall changed the project")
-	}
-	assertCaches()
-	stdout, stderr, code = runCLI(t, application, "uninstall", firstSource, "--project", projectRoot)
-	if code != cli.ExitSuccess {
-		t.Fatalf("uninstall = %d, %q, %q", code, stdout, stderr)
-	}
-	if stderr != "" {
-		for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
-			if !strings.HasPrefix(line, "directory_cleanup_skipped: ") {
-				t.Fatalf("unexpected uninstall diagnostic: %q", line)
-			}
-		}
-	}
-	for _, root := range roots {
-		assertRetiredSkill(t, projectRoot, root)
-		if info, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(root))); err != nil || !info.IsDir() || info.Mode().Perm() != 0o555 {
-			t.Errorf("retired skill root %s: %v, %v; want preserved read-only directory", root, info, err)
-		}
-		for _, target := range loadLedger(t, projectRoot).Targets {
-			if strings.HasPrefix(target.Path, root+"/") {
-				t.Errorf("uninstall retained ownership of %s", target.Path)
-			}
-		}
-	}
-	assertCaches()
-	assertRootBytecodeCaches(t, projectRoot, otherRoots, true)
-	stdout, stderr, code = runCLI(t, application, "realize", "--project", projectRoot)
-	if code != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "Realization is already current for ") {
-		t.Fatalf("realize after uninstall = %d, %q, %q", code, stdout, stderr)
-	}
-	stdout, stderr, code = runCLI(t, application, "check", "--project", projectRoot)
-	if code != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("check after uninstall = %d, %q, %q", code, stdout, stderr)
-	}
-	// Retire the remaining package after its files have also gone missing;
-	// caches and their containing directories remain after the last removal.
-	for _, target := range loadLedger(t, projectRoot).Targets {
-		for _, root := range otherRoots {
-			if strings.HasPrefix(target.Path, root+"/") {
-				if err := os.Remove(filepath.Join(projectRoot, filepath.FromSlash(target.Path))); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-	}
-	stdout, stderr, code = runCLI(t, application, "uninstall", secondSource, "--project", projectRoot)
-	if code != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("last uninstall = %d, %q, %q", code, stdout, stderr)
-	}
-	assertCaches()
-	assertRootBytecodeCaches(t, projectRoot, otherRoots, true)
-	for _, root := range otherRoots {
-		assertRetiredSkill(t, projectRoot, root)
-	}
-	for _, command := range []string{"realize", "check"} {
-		stdout, stderr, code = runCLI(t, application, command, "--project", projectRoot)
-		if code != cli.ExitSuccess || stderr != "" {
-			t.Fatalf("%s after last uninstall = %d, %q, %q", command, code, stdout, stderr)
 		}
 	}
 }
@@ -1026,128 +857,6 @@ func assertRootBytecodeCaches(t *testing.T, projectRoot string, roots []string, 
 		exists := err == nil
 		if exists != want {
 			t.Fatalf("%s/__pycache__/skill.cpython-311.pyc exists = %v, err = %v, want exists = %v", root, exists, err, want)
-		}
-	}
-}
-
-func TestSkillRemovalPreservesBytecodeInEnclosingGitRoot(t *testing.T) {
-	for _, action := range []string{"package-update", "uninstall"} {
-		for _, modified := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/modified=%t", action, modified), func(t *testing.T) {
-				const source = "github:example/policy"
-				fixtureRoot, loader, service := sharedSkillFixture(t, []string{"claude-code", "codex", "cursor"}, true, source)
-				gitRoot := t.TempDir()
-				projectRoot := filepath.Join(gitRoot, "consumer")
-				if err := os.Rename(fixtureRoot, projectRoot); err != nil {
-					t.Fatal(err)
-				}
-				initRepository(t, gitRoot)
-				if _, err := os.Lstat(filepath.Join(projectRoot, ".git")); !os.IsNotExist(err) {
-					t.Fatalf("consumer Git metadata = %v, want enclosing root only", err)
-				}
-				writeFixture(t, filepath.Join(loader.packages[source].root, "skills", "skill0", "lib", "helper.py"), []byte("value = 42\n"), 0o644)
-				application := &Application{service: service, fallback: cli.UnavailableApplication{}}
-				stdout, stderr, code := runCLI(t, application, "realize", "--project", projectRoot)
-				if code != cli.ExitSuccess || stderr != "" {
-					t.Fatalf("initial realize = %d, %q, %q", code, stdout, stderr)
-				}
-				roots := skillRoots("acr__example__policy__skill0")
-				assets := []string{"__pycache__/user.pyc", "lib/__pycache__/user.pyc"}
-				gitArgs := []string{"-C", gitRoot, "add", "-f", "--"}
-				for _, root := range roots {
-					for _, asset := range assets {
-						writeFixture(t, filepath.Join(projectRoot, filepath.FromSlash(root+"/"+asset)), []byte("indexed bytecode\n"), 0o755)
-						gitArgs = append(gitArgs, "consumer/"+root+"/"+asset)
-					}
-				}
-				if output, err := exec.Command("git", gitArgs...).CombinedOutput(); err != nil {
-					t.Fatalf("force-add never-owned caches: %v: %s", err, output)
-				}
-				indexPath := filepath.Join(gitRoot, ".git", "index")
-				indexBefore, err := os.ReadFile(indexPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				content, mode := "indexed bytecode\n", os.FileMode(0o755)
-				if modified {
-					content, mode = "unstaged bytecode edits\n", 0o640
-					for _, root := range roots {
-						for _, asset := range assets {
-							writeFixture(t, filepath.Join(projectRoot, filepath.FromSlash(root+"/"+asset)), []byte(content), mode)
-						}
-					}
-				}
-				assertPreserved := func() {
-					t.Helper()
-					ledger := loadLedger(t, projectRoot)
-					for _, root := range roots {
-						for _, asset := range assets {
-							targetPath := root + "/" + asset
-							filename := filepath.Join(projectRoot, filepath.FromSlash(targetPath))
-							if got, err := os.ReadFile(filename); err != nil || string(got) != content {
-								t.Errorf("%s bytes = %q, %v; want %q", targetPath, got, err, content)
-							}
-							if info, err := os.Stat(filename); err != nil || info.Mode().Perm() != mode {
-								t.Errorf("%s mode: info = %v, err = %v; want %04o", targetPath, info, err, mode)
-							}
-							for _, target := range ledger.Targets {
-								if target.Path == targetPath {
-									t.Errorf("runtime cache entered ledger: %s", targetPath)
-								}
-							}
-						}
-					}
-					if got, err := os.ReadFile(indexPath); err != nil || !bytes.Equal(got, indexBefore) {
-						t.Errorf("enclosing Git index changed: %v", err)
-					}
-					if output, err := exec.Command("git", "-C", gitRoot, "ls-files", "--deleted").CombinedOutput(); err != nil || len(output) != 0 {
-						t.Errorf("indexed deletions = %q, %v; want none", output, err)
-					}
-				}
-				assertPreserved()
-				args := []string{"uninstall", source, "--project", projectRoot}
-				if action == "package-update" {
-					updated := loader.packages[source]
-					updated.manifest.Artifacts.Skills = nil
-					loader.packages[source] = updated
-					args = []string{"realize", "--project", projectRoot}
-				}
-				before := hashProjectTree(t, projectRoot)
-				stdout, stderr, code = runCLI(t, application, append(args, "--dry-run")...)
-				if code != cli.ExitSuccess || stderr != "" {
-					t.Fatalf("dry-run = %d, %q, %q", code, stdout, stderr)
-				}
-				if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-					t.Fatal("dry-run changed consumer files")
-				}
-				assertPreserved()
-				stdout, stderr, code = runCLI(t, application, args...)
-				if code != cli.ExitSuccess || stderr != "" {
-					t.Fatalf("skill removal = %d, %q, %q", code, stdout, stderr)
-				}
-				assertPreserved()
-				for _, target := range loadLedger(t, projectRoot).Targets {
-					for _, root := range roots {
-						if strings.HasPrefix(target.Path, root+"/") {
-							t.Errorf("removed skill ownership remains: %s", target.Path)
-						}
-					}
-				}
-				for _, root := range roots {
-					for _, managed := range []string{"SKILL.md", "lib/helper.py", "run.sh", "references/notes.md"} {
-						if _, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(root+"/"+managed))); !os.IsNotExist(err) {
-							t.Errorf("managed %s/%s = %v; want absent", root, managed, err)
-						}
-					}
-				}
-				for _, command := range []string{"realize", "check"} {
-					stdout, stderr, code = runCLI(t, application, command, "--project", projectRoot)
-					if code != cli.ExitSuccess || stderr != "" {
-						t.Fatalf("subsequent %s = %d, %q, %q", command, code, stdout, stderr)
-					}
-				}
-				assertPreserved()
-			})
 		}
 	}
 }

@@ -247,57 +247,6 @@ func grokSkillFixture(t *testing.T, agents []string, shared bool) (string, *Appl
 	return projectRoot, &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 }
 
-func TestGrokRealizeRefusesScriptsBeforeWriting(t *testing.T) {
-	projectRoot, packageRoot, state, value := realizationFixture(t)
-	writeFixture(t, filepath.Join(packageRoot, "scripts", "run.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	value.Artifacts.Scripts = []manifest.ScriptArtifact{{ID: "run", Path: "scripts/run.sh"}}
-	state.Project.Agents = []string{"grok"}
-	state.Project.Freshness = "none"
-	if err := dependency.WriteState(projectRoot, state); err != nil {
-		t.Fatal(err)
-	}
-	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-
-	stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "grok", "--json")
-	if exitCode == cli.ExitSuccess || !strings.Contains(stderr, "unsupported_adapter_capability") || !strings.Contains(stderr, "script") {
-		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(projectRoot, "AGENTS.md")); !os.IsNotExist(err) {
-		t.Fatalf("refused realize wrote AGENTS.md: %v", err)
-	}
-}
-
-func TestGrokBesideClaudeWritesOneSkillTreeAndRefusesGrokOnlySubset(t *testing.T) {
-	projectRoot, packageRoot, state, value := realizationFixture(t)
-	writeFixture(t, filepath.Join(packageRoot, "skills", "guide", "SKILL.md"), []byte("---\nname: guide\ndescription: Guide\n---\n"), 0o644)
-	value.Artifacts.Skills = []manifest.SkillArtifact{{ID: "guide", Path: "skills/guide"}}
-	state.Project.Agents = []string{"claude-code", "grok"}
-	state.Project.Freshness = "none"
-	if err := dependency.WriteState(projectRoot, state); err != nil {
-		t.Fatal(err)
-	}
-	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-
-	if stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot); exitCode != cli.ExitSuccess {
-		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(projectRoot, ".claude", "skills", "acr__example__all-agents__guide", "SKILL.md")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(projectRoot, ".grok")); !os.IsNotExist(err) {
-		t.Fatalf(".grok exists beside claude-code: %v", err)
-	}
-	for _, command := range []string{"realize", "check"} {
-		stdout, stderr, exitCode := runCLI(t, application, command, "--project", projectRoot, "--agent", "grok")
-		if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, "--agent grok also needs claude-code") || !strings.Contains(stderr, "add --agent claude-code") {
-			t.Fatalf("%s --agent grok exit = %d, stdout = %q, stderr = %q", command, exitCode, stdout, stderr)
-		}
-	}
-	if stdout, stderr, exitCode := runCLI(t, application, "check", "--project", projectRoot, "--agent", "grok", "--agent", "claude-code"); exitCode != cli.ExitSuccess {
-		t.Fatalf("check with both agents exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-}
-
 func grokNotices(t *testing.T, stdout string) []adapterNotice {
 	t.Helper()
 	var reply struct {

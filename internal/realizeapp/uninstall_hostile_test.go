@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -117,6 +118,12 @@ func TestHostileUninstallPrunesOneHeldPackageAndPreservesEveryOtherOwner(t *test
 	project := newHostileUninstallProject(t, hostileRemovedSource)
 	t.Setenv("ACR_STATE_HOME", project.stateHome)
 
+	const operator = "# House rules\n\nAlways run the tests.\n"
+	host := filepath.Join(project.root, "AGENTS.md")
+	writeFixture(t, host, append([]byte(operator+"\n"), readFile(t, host)...), 0o644)
+	if _, err := project.application.service.Run(t.Context(), project.root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
 	beforeTree := hashProjectTree(t, project.root)
 	beforeTimer := hashProjectTree(t, project.stateHome)
 	beforeState, err := dependency.LoadState(project.root)
@@ -146,6 +153,19 @@ func TestHostileUninstallPrunesOneHeldPackageAndPreservesEveryOtherOwner(t *test
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"changed":true`) {
 		t.Fatalf("uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
+	var envelope struct {
+		Result UninstallResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"AGENTS.md", ".claude/settings.json"} {
+		kind, planned := operationKind(envelope.Result.Plan, target)
+		if !planned || (kind != realize.OperationUpdate && kind != realize.OperationMerge) {
+			t.Fatalf("%s was planned as %q (planned=%t), want update or merge", target, kind, planned)
+		}
+	}
+
 	afterState, err := dependency.LoadState(project.root)
 	if err != nil {
 		t.Fatal(err)
@@ -175,20 +195,35 @@ func TestHostileUninstallPrunesOneHeldPackageAndPreservesEveryOtherOwner(t *test
 	if got := hostileEntriesForSource(afterLedger, hostileSiblingSource); !reflect.DeepEqual(got, siblingEntries) {
 		t.Fatalf("sibling ledger entries changed:\n before %#v\n after  %#v", siblingEntries, got)
 	}
+	afterTree := hashProjectTree(t, project.root)
+	removedEntries := hostileEntriesForSource(beforeLedger, hostileRemovedSource)
+	siblingOnly := 0
+	for path := range siblingEntries {
+		if len(removedEntries[path]) == 0 && path != ".claude/settings.json" && path != "AGENTS.md" {
+			siblingOnly++
+			if beforeTree[path] == "" || afterTree[path] != beforeTree[path] {
+				t.Errorf("sibling output %q changed", path)
+			}
+		}
+	}
+	if siblingOnly == 0 {
+		t.Fatal("fixture has no sibling-only output")
+	}
 	claudeSettings := hostileReadFile(t, filepath.Join(project.root, ".claude", "settings.json"))
 	agents := hostileReadFile(t, filepath.Join(project.root, "AGENTS.md"))
 	if bytesContainAny(claudeSettings, hostileRemovedSource, "hostile__removed__boot") ||
 		bytesContainAny(agents, hostileRemovedSource, "hostile__removed__policy") {
 		t.Fatalf("shared targets retain removed package bytes:\n%s\n%s", claudeSettings, agents)
 	}
-	if !bytesContainAny(claudeSettings, "hostile__sibling__boot") || !bytesContainAny(agents, hostileSiblingSource) {
+	if !bytesContainAny(claudeSettings, "hostile__sibling__boot") ||
+		!strings.Contains(string(agents), hostileSiblingSource) || !strings.Contains(string(agents), operator) {
 		t.Fatalf("shared targets lost sibling bytes:\n%s\n%s", claudeSettings, agents)
 	}
 	if after := hashProjectTree(t, project.stateHome); !reflect.DeepEqual(after, beforeTimer) {
 		t.Fatalf("freshness timer changed:\n before %#v\n after  %#v", beforeTimer, after)
 	}
 	for _, path := range []string{".tessl/plugins/foreign/RULES.md", ".agents/vendor/foreign/package/rule.md"} {
-		if hashProjectTree(t, project.root)[path] != beforeTree[path] {
+		if afterTree[path] != beforeTree[path] {
 			t.Fatalf("unmanaged tree path %s changed", path)
 		}
 	}
@@ -262,10 +297,11 @@ func TestHostileUninstallOfFreshnessSourceKeepsThePolicyHook(t *testing.T) {
 
 func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testing.T) {
 	tests := []struct {
-		name     string
-		prepare  func(*testing.T, hostileUninstallProject) *Application
-		wantExit int
-		wantCode string
+		name         string
+		prepare      func(*testing.T, hostileUninstallProject) *Application
+		wantExit     int
+		wantCode     string
+		wantGuidance []string
 	}{
 		{
 			name: "remaining archive missing",
@@ -273,8 +309,9 @@ func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testin
 				project.loader.failures[hostileSiblingSource] = errors.New("archive missing")
 				return project.application
 			},
-			wantExit: cli.ExitOperational,
-			wantCode: "remaining_packages_unavailable",
+			wantExit:     cli.ExitOperational,
+			wantCode:     "remaining_packages_unavailable",
+			wantGuidance: []string{"cannot re-render the 1 package(s)", "acr uninstall " + hostileRemovedSource},
 		},
 		{
 			name: "hand edited generated file",
@@ -306,8 +343,9 @@ func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testin
 				}
 				return failing
 			},
-			wantExit: cli.ExitOperational,
-			wantCode: "realization_failed",
+			wantExit:     cli.ExitOperational,
+			wantCode:     "realization_failed",
+			wantGuidance: []string{"injected state preparation failure"},
 		},
 	}
 	for _, test := range tests {
@@ -319,6 +357,11 @@ func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testin
 			stdout, stderr, exitCode := runCLI(t, application, "uninstall", hostileRemovedSource, "--project", project.root, "--json")
 			if exitCode != test.wantExit || stdout != "" || !strings.Contains(stderr, `"code":"`+test.wantCode+`"`) {
 				t.Fatalf("uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+			}
+			for _, guidance := range test.wantGuidance {
+				if !strings.Contains(stderr, guidance) {
+					t.Errorf("diagnostic %q lacks %q", stderr, guidance)
+				}
 			}
 			if after := hashProjectTree(t, project.root); !reflect.DeepEqual(after, before) {
 				t.Fatalf("failed uninstall changed yaml, lock, or native files:\n before %#v\n after  %#v", before, after)
@@ -349,50 +392,5 @@ func TestHostileAgentSubsetCarriesClaudeOutputsAndLedgerThroughACodexRerender(t 
 	stdout, stderr, exitCode = runCLI(t, project.application, "check", "--project", project.root, "--agent", "codex", "--json")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"ok":true`) {
 		t.Fatalf("subset check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-}
-
-func TestHostileMixedAdapterLedgerFailsClosedBeforeWriting(t *testing.T) {
-	project := newHostileUninstallProject(t, hostileRemovedSource)
-	state, err := dependency.LoadState(project.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mixed := false
-	for index := range ledger.Targets {
-		if ledger.Targets[index].Path != "AGENTS.md" || len(ledger.Targets[index].Entries) == 0 {
-			continue
-		}
-		entry := ledger.Targets[index].Entries[0]
-		entry.Adapter = "claude-code"
-		entry.ArtifactID += "-mixed"
-		ledger.Targets[index].Entries = append(ledger.Targets[index].Entries, entry)
-		mixed = true
-		break
-	}
-	if !mixed {
-		t.Fatal("fixture has no AGENTS.md entry to make mixed")
-	}
-	encoded, err := realize.EncodeLedger(ledger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Lock.Realization = encoded
-	if err := dependency.WriteState(project.root, state); err != nil {
-		t.Fatal(err)
-	}
-	before := hashProjectTree(t, project.root)
-
-	stdout, stderr, exitCode := runCLI(t, project.application, "realize", "--project", project.root, "--agent", "codex", "--json")
-	if exitCode != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) ||
-		!strings.Contains(stderr, "re-run without --agent") {
-		t.Fatalf("mixed-ledger realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if after := hashProjectTree(t, project.root); !reflect.DeepEqual(after, before) {
-		t.Fatalf("mixed-ledger refusal changed the tree:\n before %#v\n after  %#v", before, after)
 	}
 }

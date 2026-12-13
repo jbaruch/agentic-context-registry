@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -320,124 +321,73 @@ func TestLostLedgerAddedHook(t *testing.T) {
 }
 
 func TestLostLedgerRefusesTrackedAlias(t *testing.T) {
-	for _, name := range []string{
-		".claude/hooks/ACR__example__first__session/session.sh",
-		".agents/skills/ACR__example__first__demo/SKILL.md",
-	} {
-		t.Run(name, func(t *testing.T) {
-			project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource)
-			initRepository(t, project)
-			state := loadStateForRecovery(t, project)
-			state.Project.SchemaVersion = dependency.CurrentSchemaVersion
-			state.Project.SharedSkills = true
-			state.Project.Freshness = "none"
-			pkg := loader.packages[firstSource]
-			pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
-			loader.packages[firstSource] = pkg
-			writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# Demo\n"), 0644)
-			if err := dependency.WriteState(project, state); err != nil {
-				t.Fatal(err)
-			}
-			content := []byte("project file\n")
-			writeFixture(t, filepath.Join(project, name), content, 0644)
-			target := strings.Replace(name, "ACR__", "acr__", 1)
-			if _, err := os.Stat(filepath.Join(project, target)); os.IsNotExist(err) {
-				t.Skip("case-sensitive filesystem keeps ACR__ and acr__ distinct")
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			gitFixtureCommand(t, project, "add", "-f", "--", name)
-			lock := readProjectFile(t, project, ".agents/registry.lock")
-			if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, target) {
-				t.Fatalf("exit %d: %s", code, stderr)
-			}
-			if !bytes.Equal(readProjectFile(t, project, name), content) || !bytes.Equal(readProjectFile(t, project, ".agents/registry.lock"), lock) {
-				t.Fatal("changed tracked file or ledger")
-			}
-		})
-	}
-}
-
-func TestLostLedgerRefusesIndexAlias(t *testing.T) {
-	project, _, app := uninstallFixtureWithHooks(t, []string{"claude-code"}, firstSource)
-	initRepository(t, project)
-	const indexed = ".claude/hooks/ACR__example__first__session/session.sh"
-	const target = ".claude/hooks/acr__example__first__session/session.sh"
-	content := []byte("project file\n")
-	old, current := filepath.Join(project, indexed), filepath.Join(project, target)
-	writeFixture(t, old, content, 0644)
-	gitFixtureCommand(t, project, "add", "-f", "--", indexed)
-	if err := os.Rename(filepath.Dir(old), filepath.Dir(current)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(old); os.IsNotExist(err) {
-		t.Skip("case-sensitive filesystem keeps ACR__ and acr__ distinct")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, target) {
-		t.Fatalf("exit %d: %s", code, stderr)
-	}
-	if !bytes.Equal(readProjectFile(t, project, target), content) {
-		t.Fatal("changed tracked alias")
-	}
-}
-
-func TestLostLedgerRefusesUnicodeIndexAlias(t *testing.T) {
 	const hook = ".claude/hooks/acr__example__all-agents__start/start.sh"
-	for _, tc := range []struct{ target, indexed string }{
-		{hook, strings.Replace(hook, "hooks", "hooKs", 1)},
-		{hook, strings.Replace(hook, "start/", "ſtart/", 1)},
-		{".claude/settings.json", ".claude/ſettings.json"},
+	const config = ".claude/settings.json"
+	const skill = ".agents/skills/acr__example__first__demo/SKILL.md"
+	for _, tc := range []struct {
+		name, target, indexed string
+		indexOnly             bool
+	}{
+		{name: "generated hook", target: hook, indexed: strings.Replace(hook, "acr__", "ACR__", 1)},
+		{name: "shared skill", target: skill, indexed: strings.Replace(skill, "acr__", "ACR__", 1)},
+		{name: "index-only hook", target: hook, indexed: strings.Replace(hook, "acr__", "ACR__", 1), indexOnly: true},
+		{name: "Unicode hook alias", target: hook, indexed: strings.Replace(hook, "hooks", "hooKs", 1), indexOnly: true},
+		{name: "shared config", target: config, indexed: ".claude/SETTINGS.json"},
+		{name: "Unicode config alias", target: config, indexed: ".claude/ſettings.json", indexOnly: true},
 	} {
-		t.Run(tc.indexed, func(t *testing.T) {
-			project, _, app := hookCheckout(t)
+		t.Run(tc.name, func(t *testing.T) {
+			var project string
+			var app *Application
+			if tc.target == skill {
+				var loader *multiPackageLoader
+				project, loader, app = uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource)
+				state := loadStateForRecovery(t, project)
+				state.Project.SchemaVersion = dependency.CurrentSchemaVersion
+				state.Project.SharedSkills = true
+				state.Project.Freshness = "none"
+				pkg := loader.packages[firstSource]
+				pkg.manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "demo", Path: "skills/demo"}}
+				loader.packages[firstSource] = pkg
+				writeFixture(t, filepath.Join(pkg.root, "skills/demo/SKILL.md"), []byte("# Demo\n"), 0o644)
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				project, _, app = hookCheckout(t)
+			}
 			initRepository(t, project)
 			content := []byte("project file\n")
-			if tc.target != hook {
+			if tc.target == config {
 				content = []byte(sharedAliasConfig)
 			}
-			writeFixture(t, filepath.Join(project, tc.target), content, 0644)
-			if _, err := os.Stat(filepath.Join(project, tc.indexed)); os.IsNotExist(err) {
+			working, alias := tc.indexed, tc.target
+			if tc.indexOnly {
+				working, alias = tc.target, tc.indexed
+			}
+			writeFixture(t, filepath.Join(project, working), content, 0o644)
+			if _, err := os.Stat(filepath.Join(project, alias)); os.IsNotExist(err) {
 				t.Skipf("filesystem does not fold %q to %q", tc.indexed, tc.target)
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			// Stage the exact Unicode spelling without Git normalizing the worktree path.
-			blob := strings.TrimSpace(gitFixtureCommand(t, project, "hash-object", "-w", tc.target))
-			gitFixtureCommand(t, project, "update-index", "--add", "--cacheinfo", "100644", blob, tc.indexed)
+			if tc.indexOnly {
+				blob := strings.TrimSpace(gitFixtureCommand(t, project, "hash-object", "-w", tc.target))
+				gitFixtureCommand(t, project, "update-index", "--add", "--cacheinfo", "100644", blob, tc.indexed)
+			} else {
+				gitFixtureCommand(t, project, "add", "-f", "--", tc.indexed)
+			}
+			before := hashProjectTree(t, project)
 			if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, tc.target) {
 				t.Fatalf("exit %d: %s", code, stderr)
 			}
-			if !bytes.Equal(readProjectFile(t, project, tc.target), content) {
-				t.Fatal("changed tracked alias")
+			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatal("alias refusal changed project files")
 			}
 		})
 	}
 }
 
 const sharedAliasConfig = `{"permissions":{"allow":[]},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__start/old.sh","args":["custom"]}]}]}}`
-
-func TestLostLedgerRefusesSharedConfigAlias(t *testing.T) {
-	project, _, app := hookCheckout(t)
-	initRepository(t, project)
-	const name = ".claude/SETTINGS.json"
-	const target = ".claude/settings.json"
-	content := []byte(sharedAliasConfig)
-	writeFixture(t, filepath.Join(project, name), content, 0644)
-	if _, err := os.Stat(filepath.Join(project, target)); os.IsNotExist(err) {
-		t.Skip("case-sensitive filesystem keeps settings files distinct")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	gitFixtureCommand(t, project, "add", "-f", "--", name)
-	if _, stderr, code := runCLI(t, app, "realize", "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, target) {
-		t.Fatalf("exit %d: %s", code, stderr)
-	}
-	if !bytes.Equal(readProjectFile(t, project, name), content) {
-		t.Fatal("changed shared config")
-	}
-}
 
 func TestLostLedgerRefusesUnmatchedHandler(t *testing.T) {
 	for _, tc := range []struct {

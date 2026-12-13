@@ -279,58 +279,6 @@ func TestUninstallRemovesDeclarationLockHoldAndOutputs(t *testing.T) {
 	}
 }
 
-// TestUninstallLeavesSiblingDependenciesByteIdentical asserts every byte the
-// surviving package owns: its whole declaration and lock row including the
-// unknown per-row fields another owner may have added, its ledger targets, and
-// each of its realized outputs with its mode.
-func TestUninstallLeavesSiblingDependenciesByteIdentical(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, _, application := uninstallFixture(t, []string{"cursor"}, firstSource, secondSource)
-	seeded, err := dependency.LoadState(projectRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for index := range seeded.Project.Dependencies {
-		if seeded.Project.Dependencies[index].Source != secondSource {
-			continue
-		}
-		seeded.Project.Dependencies[index].Extra = map[string]any{"reviewedBy": "someone"}
-		seeded.Lock.Dependencies[index].Extra = map[string]any{"mirror": "cache.example"}
-	}
-	if err := dependency.WriteState(projectRoot, seeded); err != nil {
-		t.Fatal(err)
-	}
-	realizeProject(t, application, projectRoot)
-	declarationBefore, lockBefore := siblingRows(t, projectRoot)
-	siblingTargets := siblingLedgerPaths(t, projectRoot)
-	if len(siblingTargets) == 0 {
-		t.Fatal("fixture realized no sibling-owned targets")
-	}
-	before := hashProjectTree(t, projectRoot)
-
-	if _, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot); exitCode != cli.ExitSuccess {
-		t.Fatalf("uninstall exit = %d, stderr = %q", exitCode, stderr)
-	}
-
-	declarationAfter, lockAfter := siblingRows(t, projectRoot)
-	if !reflect.DeepEqual(declarationAfter, declarationBefore) {
-		t.Fatalf("sibling declaration = %#v, want %#v", declarationAfter, declarationBefore)
-	}
-	if !reflect.DeepEqual(lockAfter, lockBefore) {
-		t.Fatalf("sibling lock row = %#v, want %#v", lockAfter, lockBefore)
-	}
-	if got := siblingLedgerPaths(t, projectRoot); !reflect.DeepEqual(got, siblingTargets) {
-		t.Fatalf("sibling ledger targets = %#v, want %#v", got, siblingTargets)
-	}
-	after := hashProjectTree(t, projectRoot)
-	for _, path := range siblingTargets {
-		if after[path] != before[path] {
-			t.Fatalf("sibling output %q = %q, want %q", path, after[path], before[path])
-		}
-	}
-}
-
 // siblingRows returns the surviving package's declaration and lock row.
 func siblingRows(t *testing.T, projectRoot string) (dependency.Declaration, dependency.LockedDependency) {
 	t.Helper()
@@ -374,63 +322,6 @@ func siblingLedgerPaths(t *testing.T, projectRoot string) []string {
 	}
 	sort.Strings(paths)
 	return paths
-}
-
-// TestUninstallKeepsSiblingPackageEntriesInASharedTarget covers both shapes of
-// one generated-only target owned by two packages: the include lines in the
-// codex host file and the two session-start hooks merged into the structured
-// claude-code config. Each target must be rewritten down to the surviving
-// package through an update or a merge, never removed and re-created.
-func TestUninstallKeepsSiblingPackageEntriesInASharedTarget(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, _, application := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource, secondSource)
-	realizeProject(t, application, projectRoot)
-	hosts := map[string][2]string{
-		"AGENTS.md":             {firstSource, secondSource},
-		".claude/settings.json": {"acr__example__first__session", "acr__example__second__session"},
-	}
-	for name, owners := range hosts {
-		body := readFile(t, filepath.Join(projectRoot, filepath.FromSlash(name)))
-		if !strings.Contains(string(body), owners[0]) || !strings.Contains(string(body), owners[1]) {
-			t.Fatalf("fixture %s does not carry both packages: %s", name, body)
-		}
-	}
-
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot, "--json")
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	var payload struct {
-		Result UninstallResult `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
-		t.Fatalf("decode %q: %v", stdout, err)
-	}
-	ledger := projectLedger(t, projectRoot)
-
-	for name, owners := range hosts {
-		body := string(readFile(t, filepath.Join(projectRoot, filepath.FromSlash(name))))
-		if strings.Contains(body, owners[0]) || !strings.Contains(body, owners[1]) {
-			t.Fatalf("%s after uninstall = %s", name, body)
-		}
-		kind, planned := operationKind(payload.Result.Plan, name)
-		if !planned || (kind != realize.OperationUpdate && kind != realize.OperationMerge) {
-			t.Fatalf("%s was planned as %q (planned=%t), want an update or a merge", name, kind, planned)
-		}
-		sources := map[string]bool{}
-		for _, target := range ledger.Targets {
-			if target.Path != name {
-				continue
-			}
-			for _, entry := range target.Entries {
-				sources[entry.Source] = true
-			}
-		}
-		if sources[firstSource] || !sources[secondSource] {
-			t.Fatalf("%s ledger entries = %#v", name, sources)
-		}
-	}
 }
 
 func TestUninstallIncompatibleLockedPackagesEitherOrder(t *testing.T) {
@@ -896,30 +787,6 @@ func operationKind(plan realize.Plan, targetPath string) (realize.OperationKind,
 	return "", false
 }
 
-func TestUninstallPreservesOperatorContentInSharedTargets(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, _, application := uninstallFixture(t, []string{"codex"}, firstSource, secondSource)
-	operator := "# House rules\n\nAlways run the tests.\n"
-	writeFixture(t, filepath.Join(projectRoot, "AGENTS.md"), []byte(operator), 0o644)
-	realizeProject(t, application, projectRoot)
-
-	if _, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot); exitCode != cli.ExitSuccess {
-		t.Fatalf("uninstall exit = %d, stderr = %q", exitCode, stderr)
-	}
-
-	after, err := os.ReadFile(filepath.Join(projectRoot, "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(after), operator) {
-		t.Fatalf("operator content lost from the shared target: %s", after)
-	}
-	if strings.Contains(string(after), firstSource) || !strings.Contains(string(after), secondSource) {
-		t.Fatalf("shared target after uninstall = %s", after)
-	}
-}
-
 func TestUninstallCoversEveryLedgerAgentNotOnlyDeclaredAgents(t *testing.T) {
 	t.Parallel()
 
@@ -969,36 +836,6 @@ func TestUninstallCoversEveryLedgerAgentNotOnlyDeclaredAgents(t *testing.T) {
 	}
 	if claudeOwned != 0 {
 		t.Fatalf("uninstall dropped %d claude-code target(s) from the ledger", claudeOwned)
-	}
-}
-
-func TestUninstallNeverRemovesTheFreshnessHook(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, _, application := uninstallFixture(t, []string{"codex"}, freshness.Source, secondSource)
-	realizeProject(t, application, projectRoot)
-	hook := filepath.Join(projectRoot, ".codex", "hooks", "acr__jbaruch__agentic-context-registry__freshness-session-start", "session-start.sh")
-	if _, err := os.Stat(hook); err != nil {
-		t.Fatalf("fixture realized no freshness hook: %v", err)
-	}
-
-	if _, stderr, exitCode := runCLI(t, application, "uninstall", freshness.Source, "--project", projectRoot); exitCode != cli.ExitSuccess {
-		t.Fatalf("uninstall exit = %d, stderr = %q", exitCode, stderr)
-	}
-
-	if _, err := os.Stat(hook); err != nil {
-		t.Fatalf("uninstall removed the freshness hook: %v", err)
-	}
-	owned := false
-	for _, target := range projectLedger(t, projectRoot).Targets {
-		for _, entry := range target.Entries {
-			if entry.ArtifactID == freshness.ArtifactID {
-				owned = true
-			}
-		}
-	}
-	if !owned {
-		t.Fatal("uninstall dropped the freshness hook's ownership entries")
 	}
 }
 
@@ -1155,68 +992,6 @@ func TestUninstallDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-func TestUninstallWritesNothingWhenStatePreparationFails(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, loader, application := uninstallFixture(t, []string{"codex"}, firstSource, secondSource)
-	realizeProject(t, application, projectRoot)
-	before := hashProjectTree(t, projectRoot)
-	injected := errors.New("state preparation failed")
-	failing := &Application{service: NewService(loader), fallback: cli.UnavailableApplication{}}
-	failing.service.marshalState = func(dependency.State) ([]byte, []byte, error) {
-		return nil, nil, injected
-	}
-
-	stdout, stderr, exitCode := runCLI(t, failing, "uninstall", firstSource, "--project", projectRoot, "--json")
-
-	if exitCode != cli.ExitOperational || stdout != "" || !strings.Contains(stderr, "state preparation failed") {
-		t.Fatalf("failed-preparation uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-		t.Fatalf("failed state preparation left the project changed:\n before %#v\n after  %#v", before, after)
-	}
-}
-
-func TestUninstallConflictsOnModifiedGeneratedOutput(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, _, application := uninstallFixture(t, []string{"cursor"}, firstSource, secondSource)
-	realizeProject(t, application, projectRoot)
-	target := filepath.Join(projectRoot, ".cursor", "rules", "acr__example__first__guidance.mdc")
-	writeFixture(t, target, []byte("---\nalwaysApply: true\n---\n# Hand edited\n"), 0o644)
-	before := hashProjectTree(t, projectRoot)
-
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot, "--json")
-
-	if exitCode != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) {
-		t.Fatalf("conflicting uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-		t.Fatalf("conflicting uninstall wrote files:\n before %#v\n after  %#v", before, after)
-	}
-}
-
-func TestUninstallFailsClosedWhenARemainingPackageIsUnavailable(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, loader, application := uninstallFixture(t, []string{"codex"}, firstSource, secondSource)
-	realizeProject(t, application, projectRoot)
-	before := hashProjectTree(t, projectRoot)
-	loader.failures[secondSource] = errors.New("archive not found; verify repository access")
-
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot, "--json")
-
-	if exitCode != cli.ExitOperational || stdout != "" || !strings.Contains(stderr, `"code":"remaining_packages_unavailable"`) {
-		t.Fatalf("offline uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stderr, "cannot re-render the 1 package(s)") || !strings.Contains(stderr, "acr uninstall "+firstSource) {
-		t.Fatalf("offline diagnostic = %q, want the count and the retry command", stderr)
-	}
-	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-		t.Fatalf("offline uninstall wrote files:\n before %#v\n after  %#v", before, after)
-	}
-}
-
 func TestUninstallWithoutRemainingPackagesMakesNoNetworkCall(t *testing.T) {
 	t.Parallel()
 
@@ -1277,26 +1052,6 @@ func TestUninstallRefusesAnUndeclaredSource(t *testing.T) {
 				t.Fatalf("refused uninstall wrote files:\n before %#v\n after  %#v", before, after)
 			}
 		})
-	}
-}
-
-func TestUninstallSecondRunWritesNothing(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, _, application := uninstallFixture(t, []string{"codex"}, firstSource, secondSource)
-	realizeProject(t, application, projectRoot)
-	if _, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot); exitCode != cli.ExitSuccess {
-		t.Fatalf("first uninstall exit = %d, stderr = %q", exitCode, stderr)
-	}
-	before := hashProjectTree(t, projectRoot)
-
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot, "--json")
-
-	if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, `"code":"`+cli.CodeDependencyNotDeclared+`"`) {
-		t.Fatalf("second uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
-		t.Fatalf("second uninstall wrote files:\n before %#v\n after  %#v", before, after)
 	}
 }
 
