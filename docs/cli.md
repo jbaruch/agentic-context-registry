@@ -461,7 +461,7 @@ The direct `acr freshness run` command preserves the normal process exit contrac
 
 ## Development build notice
 
-`acr init`, `acr install`, `acr update`, `acr resume`, `acr uninstall`, `acr realize`, `acr migrate`, and `acr freshness run` report one `development_build` notice when `acr version` reports `dev`, a Go pseudo-version, or a SemVer prerelease. This includes dry runs and application errors. Text mode writes the notice to stderr. On success with `--json`, the notice goes to stderr and appears in `result.notices` on stdout. On a JSON application error, the notice appears in `result.notices` of the single error envelope on stderr. Stable builds and read-only commands omit this notice.
+Every dispatched command reports one `development_build` notice when `acr version` reports `dev`, a Go pseudo-version, or a SemVer prerelease. This includes dry runs and application errors. Text mode writes the notice to stderr. On success with `--json`, the notice goes to stderr and appears in `result.notices` on stdout. On a JSON application error, the notice appears in `result.notices` of the single error envelope on stderr. Stable builds, help, and version omit this notice.
 
 ## Release notice
 
