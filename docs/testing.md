@@ -156,16 +156,10 @@ an empty result registers nothing.
 | `help` | `aliases-and-commands` | Every leaf reachable and documented, aliases identical, nothing written |
 | `version` | `aliases-and-json` | A supplied identity reported in text and one JSON envelope |
 
-Each leaf also carries a refusal journey; `TestCLIJourneyInventory` fails if
-either obligation is missing.
-
-`TestCLIJourneyInventory` also runs the real gate, with the real evidence,
-against the production surface with one command registered but never ordered or
-covered, and requires the complaint to name it.
-`TestCLIJourneyInventoryFailsForTheIntendedCause` mutates a synthetic inventory
-the same ways — a new command, a new subcommand, a removed journey, a leaf that
-only refuses, a leaf that only succeeds, a journey with no runnable function —
-and requires the gate to complain by name for each.
+`TestCLIJourneyInventory` runs the journeys and checks their outcomes against
+the production command inventory. Each registered leaf must prove both a
+successful outcome and a refusal. The test also checks for duplicate journey
+names and journeys that reference unregistered commands.
 
 ## Boundaries
 

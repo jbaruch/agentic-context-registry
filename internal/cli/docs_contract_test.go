@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -202,6 +203,14 @@ func TestMachineReadableCodeRegistriesMatchDocs(t *testing.T) {
 	}
 	for _, diagnostic := range census.Diagnostics {
 		t.Error(diagnostic.String())
+	}
+	for _, code := range []string{"skill_lint_failed", "publish_failed"} {
+		if !slices.Contains(census.Codes["refusal"], code) {
+			t.Errorf("production census did not discover refusal %q", code)
+		}
+	}
+	if !slices.Contains(census.Codes["notice channel"], "detected_agent_not_selected") {
+		t.Error("production census did not discover notice detected_agent_not_selected")
 	}
 
 	documentedRefusals := map[string]bool{}
