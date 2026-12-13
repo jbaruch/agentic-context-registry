@@ -43,6 +43,7 @@ func (err *Error) Unwrap() error { return err.Cause }
 
 // Options controls one coexistence migration.
 type Options struct {
+	InstallLatest  bool
 	DryRun         bool
 	Finalize       bool
 	VendorUnmapped bool
@@ -269,13 +270,17 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
+	base := existing
+	if options.InstallLatest {
+		base.Project.Freshness = string(freshness.PolicyInstall)
+	}
 	existingVendors := make(map[string]bool)
 	for _, declaration := range existing.Project.Dependencies {
 		if identity, parseErr := dependency.ParseVendorSource(declaration.Source); parseErr == nil {
 			existingVendors[identity.FullName()] = true
 		}
 	}
-	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors)
+	mappings, err := migrate.ResolveMappingsWithVendorSources(automaticPackages, options.FileMappings, options.CLIMappings, options.VendorUnmapped, existingVendors, base.Project.Freshness == string(freshness.PolicyInstall))
 	if err != nil {
 		var unmapped *migrate.UnmappedPackageError
 		var conflict *migrate.MappingConflictError
@@ -316,8 +321,11 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 	}
 	defer service.resolver.ClearVendorPreviews()
-	desired, mappings, err := service.resolveState(ctx, existing, mappings, vendorPlans)
+	desired, mappings, err := service.resolveState(ctx, base, mappings, vendorPlans)
 	if err != nil {
+		return migrate.MigrationReport{}, err
+	}
+	if err := dependency.NewService(service.resolver).ResolveMissingTessl(ctx, &desired); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	desired.Project.Agents = selectedAgents(inventory)
@@ -865,6 +873,9 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 			state.Lock.Dependencies = append(state.Lock.Dependencies, locked)
 			continue
 		}
+		if scheme == dependency.SchemeTessl {
+			continue
+		}
 		if candidate == nil {
 			release, candidateErr := service.resolver.Candidate(ctx, declaration)
 			if candidateErr != nil {
@@ -951,17 +962,11 @@ func validateSourceCollisions(declarations []dependency.Declaration, mappedFrom 
 func (service *Service) resolveMapping(ctx context.Context, existing dependency.State, mapping migrate.Mapping) (string, dependency.LockedDependency, *dependency.Release, bool, error) {
 	declaration, hasDeclaration := declarationBySource(existing.Project.Dependencies, mapping.Source)
 	locked, hasLock := lockBySource(existing.Lock.Dependencies, mapping.Source)
-	if mapping.Explicit {
+	if mapping.Explicit || mapping.Requested == "latest" {
 		if hasDeclaration && hasLock && declaration.Requested == mapping.Requested && locked.Requested == mapping.Requested {
 			return mapping.Requested, locked, nil, true, nil
 		}
 		return mapping.Requested, dependency.LockedDependency{}, nil, false, nil
-	}
-	if mapping.TesslVersion == "latest" || mapping.TesslVersion == "" {
-		if hasDeclaration && hasLock && declaration.Requested == "latest" && locked.Requested == "latest" {
-			return "latest", locked, nil, true, nil
-		}
-		return "latest", dependency.LockedDependency{}, nil, false, nil
 	}
 	if hasDeclaration && hasLock && declaration.Requested == locked.Requested && dependency.TagMatchesVersion(locked.Tag, mapping.TesslVersion) {
 		return declaration.Requested, locked, nil, true, nil

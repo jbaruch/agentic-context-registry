@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ const (
 
 type tesslJourneyRegistry struct {
 	archive       []byte
+	other         []byte
 	calls         []string
 	status        int
 	listingStatus int
@@ -67,6 +69,8 @@ func (registry *tesslJourneyRegistry) RoundTrip(req *http.Request) (*http.Respon
 			return nil, fmt.Errorf("no Tessl page fixture for %s", req.URL)
 		}
 		contents = []byte(body)
+	case req.URL.Path == "/v1/plugins/acme/other/versions/1.2.3/files":
+		contents = registry.other
 	case req.URL.String() == tesslFixtureURL && media == "application/gzip":
 		contents = registry.archive
 		if registry.status != 0 {
@@ -360,21 +364,25 @@ func TestCLITesslRefusesInvalidOrIncompletePublications(t *testing.T) {
 }
 
 func TestCLITesslMissingLockRequiresTargetedInstall(t *testing.T) {
-	registry := newTesslJourneyRegistry(t)
-	project := newJourneyProject(t, nil)
-	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: none\ndependencies:\n  - source: tessl:acme/demo\n    requested: 1.2.3\n", 0o644)
-	before := project.snapshot()
-	for _, args := range [][]string{{"install"}, {"install", tesslFixturePin, "--if-missing"}, {"update", tesslFixtureSource}} {
-		got := project.run(cli.ExitOperational, args...)
-		if !strings.Contains(got.output(), "has no content pin") {
-			t.Fatalf("missing explicit install remedy: %s", got.output())
-		}
-		project.assertUnchanged(before, "no trust on unattended Tessl paths")
+	for _, policy := range []string{"none", "install"} {
+		t.Run(policy, func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: "+policy+"\ndependencies:\n  - source: tessl:acme/demo\n    requested: 1.2.3\n", 0o644)
+			before := project.snapshot()
+			for _, args := range [][]string{{"install"}, {"install", tesslFixturePin, "--if-missing"}, {"update", tesslFixtureSource}} {
+				got := project.run(cli.ExitOperational, args...)
+				if !strings.Contains(got.output(), "has no content pin") {
+					t.Fatalf("missing explicit install remedy: %s", got.output())
+				}
+				project.assertUnchanged(before, "no trust on unattended Tessl paths")
+			}
+			if len(registry.calls) != 0 {
+				t.Fatalf("missing pin triggered a network request: %v", registry.calls)
+			}
+			project.run(0, "install", tesslFixturePin)
+		})
 	}
-	if len(registry.calls) != 0 {
-		t.Fatalf("missing pin triggered a network request: %v", registry.calls)
-	}
-	project.run(0, "install", tesslFixturePin)
 }
 
 func TestCLITesslFreshnessReportsLockedArchiveDenial(t *testing.T) {
@@ -534,7 +542,7 @@ func TestCLITesslLatestRefusesIncompleteVersionListings(t *testing.T) {
 	project := newJourneyProject(t, nil)
 	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: none\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n", 0o644)
 	before := project.snapshot()
-	for _, args := range [][]string{{"install"}, {"install", tesslFixtureSource, "--if-missing"}, {"freshness", "run", "--policy", "install"}} {
+	for _, args := range [][]string{{"install"}, {"install", tesslFixtureSource, "--if-missing"}} {
 		if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin") {
 			t.Fatalf("%v did not require explicit snapshot acceptance: %s", args, got)
 		}
@@ -574,5 +582,163 @@ func TestCLITesslLatestRefusesIncompleteVersionListings(t *testing.T) {
 	project.run(0, "update", tesslFixtureSource)
 	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != "1.2.3" {
 		t.Fatalf("explicit update did not establish the first tracked lock: %+v", row)
+	}
+}
+
+func TestCLITesslLatestFreshClone(t *testing.T) {
+	const manifest = "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n"
+	t.Run("session install without apply callback", func(t *testing.T) {
+		registry := newTesslJourneyRegistry(t)
+		registry.pages[""] = tesslStablePage("1.2.3")
+		project := newJourneyProject(t, nil)
+		reverify2Put(t, project.root, dependency.ProjectFilename, manifest+"freshness: none\n", 0o644)
+		service := dependency.NewService(dependency.NewResolver(nil))
+		if _, err := service.ReconcileForFreshness(t.Context(), project.root, nil); err != nil {
+			t.Fatal(err)
+		}
+		state := loadJourneyState(t, project)
+		if state.Project.Freshness != "none" || journeyLock(t, state, tesslFixtureSource).PackageVersion != "1.2.3" {
+			t.Fatalf("expected a session pin with unchanged policy: %+v", state)
+		}
+	})
+	for _, tc := range []struct {
+		stored, want string
+		args         []string
+	}{
+		{"install", "install", []string{"install"}},
+		{"install", "install", []string{"freshness", "run"}},
+		{"install", "install", []string{"update"}},
+		{"outdated", "install", []string{"install", "--freshness", "install"}},
+		{"outdated", "outdated", []string{"freshness", "run", "--policy", "install"}},
+		{"none", "none", []string{"freshness", "run", "--policy", "install"}},
+	} {
+		t.Run(tc.stored+" "+strings.Join(tc.args, " "), func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			registry.pages[""] = tesslStablePage("1.2.3")
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, manifest+"freshness: "+tc.stored+"\n", 0o644)
+			project.run(0, tc.args...)
+			if got := loadJourneyState(t, project).Project.Freshness; got != tc.want {
+				t.Fatalf("stored policy %q, want %q", got, tc.want)
+			}
+			row := npmJourneyLock(t, project, tesslFixtureSource)
+			if row.Requested != "latest" || row.PackageVersion != "1.2.3" || row.ContentHash == "" {
+				t.Fatalf("missing observed snapshot: %+v", row)
+			}
+			registry.pages[""] = tesslStablePage("2.0.0")
+			project.run(0, "install")
+			if got := npmJourneyLock(t, project, tesslFixtureSource); got.ContentHash != row.ContentHash || got.PackageVersion != row.PackageVersion {
+				t.Fatalf("bare install replaced the local snapshot: %+v", got)
+			}
+		})
+	}
+	for _, policy := range []string{"freshness: outdated\n", "", "freshness: install\n"} {
+		t.Run("reviewed "+strings.TrimSpace(policy), func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, manifest+policy, 0o644)
+			before := project.snapshot()
+			args := []string{"install"}
+			if policy == "freshness: install\n" {
+				args = append(args, "--freshness", "outdated")
+			}
+			if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin") || len(registry.calls) != 0 {
+				t.Fatalf("expected a missing pin refusal before registry access: %s, %v", got, registry.calls)
+			}
+			project.assertUnchanged(before, "missing reviewed Tessl pin")
+		})
+	}
+}
+
+func TestCLITesslLatestMigration(t *testing.T) {
+	for _, policy := range []string{"install", "outdated"} {
+		t.Run(policy, func(t *testing.T) {
+			registry := newTesslJourneyRegistry(t)
+			registry.pages[""] = tesslStablePage("1.2.3")
+			github := newInProcessJourneyGitHub(t)
+			old := newJourneySmallPackage(t, "example/alpha", "1.2.3")
+			newer := newJourneySmallPackage(t, old.fullName, "2.0.0")
+			for _, pkg := range []*journeyPackage{old, newer} {
+				github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+			}
+			project := newJourneyProject(t, github)
+			journeyTesslConsumer(t, project, old)
+			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: "+policy+"\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n", 0o644)
+			args := []string{"migrate", "tessl", "--map", old.fullName + "=" + old.source, "--vendor-unmapped", "--non-interactive"}
+			if policy == "outdated" {
+				before := project.snapshot()
+				if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "has no content pin") || len(registry.calls) != 0 {
+					t.Fatalf("expected reviewed pin refusal: %s, %v", got, registry.calls)
+				}
+				project.assertUnchanged(before, "missing reviewed Tessl pin during migration")
+				args = append(args, "--freshness", "install")
+			}
+			project.run(0, args...)
+			state := loadJourneyState(t, project)
+			if mapped := journeyLock(t, state, old.source); mapped.Requested != "latest" || mapped.Tag != newer.tag {
+				t.Fatalf("expected latest release for exact Tessl dependency, got %+v", mapped)
+			}
+			row := journeyLock(t, state, tesslFixtureSource)
+			if state.Project.Freshness != "install" || row.Requested != "latest" || row.PackageVersion != "1.2.3" || row.ContentHash == "" {
+				t.Fatalf("migration policy %q, snapshot %+v", state.Project.Freshness, row)
+			}
+		})
+	}
+}
+
+func TestCLITesslMigrationFreshness(t *testing.T) {
+	for _, policy := range []string{"none", "outdated"} {
+		project := newJourneyProject(t, nil)
+		before := project.snapshot()
+		got := project.run(cli.ExitUsage, "migrate", "tessl", "--freshness", policy)
+		if !strings.Contains(got.output(), "--freshness install") {
+			t.Fatalf("missing install-only guidance: %s", got.output())
+		}
+		project.assertUnchanged(before, "unsupported migration policy")
+	}
+}
+
+func TestCLITesslMixedPins(t *testing.T) {
+	registry := newTesslJourneyRegistry(t)
+	registry.pages[""] = tesslStablePage("1.2.3")
+	files := tesslJourneyFiles()
+	for i := range 2 {
+		files[i].body = strings.ReplaceAll(files[i].body, "acme/demo", "acme/other")
+	}
+	registry.other = ffaArchive(t, files)
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: install\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
+	before := project.snapshot()
+	if got := project.run(cli.ExitOperational, "install").output(); !strings.Contains(got, "tessl:acme/other@1.2.3 has no content pin") || len(registry.calls) != 0 {
+		t.Fatalf("expected exact pin refusal before registry access: %s, %v", got, registry.calls)
+	}
+	project.assertUnchanged(before, "missing exact Tessl pin")
+	project.run(0, "install", "tessl:acme/other@1.2.3", "--lock-only")
+	state := loadJourneyState(t, project)
+	if journeyLock(t, state, tesslFixtureSource).Requested != "latest" || journeyLock(t, state, "tessl:acme/other").Requested != "1.2.3" {
+		t.Fatalf("unexpected mixed pins: %+v", state.Lock)
+	}
+}
+
+func TestCLITesslUnmappedMigration(t *testing.T) {
+	registry := newTesslJourneyRegistry(t)
+	registry.pages[""] = tesslStablePage("2.0.0", "1.2.3")
+	registry.seedVersion(t, "2.0.0")
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, "tessl.json", `{"dependencies":{"acme/demo":{"version":"1.2.3"}}}`, 0o644)
+	for _, file := range tesslJourneyFiles() {
+		reverify2Put(t, project.root, ".tessl/plugins/acme/demo/"+file.name, file.body, 0o644)
+	}
+	if err := os.MkdirAll(project.path(".codex/skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../.tessl/plugins/acme/demo/skills/advocate", project.path(".codex/skills/tessl__advocate")); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "migrate", "tessl", "--freshness", "install", "--non-interactive")
+	state := loadJourneyState(t, project)
+	row := journeyLock(t, state, tesslFixtureSource)
+	if state.Project.Freshness != "install" || state.Project.Dependencies[0].Requested != "latest" || row.PackageVersion != "2.0.0" || row.ContentHash == "" {
+		t.Fatalf("unexpected migration: %+v", state)
 	}
 }

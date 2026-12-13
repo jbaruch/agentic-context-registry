@@ -203,6 +203,11 @@ func journeyInstallPreviewLocalRefusal(t *testing.T) int {
 	}
 	project := newJourneyProject(t, nil)
 	retained := localPackage(project, "local/beta")
+	first := project.snapshot()
+	if got := project.run(0, "install", retained, "--agent", "codex", "--freshness", "none", "--non-interactive", "--dry-run").stdout; !strings.Contains(got, "Realization would apply") {
+		t.Fatalf("first local install preview omitted Codex realization: %s", got)
+	}
+	project.assertUnchanged(first, "first local install preview")
 	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 
 	// The directory being installed is not authorized until the install runs.
