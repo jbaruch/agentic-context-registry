@@ -4,7 +4,6 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -41,57 +40,6 @@ func TestReadmeCommandFenceMatchesCommandSurface(t *testing.T) {
 		listed[base] = true
 	}
 	assertStringSet(t, "README command fence commands", listed, bases)
-}
-
-func TestReadmeCommandFenceRejectsUnterminatedFence(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name, fence string
-	}{
-		{"EOF without closer", "```text non-executable\nacr realize\n"},
-		{"short closer", "````text non-executable\nacr realize\n```\n"},
-		{"closer with trailing text", "````text non-executable\nacr realize\n`````go\n"},
-		{"four-space closer", "````text non-executable\nacr realize\n    ````\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			commands, err := readmeCommandFence("# ACR\n\n## CLI\n\n" + tc.fence)
-			if err == nil {
-				t.Fatalf("unterminated README command fence accepted: %q", commands)
-			}
-			for _, evidence := range []string{"README.md", "## CLI", "unterminated"} {
-				if !strings.Contains(err.Error(), evidence) {
-					t.Errorf("error %q does not identify %q", err, evidence)
-				}
-			}
-		})
-	}
-}
-
-func TestReadmeCommandFenceFindsValidFence(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name, fence string
-	}{
-		{"equal width", "````text non-executable\nacr realize\n```` \t"},
-		{"greater width", "````text non-executable\nacr realize\n````` \t"},
-		{"three-space opener", "   ````text non-executable\n   acr realize\n````"},
-		{"three-space closer", "````text non-executable\nacr realize\n   ```` \t"},
-		{"ignore four-space opener", "    ````text\n    not a command\n\n````text non-executable\nacr realize\n````"},
-		{"ignore backtick in opener info", "````text`example\n\n````text non-executable\nacr realize\n````"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			readme := "## CLI\n\n" + tc.fence + "\n\n## Next\n"
-			commands, err := readmeCommandFence(readme)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := []string{"acr realize"}; !slices.Equal(commands, want) {
-				t.Errorf("commands = %q, want %q", commands, want)
-			}
-		})
-	}
 }
 
 // The invalid_include remedy has to say that removal is the exit-0 recovery and

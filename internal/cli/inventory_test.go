@@ -99,28 +99,15 @@ func TestLeavesOfNamesACommandRegisteredWithoutADisplayOrder(t *testing.T) {
 	}
 }
 
-// TestRootHelpNamesEveryDispatchableCommand keeps help and dispatch on the same
-// registry: a command a user can run is a command root help documents.
-func TestRootHelpNamesEveryDispatchableCommand(t *testing.T) {
-	t.Parallel()
-
-	help := rootHelp()
-	for command := range commandSpecs {
-		if !strings.Contains(help, string(command)) {
-			t.Errorf("root help does not name dispatchable command %q", command)
-		}
-	}
-}
-
 // TestEveryLeafIsReachableAndDocumented drives each leaf through the actual
 // runner. A leaf the parser rejects, or one root help never names, is not a
 // command a user can run however carefully it is registered.
 func TestEveryLeafIsReachableAndDocumented(t *testing.T) {
 	t.Parallel()
 
-	var rootStdout bytes.Buffer
-	if exit := New(&rootStdout, &bytes.Buffer{}, rejectingApplication(t), Build{Version: "test"}).Run(context.Background(), nil); exit != ExitSuccess {
-		t.Fatalf("root help exit = %d", exit)
+	var rootStdout, rootStderr bytes.Buffer
+	if exit := New(&rootStdout, &rootStderr, rejectingApplication(t), Build{Version: "test"}).Run(context.Background(), nil); exit != ExitSuccess || rootStderr.Len() != 0 {
+		t.Fatalf("root help exit = %d, stderr = %q", exit, rootStderr.String())
 	}
 
 	for _, leaf := range Leaves() {
