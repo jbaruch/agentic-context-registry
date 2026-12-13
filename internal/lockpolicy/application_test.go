@@ -384,6 +384,39 @@ func TestIgnoreSourcePathWithColon(t *testing.T) {
 	assertOneConflict(t, execute(t, root, cli.CommandInit, ""), excludes+":1", "ignores "+IgnorePath)
 }
 
+func TestUnreadableIgnoreFileFailsInspection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod does not restrict file reads on Windows")
+	}
+	root := gitProject(t)
+	writeFile(t, root, ".gitignore", "/unrelated\n")
+	ignorePath := filepath.Join(root, ".gitignore")
+	if err := os.Chmod(ignorePath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(ignorePath); err == nil {
+		t.Skip("chmod did not prevent reading .gitignore")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name    string
+		pattern string
+	}{
+		{name: "no match", pattern: "/unrelated\n"},
+		{name: "match", pattern: "/registry.lock\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeFile(t, root, IgnorePath, test.pattern)
+			_, err := decidingRule(context.Background(), root, dependency.LockFilename, false)
+			if err == nil || !strings.Contains(err.Error(), "unable to access '.gitignore': Permission denied") {
+				t.Fatalf("inspection error = %v, want Git's unreadable .gitignore warning", err)
+			}
+		})
+	}
+}
+
 func TestConflictingUserRuleIsReportedNotEdited(t *testing.T) {
 	for policy, edited := range map[string]string{
 		"none":    commitBlock + "/registry.lock\n",

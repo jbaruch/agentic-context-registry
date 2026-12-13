@@ -266,7 +266,10 @@ func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action str
 func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action string, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, error) {
 	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	configureInspectionGit(command)
-	output, err := inspectionGitOutput(ctx, command, drain)
+	output, diagnostic, err := inspectionGitOutput(ctx, command, drain)
+	if err == nil && action == "git check-ignore" && len(diagnostic) != 0 {
+		return nil, errors.New("git check-ignore wrote to stderr: " + string(bytes.TrimSpace(diagnostic)))
+	}
 	if err == nil {
 		return output, nil
 	}
@@ -279,22 +282,22 @@ func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action stri
 
 // Own the pipes so Wait reports the Git leader's status independently of
 // either pipe reaching EOF. Cmd.Output can hide ErrWaitDelay on a failed exit.
-func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, error) {
+func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, []byte, error) {
 	stdout, outWriter, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer stdout.Close()
 	stderr, errWriter, err := os.Pipe()
 	if err != nil {
-		return nil, errors.Join(err, outWriter.Close())
+		return nil, nil, errors.Join(err, outWriter.Close())
 	}
 	defer stderr.Close()
 	command.Stdout, command.Stderr = outWriter, errWriter
 	startErr := command.Start()
 	pipeErr := errors.Join(outWriter.Close(), errWriter.Close())
 	if startErr != nil {
-		return nil, errors.Join(startErr, pipeErr, ctx.Err())
+		return nil, nil, errors.Join(startErr, pipeErr, ctx.Err())
 	}
 
 	var output, diagnostic bytes.Buffer
@@ -346,7 +349,7 @@ func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdo
 	if errors.As(waitErr, &exitErr) {
 		exitErr.Stderr = diagnostic.Bytes()
 	}
-	return output.Bytes(), errors.Join(waitErr, pipeErr, readErr, ctxErr, killErr)
+	return output.Bytes(), diagnostic.Bytes(), errors.Join(waitErr, pipeErr, readErr, ctxErr, killErr)
 }
 
 // separator is a validated byte offset plus one. Zero means no proof.

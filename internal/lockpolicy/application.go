@@ -273,7 +273,7 @@ func decidingRule(ctx context.Context, projectDirectory, target string, noIndex 
 	output, err := git(ctx, projectDirectory, strings.NewReader(target+"\x00"), args...)
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
 			return rule{}, nil
 		}
 		return rule{}, fmt.Errorf("inspect Git ignore rules for %s: %w", target, err)
