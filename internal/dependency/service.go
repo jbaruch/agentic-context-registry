@@ -170,7 +170,7 @@ func validateInstallSource(source, requested string) error {
 	return nil
 }
 
-func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, selectedSetup *cli.InstallSetup) (ChangeResult, error) {
+func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, invocation *cli.Invocation) (ChangeResult, error) {
 	if err := validateInstallSource(source, requested); err != nil {
 		return ChangeResult{}, err
 	}
@@ -186,6 +186,10 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	if err != nil {
 		return ChangeResult{}, err
 	}
+	var selectedSetup *cli.InstallSetup
+	if invocation != nil {
+		selectedSetup = invocation.SelectedInstallSetup
+	}
 	if selectedSetup != nil && beforeFiles[0].BeforeExists {
 		return ChangeResult{}, fmt.Errorf("project was configured concurrently; retry against current state")
 	}
@@ -196,6 +200,17 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	before := cloneState(state)
+	if runtime.GOOS != "windows" {
+		state.Project.applyInstallPolicy(invocation)
+		if selectedSetup != nil {
+			state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
+			sort.Strings(state.Project.Agents)
+			state.Project.Freshness = selectedSetup.Freshness
+			if selectedSetup.Track {
+				state.Project.EnableTrackedRealization()
+			}
+		}
+	}
 	declaration := Declaration{Source: source, Requested: requested}
 	refresh := requested == "latest"
 	if index, exists := findDeclaration(state.Project.Dependencies, source); exists {
@@ -252,11 +267,6 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, proposed: &state}, nil
 	}
 	if selectedSetup != nil && !dryRun {
-		state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
-		state.Project.Freshness = selectedSetup.Freshness
-		if selectedSetup.Track {
-			state.Project.EnableTrackedRealization()
-		}
 		edits, err := stateFileEdits(beforeFiles, state)
 		if err != nil {
 			return ChangeResult{}, err
@@ -304,16 +314,16 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 
 // Reconcile refreshes latest declarations and reuses existing Tessl snapshots.
 func (service *Service) Reconcile(ctx context.Context, root string, dryRun bool) (ChangeResult, error) {
-	return service.reconcile(ctx, root, dryRun, nil)
+	return service.reconcile(ctx, root, dryRun, nil, nil)
 }
 
 // ReconcileForFreshness gives public registry replay and native validation
 // the same state-file transaction as the proposed lock.
 func (service *Service) ReconcileForFreshness(ctx context.Context, root string, apply func(*os.Root, State, []realize.StateFile) error) (ChangeResult, error) {
-	return service.reconcile(ctx, root, false, apply)
+	return service.reconcile(ctx, root, false, nil, apply)
 }
 
-func (service *Service) reconcile(ctx context.Context, root string, dryRun bool, apply func(*os.Root, State, []realize.StateFile) error) (ChangeResult, error) {
+func (service *Service) reconcile(ctx context.Context, root string, dryRun bool, invocation *cli.Invocation, apply func(*os.Root, State, []realize.StateFile) error) (ChangeResult, error) {
 	project, err := openStateRoot(root)
 	if err != nil {
 		return ChangeResult{}, err
@@ -324,13 +334,16 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		return ChangeResult{}, err
 	}
 	before := cloneState(state)
+	if runtime.GOOS != "windows" {
+		state.Project.applyInstallPolicy(invocation)
+	}
 	refresh := make(map[string]bool)
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
 			refresh[declaration.Source] = true
 		}
 	}
-	state, outcome, err := service.resolveState(ctx, root, state, refresh)
+	state, outcome, err := service.resolveState(ctx, root, state, refresh, resolveSelection{sessionInstall: apply != nil})
 	if err != nil {
 		return ChangeResult{}, err
 	}
@@ -673,6 +686,7 @@ type resolveOutcome struct {
 }
 
 type resolveSelection struct {
+	sessionInstall    bool
 	installSource     string
 	ifMissing         bool
 	explicitHold      bool
@@ -702,8 +716,8 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				locks = append(locks, *existing)
 				continue
 			}
-			if existing != nil || selection.installSource != "" || selection.allowTesslUpdates ||
-				declaration.Requested != "latest" || state.Project.Freshness != string(cli.FreshnessInstall) {
+			installLatest := selection.sessionInstall || state.Project.Freshness == string(cli.FreshnessInstall)
+			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || declaration.Requested != "latest" || !installLatest {
 				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
 			}
 		}

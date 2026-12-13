@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -48,7 +46,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandInstall:
 		var result ChangeResult
 		var err error
-		selectedSetup := invocation.SelectedInstallSetup
 		if invocation.LocalPath != "" {
 			var freshnessChoice []string
 			if invocation.FreshnessExplicit {
@@ -56,7 +53,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
 		} else if invocation.Reconcile {
-			result, err = application.service.Reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun)
+			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, nil)
 		} else {
 			choice := DowngradeUnset
 			if !invocation.IfMissing {
@@ -66,22 +63,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 					return cli.Result{}, choiceErr
 				}
 			}
-			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, selectedSetup)
+			result, err = application.service.install(ctx, invocation.ProjectDirectory, invocation.Source, invocation.RequestedVersion, choice, invocation.DryRun, invocation.IfMissing, &invocation)
 		}
 		if err != nil {
 			if commandErr, ok := err.(*cli.Error); ok {
 				return cli.Result{}, commandErr
 			}
 			return cli.Result{}, dependencyError(err)
-		}
-		// Local installs and transactional first installs already persisted their freshness.
-		if runtime.GOOS != "windows" && !invocation.DryRun && invocation.LocalPath == "" && selectedSetup == nil {
-			if err := result.persistFreshness(invocation); err != nil {
-				return cli.Result{}, dependencyError(err)
-			}
-		}
-		if invocation.DryRun && runtime.GOOS != "windows" {
-			result.previewSetup(invocation)
 		}
 		notices := dependencyNotices(result, invocation.DryRun)
 		for _, locked := range result.Dependencies {
@@ -148,52 +136,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 }
 
-// previewSetup carries into a dry run's proposed state the agent selection
-// and freshness policy the real install persists, so a realization preview
-// renders what that install would realize.
-func (result *ChangeResult) previewSetup(invocation cli.Invocation) {
-	if result.proposed == nil {
+func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
+	if invocation == nil {
 		return
 	}
-	project := &result.proposed.Project
-	if selected := invocation.SelectedInstallSetup; selected != nil {
-		project.Agents = slices.Sorted(slices.Values(selected.Agents))
-		project.Freshness = selected.Freshness
-		if selected.Track {
-			project.EnableTrackedRealization()
-		}
-	}
-	if policy, persist := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit); persist {
-		result.Changed = result.Changed || project.Freshness != string(policy)
-		project.Freshness = string(policy)
-	}
-}
-
-func (result *ChangeResult) persistFreshness(invocation cli.Invocation) error {
-	project, err := openStateRoot(invocation.ProjectDirectory)
-	if err != nil {
-		return err
-	}
-	defer project.Close()
-	state, before, err := LoadRootStateFiles(project)
-	if err != nil {
-		return err
-	}
-	policy, persist := freshness.Resolve(
-		state.Project.Freshness,
-		string(invocation.Freshness),
-		invocation.FreshnessExplicit,
-	)
-	if !persist || state.Project.Freshness == string(policy) {
-		return nil
-	}
-	state.Project.Freshness = string(policy)
-	if _, err := WriteRootStateFrom(project, before, state); err != nil {
-		return err
-	}
-	result.Changed = true
-	result.proposed = &state
-	return nil
+	policy, _ := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)
+	project.Freshness = string(policy)
 }
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
