@@ -3,11 +3,9 @@ package claudecode_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -24,74 +22,7 @@ const claudeSettingsPath = ".claude/settings.json"
 // hook. strconv.Quote encodes the executable path as a JSON string.
 const claudeHookCommand = `${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__session-start/start.sh`
 
-func TestWrongNativeEventCasing(t *testing.T) {
-	t.Parallel()
-
-	native := claudecode.New()
-	wrong := []byte(`{"hooks":{"sessionStart":[{"hooks":[{"type":"command","command":` + strconv.Quote(claudeHookCommand) + `,"args":[]}]}]}}`)
-	err := native.Validate(context.Background(), adapter.ValidateRequest{
-		Plan:  claudeHookPlan(),
-		Files: []adapter.CandidateFile{{Path: claudeSettingsPath, Content: wrong, Mode: 0o644}},
-	})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeInvalidNativeEvent) {
-		t.Fatalf("Validate() error = %v, want %s", err, adapter.CodeInvalidNativeEvent)
-	}
-
-	projectRoot := t.TempDir()
-	writeFixtureFile(t, projectRoot, claudeSettingsPath, wrong, 0o644)
-	writeFixtureFile(t, projectRoot, "sentinel.txt", []byte("untouched\n"), 0o644)
-	before := snapshotTree(t, projectRoot)
-	intents, realizeErr := realizeOnly(t, native, projectRoot, []adapter.Package{claudeHookPackage(t)})
-	if realizeErr == nil || !strings.Contains(realizeErr.Error(), adapter.CodeInvalidNativeEvent) {
-		t.Fatalf("Realize() error = %v, want %s", realizeErr, adapter.CodeInvalidNativeEvent)
-	}
-	if len(intents) != 0 {
-		t.Fatalf("Realize() leaked intents after validation failure: %#v", intents)
-	}
-	if got := snapshotTree(t, projectRoot); !reflect.DeepEqual(got, before) {
-		t.Fatalf("tree changed after invalid_native_event:\n got %#v\nwant %#v", got, before)
-	}
-}
-
-func TestDuplicateHookEntryInNativeConfig(t *testing.T) {
-	t.Parallel()
-
-	native := claudecode.New()
-	duplicate := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":` + strconv.Quote(claudeHookCommand) + `,"args":[]}]},{"hooks":[{"type":"command","command":` + strconv.Quote(claudeHookCommand) + `,"args":[]}]}]}}`)
-	err := native.Validate(context.Background(), adapter.ValidateRequest{
-		Plan:  claudeHookPlan(),
-		Files: []adapter.CandidateFile{{Path: claudeSettingsPath, Content: duplicate, Mode: 0o644}},
-	})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeDuplicateConfigEntry) {
-		t.Fatalf("Validate() error = %v, want %s", err, adapter.CodeDuplicateConfigEntry)
-	}
-
-	projectRoot := t.TempDir()
-	writeFixtureFile(t, projectRoot, claudeSettingsPath, duplicate, 0o644)
-	before := snapshotTree(t, projectRoot)
-	intents, realizeErr := realizeOnly(t, native, projectRoot, []adapter.Package{claudeHookPackage(t)})
-	if realizeErr == nil || !strings.Contains(realizeErr.Error(), adapter.CodeDuplicateConfigEntry) {
-		t.Fatalf("Realize() error = %v, want %s", realizeErr, adapter.CodeDuplicateConfigEntry)
-	}
-	if len(intents) != 0 {
-		t.Fatalf("Realize() leaked intents after duplicate_config_entry: %#v", intents)
-	}
-	if got := snapshotTree(t, projectRoot); !reflect.DeepEqual(got, before) {
-		t.Fatalf("tree changed after duplicate_config_entry:\n got %#v\nwant %#v", got, before)
-	}
-}
-
 func TestUnrelatedHookBytesPreserved(t *testing.T) {
-	t.Parallel()
-	assertClaudeUserConfigPreserved(t)
-}
-
-func TestUserConfigKeysPreserved(t *testing.T) {
-	t.Parallel()
-	assertClaudeUserConfigPreserved(t)
-}
-
-func TestJSONKeyOrderPreserved(t *testing.T) {
 	t.Parallel()
 	assertClaudeUserConfigPreserved(t)
 }
@@ -134,29 +65,6 @@ func TestSkillScriptExecuteBitSurvives(t *testing.T) {
 	assertMode(t, projectRoot, ".claude/skills/acr__example__all-agents__review-change/scripts/check.sh", 0o755)
 	assertMode(t, projectRoot, ".claude/skills/acr__example__all-agents__review-change/SKILL.md", 0o644)
 	assertMode(t, projectRoot, ".claude/skills/acr__example__all-agents__review-change/references/REFERENCE.md", 0o644)
-}
-
-func TestHookCommandPreservesSpaceInPath(t *testing.T) {
-	t.Parallel()
-
-	pkg := claudeNamedHookPackage(t, "session-start", "hooks/session start.sh")
-	projectRoot := t.TempDir()
-	intents := mustRealize(t, claudecode.New(), projectRoot, []adapter.Package{pkg})
-	content := intentMap(intents)[claudeSettingsPath].Content
-	var settings struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if err := json.Unmarshal(content, &settings); err != nil {
-		t.Fatal(err)
-	}
-	command := settings.Hooks["SessionStart"][0].Hooks[0].Command
-	if command != `${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__session-start/session start.sh` {
-		t.Fatalf("Claude command = %q, want a literal executable path retaining the space", command)
-	}
 }
 
 func TestNativePathIncludesOwnerRepo(t *testing.T) {

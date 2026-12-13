@@ -453,11 +453,6 @@ func writeTestFile(t *testing.T, root, relative, content string) {
 	}
 }
 
-func testDirFS(t *testing.T, root string) fs.FS {
-	t.Helper()
-	return os.DirFS(root)
-}
-
 func jsonValue(value any) []byte {
 	encoded, err := json.Marshal(value)
 	if err != nil {

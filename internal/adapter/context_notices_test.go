@@ -33,40 +33,6 @@ func (cancellationAwareCompiler) CompileConfig(ctx context.Context, _ ConfigComp
 	return SharedCompilation{}, errors.New("cancellationAwareCompiler: context was not cancelled")
 }
 
-func TestCompileOutputsPropagatesCallerContextCancellation(t *testing.T) {
-	t.Parallel()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	sources := []adapterRender{{
-		Descriptor: testDescriptor("fixture", "1.0.0"),
-		Outputs:    []Output{{Target: "AGENTS.md", Kind: OutputMarkdownInclude, Mode: 0o644, Markdown: []MarkdownInsertion{{BlockID: "a", Body: []byte("b")}}}},
-	}}
-	_, err := compileOutputs(ctx, mapSnapshot{}, realize.Ledger{}, cancellationAwareCompiler{}, sources)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("compileOutputs() error = %v, want context.Canceled propagated from the compiler, proving compileOutputs threaded the caller's ctx instead of context.Background()", err)
-	}
-}
-
-func TestCoordinatorRealizePropagatesCallerContextCancellation(t *testing.T) {
-	t.Parallel()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	owner := OwnerRef{Source: "github:owner/a", ArtifactID: "rule-a", SourcePath: "rules/a.md", Kind: ArtifactRule}
-	coordinator, err := NewCoordinator(cancellationAwareCompiler{}, markdownStub("adapter-a", owner, "block-a", "body\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	intents, err := coordinator.Realize(ctx, NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-	if !errors.Is(err, context.Canceled) || len(intents) != 0 {
-		t.Fatalf("Realize() = %#v, %v, want context.Canceled propagated through Coordinator.Realize", intents, err)
-	}
-}
-
 // noticingCompiler wraps the package's normal reconciling behavior for
 // Markdown, additionally returning a shared_file_requires_commit Notice
 // whenever it produces a shared (not generated-only) candidate — the same

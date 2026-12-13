@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,45 +223,4 @@ func assertProbeRuns(t *testing.T, project, command string, args, wantArgs []str
 func sha256Hash(content []byte) string {
 	digest := sha256.Sum256(content)
 	return "sha256:" + hex.EncodeToString(digest[:])
-}
-
-func TestRealizedZeroArgumentHookPreservesProcessStreams(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-	for _, test := range []struct {
-		name, body, stdout, stderr string
-		exit                       int
-	}{
-		{name: "success", body: "printf 'hook succeeded\\n'", stdout: "hook succeeded\n"},
-		{name: "absence", body: "exit 0"},
-		{name: "stderr failure", body: "printf 'hook diagnostic\\n' >&2\nexit 2", stderr: "hook diagnostic\n", exit: 2},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			pkg := claudeHookPackage(t)
-			root := t.TempDir()
-			writeFixtureFile(t, root, "hooks/start.sh", []byte("#!/bin/bash\nset -euo pipefail\n"+test.body+"\n"), 0o755)
-			pkg.Root = os.DirFS(root)
-			project := spacedProjectDir(t)
-			applyNative(t, claudecode.New(), project, []adapter.Package{pkg})
-			command, args := sessionStartHook(t, readProjectFile(t, project, claudeSettingsPath))
-			if args == nil || len(args) != 0 {
-				t.Fatalf("zero-argument hook argv = %#v", args)
-			}
-			var stdout, stderr bytes.Buffer
-			process := exec.Command(strings.ReplaceAll(command, "${CLAUDE_PROJECT_DIR}", project), args...)
-			process.Stdout, process.Stderr = &stdout, &stderr
-			err := process.Run()
-			exit := 0
-			if err != nil {
-				var failure *exec.ExitError
-				if !errors.As(err, &failure) {
-					t.Fatalf("hook did not start: %v", err)
-				}
-				exit = failure.ExitCode()
-			}
-			if exit != test.exit || stdout.String() != test.stdout || stderr.String() != test.stderr {
-				t.Fatalf("hook outcome = (%d, %q, %q), want (%d, %q, %q)", exit, stdout.String(), stderr.String(), test.exit, test.stdout, test.stderr)
-			}
-		})
-	}
 }

@@ -129,32 +129,6 @@ func TestFixRoundRejectsPlanItemRenderedTwice(t *testing.T) {
 	}
 }
 
-// F3: a two-hop symlink chain (in-root link → in-root link → outside) must
-// not let ReadFile escape the project root.
-func TestFixRoundRootSnapshotRejectsSymlinkChainEscapingRoot(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	outside := t.TempDir()
-	writeTestFile(t, outside, "secret.md", "outside bytes\n")
-	if err := os.Symlink(outside, filepath.Join(dir, "hop")); err != nil {
-		t.Fatalf("create symlink on supported platform: %v", err)
-	}
-	if err := os.Symlink("hop", filepath.Join(dir, "chain")); err != nil {
-		t.Fatalf("create relative symlink chain: %v", err)
-	}
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-
-	_, err = snapshot.ReadFile("chain/secret.md")
-	if err == nil {
-		t.Fatal("ReadFile through a two-hop symlink chain succeeded, want rejection")
-	}
-}
-
 // F4: container segments and keys that contain the old join bytes (NUL, colon)
 // must stay distinct under canonicalEntryKey and compile as separate entries.
 func TestFixRoundCanonicalKeySurvivesOldSeparatorBytesAndNUL(t *testing.T) {

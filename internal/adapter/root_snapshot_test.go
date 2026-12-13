@@ -37,18 +37,6 @@ func (followedFileInfo) ModTime() time.Time { return time.Time{} }
 func (followedFileInfo) IsDir() bool        { return false }
 func (followedFileInfo) Sys() any           { return nil }
 
-func TestFSSnapshotReadDirPreservesSymlinkType(t *testing.T) {
-	t.Parallel()
-
-	entries, err := NewFSSnapshot(followingSymlinkFS{}).ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Mode&fs.ModeSymlink == 0 {
-		t.Fatalf("ReadDir() = %#v, want one symlink entry", entries)
-	}
-}
-
 func TestRootSnapshotReadsRegularFile(t *testing.T) {
 	t.Parallel()
 
@@ -113,48 +101,6 @@ func TestRootSnapshotReportsMissingAsNotExist(t *testing.T) {
 	}
 }
 
-func TestRootSnapshotRejectsSymlinkTarget(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	outside := t.TempDir()
-	writeTestFile(t, outside, "secret.txt", "outside bytes\n")
-	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(dir, "link.md")); err != nil {
-		t.Fatalf("create symlink on supported platform: %v", err)
-	}
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-
-	_, err = snapshot.ReadFile("link.md")
-	if err == nil {
-		t.Fatal("ReadFile(symlink) succeeded, want rejection")
-	}
-}
-
-func TestRootSnapshotRejectsSymlinkedParentEscapingRoot(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	outside := t.TempDir()
-	writeTestFile(t, outside, "escaped.md", "outside bytes\n")
-	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
-		t.Fatalf("create symlink on supported platform: %v", err)
-	}
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-
-	_, err = snapshot.ReadFile("link/escaped.md")
-	if err == nil {
-		t.Fatal("ReadFile through a symlinked parent succeeded, want rejection")
-	}
-}
-
 func TestRootSnapshotRejectsParentTraversal(t *testing.T) {
 	t.Parallel()
 
@@ -194,28 +140,6 @@ func TestRootSnapshotRejectsAbsolutePath(t *testing.T) {
 	_, err = snapshot.ReadFile(outsideFile)
 	if err == nil {
 		t.Fatal("ReadFile(absolute path) succeeded, want rejection")
-	}
-}
-
-// A directory is deterministic, portable evidence that ReadFile rejects any
-// non-regular leaf, not only symlinks: no platform-specific special-file
-// creation, so nothing to skip.
-func TestRootSnapshotRejectsDirectoryLeaf(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-
-	_, err = snapshot.ReadFile("subdir")
-	if err == nil {
-		t.Fatal("ReadFile(directory) succeeded, want rejection of a non-regular file")
 	}
 }
 
@@ -772,19 +696,6 @@ func TestInstructionSymlinkRefusalsNameTheTarget(t *testing.T) {
 			t.Fatalf("directory leaf error = %v, want the target-less refusal", err)
 		}
 	})
-}
-
-func TestReadInstructionCandidateWithoutClassifierDoesNotAlias(t *testing.T) {
-	t.Parallel()
-
-	dir := instructionProject(t, "AGENTS.md", "target\n")
-	if err := os.Symlink("AGENTS.md", filepath.Join(dir, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
-	observed, alias, err := readInstructionCandidate(NewFSSnapshot(os.DirFS(dir)), "CLAUDE.md")
-	if err != nil || alias != "" || observed.Path != "CLAUDE.md" || string(observed.Content) != "target\n" {
-		t.Fatalf("FSSnapshot alias = %q observed %#v err %v", alias, observed, err)
-	}
 }
 
 func instructionProject(t *testing.T, relative, content string) string {

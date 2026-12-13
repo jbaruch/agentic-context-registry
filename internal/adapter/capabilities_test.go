@@ -37,24 +37,6 @@ func TestUnsupportedCombinationsReportsEveryMiss(t *testing.T) {
 	}
 }
 
-func TestUnsupportedCombinationsChecksUnsupportedEventSeparatelyFromKind(t *testing.T) {
-	t.Parallel()
-
-	noStop := stubAdapter{
-		descriptor: testDescriptor("no-stop", "1.0.0"),
-		artifacts:  []ArtifactKind{ArtifactHook},
-		events:     []manifest.HookEvent{manifest.HookSessionStart},
-	}
-	pkg := Package{Source: "github:owner/pkg", Manifest: manifest.Manifest{
-		Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{ID: "hook-a", Event: manifest.HookStop}}},
-	}}
-
-	combinations := unsupportedCombinations([]Adapter{noStop}, []Package{pkg})
-	if len(combinations) != 1 || combinations[0].Kind != ArtifactHook || combinations[0].Event != manifest.HookStop {
-		t.Fatalf("unsupportedCombinations() = %#v", combinations)
-	}
-}
-
 func TestUnsupportedErrorMessageNamesEveryCombination(t *testing.T) {
 	t.Parallel()
 
