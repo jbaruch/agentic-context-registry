@@ -244,7 +244,7 @@ An unversioned GitHub source such as `owner/plugin` requests the `latest` stable
 
 An invalid dependency source exits `2`. The diagnostic names `github:owner/repository` and says to review the command usage. It does not ask you to file an issue. A bare name keeps the `./NAME` local-directory hint. `acr update SOURCE`, `acr resume SOURCE`, and `acr migrate tessl` with `--map` or `--mapping-file` classify that same invalid source as exit `2`. `acr uninstall SOURCE` does too, and because uninstall also accepts `vendor:workspace/package` its diagnostic names both forms. A valid source that fails while resolving or writing state stays exit `1`. A canonical `vendor:` source on install, update, or resume stays the read-only vendored-dependency refusal.
 
-The resolver records the requested policy separately from the immutable release, commit, and content hash selected for the lockfile. A successful non-dry-run install also persists the selected `--freshness` value; when no value has been stored or supplied, it persists `outdated`.
+The resolver records the requested policy separately from the immutable release, commit, and content hash selected for the lockfile. A successful non-dry-run install also persists the selected `--freshness` value; when no value has been stored or supplied, it persists `install`.
 
 `acr install SOURCE@VERSION --if-missing` supports setup helpers that must preserve an existing dependency's request, rollback hold and locked resolution. It resolves missing state through the existing policy and adds a declaration only if absent. It requires an explicit source and cannot combine with `--hold` or `--pin`. Existing pins and holds are never replaced by the supplied fallback version.
 
