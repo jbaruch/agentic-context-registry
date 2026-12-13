@@ -2,7 +2,6 @@ package realize
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,18 +24,6 @@ type VendorTreeRemovalPlan struct {
 	edits       []FileTransactionEdit
 	directories []string
 	rootInfo    fs.FileInfo
-}
-
-// PlanVendorTreeRemoval snapshots one .agents/vendor/<workspace>/<package>
-// tree. Existing contents are accepted without comparing them to the vendor
-// lock because the whole tree is ACR-owned.
-func PlanVendorTreeRemoval(projectDirectory, relativeRoot string) (VendorTreeRemovalPlan, error) {
-	projectRoot, err := os.OpenRoot(projectDirectory)
-	if err != nil {
-		return VendorTreeRemovalPlan{}, WrapProjectAccessError("open project directory for vendor tree removal planning", err)
-	}
-	defer projectRoot.Close()
-	return PlanRootVendorTreeRemoval(projectRoot, relativeRoot)
 }
 
 // PlanRootVendorTreeRemoval snapshots the tree in the caller's opened checkout.
@@ -306,90 +293,6 @@ func snapshotVendorSymlink(root *os.Root, relative string) (string, fs.FileMode,
 
 func vendorTreeMetadataChanged(before, after fs.FileInfo) bool {
 	return before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || before.Mode() != after.Mode()
-}
-
-// ApplyVendorTreeRemoval removes a previously snapshotted vendor tree through
-// the durable file journal.
-func ApplyVendorTreeRemoval(projectDirectory string, plan VendorTreeRemovalPlan) error {
-	return ApplyVendorTreeRemovals(projectDirectory, []VendorTreeRemovalPlan{plan})
-}
-
-// ApplyVendorTreeRemovals removes every snapshotted vendor tree through one
-// durable transaction so a failure restores all of them together.
-func ApplyVendorTreeRemovals(projectDirectory string, plans []VendorTreeRemovalPlan) error {
-	return applyVendorTreeRemovalsWithHooks(projectDirectory, plans, FileTransactionHooks{})
-}
-
-func applyVendorTreeRemovalWithHooks(projectDirectory string, plan VendorTreeRemovalPlan, hooks FileTransactionHooks) error {
-	return applyVendorTreeRemovalsWithHooks(projectDirectory, []VendorTreeRemovalPlan{plan}, hooks)
-}
-
-func applyVendorTreeRemovalsWithHooks(projectDirectory string, plans []VendorTreeRemovalPlan, hooks FileTransactionHooks) (err error) {
-	if len(plans) == 0 {
-		return nil
-	}
-	project, err := ClaimProject(projectDirectory)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, project.Close()) }()
-	return applyVendorTreeRemovalsClaimed(context.Background(), project, plans, hooks, true)
-}
-
-func applyVendorTreeRemovalsClaimed(ctx context.Context, project *ProjectClaim, plans []VendorTreeRemovalPlan, hooks FileTransactionHooks, recoverPending bool) (err error) {
-	seen := make(map[string]struct{}, len(plans))
-	var edits []FileTransactionEdit
-	for _, plan := range plans {
-		if err := validateVendorTreeRoot(plan.Path); err != nil {
-			return err
-		}
-		if _, exists := seen[plan.Path]; exists {
-			return fmt.Errorf("vendor tree removal plan for %q is repeated", plan.Path)
-		}
-		seen[plan.Path] = struct{}{}
-		if plan.Files != len(plan.edits) {
-			return fmt.Errorf("vendor tree removal plan for %q is incomplete", plan.Path)
-		}
-		edits = append(edits, plan.edits...)
-	}
-	finalize := func() error {
-		if err := project.check(); err != nil {
-			return err
-		}
-		root := project.Root()
-		for _, plan := range plans {
-			for _, directory := range plan.directories {
-				if err := root.Remove(directory); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return fmt.Errorf("remove emptied vendor directory %q: %w", directory, err)
-				}
-			}
-		}
-		packages := make([]string, 0, len(plans))
-		for _, plan := range plans {
-			packages = append(packages, plan.Path)
-		}
-		return pruneVendorParents(root, packages)
-	}
-	if len(edits) == 0 && recoverPending {
-		return finalize()
-	}
-	claim, err := project.claimJournal(hooks.claimOps)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, claim.Close()) }()
-	if recoverPending {
-		return recoverAndApplyFileTransaction(ctx, claim, func(*transactionClaim) ([]FileTransactionEdit, error) {
-			return edits, nil
-		}, finalize, hooks)
-	}
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
-		return err
-	}
-	if len(edits) == 0 {
-		return finalize()
-	}
-	return applyClaimedFileTransaction(ctx, claim, edits, finalize, hooks)
 }
 
 func pruneVendorParents(root *os.Root, packages []string) error {
