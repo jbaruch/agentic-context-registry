@@ -125,7 +125,7 @@ func TestApplicationGitDiscoveryLifecycleDiagnostics(t *testing.T) {
 set -euo pipefail
 case "${ACR_TEST_MOVE_BOUNDARY:-}" in
     identity*|standalone|linked-before|linked-after|info)
-        if [[ "$3" == rev-parse && "${4:-}" == --show-toplevel ]]; then
+        if [[ "$5" == rev-parse && "${6:-}" == --show-toplevel ]]; then
             if [[ "$ACR_TEST_MOVE_BOUNDARY" == linked-before ]]; then
                 mv "$ACR_TEST_MOVE_SOURCE" "$ACR_TEST_MOVED_PROJECT"
                 exec "$ACR_TEST_REAL_GIT" "$@"
@@ -135,7 +135,7 @@ case "${ACR_TEST_MOVE_BOUNDARY:-}" in
         fi
         ;;
     tracked|linked-tracked)
-        if [[ "$3" != --literal-pathspecs || "${4:-}" != ls-files ]]; then
+        if [[ "$5" != --literal-pathspecs || "${6:-}" != ls-files ]]; then
             exec "$ACR_TEST_REAL_GIT" "$@"
         fi
         if [[ "$ACR_TEST_MOVE_BOUNDARY" == linked-tracked ]]; then
@@ -144,7 +144,7 @@ case "${ACR_TEST_MOVE_BOUNDARY:-}" in
         fi
         ;;
     aliases)
-        if [[ "$3" != --no-literal-pathspecs || "${5:-}" != ls-files ]]; then
+        if [[ "$5" != --no-literal-pathspecs || "${7:-}" != ls-files ]]; then
             exec "$ACR_TEST_REAL_GIT" "$@"
         fi
         ;;

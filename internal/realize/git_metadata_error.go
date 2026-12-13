@@ -78,7 +78,7 @@ func (err *GitMetadataError) Error() string {
 	case gitNoCommand:
 		action = "install Git or make it available on PATH and retry"
 	case gitCanceled, gitDeadline, gitPipeStall:
-		action = "check or disable Git core.fsmonitor in this worktree and retry"
+		action = "check for blocked Git inspection reads in this worktree and retry"
 	case gitStale:
 		action = "preserve any journal and fence and return the same checkout to its original location before retrying. Repair the Git registration only if you can verify it points to the same checkout and metadata"
 	case gitUnknown:

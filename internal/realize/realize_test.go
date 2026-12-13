@@ -937,7 +937,7 @@ func TestCommandGitInspectorReportsExpiredDeadline(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Inspect() error = %v, want context deadline exceeded", err)
 	}
-	for _, want := range []string{"git rev-parse --show-toplevel", "core.fsmonitor", "retry"} {
+	for _, want := range []string{"git rev-parse --show-toplevel", "Git inspection", "retry"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Inspect() error %q is missing %q", err, want)
 		}

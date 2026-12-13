@@ -67,7 +67,7 @@ func inspectGit(ctx context.Context, project *os.Root, action string, args ...st
 	var output []byte
 	var indexErr error
 	if len(args) != 0 {
-		output, indexErr = runInspectionGit(ctx, project.Name(), action, args...)
+		output, indexErr = RunInspectionGit(ctx, project.Name(), action, args...)
 	}
 	if err := verifyGitProject(project); err != nil {
 		return gitContext{}, err
@@ -233,13 +233,29 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 
 func newInspectionGitCommand(ctx context.Context, root string, args ...string) (*exec.Cmd, context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(ctx, gitInspectionTimeout)
-	command := exec.CommandContext(ctx, inspectionGitExecutable, append([]string{"-C", root}, args...)...)
+	command := exec.CommandContext(ctx, inspectionGitExecutable, append([]string{"-C", root, "-c", "core.fsmonitor=false"}, args...)...)
 	return command, ctx, cancel
 }
 
-func runInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
+// ParseCheckIgnore parses one verbose NUL-delimited Git ignore record.
+func ParseCheckIgnore(output []byte) (source, line string, ignores, ok bool) {
+	fields := strings.SplitN(string(output), "\x00", 5)
+	if len(fields) != 5 || fields[4] != "" {
+		return "", "", false, false
+	}
+	return fields[0], fields[1], !strings.HasPrefix(fields[2], "!"), true
+}
+
+// RunInspectionGit runs a read-only Git query with the inspection timeout and pipe cleanup.
+func RunInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
+	return RunInspectionGitWithStdin(ctx, root, action, nil, args...)
+}
+
+// RunInspectionGitWithStdin runs the same bounded query with input from stdin.
+func RunInspectionGitWithStdin(ctx context.Context, root, action string, stdin io.Reader, args ...string) ([]byte, error) {
 	command, ctx, cancel := newInspectionGitCommand(ctx, root, args...)
 	defer cancel()
+	command.Stdin = stdin
 	return runPreparedInspectionGit(ctx, command, action)
 }
 
@@ -250,7 +266,10 @@ func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action str
 func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action string, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, error) {
 	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	configureInspectionGit(command)
-	output, err := inspectionGitOutput(ctx, command, drain)
+	output, diagnostic, err := inspectionGitOutput(ctx, command, drain)
+	if err == nil && len(command.Args) > 5 && command.Args[5] == "check-ignore" && len(diagnostic) != 0 {
+		return nil, errors.New("git check-ignore wrote to stderr: " + string(bytes.TrimSpace(diagnostic)))
+	}
 	if err == nil {
 		return output, nil
 	}
@@ -263,22 +282,22 @@ func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action stri
 
 // Own the pipes so Wait reports the Git leader's status independently of
 // either pipe reaching EOF. Cmd.Output can hide ErrWaitDelay on a failed exit.
-func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, error) {
+func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error) ([]byte, []byte, error) {
 	stdout, outWriter, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer stdout.Close()
 	stderr, errWriter, err := os.Pipe()
 	if err != nil {
-		return nil, errors.Join(err, outWriter.Close())
+		return nil, nil, errors.Join(err, outWriter.Close())
 	}
 	defer stderr.Close()
 	command.Stdout, command.Stderr = outWriter, errWriter
 	startErr := command.Start()
 	pipeErr := errors.Join(outWriter.Close(), errWriter.Close())
 	if startErr != nil {
-		return nil, errors.Join(startErr, pipeErr, ctx.Err())
+		return nil, nil, errors.Join(startErr, pipeErr, ctx.Err())
 	}
 
 	var output, diagnostic bytes.Buffer
@@ -330,7 +349,7 @@ func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdo
 	if errors.As(waitErr, &exitErr) {
 		exitErr.Stderr = diagnostic.Bytes()
 	}
-	return output.Bytes(), errors.Join(waitErr, pipeErr, readErr, ctxErr, killErr)
+	return output.Bytes(), diagnostic.Bytes(), errors.Join(waitErr, pipeErr, readErr, ctxErr, killErr)
 }
 
 // separator is a validated byte offset plus one. Zero means no proof.

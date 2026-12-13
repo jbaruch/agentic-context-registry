@@ -611,6 +611,18 @@ func TestGitignoredLockfileIsReported(t *testing.T) {
 	if !found {
 		t.Fatalf("notes = %#v", report.Notes)
 	}
+
+	writeFile(t, project, ".gitignore", []byte(".agents/*\n"), 0o644)
+	writeFile(t, project, ".agents/.gitignore", []byte("# BEGIN ACR LOCK POLICY\n!/registry.lock\n# END ACR LOCK POLICY\n"), 0o644)
+	report = migrate.MigrationReport{}
+	if err := addGitignoreNotes(project, &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, note := range report.Notes {
+		if note.Code == "gitignored_state" && note.Path == dependency.LockFilename {
+			t.Fatalf("re-included lock was reported as ignored: %+v", note)
+		}
+	}
 }
 
 func TestGitignoreNotesParseOnlySuccessfulStdout(t *testing.T) {
@@ -621,7 +633,7 @@ func TestGitignoreNotesParseOnlySuccessfulStdout(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		report := migrate.MigrationReport{}
 		err := addGitignoreNotesWith(project, &report, func(_ string, target string) ([]byte, []byte, error) {
-			return []byte(".gitignore:7:*.yaml\t" + target + "\n"), []byte("warning: ignored configuration warning\n"), nil
+			return []byte(".gitignore\x007\x00*.yaml\x00" + target + "\x00"), []byte("warning: ignored configuration warning\n"), nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -633,6 +645,19 @@ func TestGitignoreNotesParseOnlySuccessfulStdout(t *testing.T) {
 			if note.IgnoredBy != ".gitignore:7" {
 				t.Fatalf("ignoredBy = %q, want stdout source only", note.IgnoredBy)
 			}
+		}
+	})
+	t.Run("malformed record", func(t *testing.T) {
+		output := ".gitignore\x007\x00!*.yaml\x00agents.yaml"
+		report := migrate.MigrationReport{}
+		err := addGitignoreNotesWith(project, &report, func(_, _ string) ([]byte, []byte, error) {
+			return []byte(output), nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Notes) != 5 || report.Notes[0].IgnoredBy != output {
+			t.Fatalf("notes = %#v, want notices with the unparsed output", report.Notes)
 		}
 	})
 	t.Run("failure", func(t *testing.T) {

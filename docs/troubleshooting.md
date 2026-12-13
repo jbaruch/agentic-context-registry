@@ -194,6 +194,8 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `duplicate-effect` | A Tessl hook and ACR hook have the same event and may both run during coexistence. |
 | `freshness_busy` | Another freshness operation owns the machine-local lock; this attempt wrote no project state. |
 | `freshness_outdated` | At least one eligible `latest` dependency has a newer stable release. |
+| `lock_policy_conflict` | Git state ACR does not own contradicts the [lockfile rule](dependencies.md#committing-the-lockfile) for the project's `freshness` policy: an ignore rule, named as `<file>:<line>`, or a lock already in the index. ACR edited neither. Apply the remedy in the message, then run `acr init`. |
+| `git_access_failed` | Git could not determine whether the project is in a worktree, so ACR could not check for [lockfile policy conflicts](dependencies.md#committing-the-lockfile). Use Git's diagnostic to restore access, then run `acr init`. |
 | `gitignored_state` | An ignore rule covers named ACR state; the notice includes its `<file>:<line>` evidence. |
 | `local_dependency` | A local package is user/machine-specific; the message reports its path and authorization. Keep local rows out of commits; run `acr install github:owner/plugin` to switch to a release. |
 | `applied_evidence_unavailable` | The checkout-local receipt is unusable, so planning uses the committed ledger. A safe successful `acr realize` replaces the receipt; if a pulled lock bump conflicts, use the [generated-only recovery](realization.md#checkout-local-evidence). |

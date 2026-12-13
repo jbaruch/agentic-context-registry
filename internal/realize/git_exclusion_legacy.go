@@ -46,7 +46,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 
 func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionClaim, content []byte, legacyStart int, patterns []string) (bool, error) {
 	const action = "list worktrees for legacy Git exclusion cleanup"
-	list, err := runInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
+	list, err := RunInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return false, ctx.Err()
 	}
@@ -117,7 +117,7 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 		}
 	}
 	claim.checkWorktrees = func() error {
-		current, err := runInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
+		current, err := RunInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
 		if err != nil {
 			return err
 		}
