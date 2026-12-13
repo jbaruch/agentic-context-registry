@@ -86,10 +86,12 @@ func (result ChangeResult) Proposed() (State, bool) {
 // update, so an operator confirms an upgrade without reading installed files.
 // From is empty when the dependency was declared but not locked.
 type VersionChange struct {
-	Source  string `json:"source"`
-	From    string `json:"from,omitempty"`
-	To      string `json:"to"`
-	Changed bool   `json:"changed"`
+	Previous *LockedDependency `json:"previous,omitempty"`
+	New      *LockedDependency `json:"new,omitempty"`
+	Source   string            `json:"source"`
+	From     string            `json:"from,omitempty"`
+	To       string            `json:"to"`
+	Changed  bool              `json:"changed"`
 }
 
 // DependencyStatus pairs requested policy with its optional immutable lock.
@@ -420,11 +422,15 @@ func versionChanges(before, after State, source string) []VersionChange {
 	var changes []VersionChange
 	for _, locked := range after.Lock.Dependencies {
 		change := VersionChange{Source: locked.Source, To: locked.Reference(), Changed: true}
-		if previous := lockFor(before, locked.Source); previous != nil {
+		previous := lockFor(before, locked.Source)
+		if previous != nil {
 			change.From = previous.Reference()
 			change.Changed = !reflect.DeepEqual(*previous, locked)
 		}
-		if source != "" && locked.Source != source && !change.Changed {
+		if change.Changed {
+			change.Previous = previous
+			change.New = &locked
+		} else if source != "" && locked.Source != source {
 			continue
 		}
 		changes = append(changes, change)
@@ -848,7 +854,7 @@ func cloneState(state State) State {
 		project.Dependencies[index].Hold = cloneHold(project.Dependencies[index].Hold)
 	}
 	lock := state.Lock
-	lock.Dependencies = append([]LockedDependency(nil), state.Lock.Dependencies...)
+	lock.Dependencies = append([]LockedDependency{}, state.Lock.Dependencies...)
 	for index := range lock.Dependencies {
 		lock.Dependencies[index].Hold = cloneLockHold(lock.Dependencies[index].Hold)
 	}

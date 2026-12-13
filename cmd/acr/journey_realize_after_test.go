@@ -318,15 +318,20 @@ func journeyUpdateRealizes(t *testing.T) int {
 
 	github.SeedRelease(v3.fullName, v3.tag, v3.commit, v3.archive)
 	settled := project.snapshot()
-	preview := project.run(0, "update", "--dry-run")
-	if !strings.Contains(preview.stdout, "Realization would apply") {
-		t.Fatalf("update --dry-run = %q, want the realization preview", preview.stdout)
+	preview := project.run(0, "update", "--dry-run", "--json")
+	previewResult := journeyResult(t, preview.stdout)
+	if _, ok := previewResult["realization"].(map[string]any); !ok {
+		t.Fatalf("update --dry-run result = %q, want the realization preview", preview.stdout)
 	}
 	project.assertUnchanged(settled, "acr update --dry-run")
 
 	updated := project.run(0, "update", "--json")
-	if _, ok := journeyResult(t, updated.stdout)["realization"].(map[string]any); !ok {
+	result := journeyResult(t, updated.stdout)
+	if _, ok := result["realization"].(map[string]any); !ok {
 		t.Fatalf("update result = %q, want its realization", updated.stdout)
+	}
+	if result["changed"] != true || result["versions"] == nil || !reflect.DeepEqual(previewResult["versions"], result["versions"]) {
+		t.Fatalf("preview versions = %#v, applied versions = %#v", previewResult["versions"], result["versions"])
 	}
 	assertProjectFile(t, project, guide, v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")

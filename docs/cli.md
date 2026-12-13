@@ -167,6 +167,14 @@ An explicit `--agent` list overrides the persisted selection for that invocation
 - If resolution succeeds and realization fails, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
 - With `--json`, `install` and `update` add `result.realization`, with the agents, plan and rollback status. Notices appear only in `result.notices`. The realization is absent under `--lock-only` and when no agents are configured.
 
+## Keeping a workspace fresh from automation
+
+Check `acr outdated --json` without writing. For `update` rows, run `acr update --json`. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
+
+On a nonzero exit with `ok: false`, read `error.code` on stderr. On success (exit 0, `ok: true`), `result.changed` reports whether dependency state changed (or would change with `--dry-run`). It can be `true` with no moved rows. Realization can still run when it is `false`. In the JSON report, `--lock-only` omits only `result.realization`.
+
+Select rows with `changed: true` from `result.versions` (absent when empty). Each gives the `source` and the available `tag`, `packageVersion` and `commit` in the `previous` and `new` lock rows. Newly locked dependencies omit `previous`.
+
 ## Removing a dependency
 
 `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, `agents`, `freshness`, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched.

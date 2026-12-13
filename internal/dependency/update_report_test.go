@@ -153,29 +153,26 @@ func TestUpdateTextReportsEachLockedVersion(t *testing.T) {
 	}
 }
 
-func TestUpdateJSONCarriesEachLockedVersion(t *testing.T) {
+func TestUpdateJSONReportsMovedDependencies(t *testing.T) {
 	t.Parallel()
 
-	pinnedUnchanged := map[string]any{"source": reportPinned, "from": reportPinnedCommit, "to": reportPinnedCommit, "changed": false}
+	type coordinates struct{ Tag, PackageVersion, Commit string }
+	type version struct {
+		Source, From, To string
+		Changed          bool
+		Previous, New    *coordinates
+	}
+	v1 := &coordinates{"v1.0.0", "1.0.0", reportV1Commit}
+	v2 := &coordinates{"v2.0.0", "2.0.0", reportV2Commit}
+	pinned := version{Source: reportPinned, From: reportPinnedCommit, To: reportPinnedCommit}
 	tests := []struct {
 		name    string
 		prepare func(*testing.T, string, *perSourceGitHub)
-		want    []map[string]any
+		want    version
 	}{
-		{
-			name:    "new release",
-			prepare: publishReportRelease,
-			want:    []map[string]any{pinnedUnchanged, {"source": reportLatest, "from": "v1.0.0", "to": "v2.0.0", "changed": true}},
-		},
-		{
-			name: "nothing moved",
-			want: []map[string]any{pinnedUnchanged, {"source": reportLatest, "from": "v1.0.0", "to": "v1.0.0", "changed": false}},
-		},
-		{
-			name:    "declared but not locked",
-			prepare: dropReportLock,
-			want:    []map[string]any{pinnedUnchanged, {"source": reportLatest, "to": "v1.0.0", "changed": true}},
-		},
+		{"new release", publishReportRelease, version{reportLatest, "v1.0.0", "v2.0.0", true, v1, v2}},
+		{"nothing moved", nil, version{Source: reportLatest, From: "v1.0.0", To: "v1.0.0"}},
+		{"declared but not locked", dropReportLock, version{reportLatest, "", "v1.0.0", true, nil, v1}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -192,8 +189,10 @@ func TestUpdateJSONCarriesEachLockedVersion(t *testing.T) {
 				OK      bool   `json:"ok"`
 				Command string `json:"command"`
 				Result  struct {
-					Changed  bool             `json:"changed"`
-					Versions []map[string]any `json:"versions"`
+					Changed      bool               `json:"changed"`
+					Dependencies []LockedDependency `json:"dependencies"`
+					Versions     []version          `json:"versions"`
+					Changes      json.RawMessage    `json:"changes"`
 				} `json:"result"`
 			}
 			if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
@@ -202,16 +201,30 @@ func TestUpdateJSONCarriesEachLockedVersion(t *testing.T) {
 			if !envelope.OK || envelope.Command != "update" {
 				t.Fatalf("update envelope = %#v", envelope)
 			}
-			wantChanged := false
-			for _, row := range test.want {
-				wantChanged = wantChanged || row["changed"] == true
+			if envelope.Result.Changes != nil {
+				t.Fatalf("unexpected result.changes = %s", envelope.Result.Changes)
 			}
-			if envelope.Result.Changed != wantChanged {
-				t.Fatalf("result.changed = %t, want %t", envelope.Result.Changed, wantChanged)
+			if envelope.Result.Changed != test.want.Changed {
+				t.Fatalf("result.changed = %t, want %t", envelope.Result.Changed, test.want.Changed)
 			}
-			if !reflect.DeepEqual(envelope.Result.Versions, test.want) {
-				t.Fatalf("result.versions = %#v, want %#v", envelope.Result.Versions, test.want)
+			if want := []version{pinned, test.want}; !reflect.DeepEqual(envelope.Result.Versions, want) {
+				t.Fatalf("unexpected result.versions in %s, want %+v", stdout, want)
+			}
+			rows := envelope.Result.Dependencies
+			if len(rows) != 2 || rows[0].Source != reportPinned || rows[0].Commit != reportPinnedCommit ||
+				rows[1].Source != reportLatest || rows[1].Tag != test.want.To {
+				t.Fatalf("result.dependencies = %#v, want both post-update lock rows", rows)
 			}
 		})
+	}
+}
+
+func TestUpdateEmptyWorkspaceIsCurrent(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote := &perSourceGitHub{}
+	runReportUpdate(t, root, remote)
+	if got := runReportUpdate(t, root, remote); got != reportCurrent+"\n" {
+		t.Fatalf("repeated empty update = %q, want %q", got, reportCurrent)
 	}
 }
