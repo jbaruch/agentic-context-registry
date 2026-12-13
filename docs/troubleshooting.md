@@ -83,7 +83,7 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | A package name is not a canonical lowercase owner/name | 1 | `invalid_package_name` | Correct `name`, then run `acr publish --dry-run` | [Identity](package-manifest.md#identity-and-versioning) |
 | A selected path is unsafe or files or directory ancestors collide under canonical normalization and Unicode full case folding | 1 | `invalid_path` | Rename the unsafe or conflicting source path and update any declarations, then run `acr publish --dry-run` | [Published files](package-manifest.md#published-files) |
 | A manifest OS allowlist is invalid or not allowed by its schema version | 1 | `invalid_os` | Use a supported v2 OS allowlist or omit it, then run `acr validate` | [OS compatibility](package-manifest.md#os-compatibility) |
-| A hook declares the unknown `runtime` field | 1 | `operation_failed` from `acr validate` | Remove `runtime` and use a directly executable Unix entrypoint, then run `acr validate` | [OS compatibility](package-manifest.md#os-compatibility) |
+| `acr validate` finds a hook that declares the unknown `runtime` field | 1 | `operation_failed` | Remove `runtime` and use a directly executable Unix entrypoint, then run `acr validate` | [OS compatibility](package-manifest.md#os-compatibility) |
 | A rule activation omits or contradicts its mode fields | 1 | `invalid_rule_activation` | Correct the activation object, then run `acr publish --dry-run` | [Artifact model](package-manifest.md#artifact-model) |
 | A skill tree contains a link, special file, or missing `SKILL.md` | 1 | `invalid_skill_tree` | Replace unsafe entries with regular files, then run `acr publish --dry-run` | [Validation](package-manifest.md#validation) |
 | `source.repository` is missing, malformed, or mismatched | 1 | `invalid_source` | Set the canonical URL, then run `acr publish --dry-run` | [Identity](package-manifest.md#identity-and-versioning) |
@@ -181,6 +181,8 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 
 Notices do not authorize extra writes. They describe an exit-0 result or accompany the command's normal result. `freshness_update_failed` is indexed above: direct freshness failures exit nonzero, while `--policy none` can carry the same code as a fail-open notice.
 
+The refusal code `git_access_failed` can also accompany a successful `acr init`. Git could not determine whether the project is in a worktree, so ACR could not check for [lockfile policy conflicts](dependencies.md#committing-the-lockfile). Use Git's diagnostic to restore access, then run `acr init`.
+
 | Code | Meaning |
 | --- | --- |
 | `ambiguous` | Finalization retained Tessl evidence whose ownership or normalized meaning is ambiguous. |
@@ -196,7 +198,6 @@ Notices do not authorize extra writes. They describe an exit-0 result or accompa
 | `freshness_busy` | Another freshness operation owns the machine-local lock; this attempt wrote no project state. |
 | `freshness_outdated` | At least one eligible `latest` dependency has a newer stable release. |
 | `lock_policy_conflict` | Git state ACR does not own contradicts the [lockfile rule](dependencies.md#committing-the-lockfile) for the project's `freshness` policy: an ignore rule, named as `<file>:<line>`, or a lock already in the index. ACR edited neither. Apply the remedy in the message, then run `acr init`. |
-| `git_access_failed` | Git could not determine whether the project is in a worktree, so ACR could not check for [lockfile policy conflicts](dependencies.md#committing-the-lockfile). Use Git's diagnostic to restore access, then run `acr init`. |
 | `gitignored_state` | An ignore rule covers named ACR state; the notice includes its `<file>:<line>` evidence. |
 | `local_dependency` | A local package is user/machine-specific; the message reports its path and authorization. Keep local rows out of commits; run `acr install github:owner/plugin` to switch to a release. |
 | `applied_evidence_unavailable` | The checkout-local receipt is unusable, so planning uses the committed ledger. A safe successful `acr realize` replaces the receipt; if a pulled lock bump conflicts, use the [generated-only recovery](realization.md#checkout-local-evidence). |

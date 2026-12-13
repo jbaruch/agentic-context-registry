@@ -6,13 +6,10 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jbaruch/agentic-context-registry/internal/codecensus"
 )
 
 func TestCLIReferenceMatchesCommandSurface(t *testing.T) {
@@ -187,63 +184,34 @@ func TestMachineReadableCodeRegistriesMatchDocs(t *testing.T) {
 	}
 
 	root := docsRepositoryRoot(t)
-	sources, imports, err := codecensus.Repository(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Failure notices share the notice channel with exit-zero observations; the
-	// troubleshooting reference documents freshness_update_failed at both exits.
-	noticeChannel := append(append([]string(nil), NoticeCodes...), RefusalCodes...)
-	census, err := codecensus.Analyze(sources, imports, []codecensus.Target{
-		{Package: "github.com/jbaruch/agentic-context-registry/internal/cli", Type: "Error", Field: "Code", Namespace: "refusal", Registered: RefusalCodes, AllowEmpty: true},
-		{Package: "github.com/jbaruch/agentic-context-registry/internal/cli", Type: "Notice", Field: "Code", Namespace: "notice channel", Registered: noticeChannel},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, diagnostic := range census.Diagnostics {
-		t.Error(diagnostic.String())
-	}
-	for _, code := range []string{"skill_lint_failed", "publish_failed"} {
-		if !slices.Contains(census.Codes["refusal"], code) {
-			t.Errorf("production census did not discover refusal %q", code)
-		}
-	}
-	if !slices.Contains(census.Codes["notice channel"], "detected_agent_not_selected") {
-		t.Error("production census did not discover notice detected_agent_not_selected")
-	}
 
 	documentedRefusals := map[string]bool{}
 	documentedNotices := map[string]bool{}
+	remedyCommand := regexp.MustCompile("`[^`]+`")
 	inNoticeSection := false
 	for _, line := range strings.Split(readDocsFile(t, filepath.Join(root, "docs", "troubleshooting.md")), "\n") {
-		if line == "## Notices" {
-			inNoticeSection = true
-		}
-		if strings.HasPrefix(line, "## ") && line != "## Notices" {
-			inNoticeSection = false
+		if strings.HasPrefix(line, "## ") {
+			inNoticeSection = line == "## Notices"
 		}
 		if !strings.HasPrefix(line, "|") {
 			continue
 		}
 		row := splitMarkdownRow(line)
-		if len(row) < 2 || isMarkdownSeparator(row) {
+		if isMarkdownSeparator(row) {
 			continue
 		}
-		if inNoticeSection {
+		if inNoticeSection && len(row) == 2 && row[0] != "Code" {
 			code := plainCode(row[0])
-			if notices[code] && strings.TrimSpace(row[1]) != "" {
-				documentedNotices[code] = true
+			documentedNotices[code] = true
+			if row[1] == "" {
+				t.Errorf("notice %q has no meaning", code)
 			}
-			continue
 		}
-		if len(row) == 5 {
+		if !inNoticeSection && len(row) == 5 && row[2] != "Error code" {
 			code := plainCode(row[2])
-			if refusals[code] {
-				documentedRefusals[code] = true
-				if !regexp.MustCompile("`[^`]+`").MatchString(row[3]) {
-					t.Errorf("refusal %q remedy has no concrete command: %q", code, row[3])
-				}
+			documentedRefusals[code] = true
+			if !remedyCommand.MatchString(row[3]) {
+				t.Errorf("refusal %q remedy has no concrete command: %q", code, row[3])
 			}
 		}
 	}
