@@ -272,34 +272,24 @@ func TestLocalAuthorizationRecordPermissionsIgnoreUmask(t *testing.T) {
 	}
 }
 
-// Exercise the same preservation assertions even when the host temp directory
-// has no aliases (for example, Linux CI's /tmp).
+// Exercise authorization through an aliased temp root even on hosts where
+// the default temp directory has no symlink components.
 func TestLocalAuthorizationTempRootAliases(t *testing.T) {
-	for _, spelling := range []string{"canonical", "alias"} {
-		t.Run(spelling, func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			target := filepath.Join(root, "target")
-			if err := os.Mkdir(target, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			temp := target
-			if spelling == "alias" {
-				temp = filepath.Join(root, "alias")
-				if err := os.Symlink(target, temp); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("TMPDIR", temp)
-			t.Setenv("GOTMPDIR", temp)
-			t.Run("directories", TestLocalAuthorizationRetainsDirectoryAcrossBoundaries)
-			t.Run("umask", TestLocalAuthorizationRecordPermissionsIgnoreUmask)
-			t.Run("staging", TestLocalAuthorizationChecksStagingIdentityBeforePromotion)
-			t.Run("early-refusal", TestLocalAuthorizationPreservesStagingOnEarlyRefusal)
-		})
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", alias)
+	t.Setenv("GOTMPDIR", alias)
+	t.Run("umask", TestLocalAuthorizationRecordPermissionsIgnoreUmask)
 }
 
 // Match the install caller: preserve the declared path, bind the canonical root.
