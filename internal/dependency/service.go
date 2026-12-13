@@ -875,7 +875,7 @@ func cloneState(state State) State {
 		project.Dependencies[index].Hold = cloneHold(project.Dependencies[index].Hold)
 	}
 	lock := state.Lock
-	lock.Dependencies = append([]LockedDependency(nil), state.Lock.Dependencies...)
+	lock.Dependencies = append([]LockedDependency{}, state.Lock.Dependencies...)
 	for index := range lock.Dependencies {
 		lock.Dependencies[index].Hold = cloneLockHold(lock.Dependencies[index].Hold)
 	}

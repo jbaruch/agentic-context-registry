@@ -237,3 +237,13 @@ func TestUpdateJSONReportsMovedDependencies(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateEmptyWorkspaceIsCurrent(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote := &perSourceGitHub{}
+	runReportUpdate(t, root, remote)
+	if got := runReportUpdate(t, root, remote); got != reportCurrent+"\n" {
+		t.Fatalf("repeated empty update = %q, want %q", got, reportCurrent)
+	}
+}
