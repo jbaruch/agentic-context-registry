@@ -266,7 +266,7 @@ The optional `realizationHash` in the lock binds the normalized agent selection,
 
 ## Session-start freshness realization
 
-`freshness: outdated|install|none` in `agents.yaml` controls an ACR-owned session-start hook. When the field is absent, realization deterministically selects `outdated` and an apply persists that value. For `outdated` and `install`, `internal/realizeapp` appends a synthetic ACR package after all locked packages before invoking the unchanged adapter coordinator. `none` appends nothing, allowing the normal ledger-driven removal path to clean up only the previously owned hook.
+`freshness: outdated|install|none` in `agents.yaml` controls an ACR-owned session-start hook. When the field is absent, realization deterministically selects `install` and an apply persists that value. For `outdated` and `install`, `internal/realizeapp` appends a synthetic ACR package after all locked packages before invoking the unchanged adapter coordinator. `none` appends nothing, allowing the normal ledger-driven removal path to clean up only the previously owned hook.
 
 The hook's `outdated` execution uses a read-only interface to dependency status and writes only its machine-local throttle record outside the project. Its `install` execution calls dependency reconciliation with `dryRun=false` and then this same realization service in apply mode. Reconciliation refreshes only declarations requested as `latest`; explicit tags and commits remain pinned. Both paths consult the dependency rollback-hold seam before accepting a newer release.
 

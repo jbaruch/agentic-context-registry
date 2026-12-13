@@ -800,9 +800,6 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		}
 	}
 
-	if (spec.allowFreshness || spec.allowPolicy) && flags.freshness == "" {
-		flags.freshness = FreshnessOutdated
-	}
 	return flags, positionals, nil
 }
 
@@ -916,7 +913,7 @@ func helpFor(command Command) string {
 	if spec.command == CommandMigrate {
 		builder.WriteString("  --freshness install  Resolve migrated Tessl versions as latest (consumer only)\n")
 	} else if spec.allowFreshness {
-		builder.WriteString("  --freshness POLICY  Use outdated, install, or none (default outdated)\n")
+		builder.WriteString("  --freshness POLICY  Use install, outdated, or none (default install)\n")
 	}
 	if spec.command == CommandInstall {
 		builder.WriteString("  --if-missing        Preserve an existing request/hold and lock; resolve missing state only\n")

@@ -712,6 +712,11 @@ func seedConsumer(t *testing.T) string {
 	return root
 }
 
+func selectReviewedMigrationPolicy(t *testing.T, root string) {
+	t.Helper()
+	writeFile(t, root, dependency.ProjectFilename, []byte("schemaVersion: 2\nfreshness: outdated\n"), 0o644)
+}
+
 func writeJSON(t *testing.T, root, relative string, value any) {
 	t.Helper()
 	payload, err := json.Marshal(value)

@@ -642,6 +642,7 @@ func journeyMigrateConsumerRefusals(t *testing.T) int {
 	github := newJourneyGitHub(t)
 	project := newJourneyProject(t, github)
 	journeyTesslConsumer(t, project, newJourneySmallPackage(t, "example/alpha", "1.0.0"))
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\nfreshness: outdated\n", 0o644)
 	verify8GitCommit(t, project.root)
 	before := project.snapshot()
 

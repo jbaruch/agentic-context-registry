@@ -12,12 +12,16 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
 
-func TestRemigrationAfterUninstallNamesRemainingRequestConflict(t *testing.T) {
-	for _, uninstall := range []bool{false, true} {
-		t.Run(map[bool]string{false: "without-uninstall", true: "after-uninstall"}[uninstall], func(t *testing.T) {
+func TestRemigrationNamesRemainingRequestConflict(t *testing.T) {
+	for _, scenario := range []string{"without-uninstall", "after-uninstall", "supersede-vendor"} {
+		t.Run(scenario, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
+			alphaVersion := "latest"
+			if scenario == "supersede-vendor" {
+				alphaVersion = "1.0.0"
+			}
 			writeJSON(t, root, "tessl.json", map[string]any{"dependencies": map[string]any{
-				"example/orphan": map[string]string{"version": "legacy"}, "example/alpha": map[string]string{"version": "latest"},
+				"example/orphan": map[string]string{"version": "legacy"}, "example/alpha": map[string]string{"version": alphaVersion},
 			}})
 			writeJSON(t, root, ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json", map[string]any{
 				"name": "example/alpha", "version": "1.0.0", "repository": "https://github.com/example/alpha", "rules": []string{"rules/always-rule.md"},
@@ -29,11 +33,25 @@ func TestRemigrationAfterUninstallNamesRemainingRequestConflict(t *testing.T) {
 			args := []string{"migrate", "tessl", "--vendor-unmapped", "--non-interactive", "--json", "--project", root}
 			pinned := append(append([]string(nil), args...), "--map", "example/alpha=github:example/alpha@v1.0.0")
 			requireMigrationSuccess(t, app, pinned...)
-			if uninstall {
+			if scenario == "after-uninstall" {
 				requireMigrationSuccess(t, app, "uninstall", "vendor:example/orphan", "--json", "--project", root)
 				if _, ok := declarationBySource(loadRemigrationState(t, root).Project.Dependencies, "vendor:example/orphan"); ok {
 					t.Fatal("uninstall retained vendor declaration")
 				}
+			}
+			if scenario == "supersede-vendor" {
+				state := loadRemigrationState(t, root)
+				state.Project.Freshness = ""
+				retained.Project.Freshness = "install"
+				if err := dependency.WriteState(root, state); err != nil {
+					t.Fatal(err)
+				}
+				const source = "github:example/orphan"
+				commit := strings.Repeat("b", 40)
+				remote.Latest[source] = dependency.Release{ID: 2, Tag: "v1.0.0"}
+				remote.Commits[source+"@v1.0.0"] = commit
+				remote.Archives[source+"@"+commit] = orphanPackageArchive(t)
+				args = append(args, "--map", "example/orphan="+source+"@latest")
 			}
 			before := hashTreeWithModes(t, root)
 			for _, dryRun := range []bool{true, false} {

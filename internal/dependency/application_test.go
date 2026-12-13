@@ -179,7 +179,7 @@ func TestApplicationPersistsFreshnessAfterSuccessfulInstall(t *testing.T) {
 		flag   string
 		policy string
 	}{
-		{name: "default", policy: "outdated"},
+		{name: "default", policy: "install"},
 		{name: "outdated", flag: "outdated", policy: "outdated"},
 		{name: "install", flag: "install", policy: "install"},
 		{name: "none", flag: "none", policy: "none"},

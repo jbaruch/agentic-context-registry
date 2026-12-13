@@ -503,6 +503,7 @@ func TestEffectiveConfigDiffBlocksFinalization(t *testing.T) {
 
 func TestOneUnmappedPackageBlocksWholeMigration(t *testing.T) {
 	project := seedDualManifestConsumer(t)
+	selectReviewedMigrationPolicy(t, project)
 	before := hashTree(t, project)
 	github := &integrationGitHub{}
 	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}

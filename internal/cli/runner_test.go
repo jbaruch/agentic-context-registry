@@ -43,7 +43,6 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 				Command:          CommandInstall,
 				ProjectDirectory: ".",
 				Output:           OutputText,
-				Freshness:        FreshnessOutdated,
 				Source:           "github:owner/plugin",
 				RequestedVersion: "latest",
 			},
@@ -68,7 +67,6 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 				Command:          CommandInstall,
 				ProjectDirectory: ".",
 				Output:           OutputText,
-				Freshness:        FreshnessOutdated,
 				Source:           "github:owner/plugin",
 				RequestedVersion: "v1.3.2",
 				Downgrade:        DowngradeHold,
@@ -81,7 +79,6 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 				Command:          CommandInstall,
 				ProjectDirectory: ".",
 				Output:           OutputText,
-				Freshness:        FreshnessOutdated,
 				Source:           "github:owner/plugin",
 				RequestedVersion: "v1.3.2",
 				Downgrade:        DowngradePin,
@@ -95,7 +92,6 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 				ProjectDirectory: ".",
 				Output:           OutputText,
 				NonInteractive:   true,
-				Freshness:        FreshnessOutdated,
 				Reconcile:        true,
 			},
 		},
@@ -140,7 +136,7 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 		{
 			name: "install lock only",
 			args: []string{"install", "--lock-only"},
-			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, LockOnly: true, Freshness: FreshnessOutdated, Reconcile: true},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, LockOnly: true, Reconcile: true},
 		},
 		{
 			name: "update lock only",
@@ -278,7 +274,10 @@ func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 			if !strings.Contains(stdout.String(), commandSpecs[command].usage) {
 				t.Fatalf("Run(%s --help) stdout = %q, want usage %q", command, stdout.String(), commandSpecs[command].usage)
 			}
-			if command == CommandFreshness && (!strings.Contains(stdout.String(), "Override agents.yaml") || strings.Contains(stdout.String(), "default outdated")) {
+			if commandSpecs[command].allowFreshness && !strings.Contains(stdout.String(), "Use install, outdated, or none (default install)") {
+				t.Fatalf("Run(%s --help) stdout = %q, want install as the default", command, stdout.String())
+			}
+			if command == CommandFreshness && !strings.Contains(stdout.String(), "Override agents.yaml with outdated, install, or none\n") {
 				t.Fatalf("Run(freshness --help) stdout = %q, want stored-policy override guidance", stdout.String())
 			}
 			if stderr.Len() != 0 {

@@ -192,16 +192,16 @@ func TestApplicationRecordsProjectStateLoadFailures(t *testing.T) {
 	}{
 		{
 			name:     "malformed agents.yaml",
-			exitCode: cli.ExitOperational, wantPolicy: freshness.PolicyOutdated,
-			wantThrottle: true, wantDiagnose: "acr outdated",
+			exitCode: cli.ExitOperational, wantPolicy: freshness.PolicyInstall,
+			wantThrottle: true, wantDiagnose: "acr install",
 			configure: func(t *testing.T, project string) {
 				writeProjectFile(t, project, dependency.ProjectFilename, "schemaVersion: [\n")
 			},
 		},
 		{
 			name:     "unreachable agents.yaml",
-			exitCode: cli.ExitOperational, wantPolicy: freshness.PolicyOutdated,
-			wantThrottle: true, wantDiagnose: "acr outdated",
+			exitCode: cli.ExitOperational, wantPolicy: freshness.PolicyInstall,
+			wantThrottle: true, wantDiagnose: "acr install",
 			configure: func(t *testing.T, project string) {
 				if err := os.Mkdir(filepath.Join(project, dependency.ProjectFilename), 0o755); err != nil {
 					t.Fatal(err)
@@ -228,7 +228,7 @@ func TestApplicationRecordsProjectStateLoadFailures(t *testing.T) {
 			store := freshness.Store{BaseDirectory: t.TempDir()}
 			service := dependency.NewService(dependency.NewResolver(offlineGitHub{}))
 			application := &Application{
-				runner:   NewRunner(store, func() time.Time { return runnerNow }, service),
+				runner:   NewRunner(store, func() time.Time { return runnerNow }, service).WithInstall(service, &fakeRealizer{}),
 				fallback: cli.UnavailableApplication{},
 			}
 
@@ -260,11 +260,11 @@ func TestApplicationRecordsProjectStateLoadFailures(t *testing.T) {
 				return
 			}
 			state, usable, err := store.Read(project)
-			if err != nil || !usable || state.LastCheckedAt != runnerNow || state.LastPolicy != freshness.PolicyOutdated || state.LastOutcome != freshness.OutcomeFailed {
+			if err != nil || !usable || state.LastCheckedAt != runnerNow || state.LastPolicy != test.wantPolicy || state.LastOutcome != freshness.OutcomeFailed {
 				t.Fatalf("recorded state = %#v, usable = %t, error = %v", state, usable, err)
 			}
 
-			application.runner = NewRunner(store, func() time.Time { return runnerNow.Add(time.Second) }, service)
+			application.runner = NewRunner(store, func() time.Time { return runnerNow.Add(time.Second) }, service).WithInstall(service, &fakeRealizer{})
 			stdout, stderr, exitCode = runFreshnessCLI(t, application, project, test.policy, true)
 			if exitCode != cli.ExitSuccess || stderr != "" {
 				t.Fatalf("second run exit = %d stdout = %q stderr = %q", exitCode, stdout, stderr)

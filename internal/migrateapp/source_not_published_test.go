@@ -63,12 +63,12 @@ func productionMigrateApplication(t *testing.T, transport *releaselessGitHub) *A
 	return NewApplication(dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: transport})), "test")
 }
 
-// seedMappedConsumer is seedConsumer with example/alpha installed at the
-// given Tessl version, which is what decides whether a tagless --map takes
-// the pinned or the latest resolution path.
+// seedMappedConsumer selects reviewed freshness so the Tessl version decides
+// whether a tagless --map takes the pinned or the latest resolution path.
 func seedMappedConsumer(t *testing.T, tesslVersion string) string {
 	t.Helper()
 	root := seedConsumer(t)
+	selectReviewedMigrationPolicy(t, root)
 	writeJSON(t, root, "tessl.json", map[string]any{
 		"name": "consumer", "mode": "vendored",
 		"dependencies": map[string]any{"example/alpha": map[string]string{"version": tesslVersion}},

@@ -605,6 +605,7 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 		stored, want string
 		args         []string
 	}{
+		{"", "install", []string{"install"}},
 		{"install", "install", []string{"install"}},
 		{"install", "install", []string{"freshness", "run"}},
 		{"install", "install", []string{"update"}},
@@ -616,7 +617,11 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 			registry := newTesslJourneyRegistry(t)
 			registry.pages[""] = tesslStablePage("1.2.3")
 			project := newJourneyProject(t, nil)
-			reverify2Put(t, project.root, dependency.ProjectFilename, manifest+"freshness: "+tc.stored+"\n", 0o644)
+			projectYAML := manifest
+			if tc.stored != "" {
+				projectYAML += "freshness: " + tc.stored + "\n"
+			}
+			reverify2Put(t, project.root, dependency.ProjectFilename, projectYAML, 0o644)
 			project.run(0, tc.args...)
 			if got := loadJourneyState(t, project).Project.Freshness; got != tc.want {
 				t.Fatalf("stored policy %q, want %q", got, tc.want)
@@ -632,7 +637,7 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 			}
 		})
 	}
-	for _, policy := range []string{"freshness: outdated\n", "", "freshness: install\n"} {
+	for _, policy := range []string{"freshness: outdated\n", "freshness: install\n"} {
 		t.Run("reviewed "+strings.TrimSpace(policy), func(t *testing.T) {
 			registry := newTesslJourneyRegistry(t)
 			project := newJourneyProject(t, nil)
@@ -651,7 +656,7 @@ func TestCLITesslLatestFreshClone(t *testing.T) {
 }
 
 func TestCLITesslLatestMigration(t *testing.T) {
-	for _, policy := range []string{"install", "outdated"} {
+	for _, policy := range []string{"", "install", "outdated"} {
 		t.Run(policy, func(t *testing.T) {
 			registry := newTesslJourneyRegistry(t)
 			registry.pages[""] = tesslStablePage("1.2.3")
@@ -663,7 +668,11 @@ func TestCLITesslLatestMigration(t *testing.T) {
 			}
 			project := newJourneyProject(t, github)
 			journeyTesslConsumer(t, project, old)
-			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: "+policy+"\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n", 0o644)
+			projectYAML := "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n"
+			if policy != "" {
+				projectYAML += "freshness: " + policy + "\n"
+			}
+			reverify2Put(t, project.root, dependency.ProjectFilename, projectYAML, 0o644)
 			args := []string{"migrate", "tessl", "--map", old.fullName + "=" + old.source, "--vendor-unmapped", "--non-interactive"}
 			if policy == "outdated" {
 				before := project.snapshot()
@@ -735,7 +744,7 @@ func TestCLITesslUnmappedMigration(t *testing.T) {
 	if err := os.Symlink("../../.tessl/plugins/acme/demo/skills/advocate", project.path(".codex/skills/tessl__advocate")); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "migrate", "tessl", "--freshness", "install", "--non-interactive")
+	project.run(0, "migrate", "tessl", "--non-interactive")
 	state := loadJourneyState(t, project)
 	row := journeyLock(t, state, tesslFixtureSource)
 	if state.Project.Freshness != "install" || state.Project.Dependencies[0].Requested != "latest" || row.PackageVersion != "2.0.0" || row.ContentHash == "" {

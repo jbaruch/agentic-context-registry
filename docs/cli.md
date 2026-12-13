@@ -204,7 +204,7 @@ Removal ownership conflicts use `realization_conflict` as listed in the [exit-4 
 
 `acr migrate tessl --dry-run` reads `tessl.json`, installed plugin and tile manifests, `.tessl/RULES.md`, and native Tessl outputs, resolves explicitly mapped ACR packages, and prints a schemaVersion 3 coexistence plan. Omitting `--dry-run` writes ACR-owned native output plus `agents.yaml` and `.agents/registry.lock` in one journaled transaction. It does not edit or remove Tessl-owned bytes.
 
-Mappings are selected by repeatable `--map`, then `--mapping-file`, then a package manifest's repository field. A package name is never guessed as a repository. A Tessl package version is resolved to exactly one matching GitHub release tag; an explicit `@REQUESTED` mapping bypasses that conversion.
+Mappings are selected by repeatable `--map`, then `--mapping-file`, then a package manifest's repository field. The default `install` policy uses `latest` for implicit versions and resolves unmapped packages from the public Tessl registry. An explicit `@REQUESTED` takes precedence. See [Package mappings](migration.md#package-mappings).
 
 The report classifies tool-owned, frozen Tessl-owned, and preserved unmanaged migration surfaces; compares effective rule, skill, and hook behavior; and lists finalization blockers. `--vendor-unmapped` copies packages without repository evidence into `.agents/vendor` and records `vendor:` locks. `--finalize` is a separate transaction: it exits `4` until every equivalence and recoverability gate is clear, then removes only positively identified Tessl output, including the shared `.agents/skills/tessl__*` links and the canonical `tessl` MCP server entry. A blocked run returns the full report alongside the error, with `blockers[]` naming each gate, its path, and its remedy.
 
@@ -215,7 +215,7 @@ Stable migration outcomes include:
 | Code | Exit | Meaning |
 | --- | --- | --- |
 | `tessl_not_installed` | `0` | Notice that `tessl.json` remains but the installed `.tessl` tree is absent |
-| `unmapped_package` | `1` | A package needs an explicit mapping or `--vendor-unmapped` |
+| `unmapped_package` | `1` | Under `outdated` or `none`, a package needs an explicit mapping or `--vendor-unmapped` |
 | `root_skill_requires_manual_migration` | `1` | A package-root skill needs a source-package fix or manual project installation; other packages can migrate. See [Package mappings](migration.md#package-mappings) |
 | `no_artifacts` | `1` | A synthesized vendor manifest declares no rule, skill, script, or hook |
 | `duplicate_artifact_id` | `1` | A synthesized vendor manifest maps one ID to multiple artifact paths |
@@ -244,7 +244,7 @@ An unversioned GitHub source such as `owner/plugin` requests the `latest` stable
 
 An invalid dependency source exits `2`. The diagnostic names `github:owner/repository` and says to review the command usage. It does not ask you to file an issue. A bare name keeps the `./NAME` local-directory hint. `acr update SOURCE`, `acr resume SOURCE`, and `acr migrate tessl` with `--map` or `--mapping-file` classify that same invalid source as exit `2`. `acr uninstall SOURCE` does too, and because uninstall also accepts `vendor:workspace/package` its diagnostic names both forms. A valid source that fails while resolving or writing state stays exit `1`. A canonical `vendor:` source on install, update, or resume stays the read-only vendored-dependency refusal.
 
-The resolver records the requested policy separately from the immutable release, commit, and content hash selected for the lockfile. A successful non-dry-run install also persists the selected `--freshness` value; when no value has been stored or supplied, it persists `outdated`.
+The resolver records the requested policy separately from the immutable release, commit, and content hash selected for the lockfile. A successful non-dry-run install also persists the selected `--freshness` value; when no value has been stored or supplied, it persists `install`.
 
 `acr install SOURCE@VERSION --if-missing` supports setup helpers that must preserve an existing dependency's request, rollback hold and locked resolution. It resolves missing state through the existing policy and adds a declaration only if absent. It requires an explicit source and cannot combine with `--hold` or `--pin`. Existing pins and holds are never replaced by the supplied fallback version.
 
@@ -378,11 +378,11 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 
 `acr init`, and the first `acr install SOURCE` of a project that has no `agents.yaml`, select the agents to realize for and one session-start freshness policy:
 
-1. `outdated` checks for updates and is the default.
-2. `install` reconciles dependencies declared as `latest`.
+1. `install` reconciles dependencies declared as `latest` and is the default.
+2. `outdated` checks for updates.
 3. `none` installs no freshness hook.
 
-Only `install` with tracking disabled ignores `.agents/registry.lock`. Commit it in all other configurations. ACR writes that rule to `.agents/.gitignore` here and whenever a command stores a different policy. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
+Only `install` with tracking disabled ignores `.agents/registry.lock`. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 
 An agent is detected when the project tree shows evidence of it or when it is installed on the machine. Installed means one of its CLIs resolves on `PATH` or its configuration directory exists in the home directory:
 
@@ -421,7 +421,7 @@ After a successful `acr realize` or `acr check`, and after an `acr check` that e
 
 Selecting no agent is refused with exit `2` and the code `no_agent_selected` in every mode, because an `agents.yaml` that selects no adapter cannot realize anything. A configured project that cannot prompt returns its stored selection before detection runs at all, so a malformed detected agent file cannot fail an `acr init --non-interactive` that has nothing to decide.
 
-Declining a question exits `2` with the code `setup_cancelled` and writes nothing. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `outdated` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
+Declining a question exits `2` with the code `setup_cancelled` and writes nothing. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `install` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
 
 `acr install SOURCE@VERSION` that rolls a `latest` dependency backwards asks whether to record a `--hold` or a `--pin`. The question costs nothing: the install refuses before it resolves anything and before it writes either state file. Declining — an explicit cancel, an empty answer, end of input, or three unparsable answers — exits `2` with the code `downgrade_cancelled` and writes nothing.
 
@@ -451,9 +451,9 @@ $ acr freshness run --project PROJECT --policy none --json
 
 The wrapper never prompts and always exits `0`, so a missing binary, network failure, update failure, or ownership conflict cannot block agent startup. A throttled or no-change run emits nothing. When there is a status, the wrapper injects one native session-start context payload beginning `Session-start status — `; the wrapper emits canonical `hookSpecificOutput.additionalContext`, which the Cursor adapter translates to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
 
-A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`. An explicit `--policy` overrides the stored value for that invocation.
+A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`, defaulting to `install` when the field is absent. An explicit `--policy` overrides the stored value for that invocation.
 
-`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. It reuses existing Tessl locks without advancing them. Use an explicit `acr update` for Tessl updates. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
+`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. For Tessl, `install` resolves missing `latest` locks and leaves existing locks for explicit `acr update`. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
 
 Remote checks are limited to one attempt per project and policy in each 24-hour window. The machine-local record is stored outside the project at `${ACR_STATE_HOME:-<user-cache>/acr}/freshness/<project-key>.json`; the key uses the canonical project path, so different path spellings of one checkout share a timer. A policy change runs immediately. Missing, corrupt, or unsupported state is treated as no prior attempt and rewritten after the run. A future `lastCheckedAt` is not throttled; the next check runs and rewrites it with the current attempt time.
 

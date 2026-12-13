@@ -103,8 +103,8 @@ func journeyInitSuccess(t *testing.T) int {
 	if !reflect.DeepEqual(detectedState.Project.Agents, []string{"claude-code", "cursor"}) {
 		t.Fatalf("detected agents = %v, want claude-code and cursor", detectedState.Project.Agents)
 	}
-	if detectedState.Project.Freshness != "outdated" {
-		t.Fatalf("detected freshness = %q, want the outdated default", detectedState.Project.Freshness)
+	if detectedState.Project.Freshness != "install" {
+		t.Fatalf("detected freshness = %q, want the install default", detectedState.Project.Freshness)
 	}
 	assertProjectFile(t, detected, "CLAUDE.md", "# User guidance\n", 0o644)
 	return len(state.Project.Agents) + len(detectedState.Project.Agents)

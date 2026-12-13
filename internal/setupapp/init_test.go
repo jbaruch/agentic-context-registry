@@ -249,7 +249,7 @@ func TestInitNonInteractiveTakesDetectedSetOnAFreshProject(t *testing.T) {
 		t.Fatalf("--non-interactive asked %d question(s)", len(prompter.asked))
 	}
 	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "outdated" {
+	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "install" {
 		t.Fatalf("written project = %#v", project)
 	}
 }
@@ -301,7 +301,7 @@ func TestInitNonInteractiveWithoutDetectionRefuses(t *testing.T) {
 	}
 }
 
-func TestInitFreshnessPromptDefaultsToOutdated(t *testing.T) {
+func TestInitFreshnessPromptDefaultsToInstall(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
@@ -309,6 +309,7 @@ func TestInitFreshnessPromptDefaultsToOutdated(t *testing.T) {
 		args  []string
 	}{
 		"empty answers":   {input: "\n\n"},
+		"first option":    {input: "\n1\n"},
 		"non-interactive": {input: "", args: []string{"--non-interactive"}},
 	}
 	for name, test := range tests {
@@ -327,8 +328,8 @@ func TestInitFreshnessPromptDefaultsToOutdated(t *testing.T) {
 			if exitCode != cli.ExitSuccess {
 				t.Fatalf("%s init exit = %d, stderr = %q", name, exitCode, stderr)
 			}
-			if got := loadedProject(t, root).Freshness; got != "outdated" {
-				t.Fatalf("%s freshness = %q, want outdated", name, got)
+			if got := loadedProject(t, root).Freshness; got != "install" {
+				t.Fatalf("%s freshness = %q, want install", name, got)
 			}
 		})
 	}
@@ -336,7 +337,7 @@ func TestInitFreshnessPromptDefaultsToOutdated(t *testing.T) {
 
 // TestInitCancelsWhenInputEndsMidQuestion covers both defaulted init
 // questions. The agent question preselects the detected set and the freshness
-// question preselects outdated, so accepting a default on end of input would
+// question preselects install, so accepting a default on end of input would
 // let a stream that ended write selections nobody made.
 func TestInitCancelsWhenInputEndsMidQuestion(t *testing.T) {
 	t.Parallel()
@@ -479,6 +480,9 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	}
 	if _, asked := prompter.question("agents"); !asked {
 		t.Fatalf("first install asked %#v, want the agent question", prompter.asked)
+	}
+	if question, asked := prompter.question("freshness"); !asked || len(question.Options) == 0 || question.Options[0].Value != "install" || !question.Options[0].Selected {
+		t.Fatalf("first install freshness question = %#v, want install first and selected", question)
 	}
 	project := loadedProject(t, root)
 	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "none" {
@@ -631,7 +635,7 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 			if answers.reads != 0 || questions.Len() != 0 {
 				t.Fatalf("%s read stdin %d time(s) and wrote %q", name, answers.reads, questions.String())
 			}
-			if loadedProject(t, root).Freshness != "outdated" {
+			if loadedProject(t, root).Freshness != "install" {
 				t.Fatalf("%s did not settle the project: %#v", name, loadedProject(t, root))
 			}
 		})

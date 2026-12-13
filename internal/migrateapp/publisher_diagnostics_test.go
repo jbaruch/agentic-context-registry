@@ -320,6 +320,8 @@ func TestInstalledPackageOperandsThroughMigrate(t *testing.T) {
 				args := []string{"migrate", "tessl", "--project", root, "--non-interactive"}
 				if test.name != "unmapped name" {
 					args = append(args, "--vendor-unmapped")
+				} else {
+					selectReviewedMigrationPolicy(t, root)
 				}
 				message, _ := runDiagnostic(t, productionMigrateApplication(t, &releaselessGitHub{}), jsonOutput, args...)
 				if !strings.Contains(message, test.want) {

@@ -2264,6 +2264,7 @@ func orphanPackageArchiveWithRule(t *testing.T, ruleBody string) []byte {
 // says, instead of promising a report for every enumerated refusal class.
 func TestUnmappedPackageFinalizationRefusesBeforeAReportExists(t *testing.T) {
 	root := writeUnmappedConsumer(t)
+	selectReviewedMigrationPolicy(t, root)
 	application := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
 
 	stdout, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--finalize", "--json", "--project", root)

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -271,9 +272,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		return migrate.MigrationReport{}, err
 	}
 	base := existing
-	if options.InstallLatest {
-		base.Project.Freshness = string(freshness.PolicyInstall)
-	}
+	policy, _ := freshness.Resolve(existing.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
+	base.Project.Freshness = string(policy)
 	existingVendors := make(map[string]bool)
 	for _, declaration := range existing.Project.Dependencies {
 		if identity, parseErr := dependency.ParseVendorSource(declaration.Source); parseErr == nil {
@@ -347,7 +347,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	if err != nil {
 		return migrate.MigrationReport{}, err
 	}
-	if err := compatibleMigrationState(existing, desired, len(superseded) != 0, mappings); err != nil {
+	if err := compatibleMigrationState(existing, desired, superseded, mappings); err != nil {
 		return migrate.MigrationReport{}, err
 	}
 	// The detected agents are the full persisted selection, not a temporary subset.
@@ -715,14 +715,20 @@ func (service *Service) validateSupersedes(ctx context.Context, projectDirectory
 	return result, nil
 }
 
-func compatibleMigrationState(existing, desired dependency.State, superseding bool, mappings []migrate.Mapping) error {
-	if !superseding {
-		return compatibleProjectState(existing, desired, mappings...)
+func compatibleMigrationState(existing, desired dependency.State, superseded []realize.VendorTreeRetirement, mappings []migrate.Mapping) error {
+	if len(superseded) != 0 {
+		retiredSources := make(map[string]bool, len(superseded))
+		for _, retirement := range superseded {
+			retiredSources["vendor:"+strings.TrimPrefix(retirement.Path(), ".agents/vendor/")] = true
+		}
+		existing.Project.Dependencies = slices.DeleteFunc(slices.Clone(existing.Project.Dependencies), func(declaration dependency.Declaration) bool {
+			return retiredSources[declaration.Source]
+		})
+		existing.Lock.Dependencies = slices.DeleteFunc(slices.Clone(existing.Lock.Dependencies), func(locked dependency.LockedDependency) bool {
+			return retiredSources[locked.Source]
+		})
 	}
-	copy := existing
-	copy.Project.Dependencies = desired.Project.Dependencies
-	copy.Lock.Dependencies = desired.Lock.Dependencies
-	return compatibleProjectState(copy, desired, mappings...)
+	return compatibleProjectState(existing, desired, mappings...)
 }
 
 func (service *Service) planVendors(projectDirectory string, mappings []migrate.Mapping) (plans []migrate.VendorPlan, err error) {
@@ -827,9 +833,6 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 	planBySource := make(map[string]migrate.VendorPlan, len(vendorPlans))
 	for _, plan := range vendorPlans {
 		planBySource[plan.Source] = plan
-	}
-	if state.Project.Freshness == "" {
-		state.Project.Freshness = string(freshness.PolicyOutdated)
 	}
 	seenSources := make(map[string]string)
 	for index := range mappings {
