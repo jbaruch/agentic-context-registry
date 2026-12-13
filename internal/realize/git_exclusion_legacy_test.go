@@ -222,3 +222,16 @@ func TestLegacyWorktreeLayoutIgnoresRepositoryOverrides(t *testing.T) {
 		t.Fatalf("private directory = %s, %v", layout.private.Path, err)
 	}
 }
+
+func TestLegacyScanStopsAtJournalEntry(t *testing.T) {
+	dir := t.TempDir()
+	initGit(t, dir)
+	layout, err := legacyWorktreeLayout(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "nested/"+transactionDirectory+"/pending/manifest.json", "invalid JSON")
+	if err := inspectWorktreeJournals(t.Context(), dir, layout); err == nil || err.Error() != "pending worktree journal" {
+		t.Fatalf("expected deferral before manifest decoding, got %v", err)
+	}
+}

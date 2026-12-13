@@ -186,6 +186,13 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// The entry alone is enough. Never open an untrusted peer manifest.
+		parent := path.Dir(name)
+		if strings.EqualFold(path.Base(parent), ".acr-transactions") &&
+			strings.EqualFold(path.Base(path.Dir(parent)), ".agents") &&
+			(entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), committedVendorPrefix)) {
+			return errors.New("pending worktree journal")
+		}
 		switch strings.ToLower(path.Base(name)) {
 		case ".git":
 			if entry.IsDir() {
@@ -201,12 +208,10 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 			if !entry.IsDir() {
 				return errors.New("cannot verify transactions in a non-directory .agents")
 			}
-			project, err := root.OpenRoot(path.Dir(name))
-			if err != nil {
-				return err
+		case ".acr-transactions":
+			if strings.EqualFold(path.Base(parent), ".agents") && !entry.IsDir() {
+				return errors.New("cannot verify worktree transaction directory")
 			}
-			_, err = InspectRootTransactions(project)
-			return errors.Join(err, project.Close())
 		}
 		return nil
 	})
