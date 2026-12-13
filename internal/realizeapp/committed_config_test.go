@@ -130,8 +130,8 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 			old: `"version":1`, new: `"version":2`, want: "requires root version 1",
 		},
 		{
-			name: "same hook with other arguments", file: ".claude/settings.json",
-			old: `"args":[]`, new: `"args":["--edited"]`, want: "invalid Claude command handler shape",
+			name: "same command with a project field", file: ".claude/settings.json",
+			old: `"args":[]`, new: `"args":["--edited"],"timeout":31`, want: "invalid Claude command handler shape",
 		},
 	}
 	for _, refusal := range refusals {

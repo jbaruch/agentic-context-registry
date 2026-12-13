@@ -123,9 +123,12 @@ func TestSharedSurfaceMaterializesCompleteSkillTrees(t *testing.T) {
 }
 
 // TestSharedSurfaceRefusesToOverwriteUserContent is D9.
-func TestSharedSurfaceRefusesToOverwriteUserContent(t *testing.T) {
+func TestSharedSurfaceRefusesToOverwriteLedgerOwnedEdits(t *testing.T) {
 	projectRoot, _, service := sharedSkillFixture(t, []string{"claude-code"}, true, firstSource)
 	initRepository(t, projectRoot)
+	if _, err := service.Run(t.Context(), projectRoot, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
 	writeFixture(t, filepath.Join(projectRoot, ".agents", "skills", "acr__example__first__skill0", "SKILL.md"), []byte("# Mine\n"), 0o644)
 
 	result, err := service.Run(context.Background(), projectRoot, nil, realize.ModeApply)

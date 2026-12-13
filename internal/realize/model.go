@@ -123,6 +123,9 @@ const (
 // unmanaged byte sequences from that observed file that must survive the
 // rendered result.
 type Intent struct {
+	// RecoverGenerated authorizes replacing an unrecorded generated target
+	// whose namespace or complete managed content proves ownership.
+	RecoverGenerated bool
 	Action           IntentAction
 	Path             string
 	Owner            string
