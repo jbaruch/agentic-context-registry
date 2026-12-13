@@ -21,6 +21,7 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 		{[]string{"install"}, "devel", true},
 		{[]string{"update"}, "0.14.1-0.20201212040310-496e62281bd4", true},
 		{[]string{"resume", "github:owner/plugin"}, "dev", true},
+		{[]string{"freshness", "run", "--policy", "install"}, "dev", true},
 		{[]string{"uninstall", "github:owner/plugin"}, "v0.0.0-20201212040310-496e62281bd4", true},
 		{[]string{"realize"}, "v1.2.3-rc.1", true},
 		{[]string{"migrate", "tessl"}, "1.2.3-beta.2", true},

@@ -79,7 +79,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
 	switch command {
-	case CommandInit, CommandInstall, CommandUpdate, CommandResume, CommandUninstall, CommandRealize, CommandMigrate:
+	case CommandInit, CommandInstall, CommandUpdate, CommandResume, CommandUninstall, CommandRealize, CommandMigrate, CommandFreshness:
 		if r.build.IsDevelopment() {
 			result.Notices = append(result.Notices, Notice{
 				Code:    developmentBuildCode,
