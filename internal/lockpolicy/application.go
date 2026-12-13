@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -184,7 +185,7 @@ func writeClaimed(root *os.Root) (dependency.Project, bool, error) {
 // only its block, so anything else that decides the lock is reported with the
 // line that decides it and left alone.
 func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool) ([]cli.Notice, error) {
-	worktree, err := git(ctx, projectDirectory, "rev-parse", "--is-inside-work-tree")
+	worktree, err := git(ctx, projectDirectory, nil, "rev-parse", "--is-inside-work-tree")
 	if contextErr := ctx.Err(); contextErr != nil {
 		return nil, contextErr
 	}
@@ -265,11 +266,11 @@ type rule struct {
 
 // Only an ignored lock needs rule evidence even when already tracked.
 func decidingRule(ctx context.Context, projectDirectory, target string, includeTracked bool) (rule, error) {
-	args := []string{"check-ignore", "-v"}
+	args := []string{"check-ignore", "-v", "-z", "--stdin"}
 	if includeTracked {
 		args = append(args, "--no-index")
 	}
-	output, err := git(ctx, projectDirectory, append(args, "--", target)...)
+	output, err := git(ctx, projectDirectory, strings.NewReader(target+"\x00"), args...)
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
@@ -277,17 +278,15 @@ func decidingRule(ctx context.Context, projectDirectory, target string, includeT
 		}
 		return rule{}, fmt.Errorf("inspect Git ignore rules for %s: %w", target, err)
 	}
-	// <source>:<line>:<pattern>\t<path>
-	evidence, _, _ := strings.Cut(strings.TrimRight(string(output), "\n"), "\t")
-	fields := strings.SplitN(evidence, ":", 3)
-	if len(fields) != 3 {
-		return rule{}, fmt.Errorf("inspect Git ignore rules for %s: unexpected git check-ignore output %q", target, evidence)
+	fields := strings.SplitN(string(output), "\x00", 5)
+	if len(fields) != 5 || fields[4] != "" {
+		return rule{}, fmt.Errorf("inspect Git ignore rules for %s: unexpected git check-ignore output %q", target, output)
 	}
 	return rule{location: fields[0] + ":" + fields[1], ignores: !strings.HasPrefix(fields[2], "!")}, nil
 }
 
-func git(ctx context.Context, projectDirectory string, args ...string) ([]byte, error) {
-	output, err := realize.RunInspectionGit(ctx, projectDirectory, "git "+args[0], args...)
+func git(ctx context.Context, projectDirectory string, stdin io.Reader, args ...string) ([]byte, error) {
+	output, err := realize.RunInspectionGitWithStdin(ctx, projectDirectory, "git "+args[0], stdin, args...)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) != 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))

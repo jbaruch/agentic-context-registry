@@ -239,8 +239,14 @@ func newInspectionGitCommand(ctx context.Context, root string, args ...string) (
 
 // RunInspectionGit runs a read-only Git query with the inspection timeout and pipe cleanup.
 func RunInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
+	return RunInspectionGitWithStdin(ctx, root, action, nil, args...)
+}
+
+// RunInspectionGitWithStdin runs the same bounded query with input from stdin.
+func RunInspectionGitWithStdin(ctx context.Context, root, action string, stdin io.Reader, args ...string) ([]byte, error) {
 	command, ctx, cancel := newInspectionGitCommand(ctx, root, args...)
 	defer cancel()
+	command.Stdin = stdin
 	return runPreparedInspectionGit(ctx, command, action)
 }
 

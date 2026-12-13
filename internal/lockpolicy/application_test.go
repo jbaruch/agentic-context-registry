@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -367,6 +368,20 @@ func TestIgnoredRuleFileUnderCommittablePolicyIsReported(t *testing.T) {
 			t.Fatalf("lock is ignored under %s", policy)
 		}
 	}
+}
+
+func TestIgnoreSourcePathWithColon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not support colons in filenames")
+	}
+	root := gitProject(t)
+	const excludes = "global:ignore"
+	runGit(t, root, "config", "core.excludesFile", filepath.Join(root, excludes))
+	writeFile(t, root, excludes, "!"+IgnorePath+"\n")
+	assertNoNotices(t, execute(t, root, cli.CommandInit, "outdated"))
+
+	writeFile(t, root, excludes, IgnorePath+"\n")
+	assertOneConflict(t, execute(t, root, cli.CommandInit, ""), excludes+":1", "ignores "+IgnorePath)
 }
 
 func TestConflictingUserRuleIsReportedNotEdited(t *testing.T) {
