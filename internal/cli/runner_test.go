@@ -654,13 +654,13 @@ func TestRunnerRendersApplicationNotices(t *testing.T) {
 	}
 }
 
-func TestRunnerJSONNoticeWriteFailurePreservesExitCode(t *testing.T) {
+func TestRunnerJSONNoticeWriteFailureReturnsOperationalExit(t *testing.T) {
 	t.Parallel()
 
-	for _, wantExit := range []int{ExitSuccess, ExitChanges} {
+	for _, resultExit := range []int{ExitSuccess, ExitChanges} {
 		notice := Notice{Code: "test_notice", Message: "separate diagnostic"}
 		app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-			return Result{Notices: []Notice{notice}, ExitCode: wantExit}, nil
+			return Result{Notices: []Notice{notice}, ExitCode: resultExit}, nil
 		})
 		var stdout bytes.Buffer
 		exitCode := New(&stdout, failingWriter{}, app, Build{Version: "test"}).Run(context.Background(), []string{"freshness", "run", "--json"})
@@ -674,8 +674,11 @@ func TestRunnerJSONNoticeWriteFailurePreservesExitCode(t *testing.T) {
 		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode JSON stdout %q: %v", stdout.String(), err)
 		}
-		if exitCode != wantExit || envelope.OK == nil || *envelope.OK != (exitCode == ExitSuccess) {
-			t.Errorf("exit = %d, want %d with matching ok in %s", exitCode, wantExit, stdout.String())
+		if exitCode != ExitOperational {
+			t.Errorf("exit = %d, want %d", exitCode, ExitOperational)
+		}
+		if envelope.OK == nil || *envelope.OK != (resultExit == ExitSuccess) {
+			t.Errorf("stdout ok must reflect application exit %d in %s", resultExit, stdout.String())
 		}
 		if !reflect.DeepEqual(envelope.Result.Notices, []Notice{notice}) {
 			t.Errorf("stdout notices = %+v, want %+v", envelope.Result.Notices, notice)

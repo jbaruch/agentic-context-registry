@@ -216,9 +216,7 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 			Actionable: true,
 		})
 	}
-	// The stderr copy is best-effort because stdout already includes result.notices.
-	_ = r.renderNotices(result.Notices)
-	return ExitSuccess
+	return r.renderNotices(result.Notices)
 }
 
 type resultEnvelope Result
