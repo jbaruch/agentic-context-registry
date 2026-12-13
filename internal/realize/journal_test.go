@@ -365,12 +365,6 @@ func TestJournalRetirementReportsUnconfirmedCompletionAtEachSync(t *testing.T) {
 	}
 }
 
-func compactJournalRule() (source, target string) {
-	source = "github:example/plugins#" + strings.Repeat("p", 230)
-	digest := strings.TrimPrefix(contentHash([]byte(source+"\x00artifact")), "sha256:")
-	return source, ".cursor/rules/acr____" + digest + ".mdc"
-}
-
 func TestRecoveryRejectsJournalPathsOutsideProject(t *testing.T) {
 	requireGit(t)
 
@@ -701,19 +695,4 @@ func seedInterruptedJournal(t *testing.T, project, target string, after []byte) 
 	if err := claim.Close(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func decimal(value int) string {
-	if value == 0 {
-		return "0"
-	}
-	digits := make([]byte, 0, 4)
-	for value > 0 {
-		digits = append(digits, byte('0'+value%10))
-		value /= 10
-	}
-	for left, right := 0, len(digits)-1; left < right; left, right = left+1, right-1 {
-		digits[left], digits[right] = digits[right], digits[left]
-	}
-	return string(digits)
 }
