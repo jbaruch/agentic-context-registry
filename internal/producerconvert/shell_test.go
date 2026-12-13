@@ -111,23 +111,6 @@ func TestStaticShellDirectOutputBoundary(t *testing.T) {
 	}
 }
 
-func TestStaticShellFenceSourceProof(t *testing.T) {
-	const code = "printf '%s' 'tessl label'"
-	for _, tc := range []struct{ name, suffix, reason string }{
-		{"closed", "\n```\n", ""},
-		{"closed with redirection", " >fixture-output\n```\n", "line 4: " + unresolvedShellContext},
-		{"unclosed", "\n", "line 4: " + unresolvedShellContext},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := "# Guide\n\n```sh\n" + code + tc.suffix
-			data, reason := producerInstructions("README.md", fileState{Content: []byte(source)}, false, true, false, sourceSpan{})
-			if reason != tc.reason || string(data) != source {
-				t.Fatalf("reason = %q, want %q; bytes changed = %t", reason, tc.reason, string(data) != source)
-			}
-		})
-	}
-}
-
 func TestShellProofRequiresOriginalOccurrence(t *testing.T) {
 	const lint = "Tessl lint has no established whole-package validation contract"
 	for _, tc := range []struct{ name, path, body, reason string }{

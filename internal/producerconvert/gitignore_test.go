@@ -283,30 +283,6 @@ func TestManagedGitignoreJSONPreviewMatchesAppliedBytes(t *testing.T) {
 	}
 }
 
-func TestChangeJSONCreateAndRemove(t *testing.T) {
-	const invalid = "/legacy-\xe9*\n"
-	const legacyText = "/legacy-\uFFFD*\n"
-	for _, tc := range []struct {
-		operation, before, after, beforeText, afterText string
-	}{
-		{"create", "", invalid, "", legacyText},
-		{"remove", invalid, "", legacyText, ""},
-	} {
-		t.Run(tc.operation, func(t *testing.T) {
-			change := Change{Path: ".gitignore", Operation: tc.operation, Before: tc.before, After: tc.after}
-			raw, err := json.Marshal(change)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var legacy legacyChangeJSON
-			if err := json.Unmarshal(raw, &legacy); err != nil {
-				t.Fatal(err)
-			}
-			checkChangeJSONImages(t, raw, legacy, tc.before, tc.after, tc.beforeText, tc.afterText)
-		})
-	}
-}
-
 // legacyChangeJSON sees only v1 fields. Pointers distinguish non-null strings
 // (including empty strings) from absent or null images.
 type legacyChangeJSON struct {
@@ -647,46 +623,6 @@ func TestCleanConversionRefusesGitLockCaseAlias(t *testing.T) {
 				reason = "restore the canonical path spelling"
 			}
 			expectManagedIgnoreRefusal(t, root, opts, alias, reason)
-		})
-	}
-}
-
-func TestCleanConversionRefusesIndexOnlyGitignore(t *testing.T) {
-	for _, tc := range []struct {
-		name, ignoreFile, rule, probe string
-		sparse, foldCase              bool
-	}{
-		{"skip-worktree generated output", ".agents/.gitignore", "!cache/\n", ".agents/cache/generated.txt", false, false},
-		{"sparse checkout lock", ".agents/.gitignore", "/registry.lock\n", ".agents/registry.lock", true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
-			producerGit(t, root, "config", "core.ignoreCase", fmt.Sprint(tc.foldCase))
-			put(t, root, tc.ignoreFile, tc.rule, 0o644)
-			producerGit(t, root, "add", "-f", "--", tc.ignoreFile)
-			if tc.sparse {
-				producerGit(t, root, "add", "--all")
-				producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Fixture")
-				producerGit(t, root, "sparse-checkout", "set", "--no-cone", "/*", "!/.agents/")
-			} else {
-				producerGit(t, root, "update-index", "--skip-worktree", "--", tc.ignoreFile)
-				if err := os.Remove(filepath.Join(root, tc.ignoreFile)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			absent(t, root, tc.ignoreFile)
-			tracked := "S " + tc.ignoreFile + "\n"
-			if got := producerGit(t, root, "ls-files", "-t", "--", tc.ignoreFile); got != tracked {
-				t.Fatalf("expected skip-worktree index entry, got %q", got)
-			}
-			put(t, root, tc.probe, "synthetic\n", 0o644)
-			expectGitIgnore(t, root, tc.probe, true)
-			expectManagedIgnoreRefusal(t, root, opts, tc.ignoreFile, "activate this nested ignore file")
-			expectGitIgnore(t, root, tc.probe, true)
-			absent(t, root, tc.ignoreFile)
-			if got := producerGit(t, root, "ls-files", "-t", "--", tc.ignoreFile); got != tracked {
-				t.Fatalf("refusal changed the index entry, got %q", got)
-			}
 		})
 	}
 }

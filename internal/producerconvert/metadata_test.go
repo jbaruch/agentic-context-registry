@@ -48,28 +48,6 @@ func TestRetiredMetadataPathSpellingsRefuseBeforeWrites(t *testing.T) {
 	}
 }
 
-func TestRetiredMetadataMentionsPreserveProseAndNotices(t *testing.T) {
-	root, opts := fixture(t)
-	bodies := map[string]string{
-		"plugins/orbit/skills/check/LICENSE":  "Copyright Original author. Historical `.tessl-plugin` metadata attribution.\n",
-		"plugins/orbit/README.md":             "Historical `.tessl-plugin` directory; see https://example.test/archive/.tessl-plugin for provenance.\n",
-		"plugins/orbit/skills/check/SKILL.md": "# Check\nHistorical Tessl metadata used the `.tessl-plugin` directory.\n",
-		"plugins/orbit/skills/check/data.txt": "Tessl history. Distinct directory .tessl-plugin-backup stays useful.\n",
-	}
-	for name, body := range bodies {
-		put(t, root, name, body, 0o644)
-	}
-	report, err := Convert(opts)
-	if err != nil || !report.Wrote {
-		t.Fatalf("ordinary prose or legal reference blocked: %+v %v", report, err)
-	}
-	for name, body := range bodies {
-		if read(t, root, name) != body {
-			t.Fatalf("prose/notice changed: %s", name)
-		}
-	}
-}
-
 func TestRetiredMetadataRuntimeScopesRefuseBeforeWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

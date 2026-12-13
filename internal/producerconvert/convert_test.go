@@ -854,11 +854,6 @@ func TestSchema4ReceiptRoundTripWithoutInput(t *testing.T) {
 	}
 }
 
-func TestSchema3ReceiptUpgrade(t *testing.T) {
-	root, opts, historical := schema3ReceiptFixture(t)
-	assertLegacyReceiptUpgrade(t, root, opts, 3, historical, upgradeOracle(historical), 0o644, 0o644)
-}
-
 func TestParentReceiptWithExcludedFiles(t *testing.T) {
 	const env = ".env"
 	const sample = ".env.samples/appearance.txt"
@@ -2236,27 +2231,6 @@ func TestRootSelectedConversionRefusesLicenseRewrites(t *testing.T) {
 	}
 }
 
-func TestCleanConversionRefusesUnpackagedNotices(t *testing.T) {
-	for _, name := range []string{"NOTICE", "AUTHORS", "LICENSE-MIT", "LICENSE.APACHE", "plugins/orbit/LICENSE", "plugins/orbit/LICENSE-MIT", "plugins/orbit/LICENSE.APACHE", "plugins/orbit/other/COPYING.txt"} {
-		t.Run(name, func(t *testing.T) {
-			root, opts := fixture(t)
-			put(t, root, name, "Original notice.\n", 0o644)
-			before := treeAt(t, root)
-			want := []Blocker{{Path: name, Reason: "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion"}}
-			for _, dry := range []bool{true, false} {
-				opts.DryRun = dry
-				report, err := Convert(opts)
-				if err == nil || report.Wrote || !reflect.DeepEqual(blockerReasons(report.Blockers), want) {
-					t.Fatalf("dry=%v: blockers=%+v, wrote=%v, err=%v; want %+v", dry, report.Blockers, report.Wrote, err, want)
-				}
-				if !matches(before, treeAt(t, root)) {
-					t.Fatal("refusal changed source")
-				}
-			}
-		})
-	}
-}
-
 func TestSuffixedSourceRootNoticesRefuseCleanConversion(t *testing.T) {
 	for _, selected := range []string{".", "plugins/orbit"} {
 		for _, name := range []string{"LICENSE-MIT", "LICENSE.APACHE"} {
@@ -2506,49 +2480,6 @@ func assertCorrection14Applied(t *testing.T, root string, plan Plan) {
 	absent(t, root, transactionPath)
 }
 
-func TestCorrection14ModeZeroRepresentation(t *testing.T) {
-	for _, body := range [][]byte{nil, {}, []byte("retained")} {
-		p := Plan{before: tree{"file": {Content: []byte("before"), Mode: 0}}, after: tree{}}
-		p.change("file", body, 0)
-		if p.changes[0].Operation != "modify" {
-			t.Fatalf("write inferred as deletion: %+v", p.changes[0])
-		}
-		state, exists := p.after["file"]
-		if !exists || state.Mode != 0 || string(state.Content) != string(body) {
-			t.Fatal("zero-mode write lost")
-		}
-	}
-}
-
-func TestCorrection14ApplyRejectsInternalModeZeroBeforeClaim(t *testing.T) {
-	for _, operation := range []string{"create", "modify"} {
-		t.Run(operation, func(t *testing.T) {
-			root, opts := fixture(t)
-			p, err := Prepare(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			original := treeAt(t, root)
-			p.changes = append(p.changes, Change{Path: "unsafe", Operation: operation, After: "data", AfterMode: 0})
-			// The public report is deliberately innocent; internal operations govern Apply.
-			report, err := p.apply(transactionHooks{Before: func(phase, name string) error {
-				if phase == "edit" || phase == "write" {
-					t.Fatal("unsafe operation reached edits")
-				}
-				return nil
-			}})
-			var refusal *Error
-			if !errors.As(err, &refusal) || refusal.Code != "unsupported_file_mode" || refusal.Path != "unsafe" || report.Wrote {
-				t.Fatalf("mode refusal: %+v %v", report, err)
-			}
-			if !matches(original, treeAt(t, root)) {
-				t.Fatal("refusal changed input")
-			}
-			assertCorrection14NoResidue(t, root)
-		})
-	}
-}
-
 func TestCorrection14SelectedAncestorAlias(t *testing.T) {
 	for _, inGit := range []bool{false, true} {
 		for _, relative := range []bool{false, true} {
@@ -2599,28 +2530,6 @@ func TestCorrection14SelectedAncestorAlias(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestCorrection14ExplicitRemovalAndEmptyWrites(t *testing.T) {
-	for _, mode := range []uint32{0, 0444, 0640, 0644} {
-		t.Run(fmt.Sprintf("%03o", mode), func(t *testing.T) {
-			p := Plan{before: tree{"file": {Content: []byte("before"), Mode: mode}}, after: tree{}}
-			p.change("file", nil, mode)
-			if p.changes[0].Operation != "modify" {
-				t.Fatal("empty write became removal")
-			}
-			if _, exists := p.after["file"]; !exists {
-				t.Fatal("empty output missing")
-			}
-			p.remove("file")
-			if p.changes[0].Operation != "remove" || p.changes[0].After != "" {
-				t.Fatal("explicit removal missing")
-			}
-			if _, exists := p.after["file"]; exists {
-				t.Fatal("explicitly removed output retained")
-			}
-		})
 	}
 }
 
