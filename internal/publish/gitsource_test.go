@@ -5,21 +5,27 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveIdentity(t *testing.T) {
 	t.Parallel()
 
 	commit := strings.Repeat("a", 40)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
+	defer stop()
 	tests := []struct {
-		name  string
-		git   fakeGitSource
-		code  string
-		valid bool
+		name   string
+		ctx    context.Context
+		git    fakeGitSource
+		code   string
+		ctxErr error
+		valid  bool
 	}{
 		{name: "matching v tag", git: fakeGitSource{clean: true, head: commit, tags: []string{"v1.2.3"}}, valid: true},
 		{name: "matching bare tag", git: fakeGitSource{clean: true, head: commit, tags: []string{"1.2.3"}}, valid: true},
@@ -30,12 +36,25 @@ func TestResolveIdentity(t *testing.T) {
 		{name: "missing tag", git: fakeGitSource{clean: true, head: commit}, code: CodeNoPublishableTag},
 		{name: "multiple tags", git: fakeGitSource{clean: true, head: commit, tags: []string{"1.2.3", "v1.2.3"}}, code: CodeAmbiguousTag},
 		{name: "mismatch", git: fakeGitSource{clean: true, head: commit, tags: []string{"v1.2.4"}}, code: CodeTagVersion},
+		{name: "canceled", ctx: canceled, git: fakeGitSource{clean: true, headErr: context.Canceled}, ctxErr: context.Canceled},
+		{name: "deadline", ctx: expired, git: fakeGitSource{cleanErr: context.DeadlineExceeded}, ctxErr: context.DeadlineExceeded},
 	}
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			identity, err := resolveIdentity(context.Background(), ".", "1.2.3", &test.git)
+			ctx := test.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			identity, err := resolveIdentity(ctx, ".", "1.2.3", &test.git)
+			if test.ctxErr != nil {
+				var refusal *Error
+				if err != test.ctxErr || errors.As(err, &refusal) {
+					t.Fatalf("resolveIdentity() = %v, want %v", err, test.ctxErr)
+				}
+				return
+			}
 			if test.valid {
 				if err != nil || identity.Commit != commit {
 					t.Fatalf("resolveIdentity() = %#v, %v", identity, err)
@@ -47,42 +66,6 @@ func TestResolveIdentity(t *testing.T) {
 				t.Fatalf("resolveIdentity() error = %#v, want code %s", err, test.code)
 			}
 		})
-	}
-}
-
-func TestCommandGitSourceReadsTaggedBlobAndMode(t *testing.T) {
-	repository := t.TempDir()
-	runTestGit(t, repository, "init")
-	runTestGit(t, repository, "config", "user.name", "ACR Test")
-	runTestGit(t, repository, "config", "user.email", "acr-test@example.invalid")
-	if err := os.WriteFile(filepath.Join(repository, ".gitattributes"), []byte("* text=auto\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repository, "script.sh"), []byte("#!/bin/sh\r\nexit 0\r\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Join(repository, "script.sh"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	runTestGit(t, repository, "add", ".gitattributes", "script.sh")
-	runTestGit(t, repository, "commit", "-m", "Add fixture")
-	runTestGit(t, repository, "tag", "v1.0.0")
-
-	source := commandGitSource{}
-	entries, err := source.Tree(context.Background(), repository, "v1.0.0", "script.sh", false)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("Tree: %v, %v", entries, err)
-	}
-	content, err := source.Blob(context.Background(), repository, entries[0].OID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != "#!/bin/sh\nexit 0\n" || entries[0].Mode != "100755" {
-		t.Fatalf("Blob() = %q, tree mode = %s", content, entries[0].Mode)
-	}
-	clean, err := source.Clean(context.Background(), repository)
-	if err != nil || !clean {
-		t.Fatalf("Clean() = %t, %v", clean, err)
 	}
 }
 

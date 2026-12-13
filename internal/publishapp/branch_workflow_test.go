@@ -299,10 +299,7 @@ func TestPublishFromBranchBumpsStampsCommitsTagsAndPublishes(t *testing.T) {
 	if changelog := branchGit(t, run.work, "show", result["commit"]+":CHANGELOG.md"); !strings.HasPrefix(changelog, "# Changelog\n\n## 1.2.5 — "+pinnedDay+"\n\n- Next change (#43)\n\n## 1.2.4") {
 		t.Fatalf("second changelog:\n%s", changelog)
 	}
-}
 
-func TestPublishFromBranchVersionSources(t *testing.T) {
-	t.Parallel()
 	t.Run("first-publish-keeps-manifest", func(t *testing.T) {
 		t.Parallel()
 		run := newBranchRun(t)

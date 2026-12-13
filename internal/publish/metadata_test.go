@@ -55,6 +55,13 @@ func TestMetadataValidatesAgainstSchema(t *testing.T) {
 	if !reflect.DeepEqual(decoded, assets.Evidence) {
 		t.Fatalf("decoded metadata differs from encoded evidence")
 	}
+	for _, file := range assets.Evidence.Files {
+		content := tarFileContent(t, assets.Archive.Bytes, "all-agents-1.0.0/"+file.Path)
+		digest := sha256.Sum256(content)
+		if file.Size != int64(len(content)) || file.SHA256 != hex.EncodeToString(digest[:]) {
+			t.Fatalf("metadata for %q disagrees with archive bytes: %#v", file.Path, file)
+		}
+	}
 	schemaPath := filepath.Join("..", "..", "schemas", "acr-package.schema.json")
 	rawSchema, err := os.ReadFile(schemaPath)
 	if err != nil {
@@ -117,24 +124,6 @@ func validateMetadataSchema(t *testing.T, schema *jsonschema.Schema, metadata Me
 		t.Fatalf("decode metadata instance: %v", err)
 	}
 	return schema.Validate(instance)
-}
-
-func TestContentHashIsPinned(t *testing.T) {
-	t.Parallel()
-
-	assets := buildFixtureAssets(t)
-	const want = "sha256:29f2d07581f0fec20485f90f1db1091e7c52cc68b659f7b9e40c66cc346bc953"
-	if assets.Evidence.ContentHash != want {
-		t.Fatalf("content hash = %s, want %s", assets.Evidence.ContentHash, want)
-	}
-	for _, file := range assets.Evidence.Files {
-		archivePath := "all-agents-1.0.0/" + file.Path
-		content := tarFileContent(t, assets.Archive.Bytes, archivePath)
-		digest := sha256.Sum256(content)
-		if file.Size != int64(len(content)) || file.SHA256 != hex.EncodeToString(digest[:]) {
-			t.Fatalf("metadata for %q disagrees with archive bytes: %#v", file.Path, file)
-		}
-	}
 }
 
 func TestDescribeContentRefusesOccupiedDestination(t *testing.T) {

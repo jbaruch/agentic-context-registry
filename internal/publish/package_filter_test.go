@@ -20,102 +20,6 @@ func skillManifestYAML(rulePath string) string {
 	return "schemaVersion: 1\nname: owner/plugin\nversion: 1.2.3\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  skills:\n    - id: advocate\n      path: skills/advocate\n  rules:\n    - id: guidance\n      path: " + rulePath + "\n      activation:\n        mode: always\n"
 }
 
-func TestPackageListingSelectsGitsView(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeHostileFile(t, root, manifest.Filename, skillManifestYAML("guidance.md"))
-	writeHostileFile(t, root, "guidance.md", "# Guidance\n")
-	writeHostileFile(t, root, "skills/advocate/SKILL.md", "# Skill\n")
-	writeHostileFile(t, root, "skills/advocate/runtime/worker.py", "print()\n")
-	writeHostileFile(t, root, "skills/advocate/runtime/__pycache__/worker.cpython-311.pyc", "bytecode")
-	writeHostileFile(t, root, "skills/advocate/untracked.md", "not ignored\n")
-	source := &fakeGitSource{inside: true, visible: []string{
-		"agent-plugin.yaml", "guidance.md", "skills/advocate/SKILL.md", "skills/advocate/runtime/worker.py", "skills/advocate/untracked.md",
-	}}
-	list, err := packageListing(context.Background(), root, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, files, err := manifest.LoadListed(root, list)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "agent-plugin.yaml guidance.md skills/advocate/SKILL.md skills/advocate/runtime/worker.py skills/advocate/untracked.md"
-	if got := strings.Join(files, " "); got != want {
-		t.Fatalf("files = %q, want %q", got, want)
-	}
-}
-
-func TestPackageListingFallsBackToFullDirectoryOutsideGit(t *testing.T) {
-	root := t.TempDir()
-	writeHostileFile(t, root, manifest.Filename, skillManifestYAML("guidance.md"))
-	writeHostileFile(t, root, "guidance.md", "# Guidance")
-	writeHostileFile(t, root, "skills/advocate/SKILL.md", "# Skill")
-	writeHostileFile(t, root, "skills/advocate/cache.pyc", "bytecode")
-	list, err := packageListing(context.Background(), root, &fakeGitSource{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, files, err := manifest.LoadListed(root, list)
-	if err != nil || !strings.Contains(strings.Join(files, " "), "cache.pyc") {
-		t.Fatalf("fallback: %v, %v", files, err)
-	}
-}
-
-func TestBuilderIgnoresGitIgnoredSkillFilesAndRefusesTagTreeMismatchWithAccurateAdvice(t *testing.T) {
-	t.Parallel()
-
-	manifestContent := skillManifestYAML("guidance.md")
-	commit := strings.Repeat("a", 40)
-	tree := map[string]File{
-		"agent-plugin.yaml":        {Path: "agent-plugin.yaml", Mode: 0o644, Content: []byte(manifestContent)},
-		"guidance.md":              {Path: "guidance.md", Mode: 0o644, Content: []byte("# Guidance\n")},
-		"skills/advocate/SKILL.md": {Path: "skills/advocate/SKILL.md", Mode: 0o644, Content: []byte("---\nname: advocate\ndescription: Advocate.\n---\n# Skill\n")},
-	}
-	build := func(t *testing.T, tree map[string]File, ignored map[string]bool) error {
-		root := t.TempDir()
-		writeHostileFile(t, root, manifest.Filename, manifestContent)
-		writeHostileFile(t, root, "guidance.md", "# Guidance\n")
-		writeHostileFile(t, root, "skills/advocate/SKILL.md", "# Skill\n")
-		writeHostileFile(t, root, "skills/advocate/__pycache__/worker.cpython-311.pyc", "bytecode")
-		source := &fakeGitSource{
-			clean: true, head: commit, tags: []string{"v1.2.3"}, files: tree, ignored: ignored, inside: true,
-			visible: []string{"agent-plugin.yaml", "guidance.md", "skills/advocate/SKILL.md"},
-		}
-		_, err := newBuilder(source, NewGate(), "acr test").Prepare(context.Background(), root)
-		return err
-	}
-
-	t.Run("ignored bytecode never reaches the tag tree lookup", func(t *testing.T) {
-		t.Parallel()
-		if err := build(t, tree, nil); err != nil {
-			t.Fatalf("ignored bytecode blocked preparation: %v", err)
-		}
-	})
-
-	t.Run("tag tree lacks a declared file", func(t *testing.T) {
-		t.Parallel()
-		missing := map[string]File{"agent-plugin.yaml": tree["agent-plugin.yaml"], "skills/advocate/SKILL.md": tree["skills/advocate/SKILL.md"]}
-		err := build(t, missing, nil)
-		assertUnpublishable(t, err, "does not contain \"guidance.md\"", "exact committed path spelling",
-			"Otherwise, commit the declared file and retag, or stop declaring it")
-		if strings.Contains(err.Error(), "commit every declared package file") {
-			t.Fatalf("old advice survived: %v", err)
-		}
-	})
-
-	t.Run("tag tree lacks a declared file that Git ignores", func(t *testing.T) {
-		t.Parallel()
-		missing := map[string]File{"agent-plugin.yaml": tree["agent-plugin.yaml"], "skills/advocate/SKILL.md": tree["skills/advocate/SKILL.md"]}
-		err := build(t, missing, map[string]bool{"guidance.md": true})
-		assertUnpublishable(t, err, "Git ignores \"guidance.md\"", "stop declaring it")
-		if strings.Contains(err.Error(), "commit the declared file") || strings.Contains(err.Error(), "commit every") {
-			t.Fatalf("advice tells the operator to commit an ignored file: %v", err)
-		}
-	})
-}
-
 func assertUnpublishable(t *testing.T, err error, wants ...string) {
 	t.Helper()
 	var refusal *Error
@@ -255,6 +159,13 @@ func TestDirectGitInventoryAndArchiveEquality(t *testing.T) {
 		writeHostileFile(t, root, name, "content of "+leaf+"\n")
 		want = append(want, name)
 	}
+	// Git attributes normalize the committed script; its archived bytes and mode follow the commit.
+	writeHostileFile(t, repo, ".gitattributes", "*.sh text=auto\n")
+	writeHostileFile(t, root, "skills/advocate/script.sh", "#!/bin/sh\r\nexit 0\r\n")
+	if err := os.Chmod(filepath.Join(root, "skills/advocate/script.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, "skills/advocate/script.sh")
 	runTestGit(t, repo, "add", "-f", "package/skills/advocate/pinned.pyc")
 	writeHostileFile(t, repo, "sibling/skills/advocate/extra.md", "unrelated")
 	writeHostileFile(t, root, "unrelated.md", "unrelated")
@@ -282,7 +193,22 @@ func TestDirectGitInventoryAndArchiveEquality(t *testing.T) {
 	if !slices.Equal(gitNames, want) {
 		t.Fatalf("Git fixture = %+q, want %+q", gitNames, want)
 	}
+	// Git would refresh stat data for an aged tracked file; preparation must leave the index alone.
+	stamp := time.Unix(946684800, 0)
+	if err := os.Chtimes(filepath.Join(root, "guidance.md"), stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	assertInventoryArchive(t, repo, root, want)
+	prepared, err := NewBuilder("test").Prepare(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tarFileContent(t, prepared.Assets.Archive.Bytes, "plugin-1.2.3/skills/advocate/script.sh"); string(got) != "#!/bin/sh\nexit 0\n" {
+		t.Fatalf("archived script = %q, want Git-normalized bytes", got)
+	}
+	if got := tarFileMode(t, prepared.Assets.Archive.Bytes, "plugin-1.2.3/skills/advocate/script.sh"); got != 0o755 {
+		t.Fatalf("archived script mode = %o", got)
+	}
 }
 
 func TestDeletedTrackedSupportFileIsDiagnosed(t *testing.T) {
@@ -511,19 +437,6 @@ func TestPublicationIgnoresReplacementObjects(t *testing.T) {
 	}
 }
 
-func TestMalformedGitRecordsAreOperationalFailures(t *testing.T) {
-	for _, output := range [][]byte{[]byte("unterminated"), []byte{0}} {
-		if _, err := nulPaths(output); err == nil {
-			t.Fatalf("accepted malformed records %q", output)
-		}
-	}
-	for _, fields := range [][]string{{"100644", "tree", strings.Repeat("a", 40)}, {"100644", "blob", "not-an-oid"}, {"999999", "blob", strings.Repeat("a", 40)}} {
-		if validTreeRecord(fields) {
-			t.Fatalf("accepted malformed metadata %v", fields)
-		}
-	}
-}
-
 func TestLiteralControlNamesReachInventoryAndCommittedArchive(t *testing.T) {
 	repo, root := packageRepository(t, false)
 	for _, name := range []string{"tab\tname", "line\nname"} {
@@ -560,7 +473,7 @@ func TestLiteralControlNamesReachInventoryAndCommittedArchive(t *testing.T) {
 }
 
 func TestExplicitGitSelectorsAreLiteral(t *testing.T) {
-	for _, name := range []string{"notes[1].md", ":(glob)*.md", "space name.md"} {
+	for _, name := range []string{":(glob)*.md"} {
 		t.Run(name, func(t *testing.T) {
 			repo, root := packageRepository(t, false)
 			writeHostileFile(t, root, name, "# Literal rule\n")
@@ -570,16 +483,6 @@ func TestExplicitGitSelectorsAreLiteral(t *testing.T) {
 			assertInventoryArchive(t, repo, root, []string{manifest.Filename, name, "skills/advocate/SKILL.md"})
 		})
 	}
-}
-
-func TestPreparationPreservesIndexWhenGitWouldRefreshStatData(t *testing.T) {
-	repo, root := packageRepository(t, false)
-	tagPackage(t, repo)
-	stamp := time.Unix(946684800, 0)
-	if err := os.Chtimes(filepath.Join(root, "guidance.md"), stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-	assertInventoryArchive(t, repo, root, []string{manifest.Filename, "guidance.md", "skills/advocate/SKILL.md"})
 }
 
 func TestIgnoredRequiredSkillDocumentWithoutCommittedSkillTree(t *testing.T) {

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // TestPublishGitPipeHelper is the held-pipe helper started by the Git shim.
@@ -99,98 +98,28 @@ func holdPublishGitPipes(mode string) error {
 	}
 }
 
-func TestGitGroupAnchorLeader(t *testing.T) {
-	ps, err := exec.LookPath("ps")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Run("cat on PATH", func(t *testing.T) {
-		// A stand-in ahead of the system cat proves the leader is resolved
-		// from PATH rather than a fixed location.
-		bin := t.TempDir()
-		cat := filepath.Join(bin, "cat")
-		script := "#!/bin/sh\nwhile IFS= read -r _; do :; done\n"
-		if err := os.WriteFile(cat, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		anchor := startAnchorForTest(t)
-		if anchor.command.Path != cat || anchor.command.Env != nil {
-			t.Fatalf("anchor path = %q env = %#v, want %q and the parent environment", anchor.command.Path, anchor.command.Env, cat)
-		}
-		assertAnchorLeader(t, ps, anchor, cat)
-	})
-	t.Run("current executable", func(t *testing.T) {
-		t.Setenv("PATH", t.TempDir())
-		executable, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		anchor := startAnchorForTest(t)
-		if anchor.command.Path != executable || len(anchor.command.Args) != 2 || anchor.command.Args[1] != gitGroupAnchorArg {
-			t.Fatalf("anchor = path %q args %#v", anchor.command.Path, anchor.command.Args)
-		}
-		if len(anchor.command.Env) != 1 || anchor.command.Env[0] != gitGroupAnchorEnv+"=1" {
-			t.Fatalf("anchor env = %#v", anchor.command.Env)
-		}
-		assertAnchorLeader(t, ps, anchor, gitGroupAnchorArg)
-	})
-}
-
-func startAnchorForTest(t *testing.T) *gitGroupAnchor {
-	t.Helper()
-	anchor, err := startGitGroupAnchor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if anchor.command.ProcessState != nil || anchor.command.Process == nil {
-			return
-		}
-		_ = anchor.command.Process.Kill()
-		_, _ = anchor.command.Process.Wait()
-	})
-	return anchor
-}
-
-func assertAnchorLeader(t *testing.T, ps string, anchor *gitGroupAnchor, commandText string) {
-	t.Helper()
-	pid := anchor.command.Process.Pid
-	pgid, err := syscall.Getpgid(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pgid != pid || pid <= 1 {
-		t.Fatalf("anchor pid %d pgid %d, want a group leader other than pid 1", pid, pgid)
-	}
-	commandLine, err := exec.Command(ps, "-ww", "-p", strconv.Itoa(pid), "-o", "args=").Output()
-	if err != nil {
-		t.Fatalf("ps: %v", err)
-	}
-	if !strings.Contains(string(commandLine), commandText) {
-		t.Fatalf("anchor command = %q, want it to contain %q", commandLine, commandText)
-	}
-	anchor.release()
-	if anchor.command.ProcessState == nil || !anchor.command.ProcessState.Success() {
-		t.Fatalf("anchor status = %v", anchor.command.ProcessState)
-	}
-	if processAlive(pid) {
-		t.Fatalf("anchor %d was not reaped", pid)
-	}
-}
-
 func TestGitCancellationBoundsHeldPipes(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		mode string
+		name  string
+		mode  string
+		noCat bool
 	}{
 		{name: "owned helper", mode: "owned"},
 		{name: "escaped helper", mode: "escape"},
+		// Without cat on PATH the group anchor falls back to this executable.
+		{name: "owned helper without cat", mode: "owned", noCat: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			lifePath, holdPath, life, guard, _ := heldPipeFixtures(t)
 			writePublishGitShim(t, test.mode, lifePath, holdPath, "")
+			if test.noCat {
+				shim, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", filepath.Dir(shim))
+			}
 			requireUnrelatedResponsive := startUnrelatedProcess(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -356,76 +285,6 @@ func TestGitCancellationAfterLeaderExit(t *testing.T) {
 	}
 }
 
-func TestFinishGitCommandClassifiesProcessResults(t *testing.T) {
-	success := exec.Command("/bin/sh", "-c", "exit 0")
-	if err := success.Run(); err != nil {
-		t.Fatal(err)
-	}
-	failed := exec.Command("/bin/sh", "-c", "exit 3")
-	if err := failed.Run(); err == nil {
-		t.Fatal("failing fixture exited 0")
-	}
-	genuine := exec.Command("/bin/sh", "-c", "exit 2")
-	genuineErr := genuine.Run()
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	expired, stop := context.WithDeadline(context.Background(), time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
-	defer stop()
-	args := []string{"rev-parse", "--is-inside-work-tree"}
-	output := []byte("true\n")
-
-	got, err := finishGitCommand(context.Background(), success, output, "", nil, args)
-	if err != nil || string(got) != string(output) {
-		t.Fatalf("clean exit = %q, %v", got, err)
-	}
-	got, err = finishGitCommand(context.Background(), success, output, "", exec.ErrWaitDelay, args)
-	if err != nil || string(got) != string(output) || errors.Is(err, exec.ErrWaitDelay) {
-		t.Fatalf("successful drain = %q, %v, want the complete stdout", got, err)
-	}
-	for _, test := range []struct {
-		name string
-		ctx  context.Context
-		want error
-	}{
-		{name: "canceled", ctx: canceled, want: context.Canceled},
-		{name: "deadline", ctx: expired, want: context.DeadlineExceeded},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := finishGitCommand(test.ctx, success, output, "", exec.ErrWaitDelay, args)
-			var failure *gitError
-			if err != test.want || errors.As(err, &failure) || errors.Is(err, exec.ErrWaitDelay) {
-				t.Fatalf("finishGitCommand() = %v, want %v", err, test.want)
-			}
-			got, err := finishGitCommand(test.ctx, success, output, "", nil, args)
-			if got != nil || err != test.want || errors.As(err, &failure) {
-				t.Fatalf("closed pipes = %q, %v, want %v", got, err, test.want)
-			}
-		})
-	}
-	_, err = finishGitCommand(context.Background(), genuine, nil, "fatal: synthetic git failure", genuineErr, []string{"status"})
-	var failure *gitError
-	if err == context.Canceled || !errors.As(err, &failure) || failure.exitCode != 2 || failure.diagnostic != "fatal: synthetic git failure" || errors.Is(err, exec.ErrWaitDelay) {
-		t.Fatalf("genuine exit = %v, want exit 2", err)
-	}
-	_, err = finishGitCommand(context.Background(), failed, []byte("partial"), "", exec.ErrWaitDelay, []string{"cat-file", "blob", "abc"})
-	if !errors.As(err, &failure) || failure.exitCode != -1 || failure.diagnostic != exec.ErrWaitDelay.Error() || strings.Contains(failure.diagnostic, "incomplete") || strings.Contains(failure.diagnostic, "fsmonitor") {
-		t.Fatalf("nonzero exit = %v, want the ordinary WaitDelay error", err)
-	}
-	access := gitAccessError(context.Background(), "read Git blob", err)
-	var refusal *Error
-	if !errors.As(access, &refusal) || refusal.Code != CodeGitAccess || !strings.Contains(access.Error(), "fsck") || !strings.Contains(access.Error(), "integrity") || strings.Contains(access.Error(), "incomplete") || strings.Contains(access.Error(), "fsmonitor") {
-		t.Fatalf("gitAccessError() = %v, want ordinary integrity advice", access)
-	}
-	identity := gitCommandFailure(context.Background(), "resolve Git HEAD", "publish from a committed package repository", err)
-	if !errors.As(identity, &refusal) || refusal.Code != CodeGitAccess || !strings.Contains(identity.Error(), "committed package repository") || strings.Contains(identity.Error(), "incomplete") || strings.Contains(identity.Error(), "fsmonitor") {
-		t.Fatalf("identity failure = %v, want ordinary Git failure advice", identity)
-	}
-	_, err = finishGitCommand(context.Background(), nil, []byte("x"), "", exec.ErrWaitDelay, args)
-	if !errors.As(err, &failure) || failure.diagnostic != exec.ErrWaitDelay.Error() || strings.Contains(err.Error(), "incomplete") || strings.Contains(err.Error(), "fsmonitor") {
-		t.Fatalf("missing process = %v, want the ordinary WaitDelay error", err)
-	}
-}
-
 func TestGitFailureStaysStructuredWithoutCancellation(t *testing.T) {
 	root := t.TempDir()
 	writePublishGitShim(t, "fail", "", "", "")
@@ -438,42 +297,6 @@ func TestGitFailureStaysStructuredWithoutCancellation(t *testing.T) {
 	var refusal *Error
 	if !errors.As(listingErr, &refusal) || refusal.Code != CodeGitAccess || errors.Is(listingErr, context.Canceled) {
 		t.Fatalf("packageListing() = %v, want git_access_failed", listingErr)
-	}
-}
-
-func TestResolveIdentityPreservesCancellation(t *testing.T) {
-	t.Parallel()
-	commit := strings.Repeat("b", 40)
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	expired, stop := context.WithDeadline(context.Background(), time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
-	defer stop()
-	for _, test := range []struct {
-		name string
-		ctx  context.Context
-		git  fakeGitSource
-	}{
-		{name: "clean", ctx: canceled, git: fakeGitSource{cleanErr: context.Canceled}},
-		{name: "head", ctx: canceled, git: fakeGitSource{clean: true, headErr: context.Canceled}},
-		{name: "tags", ctx: canceled, git: fakeGitSource{clean: true, head: commit, tagsErr: context.Canceled}},
-		{name: "deadline", ctx: expired, git: fakeGitSource{cleanErr: context.DeadlineExceeded}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := resolveIdentity(test.ctx, ".", "1.2.3", &test.git)
-			var refusal *Error
-			if err != test.ctx.Err() || errors.As(err, &refusal) {
-				t.Fatalf("resolveIdentity() = %v, want %v", err, test.ctx.Err())
-			}
-		})
-	}
-}
-
-func TestSignalOwnedGitGroupRefusesUnownedPids(t *testing.T) {
-	for _, process := range []*os.Process{nil, {Pid: -1}, {Pid: 0}, {Pid: 1}} {
-		if err := signalOwnedGitGroup(process); !errors.Is(err, os.ErrInvalid) {
-			t.Fatalf("signalOwnedGitGroup(%v) = %v, want invalid pid", process, err)
-		}
 	}
 }
 

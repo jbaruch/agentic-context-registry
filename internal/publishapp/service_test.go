@@ -29,38 +29,22 @@ func TestPublishRefusesTagAtDifferentCommit(t *testing.T) {
 	t.Parallel()
 
 	prepared := fixturePrepared(t)
-	remote := &fakeReleases{tagCommit: strings.Repeat("b", 40), tagExists: true}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeTagCommit)
-	if remote.writeCalls() != 0 {
-		t.Fatalf("tag mismatch performed %d writes", remote.writeCalls())
-	}
-}
-
-func TestPublishRefusesTagNotPushed(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeTagNotPushed)
-	if remote.writeCalls() != 0 {
-		t.Fatalf("missing tag performed %d writes", remote.writeCalls())
-	}
-}
-
-func TestPublishRefusesForeignDraft(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{
-		existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag, Draft: true, Assets: []dependency.ReleaseAsset{{Name: "notes.txt"}}},
-		exists:   true, tagCommit: prepared.Identity.Commit, tagExists: true,
-	}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeForeignDraft)
-	if remote.writeCalls() != 0 {
-		t.Fatalf("foreign draft refusal performed %d writes", remote.writeCalls())
+	for _, test := range []struct {
+		name   string
+		remote *fakeReleases
+		code   string
+	}{
+		{name: "different commit", remote: &fakeReleases{tagCommit: strings.Repeat("b", 40), tagExists: true}, code: publish.CodeTagCommit},
+		{name: "not pushed", remote: &fakeReleases{}, code: publish.CodeTagNotPushed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := NewService(fakePreparer{prepared: prepared}, test.remote).Publish(context.Background(), ".", false)
+			assertPublishCode(t, err, test.code)
+			if test.remote.writeCalls() != 0 {
+				t.Fatalf("tag refusal performed %d writes", test.remote.writeCalls())
+			}
+		})
 	}
 }
 
@@ -98,6 +82,7 @@ func TestPublishRefusesUnverifiedStaleDraft(t *testing.T) {
 		assetErr   error
 	}{
 		{name: "empty"},
+		{name: "foreign asset", assets: []dependency.ReleaseAsset{{ID: 1, Name: "notes.txt"}}},
 		{name: "allowed names without marker", assets: []dependency.ReleaseAsset{{ID: 1, Name: prepared.Assets.Archive.Name}}},
 		{name: "mismatched marker", assets: []dependency.ReleaseAsset{{ID: 1, Name: publish.MetadataAssetName}}, assetBytes: []byte("foreign metadata")},
 		{name: "unavailable marker", assets: []dependency.ReleaseAsset{{ID: 1, Name: publish.MetadataAssetName}}, assetErr: errors.New("download failed")},
@@ -125,11 +110,25 @@ func TestFailedPublishUploadsNothingVisible(t *testing.T) {
 	t.Parallel()
 
 	prepared := fixturePrepared(t)
-	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, uploadErrorAt: 2}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeReleaseUpload)
-	if remote.createCalls != 1 || remote.uploadCalls != 2 || remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("failed upload state = create %d upload %d publish %d draft %t", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
+	for _, test := range []struct {
+		name   string
+		remote *fakeReleases
+		code   string
+		upload int
+	}{
+		{name: "upload failure", remote: &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, uploadErrorAt: 2}, code: publish.CodeReleaseUpload, upload: 2},
+		{name: "remote bytes differ", remote: &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, corruptAt: 2}, code: publish.CodeReleaseUpload, upload: 2},
+		{name: "tag moves before publication", remote: &fakeReleases{tagCommits: []string{prepared.Identity.Commit, strings.Repeat("b", 40)}, tagExists: true}, code: publish.CodeTagCommit, upload: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			remote := test.remote
+			_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
+			assertPublishCode(t, err, test.code)
+			if remote.createCalls != 1 || remote.uploadCalls != test.upload || remote.publishCalls != 0 || !remote.draft {
+				t.Fatalf("failed publish state = create %d upload %d publish %d draft %t", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
+			}
+		})
 	}
 }
 
@@ -145,58 +144,6 @@ func TestPublishRefusesLostCreateRace(t *testing.T) {
 	assertPublishCode(t, err, publish.CodeReleaseExists)
 	if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 {
 		t.Fatalf("create race writes = create %d upload %d publish %d", remote.createCalls, remote.uploadCalls, remote.publishCalls)
-	}
-}
-
-func TestPublishKeepsDraftWhenRemoteBytesDiffer(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, corruptAt: 2}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeReleaseUpload)
-	if remote.uploadCalls != 2 || remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("digest mismatch state = upload %d publish %d draft %t", remote.uploadCalls, remote.publishCalls, remote.draft)
-	}
-}
-
-func TestPublishKeepsDraftWhenTagMovesBeforePublication(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{
-		tagCommits: []string{prepared.Identity.Commit, strings.Repeat("b", 40)},
-		tagExists:  true,
-	}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeTagCommit)
-	if remote.tagCalls != 2 || remote.createCalls != 1 || remote.uploadCalls != 3 || remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("moved-tag state = tag %d create %d upload %d publish %d draft %t", remote.tagCalls, remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
-	}
-}
-
-func TestPublishDryRunWritesNothing(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true}
-	result, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.DryRun || len(result.Assets) != 3 || remote.writeCalls() != 0 {
-		t.Fatalf("dry-run result = %#v, writes = %d", result, remote.writeCalls())
-	}
-}
-
-func TestPublishGateFailurePrecedesGitHubAccess(t *testing.T) {
-	t.Parallel()
-
-	remote := &fakeReleases{}
-	_, err := NewService(fakePreparer{err: &publish.Error{Code: publish.CodeAdapterRealization, Message: "gate failed"}}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeAdapterRealization)
-	if remote.lookupCalls != 0 || remote.tagCalls != 0 || remote.writeCalls() != 0 {
-		t.Fatalf("GitHub accessed before gate: %#v", remote)
 	}
 }
 

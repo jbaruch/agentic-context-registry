@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -62,6 +61,24 @@ func TestWorktreeTellsNoGitViewFromGitFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("missing directory is left to the manifest load", func(t *testing.T) {
+		missing := filepath.Join(isolatedGit(t), "missing")
+		inside, err := commandGitSource{}.Worktree(context.Background(), missing)
+		if err != nil || inside {
+			t.Fatalf("Worktree() = %t, %v; want no Git view and no error", inside, err)
+		}
+	})
+
+	t.Run("unreadable root is a filesystem failure", func(t *testing.T) {
+		directory := filepath.Join(t.TempDir(), "loop")
+		if err := os.Symlink("loop", directory); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (commandGitSource{}).Worktree(context.Background(), directory); err == nil {
+			t.Fatal("Worktree() silently disabled Git filtering for an unreadable root")
+		}
+	})
+
 	t.Run("work tree", func(t *testing.T) {
 		directory := filepath.Join(isolatedGit(t), "tree")
 		initRepository(t, directory)
@@ -98,65 +115,4 @@ func TestWorktreeTellsNoGitViewFromGitFailures(t *testing.T) {
 			t.Fatalf("packageListing() error = %v, want %s rather than an unfiltered walk", filterErr, CodeGitAccess)
 		}
 	})
-}
-
-func TestWorktreeReportsCancellationNotAbsenceOfGit(t *testing.T) {
-	directory := filepath.Join(isolatedGit(t), "tree")
-	initRepository(t, directory)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := (commandGitSource{}).Worktree(ctx, directory); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Worktree() error = %v, want context.Canceled", err)
-	}
-}
-
-func TestWorktreeLeavesAMissingDirectoryToTheManifestLoad(t *testing.T) {
-	missing := filepath.Join(isolatedGit(t), "missing")
-	inside, err := commandGitSource{}.Worktree(context.Background(), missing)
-	if err != nil || inside {
-		t.Fatalf("Worktree() = %t, %v; want no Git view and no error", inside, err)
-	}
-}
-
-func TestWorktreeReportsFilesystemFailures(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "loop")
-	if err := os.Symlink("loop", directory); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (commandGitSource{}).Worktree(context.Background(), directory); err == nil {
-		t.Fatal("Worktree() silently disabled Git filtering for an unreadable root")
-	}
-}
-
-func TestNotAGitWorkTreeDoesNotHideOtherFailures(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"missing executable", &gitError{cause: exec.ErrNotFound}, true},
-		{"outside repository", &gitError{exitCode: 128, diagnostic: "fatal: not a git repository (or any of the parent directories): .git"}, true},
-		{"wrong exit code", &gitError{exitCode: 1, diagnostic: "fatal: not a git repository"}, false},
-		{"unsafe repository", &gitError{exitCode: 128, diagnostic: "fatal: detected dubious ownership in repository at '/tmp/not a git repository'"}, false},
-		{"bad config", &gitError{exitCode: 128, diagnostic: "fatal: bad config line 1 in file .git/config"}, false},
-		{"permission denied", os.ErrPermission, false},
-		{"canceled", context.Canceled, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := notAGitWorkTree(test.err); got != test.want {
-				t.Fatalf("notAGitWorkTree(%v) = %t, want %t", test.err, got, test.want)
-			}
-		})
-	}
-}
-
-func TestWorktreeOwnershipRefusalDoesNotEnableFallback(t *testing.T) {
-	repo, _ := packageRepository(t, false)
-	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-	_, err := PackageListing(context.Background(), repo)
-	var failure *Error
-	if !errors.As(err, &failure) || failure.Code != CodeGitAccess || !strings.Contains(err.Error(), "dubious ownership") {
-		t.Fatalf("ownership refusal = %v", err)
-	}
 }

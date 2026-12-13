@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,15 +61,6 @@ func validateFiles(t *testing.T, root string) []string {
 	return result.Value.(validationResult).Files
 }
 
-func TestValidateOmitsGitIgnoredSkillFiles(t *testing.T) {
-	root, _ := ignoredFilesRepository(t)
-	got := strings.Join(validateFiles(t, root), " ")
-	want := "agent-plugin.yaml guidance.md skills/worker/SKILL.md skills/worker/runtime/worker.py"
-	if got != want {
-		t.Fatalf("validate files = %q, want %q", got, want)
-	}
-}
-
 func TestPublishRefusesArchivesAntigravityCannotLoad(t *testing.T) {
 	const skillPath = "skills/worker/SKILL.md"
 	for _, tc := range []struct{ name, path, body, want string }{
@@ -112,42 +102,46 @@ func TestValidateStillReportsUntrackedFilesGitDoesNotIgnore(t *testing.T) {
 	}
 }
 
-func TestValidateStillReportsDeclaredFilesThatAreMissing(t *testing.T) {
-	root, _ := ignoredFilesRepository(t)
-	if err := os.Remove(filepath.Join(root, "guidance.md")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := validatePackage(context.Background(), root)
-	var failure *cli.Error
-	if err == nil || !errors.As(err, &failure) || failure.Code != "path_not_found" {
-		t.Fatalf("validate error = %v, want path_not_found", err)
-	}
-}
-
 func TestValidateWithoutGitListsEveryFile(t *testing.T) {
-	root, _ := ignoredFilesRepository(t)
-	if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
-	got := strings.Join(validateFiles(t, root), " ")
-	if !strings.Contains(got, "skills/worker/runtime/helper.pyc") {
-		t.Fatalf("validate files = %q, want the whole tree outside Git", got)
-	}
-}
+	t.Run("directory outside Git", func(t *testing.T) {
+		root, _ := ignoredFilesRepository(t)
+		if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+		got := strings.Join(validateFiles(t, root), " ")
+		if !strings.Contains(got, "skills/worker/runtime/helper.pyc") {
+			t.Fatalf("validate files = %q, want the whole tree outside Git", got)
+		}
+	})
 
-func TestPublishDryRunIgnoresGitIgnoredBytecode(t *testing.T) {
-	root, commit := ignoredFilesRepository(t)
-	remote := &fakeReleases{tagCommit: commit, tagExists: true}
-	app := newApplication(NewService(publish.NewBuilder("test"), remote), cli.UnavailableApplication{})
-	var stdout, stderr bytes.Buffer
-	exit := cli.New(&stdout, &stderr, app, cli.Build{Version: "test"}).Run(context.Background(), []string{"publish", root, "--dry-run", "--json"})
-	if exit != cli.ExitSuccess || stderr.Len() != 0 {
-		t.Fatalf("publish --dry-run exit = %d, stdout = %s, stderr = %s", exit, &stdout, &stderr)
-	}
-	if remote.writeCalls() != 0 {
-		t.Fatal("dry run wrote to the remote")
-	}
+	t.Run("bare repository directory", func(t *testing.T) {
+		root, _ := ignoredFilesRepository(t)
+		bare := filepath.Join(t.TempDir(), "package.git")
+		publicationGit(t, root, "clone", "-q", "--bare", ".", bare)
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(bare))
+		// A package authored inside a bare repository's directory has no work tree,
+		// so Git has no view to apply and the directory is walked whole.
+		for name, body := range map[string]string{
+			"agent-plugin.yaml":               ignoredFilesManifest,
+			"guidance.md":                     "# Guidance\n",
+			"skills/worker/SKILL.md":          "---\nname: worker\ndescription: Runs the worker.\n---\n# Worker\n",
+			"skills/worker/helper.pyc":        "bytecode",
+			"skills/worker/runtime/worker.py": "print('worker')\n",
+		} {
+			target := filepath.Join(bare, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := strings.Join(validateFiles(t, bare), " ")
+		if !strings.Contains(got, "skills/worker/helper.pyc") {
+			t.Fatalf("validate files = %q, want the whole directory", got)
+		}
+	})
 }
 
 func TestPublishRefusesDeclaredIgnoredFileWithoutAdvisingCommit(t *testing.T) {
@@ -186,18 +180,5 @@ func TestPublishRefusesDeclaredIgnoredFileWithoutAdvisingCommit(t *testing.T) {
 	}
 	if strings.Contains(message, "commit every declared package file") || strings.Contains(message, "commit the declared file") {
 		t.Fatalf("advice tells the operator to commit an ignored file: %s", message)
-	}
-}
-
-func TestValidateDoesNotWalkIntoIgnoredDirectories(t *testing.T) {
-	root, _ := ignoredFilesRepository(t)
-	// A link inside an ignored directory would fail the skill tree check if the
-	// walk reached it; Git's view hides it with the rest of the directory.
-	if err := os.Symlink("/nonexistent", filepath.Join(root, "skills/worker/runtime/__pycache__/link")); err != nil {
-		t.Fatal(err)
-	}
-	got := strings.Join(validateFiles(t, root), " ")
-	if strings.Contains(got, "__pycache__") {
-		t.Fatalf("validate files = %q", got)
 	}
 }

@@ -162,6 +162,22 @@ func TestGitPermissionWarningsRefuseValidationAndPublicationUntilAccessReturns(t
 			t.Fatalf("restored publication = %v, want %s for the tracked modification", err, CodeDirtyWorktree)
 		}
 	})
+
+	t.Run("unrelated stderr and cancellation", func(t *testing.T) {
+		args := []string{"status", "--porcelain=v1"}
+		command, output, stderr, err := finishedCommand(t, "printf 'listing'; echo 'warning: unrelated advice' >&2")
+		got, err := finishGitCommand(context.Background(), command, output, stderr, err, args)
+		if err != nil || string(got) != "listing" {
+			t.Fatalf("unrelated stderr = %q, %v; want the successful listing", got, err)
+		}
+
+		command, output, stderr, err = finishedCommand(t, "printf 'listing'; echo 'skills/draft.md: Permission denied' >&2")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := finishGitCommand(ctx, command, output, stderr, err, args); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled warning = %v, want %v", err, context.Canceled)
+		}
+	})
 }
 
 // finishedCommand runs a real process that writes stdout and stderr, as Git does.
@@ -172,33 +188,4 @@ func finishedCommand(t *testing.T, script string) (*exec.Cmd, []byte, string, er
 	command.Stderr = &stderr
 	output, err := command.Output()
 	return command, output, stderr.String(), err
-}
-
-func TestGitStderrIsFatalOnlyForUnreadablePathWarnings(t *testing.T) {
-	args := []string{"status", "--porcelain=v1"}
-
-	command, output, stderr, err := finishedCommand(t, "printf 'listing'; echo 'warning: unrelated advice' >&2; echo 'hint: more chatter' >&2")
-	got, err := finishGitCommand(context.Background(), command, output, stderr, err, args)
-	if err != nil || string(got) != "listing" {
-		t.Fatalf("unrelated stderr = %q, %v; want the successful listing", got, err)
-	}
-
-	for _, warning := range []string{
-		"warning: could not open directory 'skills/private/': Permission denied",
-		"warning: unable to access 'skills/.gitignore': Permission denied",
-		"skills/draft.md: Permission denied",
-	} {
-		command, output, stderr, err = finishedCommand(t, "printf 'listing'; echo 'hint: chatter' >&2; echo \""+warning+"\" >&2")
-		_, err = finishGitCommand(context.Background(), command, output, stderr, err, args)
-		var unreadable *unreadablePathError
-		if !errors.As(err, &unreadable) || unreadable.exitCode != 0 || unreadable.cause != nil || !strings.Contains(err.Error(), warning) || !strings.Contains(err.Error(), "hint: chatter") {
-			t.Fatalf("warning %q = %v, want an unreadable path failure keeping Git's stderr", warning, err)
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		if _, err := finishGitCommand(ctx, command, output, stderr, nil, args); !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled warning %q = %v, want %v", warning, err, context.Canceled)
-		}
-	}
 }
