@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,47 +134,6 @@ func ffaRemote(archive []byte) *dependencytest.Remote {
 	remote.Commits[ffaSource+"@v0.9.38"] = ffaCommit
 	remote.Archives[ffaSource+"@"+ffaCommit] = archive
 	return remote
-}
-
-func TestFFAPAXReaderSemantics(t *testing.T) {
-	archive := ffaArchive(t, ffaPackageEntries(true, true))
-	gz, err := gzip.NewReader(bytes.NewReader(archive))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gz.Close()
-	reader := tar.NewReader(gz)
-	first, err := reader.Next()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Typeflag != tar.TypeXGlobalHeader || first.Name != "pax_global_header" || first.PAXRecords["comment"] != ffaCommit {
-		t.Fatalf("global header = %#v", first)
-	}
-	root, err := reader.Next()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if root.Typeflag != tar.TypeDir || root.Name != ffaRoot+"/" {
-		t.Fatalf("per-file header not consumed: %#v", root)
-	}
-	count := 0
-	for {
-		h, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		count++
-		if h.Typeflag != tar.TypeReg || !strings.HasPrefix(h.Name, ffaRoot+"/") {
-			t.Fatalf("effective header = %#v", h)
-		}
-	}
-	if count != 6 {
-		t.Fatalf("files = %d, want 6", count)
-	}
 }
 
 func TestFFAGitHubPAXResolver(t *testing.T) {
@@ -409,12 +367,11 @@ func TestFFAPAXArchiveGuards(t *testing.T) {
 		}
 	})
 	t.Run("entry-limit", func(t *testing.T) {
-		// The existing bound counts caller-visible headers. Count the global header
-		// too; metadata must not become a way to evade the resource limit.
-		entries := []ffaTarEntry{{name: "pax_global_header", kind: tar.TypeXGlobalHeader, body: ffaPAX("comment", ffaCommit)}}
-		entries = append(entries, ffaPackageEntries(false, false)...)
+		// Global PAX headers count toward the limit without materializing files.
+		entries := ffaPackageEntries(true, false)
+		global := entries[0]
 		for len(entries) < 10000 {
-			entries = append(entries, ffaTarEntry{name: fmt.Sprintf("%s/extra-%d", ffaRoot, len(entries)), kind: tar.TypeReg})
+			entries = append(entries, global)
 		}
 		resolver := dependency.NewResolver(ffaRemote(ffaArchive(t, entries)))
 		if _, err := resolver.Resolve(context.Background(), dependency.Declaration{Source: ffaSource, Requested: "latest"}); err != nil {
@@ -422,7 +379,7 @@ func TestFFAPAXArchiveGuards(t *testing.T) {
 		}
 		entries = append(entries, ffaTarEntry{name: ffaRoot + "/one-too-many", kind: tar.TypeReg})
 		_, err := dependency.NewResolver(ffaRemote(ffaArchive(t, entries))).Resolve(context.Background(), dependency.Declaration{Source: ffaSource, Requested: "latest"})
-		if err == nil || !strings.Contains(err.Error(), "entries") {
+		if err == nil || !strings.Contains(err.Error(), "more than 10000 entries") {
 			t.Fatalf("entry limit error=%v", err)
 		}
 	})

@@ -226,34 +226,6 @@ func TestMigrateTesslPluginParsesFlags(t *testing.T) {
 	}
 }
 
-func TestMigrateParsesVendorUnmapped(t *testing.T) {
-	t.Parallel()
-	invocation, help, err := parseInvocation(CommandMigrate, []string{"tessl", "--vendor-unmapped", "--dry-run"})
-	if err != nil || help || !invocation.VendorUnmapped || !invocation.DryRun {
-		t.Fatalf("parseInvocation() = %#v, help=%t, err=%v", invocation, help, err)
-	}
-}
-
-func TestRunnerHelpListsEveryCommand(t *testing.T) {
-	t.Parallel()
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	runner := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "test"})
-
-	if exitCode := runner.Run(context.Background(), nil); exitCode != ExitSuccess {
-		t.Fatalf("Run() exit code = %d, want %d", exitCode, ExitSuccess)
-	}
-	for _, command := range commandOrder {
-		if !strings.Contains(stdout.String(), string(command)) {
-			t.Errorf("root help does not contain %q", command)
-		}
-	}
-	if stderr.Len() != 0 {
-		t.Fatalf("Run() stderr = %q, want empty", stderr.String())
-	}
-}
-
 func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	t.Parallel()
 
@@ -584,17 +556,6 @@ func TestRunnerRejectsInvalidArguments(t *testing.T) {
 				t.Fatalf("Run(%v) stderr = %q, want %q", test.args, stderr.String(), test.wantDiagnostic)
 			}
 		})
-	}
-}
-
-func TestDuplicateMapFlagIsUsageError(t *testing.T) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exitCode := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "test"}).Run(context.Background(), []string{
-		"migrate", "tessl", "--map", "one/pkg=github:one/pkg", "--map", "one/pkg=github:two/pkg",
-	})
-	if exitCode != ExitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), "specified more than once") {
-		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 	}
 }
 

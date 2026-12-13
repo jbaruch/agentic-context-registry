@@ -30,11 +30,9 @@ type hostileBinaryPackage struct {
 
 type hostileBinaryLoader struct {
 	packages map[string]hostileBinaryPackage
-	calls    int
 }
 
 func (loader *hostileBinaryLoader) MaterializeLocked(_ context.Context, locked dependency.LockedDependency) (dependency.MaterializedPackage, func() error, error) {
-	loader.calls++
 	pkg, ok := loader.packages[locked.Source]
 	if !ok {
 		return dependency.MaterializedPackage{}, nil, errors.New("hostile fixture has no package")
@@ -45,7 +43,6 @@ func (loader *hostileBinaryLoader) MaterializeLocked(_ context.Context, locked d
 type hostileBinaryFixture struct {
 	root      string
 	stateHome string
-	loader    *hostileBinaryLoader
 	service   *realizeapp.Service
 }
 
@@ -124,7 +121,7 @@ func newHostileBinaryFixture(t *testing.T) hostileBinaryFixture {
 	if !seen["claude-code"] || !seen["codex"] {
 		t.Fatalf("fixture was not realized for both agents: %#v", seen)
 	}
-	return hostileBinaryFixture{root: root, stateHome: t.TempDir(), loader: loader, service: service}
+	return hostileBinaryFixture{root: root, stateHome: t.TempDir(), service: service}
 }
 
 func hostileRunBinary(t *testing.T, binary, stateHome string, stdin io.Reader, args ...string) (string, string, int) {
@@ -180,9 +177,8 @@ func TestHostileBuiltBinarySuppressesDowngradePromptsForEveryNonTTYMode(t *testi
 			t.Fatalf("exec target with closed stdin: %v", err)
 		}
 	}
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	fixture := newHostileBinaryFixture(t)
-	fixture.loader.calls = 0
 	stable := reverify2HashTree(t, fixture.root)
 
 	tests := []struct {
@@ -249,13 +245,10 @@ func TestHostileBuiltBinarySuppressesDowngradePromptsForEveryNonTTYMode(t *testi
 			}
 		})
 	}
-	if fixture.loader.calls != 0 {
-		t.Fatalf("built-binary refusal unexpectedly used the fixture loader %d time(s)", fixture.loader.calls)
-	}
 }
 
 func TestHostileBuiltBinaryRefusalsDoNotTouchARealizedTwoPackageProject(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	fixture := newHostileBinaryFixture(t)
 	stable := reverify2HashTree(t, fixture.root)
 
@@ -289,7 +282,7 @@ func TestHostileBuiltBinaryRefusalsDoNotTouchARealizedTwoPackageProject(t *testi
 }
 
 func TestHostileBuiltBinaryInitHonoursDetectionStoredStateAndAgentOverride(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	root := t.TempDir()
 	reverify2Put(t, root, "CLAUDE.md", "# Claude\n", 0o644)
 	reverify2Put(t, root, "AGENTS.md", "# Agents\n", 0o644)

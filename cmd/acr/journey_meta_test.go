@@ -30,13 +30,16 @@ func journeyHelpSuccess(t *testing.T) int {
 	before := project.snapshot()
 
 	root := project.runBinaryBare(binary, 0, "help")
+	if !strings.Contains(root.stdout, "Agentic Context Registry") {
+		t.Fatalf("acr help omitted the product name: %q", root.stdout)
+	}
 	if root.stderr != "" {
 		t.Fatalf("acr help wrote %q to stderr", root.stderr)
 	}
 	for _, alias := range [][]string{{"--help"}, {"-h"}, {}} {
 		aliased := project.runBinaryBare(binary, 0, alias...)
-		if aliased.stdout != root.stdout {
-			t.Fatalf("acr %v help text differs from acr help", alias)
+		if aliased.stdout != root.stdout || aliased.stderr != "" {
+			t.Fatalf("acr %v differs from acr help: stdout = %q, stderr = %q", alias, aliased.stdout, aliased.stderr)
 		}
 	}
 

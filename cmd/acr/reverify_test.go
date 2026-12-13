@@ -11,7 +11,7 @@ import (
 )
 
 func TestReverifyBuiltBinaryDispatchesEveryStackedApplication(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 
 	tests := []struct {
 		name     string

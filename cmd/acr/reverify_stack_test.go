@@ -11,19 +11,6 @@ import (
 	"testing"
 )
 
-// reverifyBuildACR builds the shipped binary the way a release does, so the
-// stack under test is main.go's composition root rather than a test-local one.
-func reverifyBuildACR(t *testing.T) string {
-	t.Helper()
-	binary := filepath.Join(t.TempDir(), "acr")
-	command := exec.Command("go", "build", "-ldflags", "-X main.version="+fixtureBuildVersion, "-o", binary, "./cmd/acr")
-	command.Dir = filepath.Join("..", "..")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build acr: %v\n%s", err, output)
-	}
-	return binary
-}
-
 func reverifyRunACR(t *testing.T, binary, stateHome string, args ...string) (string, string, int) {
 	t.Helper()
 	command := exec.Command(binary, args...)
@@ -76,7 +63,7 @@ func reverifySeedPluginPackage(t *testing.T) string {
 func TestReverifyStackedRunnerDispatchesEachCommand(t *testing.T) {
 	t.Parallel()
 
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	pkg := reverifySeedPluginPackage(t)
 	state := t.TempDir()
 	project := t.TempDir()

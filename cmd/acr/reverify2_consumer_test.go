@@ -127,7 +127,7 @@ type reverify2Inventory struct {
 func TestReverify2ConsumerMigrationSurvivesTheProducerMerge(t *testing.T) {
 	t.Parallel()
 
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	project := reverify2ConsumerProject(t)
 	reverify2Put(t, project, "agents.yaml", "schemaVersion: 2\nfreshness: outdated\n", 0o644)
 	before := reverify2HashTree(t, project)
@@ -169,7 +169,7 @@ func TestReverify2ConsumerMigrationSurvivesTheProducerMerge(t *testing.T) {
 func TestReverify2ProducerConversionSurvivesTheConsumerMerge(t *testing.T) {
 	t.Parallel()
 
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	pkg := t.TempDir()
 	reverify2Put(t, pkg, ".tessl-plugin/plugin.json",
 		`{"name":"example/beta","version":"2.0.0","description":"beta plugin",`+

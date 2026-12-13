@@ -48,7 +48,6 @@ func TestDocumentedCommands(t *testing.T) {
 	t.Cleanup(func() {
 		version, commit = originalVersion, originalCommit
 	})
-	compareDocumentedStdout(t, normalizeCommandOutput("acr "+version+" plugin 1.2.3", root), "acr <version> plugin 1.2.3")
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
@@ -121,32 +120,6 @@ func assertDocumentedCommandMinimums(t *testing.T, root string, commands []docum
 	}
 }
 
-func TestRunWithUsesInjectedRemote(t *testing.T) {
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	remote, _, _ := docsRemote(t)
-	root := t.TempDir()
-	seedDocsTesslConsumer(t, root, true)
-
-	stdout, stderr, exitCode := runDocsCLI(remote,
-		"migrate", "tessl", "--project", root, "--dry-run", "--json",
-		"--map", "example/alpha=github:example/alpha@v1.0.0",
-	)
-	if exitCode != 0 || stderr != "" {
-		t.Fatalf("injected-remote migration exit = %d, stderr = %s", exitCode, stderr)
-	}
-	var envelope struct {
-		OK bool `json:"ok"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !envelope.OK {
-		t.Fatalf("injected-remote migration result = %s", stdout)
-	}
-}
-
 func TestMigrationGuideCoversFreshConflictAndIgnoredState(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	t.Setenv("GH_TOKEN", "")
@@ -157,11 +130,12 @@ func TestMigrationGuideCoversFreshConflictAndIgnoredState(t *testing.T) {
 	t.Run("fresh consumer synthesizes state", func(t *testing.T) {
 		root := t.TempDir()
 		seedDocsTesslConsumer(t, root, true)
-		stdout, _, exitCode := runDocsCLI(remote, "migrate", "tessl", "--project", root, "--dry-run", "--json", "--map", mapping)
-		if exitCode != 0 {
-			t.Fatalf("exit = %d, stdout = %s", exitCode, stdout)
+		stdout, stderr, exitCode := runDocsCLI(remote, "migrate", "tessl", "--project", root, "--dry-run", "--json", "--map", mapping)
+		if exitCode != 0 || stderr != "" {
+			t.Fatalf("exit = %d, stdout = %s, stderr = %s", exitCode, stdout, stderr)
 		}
 		var envelope struct {
+			OK     bool `json:"ok"`
 			Result struct {
 				Wrote   bool `json:"wrote"`
 				Project struct {
@@ -172,7 +146,7 @@ func TestMigrationGuideCoversFreshConflictAndIgnoredState(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
 			t.Fatal(err)
 		}
-		if envelope.Result.Wrote || len(envelope.Result.Project.Agents) == 0 {
+		if !envelope.OK || envelope.Result.Wrote || len(envelope.Result.Project.Agents) == 0 {
 			t.Fatalf("fresh dry-run result = %+v", envelope.Result)
 		}
 		if _, err := os.Stat(filepath.Join(root, dependency.ProjectFilename)); !os.IsNotExist(err) {

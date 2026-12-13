@@ -24,7 +24,7 @@ const (
 )
 
 func TestTesterReverifyBuiltBinaryJSONUsesStdoutOnly(t *testing.T) {
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	var networkCalls atomic.Int64
 	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		networkCalls.Add(1)
@@ -103,7 +103,7 @@ func TestTesterReverifyBuiltBinaryRejectsClosedAndDevNullStdin(t *testing.T) {
 		}
 	}
 
-	binary := reverifyBuildACR(t)
+	binary := journeyBuiltBinary(t)
 	tests := []struct {
 		name string
 		run  func(*testing.T, string, string, []string) (string, string, int)

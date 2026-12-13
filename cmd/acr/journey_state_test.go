@@ -421,6 +421,12 @@ func journeyResumeRefusals(t *testing.T) int {
 	before := project.snapshot()
 
 	undeclared := project.run(2, "resume", "github:example/absent", "--json")
+	if undeclared.stdout != "" {
+		t.Errorf("resume refusal stdout = %q, want empty", undeclared.stdout)
+	}
+	if command := journeyEnvelope(t, undeclared.stderr)["command"]; command != "resume" {
+		t.Errorf("resume refusal command = %v, want resume", command)
+	}
 	if journeyError(t, undeclared.stderr)["code"] != cli.CodeDependencyNotDeclared {
 		t.Fatalf("resume of an undeclared source = %q", undeclared.stderr)
 	}
