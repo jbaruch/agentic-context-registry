@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -44,6 +45,14 @@ func TestLegacyAgentOutputs(t *testing.T) {
 			key := fmt.Sprintf("%s/shared=%t", strings.Join(agents, "+"), shared)
 			t.Run(key, func(t *testing.T) {
 				root, loader, service := sharedSkillFixture(t, agents, shared, firstSource)
+				state, err := dependency.LoadState(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Project.Freshness = "outdated"
+				if err := dependency.WriteState(root, state); err != nil {
+					t.Fatal(err)
+				}
 				p := loader.packages[firstSource]
 				p.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
 				p.manifest.Artifacts.Scripts = []manifest.ScriptArtifact{{ID: "script", Path: "sample.sh"}}

@@ -439,7 +439,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 		project.assertUnchanged(before, "dry-run first selected install")
 		project.run(0, args...)
 		state := loadJourneyState(t, project)
-		if !slices.Equal(state.Project.Agents, []string{"codex", "cursor"}) || state.Project.Freshness != "outdated" ||
+		if !slices.Equal(state.Project.Agents, []string{"codex", "cursor"}) || state.Project.Freshness != "install" ||
 			len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != source+"#alpha" {
 			t.Fatalf("first selected install did not persist default setup with the lock: %#v", state)
 		}

@@ -303,7 +303,7 @@ func TestHostileBuiltBinaryInitHonoursDetectionStoredStateAndAgentOverride(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(state.Project.Agents, []string{"claude-code", "codex"}) || state.Project.Freshness != "outdated" {
+	if !reflect.DeepEqual(state.Project.Agents, []string{"claude-code", "codex"}) || state.Project.Freshness != "install" {
 		t.Fatalf("detected selection = %#v", state.Project)
 	}
 

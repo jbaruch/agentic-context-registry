@@ -249,7 +249,7 @@ func TestInitNonInteractiveTakesDetectedSetOnAFreshProject(t *testing.T) {
 		t.Fatalf("--non-interactive asked %d question(s)", len(prompter.asked))
 	}
 	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "outdated" {
+	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "install" {
 		t.Fatalf("written project = %#v", project)
 	}
 }
@@ -635,7 +635,7 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 			if answers.reads != 0 || questions.Len() != 0 {
 				t.Fatalf("%s read stdin %d time(s) and wrote %q", name, answers.reads, questions.String())
 			}
-			if loadedProject(t, root).Freshness != "outdated" {
+			if loadedProject(t, root).Freshness != "install" {
 				t.Fatalf("%s did not settle the project: %#v", name, loadedProject(t, root))
 			}
 		})
