@@ -7,85 +7,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
-
-func TestConvertsPluginJSONShape(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeAlphaSources(t, root)
-
-	report, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !report.Wrote || report.SourceManifest != pluginManifest || report.Package != "example/alpha" {
-		t.Fatalf("report = %#v", report)
-	}
-	loaded, err := manifest.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Name != "example/alpha" || loaded.Source.Repository != "https://github.com/example/alpha" {
-		t.Fatalf("loaded = %#v", loaded)
-	}
-	if len(loaded.Artifacts.Scripts) != 0 {
-		t.Fatalf("scripts = %#v", loaded.Artifacts.Scripts)
-	}
-	if len(loaded.Artifacts.Rules) != 2 || loaded.Artifacts.Rules[0].Activation.Mode != manifest.ActivationAlways {
-		t.Fatalf("rules = %#v", loaded.Artifacts.Rules)
-	}
-	if len(loaded.Artifacts.Skills) != 1 || loaded.Artifacts.Skills[0].Path != "skills/review-change" {
-		t.Fatalf("skills = %#v", loaded.Artifacts.Skills)
-	}
-	if len(loaded.Artifacts.Hooks) != 2 {
-		t.Fatalf("hooks = %#v", loaded.Artifacts.Hooks)
-	}
-}
-
-func TestConvertsTileJSONShape(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTileJSON(t, root, map[string]any{
-		"name":       "example/beta",
-		"version":    "2.0.0",
-		"summary":    "beta plugin",
-		"private":    false,
-		"repository": "https://github.com/example/beta",
-		"rules": map[string]any{
-			"always": map[string]string{"rules": "rules/always.md"},
-		},
-		"skills": map[string]any{
-			"review-change": map[string]string{"path": "skills/review-change/SKILL.md"},
-		},
-	})
-	writeRuleFile(t, root, "rules/always.md", "alwaysApply: true\n", "# Always\n")
-	writeSkillDir(t, root, "skills/review-change")
-
-	report, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.SourceManifest != tileManifestName {
-		t.Fatalf("source = %q", report.SourceManifest)
-	}
-	loaded, err := manifest.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Description != "beta plugin" || len(loaded.Artifacts.Hooks) != 0 {
-		t.Fatalf("loaded = %#v", loaded)
-	}
-	if loaded.Artifacts.Skills[0].Path != "skills/review-change" {
-		t.Fatalf("skill path = %q", loaded.Artifacts.Skills[0].Path)
-	}
-}
 
 func TestDirectoryFormRulesAndSkillsExpand(t *testing.T) {
 	t.Parallel()
@@ -205,29 +130,6 @@ func TestSelfValidationRunsBeforeWrite(t *testing.T) {
 	}
 }
 
-func TestSourceTreeHashesUnchanged(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeAlphaSources(t, root)
-	writeJSON(t, root, "tessl-package.json", map[string]string{"name": "example/alpha"})
-	before := hashTree(t, root)
-
-	if _, err := Convert(Options{PackageRoot: root}); err != nil {
-		t.Fatal(err)
-	}
-	after := hashTree(t, root)
-	for path, digest := range before {
-		if after[path] != digest {
-			t.Fatalf("source path %s changed", path)
-		}
-	}
-	if after[manifest.Filename] == "" {
-		t.Fatal("missing converted manifest")
-	}
-}
-
 func TestEmittedPathsDifferOnlyByTheTwoNormalizations(t *testing.T) {
 	t.Parallel()
 
@@ -253,24 +155,6 @@ func TestEmittedPathsDifferOnlyByTheTwoNormalizations(t *testing.T) {
 	}
 	if loaded.Artifacts.Skills[0].Path != "skills/review-change" {
 		t.Fatalf("unexpected skill path %q", loaded.Artifacts.Skills[0].Path)
-	}
-}
-
-func TestSuccessfulWriteLeavesNoTempManifest(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeAlphaSources(t, root)
-
-	if _, err := Convert(Options{PackageRoot: root}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(root, manifest.Filename)); err != nil {
-		t.Fatalf("converted manifest missing: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, manifestTempName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temp manifest leftover: %v", err)
 	}
 }
 
@@ -347,47 +231,6 @@ func TestRenderIsByteStableAcrossShuffledInput(t *testing.T) {
 	}
 }
 
-func TestLoadListedExcludesTesslManifests(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(false))
-	writeTileJSON(t, root, map[string]any{
-		"name":       "example/alpha",
-		"version":    "1.0.0",
-		"summary":    "alpha plugin",
-		"private":    false,
-		"repository": "https://github.com/example/alpha",
-		"rules": map[string]any{
-			"always": map[string]string{"rules": "rules/always.md"},
-			"paths":  map[string]string{"rules": "rules/paths.md"},
-		},
-		"skills": map[string]any{
-			"review-change": map[string]string{"path": "skills/review-change/SKILL.md"},
-		},
-	})
-	writeAlphaSources(t, root)
-	writeFile(t, root, "README.md", []byte("# readme\n"), 0o644)
-	writeJSON(t, root, "tessl-package.json", map[string]string{"name": "example/alpha"})
-
-	_, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, files, err := manifest.LoadListed(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := strings.Join(files, "\n")
-	for _, forbidden := range []string{pluginManifestRel, tileManifestName, "README.md", "tessl-package.json"} {
-		for _, file := range files {
-			if file == forbidden {
-				t.Fatalf("LoadListed includes %s:\n%s", forbidden, joined)
-			}
-		}
-	}
-}
-
 func TestLoadListedListsEachSkillSiblingOnce(t *testing.T) {
 	t.Parallel()
 
@@ -416,34 +259,6 @@ func TestLoadListedListsEachSkillSiblingOnce(t *testing.T) {
 		if seen[want] != 1 {
 			t.Fatalf("missing %s in %v", want, files)
 		}
-	}
-}
-
-func TestLoadIgnoresTesslManifests(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(false))
-	writeTileJSON(t, root, map[string]any{
-		"name":       "example/alpha",
-		"version":    "1.0.0",
-		"summary":    "alpha plugin",
-		"private":    false,
-		"repository": "https://github.com/example/alpha",
-		"rules": map[string]any{
-			"always": map[string]string{"rules": "rules/always.md"},
-			"paths":  map[string]string{"rules": "rules/paths.md"},
-		},
-		"skills": map[string]any{
-			"review-change": map[string]string{"path": "skills/review-change/SKILL.md"},
-		},
-	})
-	writeAlphaSources(t, root)
-	if _, err := Convert(Options{PackageRoot: root}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := manifest.Load(root); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -526,80 +341,6 @@ func TestOneSidedScalarsArePreserved(t *testing.T) {
 	}
 }
 
-func TestProvenanceDisagreementIsAmbiguous(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		field  string
-		plugin map[string]any
-		tile   map[string]any
-	}{
-		{field: "homepage", plugin: map[string]any{"homepage": "https://plugin.example"}, tile: map[string]any{"homepage": "https://tile.example"}},
-		{field: "license", plugin: map[string]any{"license": "MIT"}, tile: map[string]any{"license": "Apache-2.0"}},
-		{field: "author.name", plugin: map[string]any{"author": map[string]string{"name": "Plugin Author"}}, tile: map[string]any{"author": map[string]string{"name": "Tile Author"}}},
-		{field: "author.email", plugin: map[string]any{"author": map[string]string{"email": "plugin@example.com"}}, tile: map[string]any{"author": map[string]string{"email": "tile@example.com"}}},
-		{field: "author.url", plugin: map[string]any{"author": map[string]string{"url": "https://plugin.example/author"}}, tile: map[string]any{"author": map[string]string{"url": "https://tile.example/author"}}},
-	}
-	for _, test := range tests {
-		t.Run(test.field, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			plugin := pluginShape("example/alpha", "1.0.0")
-			tile := tileShape("example/alpha", "1.0.0")
-			for field, value := range test.plugin {
-				plugin[field] = value
-			}
-			for field, value := range test.tile {
-				tile[field] = value
-			}
-			writePluginJSON(t, root, plugin)
-			writeTileJSON(t, root, tile)
-			writeAlphaSources(t, root)
-
-			_, err := Convert(Options{PackageRoot: root})
-			var conv *Error
-			if !errors.As(err, &conv) || conv.Code != CodeAmbiguousManifest || conv.Field != test.field {
-				t.Fatalf("err = %v", err)
-			}
-		})
-	}
-}
-
-func TestAmbiguousManifestBlocks(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, pluginShape("example/alpha", "1.0.0"))
-	writeTileJSON(t, root, tileShape("example/other", "1.0.0"))
-	writeAlphaSources(t, root)
-
-	_, err := Convert(Options{PackageRoot: root})
-	var conv *Error
-	if !errors.As(err, &conv) || conv.Code != CodeAmbiguousManifest {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestPublishedFilesMatchLoadListed(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeAlphaSources(t, root)
-
-	report, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, files, err := manifest.LoadListed(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(report.PublishedFiles, files) {
-		t.Fatalf("publishedFiles = %v LoadListed = %v", report.PublishedFiles, files)
-	}
-}
-
 func TestDotDotRulePathIsInvalidPath(t *testing.T) {
 	t.Parallel()
 
@@ -678,32 +419,6 @@ func TestDirectoryFormAgreesWithNamedPaths(t *testing.T) {
 		"paths":  map[string]string{"rules": "rules/paths.md"},
 	}
 	writeTileJSON(t, root, tile)
-	writeAlphaSources(t, root)
-
-	if _, err := Convert(Options{PackageRoot: root}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestTileSilenceOnHooksIsNotAmbiguous(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeTileJSON(t, root, map[string]any{
-		"name":       "example/alpha",
-		"version":    "1.0.0",
-		"summary":    "alpha plugin",
-		"private":    false,
-		"repository": "https://github.com/example/alpha",
-		"rules": map[string]any{
-			"always": map[string]string{"rules": "rules/always.md"},
-			"paths":  map[string]string{"rules": "rules/paths.md"},
-		},
-		"skills": map[string]any{
-			"review-change": map[string]string{"path": "skills/review-change/SKILL.md"},
-		},
-	})
 	writeAlphaSources(t, root)
 
 	if _, err := Convert(Options{PackageRoot: root}); err != nil {

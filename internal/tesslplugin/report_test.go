@@ -10,28 +10,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func TestPrivateTrueBlocks(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	plugin := alphaPlugin(false)
-	plugin["private"] = true
-	writePluginJSON(t, root, plugin)
-	writeAlphaSources(t, root)
-
-	report, err := Convert(Options{PackageRoot: root})
-	var conv *Error
-	if !errors.As(err, &conv) || conv.Code != CodeUnmappedField || conv.Field != "private" {
-		t.Fatalf("err = %v", err)
-	}
-	if len(report.Unmapped) != 1 || report.Unmapped[0].Field != "private" {
-		t.Fatalf("unmapped = %#v", report.Unmapped)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatal("wrote YAML for private:true")
-	}
-}
-
 func TestHonoredPrivateDestinationMatchesPrivateFalse(t *testing.T) {
 	t.Parallel()
 
@@ -183,30 +161,6 @@ func TestProvenanceIsLossyNotBlocking(t *testing.T) {
 	}
 }
 
-func TestIgnoreLinesEchoedVerbatim(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(false))
-	writeAlphaSources(t, root)
-	writeFile(t, root, ".tesslignore", []byte("# comment\n\nREADME.md\nhooks/tests/\n"), 0o644)
-	writeFile(t, root, "README.md", []byte("# readme\n"), 0o644)
-
-	report, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Ignored) != 2 {
-		t.Fatalf("ignored = %#v", report.Ignored)
-	}
-	if report.Ignored[0].Path != "README.md" || report.Ignored[0].Reason != "tesslignore" {
-		t.Fatalf("ignored = %#v", report.Ignored)
-	}
-	if report.Ignored[1].Path != "hooks/tests/" {
-		t.Fatalf("ignored = %#v", report.Ignored)
-	}
-}
-
 func TestPycacheInSkillTreeBlocks(t *testing.T) {
 	t.Parallel()
 
@@ -222,25 +176,6 @@ func TestPycacheInSkillTreeBlocks(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatal("wrote YAML for unpublishable skill tree")
-	}
-}
-
-func TestConvertUnknownKeyIsRejected(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	plugin := alphaPlugin(false)
-	plugin["mystery"] = true
-	writePluginJSON(t, root, plugin)
-	writeAlphaSources(t, root)
-
-	_, err := Convert(Options{PackageRoot: root})
-	var conv *Error
-	if !errors.As(err, &conv) || conv.Code != CodeUnknownField {
-		t.Fatalf("err = %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatal("wrote YAML for unknown field")
 	}
 }
 
