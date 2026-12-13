@@ -382,7 +382,7 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 2. `outdated` checks for updates.
 3. `none` installs no freshness hook.
 
-Only `install` with tracking disabled ignores `.agents/registry.lock`. Commit it in all other configurations. ACR writes that rule to `.agents/.gitignore` here and whenever a command stores a different policy. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
+Only `install` with tracking disabled ignores `.agents/registry.lock`. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
 
 An agent is detected when the project tree shows evidence of it or when it is installed on the machine. Installed means one of its CLIs resolves on `PATH` or its configuration directory exists in the home directory:
 
@@ -453,7 +453,7 @@ The wrapper never prompts and always exits `0`, so a missing binary, network fai
 
 A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`, defaulting to `install` when the field is absent. An explicit `--policy` overrides the stored value for that invocation.
 
-`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. It reuses existing Tessl locks without advancing them. Use an explicit `acr update` for Tessl updates. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
+`outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. For Tessl, `install` resolves missing `latest` locks and leaves existing locks for explicit `acr update`. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
 
 Remote checks are limited to one attempt per project and policy in each 24-hour window. The machine-local record is stored outside the project at `${ACR_STATE_HOME:-<user-cache>/acr}/freshness/<project-key>.json`; the key uses the canonical project path, so different path spellings of one checkout share a timer. A policy change runs immediately. Missing, corrupt, or unsupported state is treated as no prior attempt and rewritten after the run. A future `lastCheckedAt` is not throttled; the next check runs and rewrites it with the current attempt time.
 

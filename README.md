@@ -110,21 +110,18 @@ Commands that change files take `--dry-run`, which prints the plan without writi
 
 | Policy | What it does | Pros | Cons | `.agents/registry.lock` |
 | --- | --- | --- | --- | --- |
-| `install` (default) | Reconciles eligible `latest` dependencies and realizes changes | Updates reach agents automatically | Session startup can fetch and apply changes | Ignore as runtime state |
+| `install` (default) | Reconciles eligible `latest` dependencies and realizes changes | Updates reach agents automatically | Session startup can fetch and apply changes. With an ignored lock, fresh clones resolve `latest` again and share no pin across machines. | Ignored unless [tracked realization](docs/realization.md#tracked-realization) is enabled (`acr init --track`), then commit |
 | `outdated` | Reports newer stable releases for `latest` dependencies | Update notices with reviewed pins | Updates require a manual command | Commit |
 | `none` | Disables the freshness hook | No session-start freshness work | No automatic update notices | Commit |
 
-Choose `install` for automatic updates, `outdated` for reviewed updates with reminders, or `none` for manual checks. Exact pins such as `@v1.2.3` stay fixed under every policy. With tracked realization, commit the lock under every policy.
-
-With the lock policy in [PR #385](https://github.com/jbaruch/agentic-context-registry/pull/385), ACR writes a marked `ACR LOCK POLICY` block in `.agents/.gitignore` on `acr init` and first install. ACR updates the block when you switch policies, for example with `acr init --freshness outdated`. Commit `.agents/.gitignore` and use the following rules in the root `.gitignore`.
+ACR writes the [lock rule](docs/dependencies.md#committing-the-lockfile) in `.agents/.gitignore`, so use this snippet only to replace an existing `.agents/` rule in the root `.gitignore`.
 
 ```gitignore
 .agents/*
 !.agents/registry.lock
 !.agents/.gitignore
+!.agents/vendor/
 ```
-
-See [Setup policy](docs/cli.md#setup-policy) for CLI details and [Managing dependencies](docs/dependencies.md) for lockfile details.
 
 ## What a real run looks like
 
