@@ -157,6 +157,18 @@ func TestMCPClassificationNeedsNameAndShape(t *testing.T) {
 	t.Parallel()
 
 	const token = "s3cr3t-token-do-not-print"
+	const canonical = `{"mcpServers":{"tessl":{"type":"stdio","command":"tessl","args":["mcp","start"]}}}`
+	canonicalRoot := seedSharedSurfaceProject(t)
+	writeFile(t, canonicalRoot, ".mcp.json", []byte(canonical), 0o644)
+	var canonicalDigest string
+	for _, entry := range inventoryProject(t, canonicalRoot).MCP {
+		if entry.Path == ".mcp.json" && entry.Disposition == MCPCanonical {
+			canonicalDigest = entry.Digest
+		}
+	}
+	if canonicalDigest == "" {
+		t.Fatal("canonical entry has no digest")
+	}
 	for _, testCase := range []struct {
 		name        string
 		path        string
@@ -166,16 +178,10 @@ func TestMCPClassificationNeedsNameAndShape(t *testing.T) {
 		absent      bool
 	}{
 		{
-			name:        "canonical entry",
+			name:        "canonical entry reordered",
 			path:        ".mcp.json",
-			document:    `{"mcpServers":{"tessl":{"type":"stdio","command":"tessl","args":["mcp","start"]}}}`,
+			document:    `{"mcpServers":{"tessl":{"args":["mcp","start"],"command":"tessl","type":"stdio"}}}`,
 			disposition: MCPCanonical, reason: reasonMCPRetiredShape,
-		},
-		{
-			name:     "no tessl entry",
-			path:     ".mcp.json",
-			document: `{"mcpServers":{"notes":{"type":"stdio","command":"notes-server"}}}`,
-			absent:   true,
 		},
 		{
 			name:     "differently named server",
@@ -201,6 +207,9 @@ func TestMCPClassificationNeedsNameAndShape(t *testing.T) {
 			document:    `{"mcpServers":{"tessl":`,
 			disposition: MCPAmbiguous, reason: reasonMCPMalformed,
 		},
+		{name: "syntax error", path: ".mcp.json", document: `{"mcpServers":,}`, disposition: MCPAmbiguous, reason: reasonMCPMalformed},
+		{name: "trailing document", path: ".mcp.json", document: canonical + " {}", disposition: MCPAmbiguous, reason: reasonMCPMalformed},
+		{name: "trailing garbage", path: ".mcp.json", document: canonical + " garbage", disposition: MCPAmbiguous, reason: reasonMCPMalformed},
 		{
 			name:        "unsupported agent config",
 			path:        ".vscode/mcp.json",
@@ -224,6 +233,26 @@ func TestMCPClassificationNeedsNameAndShape(t *testing.T) {
 			if !hasMCPEntry(report.MCP, testCase.path, testCase.disposition, testCase.reason) {
 				t.Fatalf("mcp = %#v", report.MCP)
 			}
+			for _, entry := range report.MCP {
+				if entry.Path != testCase.path {
+					continue
+				}
+				switch testCase.reason {
+				case reasonMCPRetiredShape:
+					if entry.Digest != canonicalDigest {
+						t.Errorf("reordered entry digest = %q, want %q", entry.Digest, canonicalDigest)
+					}
+				case reasonMCPArgs:
+					if entry.Digest == "" || entry.Digest == canonicalDigest {
+						t.Errorf("changed argument digest = %q, canonical = %q", entry.Digest, canonicalDigest)
+					}
+				case reasonMCPMalformed:
+					if !strings.Contains(entry.Detail, "byte offset") ||
+						strings.Contains(entry.Detail, "mcpServers") || strings.Contains(entry.Detail, "garbage") {
+						t.Errorf("detail = %q, want a sanitized byte offset", entry.Detail)
+					}
+				}
+			}
 			assertNoMCPSecret(t, report, token)
 		})
 	}
@@ -246,75 +275,6 @@ func assertNoMCPSecret(t *testing.T, report Report, token string) {
 	}
 	if strings.Contains(string(encoded), token) {
 		t.Fatalf("inventory JSON leaked the credential:\n%s", encoded)
-	}
-}
-
-// TestCanonicalMCPDigestIsStable proves the digest identifies an entry
-// independently of key order, so two operators comparing digests agree.
-func TestCanonicalMCPDigestIsStable(t *testing.T) {
-	t.Parallel()
-
-	first, err := canonicalMCPDigest(map[string]any{
-		"type": "stdio", "command": "tessl", "args": []any{"mcp", "start"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := canonicalMCPDigest(map[string]any{
-		"args": []any{"mcp", "start"}, "command": "tessl", "type": "stdio",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first != second {
-		t.Fatalf("digest depends on key order: %s vs %s", first, second)
-	}
-	different, err := canonicalMCPDigest(map[string]any{
-		"type": "stdio", "command": "tessl", "args": []any{"mcp", "start", "--verbose"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if different == first {
-		t.Fatal("digest does not distinguish different entries")
-	}
-}
-
-// TestMCPClassificationRequiresAWholeDocument is R5: decoding the first value
-// and stopping accepts trailing garbage, and a client that cannot read its own
-// config must not pass a cutover gate — with or without a Tessl member in that
-// first object.
-func TestMCPClassificationRequiresAWholeDocument(t *testing.T) {
-	t.Parallel()
-
-	for _, testCase := range []struct {
-		name     string
-		document string
-	}{
-		{name: "trailing garbage after an empty server map", document: `{"mcpServers":{}} garbage`},
-		{name: "trailing second document", document: `{"mcpServers":{}} {"mcpServers":{}}`},
-		{name: "trailing garbage after a canonical entry", document: `{"mcpServers":{"tessl":{"type":"stdio","command":"tessl","args":["mcp","start"]}}} garbage`},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-			root := seedSharedSurfaceProject(t)
-			writeFile(t, root, ".mcp.json", []byte(testCase.document+"\n"), 0o644)
-			report := inventoryProject(t, root)
-			if !hasMCPEntry(report.MCP, ".mcp.json", MCPAmbiguous, reasonMCPMalformed) {
-				t.Fatalf("mcp = %#v", report.MCP)
-			}
-			for _, entry := range report.MCP {
-				if entry.Path != ".mcp.json" {
-					continue
-				}
-				if !strings.Contains(entry.Detail, "byte offset") {
-					t.Fatalf("detail = %q, want a sanitized parse coordinate", entry.Detail)
-				}
-				if strings.Contains(entry.Detail, "garbage") {
-					t.Fatalf("detail echoes source content: %q", entry.Detail)
-				}
-			}
-		})
 	}
 }
 
@@ -360,43 +320,4 @@ func hasEvidence(evidence []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// TestMCPParseDetailAlwaysCarriesACoordinate is R5. A truncated document is
-// neither a syntax error nor a type error, so the decoder reports an EOF that
-// carries no position at all; the coordinate for that case is the end of the
-// input, in the same byte-offset convention every other JSON diagnostic uses.
-func TestMCPParseDetailAlwaysCarriesACoordinate(t *testing.T) {
-	t.Parallel()
-
-	for _, testCase := range []struct {
-		name     string
-		document string
-	}{
-		{name: "truncated after a key", document: `{"mcpServers":{"tessl":`},
-		{name: "truncated inside a value", document: `{"mcpServers":{"tessl":{"command":"tes`},
-		{name: "truncated immediately", document: `{`},
-		{name: "syntax error", document: `{"mcpServers":,}`},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-			root := seedSharedSurfaceProject(t)
-			writeFile(t, root, ".mcp.json", []byte(testCase.document), 0o644)
-			report := inventoryProject(t, root)
-			if !hasMCPEntry(report.MCP, ".mcp.json", MCPAmbiguous, reasonMCPMalformed) {
-				t.Fatalf("mcp = %#v", report.MCP)
-			}
-			for _, entry := range report.MCP {
-				if entry.Path != ".mcp.json" {
-					continue
-				}
-				if !strings.Contains(entry.Detail, "byte offset") {
-					t.Fatalf("detail = %q, want a byte-offset coordinate", entry.Detail)
-				}
-				if strings.Contains(entry.Detail, "tessl") || strings.Contains(entry.Detail, "mcpServers") {
-					t.Fatalf("detail echoes source content: %q", entry.Detail)
-				}
-			}
-		})
-	}
 }

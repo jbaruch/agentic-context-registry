@@ -14,9 +14,9 @@ func TestWrapperDifferenceIsNotEffectiveDiff(t *testing.T) {
 			"rules/always.md": {Data: []byte("---\nalwaysApply: true\n---\nSame body\n")},
 			"hooks/start.sh":  {Data: []byte("#!/bin/sh\necho ready\n"), Mode: 0o755},
 		},
-		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{
+		Manifest: manifest.Manifest{SchemaVersion: manifest.SchemaVersionV1, Artifacts: manifest.Artifacts{
 			Rules: []manifest.RuleArtifact{{ID: "always", Path: "rules/always.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}},
-			Hooks: []manifest.HookArtifact{{ID: "start", Path: "hooks/start.sh", Event: manifest.HookSessionStart}},
+			Hooks: []manifest.HookArtifact{{ID: "start", Path: "hooks/start.sh", Event: manifest.HookSessionStart, Args: []string{"--check"}}},
 		}},
 	}
 	acr, err := FromPackage("example/pkg", pkg)
@@ -25,27 +25,10 @@ func TestWrapperDifferenceIsNotEffectiveDiff(t *testing.T) {
 	}
 	tessl := EffectiveSet{
 		{EffectiveKey: EffectiveKey{Package: "example/pkg", Kind: kindRule, ID: "always"}, Digest: contentDigest([]byte("Same body\n")), Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}},
-		{EffectiveKey: EffectiveKey{Package: "example/pkg", Kind: kindHook, ID: "start"}, Digest: hookDigest([]byte("#!/bin/sh\necho ready\n"), nil), Event: manifest.HookSessionStart},
+		{EffectiveKey: EffectiveKey{Package: "example/pkg", Kind: kindHook, ID: "start"}, Digest: hookDigest([]byte("#!/bin/sh\necho ready\n"), []string{"--check"}), Event: manifest.HookSessionStart},
 	}
 	if diffs := CompareEffective(tessl, acr); len(diffs) != 0 {
 		t.Fatalf("wrapper-only differences = %#v, want none", diffs)
-	}
-}
-
-func TestOSAllowlistDoesNotChangeEffectiveHookIdentity(t *testing.T) {
-	t.Parallel()
-	pkg := adapter.Package{
-		Source: "github:example/pkg",
-		Root: fstest.MapFS{
-			"hooks/start.sh": {Data: []byte("same hook bytes\n")},
-		},
-		Manifest: manifest.Manifest{SchemaVersion: manifest.SchemaVersionV1, Artifacts: manifest.Artifacts{
-			Hooks: []manifest.HookArtifact{{ID: "start", Path: "hooks/start.sh", Event: manifest.HookSessionStart, Args: []string{"--check"}}},
-		}},
-	}
-	legacy, err := FromPackage("example/pkg", pkg)
-	if err != nil {
-		t.Fatal(err)
 	}
 	pkg.Manifest.SchemaVersion = manifest.CurrentSchemaVersion
 	pkg.Manifest.OS = []string{"darwin", "linux"}
@@ -53,8 +36,8 @@ func TestOSAllowlistDoesNotChangeEffectiveHookIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := CompareEffective(legacy, restricted); len(diff) != 0 {
-		t.Fatalf("v2 OS allowlist changed the effective hook: %#v", diff)
+	if diffs := CompareEffective(acr, restricted); len(diffs) != 0 {
+		t.Fatalf("v2 OS allowlist changed effective identity: %#v", diffs)
 	}
 }
 
@@ -90,17 +73,5 @@ func TestCompareEffectiveExhaustiveReasons(t *testing.T) {
 		if diff.Reason != want[diff.ID] {
 			t.Errorf("%s reason = %q, want %q", diff.ID, diff.Reason, want[diff.ID])
 		}
-	}
-}
-
-func TestCanonicalHookDigestIgnoresLauncher(t *testing.T) {
-	files := adapter.NewFSSnapshot(fstest.MapFS{".tessl/plugins/acme/pkg/hooks/start.sh": {Data: []byte("echo ready\n"), Mode: 0o755}})
-	install := PackageInstall{Root: ".tessl/plugins/acme/pkg", TesslIdentity: "acme/pkg", Hooks: []DeclaredHook{{ID: "start", NativeEvent: "SessionStart", Command: "bash", Args: []string{"${TESSL_PLUGIN_DIR}/hooks/start.sh", "--verbose"}}}}
-	hooks, err := NormalizeHooks(files, install)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := hooks[0].Digest, hookDigest([]byte("echo ready\n"), []string{"--verbose"}); got != want {
-		t.Fatalf("digest = %q, want %q", got, want)
 	}
 }

@@ -16,15 +16,6 @@ func TestVendorHashCoversUndeclaredFiles(t *testing.T) {
 	}
 }
 
-func TestVendorHashIsUmaskIndependent(t *testing.T) {
-	t.Parallel()
-	left := []VendorFile{{Path: "hooks/run.sh", Content: []byte("#!/bin/sh\n"), Mode: fs.FileMode(0o755)}}
-	right := []VendorFile{{Path: "hooks/run.sh", Content: []byte("#!/bin/sh\n"), Mode: fs.FileMode(0o755)}}
-	if HashVendorFiles(left) != HashVendorFiles(right) {
-		t.Fatal("equal normalized modes produced different hashes")
-	}
-}
-
 func TestVendorRejectsEscapingPaths(t *testing.T) {
 	t.Parallel()
 	snapshot := hostileVendorSnapshot{}

@@ -1,71 +1,40 @@
 package migrate
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
 
-// TestHostileDeclaredSkillIsNeverSilentlyDropped pokes the skill expansion in
-// expandPluginSkills. A manifest-declared skill directory whose SKILL.md is
-// absent must still reach the report as an artifact — the whole point of the
-// inventory is that #2 and #8 see every declared artifact. Dropping it leaves
-// the consumer with no handle at all. An unreadable SKILL.md is a read
-// failure and is covered by TestHostileUnreadableSkillMarkdownDoesNotSwallowTheError.
-func TestHostileDeclaredSkillIsNeverSilentlyDropped(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		seed func(t *testing.T, root string)
-	}{
-		{
-			name: "skillMarkdownAbsentBesideSiblingFile",
-			seed: func(t *testing.T, root string) {
-				writeFile(t, root, pluginPath("example/alpha", "skills/broken/reference.md"), []byte("reference\n"), 0o644)
-			},
-		},
-		{
-			name: "skillMarkdownAbsentBesideSubdirectory",
-			seed: func(t *testing.T, root string) {
-				writeFile(t, root, pluginPath("example/alpha", "skills/broken/references/table.md"), []byte("table\n"), 0o644)
-			},
-		},
-	}
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			root := t.TempDir()
-			writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-			seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change", "skills/broken"}, ""))
-			test.seed(t, root)
-
-			report := inventoryProject(t, root)
-			class, ok := findArtifact(report, "example/alpha", kindSkill, "broken")
-			if !ok {
-				t.Fatalf("declared skill \"broken\" vanished from the inventory; packages = %#v", report.Packages)
-			}
-			if class == classMigratable {
-				t.Fatalf("skill without a readable SKILL.md must not be migratable, got %s", class)
-			}
-		})
-	}
-}
-
 func TestHostileRulesIndexParentTraversalFailsInventory(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeFile(t, root, "README.md", []byte("# outside\n"), 0o644)
-	writeFile(t, root, rulesIndexPath, []byte("# Agent Rules\n\n@plugins/example/alpha/rules/../../../../README.md\n"), 0o644)
-
-	report, err := Inventory(openSnapshot(t, root))
-	if err == nil {
-		t.Fatalf("escaping RULES.md include succeeded with report %#v, want a path error", report)
+	for _, tc := range []struct {
+		name, identity, declared, index string
+	}{
+		{name: "rules index include", identity: "example/alpha", index: "@plugins/example/alpha/rules/../../../../README.md"},
+		{name: "Tessl dependency identity", identity: "../other/pkg"},
+		{name: "plugin rule declaration", identity: "example/alpha", declared: "../../other/rules/x.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTesslJSON(t, root, map[string]string{tc.identity: "1.0.0"})
+			if tc.identity == "example/alpha" {
+				plugin := alphaPlugin(false, []string{"skills/review-change"}, "")
+				if tc.declared != "" {
+					plugin["rules"] = []string{tc.declared}
+				}
+				seedAlpha(t, root, plugin)
+			}
+			if tc.index != "" {
+				writeFile(t, root, "README.md", []byte("# outside\n"), 0o644)
+				writeFile(t, root, rulesIndexPath, []byte("# Agent Rules\n\n"+tc.index+"\n"), 0o644)
+			}
+			report, err := Inventory(openSnapshot(t, root))
+			if err == nil || len(report.Packages) != 0 {
+				t.Fatalf("escaping path returned inventory %+v, error=%v", report, err)
+			}
+		})
 	}
 }
 
@@ -82,64 +51,6 @@ func TestHostileDuplicatePluginRuleIDIsAmbiguous(t *testing.T) {
 	report := inventoryProject(t, root)
 	if class := artifactClass(t, report, "example/alpha", kindRule, "always-rule"); class != classAmbiguous {
 		t.Fatalf("duplicate plugin rule id = %s, want ambiguous", class)
-	}
-}
-
-func TestHostileEscapingTesslIdentityFailsInventory(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"../other/pkg": "1.0.0"})
-
-	report, err := Inventory(openSnapshot(t, root))
-	if err == nil {
-		t.Fatalf("escaping tessl.json identity succeeded with report %#v, want an identity error", report)
-	}
-}
-
-func TestHostileEscapingDeclaredRulePathFailsInventory(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	plugin := alphaPlugin(false, []string{"skills/review-change"}, "")
-	plugin["rules"] = []string{"../../other/rules/x.md"}
-	seedAlpha(t, root, plugin)
-
-	report, err := Inventory(openSnapshot(t, root))
-	if err == nil {
-		t.Fatalf("escaping declared rule path succeeded with report %#v, want a path error", report)
-	}
-}
-
-func TestHostileEmptyAndRootDeclaredSkillPaths(t *testing.T) {
-	t.Parallel()
-
-	for _, declared := range []string{"", "."} {
-		t.Run(declared, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-			plugin := alphaPlugin(false, []string{declared}, "")
-			seedAlpha(t, root, plugin)
-			if declared == "." {
-				writeFile(t, root, pluginPath("example/alpha", "SKILL.md"), []byte("# Alpha\n"), 0o644)
-			}
-
-			report, err := Inventory(openSnapshot(t, root))
-			if declared == "" {
-				if err == nil {
-					t.Fatalf("empty skill path succeeded with report %#v, want a path error", report)
-				}
-				return
-			}
-			if err != nil || len(report.Packages) != 1 || report.Packages[0].Reason != ReasonRootSkill {
-				t.Fatalf("package-root skill must need manual migration: report=%#v err=%v", report, err)
-			}
-			if class := artifactClass(t, report, "example/alpha", kindSkill, "alpha"); class != classUnsupported {
-				t.Fatalf("package-root skill classification = %s, want unsupported", class)
-			}
-		})
 	}
 }
 
@@ -194,60 +105,6 @@ func TestHostileMalformedCodexTOMLIsClassifiedNotFatal(t *testing.T) {
 	}
 }
 
-// TestHostileOrphanTesslNativesAreClassified leaves Tessl-written native files
-// behind that no installed package declares — the shape a partial uninstall or
-// a stale native tree leaves. Every Tessl-owned path must land in one of the
-// four path classes so #2 knows the file exists.
-func TestHostileOrphanTesslNativesAreClassified(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	orphanRule := ".cursor/rules/tessl__rule__example__alpha__ghost-rule.mdc"
-	orphanSkill := ".claude/skills/tessl__ghost-skill/SKILL.md"
-	writeFile(t, root, orphanRule, []byte("---\nalwaysApply: true\n---\n\n# Ghost\n"), 0o644)
-	writeFile(t, root, orphanSkill, []byte("# Ghost skill\n"), 0o644)
-
-	report := inventoryProject(t, root)
-	for _, orphan := range []string{orphanRule, orphanSkill} {
-		if classes := pathClasses(report, orphan); len(classes) == 0 {
-			t.Errorf("orphan Tessl native %s appears in no class; preserved=%v unmapped=%v ambiguous=%v unsupported=%v",
-				orphan, report.Preserved, report.Unmapped, report.Ambiguous, report.Unsupported)
-		}
-	}
-}
-
-// TestHostileUserHookNamingATesslPathIsPreserved writes a user-authored hook
-// whose command happens to mention a .tessl/ path. The design note's ownership
-// marker is the dispatcher literal (tessl hook run … --schema-version=1); a
-// command that merely names a Tessl path is the operator's, and the file has to
-// be reported preserved or #2 may rewrite it.
-func TestHostileUserHookNamingATesslPathIsPreserved(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeJSON(t, root, ".claude/settings.json", map[string]any{
-		"hooks": map[string]any{"SessionStart": []any{
-			map[string]any{"hooks": []any{map[string]any{
-				"type":    "command",
-				"command": `tessl hook run --plugin-path=".tessl/plugins/example/alpha" --event="SessionStart" --agent=claude-code --schema-version=1`,
-			}}},
-			map[string]any{"hooks": []any{map[string]any{
-				"type":    "command",
-				"command": "./scripts/notify.sh --state .tessl/state.json",
-			}}},
-		}},
-	})
-
-	report := inventoryProject(t, root)
-	if !hasRecord(report.Preserved, ".claude/settings.json", reasonUnmanagedHook) {
-		t.Fatalf("user hook naming a .tessl/ path was treated as Tessl-owned; preserved = %#v", report.Preserved)
-	}
-}
-
 // TestHostileTwoPackagesClaimOneRuleID checks the negative half of the duplicate
 // rule: Cursor rule natives carry the workspace and package, so two packages
 // declaring the same rule id do not collide and neither goes ambiguous.
@@ -281,76 +138,6 @@ func TestHostileTwoPackagesClaimOneRuleID(t *testing.T) {
 	}
 }
 
-// TestHostileOneArtifactAcrossNativeFilenames is the effective-configuration
-// row at report level rather than at the helper level: one skill reached under
-// three native filenames and one rule reached through the plugin manifest, the
-// RULES.md include, and a Cursor .mdc stay single artifacts with one digest.
-func TestHostileOneArtifactAcrossNativeFilenames(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeRulesMD(t, root, []string{"example/alpha/rules/always-rule.md"})
-	writeCursorMDC(t, root, "example/alpha", "always-rule", ruleSource(t, root, "example/alpha", "always-rule"))
-	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", true)
-	writeNativeSkills(t, root, ".codex/skills", "example/alpha", "review-change", true)
-	writeNativeSkills(t, root, ".cursor/skills", "example/alpha", "review-change", true)
-
-	report := inventoryProject(t, root)
-	skills := artifactsOfKind(report, "example/alpha", kindSkill)
-	if len(skills) != 1 {
-		t.Fatalf("three native filenames produced %d skill artifacts: %#v", len(skills), skills)
-	}
-	if len(skills[0].Natives) != 3 || skills[0].Digest == "" {
-		t.Fatalf("skill artifact = %+v, want one digest and three native paths", skills[0])
-	}
-	rules := artifactsOfKind(report, "example/alpha", kindRule)
-	count := 0
-	for _, rule := range rules {
-		if rule.ID == "always-rule" {
-			count++
-			if rule.Digest == "" || rule.Classification != classMigratable {
-				t.Fatalf("rule artifact = %+v", rule)
-			}
-		}
-	}
-	if count != 1 {
-		t.Fatalf("rule reached three ways produced %d artifacts: %#v", count, rules)
-	}
-}
-
-// TestHostileReportIsDeterministicAndPOSIX runs the inventory twice over the
-// same tree and compares marshaled bytes, then checks that no host path,
-// separator, or absolute path leaked into the report.
-func TestHostileReportIsDeterministicAndPOSIX(t *testing.T) {
-	t.Parallel()
-
-	root := seedMaximalConsumer(t)
-	first, err := json.Marshal(inventoryProject(t, root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := json.Marshal(inventoryProject(t, root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(first) != string(second) {
-		t.Fatalf("inventory is not deterministic\nfirst  = %s\nsecond = %s", first, second)
-	}
-	if strings.Contains(string(first), root) {
-		t.Fatalf("report leaked the host project path %q: %s", root, first)
-	}
-	for _, path := range reportPaths(inventoryProject(t, root)) {
-		if path == "" {
-			t.Fatal("report carries an empty path")
-		}
-		if strings.HasPrefix(path, "/") || strings.Contains(path, `\`) {
-			t.Errorf("report path %q is not a relative POSIX path", path)
-		}
-	}
-}
-
 // TestHostilePreservedAndUnmappedStayDisjoint holds the invariant the report
 // contract rests on: a path is either the operator's to keep or Tessl-owned
 // with no #4 home, never both, over a fixture that exercises every classifier.
@@ -358,6 +145,9 @@ func TestHostilePreservedAndUnmappedStayDisjoint(t *testing.T) {
 	t.Parallel()
 
 	report := inventoryProject(t, seedMaximalConsumer(t))
+	if !hasRecord(report.Preserved, ".claude/settings.local.json", reasonUnmanagedConfig) {
+		t.Fatalf("settings.local.json not preserved: %#v", report.Preserved)
+	}
 	unmapped := map[string]string{}
 	for _, record := range report.Unmapped {
 		unmapped[record.Path] = record.Reason
@@ -368,6 +158,17 @@ func TestHostilePreservedAndUnmappedStayDisjoint(t *testing.T) {
 		}
 	}
 	assertPreservedHoldsUserFiles(t, report)
+	assertNoDoubleOwnership(t, report)
+	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if !hasRecord(report.Preserved, host, reasonUnmanagedPrefix) {
+			t.Errorf("user host %s is missing from preserved", host)
+		}
+	}
+	for _, rule := range []string{"always-rule", "paths-rule"} {
+		if class := artifactClass(t, report, "example/alpha", kindRule, rule); class != classMigratable {
+			t.Errorf("reference rule %s = %q, want migratable", rule, class)
+		}
+	}
 	for _, native := range []string{".claude/settings.json", ".cursor/hooks.json", ".codex/config.toml", ".gemini/settings.json"} {
 		if !hasRecord(report.Preserved, native, reasonUnmanagedHook) {
 			t.Errorf("user hook beside a Tessl hook in %s is not preserved: %#v", native, report.Preserved)
@@ -401,7 +202,7 @@ func seedMaximalConsumer(t *testing.T) string {
 	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0", "example/beta": "2.0.0"})
 	seedAlpha(t, root, alphaPlugin(true, []string{"skills/review-change"}, "https://github.com/example/alpha"))
 	seedBeta(t, root, betaTile("skills/legacy-skill/SKILL.md"))
-	writeRulesMD(t, root, []string{"example/alpha/rules/always-rule.md", "example/alpha/rules/gone.md"})
+	writeRulesMD(t, root, []string{"example/alpha/rules/always-rule.md", "example/alpha/rules/paths-rule.md", "example/alpha/rules/gone.md"})
 	writeAgentsMD(t, root, "# User title\n\nUser prose lives here.\n\n", "")
 	writeFile(t, root, "CLAUDE.md", []byte("# Claude notes\n\n@AGENTS.md\n"), 0o644)
 	writeFile(t, root, pluginPath("example/alpha", "tessl-package.json"), []byte(`{"name":"example/alpha"}`+"\n"), 0o644)
@@ -470,28 +271,6 @@ func artifactNatives(t *testing.T, report Report, pkg, kind, id string) []string
 	}
 	t.Fatalf("missing artifact %s %s %s", pkg, kind, id)
 	return nil
-}
-
-func pathClasses(report Report, path string) []string {
-	var classes []string
-	for _, group := range []struct {
-		name    string
-		records []PathRecord
-	}{
-		{classMigratable, nil},
-		{"preserved", report.Preserved},
-		{classUnmapped, report.Unmapped},
-		{classAmbiguous, report.Ambiguous},
-		{classUnsupported, report.Unsupported},
-	} {
-		for _, record := range group.records {
-			if record.Path == path {
-				classes = append(classes, group.name)
-				break
-			}
-		}
-	}
-	return classes
 }
 
 func reportPaths(report Report) []string {

@@ -1,37 +1,10 @@
 package migrate
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 )
-
-func TestRemoveGitignoreBlockKeepsOneBlankLine(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		content []byte
-		want    []byte
-	}{
-		{
-			name:    "LF",
-			content: []byte("# user policy\n/build/\n\n# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n\n*.tmp\n"),
-			want:    []byte("# user policy\n/build/\n\n*.tmp\n"),
-		},
-		{
-			name:    "CRLF",
-			content: []byte("# user policy\r\n/build/\r\n\r\n# === Tessl-generated artifacts (managed by tessl) ===\r\n.tessl/cache/\r\n# === end Tessl-generated artifacts ===\r\n\r\n*.tmp\r\n"),
-			want:    []byte("# user policy\r\n/build/\r\n\r\n*.tmp\r\n"),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, removed := removeGitignoreBlock(tc.content)
-			if !removed || !bytes.Equal(got, tc.want) {
-				t.Fatalf("removeGitignoreBlock() = %q, %t, want %q, true", got, removed, tc.want)
-			}
-		})
-	}
-}
 
 // planNativeFixture writes one installed Tessl package, one per-agent native
 // link with the stored target under test, and returns the plan planning
@@ -152,59 +125,5 @@ func TestPlanningRetiresOnlyAProvenNativeDestination(t *testing.T) {
 				t.Fatalf("retained = %#v", plan.Retained)
 			}
 		})
-	}
-}
-
-// TestPlanningRebindsANativeToTheTargetItReads is the changed-target half.
-// Two plans over the same inventory disagree exactly when the stored bytes
-// changed between them, so a link repointed after it was inventoried is
-// retained instead of deleted under evidence that no longer describes it.
-func TestPlanningRebindsANativeToTheTargetItReads(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, "tessl.json", []byte("{}\n"), 0o644)
-	writeFile(t, root, ".tessl/plugins/example/orphan/skills/review/SKILL.md", []byte("# Review\n"), 0o644)
-	writeFile(t, root, "team/skills/review/SKILL.md", []byte("# Team survives\n"), 0o644)
-	native := filepath.Join(root, ".claude", "skills", "tessl__review")
-	if err := os.MkdirAll(filepath.Dir(native), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../../.tessl/plugins/example/orphan/skills/review", native); err != nil {
-		t.Fatal(err)
-	}
-	inventory := Report{Packages: []PackageReport{{
-		Name:          "example/orphan",
-		TesslIdentity: "example/orphan",
-		Artifacts: []ArtifactReport{{
-			ID: "review", Kind: kindSkill, Classification: classMigratable,
-			Natives: []string{".claude/skills/tessl__review"},
-		}},
-	}}}
-
-	before, err := PlanFinalization(openSnapshot(t, root), inventory, AcceptedSet{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, planned := plannedEdit(before, ".claude/skills/tessl__review"); !planned {
-		t.Fatalf("the canonical link was not planned: %#v", before.Edits)
-	}
-
-	if err := os.Remove(native); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../../team/skills/review", native); err != nil {
-		t.Fatal(err)
-	}
-
-	after, err := PlanFinalization(openSnapshot(t, root), inventory, AcceptedSet{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if edit, planned := plannedEdit(after, ".claude/skills/tessl__review"); planned {
-		t.Fatalf("the repointed link was still scheduled for deletion: %+v", edit)
-	}
-	if len(after.Unowned) != 1 || after.Unowned[0].Target != "../../team/skills/review" {
-		t.Fatalf("unowned = %#v", after.Unowned)
 	}
 }

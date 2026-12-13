@@ -155,9 +155,6 @@ func (set AcceptedSet) Covers(pkg, kind, id string) bool {
 	return set.covered[acceptedKey(pkg, kind, id)]
 }
 
-// Empty reports a set that accepts nothing.
-func (set AcceptedSet) Empty() bool { return len(set.covered) == 0 }
-
 // installedArtifactEvidence is the canonical encoding of one installed
 // artifact's reported evidence. Every field is serialized structurally, so no
 // value an artifact can carry — a path holding a comma, a lossy entry holding
