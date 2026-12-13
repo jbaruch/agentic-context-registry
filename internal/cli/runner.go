@@ -88,7 +88,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 	jsonOutput := invocation.Output == OutputJSON
-	if (err == nil || !jsonOutput) && r.renderNotices(result.Notices) != ExitSuccess {
+	if !jsonOutput && r.renderNotices(result.Notices) != ExitSuccess {
 		return ExitOperational
 	}
 	if err != nil {
@@ -219,7 +219,7 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 			Actionable: true,
 		})
 	}
-	return ExitSuccess
+	return r.renderNotices(result.Notices)
 }
 
 type resultEnvelope Result

@@ -104,6 +104,20 @@ func TestDevelopmentBuildNoticeOnApplicationError(t *testing.T) {
 	assertDevelopmentNotice(t, stderr.Bytes(), false, "dependency_operation_failed", "dev", true)
 }
 
+func TestDevelopmentBuildNoticeOnJSONOutputFailure(t *testing.T) {
+	t.Parallel()
+
+	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
+		return Result{Value: map[string]bool{"completed": true}}, nil
+	})
+	var stderr bytes.Buffer
+	runner := New(failingWriter{}, &stderr, app, Build{Version: "dev"})
+	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitOperational {
+		t.Fatalf("JSON exit = %d, stderr = %q", exit, stderr.String())
+	}
+	assertDevelopmentNotice(t, stderr.Bytes(), false, "output_failed", "dev", false)
+}
+
 func assertDevelopmentNotice(t *testing.T, output []byte, ok bool, errorCode, version string, wantNotice bool) {
 	t.Helper()
 	var envelope struct {
