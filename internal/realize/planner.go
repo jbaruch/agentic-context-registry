@@ -181,8 +181,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 		case ActionEnsure:
 			if !owned && snapshot.exists && (intent.Ownership == OwnershipGenerated ||
 				slices.ContainsFunc(intent.Entries, func(e Entry) bool { return e.ArtifactKind == ArtifactStructuredEntry })) {
-				// An alias can change even the first directory. List the project
-				// once, then compare entries in matching parent directories.
+				// List the index once so recovery can detect aliases anywhere in the project.
 				if indexed == nil {
 					indexed, err = RootTrackedPaths(ctx, projectRoot, []string{"."})
 					if err != nil {
@@ -244,15 +243,7 @@ func exactTargetSpelling(root *os.Root, target string, tracked map[string]bool) 
 		if err != nil {
 			return false, fmt.Errorf("inspect tracked alias %q: %w", indexed, err)
 		}
-		if !os.SameFile(info, alias) {
-			continue
-		}
-		// A separately named hardlink survives replacing the target.
-		distinct, err := hasExactPath(root, indexed)
-		if err != nil {
-			return false, err
-		}
-		if !distinct {
+		if os.SameFile(info, alias) {
 			return false, nil
 		}
 	}

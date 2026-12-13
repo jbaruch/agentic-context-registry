@@ -59,6 +59,8 @@ An unrecorded file that exactly matches a fresh render returns to `generated-onl
 
 A differing whole file outside the namespace, such as a hook translator, still conflicts. Review the file and move any local work to safety before retrying. Files the current packages no longer produce stay on disk without ownership. An unexpected file in a skill tree still fails native validation. Move it outside the skill tree after reviewing its contents. A leftover `.cursor/hooks.json` returns as `shared` because Cursor treats an existing `version` field as the project's.
 
+A separately named Git-tracked hardlink to a generated target blocks recovery.
+
 ## Plan operations
 
 Plans use the following stable operation names:
