@@ -265,9 +265,9 @@ type rule struct {
 }
 
 // Only an ignored lock needs rule evidence even when already tracked.
-func decidingRule(ctx context.Context, projectDirectory, target string, includeTracked bool) (rule, error) {
+func decidingRule(ctx context.Context, projectDirectory, target string, noIndex bool) (rule, error) {
 	args := []string{"check-ignore", "-v", "-z", "--stdin"}
-	if includeTracked {
+	if noIndex {
 		args = append(args, "--no-index")
 	}
 	output, err := git(ctx, projectDirectory, strings.NewReader(target+"\x00"), args...)
@@ -278,11 +278,11 @@ func decidingRule(ctx context.Context, projectDirectory, target string, includeT
 		}
 		return rule{}, fmt.Errorf("inspect Git ignore rules for %s: %w", target, err)
 	}
-	fields := strings.SplitN(string(output), "\x00", 5)
-	if len(fields) != 5 || fields[4] != "" {
+	source, line, ignores, ok := realize.ParseCheckIgnore(output)
+	if !ok {
 		return rule{}, fmt.Errorf("inspect Git ignore rules for %s: unexpected git check-ignore output %q", target, output)
 	}
-	return rule{location: fields[0] + ":" + fields[1], ignores: !strings.HasPrefix(fields[2], "!")}, nil
+	return rule{location: source + ":" + line, ignores: ignores}, nil
 }
 
 func git(ctx context.Context, projectDirectory string, stdin io.Reader, args ...string) ([]byte, error) {

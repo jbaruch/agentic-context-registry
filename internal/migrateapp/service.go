@@ -1410,13 +1410,13 @@ func addGitignoreNotesWith(projectDirectory string, report *migrate.MigrationRep
 			return fmt.Errorf("inspect Git ignore status for %q: %w: %s", target, diagnostic.OpaqueError(err), diagnostic.OpaqueError(errors.New(strings.TrimSpace(string(stderr)))))
 		}
 		// Verbose Git output also includes matches that re-include a path.
-		fields := strings.SplitN(string(stdout), "\x00", 4)
+		source, line, ignores, ok := realize.ParseCheckIgnore(stdout)
 		ignoredBy := strings.TrimSpace(string(stdout))
-		if len(fields) == 4 {
-			if strings.HasPrefix(fields[2], "!") {
+		if ok {
+			if !ignores {
 				continue
 			}
-			ignoredBy = filepath.ToSlash(fields[0]) + ":" + fields[1]
+			ignoredBy = filepath.ToSlash(source) + ":" + line
 		}
 		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "gitignored_state", Path: target, IgnoredBy: ignoredBy})
 	}

@@ -237,6 +237,15 @@ func newInspectionGitCommand(ctx context.Context, root string, args ...string) (
 	return command, ctx, cancel
 }
 
+// ParseCheckIgnore parses one verbose NUL-delimited Git ignore record.
+func ParseCheckIgnore(output []byte) (source, line string, ignores, ok bool) {
+	fields := strings.SplitN(string(output), "\x00", 5)
+	if len(fields) != 5 || fields[4] != "" {
+		return "", "", false, false
+	}
+	return fields[0], fields[1], !strings.HasPrefix(fields[2], "!"), true
+}
+
 // RunInspectionGit runs a read-only Git query with the inspection timeout and pipe cleanup.
 func RunInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
 	return RunInspectionGitWithStdin(ctx, root, action, nil, args...)

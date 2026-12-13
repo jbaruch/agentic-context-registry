@@ -647,6 +647,19 @@ func TestGitignoreNotesParseOnlySuccessfulStdout(t *testing.T) {
 			}
 		}
 	})
+	t.Run("malformed record", func(t *testing.T) {
+		output := ".gitignore\x007\x00!*.yaml\x00agents.yaml"
+		report := migrate.MigrationReport{}
+		err := addGitignoreNotesWith(project, &report, func(_, _ string) ([]byte, []byte, error) {
+			return []byte(output), nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Notes) != 5 || report.Notes[0].IgnoredBy != output {
+			t.Fatalf("notes = %#v, want notices with the unparsed output", report.Notes)
+		}
+	})
 	t.Run("failure", func(t *testing.T) {
 		err := addGitignoreNotesWith(project, &migrate.MigrationReport{}, func(string, string) ([]byte, []byte, error) {
 			return []byte("stdout must not become a diagnostic\n"), []byte("fatal: repository unavailable\n"), errors.New("exit status 128")
