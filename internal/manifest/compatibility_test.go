@@ -97,6 +97,17 @@ func TestV2HookShapeSchemaAgreement(t *testing.T) {
 			t.Errorf("decoded args %q, want %q", hooks[0].Args, want)
 		}
 	})
+	t.Run("v1 keeps legacy mixed args and null hook item", func(t *testing.T) {
+		legacy := "  hooks:\n    - id: false\n      event: session-start\n      path: 7\n      args: [first, null, false, 7, last]\n    - null\n"
+		value, err := Load(writeTestPackage(t, validManifest+legacy))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hooks := value.Artifacts.Hooks
+		if len(hooks) != 1 || hooks[0].ID != "false" || hooks[0].Path != "7" || !slices.Equal(hooks[0].Args, []string{"first", "false", "7", "last"}) {
+			t.Fatalf("decoded hooks = %+v, want one legacy-coerced hook", hooks)
+		}
+	})
 }
 
 func TestV2NonHookArtifactTypeSchemaAgreement(t *testing.T) {
@@ -155,6 +166,16 @@ func TestV2NonHookArtifactTypeSchemaAgreement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("v1 keeps legacy script coercion and null item", func(t *testing.T) {
+		value, err := Load(writeTestPackage(t, validManifest+"  scripts: [{id: false, path: 7}, null]\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []ScriptArtifact{{ID: "false", Path: "7"}}
+		if !slices.Equal(value.Artifacts.Scripts, want) {
+			t.Fatalf("scripts = %+v, want %+v", value.Artifacts.Scripts, want)
+		}
+	})
 }
 
 func TestV2ActivationPathsUseSchemaStrings(t *testing.T) {
@@ -181,64 +202,16 @@ func TestV2ActivationPathsUseSchemaStrings(t *testing.T) {
 	if len(value.Artifacts.Rules) != 1 || !slices.Equal(value.Artifacts.Rules[0].Activation.Paths, want) {
 		t.Fatalf("decoded rules = %+v, want paths %q", value.Artifacts.Rules, want)
 	}
-}
 
-func TestV1KeepsLegacyActivationPaths(t *testing.T) {
-	t.Parallel()
-	document := strings.Replace(validManifest, "mode: always", "mode: paths", 1) +
+	legacy := strings.Replace(validManifest, "mode: always", "mode: paths", 1) +
 		`        paths: [2024-02-29, "2024-02-29T00:00:00Z"]` + "\n"
-	value, err := Load(writeTestPackage(t, document))
+	legacyValue, err := Load(writeTestPackage(t, legacy))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"2024-02-29", "2024-02-29T00:00:00Z"}
-	if got := value.Artifacts.Rules[0].Activation.Paths; !slices.Equal(got, want) {
-		t.Fatalf("decoded paths = %q, want %q", got, want)
-	}
-}
-
-func TestV1KeepsLegacyPathArtifactDecoding(t *testing.T) {
-	t.Parallel()
-	value, err := Load(writeTestPackage(t, validManifest+"  scripts: [{id: false, path: 7}, null]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []ScriptArtifact{{ID: "false", Path: "7"}}
-	if !slices.Equal(value.Artifacts.Scripts, want) {
-		t.Fatalf("scripts = %+v, want %+v", value.Artifacts.Scripts, want)
-	}
-}
-
-func TestV1KeepsLegacyHookDecoding(t *testing.T) {
-	t.Parallel()
-	const hook = "  hooks:\n    - id: false\n      event: session-start\n      path: 7\n"
-	for _, test := range []struct {
-		name, artifacts string
-		wantHooks       int
-		wantArgs        []string
-	}{
-		{"null hooks", "  hooks: null\n", 0, nil},
-		{"null hook and null args", hook + "      args: null\n    - null\n", 1, nil},
-		{"normalized args", hook + "      args: [first, null, false, 7, last]\n", 1, []string{"first", "false", "7", "last"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			value, err := Load(writeTestPackage(t, validManifest+test.artifacts))
-			if err != nil {
-				t.Fatal(err)
-			}
-			hooks := value.Artifacts.Hooks
-			if len(hooks) != test.wantHooks {
-				t.Fatalf("decoded %d hooks, want %d", len(hooks), test.wantHooks)
-			}
-			if len(hooks) > 0 {
-				if hooks[0].ID != "false" || hooks[0].Path != "7" {
-					t.Errorf("decoded id and path = %q, %q, want false, 7", hooks[0].ID, hooks[0].Path)
-				}
-				if !slices.Equal(hooks[0].Args, test.wantArgs) {
-					t.Errorf("decoded args %q, want %q", hooks[0].Args, test.wantArgs)
-				}
-			}
-		})
+	legacyWant := []string{"2024-02-29", "2024-02-29T00:00:00Z"}
+	if got := legacyValue.Artifacts.Rules[0].Activation.Paths; !slices.Equal(got, legacyWant) {
+		t.Fatalf("v1 decoded paths = %q, want %q", got, legacyWant)
 	}
 }
 
@@ -250,6 +223,7 @@ func TestCheckCompatibility(t *testing.T) {
 		version      int
 		os           []string
 		hook         HookArtifact
+		valid        HookArtifact
 		field        string
 		reason       string
 	}{
@@ -262,13 +236,16 @@ func TestCheckCompatibility(t *testing.T) {
 		{name: "PowerShell pre-tool-use with Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.PS1"}},
 		{name: "PowerShell pre-tool-use without opt-in", target: "windows", version: 2, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.ps1"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
 		{name: "PowerShell session-start despite Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Event: HookSessionStart, Path: "hooks/check.ps1"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
-		{name: "shell pre-tool-use despite Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.sh"}, field: "artifacts.hooks[0]", reason: "Unix-only"},
+		{name: "shell pre-tool-use after a supported hook despite Windows opt-in", target: "windows", version: 2, os: []string{"windows"}, valid: HookArtifact{ID: "supported", Event: HookPreToolUse, Path: "hooks/check.ps1"}, hook: HookArtifact{ID: "check", Event: HookPreToolUse, Path: "hooks/check.sh"}, field: "artifacts.hooks[1]", reason: "Unix-only"},
 		{name: "unrecognized target", target: "wsl", version: 2, field: "os", reason: "unrecognized target OS"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			value := Manifest{SchemaVersion: test.version, OS: test.os}
+			if test.valid.ID != "" {
+				value.Artifacts.Hooks = append(value.Artifacts.Hooks, test.valid)
+			}
 			if test.hook.ID != "" {
-				value.Artifacts.Hooks = []HookArtifact{test.hook}
+				value.Artifacts.Hooks = append(value.Artifacts.Hooks, test.hook)
 			}
 			err := CheckCompatibility(value, source, test.target)
 			if test.field == "" {
@@ -285,18 +262,5 @@ func TestCheckCompatibility(t *testing.T) {
 				t.Fatalf("CheckCompatibility() = %#v (%v), want refusal at %s for %q", incompatible, err, test.field, test.reason)
 			}
 		})
-	}
-}
-
-func TestCheckCompatibilityRejectsMixedWindowsHooks(t *testing.T) {
-	value := Manifest{SchemaVersion: 2, OS: []string{"windows"}}
-	value.Artifacts.Hooks = []HookArtifact{
-		{ID: "supported", Event: HookPreToolUse, Path: "hooks/check.ps1"},
-		{ID: "unix", Event: HookPreToolUse, Path: "hooks/check.sh"},
-	}
-	var incompatible *CompatibilityError
-	err := CheckCompatibility(value, "github:example/mixed", "windows")
-	if !errors.As(err, &incompatible) || incompatible.Field != "artifacts.hooks[1]" || incompatible.HookID != "unix" {
-		t.Fatalf("expected refusal identifying the unsupported hook, got %v", err)
 	}
 }

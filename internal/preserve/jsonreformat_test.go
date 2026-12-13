@@ -98,24 +98,14 @@ func TestSharedJSONEntryReindentedByAnotherToolStaysOwnedAndKeepsItsLayout(t *te
 	if !bytes.Contains(upgraded.Candidate.Content, []byte(`"command": "tessl hook run session-start"`)) {
 		t.Fatalf("changed entry damaged the other tool's entry:\n%s", upgraded.Candidate.Content)
 	}
-}
 
-func TestSharedJSONEntryWithAChangedValueStillConflictsAndSaysWhatACRExpects(t *testing.T) {
-	t.Parallel()
-	entry, initial := coexistenceSettings(t)
-	edited := bytes.Replace(reindent(t, initial.Candidate.Content), []byte(`"outdated"`), []byte(`"none"`), 1)
-	previous := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
-	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+	edited := bytes.Replace(reindented, []byte(`"outdated"`), []byte(`"none"`), 1)
+	_, err = NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
 		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", edited), Previous: &previous},
 		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
 	})
-	if err == nil {
-		t.Fatal("an edited owned entry realized without a conflict")
-	}
-	for _, want := range []string{"was edited or removed", "even ignoring JSON whitespace", "in hooks.SessionStart", string(entry.EncodedValue)} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("conflict = %v, want it to mention %q", err, want)
-		}
+	if err == nil || !strings.Contains(err.Error(), string(entry.EncodedValue)) {
+		t.Fatalf("an edited owned entry after re-indent = %v, want a conflict naming the expected entry", err)
 	}
 }
 

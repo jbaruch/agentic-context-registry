@@ -53,53 +53,55 @@ func TestMarkdownSplicesWithoutTouchingUnmanagedBytes(t *testing.T) {
 	if !bytes.Contains(updated.Candidate.Content, []byte("version two")) || bytes.Contains(updated.Candidate.Content, []byte("version one")) {
 		t.Fatalf("candidate = %q", updated.Candidate.Content)
 	}
-}
 
-func TestMarkdownMissingFinalNewlineRoundTrip(t *testing.T) {
-	t.Parallel()
-	original := []byte("user text")
-	observed := observedFile("notes.md", original)
-	insertion := testMarkdownInsertion("rule-a", "managed\n")
-	inserted, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target: adapter.SharedTarget{Path: "notes.md", Observed: &observed}, Desired: []adapter.MarkdownInsertion{insertion},
+	t.Run("unterminated original round trip", func(t *testing.T) {
+		original := []byte("user text")
+		notes := observedFile("notes.md", original)
+		inserted, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+			Target: adapter.SharedTarget{Path: "notes.md", Observed: &notes}, Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-a", "managed\n")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inserted.Candidate == nil || !bytes.Contains(inserted.Candidate.Content, []byte("prefix=lf")) ||
+			len(inserted.Proof.PreservedContent) != 1 || !bytes.Equal(inserted.Proof.PreservedContent[0], original) {
+			t.Fatalf("inserted = %#v", inserted)
+		}
+		notesPrevious := markdownTarget("notes.md", inserted.Candidate.Content, realize.OwnershipShared, inserted.Managed)
+		withBlock := observedFile("notes.md", inserted.Candidate.Content)
+		removed, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+			Target: adapter.SharedTarget{Path: "notes.md", Observed: &withBlock, Previous: &notesPrevious},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if removed.Action != realize.ActionRemove || removed.Candidate == nil || !bytes.Equal(removed.Candidate.Content, original) {
+			t.Fatalf("removed = %#v", removed)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if inserted.Candidate == nil || !bytes.Contains(inserted.Candidate.Content, []byte("prefix=lf")) {
-		t.Fatalf("inserted candidate = %q", inserted.Candidate.Content)
-	}
-	previous := markdownTarget("notes.md", inserted.Candidate.Content, realize.OwnershipShared, inserted.Managed)
-	withBlock := observedFile("notes.md", inserted.Candidate.Content)
-	removed, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target: adapter.SharedTarget{Path: "notes.md", Observed: &withBlock, Previous: &previous},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if removed.Action != realize.ActionRemove || removed.Candidate == nil || !bytes.Equal(removed.Candidate.Content, original) {
-		t.Fatalf("removed = %#v, content = %q", removed, removed.Candidate.Content)
-	}
-}
 
-func TestMarkdownPreservesCRLFAndUsesItForNewBlock(t *testing.T) {
-	t.Parallel()
-	original := []byte("# user\r\nkeep\r\n")
-	observed := observedFile("AGENTS.md", original)
-	compiled, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &observed},
-		Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-a", "managed\nsecond\n")},
+	t.Run("CRLF host gets CRLF block", func(t *testing.T) {
+		crlf := []byte("# user\r\nkeep\r\n")
+		crlfObserved := observedFile("AGENTS.md", crlf)
+		compiled, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+			Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &crlfObserved},
+			Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-a", "managed\nsecond\n")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(compiled.Candidate.Content, crlf) || bytes.Contains(bytes.ReplaceAll(compiled.Candidate.Content, []byte("\r\n"), nil), []byte{'\n'}) {
+			t.Fatalf("CRLF host candidate = %q", compiled.Candidate.Content)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.HasPrefix(compiled.Candidate.Content, original) {
-		t.Fatalf("CRLF prefix changed: %q", compiled.Candidate.Content)
-	}
-	withoutCRLF := bytes.ReplaceAll(compiled.Candidate.Content, []byte("\r\n"), nil)
-	if bytes.Contains(withoutCRLF, []byte{'\n'}) {
-		t.Fatalf("candidate introduced bare LF: %q", compiled.Candidate.Content)
-	}
+
+	t.Run("indented copied marker stays user content", func(t *testing.T) {
+		indented := append([]byte("# notes\n  "), bytes.ReplaceAll(initial.Candidate.Content, []byte("\n"), []byte("\n  "))...)
+		compiled := compileObservedMarkdown(t, "AGENTS.md", indented, testMarkdownInsertion("rule-b", "other\n"))
+		if !bytes.HasPrefix(compiled.Candidate.Content, indented) {
+			t.Fatalf("indented copied marker text was rewritten: %q", compiled.Candidate.Content)
+		}
+	})
 }
 
 func TestMarkdownTwoPackageBlocksAreStableAndIdempotent(t *testing.T) {
@@ -212,6 +214,15 @@ func TestMarkdownRejectsEditedOwnedAndAmbiguousMarkersEvenWithForce(t *testing.T
 	})
 	if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) {
 		t.Fatalf("ambiguous marker error = %v", err)
+	}
+
+	duplicate := append(append([]byte("# notes\n"), initial.Candidate.Content...), initial.Candidate.Content...)
+	_, err = NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", duplicate)},
+		Desired: []adapter.MarkdownInsertion{insertion},
+	})
+	if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) {
+		t.Fatalf("duplicate exact marker error = %v", err)
 	}
 }
 

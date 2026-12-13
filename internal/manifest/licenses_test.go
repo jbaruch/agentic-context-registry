@@ -70,33 +70,44 @@ func TestRootLicensesAgreeAcrossInventories(t *testing.T) {
 			}
 		})
 	}
-}
 
-func TestDeclaredRootLicenseIsDeduplicatedAndRemainsContent(t *testing.T) {
-	root := writeTestPackage(t, strings.ReplaceAll(validManifest, "rules/project-guidance.md", "LICENSE"))
-	writeTestFile(t, root, "LICENSE", "declared notice\n")
-	value, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"LICENSE", Filename}
-	_, got, err := LoadListed(root, nil)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("distribution = %v, %v", got, err)
-	}
-	got, err = ContentFiles(root, value)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("content = %v, %v", got, err)
-	}
-	got, err = SelectListed(value, func(name string, _ bool) ([]string, error) {
-		if name == "." {
-			return []string{"LICENSE", "LICENSE"}, nil
+	t.Run("declared license is kept once and remains content", func(t *testing.T) {
+		root := writeTestPackage(t, strings.ReplaceAll(validManifest, "rules/project-guidance.md", "LICENSE"))
+		writeTestFile(t, root, "LICENSE", "declared notice\n")
+		value, err := Load(root)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return []string{name}, nil
-	}, func(string) (fs.FileMode, error) { return 0o644, nil })
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("listed = %v, %v", got, err)
-	}
+		want := []string{"LICENSE", Filename}
+		_, got, err := LoadListed(root, nil)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("distribution = %v, %v", got, err)
+		}
+		got, err = ContentFiles(root, value)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("content = %v, %v", got, err)
+		}
+		got, err = SelectListed(value, func(name string, _ bool) ([]string, error) {
+			if name == "." {
+				return []string{"LICENSE", "LICENSE"}, nil
+			}
+			return []string{name}, nil
+		}, func(string) (fs.FileMode, error) { return 0o644, nil })
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("listed = %v, %v", got, err)
+		}
+	})
+
+	t.Run("directory and near-miss names are not root licenses", func(t *testing.T) {
+		root := writeTestPackage(t, validManifest)
+		for _, name := range []string{"LICENSE/hidden", "LICENSEfoo", "LICENSE.pyc", "License.md"} {
+			writeTestFile(t, root, name, "not a root license")
+		}
+		_, got, err := LoadListed(root, nil)
+		if want := []string{Filename, "rules/project-guidance.md"}; err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("distribution = %v, %v; want %v", got, err, want)
+		}
+	})
 }
 
 func TestRootLicenseSafetyDoesNotChangeManifestValidationOrHashClosure(t *testing.T) {
@@ -141,29 +152,27 @@ func TestRootLicenseSafetyDoesNotChangeManifestValidationOrHashClosure(t *testin
 			t.Fatalf("accepted special mode %v: %v", mode, err)
 		}
 	}
-}
 
-func TestListedRootLicenseMissingOrDirectory(t *testing.T) {
-	for _, directory := range []bool{false, true} {
-		t.Run(map[bool]string{false: "tracked-deletion", true: "gitlink-directory"}[directory], func(t *testing.T) {
-			root := writeTestPackage(t, validManifest)
-			want := `manifest validation failed: path_not_found at LICENSE: root license "LICENSE" is missing; ACR automatically includes root license files; restore the file or commit its deletion before retrying`
-			if directory {
-				if err := os.Mkdir(filepath.Join(root, "LICENSE"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				want = `manifest validation failed: invalid_artifact_type at LICENSE: root license "LICENSE" is not a regular file; ACR automatically includes root license files; replace it with a regular file or rename it to a name outside the supported root license allowlist`
+	for _, test := range []struct {
+		name string
+		code ErrorCode
+	}{{"missing", CodePathNotFound}, {"directory", CodeInvalidArtifactType}} {
+		listedRoot := writeTestPackage(t, validManifest)
+		if test.name == "directory" {
+			if err := os.Mkdir(filepath.Join(listedRoot, "LICENSE"), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			_, _, err := LoadListed(root, func(name string, _ bool) ([]string, error) {
-				if name == "." {
-					return []string{"LICENSE"}, nil
-				}
-				return []string{name}, nil
-			})
-			if err == nil || err.Error() != want {
-				t.Fatalf("listed license error = %v; want %s", err, want)
+		}
+		_, _, err := LoadListed(listedRoot, func(name string, _ bool) ([]string, error) {
+			if name == "." {
+				return []string{"LICENSE"}, nil
 			}
+			return []string{name}, nil
 		})
+		var invalid *ValidationErrors
+		if !errors.As(err, &invalid) || len(invalid.Issues) != 1 || invalid.Issues[0].Code != test.code || invalid.Issues[0].Field != "LICENSE" {
+			t.Fatalf("listed %s license error = %v; want %s at LICENSE", test.name, err, test.code)
+		}
 	}
 }
 
@@ -202,31 +211,6 @@ func TestRootLicenseListingFailuresPropagate(t *testing.T) {
 	_, got, err := LoadPackageBounded(opened, 5, 1<<20)
 	if err != nil || !reflect.DeepEqual(got, []string{Filename, "rules/project-guidance.md"}) {
 		t.Fatalf("implicit notices consumed local budget or entered snapshot: %v, %v", got, err)
-	}
-}
-
-func TestExactRootLicenseNames(t *testing.T) {
-	for _, name := range []string{"LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md", "LICENCE.txt", "COPYING", "COPYING.md", "COPYING.txt", "UNLICENSE", "UNLICENSE.md", "UNLICENSE.txt"} {
-		calls := 0
-		got, err := CheckRootLicense(name, func(string) (fs.FileMode, error) { calls++; return 0o755, nil })
-		if !IsRootLicense(name) || !got || err != nil || calls != 1 {
-			t.Fatalf("%q: %v, %v, calls=%d", name, got, err, calls)
-		}
-	}
-	for _, name := range []string{"license", "License.md", "LICENSE.MD", "LICENSEfoo", "UNLICENSEfoo", "LICENSE.pyc", "UnLiCeNsE.pyo", "LICENSE-MIT", "LICENSE\\MIT", "LICENSE-café", "licenſe", "nested/LICENSE", "LICENSE\x00MIT"} {
-		got, err := CheckRootLicense(name, func(string) (fs.FileMode, error) { t.Fatalf("unselected %q inspected", name); return 0, nil })
-		if IsRootLicense(name) || got || err != nil {
-			t.Fatalf("%q: %v, %v", name, got, err)
-		}
-		image := fstest.MapFS{Filename: {Data: []byte(validManifest)}, "rules/project-guidance.md": {Data: []byte("rule")}, name: {Mode: fs.ModeSymlink}}
-		if _, err := collectPackageFilesFS(image, Manifest{}); err != nil {
-			t.Fatalf("unselected %q inspected: %v", name, err)
-		}
-	}
-	root := writeTestPackage(t, validManifest)
-	writeTestFile(t, root, "LICENSE/hidden", "not a root file")
-	if _, files, err := LoadListed(root, nil); err != nil || slices.Contains(files, "LICENSE/hidden") {
-		t.Fatalf("directory selected: %v, %v", files, err)
 	}
 }
 

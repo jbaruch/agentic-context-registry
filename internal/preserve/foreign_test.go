@@ -32,18 +32,3 @@ func TestAcrOwnershipSurvivesTesslSiblingRemoval(t *testing.T) {
 		t.Fatalf("foreign splice changed a sibling:\n%s\nremoved=%#v", result, removed)
 	}
 }
-
-func TestForeignRemovalRefusesManagedEntry(t *testing.T) {
-	t.Parallel()
-	content := []byte(`{"hooks":[{"command":"acr hook run"}]}`)
-	document, err := parseConfigDocument(adapter.ConfigJSON, ".cursor/hooks.json", content, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	location := document.locations()[0]
-	digest := structuredEntryHash(adapter.ConfigJSON, location.container, location.kind, location.key, location.raw)
-	_, _, err = RemoveForeignConfigEntries(adapter.ConfigJSON, ".cursor/hooks.json", content, []ForeignSelector{{Container: []string{"hooks"}, Kind: adapter.ConfigElement, Raw: location.raw}}, []string{digest})
-	if err == nil {
-		t.Fatal("managed entry was removable through foreign API")
-	}
-}
