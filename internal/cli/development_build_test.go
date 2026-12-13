@@ -54,6 +54,8 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 				t.Fatalf("unexpected text notice %q", stderr.String())
 			}
 
+			wantStderr := stderr.String()
+
 			// Help itself always renders text.
 			if test.args[0] == "help" || (len(test.args) > 1 && test.args[1] == "--help") {
 				return
@@ -61,8 +63,8 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 			stdout.Reset()
 			stderr.Reset()
 			args := append(append([]string{}, test.args...), "--json")
-			if exit := runner.Run(t.Context(), args); exit != ExitSuccess || stderr.Len() != 0 {
-				t.Fatalf("JSON exit = %d, stderr = %q", exit, stderr.String())
+			if exit := runner.Run(t.Context(), args); exit != ExitSuccess || stderr.String() != wantStderr {
+				t.Fatalf("JSON exit = %d, stderr = %q, want stderr %q", exit, stderr.String(), wantStderr)
 			}
 			assertDevelopmentNotice(t, stdout.Bytes(), true, "", test.version, test.want)
 		})
@@ -77,7 +79,7 @@ func TestApplicationDevelopmentBuildNotice(t *testing.T) {
 	})
 	var stdout, stderr bytes.Buffer
 	runner := New(&stdout, &stderr, app, Build{Version: "dev"})
-	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitSuccess || stderr.String() != "development_build: plugin preview\n" {
+	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitSuccess || stderr.String() != "development_build: plugin preview\ndevelopment_build: Running development build dev.\n" {
 		t.Fatalf("JSON exit = %d, stderr = %q", exit, stderr.String())
 	}
 }

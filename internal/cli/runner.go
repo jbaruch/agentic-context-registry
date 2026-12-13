@@ -78,23 +78,18 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	var notices []Notice
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	jsonOutput := invocation.Output == OutputJSON
-	if (err == nil || !jsonOutput) && r.renderNotices(result.Notices) != ExitSuccess {
-		return ExitOperational
-	}
 	switch command {
 	case CommandInit, CommandInstall, CommandUpdate, CommandResume, CommandUninstall, CommandRealize, CommandMigrate:
 		if r.build.IsDevelopment() {
-			notice := Notice{
+			result.Notices = append(result.Notices, Notice{
 				Code:    developmentBuildCode,
 				Message: fmt.Sprintf("Running development build %s.", r.build.Version),
-			}
-			if jsonOutput {
-				result.Notices = append(result.Notices, notice)
-			} else if r.renderNotices([]Notice{notice}) != ExitSuccess {
-				return ExitOperational
-			}
+			})
 		}
+	}
+	jsonOutput := invocation.Output == OutputJSON
+	if (err == nil || !jsonOutput) && r.renderNotices(result.Notices) != ExitSuccess {
+		return ExitOperational
 	}
 	if err != nil {
 		return r.renderApplicationError(string(command), jsonOutput, result, installSourceError(invocation, err))
