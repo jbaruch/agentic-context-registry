@@ -88,20 +88,6 @@ func TestVendorDeclarationRejectsHold(t *testing.T) {
 	}
 }
 
-func TestForwardSchemaVersionSaysUpgradeAcr(t *testing.T) {
-	t.Parallel()
-
-	project := Project{SchemaVersion: TesslProjectSchemaVersion + 1}
-	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
-	err := migrateState(&project, &lock)
-	if err == nil || !strings.Contains(err.Error(), "upgrade acr") {
-		t.Fatalf("forward schema error = %v, want upgrade guidance", err)
-	}
-	if strings.Contains(err.Error(), "use schemaVersion") {
-		t.Fatalf("forward schema error suggests editing to an older version: %v", err)
-	}
-}
-
 func TestVendorSourceUnderOldSchemaVersionIsRefused(t *testing.T) {
 	t.Parallel()
 

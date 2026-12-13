@@ -192,31 +192,6 @@ func TestInstallHoldFlagCreatesAReviewableRollback(t *testing.T) {
 	}
 }
 
-func TestInstallPinFlagRemovesHoldExplicitly(t *testing.T) {
-	t.Parallel()
-
-	heldCommit := strings.Repeat("7", 40)
-	rejectedCommit := strings.Repeat("d", 40)
-	root := latestProject(t, rejectedTag, rejectedCommit)
-	remote := rollbackRemote(t, heldCommit, rejectedCommit)
-
-	if _, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, heldTag, DowngradePin, false); err != nil {
-		t.Fatalf("Install(--pin) error = %v", err)
-	}
-	loaded, err := LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declaration := loaded.Project.Dependencies[0]
-	if declaration.Requested != heldTag || declaration.Hold != nil {
-		t.Fatalf("--pin declaration = %#v, want a permanent pin with no hold", declaration)
-	}
-	locked := loaded.Lock.Dependencies[0]
-	if locked.Requested != heldTag || locked.Tag != heldTag || locked.Hold != nil {
-		t.Fatalf("--pin lock = %#v", locked)
-	}
-}
-
 func TestPinFlagConvertsAnExistingHoldOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
 

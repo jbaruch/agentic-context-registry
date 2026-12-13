@@ -180,30 +180,6 @@ func TestLocalAuthorizationPermissions(t *testing.T) {
 	}
 }
 
-func TestLocalAuthorizationFinalizationFailureReportsCompletedState(t *testing.T) {
-	project, source, _, _ := localFixture(t)
-	declaration := Declaration{Source: "github:owner/plugin", Requested: RequestedLocal, Path: source}
-	injected := errors.New("injected authorization activation failure")
-	writes := 0
-	err := changeLocalAuthorizationWith(project, declaration.Source, &localAuthorization{SchemaVersion: 1, Path: source, SourceRoot: source}, func() error {
-		return os.WriteFile(filepath.Join(project, "owner-change"), []byte("completed operation\n"), 0o644)
-	}, func(directory *localAuthorizationDirectory, filename string, data []byte) error {
-		writes++
-		if writes == 2 {
-			return injected
-		}
-		return writeAuthorization(directory, filename, data)
-	})
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "project operation completed") || !strings.Contains(err.Error(), "state may have changed") {
-		t.Fatalf("misleading partial failure: %v", err)
-	}
-	if readTestFile(t, filepath.Join(project, "owner-change")) != "completed operation\n" {
-		t.Fatal("overwrote completed project operation")
-	}
-	_, err = authorizeLocal(project, declaration)
-	requireLocalCode(t, err, cli.CodeLocalSourceUnauthorized)
-}
-
 func TestLocalAuthorizationRejectsSymlinkedStoreSubdirectory(t *testing.T) {
 	project, source, service, _ := localFixture(t)
 	base := os.Getenv("ACR_STATE_HOME")

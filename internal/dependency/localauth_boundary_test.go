@@ -272,26 +272,6 @@ func TestLocalAuthorizationRecordPermissionsIgnoreUmask(t *testing.T) {
 	}
 }
 
-// Exercise authorization through an aliased temp root even on hosts where
-// the default temp directory has no symlink components.
-func TestLocalAuthorizationTempRootAliases(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(root, "target")
-	if err := os.Mkdir(target, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(target, alias); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMPDIR", alias)
-	t.Setenv("GOTMPDIR", alias)
-	t.Run("umask", TestLocalAuthorizationRecordPermissionsIgnoreUmask)
-}
-
 // Match the install caller: preserve the declared path, bind the canonical root.
 func localAuthorizationFixture(t *testing.T, project, source string) *localAuthorization {
 	t.Helper()

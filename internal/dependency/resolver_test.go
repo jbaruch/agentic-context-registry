@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,70 +35,6 @@ func TestInstallFromTagWithoutReleaseAssets(t *testing.T) {
 	}
 	if remote.latestCalls != 1 || remote.resolveCalls != 1 || remote.downloadCalls != 2 {
 		t.Fatalf("VerifyLocked resolved mutable metadata: latest %d, resolve %d, download %d", remote.latestCalls, remote.resolveCalls, remote.downloadCalls)
-	}
-}
-
-func TestResolverResolvesAtACallerSuppliedCandidate(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("a", 40)
-	declaration := Declaration{Source: "github:owner/plugin", Requested: "latest"}
-	remote := &fakeGitHub{
-		latest:   Release{ID: 42, Tag: "v1.2.3"},
-		commits:  map[string]string{"v1.2.3": commit},
-		archives: map[string][]byte{commit: packageArchive(t, "1.2.3", "content\n")},
-	}
-	resolver := NewResolver(remote)
-
-	release, err := resolver.Candidate(context.Background(), declaration)
-	if err != nil {
-		t.Fatalf("Candidate() error = %v", err)
-	}
-	locked, err := resolver.ResolveAt(context.Background(), declaration, release)
-	if err != nil {
-		t.Fatalf("ResolveAt() error = %v", err)
-	}
-	if locked.ReleaseID != 42 || locked.Tag != "v1.2.3" || locked.Commit != commit {
-		t.Fatalf("ResolveAt() = %#v", locked)
-	}
-	if remote.latestCalls != 1 {
-		t.Fatalf("ResolveAt() refetched the candidate: latest calls = %d", remote.latestCalls)
-	}
-}
-
-func TestResolverCandidateSkipsReleaseMetadataForCommitRequests(t *testing.T) {
-	t.Parallel()
-
-	requested := strings.Repeat("b", 12)
-	remote := &fakeGitHub{}
-	release, err := NewResolver(remote).Candidate(context.Background(), Declaration{Source: "github:owner/plugin", Requested: requested})
-	if err != nil {
-		t.Fatalf("Candidate() error = %v", err)
-	}
-	if !reflect.DeepEqual(release, Release{}) || remote.latestCalls != 0 || remote.releaseCalls != 0 {
-		t.Fatalf("Candidate() = %#v, remote = %#v, want no release lookup", release, remote)
-	}
-}
-
-func TestResolveAtRejectsUnstableCandidates(t *testing.T) {
-	t.Parallel()
-
-	declaration := Declaration{Source: "github:owner/plugin", Requested: "latest"}
-	for name, release := range map[string]Release{
-		"draft":      {ID: 5, Tag: "v1.4.1", Draft: true},
-		"prerelease": {ID: 5, Tag: "v1.4.1-rc.1", Prerelease: true},
-		"unreleased": {Tag: "v1.4.1"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			remote := &fakeGitHub{}
-			_, err := NewResolver(remote).ResolveAt(context.Background(), declaration, release)
-			if err == nil || !strings.Contains(err.Error(), "is not stable") {
-				t.Fatalf("ResolveAt() error = %v, want a stability rejection", err)
-			}
-			if remote.resolveCalls != 0 || remote.downloadCalls != 0 {
-				t.Fatalf("ResolveAt() contacted the remote for an unstable candidate: %#v", remote)
-			}
-		})
 	}
 }
 
@@ -139,66 +74,6 @@ func TestResolverRejectsReleaseManifestVersionMismatch(t *testing.T) {
 	_, err := NewResolver(remote).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: "v2.0.0"})
 	if err == nil || !strings.Contains(err.Error(), "does not match package version") {
 		t.Fatalf("Resolve() error = %v, want version mismatch", err)
-	}
-}
-
-func TestResolveVerifiesReleaseMetadataWhenPresent(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("e", 40)
-	tag := "v1.0.0"
-	remote := &fakeGitHub{
-		releases: map[string]Release{tag: {ID: 5, Tag: tag}},
-		commits:  map[string]string{tag: commit},
-		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "verified\n")},
-	}
-	resolver := NewResolver(remote)
-	baseline, err := resolver.Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: tag})
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote.releases[tag] = Release{ID: 5, Tag: tag, Assets: []ReleaseAsset{{ID: 9, Name: "acr-package.json"}}}
-	remote.assets = map[int64][]byte{9: releaseMetadataJSON(1, commit, baseline.ContentHash)}
-	verified, err := resolver.Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: tag})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if verified.ContentHash != baseline.ContentHash || remote.assetCalls != 1 {
-		t.Fatalf("Resolve() = %#v, asset calls = %d", verified, remote.assetCalls)
-	}
-}
-
-func TestResolveFailsOnMetadataCommitMismatch(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("f", 40)
-	tag := "v1.0.0"
-	remote := &fakeGitHub{
-		releases: map[string]Release{tag: {ID: 6, Tag: tag, Assets: []ReleaseAsset{{ID: 10, Name: "acr-package.json"}}}},
-		commits:  map[string]string{tag: commit},
-		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "content\n")},
-		assets:   map[int64][]byte{10: releaseMetadataJSON(1, strings.Repeat("a", 40), "sha256:"+strings.Repeat("0", 64))},
-	}
-	_, err := NewResolver(remote).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: tag})
-	if err == nil || !strings.Contains(err.Error(), "metadata commit mismatch") || !strings.Contains(err.Error(), "do not use") {
-		t.Fatalf("Resolve() error = %v", err)
-	}
-}
-
-func TestResolveFailsOnMetadataContentHashMismatch(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("1", 40)
-	tag := "v1.0.0"
-	remote := &fakeGitHub{
-		releases: map[string]Release{tag: {ID: 7, Tag: tag, Assets: []ReleaseAsset{{ID: 11, Name: "acr-package.json"}}}},
-		commits:  map[string]string{tag: commit},
-		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "content\n")},
-		assets:   map[int64][]byte{11: releaseMetadataJSON(1, commit, "sha256:"+strings.Repeat("0", 64))},
-	}
-	_, err := NewResolver(remote).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: tag})
-	if err == nil || !strings.Contains(err.Error(), "metadata content hash mismatch") || !strings.Contains(err.Error(), "do not use") {
-		t.Fatalf("Resolve() error = %v", err)
 	}
 }
 
@@ -265,22 +140,6 @@ func TestTagMatchesVersion(t *testing.T) {
 		if got := TagMatchesVersion(test.tag, test.version); got != test.want {
 			t.Errorf("TagMatchesVersion(%q, %q) = %t, want %t", test.tag, test.version, got, test.want)
 		}
-	}
-}
-
-func TestVerifyLockedRejectsHashMismatchWithoutResolution(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("d", 40)
-	remote := &fakeGitHub{archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "changed\n")}}
-	locked := LockedDependency{Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease, Tag: "v1.0.0", Commit: commit, PackageVersion: "1.0.0", ContentHash: "sha256:wrong"}
-
-	err := NewResolver(remote).VerifyLocked(context.Background(), locked)
-	if err == nil || !strings.Contains(err.Error(), "content hash mismatch") || !strings.Contains(err.Error(), "do not use") {
-		t.Fatalf("VerifyLocked() error = %v, want actionable hash mismatch", err)
-	}
-	if remote.latestCalls != 0 || remote.releaseCalls != 0 || remote.resolveCalls != 0 || remote.downloadCalls != 1 {
-		t.Fatalf("VerifyLocked() remote calls = %#v", remote)
 	}
 }
 

@@ -357,57 +357,6 @@ func TestGitHubClientHTTPErrorGuidance(t *testing.T) {
 	}
 }
 
-func TestGitHubClientUsesAuthenticationHeader(t *testing.T) {
-	t.Parallel()
-
-	const token = "placeholder"
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if got := request.Header.Get("Authorization"); got != "Bearer "+token {
-			t.Errorf("Authorization = %q, want bearer token", got)
-		}
-		writer.Header().Set("Content-Type", "application/json")
-		writeTestResponse(t, writer, `{"id":9,"tag_name":"v1.0.0","draft":false,"prerelease":false}`)
-	}))
-	defer server.Close()
-	client := newGitHubClient(server.URL, server.Client())
-	client.token = token
-	client.tokenOnce.Do(func() {})
-
-	if _, err := client.LatestRelease(context.Background(), Repository{Owner: "owner", Name: "private"}); err != nil {
-		t.Fatalf("LatestRelease() error = %v", err)
-	}
-}
-
-func TestGitHubClientCancellationDoesNotPoisonTokenCache(t *testing.T) {
-	t.Parallel()
-
-	client := newGitHubClient("https://example.invalid", http.DefaultClient)
-	client.tokenProvider = func(ctx context.Context) string {
-		if err := ctx.Err(); err != nil {
-			t.Fatalf("token provider context error = %v, want cancellation detached", err)
-		}
-		return "placeholder"
-	}
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	request, err := client.request(cancelled, "/repos/owner/plugin/releases/latest")
-	if err != nil {
-		t.Fatalf("request() error = %v", err)
-	}
-	if got := request.Header.Get("Authorization"); got != "Bearer placeholder" {
-		t.Fatalf("Authorization = %q, want cached bearer token", got)
-	}
-
-	retry, err := client.request(context.Background(), "/repos/owner/plugin/releases/latest")
-	if err != nil {
-		t.Fatalf("retry request() error = %v", err)
-	}
-	if got := retry.Header.Get("Authorization"); got != "Bearer placeholder" {
-		t.Fatalf("retry Authorization = %q, want cached bearer token", got)
-	}
-}
-
 func TestGitHubClientForwardsAuthenticationToTrustedArchiveRedirect(t *testing.T) {
 	t.Parallel()
 

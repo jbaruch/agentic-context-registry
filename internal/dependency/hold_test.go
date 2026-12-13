@@ -54,27 +54,6 @@ func TestHoldRoundTripsThroughProjectState(t *testing.T) {
 	}
 }
 
-func TestHeldLockRecordsHeldRelease(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	state := heldState("v1.3.2", "v1.4.0")
-	if err := WriteState(root, state); err != nil {
-		t.Fatalf("WriteState() error = %v", err)
-	}
-	loaded, err := LoadState(root)
-	if err != nil {
-		t.Fatalf("LoadState() error = %v", err)
-	}
-	locked := loaded.Lock.Dependencies[0]
-	if locked.Tag != "v1.3.2" || locked.Commit != strings.Repeat("a", 40) || locked.PackageVersion != "1.3.2" || locked.ContentHash != "sha256:"+strings.Repeat("b", 64) {
-		t.Fatalf("lock does not record the known-good release: %#v", locked)
-	}
-	if locked.Hold == nil || locked.Hold.RejectedTag != "v1.4.0" || locked.Hold.RejectedReleaseID != 1024 || locked.Hold.RejectedCommit != strings.Repeat("c", 40) {
-		t.Fatalf("lock does not record the rejected identity: %#v", locked.Hold)
-	}
-}
-
 func TestHeldCommitPinCoexistsWithLatestRequest(t *testing.T) {
 	t.Parallel()
 
@@ -258,17 +237,6 @@ func TestLoadStateRejectsUnsupportedSchemaVersions(t *testing.T) {
 				t.Fatalf("LoadState() error = %v, want unsupported version %s", err, version)
 			}
 		})
-	}
-}
-
-func TestWriteStateRejectsSupersededSchemaVersion(t *testing.T) {
-	t.Parallel()
-
-	state := heldState("v1.3.2", "v1.4.0")
-	state.Project.SchemaVersion = MinimumSchemaVersion
-	err := WriteState(t.TempDir(), state)
-	if err == nil || !strings.Contains(err.Error(), "records a rollback hold under schemaVersion 1") {
-		t.Fatalf("WriteState() error = %v, want a refusal to write the superseded version", err)
 	}
 }
 

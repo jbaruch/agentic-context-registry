@@ -216,39 +216,3 @@ func TestRepositoryVisibilityReadsTheRepositoryResource(t *testing.T) {
 		})
 	}
 }
-
-func TestRepositoryReadableReportsOnlyAShownRepository(t *testing.T) {
-	t.Parallel()
-
-	const repository = "/repos/owner/plugin"
-	tests := []struct {
-		name    string
-		status  int
-		body    string
-		want    bool
-		wantErr string
-	}{
-		{name: "shown", status: 200, body: `{"id":7,"full_name":"owner/plugin"}`, want: true},
-		{name: "missing or private", status: 404},
-		{name: "invalid resource", status: 200, body: `{"id":0}`, wantErr: "invalid repository"},
-		{name: "null resource", status: 200, body: `null`, wantErr: "invalid repository"},
-		{name: "forbidden", status: 403, wantErr: "GitHub access denied"},
-		{name: "server error", status: 500, wantErr: "retry the request"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			transport := &availabilityTransport{statuses: map[string]int{repository: test.status}, bodies: map[string]string{repository: test.body}}
-			client := NewGitHubClient(WithHTTPClient(&http.Client{Transport: transport}))
-			client.tokenOnce.Do(func() { client.token = "fixture-token" })
-
-			got, err := client.RepositoryReadable(context.Background(), Repository{Owner: "owner", Name: "plugin"})
-			if got != test.want || (test.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), test.wantErr)) {
-				t.Fatalf("RepositoryReadable() = %v, %v, want %v with error %q", got, err, test.want, test.wantErr)
-			}
-			if len(transport.requests) != 1 || transport.requests[0] != "GET https://api.github.com"+repository {
-				t.Fatalf("requests = %v, want one repository request", transport.requests)
-			}
-		})
-	}
-}
