@@ -158,7 +158,7 @@ ACR pins the observed paths, normalized modes, file contents, and artifact mappi
 
 Commit `agents.yaml` with the project's freshness policy.
 
-- With `freshness: install`, keep `.agents/registry.lock` local. On a fresh clone, bare `acr install`, session-start install, and `acr update` resolve missing `tessl:` requests for `latest` and record the observed snapshot. Tessl content is not a reviewed pin. Clones can select different versions or observe different bytes. Exact versions still require a targeted install if their pin is missing.
+- With `freshness: install`, follow the [lockfile rule](#committing-the-lockfile) for tracking. When a fresh clone lacks a lock, bare `acr install`, session-start install, and `acr update` resolve missing `tessl:` requests for `latest` and record the observed snapshot. Tessl content is not a reviewed pin. Clones can select different versions or observe different bytes. Exact versions still require a targeted install if their pin is missing.
 - With `outdated` (the default) or `none`, commit the lock to share the reviewed pin. If it is missing, bare install refuses before contacting Tessl. Restore the lock or explicitly install the package to accept its content.
 
 Use `acr install tessl:workspace/package@1.2.3 --pin` to make a rollback permanent, or `--hold` to keep tracking `latest` behind a rollback barrier. The hold records the exact known-good version and the rejected stable version. A strictly newer stable version prompts an `acr resume` suggestion but does not clear the hold. Use `acr resume tessl:workspace/package` to explicitly retire the barrier.
