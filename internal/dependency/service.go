@@ -65,9 +65,8 @@ type ChangeResult struct {
 	Held         []string           `json:"held,omitempty"`
 	Resumed      []string           `json:"resumed,omitempty"`
 	Notices      []string           `json:"notices,omitempty"`
-	// Versions and Changes are reported by update only.
-	Versions []VersionChange    `json:"versions,omitempty"`
-	Changes  []DependencyChange `json:"changes,omitzero"`
+	// Versions is reported by update only.
+	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins    []LockedDependency
 	proposed     *State
@@ -87,28 +86,12 @@ func (result ChangeResult) Proposed() (State, bool) {
 // update, so an operator confirms an upgrade without reading installed files.
 // From is empty when the dependency was declared but not locked.
 type VersionChange struct {
-	Source  string `json:"source"`
-	From    string `json:"from,omitempty"`
-	To      string `json:"to"`
-	Changed bool   `json:"changed"`
-}
-
-// DependencyChange describes a moved lock row. Previous is nil for a new lock.
-type DependencyChange struct {
-	Source   string         `json:"source"`
-	Previous *LockedVersion `json:"previous"`
-	New      LockedVersion  `json:"new"`
-}
-
-// LockedVersion carries the version coordinates available for a source.
-type LockedVersion struct {
-	Tag            string `json:"tag,omitempty"`
-	PackageVersion string `json:"packageVersion,omitempty"`
-	Commit         string `json:"commit,omitempty"`
-}
-
-func lockedVersion(locked LockedDependency) LockedVersion {
-	return LockedVersion{Tag: locked.Tag, PackageVersion: locked.PackageVersion, Commit: locked.Commit}
+	Previous *LockedDependency `json:"previous,omitempty"`
+	New      *LockedDependency `json:"new,omitempty"`
+	Source   string            `json:"source"`
+	From     string            `json:"from,omitempty"`
+	To       string            `json:"to"`
+	Changed  bool              `json:"changed"`
 }
 
 // DependencyStatus pairs requested policy with its optional immutable lock.
@@ -429,14 +412,14 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	versions, changes := updateReport(before, state, source)
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versions, Changes: changes, tesslPins: outcome.tesslPins, proposed: &state}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
-// updateReport keeps the version summary and lists the lock rows that moved.
-func updateReport(before, after State, source string) ([]VersionChange, []DependencyChange) {
-	var versions []VersionChange
-	changes := []DependencyChange{}
+// versionChanges compares each resulting lock row with the row it replaced. A
+// targeted update reports its source and any other row that moved; an
+// untargeted one reports every row.
+func versionChanges(before, after State, source string) []VersionChange {
+	var changes []VersionChange
 	for _, locked := range after.Lock.Dependencies {
 		change := VersionChange{Source: locked.Source, To: locked.Reference(), Changed: true}
 		previous := lockFor(before, locked.Source)
@@ -445,18 +428,14 @@ func updateReport(before, after State, source string) ([]VersionChange, []Depend
 			change.Changed = !reflect.DeepEqual(*previous, locked)
 		}
 		if change.Changed {
-			row := DependencyChange{Source: locked.Source, New: lockedVersion(locked)}
-			if previous != nil {
-				version := lockedVersion(*previous)
-				row.Previous = &version
-			}
-			changes = append(changes, row)
+			change.Previous = previous
+			change.New = &locked
+		} else if source != "" && locked.Source != source {
+			continue
 		}
-		if source == "" || locked.Source == source || change.Changed {
-			versions = append(versions, change)
-		}
+		changes = append(changes, change)
 	}
-	return versions, changes
+	return changes
 }
 
 // Resume clears one rollback hold and resolves latest again. It is the only

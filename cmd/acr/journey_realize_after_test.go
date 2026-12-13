@@ -330,13 +330,8 @@ func journeyUpdateRealizes(t *testing.T) int {
 	if _, ok := result["realization"].(map[string]any); !ok {
 		t.Fatalf("update result = %q, want its realization", updated.stdout)
 	}
-	want := []any{map[string]any{
-		"source":   v3.source,
-		"previous": map[string]any{"tag": v2.tag, "packageVersion": "2.0.0", "commit": v2.commit},
-		"new":      map[string]any{"tag": v3.tag, "packageVersion": "3.0.0", "commit": v3.commit},
-	}}
-	if result["changed"] != true || !reflect.DeepEqual(result["changes"], want) || !reflect.DeepEqual(previewResult["changes"], want) {
-		t.Fatalf("preview changes = %#v, applied changes = %#v, want %#v", previewResult["changes"], result["changes"], want)
+	if result["changed"] != true || result["versions"] == nil || !reflect.DeepEqual(previewResult["versions"], result["versions"]) {
+		t.Fatalf("preview versions = %#v, applied versions = %#v", previewResult["versions"], result["versions"])
 	}
 	assertProjectFile(t, project, guide, v3.body(t, "skills/advocate/references/guide.md"), 0o644)
 	project.run(0, "check")

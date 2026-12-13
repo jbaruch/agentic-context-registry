@@ -169,15 +169,11 @@ An explicit `--agent` list overrides the persisted selection for that invocation
 
 ## Keeping a workspace fresh from automation
 
-Run `acr outdated --json` to check for updates without writing to the workspace. A successful check exits 0. Read `result.outdated` (which can be `null`) and look for rows with `status: "update"`. Rows marked `held` or `beyond-barrier` require an explicit `acr resume` to lift the hold.
+Check `acr outdated --json` without writing. For `update` rows, run `acr update --json`. A `held` row has nothing to resume yet. Run `acr resume` only for `beyond-barrier` rows using their `resumeCommand`.
 
-Run `acr update --json` to apply eligible updates. Check the exit status and `ok` before reading `result.changed`.
+On a nonzero exit with `ok: false`, read `error.code` on stderr. On success (exit 0, `ok: true`), `result.changed` reports whether dependency state changed (or would change with `--dry-run`). It can be `true` with no moved rows. Realization can still run when it is `false`. In the JSON report, `--lock-only` omits only `result.realization`.
 
-- Exit 0 with `ok: true` and `result.changed: false` means there was nothing to update in dependency state. Realization can still reconcile native files.
-- Exit 0 with `ok: true` and `result.changed: true` means dependency state was updated and configured agents were realized, unless `--lock-only` was passed. With `--dry-run`, the result describes the proposed update.
-- A non-zero exit with `ok: false` reports a failure with `error.code` on stderr. If realization fails after the update writes dependency state, fix the cause and run `acr realize`.
-
-`result.changes` contains only lock rows that moved and is `[]` when none moved. Each entry has `source`, `previous`, and `new` with the available `tag`, `packageVersion`, and `commit`. `previous` is `null` for a newly locked dependency. `result.dependencies` still contains the full post-update lock list.
+Select rows with `changed: true` from `result.versions` (absent when empty). Each gives the `source` and the available `tag`, `packageVersion` and `commit` in the `previous` and `new` lock rows. Newly locked dependencies omit `previous`.
 
 ## Removing a dependency
 
