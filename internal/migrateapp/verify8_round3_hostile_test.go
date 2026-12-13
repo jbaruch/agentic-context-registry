@@ -117,54 +117,6 @@ func sortedAscending(values []string) bool {
 	return true
 }
 
-// TestVerify8Round3GitignoreBytesAfterFinalization pins tester advisory 4 on the
-// finalized file rather than on removeGitignoreBlock in isolation.
-func TestVerify8Round3GitignoreBytesAfterFinalization(t *testing.T) {
-	for _, testCase := range []struct {
-		name   string
-		before string
-		want   string
-	}{
-		{
-			name:   "lf",
-			before: "# user policy\n/build/\n\n# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n\n*.tmp\n",
-			want:   "# user policy\n/build/\n\n*.tmp\n",
-		},
-		{
-			name:   "crlf",
-			before: "# user policy\r\n/build/\r\n\r\n# === Tessl-generated artifacts (managed by tessl) ===\r\n.tessl/cache/\r\n# === end Tessl-generated artifacts ===\r\n\r\n*.tmp\r\n",
-			want:   "# user policy\r\n/build/\r\n\r\n*.tmp\r\n",
-		},
-		{
-			name:   "block at end of file",
-			before: "/build/\n# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n",
-			want:   "/build/\n",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := writeUnmappedConsumer(t)
-			gitignore := filepath.Join(root, ".gitignore")
-			if err := os.WriteFile(gitignore, []byte(testCase.before), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			service := newService(vendorPanicRemote{})
-			if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err != nil {
-				t.Fatal(err)
-			}
-			got, err := os.ReadFile(gitignore)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != testCase.want {
-				t.Fatalf(".gitignore after finalization = %q, want %q", got, testCase.want)
-			}
-		})
-	}
-}
-
 // TestVerify8Round3UnsupportedHookLeafKeepsInventoryUsable pins NEW-1 on the
 // whole report rather than on one artifact row: a non-regular hook leaf must
 // classify unsupported without taking the package's other artifacts down with

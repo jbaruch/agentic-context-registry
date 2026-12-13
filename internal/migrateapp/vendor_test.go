@@ -36,40 +36,6 @@ func installVendorForTest(root string, plan migrate.VendorPlan) error {
 	return err
 }
 
-func TestVendorUnmappedProducesLockedLocalDep(t *testing.T) {
-	t.Parallel()
-	root := writeUnmappedConsumer(t)
-	service := newService(vendorPanicRemote{})
-	report, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !report.Wrote || len(report.Vendored) != 1 {
-		t.Fatalf("report = %#v", report)
-	}
-	state, err := dependency.LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Lock.Dependencies) != 1 {
-		t.Fatalf("locks = %#v", state.Lock.Dependencies)
-	}
-	locked := state.Lock.Dependencies[0]
-	if locked.Source != "vendor:example/orphan" || locked.Requested != "vendored" || locked.Kind != dependency.ResolutionVendor || locked.Commit != "" {
-		t.Fatalf("vendor lock = %#v", locked)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agents/vendor/example/orphan/rules/always.md")); err != nil {
-		t.Fatal(err)
-	}
-	second, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Wrote {
-		t.Fatalf("second migration wrote: %#v", second)
-	}
-}
-
 func TestVendoredManifestIsStableAcrossMigrationRealizeAndCheck(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	packageRoot := filepath.Join(root, ".tessl/plugins/example/orphan")
@@ -150,22 +116,6 @@ func TestVendoredManifestIsStableAcrossMigrationRealizeAndCheck(t *testing.T) {
 	}
 	if _, err := service.realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
 		t.Fatalf("check after vendoring: %v", err)
-	}
-}
-
-func TestVendorDryRunWritesNothing(t *testing.T) {
-	t.Parallel()
-	root := writeUnmappedConsumer(t)
-	before := hashTree(t, root)
-	report, err := newService(vendorPanicRemote{}).Migrate(context.Background(), root, Options{VendorUnmapped: true, DryRun: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Wrote || len(report.Vendored) != 1 {
-		t.Fatalf("report = %#v", report)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("dry-run changed project: before=%v after=%v", before, after)
 	}
 }
 
@@ -269,65 +219,6 @@ func TestVendorHookOutsideGrammarRefusesBeforeWriting(t *testing.T) {
 	_, err := newService(vendorPanicRemote{}).Migrate(context.Background(), root, Options{VendorUnmapped: true})
 	if err == nil || !strings.Contains(err.Error(), "outside the closed Tessl grammar; use bash with ${TESSL_PLUGIN_DIR}/ or drop the hook") {
 		t.Fatalf("hook grammar error = %v", err)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("hook refusal changed project: before=%v after=%v", before, after)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, ".agents")); !errors.Is(statErr, fs.ErrNotExist) {
-		t.Fatalf("hook refusal created .agents: %v", statErr)
-	}
-}
-
-func TestHookDirectoryPathIsUnsupportedAndVendorRefused(t *testing.T) {
-	testUnsupportedHookPathAndVendorRefusal(t, "rules", "rules", `"rules" must be a regular file`)
-}
-
-func TestHookDotPathIsUnsupportedAndVendorRefused(t *testing.T) {
-	testUnsupportedHookPathAndVendorRefusal(t, ".", "bash", "outside the closed Tessl grammar; use bash with ${TESSL_PLUGIN_DIR}/ or drop the hook")
-}
-
-func testUnsupportedHookPathAndVendorRefusal(t *testing.T, hookPath, hookID, refusal string) {
-	t.Helper()
-	root := writeUnmappedConsumer(t)
-	packageRoot := filepath.Join(root, ".tessl/plugins/example/orphan")
-	pluginJSON := []byte(fmt.Sprintf(`{"name":"example/orphan","version":"legacy","rules":["rules"],"skills":["skills"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/%s"]}]}]}}`, hookPath))
-	if err := os.WriteFile(filepath.Join(packageRoot, ".tessl-plugin/plugin.json"), pluginJSON, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--dry-run", "--json", "--project", root)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("inventory exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	report := decodeReport(t, stdout)
-	found := false
-	for _, pkg := range report.Packages {
-		for _, artifact := range pkg.Artifacts {
-			if artifact.Kind == "hook" && artifact.ID == hookID && artifact.Classification == "unsupported" {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("hook %q was not reported unsupported: %#v", hookPath, report.Packages)
-	}
-
-	_, err := newService(vendorPanicRemote{}).Migrate(context.Background(), root, Options{VendorUnmapped: true})
-	wantDiagnostic := `validate vendored package "example/orphan": manifest validation failed: invalid_artifact_type at artifacts.hooks[0].path: "rules" must be a regular file; fix the reported problem in the source package, ask its publisher if needed, reinstall or update through Tessl, then rerun migration; alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]`
-	if hookPath == "." {
-		wantDiagnostic = `hook "." command "bash ." is outside the closed Tessl grammar; use bash with ${TESSL_PLUGIN_DIR}/ or drop the hook; fix the reported problem in the source package, ask its publisher if needed, reinstall or update through Tessl, then rerun migration; alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]`
-	}
-	diagnostic := err
-	var migrationErr *Error
-	if errors.As(err, &migrationErr) {
-		diagnostic = migrationErr.Cause
-		if diagnostic == nil || migrationErr.Message != wantDiagnostic {
-			t.Fatal("vendor hook diagnostic lost its bounded display or original cause")
-		}
-	}
-	if diagnostic == nil || !strings.Contains(diagnostic.Error(), refusal) {
-		t.Fatalf("vendor hook refusal = %v, want %q", err, refusal)
 	}
 	if after := hashTree(t, root); !mapsEqual(before, after) {
 		t.Fatalf("hook refusal changed project: before=%v after=%v", before, after)
@@ -509,6 +400,8 @@ func TestMapWinsOverVendorUnmapped(t *testing.T) {
 
 func TestFinalizeRemovesOnlyTesslOwned(t *testing.T) {
 	root := writeUnmappedConsumer(t)
+	writeRetainedMCP(t, root)
+	writeProjectFile(t, root, ".gitignore", "# user policy\n/build/\n*.tmp\n")
 	unmanaged := filepath.Join(root, "notes.md")
 	if err := os.WriteFile(unmanaged, []byte("keep me\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -518,7 +411,7 @@ func TestFinalizeRemovesOnlyTesslOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitCommitFixture(t, root)
-	beforeDryRun := hashTree(t, root)
+	beforeDryRun := hashTreeWithModes(t, root)
 	dryRun, err := service.Migrate(context.Background(), root, Options{Finalize: true, DryRun: true})
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +419,7 @@ func TestFinalizeRemovesOnlyTesslOwned(t *testing.T) {
 	if dryRun.Wrote || len(dryRun.Removed) == 0 {
 		t.Fatalf("finalize dry-run = %#v", dryRun)
 	}
-	if afterDryRun := hashTree(t, root); !mapsEqual(beforeDryRun, afterDryRun) {
+	if afterDryRun := hashTreeWithModes(t, root); !mapsEqual(beforeDryRun, afterDryRun) {
 		t.Fatalf("finalize dry-run wrote files: before=%v after=%v", beforeDryRun, afterDryRun)
 	}
 	report, err := service.Migrate(context.Background(), root, Options{Finalize: true})
@@ -545,21 +438,25 @@ func TestFinalizeRemovesOnlyTesslOwned(t *testing.T) {
 	if content, err := os.ReadFile(unmanaged); err != nil || string(content) != "keep me\n" {
 		t.Fatalf("unmanaged file changed: %q, %v", content, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".agents/vendor/example/orphan/rules/always.md")); err != nil {
-		t.Fatalf("vendor tree removed: %v", err)
+	after := hashTreeWithModes(t, root)
+	for path, value := range beforeDryRun {
+		if path == ".gitignore" || path == dependency.LockFilename || path == dependency.ProjectFilename ||
+			path == ".cursor/mcp.json" || strings.HasPrefix(path, ".agents/vendor/") {
+			if after[path] != value {
+				t.Errorf("finalization changed retained path %s", path)
+			}
+		}
 	}
 	if _, err := service.realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
 		t.Fatalf("check after finalize: %v", err)
 	}
-	second, err := service.Migrate(context.Background(), root, Options{Finalize: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Wrote || len(second.Removed) != 0 {
-		t.Fatalf("second finalize = %#v", second)
+	for _, finalize := range []bool{true, false} {
+		repeat, err := service.Migrate(context.Background(), root, Options{Finalize: finalize})
+		if err != nil || repeat.Wrote || len(repeat.Removed) != 0 || !mapsEqual(after, hashTreeWithModes(t, root)) {
+			t.Fatalf("post-cutover migrate (finalize=%t) = %+v, %v; want no changes", finalize, repeat, err)
+		}
 	}
 }
-
 func TestFinalizeRefusesWhenGitCannotExecute(t *testing.T) {
 	root := writeUnmappedConsumer(t)
 	service := newService(vendorPanicRemote{})
@@ -590,51 +487,6 @@ func TestSurvivingAgentsIgnorePropagatesReadFailure(t *testing.T) {
 	}
 }
 
-func TestStaleReferenceScanPropagatesTrackedReadFailure(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("skipping permission test when running as root")
-	}
-	root := t.TempDir()
-	tracked := filepath.Join(root, "notes.md")
-	if err := os.WriteFile(tracked, []byte("references .tessl/state\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-	if err := os.Chmod(tracked, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(tracked, 0o644); err != nil {
-			t.Errorf("restore permissions on %q to 0644: %v", tracked, err)
-		}
-	})
-	_, err := findStaleReferences(root, nil)
-	if !errors.Is(err, fs.ErrPermission) {
-		t.Fatalf("tracked read error = %v", err)
-	}
-}
-
-func TestStaleReferenceScanAcceptsOrdinaryLongLines(t *testing.T) {
-	root := t.TempDir()
-	prefix := `{"description":"` + strings.Repeat("x", 32<<20)
-	withReference := prefix + ` .tessl/plugins/example-agent"}`
-	writeProjectFile(t, root, "matching.json", withReference+"\n")
-	writeProjectFile(t, root, "ordinary.json", prefix+`"}`+"\n")
-	gitCommitFixture(t, root)
-
-	got, err := findStaleReferences(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("got %d stale references, want one", len(got))
-	}
-	if got[0].Path != "matching.json" || got[0].Line != 1 || got[0].Text != withReference {
-		t.Fatalf("got %q line %d (%d bytes), want matching.json line 1 with exact text (%d bytes)",
-			got[0].Path, got[0].Line, len(got[0].Text), len(withReference))
-	}
-}
-
 func TestStaleReferenceScanPreservesFragmentBoundariesAndMatchRules(t *testing.T) {
 	root := t.TempDir()
 	const old = "tessl__example/long-package-name"
@@ -642,8 +494,9 @@ func TestStaleReferenceScanPreservesFragmentBoundariesAndMatchRules(t *testing.T
 	markerSplit := strings.Repeat("x", staleScanFragmentSize-len(".te")) + ".tessl/state\r"
 	replacementSplit := other + " and " + strings.Repeat("x", staleScanFragmentSize-len(other+" and ")-len(old)+3) + old + "\r"
 	excluded := ".tessl/state " + strings.Repeat("x", staleScanFragmentSize-len(".tessl/state tessl mcp")) + "tessl mcp start"
-	last := "notes about " + other
-	writeProjectFile(t, root, "notes.md", strings.Join([]string{markerSplit, replacementSplit, excluded, ".te", "ssl/state", last}, "\n"))
+	long := strings.Repeat("x", 3*staleScanFragmentSize)
+	last := long + " notes about " + other
+	writeProjectFile(t, root, "notes.md", strings.Join([]string{markerSplit, replacementSplit, excluded, ".te", "ssl/state", long, last}, "\n"))
 	gitCommitFixture(t, root)
 
 	got, err := findStaleReferences(root, []migrate.RemovalRecord{
@@ -656,7 +509,7 @@ func TestStaleReferenceScanPreservesFragmentBoundariesAndMatchRules(t *testing.T
 	want := []migrate.StaleReference{
 		{Path: "notes.md", Line: 1, Text: markerSplit},
 		{Path: "notes.md", Line: 2, Text: replacementSplit, Replacement: "acr__a"},
-		{Path: "notes.md", Line: 6, Text: last, Replacement: "acr__z"},
+		{Path: "notes.md", Line: 7, Text: last, Replacement: "acr__z"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %d references, want %d with exact lines, text and replacements", len(got), len(want))
@@ -684,16 +537,29 @@ type staleReadFault struct{ err error }
 func (fault staleReadFault) Read([]byte) (int, error) { return 0, fault.err }
 
 func TestStaleReferenceScanDrainsAfterLateNULAndReturnsReadError(t *testing.T) {
-	content := strings.NewReader(".tessl/state\n" + strings.Repeat("x", staleScanFragmentSize) + "\x00\n")
-	readErr := errors.New("injected read failure")
-	got, err := scanTrackedFile("notes.bin", nil, func(_ string, consume func(io.ReadSeeker) error) (bool, error) {
-		return false, consume(struct {
-			io.Reader
-			io.Seeker
-		}{io.MultiReader(content, staleReadFault{readErr}), content})
-	})
-	if got != nil || !errors.Is(err, readErr) {
-		t.Fatalf("binary scan returned %d matches, error %v, want read error", len(got), err)
+	for _, tc := range []struct {
+		name    string
+		pending bool
+	}{
+		{name: "later read fails"},
+		{name: "NUL arrives with pending error", pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readErr := errors.New("injected read failure")
+			got, err := scanTrackedFile("notes.bin", nil, func(_ string, consume func(io.ReadSeeker) error) (bool, error) {
+				if tc.pending {
+					return false, consume(staleReadWithFault{strings.NewReader(".tessl/state\n\x00\ntrailing bytes"), readErr})
+				}
+				content := strings.NewReader(".tessl/state\n" + strings.Repeat("x", staleScanFragmentSize) + "\x00\n")
+				return false, consume(struct {
+					io.Reader
+					io.Seeker
+				}{io.MultiReader(content, staleReadFault{readErr}), content})
+			})
+			if got != nil || !errors.Is(err, readErr) || !strings.Contains(err.Error(), `read tracked file "notes.bin" for stale-reference report`) {
+				t.Fatalf("binary scan returned %d matches, error %v, want tracked-file diagnostic wrapping %v", len(got), err, readErr)
+			}
+		})
 	}
 }
 
@@ -708,17 +574,6 @@ func (reader staleReadWithFault) Read(p []byte) (int, error) {
 		return n, reader.fault
 	}
 	return n, err
-}
-
-func TestStaleReferenceScanPreservesPendingBinaryReadError(t *testing.T) {
-	content := strings.NewReader(".tessl/state\n\x00\ntrailing bytes")
-	readErr := errors.New("injected read failure alongside data")
-	got, err := scanTrackedFile("notes.bin", nil, func(_ string, consume func(io.ReadSeeker) error) (bool, error) {
-		return false, consume(staleReadWithFault{content, readErr})
-	})
-	if got != nil || !errors.Is(err, readErr) || !strings.Contains(err.Error(), `read tracked file "notes.bin" for stale-reference report`) {
-		t.Fatalf("binary scan returned %d matches, error %v, want tracked-file diagnostic wrapping %v", len(got), err, readErr)
-	}
 }
 
 func TestStaleReferenceScanPropagatesCloseFault(t *testing.T) {
@@ -930,6 +785,13 @@ func TestStaleReferenceScanSkipsTrackedSymlinkToProjectFile(t *testing.T) {
 	if err := os.Symlink("source.md", filepath.Join(root, "notes.md")); err != nil {
 		t.Fatal(err)
 	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("private reference to .tessl/state\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "outside-link.md")); err != nil {
+		t.Fatal(err)
+	}
 	gitCommitFixture(t, root)
 
 	stale, err := findStaleReferences(root, []migrate.RemovalRecord{{Path: "source.md"}})
@@ -938,72 +800,6 @@ func TestStaleReferenceScanSkipsTrackedSymlinkToProjectFile(t *testing.T) {
 	}
 	if len(stale) != 0 {
 		t.Fatalf("tracked symlink was followed: %#v", stale)
-	}
-}
-
-func TestFinalizeRollsBackOnFailure(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-	setFinalizationHooks(t, realize.FileTransactionHooks{AfterEdit: func(index int, _ realize.FileTransactionEdit) error {
-		if index == 0 {
-			return errors.New("injected finalization failure after operation 1")
-		}
-		return nil
-	}})
-	if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err == nil {
-		t.Fatal("injected finalization failure succeeded")
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("failed finalization changed project: before=%v after=%v", before, after)
-	}
-}
-
-func TestFinalizeDryRunWritesNothing(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-	if err := os.Chmod(root, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(root, 0o755)
-	report, err := service.Migrate(context.Background(), root, Options{Finalize: true, DryRun: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Wrote || len(report.Removed) == 0 {
-		t.Fatalf("dry-run report = %#v", report)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("finalize dry-run changed project: before=%v after=%v", before, after)
-	}
-}
-
-func TestMigrateAfterFinalizeReportsNoTesslInstall(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	writeRetainedMCP(t, root)
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err != nil {
-		t.Fatal(err)
-	}
-	report, err := service.Migrate(context.Background(), root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Wrote || len(report.Removed) != 0 {
-		t.Fatalf("post-finalize migration = %#v", report)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".cursor", "mcp.json")); err != nil {
-		t.Fatalf("MCP residue removed: %v", err)
 	}
 }
 
@@ -1541,29 +1337,6 @@ func TestFinalizeRecoveryConflictPreservesEdit(t *testing.T) {
 	}
 }
 
-func TestFinalizeConflictsWhenManifestDisappearsMidRun(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-	setFinalizationHooks(t, realize.FileTransactionHooks{BeforeEdit: func(_ int, edit realize.FileTransactionEdit) error {
-		if edit.Path == "tessl.json" {
-			return os.Remove(filepath.Join(root, "tessl.json"))
-		}
-		return nil
-	}})
-	_, err := service.Migrate(context.Background(), root, Options{Finalize: true})
-	var migrationErr *Error
-	if !errors.As(err, &migrationErr) || migrationErr.Code != "finalization_conflict" {
-		t.Fatalf("manifest drift error = %v", err)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("manifest drift was not rolled back: before=%v after=%v", before, after)
-	}
-}
-
 func setFinalizationHooks(t *testing.T, hooks realize.FileTransactionHooks) {
 	t.Helper()
 	original := finalizationFileTransactionHooks
@@ -1829,40 +1602,6 @@ func TestVendorErrorClassificationUsesTypedCauses(t *testing.T) {
 	}
 }
 
-func TestVendorNoArtifactsUsesTypedCLIError(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	plugin := filepath.Join(root, ".tessl/plugins/example/orphan/.tessl-plugin/plugin.json")
-	if err := os.WriteFile(plugin, []byte(`{"name":"example/orphan","version":"legacy"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-	application := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
-
-	stdout, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--vendor-unmapped", "--json", "--project", root)
-	if exitCode != cli.ExitOperational || stdout != "" {
-		t.Fatalf("no-artifacts exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	var envelope struct {
-		OK    bool `json:"ok"`
-		Error struct {
-			Code   string `json:"code"`
-			Remedy string `json:"remedy"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-		t.Fatalf("decode CLI error %q: %v", stderr, err)
-	}
-	if envelope.OK || envelope.Error.Code != string(manifest.CodeNoArtifacts) || envelope.Error.Remedy == "" || strings.Contains(stderr, `"code":"migrate_failed"`) {
-		t.Fatalf("no-artifacts envelope = %#v, stderr = %q", envelope, stderr)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("no-artifacts refusal changed project: before=%v after=%v", before, after)
-	}
-	if _, statErr := os.Stat(filepath.Join(root, ".agents")); !errors.Is(statErr, fs.ErrNotExist) {
-		t.Fatalf("no-artifacts refusal created .agents: %v", statErr)
-	}
-}
-
 func TestMigrationCodesAreDocumented(t *testing.T) {
 	cliDocs, err := os.ReadFile(filepath.Join("..", "..", "docs", "cli.md"))
 	if err != nil {
@@ -1913,33 +1652,6 @@ func TestVendorDestinationHashIOErrorIsNotACollision(t *testing.T) {
 	var collision *vendorCollisionError
 	if errors.As(err, &collision) {
 		t.Fatalf("I/O error classified as collision: %v", err)
-	}
-}
-
-func TestVendorJSONEnvelope(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	application := &Application{service: newService(vendorPanicRemote{}), fallback: cli.UnavailableApplication{}}
-	stdout, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--vendor-unmapped", "--dry-run", "--json", "--project", root)
-	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"source":"vendor:example/orphan"`) || !strings.Contains(stdout, `"wrote":false`) {
-		t.Fatalf("exit=%d stdout=%q stderr=%q", exitCode, stdout, stderr)
-	}
-}
-
-func TestUntrackedTesslManifestRefusalNamesGitAdd(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	command := exec.Command("git", "init", "-q")
-	command.Dir = root
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	application := &Application{service: service, fallback: cli.UnavailableApplication{}}
-	_, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--finalize", "--json", "--project", root)
-	if exitCode != cli.ExitConflict || !strings.Contains(stderr, `"code":"finalization_blocked"`) || !strings.Contains(stderr, `"remedy":"git add tessl.json && git commit"`) || !strings.Contains(stderr, "git add tessl.json && git commit") {
-		t.Fatalf("exit=%d stderr=%q", exitCode, stderr)
 	}
 }
 

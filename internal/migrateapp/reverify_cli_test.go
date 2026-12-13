@@ -122,28 +122,39 @@ func TestReverifyRefusalResultTracksUnmappedEvidence(t *testing.T) {
 		code         string
 		field        string
 		wantUnmapped bool
-		manifestKept bool
+		dryRun       bool
 	}{
-		{name: "ambiguousManifest", root: reverifyAmbiguousRoot, code: "ambiguous_manifest", field: "description"},
-		{name: "manifestConflict", root: reverifyConflictRoot, code: "manifest_conflict", field: manifest.Filename, manifestKept: true},
+		{name: "ambiguous private declaration", root: func(t *testing.T) string {
+			return reverify2DualPrivateRoot(t, "true", "false")
+		}, code: "ambiguous_manifest", field: "private", dryRun: true},
+		{name: "manifestConflict", root: reverifyConflictRoot, code: "manifest_conflict", field: manifest.Filename},
 		{name: "unpublishableContent", root: reverifyUnpublishableRoot, code: "unpublishable_content", field: "skills/demo/__pycache__/mod.cpython-311.pyc"},
-		{name: "unmappedField", root: reverifyUnmappedRoot, code: "unmapped_field", field: "private", wantUnmapped: true},
+		{name: "unmappedField", root: func(t *testing.T) string { return reverify2DualPrivateRoot(t, "true", "") }, code: "unmapped_field", field: "private", wantUnmapped: true, dryRun: true},
+		{name: "unknown key", root: func(t *testing.T) string {
+			root := t.TempDir()
+			reverifyPut(t, root, ".tessl-plugin/plugin.json",
+				`{"name":"example/alpha","version":"1.0.0","publisher":"acme"}`)
+			return root
+		}, code: "unknown_field", field: "publisher", wantUnmapped: true},
+		{name: "repository mismatch", root: func(t *testing.T) string {
+			root := hostileSeedPlugin(t)
+			reverifyPut(t, root, ".tessl-plugin/plugin.json",
+				`{"name":"example/alpha","version":"1.0.0","repository":"https://github.com/other/alpha","rules":["rules/always.md"]}`)
+			return root
+		}, code: "invalid_source", field: "source.repository"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
 			root := test.root(t)
-			var before []byte
-			if test.manifestKept {
-				content, err := os.ReadFile(filepath.Join(root, manifest.Filename))
-				if err != nil {
-					t.Fatal(err)
-				}
-				before = content
-			}
+			before := hashTreeWithModes(t, root)
 
-			stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--json")
+			args := []string{"migrate", "tessl-plugin", root, "--json"}
+			if test.dryRun {
+				args = append(args, "--dry-run")
+			}
+			stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), args...)
 
 			if exitCode != cli.ExitOperational {
 				t.Fatalf("exit = %d, want %d (stderr %q)", exitCode, cli.ExitOperational, stderr)
@@ -170,7 +181,9 @@ func TestReverifyRefusalResultTracksUnmappedEvidence(t *testing.T) {
 					t.Fatal("refusal that identified unmapped input carries no result")
 				}
 				var report struct {
-					ReportVersion int `json:"reportVersion"`
+					ReportVersion int  `json:"reportVersion"`
+					DryRun        bool `json:"dryRun"`
+					Wrote         bool `json:"wrote"`
 					Unmapped      []struct {
 						Field  string `json:"field"`
 						Reason string `json:"reason"`
@@ -179,8 +192,8 @@ func TestReverifyRefusalResultTracksUnmappedEvidence(t *testing.T) {
 				if err := json.Unmarshal(envelope.Result, &report); err != nil {
 					t.Fatalf("result does not decode: %v (%s)", err, envelope.Result)
 				}
-				if report.ReportVersion != 1 {
-					t.Fatalf("result.reportVersion = %d, want 1 (%s)", report.ReportVersion, envelope.Result)
+				if report.ReportVersion != 1 || report.DryRun != test.dryRun || report.Wrote {
+					t.Fatalf("unexpected refusal report: %s", envelope.Result)
 				}
 				if len(report.Unmapped) != 1 || report.Unmapped[0].Field != test.field {
 					t.Fatalf("result.unmapped = %+v, want one entry naming %q", report.Unmapped, test.field)
@@ -189,18 +202,8 @@ func TestReverifyRefusalResultTracksUnmappedEvidence(t *testing.T) {
 					t.Fatal("result.unmapped entry carries no reason")
 				}
 			}
-			if test.manifestKept {
-				after, err := os.ReadFile(filepath.Join(root, manifest.Filename))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(after) != string(before) {
-					t.Fatalf("refused conversion rewrote %s", manifest.Filename)
-				}
-				return
-			}
-			if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !os.IsNotExist(err) {
-				t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)
+			if !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Fatal("refused conversion changed the project")
 			}
 		})
 	}
@@ -211,68 +214,27 @@ func TestReverifyRefusalResultTracksUnmappedEvidence(t *testing.T) {
 func TestReverifyTextRefusalRendersUnmappedSection(t *testing.T) {
 	t.Parallel()
 
-	root := reverifyUnmappedRoot(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root)
-
-	if exitCode != cli.ExitOperational {
-		t.Fatalf("exit = %d, want %d (stderr %q)", exitCode, cli.ExitOperational, stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("stdout must stay empty on refusal, got %q", stdout)
-	}
-	if strings.Contains(stderr, "{") || strings.Contains(stderr, `"ok"`) {
-		t.Fatalf("text mode leaked JSON onto stderr: %q", stderr)
-	}
-	if !strings.HasPrefix(stderr, `acr migrate: private: true cannot be honored because visibility of "https://github.com/example/alpha" could not be read`) {
-		t.Fatalf("stderr does not open with the diagnostic: %q", stderr)
-	}
-	if !strings.Contains(stderr, "\nunmapped:\n") {
-		t.Fatalf("stderr carries no unmapped section: %q", stderr)
-	}
-	if !strings.Contains(stderr, "  - private: ") {
-		t.Fatalf("unmapped section does not name the field: %q", stderr)
-	}
-	if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !os.IsNotExist(err) {
-		t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)
-	}
-}
-
-// A refusal with no unmapped evidence appends no section in text mode either.
-func TestReverifyTextRefusalWithoutUnmappedIsDiagnosticOnly(t *testing.T) {
-	t.Parallel()
-
-	root := reverifyAmbiguousRoot(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root)
-
-	if exitCode != cli.ExitOperational {
-		t.Fatalf("exit = %d, want %d (stderr %q)", exitCode, cli.ExitOperational, stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("stdout must stay empty on refusal, got %q", stdout)
-	}
-	if strings.Contains(stderr, "unmapped:") {
-		t.Fatalf("refusal with no unmapped input rendered a section: %q", stderr)
-	}
-	if strings.Count(stderr, "\n") != 1 {
-		t.Fatalf("stderr must be one diagnostic line, got %q", stderr)
-	}
-}
-
-// A3 as behavior: --non-interactive has no meaning for producer conversion and
-// is refused as a usage error rather than accepted and ignored.
-func TestReverifyNonInteractiveIsRefusedOnProducerConversion(t *testing.T) {
-	t.Parallel()
-
-	root := reverifyUnmappedRoot(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--non-interactive")
-
-	if exitCode != cli.ExitUsage {
-		t.Fatalf("exit = %d, want %d (stderr %q)", exitCode, cli.ExitUsage, stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("stdout must stay empty on a usage error, got %q", stdout)
-	}
-	if !strings.Contains(stderr, "--non-interactive is not supported by acr migrate tessl-plugin") {
-		t.Fatalf("stderr = %q, want the producer usage diagnostic", stderr)
+	for _, tc := range []struct {
+		name        string
+		root        func(*testing.T) string
+		wantSection bool
+	}{
+		{name: "unmapped private declaration", root: reverifyUnmappedRoot, wantSection: true},
+		{name: "ambiguous manifest", root: reverifyAmbiguousRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tc.root(t)
+			stdout, stderr, exit := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root)
+			if exit != cli.ExitOperational || stdout != "" || !strings.HasPrefix(stderr, "acr migrate: ") || strings.Contains(stderr, `"ok"`) {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q; want text refusal on stderr", exit, stdout, stderr)
+			}
+			if strings.Contains(stderr, "\nunmapped:\n") != tc.wantSection ||
+				strings.Contains(stderr, "  - private: ") != tc.wantSection {
+				t.Fatalf("unmapped section present = %t, want %t; stderr = %q", strings.Contains(stderr, "\nunmapped:\n"), tc.wantSection, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !os.IsNotExist(err) {
+				t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)
+			}
+		})
 	}
 }

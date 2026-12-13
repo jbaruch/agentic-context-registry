@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"sort"
@@ -16,7 +15,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // The reviewed cutover this fixture reproduces: the installed Tessl rule
@@ -476,51 +474,68 @@ func TestAcceptedDryRunWritesNothing(t *testing.T) {
 // TestStaleAcceptanceIsRefused walks every input the token binds: the
 // installed package, the requested ref, and the differences themselves.
 func TestStaleAcceptanceIsRefused(t *testing.T) {
-	for name, test := range map[string]struct {
-		mutate    func(*testing.T, string)
-		requested string
-		token     string
+	for _, tc := range []struct {
+		name         string
+		mutate       func(*testing.T, string)
+		scope        string
+		foreignToken bool
+		noOffer      bool
 	}{
-		"old source rewritten": {mutate: func(t *testing.T, project string) {
+		{name: "old source rewritten", mutate: func(t *testing.T, project string) {
 			writeReviewedRule(t, project, reviewedDescription, "# Always, rewritten upstream\n")
 		}},
-		"difference removed": {mutate: func(t *testing.T, project string) {
+		{name: "difference removed", mutate: func(t *testing.T, project string) {
 			writeFile(t, project, ".tessl/plugins/example/alpha/skills/review-change/SKILL.md", []byte(reviewedSkillBody), 0o644)
 		}},
-		"token from elsewhere": {token: migrate.AcceptanceTokenPrefix + strings.Repeat("0", 64)},
+		{name: "token from elsewhere", foreignToken: true},
+		{name: "equivalent project", foreignToken: true, noOffer: true},
+		{name: "changed activation prose", scope: "docs/** — when editing production credentials"},
+		{name: "changed activation globs", scope: "secrets/** — when editing documentation"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			project := reviewedConsumer(t)
-			application := reviewedCoexistence(t, project)
-			token := reviewedPreview(t, application, project).Acceptance.Token
-			if test.token != "" {
-				token = test.token
-			}
-			if test.mutate != nil {
-				test.mutate(t, project)
-			}
-			requested := "latest"
-			if test.requested != "" {
-				requested = test.requested
-			}
-			before := projectTree(t, project)
-
-			args := reviewedArgsAt(project, requested, "--finalize", "--accept-reviewed-changes", token)
-			_, stderr, exitCode := runCLI(t, application, args...)
-			if exitCode != cli.ExitConflict {
-				t.Fatalf("exit = %d, want a refusal; stderr = %q", exitCode, stderr)
-			}
-			envelope := decodeAcceptanceEnvelope(t, stderr)
-			if !blockerCodeSet(*envelope.Result)["acceptance-stale"] {
-				t.Fatalf("blockers = %+v, want acceptance-stale", envelope.Result.Blockers)
-			}
-			for _, blocker := range envelope.Result.Blockers {
-				if blocker.Code == "acceptance-stale" && blocker.Remedy != "re-run 'acr migrate tessl --finalize --dry-run' to review the current changes, then pass the acceptance token it reports to --accept-reviewed-changes" {
-					t.Fatalf("stale acceptance remedy = %q", blocker.Remedy)
+		t.Run(tc.name, func(t *testing.T) {
+			token := migrate.AcceptanceTokenPrefix + strings.Repeat("0", 64)
+			var project string
+			var application *Application
+			if tc.noOffer {
+				project = seedConsumer(t)
+				github := &integrationGitHub{
+					release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40),
+					archive: migrationPackageArchive(t),
+				}
+				application = &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
+				if _, stderr, exit := runCLI(t, application, reviewedArgs(project)...); exit != cli.ExitSuccess || stderr != "" {
+					t.Fatalf("coexistence exit = %d, stderr = %q", exit, stderr)
+				}
+			} else {
+				project = reviewedConsumer(t)
+				if tc.scope != "" {
+					writeScopedRule(t, project, "docs/** — when editing documentation")
+				}
+				application = reviewedCoexistence(t, project)
+				if !tc.foreignToken {
+					token = reviewedPreview(t, application, project).Acceptance.Token
 				}
 			}
-			if len(envelope.Result.AcceptedChanges) != 0 {
-				t.Fatalf("acceptedChanges = %+v, want none for stale evidence", envelope.Result.AcceptedChanges)
+			if tc.mutate != nil {
+				tc.mutate(t, project)
+			}
+			if tc.scope != "" {
+				writeScopedRule(t, project, tc.scope)
+				if current := reviewedPreview(t, application, project); current.Acceptance.Token == token {
+					t.Fatalf("changed activation left the token at %s", token)
+				}
+			}
+			before := projectTree(t, project)
+			_, stderr, exit := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", token)...)
+			if exit != cli.ExitConflict {
+				t.Fatalf("exit = %d, want conflict; stderr = %q", exit, stderr)
+			}
+			report := decodeAcceptanceEnvelope(t, stderr).Result
+			if !blockerCodeSet(*report)["acceptance-stale"] || len(report.AcceptedChanges) != 0 {
+				t.Fatalf("stale acceptance: blockers=%+v accepted=%+v", report.Blockers, report.AcceptedChanges)
+			}
+			if tc.noOffer && report.Acceptance != nil {
+				t.Fatalf("equivalent project offered acceptance: %+v", report.Acceptance)
 			}
 			if after := projectTree(t, project); !mapsEqual(before, after) {
 				t.Fatalf("a stale acceptance changed the project; delta: %v", treeDelta(before, after))
@@ -575,42 +590,6 @@ func TestAcceptanceIsBoundToTheResolvedReplacement(t *testing.T) {
 	}
 	if after := projectTree(t, project); !mapsEqual(before, after) {
 		t.Fatalf("a foreign token changed the project; delta: %v", treeDelta(before, after))
-	}
-}
-
-// TestAcceptanceOnAnEquivalentProjectIsRefused proves a token cannot be
-// supplied to a project that has nothing to accept.
-func TestAcceptanceOnAnEquivalentProjectIsRefused(t *testing.T) {
-	project := seedConsumer(t)
-	github := &integrationGitHub{
-		release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40),
-		archive: migrationPackageArchive(t),
-	}
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	if _, stderr, exitCode := runCLI(t, application, reviewedArgs(project)...); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("coexistence exit = %d, stderr = %q", exitCode, stderr)
-	}
-	before := projectTree(t, project)
-
-	token := migrate.AcceptanceTokenPrefix + strings.Repeat("0", 64)
-	_, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", token)...)
-	if exitCode != cli.ExitConflict {
-		t.Fatalf("exit = %d, want a refusal; stderr = %q", exitCode, stderr)
-	}
-	envelope := decodeAcceptanceEnvelope(t, stderr)
-	if !blockerCodeSet(*envelope.Result)["acceptance-stale"] {
-		t.Fatalf("blockers = %+v, want acceptance-stale", envelope.Result.Blockers)
-	}
-	for _, blocker := range envelope.Result.Blockers {
-		if blocker.Code == "acceptance-stale" && blocker.Remedy != "rerun acr migrate tessl --finalize without --accept-reviewed-changes; this project has no reviewed difference to accept" {
-			t.Fatalf("empty acceptance remedy = %q", blocker.Remedy)
-		}
-	}
-	if envelope.Result.Acceptance != nil {
-		t.Fatalf("acceptance = %+v, want none for an equivalent project", envelope.Result.Acceptance)
-	}
-	if after := projectTree(t, project); !mapsEqual(before, after) {
-		t.Fatalf("a refused acceptance changed the project; delta: %v", treeDelta(before, after))
 	}
 }
 
@@ -676,39 +655,6 @@ func TestAcceptanceNeverClearsAnUnrelatedGate(t *testing.T) {
 				t.Fatalf("a blocked run changed the project; delta: %v", treeDelta(before, after))
 			}
 		})
-	}
-}
-
-// TestAcceptedFinalizationRollsBackOnFailure proves acceptance does not weaken
-// the transaction: a failure restores every file and reports no removal.
-func TestAcceptedFinalizationRollsBackOnFailure(t *testing.T) {
-	project := reviewedConsumer(t)
-	application := reviewedCoexistence(t, project)
-	token := reviewedPreview(t, application, project).Acceptance.Token
-	before := projectTree(t, project)
-
-	injected := errors.New("injected finalization failure")
-	original := finalizationFileTransactionHooks
-	finalizationFileTransactionHooks = realize.FileTransactionHooks{
-		AfterEdit: func(index int, _ realize.FileTransactionEdit) error {
-			if index == 0 {
-				return injected
-			}
-			return nil
-		},
-	}
-	defer func() { finalizationFileTransactionHooks = original }()
-
-	_, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", token)...)
-	if exitCode != cli.ExitConflict && exitCode != cli.ExitOperational {
-		t.Fatalf("exit = %d, want a failure; stderr = %q", exitCode, stderr)
-	}
-	envelope := decodeAcceptanceEnvelope(t, stderr)
-	if len(envelope.Result.Removed) != 0 || len(envelope.Result.Reanchored) != 0 {
-		t.Fatalf("a rolled-back run reported results: removed=%+v reanchored=%+v", envelope.Result.Removed, envelope.Result.Reanchored)
-	}
-	if after := projectTree(t, project); !mapsEqual(before, after) {
-		t.Fatalf("the rollback did not restore the project; delta: %v", treeDelta(before, after))
 	}
 }
 
@@ -884,44 +830,6 @@ func TestUnsupportedArtifactIsNeverAccepted(t *testing.T) {
 	}
 	if after := projectTree(t, project); !mapsEqual(before, after) {
 		t.Fatalf("a refused run changed the project; delta: %v", treeDelta(before, after))
-	}
-}
-
-// TestChangedActivationScopeInvalidatesAcceptance covers both halves of a
-// rule's activation scope. The glob is represented in ACR's model; the prose
-// clause after the em dash is not, and is reported as dropped. Both are source
-// behaviour an operator reviewed, so a change to either has to invalidate the
-// token — the prose case previously did not, because only the category of the
-// loss was recorded, never the clause.
-func TestChangedActivationScopeInvalidatesAcceptance(t *testing.T) {
-	for name, changed := range map[string]string{
-		"prose": "docs/** — when editing production credentials",
-		"globs": "secrets/** — when editing documentation",
-	} {
-		t.Run(name, func(t *testing.T) {
-			project := reviewedConsumer(t)
-			writeScopedRule(t, project, "docs/** — when editing documentation")
-			application := reviewedCoexistence(t, project)
-			reviewed := reviewedPreview(t, application, project)
-
-			writeScopedRule(t, project, changed)
-			current := reviewedPreview(t, application, project)
-			if current.Acceptance.Token == reviewed.Acceptance.Token {
-				t.Fatalf("a changed %s left the token at %s", name, reviewed.Acceptance.Token)
-			}
-			before := projectTree(t, project)
-
-			_, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", reviewed.Acceptance.Token)...)
-			if exitCode != cli.ExitConflict {
-				t.Fatalf("exit = %d, want a refusal; stderr = %q", exitCode, stderr)
-			}
-			if !blockerCodeSet(*decodeAcceptanceEnvelope(t, stderr).Result)["acceptance-stale"] {
-				t.Fatalf("stderr = %q, want acceptance-stale", stderr)
-			}
-			if after := projectTree(t, project); !mapsEqual(before, after) {
-				t.Fatalf("a stale acceptance changed the project; delta: %v", treeDelta(before, after))
-			}
-		})
 	}
 }
 

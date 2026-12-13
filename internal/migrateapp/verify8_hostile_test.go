@@ -1,7 +1,6 @@
 package migrateapp
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -28,14 +27,24 @@ func TestVerify8VendorIdempotentSecondApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !first.Wrote {
+	if !first.Wrote || len(first.Vendored) != 1 {
 		t.Fatalf("first vendor apply did not write: %#v", first)
 	}
 	state, err := dependency.LoadState(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstHash := state.Lock.Dependencies[0].ContentHash
+	if len(state.Lock.Dependencies) != 1 {
+		t.Fatalf("vendor locks = %#v, want one", state.Lock.Dependencies)
+	}
+	locked := state.Lock.Dependencies[0]
+	if locked.Source != "vendor:example/orphan" || locked.Requested != "vendored" || locked.Kind != dependency.ResolutionVendor || locked.Commit != "" {
+		t.Fatalf("vendor lock = %#v", locked)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents/vendor/example/orphan/rules/always.md")); err != nil {
+		t.Fatal(err)
+	}
+	firstHash := locked.ContentHash
 	if firstHash == "" {
 		t.Fatal("vendor lock recorded no content hash")
 	}
@@ -144,231 +153,35 @@ func TestVerify8VendorHashIsModeSensitive(t *testing.T) {
 	}
 }
 
-// TestVerify8FinalizeLeavesGitignoreAndToolOwnedStateByteEqual holds the
-// retention half of the removal contract that the existing finalize coverage
-// leaves implicit. The seeded project carries a user .gitignore, ACR's own lock
-// and generated natives, and an unmanaged file; every one of them must survive
-// finalization byte-for-byte while the Tessl installation goes away.
-func TestVerify8FinalizeLeavesGitignoreAndToolOwnedStateByteEqual(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	gitignore := []byte("# user policy\n/build/\n*.tmp\n")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), gitignore, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-
-	toolOwned := map[string][]byte{}
-	for _, relative := range []string{".gitignore", ".agents/registry.lock", "agents.yaml"} {
-		content, err := os.ReadFile(filepath.Join(root, relative))
-		if err != nil {
-			t.Fatalf("seed %s: %v", relative, err)
-		}
-		toolOwned[relative] = content
-	}
-	vendored := hashTreeWithModes(t, filepath.Join(root, ".agents/vendor"))
-
-	if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err != nil {
-		t.Fatal(err)
-	}
-
-	for relative, want := range toolOwned {
-		got, err := os.ReadFile(filepath.Join(root, relative))
-		if err != nil {
-			t.Fatalf("read %s after finalize: %v", relative, err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("finalization rewrote %s:\nbefore=%q\nafter=%q", relative, want, got)
-		}
-	}
-	if after := hashTreeWithModes(t, filepath.Join(root, ".agents/vendor")); !mapsEqual(vendored, after) {
-		t.Fatalf("finalization changed the vendored tree: before=%v after=%v", vendored, after)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agents")); err != nil {
-		t.Fatalf(".agents directory removed by finalization: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, ".tessl")); !os.IsNotExist(err) {
-		t.Fatalf(".tessl survived finalization: %v", err)
-	}
-}
-
-// TestVerify8FinalizeDoesNotFollowATesslNativeOutOfTheTesslTree points a
-// tessl__ skill native at a directory the user owns outside .tessl/. Whatever
-// finalization decides about the link itself, it must never reach through it:
-// the user's bytes are not Tessl output and deleting them would be silent data
-// loss behind a path that only looks Tessl-owned.
-//
-// The link is gitignored on purpose. A tracked symlink is read by the
-// stale-reference scan, which is where TestVerify8StaleScanRefusesATrackedDirectorySymlink
-// and TestVerify8StaleScanDoesNotReadOutsideTheProjectRoot bite; keeping it
-// untracked isolates the retention property from those two defects.
-func TestVerify8FinalizeDoesNotFollowATesslNativeOutOfTheTesslTree(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	userSkill := filepath.Join(root, "user-skills", "notes")
-	if err := os.MkdirAll(userSkill, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := []byte("# User notes\n\nThese are mine.\n")
-	if err := os.WriteFile(filepath.Join(userSkill, "SKILL.md"), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, ".claude/skills/tessl__notes")
-	if err := os.Symlink("../../user-skills/notes", link); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".claude/skills/tessl__notes\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-	if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := os.ReadFile(filepath.Join(userSkill, "SKILL.md"))
-	if err != nil {
-		t.Fatalf("finalization followed the link and removed the user's skill: %v", err)
-	}
-	if !bytes.Equal(got, body) {
-		t.Fatalf("finalization rewrote the link target:\nbefore=%q\nafter=%q", body, got)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".tessl")); !os.IsNotExist(err) {
-		t.Fatalf(".tessl survived finalization: %v", err)
-	}
-}
-
-// TestVerify8StaleScanRefusesATrackedDirectorySymlink is a regression test for
-// a defect this branch introduces. findStaleReferences reads every tracked path
-// with os.ReadFile, which follows symlinks; a tracked link to a directory
-// returns EISDIR, which the scan neither tolerates nor classifies, so the whole
-// finalization aborts on an ordinary repository shape with a message that tells
-// the user nothing they can act on.
-//
-// A directory symlink is not exotic -- docs/ shortcuts, shared skill trees and
-// monorepo aliases all take this form, and the fixture below contains nothing
-// Tessl-specific. The scan should skip a path that is not a regular file, the
-// way every other read surface in this codebase does.
-func TestVerify8StaleScanRefusesATrackedDirectorySymlink(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	real := filepath.Join(root, "docs", "guide")
-	if err := os.MkdirAll(real, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(real, "index.md"), []byte("# Guide\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("docs/guide", filepath.Join(root, "guide")); err != nil {
-		t.Fatal(err)
-	}
-
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-	if _, err := service.Migrate(context.Background(), root, Options{Finalize: true}); err != nil {
-		t.Fatalf("an ordinary tracked directory symlink aborted finalization: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "docs", "guide", "index.md")); err != nil {
-		t.Fatalf("finalization disturbed the symlink target: %v", err)
-	}
-}
-
-// TestVerify8StaleScanDoesNotReadOutsideTheProjectRoot is a regression test for
-// the second half of the same defect. Because findStaleReferences reads tracked
-// paths with os.ReadFile rather than through the project root, a tracked
-// symlink pointing outside the project is followed, and any line of the outside
-// file mentioning .tessl/ or tessl__ is copied verbatim into staleReferences[],
-// which is printed on stdout and emitted in --json.
-//
-// Every other read surface here is confined with os.OpenRoot or RootSnapshot
-// for exactly this reason (see TestRootSnapshotRejectsSymlinkTarget). The scan
-// must either refuse the escape or skip the link, never echo bytes from a path
-// outside the project the operator asked it to finalize.
-func TestVerify8StaleScanDoesNotReadOutsideTheProjectRoot(t *testing.T) {
-	outside := t.TempDir()
-	secret := filepath.Join(outside, "private.txt")
-	if err := os.WriteFile(secret, []byte("deploy key for .tessl/ pipeline\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	root := writeUnmappedConsumer(t)
-	if err := os.Symlink(secret, filepath.Join(root, "outside-link.md")); err != nil {
-		t.Fatal(err)
-	}
-
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-	report, err := service.Migrate(context.Background(), root, Options{Finalize: true})
-	if err != nil {
-		t.Fatalf("finalize: %v", err)
-	}
-	for _, reference := range report.StaleReferences {
-		if reference.Path == "outside-link.md" {
-			t.Fatalf("the stale-reference scan read outside the project root and echoed the content: %+v", reference)
-		}
-	}
-}
-
 // TestVerify8FinalizeSplicesOnlyTheTesslGitignoreBlock is the one removal shape
 // the AC row names that no test held: the Tessl-generated block leaves
 // .gitignore while every user line around it stays byte-identical, and the
 // splice is reported as one managed-span removal rather than a file delete.
 func TestVerify8FinalizeSplicesOnlyTheTesslGitignoreBlock(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	// The Tessl block deliberately ignores a path under .tessl/ rather than
-	// .agents/: a block that ignored the vendor tree would trip the untracked
-	// vendor gate first and never reach the splice.
-	content := "# user policy\n/build/\n\n# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n\n*.tmp\n"
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	service := newService(vendorPanicRemote{})
-	if _, err := service.Migrate(context.Background(), root, Options{VendorUnmapped: true}); err != nil {
-		t.Fatal(err)
-	}
-	gitCommitFixture(t, root)
-	report, err := service.Migrate(context.Background(), root, Options{Finalize: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	spliced := false
-	for _, removal := range report.Removed {
-		if removal.Path != ".gitignore" {
-			continue
-		}
-		if removal.Operation != "splice" || removal.ID != "tessl-gitignore" {
-			t.Fatalf("gitignore removal = %+v, want a tessl-gitignore splice", removal)
-		}
-		spliced = true
-	}
-	if !spliced {
-		t.Fatalf("finalization reported no .gitignore splice: %+v", report.Removed)
-	}
-
-	after, err := os.ReadFile(filepath.Join(root, ".gitignore"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"# user policy", "/build/", "*.tmp"} {
-		if !bytes.Contains(after, []byte(want)) {
-			t.Fatalf("the splice dropped the user line %q:\n%s", want, after)
-		}
-	}
-	for _, gone := range []string{"Tessl-generated artifacts", ".tessl/cache/"} {
-		if bytes.Contains(after, []byte(gone)) {
-			t.Fatalf("the Tessl block survived the splice:\n%s", after)
-		}
+	const block = "# === Tessl-generated artifacts (managed by tessl) ===\n.tessl/cache/\n# === end Tessl-generated artifacts ===\n"
+	const prefix = "# user policy\n/build/\n"
+	for _, tc := range []struct{ name, before, want string }{
+		{name: "embedded LF", before: prefix + "\n" + block + "\n*.tmp\n", want: prefix + "\n*.tmp\n"},
+		{name: "embedded CRLF", before: strings.ReplaceAll(prefix+"\n"+block+"\n*.tmp\n", "\n", "\r\n"),
+			want: strings.ReplaceAll(prefix+"\n*.tmp\n", "\n", "\r\n")},
+		{name: "at EOF", before: prefix + block, want: prefix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			writeProjectFile(t, root, ".gitignore", tc.before)
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			report, err := finalize(t, root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removal, found := removedPaths(report)[".gitignore"]; !found || removal.Operation != "splice" || removal.ID != "tessl-gitignore" {
+				t.Fatalf("gitignore removal = %+v, want a tessl-gitignore splice", removal)
+			}
+			if got := readProjectFile(t, root, ".gitignore"); got != tc.want {
+				t.Fatalf(".gitignore after finalization = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

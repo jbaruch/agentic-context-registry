@@ -2,14 +2,12 @@ package migrateapp
 
 import (
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
 // reverify2DualPrivateRoot writes a dual-manifest package that differs from the
@@ -36,27 +34,6 @@ func reverify2PrivateField(declaration string) string {
 	return `,"private":` + declaration
 }
 
-// reverify2NoYAML fails if the run left any YAML behind, not only the manifest
-// filename: a refusal must write nothing at all.
-func reverify2NoYAML(t *testing.T, root string) {
-	t.Helper()
-	err := filepath.WalkDir(root, func(filename string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if extension := filepath.Ext(filename); extension == ".yaml" || extension == ".yml" {
-			t.Fatalf("refusal wrote YAML at %s", filename)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 type reverify2PartialReport struct {
 	ReportVersion int  `json:"reportVersion"`
 	DryRun        bool `json:"dryRun"`
@@ -66,115 +43,6 @@ type reverify2PartialReport struct {
 		Reason string `json:"reason"`
 	} `json:"unmapped"`
 	Ignored json.RawMessage `json:"ignored"`
-}
-
-// A private: true only one manifest declares is unmapped input, not a
-// disagreement — and the same holds when both declare it. The refusal reaches
-// the operator through the JSON envelope with its evidence and the dry-run flag
-// of the invocation that produced it.
-func TestReverify2OneSidedPrivateTrueRefusalCarriesEvidenceAndDryRun(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		plugin string
-		tile   string
-	}{
-		{name: "pluginDeclaresTileSilent", plugin: "true", tile: ""},
-		{name: "tileDeclaresPluginSilent", plugin: "", tile: "true"},
-		{name: "bothDeclareTrue", plugin: "true", tile: "true"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			root := reverify2DualPrivateRoot(t, test.plugin, test.tile)
-			stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"),
-				"migrate", "tessl-plugin", root, "--dry-run", "--json")
-
-			if exitCode != cli.ExitOperational {
-				t.Fatalf("exit = %d, want %d (stdout %q stderr %q)", exitCode, cli.ExitOperational, stdout, stderr)
-			}
-			if stdout != "" {
-				t.Fatalf("stdout = %q, want empty", stdout)
-			}
-			envelope := reverifyDecodeRefusal(t, stderr)
-			if envelope.OK || envelope.Command != "migrate" {
-				t.Fatalf("envelope = %+v", envelope)
-			}
-			if envelope.Error.Code != tesslplugin.CodeUnmappedField {
-				t.Fatalf("code = %q, want %q; one manifest's silence is not a disagreement (%s)",
-					envelope.Error.Code, tesslplugin.CodeUnmappedField, envelope.Error.Message)
-			}
-			if envelope.Error.Field != "private" {
-				t.Fatalf("field = %q, want private", envelope.Error.Field)
-			}
-			if envelope.Result == nil {
-				t.Fatal("refusal with unmapped input carries no result")
-			}
-
-			var report reverify2PartialReport
-			if err := json.Unmarshal(envelope.Result, &report); err != nil {
-				t.Fatal(err)
-			}
-			if report.ReportVersion != 1 {
-				t.Fatalf("reportVersion = %d, want 1", report.ReportVersion)
-			}
-			if !report.DryRun {
-				t.Fatal("result.dryRun = false, but the invocation passed --dry-run")
-			}
-			if report.Wrote {
-				t.Fatal("result.wrote = true on a refused conversion")
-			}
-			if len(report.Unmapped) != 1 || report.Unmapped[0].Field != "private" || report.Unmapped[0].Reason == "" {
-				t.Fatalf("result.unmapped = %+v, want one reasoned entry naming private", report.Unmapped)
-			}
-			if string(report.Ignored) != "[]" {
-				t.Fatalf("result.ignored = %s, want []", report.Ignored)
-			}
-			reverify2NoYAML(t, root)
-		})
-	}
-}
-
-// The narrowing must not remove the disagreement rule: both manifests declaring
-// private with different values is still ambiguous_manifest, and that refusal
-// carries no partial report because no conversion evidence exists.
-func TestReverify2BothDeclaredPrivateDisagreementIsAmbiguousWithoutResult(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		plugin string
-		tile   string
-	}{
-		{name: "pluginTrueTileFalse", plugin: "true", tile: "false"},
-		{name: "pluginFalseTileTrue", plugin: "false", tile: "true"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			root := reverify2DualPrivateRoot(t, test.plugin, test.tile)
-			stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"),
-				"migrate", "tessl-plugin", root, "--dry-run", "--json")
-
-			if exitCode != cli.ExitOperational {
-				t.Fatalf("exit = %d, want %d (stdout %q stderr %q)", exitCode, cli.ExitOperational, stdout, stderr)
-			}
-			if stdout != "" {
-				t.Fatalf("stdout = %q, want empty", stdout)
-			}
-			envelope := reverifyDecodeRefusal(t, stderr)
-			if envelope.Error.Code != tesslplugin.CodeAmbiguousManifest || envelope.Error.Field != "private" {
-				t.Fatalf("error = %+v, want ambiguous_manifest on private", envelope.Error)
-			}
-			if envelope.Result != nil {
-				t.Fatalf("result = %s, want absent; the refusal identified no unmapped input", envelope.Result)
-			}
-			reverify2NoYAML(t, root)
-		})
-	}
 }
 
 // ignored is an array in every JSON envelope the command emits. A consumer

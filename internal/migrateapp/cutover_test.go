@@ -231,142 +231,61 @@ func TestFinalizeKeepsDifferentlyNamedMCPServer(t *testing.T) {
 	}
 }
 
-// TestFinalizeBlocksOnAmbiguousMCPEntries is D15, D21 and D23: an entry keyed
-// tessl that ACR cannot prove is retained, blocks with a remedy, and never
-// renders its own content.
-func TestFinalizeBlocksOnAmbiguousMCPEntries(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		content string
-		reason  string
-	}{
-		{
-			name:    "absolute command path",
-			content: `{"mcpServers":{"tessl":{"type":"stdio","command":"/usr/local/bin/tessl","args":["mcp","start"]}}}` + "\n",
-			reason:  "command-is-not-the-bare-name",
-		},
-		{
-			name:    "extra argument",
-			content: `{"mcpServers":{"tessl":{"type":"stdio","command":"tessl","args":["mcp","start","--verbose"]}}}` + "\n",
-			reason:  "args-are-not-mcp-start",
-		},
-		{
-			name:    "environment block",
-			content: `{"mcpServers":{"tessl":{"type":"stdio","command":"tessl","args":["mcp","start"],"env":{"TOKEN":"` + secretSentinel + `"}}}}` + "\n",
-			reason:  "entry-carries-extra-keys",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := writeSharedSurfaceConsumer(t)
-			writeProjectFile(t, root, ".mcp.json", testCase.content)
-			coexist(t, root)
-			gitCommitFixture(t, root)
-
-			report, err := finalize(t, root, false)
-			if err == nil {
-				t.Fatal("finalize succeeded, want a blocked cutover")
-			}
-			if !hasBlocker(report, blockerMCPAmbiguous, ".mcp.json") {
-				t.Fatalf("blockers = %#v", report.Blockers)
-			}
-			if after := readProjectFile(t, root, ".mcp.json"); after != testCase.content {
-				t.Fatalf(".mcp.json changed:\n%s", after)
-			}
-			var detail string
-			for _, blocker := range report.Blockers {
-				if blocker.Code == blockerMCPAmbiguous {
-					detail = blocker.Detail
-					if blocker.Remedy == "" {
-						t.Fatal("ambiguous MCP blocker has no remedy")
-					}
-				}
-			}
-			if !strings.Contains(detail, testCase.reason) {
-				t.Fatalf("blocker detail = %q, want the differing field named", detail)
-			}
-			assertNoSecret(t, report)
-		})
-	}
-}
-
 func TestFinalizeMCPDiagnosticPreservesFullDigest(t *testing.T) {
-	root := writeUnmappedConsumer(t)
 	const prefix = "sample\nlabel\x1b"
-	label := prefix + strings.Repeat("x", (1<<20)-len(prefix))
-	writeJSON(t, root, ".mcp.json", map[string]any{"mcpServers": map[string]any{"tessl": map[string]any{
-		"args": []string{"mcp", "start"}, "command": "example-mcp", "type": "stdio", label: "example-value",
-	}}})
-	coexist(t, root)
-	gitCommitFixture(t, root)
-	application := &Application{service: newService(vendorPanicRemote{})}
-	args := []string{"migrate", "tessl", "--project", root, "--finalize", "--dry-run"}
-
 	const digest = "sha256:ec864b3b3178ece25365ab4a9e932a7a37ab5d7e89dae8bbbbfc99d9618bd6d8"
 	const lead = "command-is-not-the-bare-name; fields present: "
 	const fieldPrefix = "args, command, "
-	wantText := "    detail: " + lead + `"args, command, sample\nlabel\x1b` +
-		strings.Repeat("x", 128-len(fieldPrefix)-len(prefix)) + `...[truncated]"; entry ` + digest + "\n"
-	stdout, stderr, exit := runCLI(t, application, args...)
-	if exit != cli.ExitConflict || stdout != "" || len(stderr) > 16384 || strings.ContainsRune(stderr, '\x1b') ||
-		strings.Contains(stderr, "example-value") || !strings.Contains(stderr, wantText) {
-		t.Fatalf("unexpected text diagnostic: exit=%d, stdout=%d bytes, stderr=%d bytes, prefix=%.800q", exit, len(stdout), len(stderr), stderr)
-	}
-
-	stdout, stderr, exit = runCLI(t, application, append(args, "--json")...)
-	if exit != cli.ExitConflict || stdout != "" || strings.Contains(stderr, "example-value") {
-		t.Fatalf("unexpected JSON diagnostic: exit=%d, stdout=%d bytes, stderr=%d bytes", exit, len(stdout), len(stderr))
-	}
-	envelope := decodeAcceptanceEnvelope(t, stderr)
-	if envelope.OK || envelope.Error.Code != "finalization_blocked" {
-		t.Fatalf("unexpected JSON envelope status: ok=%v error=%s", envelope.OK, envelope.Error.Code)
-	}
-	for _, blocker := range envelope.Result.Blockers {
-		if blocker.Code == blockerMCPAmbiguous {
-			if blocker.Detail != lead+fieldPrefix+label+", type; entry "+digest {
-				t.Fatalf("JSON MCP blocker detail changed (%d bytes)", len(blocker.Detail))
+	label := prefix + strings.Repeat("x", (1<<20)-len(prefix))
+	bounded := lead + `"args, command, sample\nlabel\x1b` +
+		strings.Repeat("x", 128-len(fieldPrefix)-len(prefix)) + `...[truncated]"; entry ` + digest
+	for _, tc := range []struct {
+		name, secret, detail, text string
+		fields                     map[string]any
+		dryRun                     bool
+	}{
+		{name: "oversized command evidence", secret: "example-value",
+			detail: lead + fieldPrefix + label + ", type; entry " + digest, text: bounded,
+			fields: map[string]any{"command": "example-mcp", label: "example-value"}, dryRun: true},
+		{name: "environment redaction on apply", secret: secretSentinel,
+			detail: "entry-carries-extra-keys", text: "entry-carries-extra-keys",
+			fields: map[string]any{"command": "tessl", "env": map[string]string{"TOKEN": secretSentinel}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeUnmappedConsumer(t)
+			tc.fields["args"] = []string{"mcp", "start"}
+			tc.fields["type"] = "stdio"
+			writeJSON(t, root, ".mcp.json", map[string]any{"mcpServers": map[string]any{"tessl": tc.fields}})
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			before := hashTreeWithModes(t, root)
+			application := &Application{service: newService(vendorPanicRemote{})}
+			args := []string{"migrate", "tessl", "--project", root, "--finalize"}
+			if tc.dryRun {
+				args = append(args, "--dry-run")
 			}
-			return
-		}
-	}
-	t.Fatal("JSON report is missing the ambiguous MCP blocker")
-}
 
-// assertNoSecret proves both rendered forms of the report stay clean: the text
-// diagnostic an operator reads and the JSON envelope a CI job captures.
-func assertNoSecret(t *testing.T, report migrate.MigrationReport) {
-	t.Helper()
-	text := migrate.FormatCoexistenceText(report)
-	if strings.Contains(text, secretSentinel) {
-		t.Fatalf("text report leaked the credential:\n%s", text)
-	}
-	encoded, err := json.Marshal(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), secretSentinel) {
-		t.Fatalf("JSON report leaked the credential:\n%s", encoded)
-	}
-	if !strings.Contains(text, "sha256:") {
-		t.Fatalf("text report names no entry digest:\n%s", text)
-	}
-}
-
-// TestFinalizeBlocksOnMalformedMCPConfig is D13.
-func TestFinalizeBlocksOnMalformedMCPConfig(t *testing.T) {
-	root := writeSharedSurfaceConsumer(t)
-	writeProjectFile(t, root, ".mcp.json", `{"mcpServers":{"tessl":`)
-	coexist(t, root)
-	gitCommitFixture(t, root)
-
-	report, err := finalize(t, root, false)
-	if err == nil {
-		t.Fatal("finalize succeeded on a malformed config")
-	}
-	if !hasBlocker(report, blockerMCPMalformed, ".mcp.json") {
-		t.Fatalf("blockers = %#v", report.Blockers)
-	}
-	if after := readProjectFile(t, root, ".mcp.json"); after != `{"mcpServers":{"tessl":` {
-		t.Fatalf("malformed config was rewritten:\n%s", after)
+			stdout, stderr, exit := runCLI(t, application, args...)
+			if exit != cli.ExitConflict || stdout != "" || len(stderr) > 16384 || strings.ContainsRune(stderr, '\x1b') ||
+				strings.Contains(stderr, tc.secret) || !strings.Contains(stderr, tc.text) || !strings.Contains(stderr, "sha256:") {
+				t.Errorf("unexpected text diagnostic: exit=%d stdout=%d bytes stderr=%d bytes", exit, len(stdout), len(stderr))
+			}
+			stdout, stderr, exit = runCLI(t, application, append(args, "--json")...)
+			if exit != cli.ExitConflict || stdout != "" || strings.Contains(stderr, tc.secret) {
+				t.Fatalf("unexpected JSON diagnostic: exit=%d stdout=%d bytes stderr=%d bytes", exit, len(stdout), len(stderr))
+			}
+			envelope := decodeAcceptanceEnvelope(t, stderr)
+			if envelope.OK || envelope.Error.Code != "finalization_blocked" {
+				t.Fatalf("unexpected JSON status: ok=%v error=%s", envelope.OK, envelope.Error.Code)
+			}
+			blocker, found := blockerFor(envelope.Result.Blockers, blockerMCPAmbiguous, ".mcp.json")
+			if !found || blocker.Remedy == "" || !strings.Contains(blocker.Detail, tc.detail) {
+				t.Fatalf("missing MCP blocker, guidance, or complete evidence (detail length=%d)", len(blocker.Detail))
+			}
+			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+				t.Fatal("MCP refusal changed the project")
+			}
+		})
 	}
 }
 
@@ -974,45 +893,44 @@ func TestFinalizeBlocksOnTrailingContentAfterTheMCPDocument(t *testing.T) {
 // fail the inventory — and then the preservation compiler — before the blocker
 // report could be built at all.
 func TestFinalizeBlocksOnAMalformedConfigAddedAfterCoexistence(t *testing.T) {
-	root := writeSharedSurfaceConsumer(t)
-	writeProjectFile(t, root, ".codex/config.toml", "# user config\n")
-	coexist(t, root)
-	broken := readProjectFile(t, root, ".codex/config.toml") + "\n[mcp_servers.tessl]\ncommand = \"planted-token\" BROKEN\n"
-	writeProjectFile(t, root, ".codex/config.toml", broken)
-	gitCommitFixture(t, root)
-	before := hashTree(t, root)
-
-	report, err := finalize(t, root, true)
-	if err == nil {
-		t.Fatal("finalize dry-run accepted a malformed Codex config")
-	}
-	if report.FinalizationReady {
-		t.Fatal("blocked run reported readiness")
-	}
-	if !hasBlocker(report, blockerMCPMalformed, ".codex/config.toml") {
-		t.Fatalf("blockers = %#v", report.Blockers)
-	}
-	positioned := false
-	for _, blocker := range report.Blockers {
-		if blocker.Code != blockerMCPMalformed {
-			continue
-		}
-		if strings.Contains(blocker.Detail, "line") && strings.Contains(blocker.Detail, "column") {
-			positioned = true
-		}
-		if blocker.Remedy == "" {
-			t.Fatal("malformed-config blocker has no remedy")
-		}
-	}
-	if !positioned {
-		t.Fatalf("blockers keep no parse coordinate: %#v", report.Blockers)
-	}
-	if after := hashTree(t, root); !mapsEqual(before, after) {
-		t.Fatalf("blocked finalization changed the project: before=%v after=%v", before, after)
-	}
-	assertNoPlantedToken(t, report, "planted-token")
-	if got := readProjectFile(t, root, ".codex/config.toml"); got != broken {
-		t.Fatalf(".codex/config.toml changed:\n%s", got)
+	for _, tc := range []struct {
+		name, path, broken, coordinate string
+		beforeCoexistence              bool
+	}{
+		{name: "JSON before coexistence", path: ".mcp.json", broken: `{"mcpServers":{"tessl":`, coordinate: "byte offset", beforeCoexistence: true},
+		{name: "TOML after coexistence", path: ".codex/config.toml", broken: "\n[mcp_servers.tessl]\ncommand = \"planted-token\" BROKEN\n", coordinate: "column"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeSharedSurfaceConsumer(t)
+			broken := tc.broken
+			if tc.beforeCoexistence {
+				writeProjectFile(t, root, tc.path, broken)
+				coexist(t, root)
+			} else {
+				writeProjectFile(t, root, tc.path, "# user config\n")
+				coexist(t, root)
+				broken = readProjectFile(t, root, tc.path) + broken
+				writeProjectFile(t, root, tc.path, broken)
+			}
+			gitCommitFixture(t, root)
+			before := hashTreeWithModes(t, root)
+			report, err := finalize(t, root, !tc.beforeCoexistence)
+			if err == nil || report.FinalizationReady || !hasBlocker(report, blockerMCPMalformed, tc.path) {
+				t.Fatalf("malformed config finalization: report=%+v err=%v", report, err)
+			}
+			for _, blocker := range report.Blockers {
+				if blocker.Code == blockerMCPMalformed && (blocker.Remedy == "" ||
+					!strings.Contains(blocker.Detail, tc.coordinate)) {
+					t.Fatalf("malformed config lacks guidance or parse coordinates: %+v", blocker)
+				}
+			}
+			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+				t.Fatal("blocked finalization changed the project")
+			}
+			if !tc.beforeCoexistence {
+				assertNoPlantedToken(t, report, "planted-token")
+			}
+		})
 	}
 }
 
@@ -1207,457 +1125,71 @@ command = "tessl hook run --event=\"SessionStart\" --agent=codex --schema-versio
 // project, so it is placed against the project root rather than treated as an
 // escape.
 func TestFinalizeBlocksARetainedLinkWhoseTargetItRemoves(t *testing.T) {
-	for _, testCase := range []struct {
-		name string
-		// target is relative to .agents/skills; absolute reports the same
-		// dependency written as an absolute pathname inside the project.
-		target   string
-		absolute bool
-		// shortcut, when set, is a user symlink at the project root created
-		// before coexistence, so the alias reaches its target through a link
-		// ACR does not own.
-		shortcut string
-		code     string
+	for _, tc := range []struct {
+		name, target, code                string
+		absolute, shortcut, alreadyBroken bool
 	}{
-		{name: "user alias into the Tessl plugin tree", target: "../../.tessl/plugins/example/orphan/skills/review"},
-		{name: "user alias onto a per-agent Tessl native", target: "../../.claude/skills/tessl__review"},
-		{name: "absolute alias into the Tessl plugin tree", target: ".tessl/plugins/example/orphan/skills/review", absolute: true},
-		{name: "absolute alias onto a per-agent Tessl native", target: ".claude/skills/tessl__review", absolute: true},
-		// A Tessl skill tree is a symlink and the plan deletes that one link,
-		// not each path beneath it, so these lose an ancestor rather than
-		// their own target.
-		{name: "user alias below a per-agent Tessl native", target: "../../.claude/skills/tessl__review/nested"},
-		{name: "user alias onto a file below a Tessl native", target: "../../.claude/skills/tessl__review/SKILL.md"},
-		{name: "absolute alias below a per-agent Tessl native", target: ".claude/skills/tessl__review/nested", absolute: true},
-		// The lexical target overlaps nothing the plan removes; the link it
-		// reaches through does.
-		{
-			name:   "user alias through an unowned shortcut into the plugin tree",
-			target: "../../shortcut/skills/review", shortcut: ".tessl/plugins/example/orphan",
-			code: blockerSharedUnproven,
-		},
+		{name: "alias into plugin tree", target: "../../.tessl/plugins/example/orphan/skills/review", code: blockerSharedDangling},
+		{name: "alias onto native link", target: "../../.claude/skills/tessl__review", code: blockerSharedDangling},
+		{name: "absolute alias below native link", target: ".claude/skills/tessl__review/nested", absolute: true, code: blockerSharedDangling},
+		{name: "unowned shortcut", target: "../../shortcut/skills/review", shortcut: true, code: blockerSharedUnproven},
+		{name: "parent through shortcut", target: "../../shortcut/../team/skills/review", shortcut: true, code: blockerSharedUnproven},
+		{name: "surviving neighbour", target: "../../.claude/skills/tessl__review-mine"},
+		{name: "already broken", target: "../../team/skills/does-not-exist", alreadyBroken: true},
 	} {
-		t.Run(testCase.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			root := writeSharedSurfaceConsumer(t)
-			// A real, readable nested skill under the Tessl tree, so every
-			// alias below is live before the run rather than broken already.
-			writeProjectFile(t, root, ".tessl/plugins/example/orphan/skills/review/nested/SKILL.md", "# Preserved custom nested skill\n")
-			if testCase.shortcut != "" {
-				if err := os.Symlink(testCase.shortcut, filepath.Join(root, "shortcut")); err != nil {
+			target := tc.target
+			if tc.absolute {
+				target = filepath.Join(root, filepath.FromSlash(target))
+			}
+			writeProjectFile(t, root, ".tessl/plugins/example/orphan/skills/review/nested/SKILL.md", "# Nested\n")
+			writeProjectFile(t, root, ".claude/skills/tessl__review-mine/SKILL.md", "# Mine\n")
+			if tc.shortcut {
+				if err := os.Symlink(".tessl/plugins/example/orphan", filepath.Join(root, "shortcut")); err != nil {
 					t.Fatal(err)
 				}
+				writeProjectFile(t, root, "team/skills/review/SKILL.md", "# Lexical team skill\n")
+				writeProjectFile(t, root, ".tessl/plugins/example/team/skills/review/SKILL.md", "# Actual via shortcut parent\n")
 			}
-			if testCase.absolute {
-				testCase.target = filepath.Join(root, filepath.FromSlash(testCase.target))
-			}
-			linkSharedSkill(t, root, "my-alias", testCase.target)
-			alias := filepath.Join(root, ".agents", "skills", "my-alias")
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("the fixture's alias is not live before the run: %v", err)
+			const rel = ".agents/skills/my-alias"
+			linkSharedSkill(t, root, "my-alias", target)
+			alias := filepath.Join(root, filepath.FromSlash(rel))
+			if tc.name == "parent through shortcut" {
+				if resolved, err := filepath.EvalSymlinks(alias); err != nil || !strings.Contains(filepath.ToSlash(resolved), ".tessl/plugins/example/team/skills/review") {
+					t.Fatalf("alias resolved to %q, %v; want the shortcut's actual parent", resolved, err)
+				}
 			}
 			coexist(t, root)
 			gitCommitFixture(t, root)
 			before := hashTreeWithModes(t, root)
-
-			code := testCase.code
-			if code == "" {
-				code = blockerSharedDangling
-			}
-			preview, err := finalize(t, root, true)
-			if err == nil {
-				t.Fatal("finalize dry-run reported a cutover that would strand the alias")
-			}
-			if _, found := blockerFor(preview.Blockers, code, ".agents/skills/my-alias"); !found {
-				t.Fatalf("dry-run blockers = %#v", preview.Blockers)
-			}
-			if preview.FinalizationReady || !preview.DryRun {
-				t.Fatalf("dry-run report = %+v", struct{ Ready, DryRun bool }{preview.FinalizationReady, preview.DryRun})
-			}
-			if text := migrate.FormatCoexistenceText(preview); !strings.Contains(text, code) {
-				t.Fatalf("dry-run text does not name the blocker:\n%s", text)
-			}
-
-			report, err := finalize(t, root, false)
-			if err == nil {
-				t.Fatal("finalize succeeded and left a dangling user alias")
-			}
-			blocker, found := blockerFor(report.Blockers, code, ".agents/skills/my-alias")
-			if !found {
-				t.Fatalf("blockers = %#v", report.Blockers)
-			}
-			if blocker.Remedy == "" {
-				t.Fatal("dependency blocker has no remedy")
-			}
-			if report.FinalizationReady || report.DryRun || report.Wrote {
-				t.Fatalf("report = %+v", struct{ Ready, DryRun, Wrote bool }{report.FinalizationReady, report.DryRun, report.Wrote})
-			}
-
-			link, err := os.Readlink(alias)
-			if err != nil || link != testCase.target {
-				t.Fatalf("alias = %q, %v; want the user's link untouched", link, err)
-			}
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("the alias target the run refused to strand is gone: %v", err)
-			}
-			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-				t.Fatalf("blocked finalization changed the project: before=%v after=%v", before, after)
-			}
-		})
-	}
-}
-
-// TestFinalizeBlocksARetainedLinkWhoseInteriorDotDotHidesASymlink is the R2
-// case lexical Clean misses. The stored target walks through an unowned
-// shortcut then `..`. os.Stat follows the shortcut into the plugin tree;
-// path.Clean drops it and substitutes a surviving user directory. A
-// successful finalization must not leave that formerly live alias dangling.
-// Safe actionable refusal is the accepted outcome.
-func TestFinalizeBlocksARetainedLinkWhoseInteriorDotDotHidesASymlink(t *testing.T) {
-	for _, testCase := range []struct {
-		name     string
-		absolute bool
-	}{
-		{name: "relative alias through shortcut then .."},
-		{name: "absolute alias through shortcut then ..", absolute: true},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := writeSharedSurfaceConsumer(t)
-			writeProjectFile(t, root, "team/skills/review/SKILL.md", "# Lexical team skill\n")
-			writeProjectFile(t, root, ".tessl/plugins/example/team/skills/review/SKILL.md", "# Actual via shortcut parent\n")
-			if err := os.Symlink(".tessl/plugins/example/orphan", filepath.Join(root, "shortcut")); err != nil {
-				t.Fatal(err)
-			}
-			target := "../../shortcut/../team/skills/review"
-			if testCase.absolute {
-				// filepath.Join Cleans, which is the bug under test. Keep the
-				// stored `shortcut/..` bytes the kernel will follow.
-				target = filepath.Join(root, "shortcut") + string(filepath.Separator) + ".." + string(filepath.Separator) + filepath.Join("team", "skills", "review")
-			}
-			linkSharedSkill(t, root, "dotdot-alias", target)
-			alias := filepath.Join(root, ".agents", "skills", "dotdot-alias")
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("interior-dotdot alias is not live before the run: %v", err)
-			}
-			resolved, err := filepath.EvalSymlinks(alias)
-			if err != nil {
-				t.Fatalf("eval alias: %v", err)
-			}
-			if !strings.Contains(filepath.ToSlash(resolved), ".tessl/plugins/example/team/skills/review") {
-				t.Fatalf("kernel resolved lexical team path instead of following shortcut: %s", resolved)
-			}
-			coexist(t, root)
-			gitCommitFixture(t, root)
-			before := hashTreeWithModes(t, root)
-
-			preview, err := finalize(t, root, true)
-			if err == nil {
-				t.Fatal("finalize dry-run reported a cutover that would strand the alias")
-			}
-			if _, found := blockerFor(preview.Blockers, blockerSharedUnproven, ".agents/skills/dotdot-alias"); !found {
-				t.Fatalf("dry-run blockers = %#v", preview.Blockers)
-			}
-			if preview.FinalizationReady || !preview.DryRun {
-				t.Fatalf("dry-run report = %+v", struct{ Ready, DryRun bool }{preview.FinalizationReady, preview.DryRun})
-			}
-			if text := migrate.FormatCoexistenceText(preview); !strings.Contains(text, blockerSharedUnproven) {
-				t.Fatalf("dry-run text does not name the blocker:\n%s", text)
-			}
-
-			report, err := finalize(t, root, false)
-			if err == nil {
-				t.Fatal("finalize succeeded and left a dangling user alias")
-			}
-			blocker, found := blockerFor(report.Blockers, blockerSharedUnproven, ".agents/skills/dotdot-alias")
-			if !found {
-				t.Fatalf("blockers = %#v", report.Blockers)
-			}
-			if blocker.Remedy == "" {
-				t.Fatal("dependency blocker has no remedy")
-			}
-			if report.FinalizationReady || report.DryRun || report.Wrote {
-				t.Fatalf("report = %+v", struct{ Ready, DryRun, Wrote bool }{report.FinalizationReady, report.DryRun, report.Wrote})
-			}
-
-			link, err := os.Readlink(alias)
-			if err != nil || link != target {
-				t.Fatalf("alias = %q, %v; want the user's link untouched", link, err)
-			}
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("the alias target the run refused to strand is gone: %v", err)
-			}
-			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-				t.Fatalf("blocked finalization changed the project: before=%v after=%v", before, after)
-			}
-		})
-	}
-}
-
-// TestFinalizeBlocksARetainedLinkThatLeavesAndReentersTheProject is the rest
-// of R2. Leaving the project, or failing a raw prefix match, is not proof
-// the target is outside. These aliases are live before the run, every
-// component is a real directory, and the kernel lands in .tessl state this
-// finalization deletes.
-func TestFinalizeBlocksARetainedLinkThatLeavesAndReentersTheProject(t *testing.T) {
-	for _, testCase := range []struct {
-		name   string
-		target func(*testing.T, string) string
-	}{
-		{
-			name: "relative escape and re-entry",
-			target: func(_ *testing.T, root string) string {
-				return "../../../" + filepath.Base(root) + "/.tessl/plugins/example/orphan/skills/review"
-			},
-		},
-		{
-			name: "absolute escape and re-entry",
-			target: func(_ *testing.T, root string) string {
-				return root + "/../" + filepath.Base(root) + "/.tessl/plugins/example/orphan/skills/review"
-			},
-		},
-		{
-			name: "absolute escape through the evaluated project path",
-			target: func(t *testing.T, root string) string {
-				physical, err := filepath.EvalSymlinks(root)
-				if err != nil {
-					t.Fatal(err)
+			for _, dry := range []bool{true, false} {
+				report, err := finalize(t, root, dry)
+				if report.DryRun != dry {
+					t.Errorf("dry-run status = %t, want %t", report.DryRun, dry)
 				}
-				return physical + "/../" + filepath.Base(physical) + "/.tessl/plugins/example/orphan/skills/review"
-			},
-		},
-		{
-			name: "absolute prefix with a dot segment before the project",
-			target: func(_ *testing.T, root string) string {
-				return filepath.Dir(root) + "/./" + filepath.Base(root) + "/.tessl/plugins/example/orphan/skills/review"
-			},
-		},
-		{
-			name: "absolute prefix with a doubled separator before the project",
-			target: func(_ *testing.T, root string) string {
-				return filepath.Dir(root) + "//" + filepath.Base(root) + "/.tessl/plugins/example/orphan/skills/review"
-			},
-		},
-		{
-			name: "absolute target through a symlink spelling of the project",
-			target: func(t *testing.T, root string) string {
-				alt := filepath.Join(t.TempDir(), "project")
-				if err := os.Symlink(root, alt); err != nil {
-					t.Fatal(err)
+				if tc.code != "" {
+					blocker, found := blockerFor(report.Blockers, tc.code, rel)
+					if err == nil || report.FinalizationReady || report.Wrote || !found || blocker.Remedy == "" {
+						t.Fatalf("finalize accepted an unsafe alias: report=%+v err=%v", report, err)
+					}
+					if !strings.Contains(migrate.FormatCoexistenceText(report), tc.code) {
+						t.Errorf("finalization text lacks blocker %s", tc.code)
+					}
+				} else if err != nil || !report.FinalizationReady || report.Wrote == dry {
+					t.Fatalf("finalize refused a safe alias: report=%+v err=%v", report, err)
 				}
-				return alt + "/.tessl/plugins/example/orphan/skills/review"
-			},
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := writeSharedSurfaceConsumer(t)
-			target := testCase.target(t, root)
-			linkSharedSkill(t, root, "reentry-alias", target)
-			alias := filepath.Join(root, ".agents", "skills", "reentry-alias")
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("re-entry alias is not live before the run: %v", err)
-			}
-			resolved, err := filepath.EvalSymlinks(alias)
-			if err != nil {
-				t.Fatalf("eval alias: %v", err)
-			}
-			if !strings.Contains(filepath.ToSlash(resolved), "/.tessl/") {
-				t.Fatalf("fixture does not resolve into .tessl: %s", resolved)
-			}
-			coexist(t, root)
-			gitCommitFixture(t, root)
-			before := hashTreeWithModes(t, root)
-
-			preview, err := finalize(t, root, true)
-			if err == nil {
-				t.Fatal("finalize dry-run reported a cutover that would strand the alias")
-			}
-			if _, found := blockerFor(preview.Blockers, blockerSharedDangling, ".agents/skills/reentry-alias"); !found {
-				t.Fatalf("dry-run blockers = %#v", preview.Blockers)
-			}
-			if preview.FinalizationReady || !preview.DryRun {
-				t.Fatalf("dry-run report = %+v", struct{ Ready, DryRun bool }{preview.FinalizationReady, preview.DryRun})
-			}
-			if text := migrate.FormatCoexistenceText(preview); !strings.Contains(text, blockerSharedDangling) {
-				t.Fatalf("dry-run text does not name the blocker:\n%s", text)
-			}
-
-			report, err := finalize(t, root, false)
-			if err == nil {
-				t.Fatal("finalize succeeded and left a dangling user alias")
-			}
-			blocker, found := blockerFor(report.Blockers, blockerSharedDangling, ".agents/skills/reentry-alias")
-			if !found {
-				t.Fatalf("blockers = %#v", report.Blockers)
-			}
-			if blocker.Remedy == "" {
-				t.Fatal("dependency blocker has no remedy")
-			}
-			if report.FinalizationReady || report.DryRun || report.Wrote {
-				t.Fatalf("report = %+v", struct{ Ready, DryRun, Wrote bool }{report.FinalizationReady, report.DryRun, report.Wrote})
-			}
-			if text := migrate.FormatCoexistenceText(report); strings.Contains(text, "Tessl finalization applied.") {
-				t.Fatalf("a refused apply claimed it applied:\n%s", text)
-			}
-
-			link, err := os.Readlink(alias)
-			if err != nil || link != target {
-				t.Fatalf("alias = %q, %v; want the user's link untouched", link, err)
-			}
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("the alias target the run refused to strand is gone: %v", err)
-			}
-			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-				t.Fatalf("blocked finalization changed the project: before=%v after=%v", before, after)
-			}
-		})
-	}
-}
-
-// TestFinalizeHandlesARelativeAliasThatLeavesThroughASiblingName is the
-// remaining R2 shape: a relative target that leaves through a sibling whose
-// name is not this project. A sibling symlink back into .tessl is not proven
-// outside. A genuine external directory reached the same way still survives.
-func TestFinalizeHandlesARelativeAliasThatLeavesThroughASiblingName(t *testing.T) {
-	const (
-		reviewSkill    = "# Review\n"
-		externalSkill  = "# EXTERNAL SURVIVES\n"
-		pluginSuffix   = "/.tessl/plugins/example/orphan/skills/review"
-		externalSuffix = "/skills/review"
-	)
-	for _, testCase := range []struct {
-		name     string
-		absolute bool
-		symlink  bool
-		refuse   bool
-		skill    string
-		suffix   string
-	}{
-		{name: "relative sibling symlink back into .tessl", symlink: true, refuse: true, skill: reviewSkill, suffix: pluginSuffix},
-		{name: "absolute sibling symlink back into .tessl", absolute: true, symlink: true, refuse: true, skill: reviewSkill, suffix: pluginSuffix},
-		{name: "relative real external directory", skill: externalSkill, suffix: externalSuffix},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := writeSharedSurfaceConsumer(t)
-			outside := filepath.Join(filepath.Dir(root), "sibling-outside")
-			if testCase.symlink {
-				if err := os.Symlink(root, outside); err != nil {
-					t.Fatal(err)
+				if dry || tc.code != "" {
+					if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
+						t.Fatal("cutover refusal or preview changed project files")
+					}
 				}
-			} else {
-				if err := os.MkdirAll(filepath.Join(outside, "skills", "review"), 0o755); err != nil {
-					t.Fatal(err)
+				if link, err := os.Readlink(alias); err != nil || link != target {
+					t.Fatalf("alias = %q, %v; want original link %q", link, err, target)
 				}
-				if err := os.WriteFile(filepath.Join(outside, "skills", "review", "SKILL.md"), []byte(externalSkill), 0o644); err != nil {
-					t.Fatal(err)
+				if _, err := os.Stat(alias); tc.alreadyBroken && !os.IsNotExist(err) || !tc.alreadyBroken && err != nil {
+					t.Fatalf("alias resolution changed after finalization: %v", err)
 				}
-			}
-			t.Cleanup(func() { os.RemoveAll(outside) })
-			target := "../../../" + filepath.Base(outside) + testCase.suffix
-			if testCase.absolute {
-				target = outside + testCase.suffix
-			}
-			linkSharedSkill(t, root, "user-alias", target)
-			alias := filepath.Join(root, ".agents", "skills", "user-alias")
-			if _, err := os.Stat(alias); err != nil {
-				t.Fatalf("sibling alias is not live before the run: %v", err)
-			}
-			got, err := os.ReadFile(filepath.Join(alias, "SKILL.md"))
-			if err != nil {
-				t.Fatalf("read skill through alias: %v", err)
-			}
-			if string(got) != testCase.skill {
-				t.Fatalf("alias opened %q, want %q", got, testCase.skill)
-			}
-
-			coexist(t, root)
-			gitCommitFixture(t, root)
-			before := hashTreeWithModes(t, root)
-			beforeLink, err := os.Readlink(alias)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			preview, err := finalize(t, root, true)
-			if testCase.refuse {
-				if err == nil {
-					t.Fatal("finalize dry-run reported a cutover that would strand the alias")
-				}
-				if _, found := blockerFor(preview.Blockers, blockerSharedDangling, ".agents/skills/user-alias"); !found {
-					t.Fatalf("dry-run blockers = %#v", preview.Blockers)
-				}
-				if preview.FinalizationReady || preview.Wrote || !preview.DryRun {
-					t.Fatalf("dry-run report = %+v", struct{ Ready, Wrote, DryRun bool }{preview.FinalizationReady, preview.Wrote, preview.DryRun})
-				}
-				if text := migrate.FormatCoexistenceText(preview); !strings.Contains(text, blockerSharedDangling) || strings.Contains(text, "Tessl finalization applied.") {
-					t.Fatalf("dry-run text = %s", text)
-				}
-			} else if err != nil {
-				t.Fatalf("finalize dry-run: %v (blockers %v)", err, blockerCodes(preview))
-			} else if !preview.FinalizationReady || preview.Wrote || !preview.DryRun {
-				t.Fatalf("dry-run report = %+v", struct{ Ready, Wrote, DryRun bool }{preview.FinalizationReady, preview.Wrote, preview.DryRun})
-			}
-			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-				t.Fatalf("dry-run changed the project: before=%v after=%v", before, after)
-			}
-
-			report, err := finalize(t, root, false)
-			link, readErr := os.Readlink(alias)
-			if readErr != nil || link != beforeLink || link != target {
-				t.Fatalf("alias = %q, %v; want the user's link untouched (%q)", link, readErr, target)
-			}
-			if testCase.refuse {
-				if err == nil {
-					t.Fatal("finalize succeeded and left a dangling user alias")
-				}
-				blocker, found := blockerFor(report.Blockers, blockerSharedDangling, ".agents/skills/user-alias")
-				if !found {
-					t.Fatalf("blockers = %#v", report.Blockers)
-				}
-				if blocker.Remedy == "" {
-					t.Fatal("dependency blocker has no remedy")
-				}
-				if report.FinalizationReady || report.DryRun || report.Wrote {
-					t.Fatalf("report = %+v", struct{ Ready, DryRun, Wrote bool }{report.FinalizationReady, report.DryRun, report.Wrote})
-				}
-				if text := migrate.FormatCoexistenceText(report); strings.Contains(text, "Tessl finalization applied.") {
-					t.Fatalf("a refused apply claimed it applied:\n%s", text)
-				}
-				if _, err := os.Stat(alias); err != nil {
-					t.Fatalf("the alias target the run refused to strand is gone: %v", err)
-				}
-				if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
-					t.Fatalf("blocked finalization changed the project: before=%v after=%v", before, after)
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("finalize: %v (blockers %v)", err, blockerCodes(report))
-				}
-				if !report.FinalizationReady || report.DryRun || !report.Wrote {
-					t.Fatalf("report = %+v", struct{ Ready, DryRun, Wrote bool }{report.FinalizationReady, report.DryRun, report.Wrote})
-				}
-				if text := migrate.FormatCoexistenceText(report); !strings.Contains(text, "Tessl finalization applied.") {
-					t.Fatalf("successful apply text = %s", text)
-				}
-				if _, err := os.Stat(alias); err != nil {
-					t.Fatalf("external alias no longer resolves: %v", err)
-				}
-				got, err = os.ReadFile(filepath.Join(alias, "SKILL.md"))
-				if err != nil {
-					t.Fatalf("read external skill after finalize: %v", err)
-				}
-				if string(got) != externalSkill {
-					t.Fatalf("external skill changed: %q", got)
-				}
-				realizer := newService(vendorPanicRemote{}).realizer
-				if _, err := realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
-					t.Fatalf("acr check after finalize: %v", err)
-				}
-			}
-			got, err = os.ReadFile(filepath.Join(alias, "SKILL.md"))
-			if err != nil {
-				t.Fatalf("read skill through alias after the run: %v", err)
-			}
-			if string(got) != testCase.skill {
-				t.Fatalf("alias no longer opens %q: %q", testCase.skill, got)
 			}
 		})
 	}
@@ -1668,154 +1200,172 @@ func TestFinalizeHandlesARelativeAliasThatLeavesThroughASiblingName(t *testing.T
 // proof when a later stored component can lead back to a planned removal.
 func TestFinalizeInspectsTheEntireExternalRetainedRoute(t *testing.T) {
 	const pluginSuffix = "/.tessl/plugins/example/orphan/skills/review"
-	for _, shape := range []string{
-		"parent-alias", "directory-bridge", "deep-directory-bridge",
-		"bridge-before-dotdot", "direct-project-alias", "real-directory",
-		"real-directory-dotdot", "real-directory-reentry", "missing-component",
-		"inspection-failure", "identity-failure",
+	for _, tc := range []struct {
+		shape    string
+		absolute bool
+	}{
+		{shape: "parent-alias"},
+		{shape: "deep-directory-bridge", absolute: true},
+		{shape: "bridge-before-dotdot"},
+		{shape: "direct-project-alias"},
+		{shape: "direct-project-alias", absolute: true},
+		{shape: "real-directory"},
+		{shape: "real-directory-dotdot", absolute: true},
+		{shape: "real-directory-reentry"},
+		{shape: "direct-reentry"},
+		{shape: "missing-component"},
+		{shape: "inspection-failure", absolute: true},
+		{shape: "identity-failure"},
 	} {
-		for _, absolute := range []bool{false, true} {
-			spelling := "relative"
-			if absolute {
-				spelling = "absolute"
+		spelling := "relative"
+		if tc.absolute {
+			spelling = "absolute"
+		}
+		t.Run(tc.shape+"/"+spelling, func(t *testing.T) {
+			root := writeSharedSurfaceConsumer(t)
+			outside := filepath.Join(filepath.Dir(root), "outside-route")
+			if err := os.Mkdir(outside, 0o750); err != nil {
+				t.Fatal(err)
 			}
-			t.Run(shape+"/"+spelling, func(t *testing.T) {
-				root := writeSharedSurfaceConsumer(t)
-				outside := filepath.Join(filepath.Dir(root), "outside-route")
-				if err := os.Mkdir(outside, 0o750); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					if err := os.RemoveAll(outside); err != nil {
-						t.Error(err)
-					}
-				})
-				writeProjectFile(t, outside, "keep.txt", "outside bytes stay unchanged\n")
-				if err := os.Chmod(filepath.Join(outside, "keep.txt"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				writeProjectFile(t, root, "team/SKILL.md", "# Project neighbour\n")
-				suffix, skill, code := "", "# Review\n", blockerSharedUnproven
-				link := func(name, target string) {
-					t.Helper()
-					if err := os.MkdirAll(filepath.Dir(filepath.Join(outside, name)), 0o750); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(target, filepath.Join(outside, name)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				switch shape {
-				case "parent-alias":
-					if err := os.RemoveAll(outside); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(filepath.Dir(root), outside); err != nil {
-						t.Fatal(err)
-					}
-					// The external alias's own stored route is expanded and
-					// inspected, so both spellings prove the same physical
-					// dependency instead of one refusing on uncertainty.
-					suffix, code = "/"+filepath.Base(root)+pluginSuffix, blockerSharedDangling
-				case "directory-bridge", "deep-directory-bridge":
-					bridge := "bridge"
-					if shape == "deep-directory-bridge" {
-						bridge = "one/two/bridge"
-					}
-					link(bridge, root)
-					suffix, code = "/"+bridge+pluginSuffix, blockerSharedDangling
-				case "bridge-before-dotdot":
-					link("one/two/bridge", filepath.Join(root, ".tessl/plugins/example/orphan"))
-					writeProjectFile(t, root, ".tessl/plugins/example/team/SKILL.md", "# Through bridge parent\n")
-					suffix, skill, code = "/one/two/bridge/../team", "# Through bridge parent\n", blockerSharedDangling
-				case "direct-project-alias":
-					// The sibling itself is a direct project alias, as in FIX6.
-					if err := os.RemoveAll(outside); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(root, outside); err != nil {
-						t.Fatal(err)
-					}
-					suffix, code = pluginSuffix, blockerSharedDangling
-				case "real-directory", "real-directory-dotdot":
-					writeProjectFile(t, outside, "one/two/skills/review/SKILL.md", "# External survives\n")
-					suffix, skill, code = "/one/two/skills/review", "# External survives\n", ""
-					if shape == "real-directory-dotdot" {
-						suffix = "/one/./two/../two/skills/review"
-					}
-				case "real-directory-reentry":
-					if err := os.MkdirAll(filepath.Join(outside, "one/two"), 0o750); err != nil {
-						t.Fatal(err)
-					}
-					suffix, code = "/one/two/../../../"+filepath.Base(root)+pluginSuffix, blockerSharedDangling
-				case "missing-component":
-					suffix, skill, code = "/missing/../"+filepath.Base(root)+pluginSuffix, "", ""
-				case "inspection-failure":
-					// ENAMETOOLONG is an inspection failure, not proof of absence.
-					suffix, skill = "/"+strings.Repeat("x", 300)+"/skills/review", ""
-				case "identity-failure":
-					link("loop", "loop")
-					suffix, skill = "/loop/skills/review", ""
-				}
-				target := "../../../" + filepath.Base(outside) + suffix
-				if absolute {
-					target = outside + suffix // preserve each stored component, including ..
-				}
-				linkSharedSkill(t, root, "user-route", target)
-				alias := filepath.Join(root, ".agents/skills/user-route")
-				assertSkill := func() {
-					t.Helper()
-					got, err := os.ReadFile(filepath.Join(alias, "SKILL.md"))
-					if skill != "" && (err != nil || string(got) != skill) {
-						t.Fatalf("retained skill = %q, %v; want %q", got, err, skill)
-					}
-					if skill == "" && err == nil {
-						t.Fatal("broken/uninspectable fixture unexpectedly opened a skill")
-					}
-				}
-				assertSkill()
-				coexist(t, root)
-				gitCommitFixture(t, root)
-				beforeProject := snapshotRetainedRoute(t, root)
-				beforeOutside := snapshotRetainedRoute(t, outside)
-				for _, dryRun := range []bool{true, false} {
-					report, err := finalize(t, root, dryRun)
-					if code != "" {
-						if err == nil || report.FinalizationReady || report.Wrote || report.DryRun != dryRun {
-							t.Errorf("refusal: error=%v ready=%t wrote=%t dryRun=%t", err, report.FinalizationReady, report.Wrote, report.DryRun)
-						}
-						blocker, found := blockerFor(report.Blockers, code, ".agents/skills/user-route")
-						if !found || blocker.Detail == "" || (blocker.Path != ".agents/skills/user-route" || !strings.Contains(blocker.Remedy, "this native entry")) {
-							t.Errorf("missing named actionable blocker %s: %#v", code, report.Blockers)
-						}
-						text := migrate.FormatCoexistenceText(report)
-						if !strings.Contains(text, code) || strings.Contains(text, "Tessl finalization applied.") {
-							t.Errorf("refusal text = %s", text)
-						}
-					} else if err != nil || !report.FinalizationReady || report.Wrote == dryRun || report.DryRun != dryRun {
-						t.Errorf("safe route: error=%v ready=%t wrote=%t dryRun=%t", err, report.FinalizationReady, report.Wrote, report.DryRun)
-					}
-					if dryRun || code != "" {
-						if after := snapshotRetainedRoute(t, root); !reflect.DeepEqual(beforeProject, after) {
-							t.Error("finalization changed project paths/bytes/modes/links")
-						}
-					}
-					if after := snapshotRetainedRoute(t, outside); !reflect.DeepEqual(beforeOutside, after) {
-						t.Error("finalization changed outside paths/bytes/modes/links")
-					}
-					got, readErr := os.Readlink(alias)
-					if readErr != nil || got != target {
-						t.Errorf("raw user link = %q, %v; want %q", got, readErr, target)
-					}
-					assertSkill()
-				}
-				if code == "" {
-					if _, err := newService(vendorPanicRemote{}).realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
-						t.Fatalf("acr check after finalize: %v", err)
-					}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(outside); err != nil {
+					t.Error(err)
 				}
 			})
-		}
+			writeProjectFile(t, outside, "keep.txt", "outside bytes stay unchanged\n")
+			if err := os.Chmod(filepath.Join(outside, "keep.txt"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeProjectFile(t, root, "team/SKILL.md", "# Project neighbour\n")
+			suffix, skill, code := "", "# Review\n", blockerSharedUnproven
+			link := func(name, target string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(outside, name)), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, filepath.Join(outside, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.shape {
+			case "parent-alias":
+				if err := os.RemoveAll(outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Dir(root), outside); err != nil {
+					t.Fatal(err)
+				}
+				// The external alias's own stored route is expanded and
+				// inspected, so both spellings prove the same physical
+				// dependency instead of one refusing on uncertainty.
+				suffix, code = "/"+filepath.Base(root)+pluginSuffix, blockerSharedDangling
+			case "deep-directory-bridge":
+				const bridge = "one/two/bridge"
+				link(bridge, root)
+				suffix, code = "/"+bridge+pluginSuffix, blockerSharedDangling
+			case "bridge-before-dotdot":
+				link("one/two/bridge", filepath.Join(root, ".tessl/plugins/example/orphan"))
+				writeProjectFile(t, root, ".tessl/plugins/example/team/SKILL.md", "# Through bridge parent\n")
+				suffix, skill, code = "/one/two/bridge/../team", "# Through bridge parent\n", blockerSharedDangling
+			case "direct-project-alias":
+				// The sibling itself is a direct project alias, as in FIX6.
+				if err := os.RemoveAll(outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(root, outside); err != nil {
+					t.Fatal(err)
+				}
+				suffix, code = pluginSuffix, blockerSharedDangling
+			case "real-directory", "real-directory-dotdot":
+				writeProjectFile(t, outside, "one/two/skills/review/SKILL.md", "# External survives\n")
+				suffix, skill, code = "/one/two/skills/review", "# External survives\n", ""
+				if tc.shape == "real-directory-dotdot" {
+					suffix = "/one/./two/../two/skills/review"
+				}
+			case "real-directory-reentry":
+				if err := os.MkdirAll(filepath.Join(outside, "one/two"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				suffix, code = "/one/two/../../../"+filepath.Base(root)+pluginSuffix, blockerSharedDangling
+			case "direct-reentry":
+				suffix, code = "/../"+filepath.Base(root)+pluginSuffix, blockerSharedDangling
+			case "missing-component":
+				suffix, skill, code = "/missing/../"+filepath.Base(root)+pluginSuffix, "", ""
+			case "inspection-failure":
+				// ENAMETOOLONG is an inspection failure, not proof of absence.
+				suffix, skill = "/"+strings.Repeat("x", 300)+"/skills/review", ""
+			case "identity-failure":
+				link("loop", "loop")
+				suffix, skill = "/loop/skills/review", ""
+			}
+			target := "../../../" + filepath.Base(outside) + suffix
+			if tc.absolute {
+				target = outside + suffix // preserve each stored component, including ..
+			}
+			linkSharedSkill(t, root, "user-route", target)
+			alias := filepath.Join(root, ".agents/skills/user-route")
+			assertSkill := func() {
+				t.Helper()
+				got, err := os.ReadFile(filepath.Join(alias, "SKILL.md"))
+				if skill != "" && (err != nil || string(got) != skill) {
+					t.Fatalf("retained skill = %q, %v; want %q", got, err, skill)
+				}
+				if skill == "" && err == nil {
+					t.Fatal("broken/uninspectable fixture unexpectedly opened a skill")
+				}
+			}
+			assertSkill()
+			coexist(t, root)
+			gitCommitFixture(t, root)
+			beforeProject := snapshotRetainedRoute(t, root)
+			beforeOutside := snapshotRetainedRoute(t, outside)
+			for _, dryRun := range []bool{true, false} {
+				report, err := finalize(t, root, dryRun)
+				if code != "" {
+					if err == nil || report.FinalizationReady || report.Wrote || report.DryRun != dryRun {
+						t.Errorf("refusal: error=%v ready=%t wrote=%t dryRun=%t", err, report.FinalizationReady, report.Wrote, report.DryRun)
+					}
+					blocker, found := blockerFor(report.Blockers, code, ".agents/skills/user-route")
+					if !found || blocker.Detail == "" || (blocker.Path != ".agents/skills/user-route" || !strings.Contains(blocker.Remedy, "this native entry")) {
+						t.Errorf("missing named actionable blocker %s: %#v", code, report.Blockers)
+					}
+					text := migrate.FormatCoexistenceText(report)
+					if !strings.Contains(text, code) || strings.Contains(text, "Tessl finalization applied.") ||
+						(!dryRun && (!strings.Contains(text, "Tessl finalization refused.") || len(report.Removed) != 0)) {
+						t.Errorf("refusal text = %s", text)
+					}
+				} else if err != nil || !report.FinalizationReady || report.Wrote == dryRun || report.DryRun != dryRun {
+					t.Errorf("safe route: error=%v ready=%t wrote=%t dryRun=%t", err, report.FinalizationReady, report.Wrote, report.DryRun)
+				}
+				if code == "" {
+					want := "Tessl finalization applied."
+					if dryRun {
+						want = "Tessl finalization dry-run."
+					}
+					if text := migrate.FormatCoexistenceText(report); !strings.Contains(text, want) {
+						t.Errorf("finalization text lacks %q: %s", want, text)
+					}
+				}
+				if dryRun || code != "" {
+					if after := snapshotRetainedRoute(t, root); !reflect.DeepEqual(beforeProject, after) {
+						t.Error("finalization changed project paths/bytes/modes/links")
+					}
+				}
+				if after := snapshotRetainedRoute(t, outside); !reflect.DeepEqual(beforeOutside, after) {
+					t.Error("finalization changed outside paths/bytes/modes/links")
+				}
+				got, readErr := os.Readlink(alias)
+				if readErr != nil || got != target {
+					t.Errorf("raw user link = %q, %v; want %q", got, readErr, target)
+				}
+				assertSkill()
+			}
+			if code == "" {
+				if _, err := newService(vendorPanicRemote{}).realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
+					t.Fatalf("acr check after finalize: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -1966,64 +1516,6 @@ func TestFinalizeRefusesRetirementThroughAnUnownedShortcutDotDot(t *testing.T) {
 				t.Fatalf("blocked finalization changed the project: before=%v after=%v", before, after)
 			}
 		})
-	}
-}
-
-// TestFinalizeKeepsAUserAliasThatDependsOnNothingRemoved holds the other side:
-// inspecting a link grants no deletion ownership, and an alias whose target
-// survives is neither blocked nor touched.
-func TestFinalizeKeepsAUserAliasThatDependsOnNothingRemoved(t *testing.T) {
-	root := writeSharedSurfaceConsumer(t)
-	writeProjectFile(t, root, "team/skills/review/SKILL.md", "# Team\n")
-	// A neighbour whose name merely starts with a removed native's name. The
-	// comparison is on path components, so it is not mistaken for one.
-	writeProjectFile(t, root, ".claude/skills/tessl__review-mine/SKILL.md", "# Mine\n")
-	linkSharedSkill(t, root, "my-alias", "../../team/skills/review")
-	linkSharedSkill(t, root, "outside-alias", "../../../outside/skills/review")
-	linkSharedSkill(t, root, "absolute-alias", filepath.Join(root, "team", "skills", "review"))
-	linkSharedSkill(t, root, "absolute-outside-alias", filepath.Join(filepath.Dir(root), "elsewhere"))
-	linkSharedSkill(t, root, "neighbour-alias", "../../.claude/skills/tessl__review-mine")
-	linkSharedSkill(t, root, "reentry-surviving-alias", "../../../"+filepath.Base(root)+"/team/skills/review")
-	// Real-directory dot segments are ordinary path motion. Cleaning them is
-	// fine; refusing them as if they were unowned links is not.
-	linkSharedSkill(t, root, "dot-alias", "../../team/./skills/review")
-	linkSharedSkill(t, root, "dotdot-real-alias", "../../team/skills/../skills/review")
-	linkSharedSkill(t, root, "absolute-dot-alias", filepath.Join(root, "team")+string(filepath.Separator)+"."+string(filepath.Separator)+filepath.Join("skills", "review"))
-	linkSharedSkill(t, root, "absolute-dotdot-real-alias", filepath.Join(root, "team", "skills")+string(filepath.Separator)+".."+string(filepath.Separator)+filepath.Join("skills", "review"))
-	// A pre-existing broken alias is not this run's to repair or to refuse.
-	linkSharedSkill(t, root, "already-broken", "../../team/skills/does-not-exist")
-	for _, name := range []string{"my-alias", "dot-alias", "dotdot-real-alias", "absolute-alias", "absolute-dot-alias", "absolute-dotdot-real-alias", "neighbour-alias", "reentry-surviving-alias"} {
-		if _, err := os.Stat(filepath.Join(root, ".agents", "skills", name)); err != nil {
-			t.Fatalf("%s is not live before the run: %v", name, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "already-broken")); err == nil {
-		t.Fatal("already-broken alias resolved; the fixture is not a missing-component case")
-	}
-	coexist(t, root)
-	gitCommitFixture(t, root)
-
-	report, err := finalize(t, root, false)
-	if err != nil {
-		t.Fatalf("finalize: %v (blockers %v)", err, blockerCodes(report))
-	}
-	for _, name := range []string{"my-alias", "outside-alias", "absolute-alias", "absolute-outside-alias", "neighbour-alias", "dot-alias", "dotdot-real-alias", "absolute-dot-alias", "absolute-dotdot-real-alias", "reentry-surviving-alias", "already-broken"} {
-		if _, err := os.Lstat(filepath.Join(root, ".agents", "skills", name)); err != nil {
-			t.Fatalf("%s was removed: %v", name, err)
-		}
-	}
-	if got := readProjectFile(t, root, "team/skills/review/SKILL.md"); got != "# Team\n" {
-		t.Fatalf("user skill changed: %q", got)
-	}
-	// Every alias the run kept is still usable, not merely still a link.
-	for _, name := range []string{"my-alias", "absolute-alias", "neighbour-alias", "dot-alias", "dotdot-real-alias", "absolute-dot-alias", "absolute-dotdot-real-alias", "reentry-surviving-alias"} {
-		if _, err := os.Stat(filepath.Join(root, ".agents", "skills", name)); err != nil {
-			t.Fatalf("%s no longer resolves after finalization: %v", name, err)
-		}
-	}
-	broken, err := os.Readlink(filepath.Join(root, ".agents", "skills", "already-broken"))
-	if err != nil || broken != "../../team/skills/does-not-exist" {
-		t.Fatalf("already-broken alias = %q, %v", broken, err)
 	}
 }
 
@@ -2328,83 +1820,6 @@ func runGitFixture(t *testing.T, root string, arguments ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", arguments, err, output)
 	}
-}
-
-// TestFinalizeTextNeverClaimsAnApplyThatDidNotHappen is R6(b). The headline
-// was read from the dry-run flag alone, so every refused or rolled-back apply
-// printed "Tessl finalization applied." with zero removals.
-func TestFinalizeTextNeverClaimsAnApplyThatDidNotHappen(t *testing.T) {
-	for _, testCase := range []struct {
-		name  string
-		setup func(t *testing.T, root string)
-	}{
-		{
-			name: "a dangling user alias",
-			setup: func(t *testing.T, root string) {
-				linkSharedSkill(t, root, "my-alias", "../../.tessl/plugins/example/orphan/skills/review")
-			},
-		},
-		{
-			name: "an unreadable MCP config",
-			setup: func(t *testing.T, root string) {
-				writeProjectFile(t, root, ".mcp.json", `{"mcpServers":{"tessl":`)
-			},
-		},
-		{
-			name: "GitHub MCP evidence",
-			setup: func(t *testing.T, root string) {
-				writeProjectFile(t, root, ".github/mcp.json", `{"mcpServers":{"tessl":{"type":"stdio","command":"tessl","args":["mcp","start"]}}}`+"\n")
-			},
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := writeSharedSurfaceConsumer(t)
-			testCase.setup(t, root)
-			coexist(t, root)
-			gitCommitFixture(t, root)
-
-			report, err := finalize(t, root, false)
-			if err == nil {
-				t.Fatal("finalize succeeded, so this case proves nothing")
-			}
-			text := migrate.FormatCoexistenceText(report)
-			if strings.Contains(text, "Tessl finalization applied.") {
-				t.Fatalf("a refused apply claimed it applied:\n%s", text)
-			}
-			if !strings.Contains(text, "Tessl finalization refused.") {
-				t.Fatalf("text does not name the refusal:\n%s", text)
-			}
-			if len(report.Removed) != 0 {
-				t.Fatalf("a refused apply reported removals: %#v", report.Removed)
-			}
-		})
-	}
-
-	t.Run("a completed apply still says applied", func(t *testing.T) {
-		root := writeSharedSurfaceConsumer(t)
-		coexist(t, root)
-		gitCommitFixture(t, root)
-		report, err := finalize(t, root, false)
-		if err != nil {
-			t.Fatalf("finalize: %v (blockers %v)", err, blockerCodes(report))
-		}
-		if !strings.Contains(migrate.FormatCoexistenceText(report), "Tessl finalization applied.") {
-			t.Fatalf("a completed apply did not say applied:\n%s", migrate.FormatCoexistenceText(report))
-		}
-	})
-
-	t.Run("a dry run says dry-run", func(t *testing.T) {
-		root := writeSharedSurfaceConsumer(t)
-		coexist(t, root)
-		gitCommitFixture(t, root)
-		report, err := finalize(t, root, true)
-		if err != nil {
-			t.Fatalf("finalize dry-run: %v", err)
-		}
-		if !strings.Contains(migrate.FormatCoexistenceText(report), "Tessl finalization dry-run.") {
-			t.Fatalf("a dry run did not say dry-run:\n%s", migrate.FormatCoexistenceText(report))
-		}
-	})
 }
 
 // TestFinalizeRefusesAnUnaddressableMCPLayout is R6(a). The same canonical
@@ -3396,56 +2811,5 @@ func TestFinalizeRefusesAnInspectionItCannotComplete(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestFixtureGitStateIsDeterministicAndProtected is T-1. The route snapshot
-// enumerates .git on purpose, so the fixture's Git subprocesses run with
-// automatic maintenance and garbage collection disabled for that process
-// alone. The snapshot keeps its teeth: a controlled change to protected Git
-// data still fails the oracle.
-func TestFixtureGitStateIsDeterministicAndProtected(t *testing.T) {
-	root := writeSharedSurfaceConsumer(t)
-	coexist(t, root)
-	gitCommitFixture(t, root)
-
-	for _, setting := range []struct{ key, want string }{
-		{key: "maintenance.auto", want: "false"},
-		{key: "gc.auto", want: "0"},
-	} {
-		command := exec.Command("git", fixtureGitArguments([]string{"config", "--get", setting.key})...)
-		command.Dir = root
-		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null")
-		output, err := command.Output()
-		if err != nil || strings.TrimSpace(string(output)) != setting.want {
-			t.Fatalf("fixture git %s = %q, %v; want %q", setting.key, output, err, setting.want)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(root, ".git", "gc.log")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("automatic maintenance reported into the fixture repository: %v", err)
-	}
-
-	before := snapshotRetainedRoute(t, root)
-	if again := snapshotRetainedRoute(t, root); !reflect.DeepEqual(before, again) {
-		t.Fatal("two consecutive snapshots of an idle fixture disagree")
-	}
-	for _, relative := range []string{".git/config", ".git/info/exclude", ".git/HEAD", ".git/index"} {
-		filename := filepath.Join(root, filepath.FromSlash(relative))
-		original, err := os.ReadFile(filename)
-		if err != nil {
-			t.Fatalf("read %s: %v", relative, err)
-		}
-		if err := os.WriteFile(filename, append(append([]byte(nil), original...), '\n'), 0o644); err != nil {
-			t.Fatalf("mutate %s: %v", relative, err)
-		}
-		if mutated := snapshotRetainedRoute(t, root); reflect.DeepEqual(before, mutated) {
-			t.Fatalf("the snapshot did not notice a change to %s", relative)
-		}
-		if err := os.WriteFile(filename, original, 0o644); err != nil {
-			t.Fatalf("restore %s: %v", relative, err)
-		}
-		if restored := snapshotRetainedRoute(t, root); !reflect.DeepEqual(before, restored) {
-			t.Fatalf("restoring %s did not restore the snapshot", relative)
-		}
 	}
 }

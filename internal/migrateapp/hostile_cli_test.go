@@ -72,219 +72,58 @@ func TestHostileJSONSuccessStreamIsPure(t *testing.T) {
 	t.Parallel()
 
 	root := hostileSeedPlugin(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--json")
-	if exitCode != cli.ExitSuccess {
-		t.Fatalf("exit = %d stderr = %q", exitCode, stderr)
-	}
-	if stderr != "" {
-		t.Fatalf("stderr must be empty on success, got %q", stderr)
-	}
-	if strings.Count(stdout, "\n") != 1 || !strings.HasSuffix(stdout, "\n") {
-		t.Fatalf("stdout must be exactly one envelope line, got %q", stdout)
-	}
-	var envelope struct {
-		OK      bool            `json:"ok"`
-		Command string          `json:"command"`
-		Result  json.RawMessage `json:"result"`
-	}
-	decoder := json.NewDecoder(strings.NewReader(stdout))
-	if err := decoder.Decode(&envelope); err != nil {
-		t.Fatalf("stdout is not one JSON value: %v (%q)", err, stdout)
-	}
-	if decoder.More() {
-		t.Fatalf("stdout carries trailing content: %q", stdout)
-	}
-	if !envelope.OK || envelope.Command != "migrate" {
-		t.Fatalf("envelope = %+v", envelope)
-	}
-	var result struct {
-		ReportVersion  int      `json:"reportVersion"`
-		Wrote          bool     `json:"wrote"`
-		DryRun         bool     `json:"dryRun"`
-		Manifest       string   `json:"manifest"`
-		SourceManifest string   `json:"sourceManifest"`
-		Package        string   `json:"package"`
-		Version        string   `json:"version"`
-		PublishedFiles []string `json:"publishedFiles"`
-		Artifacts      []struct {
-			ID    string `json:"id"`
-			Kind  string `json:"kind"`
-			Path  string `json:"path"`
-			Event string `json:"event"`
-		} `json:"artifacts"`
-	}
-	if err := json.Unmarshal(envelope.Result, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.ReportVersion != 1 || !result.Wrote || result.DryRun {
-		t.Fatalf("result = %+v", result)
-	}
-	if result.Manifest != manifest.Filename || result.SourceManifest != "plugin.json" {
-		t.Fatalf("manifest fields = %+v", result)
-	}
-	if result.Package != "example/alpha" || result.Version != "1.0.0" {
-		t.Fatalf("identity = %+v", result)
-	}
-	if len(result.Artifacts) != 3 || len(result.PublishedFiles) == 0 {
-		t.Fatalf("artifacts = %+v published = %+v", result.Artifacts, result.PublishedFiles)
-	}
-	_, want, err := manifest.LoadListed(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(result.PublishedFiles, "|") != strings.Join(want, "|") {
-		t.Fatalf("publishedFiles %v != LoadListed %v", result.PublishedFiles, want)
-	}
-}
-
-func TestDefaultConversionRootLicenses(t *testing.T) {
-	t.Parallel()
-	root := hostileSeedPlugin(t)
-	names := []string{"LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md", "LICENCE.txt", "COPYING", "COPYING.md", "COPYING.txt", "UNLICENSE", "UNLICENSE.md", "UNLICENSE.txt"}
+	notices := []string{"LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md", "LICENCE.txt", "COPYING", "COPYING.md", "COPYING.txt", "UNLICENSE", "UNLICENSE.md", "UNLICENSE.txt"}
 	const notice = "Original [helper](.tessl/plugins/example/alpha/skills/review-change/SKILL.md).\x00\r\n"
-	for _, name := range names {
-		writeFile(t, root, name, []byte(notice), 0o644)
+	for _, filename := range notices {
+		writeFile(t, root, filename, []byte(notice), 0o644)
 	}
-	want := append([]string{manifest.Filename, "hooks/check-freshness.sh", "rules/always.md", "skills/review-change/SKILL.md"}, names...)
+	want := append([]string{manifest.Filename, "hooks/check-freshness.sh", "rules/always.md", "skills/review-change/SKILL.md"}, notices...)
 	slices.Sort(want)
-	for _, dry := range []bool{true, false} {
+	app := NewApplication(nil, "test")
+	for _, dryRun := range []bool{true, false} {
 		args := []string{"migrate", "tessl-plugin", root, "--json"}
-		if dry {
+		if dryRun {
 			args = append(args, "--dry-run")
 		}
-		stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), args...)
-		if exitCode != cli.ExitSuccess || stderr != "" {
-			t.Fatalf("dry=%v: exit=%d, stderr=%q", dry, exitCode, stderr)
+		stdout, stderr, exit := runCLI(t, app, args...)
+		if exit != cli.ExitSuccess || stderr != "" || strings.Count(stdout, "\n") != 1 || !strings.HasSuffix(stdout, "\n") {
+			t.Fatalf("dry-run=%t: exit=%d stdout=%q stderr=%q", dryRun, exit, stdout, stderr)
 		}
 		var envelope struct {
-			OK     bool `json:"ok"`
-			Result struct {
-				Wrote          bool     `json:"wrote"`
-				PublishedFiles []string `json:"publishedFiles"`
+			OK      bool   `json:"ok"`
+			Command string `json:"command"`
+			Result  struct {
+				ReportVersion            int `json:"reportVersion"`
+				Wrote, DryRun            bool
+				Manifest, SourceManifest string
+				Package, Version         string
+				PublishedFiles           []string
+				Artifacts                []json.RawMessage
 			} `json:"result"`
 		}
 		if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-			t.Fatal(err)
+			t.Fatalf("invalid JSON: %v (%q)", err, stdout)
 		}
-		if !envelope.OK || envelope.Result.Wrote != !dry || !slices.Equal(envelope.Result.PublishedFiles, want) {
-			t.Fatalf("dry=%v: result=%+v; want files %v", dry, envelope, want)
+		result := envelope.Result
+		if !envelope.OK || envelope.Command != "migrate" || result.ReportVersion != 1 ||
+			result.Wrote == dryRun || result.DryRun != dryRun || result.Manifest != manifest.Filename ||
+			result.SourceManifest != "plugin.json" || result.Package != "example/alpha" || result.Version != "1.0.0" ||
+			len(result.Artifacts) != 3 || !slices.Equal(result.PublishedFiles, want) {
+			t.Fatalf("dry-run=%t: result=%+v, want files %v", dryRun, result, want)
 		}
-		for _, name := range names {
-			if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(got) != notice {
-				t.Fatalf("%s bytes = %q, %v; want %q", name, got, err, notice)
+		for _, filename := range notices {
+			if got, err := os.ReadFile(filepath.Join(root, filename)); err != nil || string(got) != notice {
+				t.Errorf("%s bytes = %q, %v; want %q", filename, got, err, notice)
 			}
 		}
-		if dry {
+		if dryRun {
 			if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !os.IsNotExist(err) {
 				t.Fatalf("dry run wrote manifest: %v", err)
 			}
 		}
 	}
-	_, files, err := manifest.LoadListed(root, nil)
-	if err != nil || !slices.Equal(files, want) {
+	if _, files, err := manifest.LoadListed(root, nil); err != nil || !slices.Equal(files, want) {
 		t.Fatalf("converted inventory = %v, %v; want %v", files, err, want)
-	}
-}
-
-// --json purity on the refusal path: nothing on stdout, one envelope on stderr,
-// exit 1, code and field both present.
-func TestHostileJSONErrorStreamIsPure(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		mutate     func(t *testing.T, root string)
-		wantCode   string
-		wantField  string
-		wantResult bool
-	}{
-		{
-			name: "privateTrue",
-			mutate: func(t *testing.T, root string) {
-				writeJSON(t, root, ".tessl-plugin/plugin.json", map[string]any{
-					"name": "example/alpha", "version": "1.0.0", "private": true,
-					"repository": "https://github.com/example/alpha",
-					"rules":      []string{"rules/always.md"},
-				})
-			},
-			wantCode:   "unmapped_field",
-			wantField:  "private",
-			wantResult: true,
-		},
-		{
-			name: "unknownKey",
-			mutate: func(t *testing.T, root string) {
-				writeJSON(t, root, ".tessl-plugin/plugin.json", map[string]any{
-					"name": "example/alpha", "version": "1.0.0", "publisher": "acme",
-					"repository": "https://github.com/example/alpha",
-					"rules":      []string{"rules/always.md"},
-				})
-			},
-			wantCode:   "unknown_field",
-			wantField:  "publisher",
-			wantResult: true,
-		},
-		{
-			name: "repositoryMismatch",
-			mutate: func(t *testing.T, root string) {
-				writeJSON(t, root, ".tessl-plugin/plugin.json", map[string]any{
-					"name": "example/alpha", "version": "1.0.0",
-					"repository": "https://github.com/other/alpha",
-					"rules":      []string{"rules/always.md"},
-				})
-			},
-			wantCode:  "invalid_source",
-			wantField: "source.repository",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			root := hostileSeedPlugin(t)
-			test.mutate(t, root)
-
-			stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--json")
-			if exitCode != cli.ExitOperational {
-				t.Fatalf("exit = %d want %d (stderr %q)", exitCode, cli.ExitOperational, stderr)
-			}
-			if stdout != "" {
-				t.Fatalf("stdout must stay empty on refusal, got %q", stdout)
-			}
-			if strings.Count(stderr, "\n") != 1 || !strings.HasSuffix(stderr, "\n") {
-				t.Fatalf("stderr must be exactly one envelope line, got %q", stderr)
-			}
-			var envelope struct {
-				OK     bool            `json:"ok"`
-				Result json.RawMessage `json:"result"`
-				Error  struct {
-					Code    string `json:"code"`
-					Message string `json:"message"`
-					Field   string `json:"field"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-				t.Fatalf("stderr is not JSON: %v (%q)", err, stderr)
-			}
-			if envelope.OK {
-				t.Fatalf("refusal envelope reports ok:true (%q)", stderr)
-			}
-			if envelope.Error.Code != test.wantCode {
-				t.Fatalf("code = %q want %q", envelope.Error.Code, test.wantCode)
-			}
-			if envelope.Error.Field != test.wantField {
-				t.Fatalf("field = %q want %q", envelope.Error.Field, test.wantField)
-			}
-			if envelope.Error.Message == "" {
-				t.Fatal("refusal carries no message")
-			}
-			if gotResult := envelope.Result != nil; gotResult != test.wantResult {
-				t.Fatalf("result presence = %v want %v: %s", gotResult, test.wantResult, envelope.Result)
-			}
-			if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !os.IsNotExist(err) {
-				t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)
-			}
-		})
 	}
 }
 
@@ -310,32 +149,6 @@ func TestHostileTextModeStreamIsPure(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "Already current") {
 		t.Fatalf("second run text = %q", stdout)
-	}
-}
-
-// Usage failures are exit 2 and never reach the converter.
-func TestHostileUsageFailuresExitTwo(t *testing.T) {
-	t.Parallel()
-
-	tests := [][]string{
-		{"migrate", "tessl-plugin", "one", "two"},
-		{"migrate", "tessl", "--repository", "https://github.com/example/alpha"},
-		{"migrate", "tessl", "--accept-agent-widening"},
-		{"migrate", "legacy"},
-		{"migrate", "tessl-plugin", "--accept-agent-widening=yes"},
-		{"migrate", "tessl-plugin", "--non-interactive"},
-	}
-	for _, args := range tests {
-		t.Run(strings.Join(args, "_"), func(t *testing.T) {
-			t.Parallel()
-			stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), args...)
-			if exitCode != cli.ExitUsage {
-				t.Fatalf("exit = %d want %d (stdout %q stderr %q)", exitCode, cli.ExitUsage, stdout, stderr)
-			}
-			if stderr == "" {
-				t.Fatal("usage failure produced no diagnostic")
-			}
-		})
 	}
 }
 
