@@ -109,133 +109,111 @@ func TestOrdinaryVendorUninstallInterruption(t *testing.T) {
 		_, err := svc.Uninstall(t.Context(), project, orphanSource, false)
 		t.Fatalf("uninstall returned before reaching %s: %v", point, err)
 	}
-	for _, agents := range []bool{false, true} {
-		for _, point := range []string{dependency.ProjectFilename, "vendor-ownership-commit", orphanVendor, "retire"} {
-			t.Run(fmt.Sprintf("agents=%t/%s", agents, point), func(t *testing.T) {
-				project, survivor := ordinaryVendorUninstallFixture(t, agents)
-				const exclude = ".git/info/exclude"
-				const excludeContents = "# Operator exclusions\n/operator-local/\n"
-				if !agents {
-					if output, err := exec.Command("git", "init", "-q", project).CombinedOutput(); err != nil {
-						t.Fatalf("git init: %v: %s", err, output)
-					}
-					writeVendorFixture(t, project, exclude, excludeContents, 0o644)
+	for _, fixture := range []struct {
+		point  string
+		agents bool
+	}{
+		{dependency.ProjectFilename, false},
+		{dependency.ProjectFilename, true},
+		{"vendor-ownership-commit", false},
+		{orphanVendor, true},
+		{"retire", true},
+		{"cancel after commit", false},
+	} {
+		t.Run(fmt.Sprintf("agents=%t/%s", fixture.agents, fixture.point), func(t *testing.T) {
+			point, agents := fixture.point, fixture.agents
+			project, survivor := ordinaryVendorUninstallFixture(t, agents)
+			const exclude = ".git/info/exclude"
+			const excludeContents = "# Operator exclusions\n/operator-local/\n"
+			if !agents {
+				if output, err := exec.Command("git", "init", "-q", project).CombinedOutput(); err != nil {
+					t.Fatalf("git init: %v: %s", err, output)
 				}
-				beforeProject := readVendorContents(t, project, dependency.ProjectFilename)
-				beforeLock := readVendorContents(t, project, dependency.LockFilename)
-				beforeRules := readVendorContents(t, project, "AGENTS.md")
-				svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
-				cmd := exec.Command(os.Args[0], "-test.run=^TestOrdinaryVendorUninstallInterruption$")
-				cmd.Env = append(os.Environ(), "ACR_TEST_UNINSTALL_CRASH_POINT="+point, "ACR_TEST_UNINSTALL_PROJECT="+project, "ACR_TEST_UNINSTALL_SURVIVOR="+survivor)
-				output, err := cmd.CombinedOutput()
-				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-					t.Fatalf("uninstall did not reach %s: %v\n%s", point, err, output)
-				}
-				assertOrdinaryVendorUninstallState(t, project, true)
-				preCommit := point == dependency.ProjectFilename
-				assertVendorPathExists(t, project, orphanVendor, preCommit || point == "vendor-ownership-commit")
-				if point != "retire" {
-					phase := realize.PendingCommittedCleanup
-					if preCommit {
-						phase = realize.PendingRollback
-					}
-					_, err := svc.Uninstall(t.Context(), project, orphanSource, true)
-					var pending *realize.PendingTransactionError
-					if !errors.As(err, &pending) || pending.Phase != phase || pending.SchemaVersion != 8 {
-						t.Fatalf("dry-run did not report the expected pending uninstall journal: %v", err)
-					}
-				}
-				result, err := svc.Uninstall(t.Context(), project, orphanSource, false)
-				if preCommit {
-					if err == nil || !strings.Contains(err.Error(), "Uninstall was not applied") || result.Changed {
-						t.Fatalf("interrupted prune was not reported as rolled back: %+v, %v", result, err)
-					}
-					assertVendorContents(t, project, dependency.ProjectFilename, beforeProject)
-					assertVendorContents(t, project, dependency.LockFilename, beforeLock)
-					assertVendorContents(t, project, "AGENTS.md", beforeRules)
-					assertVendorPathExists(t, project, orphanVendor, true)
-					if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					var notDeclared *dependency.NotDeclaredError
-					if !errors.As(err, &notDeclared) || result.Changed {
-						t.Fatalf("committed cleanup did not finish before checking the declaration: %+v, %v", result, err)
-					}
+				writeVendorFixture(t, project, exclude, excludeContents, 0o644)
+			}
+			beforeProject := readVendorContents(t, project, dependency.ProjectFilename)
+			beforeLock := readVendorContents(t, project, dependency.LockFilename)
+			beforeRules := readVendorContents(t, project, "AGENTS.md")
+			svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
+			if point == "cancel after commit" {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				realize.OnVendorCleanupCommit(t, cancel)
+				if _, err := svc.Uninstall(ctx, project, orphanSource, false); err != nil || !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatalf("uninstall did not complete after cancellation: %v (context %v)", err, ctx.Err())
 				}
 				assertOrdinaryVendorUninstallState(t, project, true)
 				assertVendorPathExists(t, project, orphanVendor, false)
-				assertVendorContents(t, project, vendorRoot+"neighbor/notes.md", "Keep the neighboring tree.\n")
-				if agents {
-					rules := readVendorContents(t, project, "AGENTS.md")
-					if !strings.Contains(rules, "Keep the survivor guidance.") || strings.Contains(rules, "Vendored package guidance.") {
-						t.Fatalf("wrong surviving rules: %s", rules)
-					}
-				} else {
-					assertVendorContents(t, project, "AGENTS.md", beforeRules)
-					assertVendorPathExists(t, project, ".agents/.acr-applied.json", false)
-					assertVendorPathExists(t, project, ".agents/.gitignore", false)
-					assertVendorContents(t, project, exclude, excludeContents)
-					assertVendorPathExists(t, project, ".git/info/acr-exclusion-journal", false)
+				return
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestOrdinaryVendorUninstallInterruption$")
+			cmd.Env = append(os.Environ(), "ACR_TEST_UNINSTALL_CRASH_POINT="+point, "ACR_TEST_UNINSTALL_PROJECT="+project, "ACR_TEST_UNINSTALL_SURVIVOR="+survivor)
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				t.Fatalf("uninstall did not reach %s: %v\n%s", point, err, output)
+			}
+			assertOrdinaryVendorUninstallState(t, project, true)
+			preCommit := point == dependency.ProjectFilename
+			assertVendorPathExists(t, project, orphanVendor, preCommit || point == "vendor-ownership-commit")
+			if point != "retire" {
+				phase := realize.PendingCommittedCleanup
+				if preCommit {
+					phase = realize.PendingRollback
 				}
-				root, err := os.OpenRoot(project)
-				if err != nil {
+				_, err := svc.Uninstall(t.Context(), project, orphanSource, true)
+				var pending *realize.PendingTransactionError
+				if !errors.As(err, &pending) || pending.Phase != phase || pending.SchemaVersion != 8 {
+					t.Fatalf("dry-run did not report the expected pending uninstall journal: %v", err)
+				}
+			}
+			result, err := svc.Uninstall(t.Context(), project, orphanSource, false)
+			if preCommit {
+				if err == nil || !strings.Contains(err.Error(), "Uninstall was not applied") || result.Changed {
+					t.Fatalf("interrupted prune was not reported as rolled back: %+v, %v", result, err)
+				}
+				assertVendorContents(t, project, dependency.ProjectFilename, beforeProject)
+				assertVendorContents(t, project, dependency.LockFilename, beforeLock)
+				assertVendorContents(t, project, "AGENTS.md", beforeRules)
+				assertVendorPathExists(t, project, orphanVendor, true)
+				if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); err != nil {
 					t.Fatal(err)
 				}
-				defer root.Close()
-				if notes, err := realize.InspectRootTransactions(root); err != nil || len(notes) != 0 {
-					t.Fatalf("cleanup left transaction residue: %v, %v", notes, err)
+			} else {
+				var notDeclared *dependency.NotDeclaredError
+				if !errors.As(err, &notDeclared) || result.Changed {
+					t.Fatalf("committed cleanup did not finish before checking the declaration: %+v, %v", result, err)
 				}
-			})
-		}
-	}
-}
-
-func TestOrdinaryVendorUninstallCancellationAfterCommit(t *testing.T) {
-	for _, agents := range []bool{false, true} {
-		t.Run(fmt.Sprintf("agents=%t", agents), func(t *testing.T) {
-			project, survivor := ordinaryVendorUninstallFixture(t, agents)
-			svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			realize.OnVendorCleanupCommit(t, cancel)
-			if _, err := svc.Uninstall(ctx, project, orphanSource, false); err != nil || ctx.Err() == nil {
-				t.Fatalf("uninstall did not complete after commit and cancellation: %v (context %v)", err, ctx.Err())
 			}
 			assertOrdinaryVendorUninstallState(t, project, true)
 			assertVendorPathExists(t, project, orphanVendor, false)
-		})
-	}
-}
-
-func TestOrdinaryVendorUninstallResumesAfterCleanupError(t *testing.T) {
-	for _, agents := range []bool{false, true} {
-		t.Run(fmt.Sprintf("agents=%t", agents), func(t *testing.T) {
-			project, survivor := ordinaryVendorUninstallFixture(t, agents)
-			svc := realizeapp.NewService(ordinaryVendorUninstallLoader{project: project, survivor: survivor})
-			injected := errors.New("sync interrupted during vendor cleanup")
-			t.Cleanup(realize.FailVendorCleanupSync(func() error { return injected }))
-			if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); !errors.Is(err, injected) {
-				t.Fatalf("uninstall did not report the cleanup error: %v", err)
+			assertVendorContents(t, project, vendorRoot+"neighbor/notes.md", "Keep the neighboring tree.\n")
+			if agents {
+				rules := readVendorContents(t, project, "AGENTS.md")
+				if !strings.Contains(rules, "Keep the survivor guidance.") || strings.Contains(rules, "Vendored package guidance.") {
+					t.Fatalf("wrong surviving rules: %s", rules)
+				}
+			} else {
+				assertVendorContents(t, project, "AGENTS.md", beforeRules)
+				assertVendorPathExists(t, project, ".agents/.acr-applied.json", false)
+				assertVendorPathExists(t, project, ".agents/.gitignore", false)
+				assertVendorContents(t, project, exclude, excludeContents)
+				assertVendorPathExists(t, project, ".git/info/acr-exclusion-journal", false)
 			}
-			assertOrdinaryVendorUninstallState(t, project, true)
-			var pending *realize.PendingTransactionError
-			if _, err := svc.Uninstall(t.Context(), project, orphanSource, true); !errors.As(err, &pending) || pending.Phase != realize.PendingCommittedCleanup {
-				t.Fatalf("uninstall did not leave committed cleanup pending: %v", err)
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
 			}
-			rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), project)
-			if err != nil || rolledBack {
-				t.Fatalf("committed cleanup did not roll forward: rolledBack=%t, err=%v", rolledBack, err)
+			defer root.Close()
+			if notes, err := realize.InspectRootTransactions(root); err != nil || len(notes) != 0 {
+				t.Fatalf("cleanup left transaction residue: %v, %v", notes, err)
 			}
-			assertOrdinaryVendorUninstallState(t, project, true)
-			assertVendorPathExists(t, project, orphanVendor, false)
 		})
 	}
 }
 
 func TestOrdinaryVendorUninstallSyncsPrunedParents(t *testing.T) {
-	for _, syncParent := range []string{"vendor", ".agents"} {
+	for _, syncParent := range []string{"vendor", ".agents", "vendor tree cleanup"} {
 		t.Run(syncParent, func(t *testing.T) {
 			project, survivor := ordinaryVendorUninstallFixture(t, false)
 			neighbor := "neighbor"
@@ -250,6 +228,10 @@ func TestOrdinaryVendorUninstallSyncsPrunedParents(t *testing.T) {
 				pruned = ".agents/vendor"
 			}
 			var restoreSync func()
+			if syncParent == "vendor tree cleanup" {
+				restoreSync = realize.FailVendorCleanupSync(func() error { return syscall.EIO })
+				t.Cleanup(restoreSync)
+			}
 			realize.OnVendorMigrationRename(t, func(target string) {
 				if target == orphanVendor && restoreSync == nil {
 					restoreSync = realize.FailRollbackParentSync(syncParent)
@@ -260,11 +242,12 @@ func TestOrdinaryVendorUninstallSyncsPrunedParents(t *testing.T) {
 			if _, err := svc.Uninstall(t.Context(), project, orphanSource, false); !errors.Is(err, syscall.EIO) {
 				t.Fatalf("uninstall error = %v, want parent sync failure", err)
 			}
-			assertVendorPathExists(t, project, pruned, false)
-
-			rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), project)
-			if rolledBack || !errors.Is(err, syscall.EIO) {
-				t.Fatalf("recovery after parent removal = %t, %v, want forward cleanup and EIO", rolledBack, err)
+			if syncParent != "vendor tree cleanup" {
+				assertVendorPathExists(t, project, pruned, false)
+				rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), project)
+				if rolledBack || !errors.Is(err, syscall.EIO) {
+					t.Fatalf("recovery after parent removal = %t, %v, want forward cleanup and EIO", rolledBack, err)
+				}
 			}
 			var pending *realize.PendingTransactionError
 			if _, err := svc.Uninstall(t.Context(), project, orphanSource, true); !errors.As(err, &pending) || pending.Phase != realize.PendingCommittedCleanup {

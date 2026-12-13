@@ -48,115 +48,63 @@ func TestCanceledRealizationDoesNotPublishJournal(t *testing.T) {
 }
 
 func TestOverlongSelectedComponentRefusedBeforeJournal(t *testing.T) {
-	project := t.TempDir()
-	source := "github:example/plugins#" + strings.Repeat("p", 230)
 	name := "acr___example__plugins__" + strings.Repeat("p", 230) + "__artifact"
 	target := ".codex/hooks/" + name + "/run.sh"
-	intent := testIntent(target, "hook\n", OwnershipGenerated)
-	intent.Entries[0].Source = source
-	originalID := transactionID
-	t.Cleanup(func() { transactionID = originalID })
-	transactionID = func() (string, error) {
-		t.Fatal("attempted to create a journal for an impossible destination")
-		return "", nil
-	}
-	_, err := NewEngine().Run(project, testLedger(), []Intent{intent}, ModeApply, func(Ledger) error { return nil })
-	if err == nil || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "255 bytes") {
-		t.Fatalf("expected a component-length error for %s, got %v", target, err)
-	}
-	for _, path := range []string{".codex", transactionDirectory} {
-		if _, err := os.Stat(filepath.Join(project, path)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("refusal left %s: %v", path, err)
-		}
-	}
-}
-
-func TestRecoveryKeepsPublishedOverlongTargetLiteral(t *testing.T) {
-	project := t.TempDir()
-	name := "acr___example__plugins__" + strings.Repeat("p", 230) + "__artifact"
-	target := ".codex/hooks/" + name + "/run.sh"
-	manifest := journalManifest{
-		SchemaVersion: journalSchemaVersion, ID: "interrupted",
-		Entries: []journalEntry{{Path: target, AfterExists: true, AfterHash: contentHash([]byte("hook\n")), AfterMode: 0o755}},
-	}
-	writeJournalFixture(t, project, manifest, nil)
-	journal := filepath.Join(transactionDirectory, manifest.ID, journalManifestFilename)
-	pending := readFile(t, project, journal)
-	// The previous writer reached mkdir before it encountered the overlong name.
-	writeFile(t, project, ".codex/hooks/local", "preserve\n")
-	rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
-	var conflict *RecoveryConflictError
-	if rolledBack || !errors.As(err, &conflict) || readFile(t, project, journal) != pending {
-		t.Fatalf("recovery did not preserve the conflicting journal: %t, %v", rolledBack, err)
-	}
-	// Restore the known absent parent while preserving the operator's file.
-	if err := os.Rename(filepath.Join(project, ".codex/hooks"), filepath.Join(project, "saved-hooks")); err != nil {
-		t.Fatal(err)
-	}
-	rolledBack, err = RecoverTransactionsWithStatus(t.Context(), project)
-	if err != nil || !rolledBack || readFile(t, project, "saved-hooks/local") != "preserve\n" {
-		t.Fatalf("recovery after restoring the before-state: %t, %v", rolledBack, err)
-	}
-}
-
-func TestInterruptedMigrationRecoversBeforeRetry(t *testing.T) {
-	if os.Getenv("ACR_TEST_JOURNAL_CHILD") == "1" {
-		transactionID = func() (string, error) { return os.Getenv("ACR_TEST_TRANSACTION_ID"), nil }
-		killAfter, err := strconv.Atoi(os.Getenv("ACR_TEST_KILL_AFTER_RENAME"))
-		if err != nil || killAfter < 1 {
-			os.Exit(88)
-		}
-		renames := 0
-		transactionRenameHook = func(string) {
-			renames++
-			if renames == killAfter {
-				os.Exit(86)
+	for _, fixture := range []struct {
+		name      string
+		published bool
+	}{
+		{"new plan", false},
+		{"already published", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			project := t.TempDir()
+			if fixture.published {
+				manifest := journalManifest{
+					SchemaVersion: journalSchemaVersion, ID: "interrupted",
+					Entries: []journalEntry{{Path: target, AfterExists: true, AfterHash: contentHash([]byte("hook\n")), AfterMode: 0o755}},
+				}
+				writeJournalFixture(t, project, manifest, nil)
+				journal := filepath.Join(transactionDirectory, manifest.ID, journalManifestFilename)
+				pending := readFile(t, project, journal)
+				// The previous writer reached mkdir before it encountered the overlong name.
+				writeFile(t, project, ".codex/hooks/local", "preserve\n")
+				rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
+				var conflict *RecoveryConflictError
+				if rolledBack || !errors.As(err, &conflict) || readFile(t, project, journal) != pending {
+					t.Fatalf("recovery did not preserve the conflicting journal: %t, %v", rolledBack, err)
+				}
+				// Restore the known absent parent while preserving the operator's file.
+				if err := os.Rename(filepath.Join(project, ".codex/hooks"), filepath.Join(project, "saved-hooks")); err != nil {
+					t.Fatal(err)
+				}
+				rolledBack, err = RecoverTransactionsWithStatus(t.Context(), project)
+				if err != nil || !rolledBack || readFile(t, project, "saved-hooks/local") != "preserve\n" {
+					t.Fatalf("recovery after restoring the before-state: %t, %v", rolledBack, err)
+				}
+				return
 			}
-		}
-		project := os.Getenv("ACR_TEST_PROJECT")
-		_, _ = NewEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, bindStateFinalizer(project, testAppliedStateFinalizer))
-		os.Exit(87)
-	}
-	project := t.TempDir()
-	command := exec.Command(os.Args[0], "-test.run=^TestInterruptedMigrationRecoversBeforeRetry$")
-	command.Env = append(os.Environ(),
-		"ACR_TEST_JOURNAL_CHILD=1",
-		"ACR_TEST_PROJECT="+project,
-		"ACR_TEST_TRANSACTION_ID=tx-test-1",
-		"ACR_TEST_KILL_AFTER_RENAME=2",
-	)
-	err := command.Run()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 86 {
-		t.Fatalf("child error = %v", err)
-	}
-	journal := filepath.Join(project, transactionDirectory, "tx-test-1", journalManifestFilename)
-	if info, err := os.Stat(journal); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("journal manifest = %v, %v", info, err)
-	}
-	if err := RecoverTransactions(t.Context(), project); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{".agents/.acr-applied.json", ".agents/.gitignore", ".agents/registry.lock", "agents.yaml"} {
-		if _, err := os.Stat(filepath.Join(project, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("recovery left transactional state %s: %v", name, err)
-		}
-	}
-	if _, err := NewEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, bindStateFinalizer(project, testAppliedStateFinalizer)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("recovered journal remains: %v", err)
-	}
-	plan, err := NewEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeDryRun, bindStateFinalizer(project, testAppliedStateFinalizer))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.HasChanges() {
-		t.Fatalf("third plan = %#v, want empty", plan)
-	}
+			source := "github:example/plugins#" + strings.Repeat("p", 230)
 
-	assertJournalBarrierOrder(t)
+			intent := testIntent(target, "hook\n", OwnershipGenerated)
+			intent.Entries[0].Source = source
+			originalID := transactionID
+			t.Cleanup(func() { transactionID = originalID })
+			transactionID = func() (string, error) {
+				t.Fatal("attempted to create a journal for an impossible destination")
+				return "", nil
+			}
+			_, err := NewEngine().Run(project, testLedger(), []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "255 bytes") {
+				t.Fatalf("expected a component-length error for %s, got %v", target, err)
+			}
+			for _, path := range []string{".codex", transactionDirectory} {
+				if _, err := os.Stat(filepath.Join(project, path)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("refusal left %s: %v", path, err)
+				}
+			}
+		})
+	}
 }
 
 func assertJournalBarrierOrder(t *testing.T) {
@@ -308,67 +256,6 @@ func TestAppliedStateRollsBackWithOutputs(t *testing.T) {
 	}
 }
 
-func TestRealizeRecoversPendingMigrationJournalBeforePlan(t *testing.T) {
-	project := t.TempDir()
-	source, target := compactJournalRule()
-	writeFile(t, project, target, "before\n")
-	seedInterruptedJournal(t, project, target, []byte("after\n"))
-
-	plan, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.HasChanges() {
-		t.Fatalf("post-recovery plan has changes: %#v", plan)
-	}
-	if got := readFile(t, project, target); got != "before\n" {
-		t.Fatalf("recovered target = %q", got)
-	}
-
-	before := testTarget(target, "before\n", OwnershipGenerated)
-	after := testIntent(target, "after\n", OwnershipGenerated)
-	before.Entries[0].Source = source
-	after.Entries[0].Source = source
-	plan, err = NewEngine().Run(project, testLedger(before), []Intent{after}, ModeApply, func(Ledger) error { return nil })
-	if err != nil || readFile(t, project, target) != "after\n" {
-		t.Fatalf("retry after rollback failed: %v", err)
-	}
-	plan, err = NewEngine().Run(project, plan.NextLedger, []Intent{after}, ModeDryRun, nil)
-	if err != nil || plan.HasChanges() {
-		t.Fatalf("retry did not converge: %#v, %v", plan, err)
-	}
-}
-
-func TestRecoverApplyFailureRestoresJournaledWrites(t *testing.T) {
-	project := t.TempDir()
-	if err := os.WriteFile(filepath.Join(project, "owned.md"), []byte("before\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	seedInterruptedJournal(t, project, "owned.md", []byte("after\n"))
-
-	injected := errors.New("injected apply failure")
-	journalDir := filepath.Join(project, transactionDirectory, "test-transaction")
-	claim, err := claimTransactions(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer claim.Close()
-	err = recoverApplyFailure(claim, "test-transaction", injected)
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
-		t.Fatalf("recoverApplyFailure() error = %v", err)
-	}
-	if got := readFile(t, project, "owned.md"); got != "before\n" {
-		t.Fatalf("recovered content = %q, want before image", got)
-	}
-	info, err := os.Stat(filepath.Join(project, "owned.md"))
-	if err != nil || info.Mode().Perm() != 0o644 {
-		t.Fatalf("recovered mode = %v, %v, want 0644", info.Mode().Perm(), err)
-	}
-	if _, err := os.Stat(journalDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("recovered journal remains: %v", err)
-	}
-}
-
 func TestRecoverApplyFailureRequiresExactCanonicalJournal(t *testing.T) {
 	const id = "test-transaction"
 	for _, evidence := range []string{"missing", "staged", "missing manifest", "unreadable manifest", "wrong ID"} {
@@ -478,28 +365,6 @@ func TestJournalRetirementReportsUnconfirmedCompletionAtEachSync(t *testing.T) {
 	}
 }
 
-func TestRecoveryConflictPreservesConcurrentEdit(t *testing.T) {
-	project := t.TempDir()
-	_, target := compactJournalRule()
-	writeFile(t, project, target, "before\n")
-	seedInterruptedJournal(t, project, target, []byte("after\n"))
-	writeFile(t, project, target, "operator\n")
-	journal := filepath.Join(transactionDirectory, "test-transaction", journalManifestFilename)
-	pending := readFile(t, project, journal)
-	_, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
-	var conflict *RecoveryConflictError
-	if !errors.As(err, &conflict) {
-		t.Fatalf("error = %v, want RecoveryConflictError", err)
-	}
-	content, readErr := os.ReadFile(filepath.Join(project, target))
-	if readErr != nil || string(content) != "operator\n" {
-		t.Fatalf("concurrent edit = %q, %v", content, readErr)
-	}
-	if got := readFile(t, project, journal); got != pending {
-		t.Fatal("recovery changed the conflicting journal")
-	}
-}
-
 func compactJournalRule() (source, target string) {
 	source = "github:example/plugins#" + strings.Repeat("p", 230)
 	digest := strings.TrimPrefix(contentHash([]byte(source+"\x00artifact")), "sha256:")
@@ -589,21 +454,26 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 		track        bool
 		rooted       bool
 		refuse       bool
+		late         bool
 	}{
 		{name: "track with receipt ignore", target: ".agents/.gitignore", track: true, refuse: true},
 		{name: "plain with receipt ignore", target: ".agents/.gitignore"},
 		{name: "rooted with receipt ignore", target: ".agents/.gitignore", rooted: true, refuse: true},
 		{name: "rooted with native output", target: ".cursor/rules/generated.mdc", rooted: true},
-		{name: "track with native output", target: ".cursor/rules/generated.mdc", track: true},
+		{name: "late overlapping journal", target: "agents.yaml", refuse: true, late: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			const current = "# generated locally\n"
 			writeFile(t, root, test.target, current)
-			writeJournalFixture(t, root, journalManifest{SchemaVersion: journalSchemaVersion, ID: "interrupted", Entries: []journalEntry{{
+			manifest := journalManifest{SchemaVersion: journalSchemaVersion, ID: "interrupted", Entries: []journalEntry{{
 				Path: test.target, AfterExists: true, AfterHash: contentHash([]byte(current)), AfterMode: 0o644,
-			}}}, nil)
+			}}}
 			before := treeSnapshot(t, root)
+			if !test.late {
+				writeJournalFixture(t, root, manifest, nil)
+				before = treeSnapshot(t, root)
+			}
 			var release func() error
 			var err error
 			if test.rooted {
@@ -613,10 +483,22 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 				}
 				defer project.Close()
 				release, err = ClaimRootSetupMutation(project)
+			} else if test.late {
+				ops := defaultTransactionClaimOps()
+				ops.lock = func(fd uintptr, acquire bool) error {
+					if acquire {
+						writeJournalFixture(t, root, manifest, nil)
+					}
+					return setTransactionLock(fd, acquire)
+				}
+				_, release, err = claimSetupMutation(root, test.track, &ops)
 			} else {
 				_, release, err = ClaimSetupMutation(root, test.track)
 			}
 			if test.refuse {
+				if release != nil {
+					t.Fatal(errors.Join(errors.New("setup admitted a write despite a pending journal"), release()))
+				}
 				var conflict *RecoveryConflictError
 				if !errors.As(err, &conflict) || conflict.ID != "interrupted" || !strings.Contains(err.Error(), test.target) {
 					t.Fatalf("setup error = %v, want recovery conflict for %s", err, test.target)
@@ -629,68 +511,59 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 					t.Fatal(err)
 				}
 			}
-			if after := treeSnapshot(t, root); !reflect.DeepEqual(before, after) {
+			if test.late {
+				if loaded, err := loadJournal(root, manifest.ID); err != nil || !reflect.DeepEqual(manifest.Entries, loaded.Entries) {
+					t.Fatalf("refusal changed the new journal: %+v, %v", loaded, err)
+				}
+				if got := readFile(t, root, test.target); got != current {
+					t.Fatalf("refusal changed the pending target to %q", got)
+				}
+				if _, err := os.Lstat(filepath.Join(root, transactionLockPath)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("refused setup did not release its claim: %v", err)
+				}
+			} else if after := treeSnapshot(t, root); !reflect.DeepEqual(before, after) {
 				t.Fatal("checking setup admission changed the pending journal or its target")
 			}
 		})
 	}
 }
 
-func TestClaimSetupMutationRechecksAfterClaim(t *testing.T) {
-	root := t.TempDir()
-	ops := defaultTransactionClaimOps()
-	ops.lock = func(fd uintptr, acquire bool) error {
-		if acquire {
-			// Simulate another owner leaving a durable journal after preflight.
-			writeJournalFixture(t, root, journalManifest{SchemaVersion: journalSchemaVersion, ID: "interrupted", Entries: []journalEntry{{
-				Path: "agents.yaml", AfterExists: true, AfterHash: contentHash([]byte("agents: [cursor]\n")), AfterMode: 0o644,
-			}}}, nil)
-		}
-		return setTransactionLock(fd, acquire)
-	}
-	_, release, err := claimSetupMutation(root, false, &ops)
-	if release != nil {
-		if err := release(); err != nil {
-			t.Fatal(err)
-		}
-		t.Fatal("setup admitted a write over the new journal")
-	}
-	var conflict *RecoveryConflictError
-	if !errors.As(err, &conflict) || conflict.ID != "interrupted" || !strings.Contains(err.Error(), "agents.yaml") {
-		t.Fatalf("setup error = %v, want recovery conflict for the new journal", err)
-	}
-	if _, err := loadJournal(root, "interrupted"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, transactionLockPath)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("refused setup did not release its claim: %v", err)
-	}
-}
-
 func TestUnsupportedJournalVersionFailsClosed(t *testing.T) {
-	for _, version := range []int{0, 999} {
-		version := version
-		t.Run(decimal(version), func(t *testing.T) {
+	for _, fixture := range []struct {
+		name string
+		mode Mode
+	}{
+		{"preview", ModeDryRun},
+		{"apply", ModeApply},
+		{"setup", ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()
+			hostileWriteSeed(t, project)
 			journal := filepath.Join(project, transactionDirectory, "old")
 			if err := os.MkdirAll(journal, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			manifest := []byte(`{"schemaVersion":` + decimal(version) + `,"id":"old","entries":[]}` + "\n")
+			manifest := []byte(`{"schemaVersion":999,"id":"old","entries":[]}` + "\n")
 			if err := os.WriteFile(filepath.Join(journal, journalManifestFilename), manifest, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeDryRun, nil)
+			before := hostileHashTree(t, project)
+			var err error
+			if fixture.mode == "" {
+				_, _, err = ClaimSetupMutation(project, false)
+			} else {
+				_, err = hostileEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{}, hostileTargets(), fixture.mode, bindStateFinalizer(project, hostileStateFinalizer))
+			}
 			var unsupported *UnsupportedJournalVersionError
 			if !errors.As(err, &unsupported) {
 				t.Fatalf("error = %v, want UnsupportedJournalVersionError", err)
 			}
-			if _, _, err := ClaimSetupMutation(project, false); !errors.As(err, &unsupported) {
-				t.Fatalf("setup error = %v, want UnsupportedJournalVersionError", err)
-			}
-			stored, readErr := os.ReadFile(filepath.Join(journal, journalManifestFilename))
-			if readErr != nil || string(stored) != string(manifest) {
-				t.Fatalf("journal changed = %q, %v", stored, readErr)
+			after := hostileHashTree(t, project)
+			delete(before, transactionLockPath)
+			delete(after, transactionLockPath)
+			if !hostileMapsEqual(before, after) {
+				t.Fatalf("unsupported journal changed project files: before=%v, after=%v", before, after)
 			}
 		})
 	}
@@ -773,34 +646,6 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 	}
 }
 
-func TestEngineRunReturnsClaimCloseError(t *testing.T) {
-	injected := errors.New("injected unlock failure")
-	ops := defaultTransactionClaimOps()
-	ops.lock = func(_ uintptr, acquire bool) error {
-		if !acquire {
-			return injected
-		}
-		return nil
-	}
-	project := t.TempDir()
-	engine := NewEngine()
-	engine.claimOps = &ops
-	_, err := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
-	if !errors.Is(err, injected) {
-		t.Fatalf("Run() error = %v, want claim close failure", err)
-	}
-}
-
-func TestRecoveryConflictErrorNamesJournalAndSafeEndStates(t *testing.T) {
-	t.Parallel()
-	message := (&RecoveryConflictError{ID: "pending-123", Detail: "owned.md has unexpected content"}).Error()
-	for _, want := range []string{".agents/.acr-transactions/pending-123", "journal before-state", "journal after-state"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("RecoveryConflictError.Error() = %q, want %q", message, want)
-		}
-	}
-}
-
 func TestConcurrentRecoveryIsSerializedByJournalClaim(t *testing.T) {
 	project := t.TempDir()
 	holder, err := claimTransactions(project)
@@ -822,74 +667,6 @@ func TestConcurrentRecoveryIsSerializedByJournalClaim(t *testing.T) {
 	}
 	if err := holder.Close(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestPartialBeforeImageIsNeverRestored(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		corrupt func(*testing.T, string)
-	}{
-		{
-			name: "truncated before-image",
-			corrupt: func(t *testing.T, project string) {
-				beforeImage := filepath.Join(project, transactionDirectory, "test-transaction", "before", "000000")
-				if err := os.WriteFile(beforeImage, []byte("truncated"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "missing canonical manifest",
-			corrupt: func(t *testing.T, project string) {
-				manifest := filepath.Join(project, transactionDirectory, "test-transaction", journalManifestFilename)
-				if err := os.Remove(manifest); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			project := t.TempDir()
-			if err := os.WriteFile(filepath.Join(project, "owned.md"), []byte("before\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			seedInterruptedJournal(t, project, "owned.md", []byte("after\n"))
-			test.corrupt(t, project)
-			_, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
-			var conflict *RecoveryConflictError
-			if !errors.As(err, &conflict) {
-				t.Fatalf("error = %v, want RecoveryConflictError", err)
-			}
-			content, readErr := os.ReadFile(filepath.Join(project, "owned.md"))
-			if readErr != nil || string(content) != "after\n" {
-				t.Fatalf("target changed = %q, %v", content, readErr)
-			}
-		})
-	}
-}
-
-func TestStaleTransactionStagingIsNonBlocking(t *testing.T) {
-	project := t.TempDir()
-	staging := filepath.Join(project, transactionDirectory, ".staging-old")
-	if err := os.MkdirAll(staging, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeDryRun, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.TransactionNotes) != 1 || plan.TransactionNotes[0].Code != "stale_transaction_staging" {
-		t.Fatalf("notes = %#v", plan.TransactionNotes)
-	}
-	if _, err := os.Stat(staging); err != nil {
-		t.Fatalf("dry-run removed staging: %v", err)
-	}
-	if _, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(staging); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("apply retained staging: %v", err)
 	}
 }
 

@@ -36,12 +36,54 @@ func TestCreatedDirectoryBindingRejectsReplacementAfterObservation(t *testing.T)
 }
 
 func TestDirectoryCreationDoesNotAdoptExistingDestination(t *testing.T) {
-	for _, collision := range []bool{false, true} {
-		name := "preexisting"
-		if collision {
-			name = "mkdir collision"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, fixture := range []struct {
+		name                  string
+		collision, searchOnly bool
+	}{
+		{"preexisting", false, false},
+		{"mkdir collision", true, false},
+		{"search-only ancestor", false, true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			if fixture.searchOnly {
+				if os.Geteuid() == 0 {
+					t.Skip("root can open a directory without read permission")
+				}
+				const ancestor = ".claude"
+				const dir = ancestor + "/skills/example"
+				makeFixture := func() *os.Root {
+					t.Helper()
+					root := openOwnedDirectoryFixture(t)
+					if err := root.MkdirAll(path.Dir(dir), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := root.Chmod(ancestor, 0o100); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if err := root.Chmod(ancestor, 0o755); err != nil {
+							t.Errorf("restore ancestor permissions: %v", err)
+						}
+					})
+					return root
+				}
+				ordinary, ordinaryErr := ensureParentDirectories(makeFixture(), dir+"/SKILL.md")
+				created, err := ensureTransactionParents(makeFixture(), dir+"/SKILL.md", true)
+				// Confined path traversal can itself require read permission.
+				if errors.Is(ordinaryErr, os.ErrPermission) {
+					if len(ordinary) != 0 || len(created) != 0 || !errors.Is(err, os.ErrPermission) {
+						t.Fatalf("tracking changed the ordinary refusal: ordinary = %d directories, %v; tracking = %d directories, %v", len(ordinary), ordinaryErr, len(created), err)
+					}
+					return
+				}
+				if ordinaryErr != nil || len(ordinary) != 1 || err != nil || len(created) != 1 {
+					t.Fatalf("ordinary = %d directories, %v; tracking = %d directories, %v", len(ordinary), ordinaryErr, len(created), err)
+				}
+				if created[0].identity.usable() {
+					t.Fatal("unreadable ancestor allowed ownership evidence")
+				}
+				return
+			}
 			root := openOwnedDirectoryFixture(t)
 			const parent = ".claude/skills"
 			const dir = parent + "/example"
@@ -60,11 +102,11 @@ func TestDirectoryCreationDoesNotAdoptExistingDestination(t *testing.T) {
 				return id
 			}
 			var original directoryIdentity
-			if !collision {
+			if !fixture.collision {
 				original = makeDirectory()
 			}
 			created, err := ensureParentDirectoriesWith(root, dir+"/SKILL.md", true, func(name string, mode os.FileMode) error {
-				if !collision || name != dir {
+				if !fixture.collision || name != dir {
 					t.Fatalf("unexpected mkdir of %q", name)
 				}
 				original = makeDirectory()
@@ -126,45 +168,6 @@ func TestOwnedDirectoryInheritsDestinationPermissions(t *testing.T) {
 	}
 }
 
-func TestDirectoryCreationWithoutReadableAncestor(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can open a directory without read permission")
-	}
-	const ancestor = ".claude"
-	const dir = ancestor + "/skills/example"
-	makeFixture := func() *os.Root {
-		t.Helper()
-		root := openOwnedDirectoryFixture(t)
-		if err := root.MkdirAll(path.Dir(dir), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := root.Chmod(ancestor, 0o100); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := root.Chmod(ancestor, 0o755); err != nil {
-				t.Errorf("restore ancestor permissions: %v", err)
-			}
-		})
-		return root
-	}
-	ordinary, ordinaryErr := ensureParentDirectories(makeFixture(), dir+"/SKILL.md")
-	created, err := ensureTransactionParents(makeFixture(), dir+"/SKILL.md", true)
-	// Confined path traversal can itself require read permission.
-	if errors.Is(ordinaryErr, os.ErrPermission) {
-		if len(ordinary) != 0 || len(created) != 0 || !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("tracking changed the ordinary refusal: ordinary = %d directories, %v; tracking = %d directories, %v", len(ordinary), ordinaryErr, len(created), err)
-		}
-		return
-	}
-	if ordinaryErr != nil || len(ordinary) != 1 || err != nil || len(created) != 1 {
-		t.Fatalf("ordinary = %d directories, %v; tracking = %d directories, %v", len(ordinary), ordinaryErr, len(created), err)
-	}
-	if created[0].identity.usable() {
-		t.Fatal("unreadable ancestor allowed ownership evidence")
-	}
-}
-
 func openOwnedDirectoryFixture(t *testing.T) *os.Root {
 	t.Helper()
 	root, err := os.OpenRoot(t.TempDir())
@@ -176,12 +179,16 @@ func openOwnedDirectoryFixture(t *testing.T) *os.Root {
 }
 
 func TestUninstallDirectoryCaseMatchRequiresIdentity(t *testing.T) {
-	for _, same := range []bool{true, false} {
-		name := "same directory"
-		if !same {
-			name = "different directory"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, fixture := range []struct {
+		name, link string
+		same       bool
+	}{
+		{"same directory", "", true},
+		{"different directory", "", false},
+		{"leaf symlink", ".claude/skills/example/references", false},
+		{"ancestor symlink", ".claude/skills", false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
 			root, err := os.OpenRoot(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -196,6 +203,24 @@ func TestUninstallDirectoryCaseMatchRequiresIdentity(t *testing.T) {
 			if !binding.usable() {
 				t.Fatal("fixture filesystem did not report a usable directory birth time")
 			}
+			if link := fixture.link; link != "" {
+				if err := root.Rename(link, link+"-saved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Symlink(path.Base(link)+"-saved", link); err != nil {
+					t.Fatal(err)
+				}
+				if err := removeOwnedDirectory(root, binding); err != nil {
+					t.Fatal(err)
+				}
+				if info, err := root.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+					t.Fatalf("symlink was removed or replaced: %v, %v", info, err)
+				}
+				if info, err := root.Stat(original); err != nil || !info.IsDir() {
+					t.Fatalf("symlink target was removed or replaced: %v, %v", info, err)
+				}
+				return
+			}
 			receipt, err := encodeAppliedReceipt(root, Ledger{}, []directoryBinding{binding})
 			if err != nil {
 				t.Fatal(err)
@@ -204,7 +229,7 @@ func TestUninstallDirectoryCaseMatchRequiresIdentity(t *testing.T) {
 			if err := root.Rename(original, saved); err != nil {
 				t.Fatal(err)
 			}
-			if same {
+			if fixture.same {
 				err = root.Rename(saved, alternate)
 			} else {
 				err = root.Mkdir(alternate, 0o755)
@@ -215,52 +240,12 @@ func TestUninstallDirectoryCaseMatchRequiresIdentity(t *testing.T) {
 			target := testTarget(alternate+"/new.md", "managed", OwnershipGenerated)
 			plan := Plan{absentGenerated: []string{target.Path}}
 			cleanup := UninstallDirectories(root, receipt, nil, testLedger(target), Ledger{}, plan, target.Entries[0].Source)
-			if same {
+			if fixture.same {
 				if len(cleanup.bindings) != 1 || cleanup.bindings[0].Path != alternate {
 					t.Fatalf("same directory did not qualify for cleanup: %+v", cleanup.bindings)
 				}
 			} else if len(cleanup.bindings) != 0 {
 				t.Fatalf("different directory qualified for cleanup: %+v", cleanup.bindings)
-			}
-		})
-	}
-}
-
-func TestOwnedDirectoryRemovalRefusesSymlinkedPaths(t *testing.T) {
-	for _, link := range []string{".claude/skills/example", ".claude/skills"} {
-		t.Run(link, func(t *testing.T) {
-			root, err := os.OpenRoot(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { root.Close() })
-			const dir = ".claude/skills/example"
-			if err := root.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			binding := directoryBinding{Path: dir, directoryIdentity: inspectOwnedDirectory(root, dir)}
-			if !binding.usable() {
-				t.Fatal("fixture filesystem did not report a usable directory birth time")
-			}
-			if err := root.Rename(link, link+"-saved"); err != nil {
-				t.Fatal(err)
-			}
-			// The symlink resolves to the very same original directory. Neither
-			// the matching inode nor emptiness makes a symlinked path eligible.
-			if err := root.Symlink(path.Base(link)+"-saved", link); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := root.Stat(dir); err != nil {
-				t.Fatal(err)
-			}
-			if err := removeOwnedDirectory(root, binding); err != nil {
-				t.Fatal(err)
-			}
-			if info, err := root.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-				t.Fatalf("symlink was removed or replaced: %v, %v", info, err)
-			}
-			if info, err := root.Stat(dir); err != nil || !info.IsDir() {
-				t.Fatalf("symlink target was removed or replaced: %v, %v", info, err)
 			}
 		})
 	}

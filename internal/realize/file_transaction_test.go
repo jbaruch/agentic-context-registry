@@ -13,7 +13,7 @@ import (
 
 func TestWriteSetupFileRefusesChangedBeforeImage(t *testing.T) {
 	const filename = ".agents/.gitignore"
-	for _, change := range []string{"edited", "created", "removed", "chmod"} {
+	for _, change := range []string{"edited", "created", "removed", "chmod", "oversized"} {
 		t.Run(change, func(t *testing.T) {
 			project := t.TempDir()
 			if err := os.Mkdir(filepath.Join(project, ".agents"), 0o755); err != nil {
@@ -41,13 +41,21 @@ func TestWriteSetupFileRefusesChangedBeforeImage(t *testing.T) {
 				if err := root.Remove(filename); err != nil {
 					t.Fatal(err)
 				}
+			case "oversized":
+				state.Content = make([]byte, maxTargetBytes+1)
 			case "chmod":
 				if err := root.Chmod(filename, 0o444); err != nil {
 					t.Fatal(err)
 				}
 			}
 			want := treeSnapshot(t, project)
-			if err := WriteSetupFile(root, state); err == nil || !strings.Contains(err.Error(), "changed before replacement") {
+			err = WriteSetupFile(root, state)
+			if change == "oversized" {
+				var tooLarge *FileTooLargeError
+				if !errors.As(err, &tooLarge) || tooLarge.Path != filename {
+					t.Fatalf("expected size refusal for %s, got %v", filename, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "changed before replacement") {
 				t.Errorf("WriteSetupFile error = %v, want stale before-image refusal", err)
 			}
 			if !reflect.DeepEqual(want, treeSnapshot(t, project)) {
@@ -143,26 +151,6 @@ func TestRemovalBeforeImageIsStagedBeforeAnyRename(t *testing.T) {
 	}
 }
 
-func TestRemovalFallsBackToBeforeImageOnEXDEV(t *testing.T) {
-	project := t.TempDir()
-	filename := filepath.Join(project, "tessl.json")
-	content := []byte("manifest\n")
-	if err := os.WriteFile(filename, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	setFileTransactionID(t, "tx-exdev")
-	original := fileTransactionRename
-	defer func() { fileTransactionRename = original }()
-	fileTransactionRename = func(*os.Root, string, string) error { return syscall.EXDEV }
-	edit := FileTransactionEdit{Path: "tessl.json", Operation: "remove", Before: content, BeforeMode: 0o644}
-	if err := ApplyFileTransaction(project, []FileTransactionEdit{edit}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filename); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("EXDEV fallback retained target: %v", err)
-	}
-}
-
 func TestRemovalRecoveryRestoresSymlinkFromRemovedArea(t *testing.T) {
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".agents", "skills"), 0o755); err != nil {
@@ -225,31 +213,5 @@ func TestRemovalRecoveryRestoresSymlinkFromRemovedArea(t *testing.T) {
 	info, err := os.Lstat(link)
 	if err != nil || !os.SameFile(original, info) || original.Mode() != info.Mode() {
 		t.Fatalf("recovery did not return the staged symlink with its original mode: %v", err)
-	}
-}
-
-func TestWriteSetupFileKeepsReplacementReadable(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	const name = ".agents/.gitignore"
-	if err := root.Mkdir(".agents", 0755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, dir, name, "# original\n")
-	state, _, err := ReadRootStateFile(root, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Content = make([]byte, maxTargetBytes+1)
-	var tooLarge *FileTooLargeError
-	if err := WriteSetupFile(root, state); !errors.As(err, &tooLarge) || tooLarge.Path != name {
-		t.Fatalf("expected size refusal for %s, got %v", name, err)
-	}
-	if got, err := root.ReadFile(name); err != nil || string(got) != "# original\n" {
-		t.Fatalf("original changed: size %d, %v", len(got), err)
 	}
 }

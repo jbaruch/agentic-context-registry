@@ -79,45 +79,43 @@ func TestLedgerVersionIsGraded(t *testing.T) {
 		t.Fatalf("DecodeLedger() = %#v, %v", decoded, err)
 	}
 
-	shared := Ledger{SchemaVersion: BaselineLedgerSchemaVersion, Targets: []Target{sharedTarget(".agents/skills/acr__example__pkg__review/SKILL.md")}}
-	if err := ValidateLedger(shared); err == nil || !strings.Contains(err.Error(), "schemaVersion 2") {
-		t.Fatalf("ValidateLedger(v1 with a coordinator target) = %v, want the required version named", err)
-	}
-	shared.SchemaVersion = SharedSurfaceLedgerSchemaVersion
-	if err := ValidateLedger(shared); err != nil {
-		t.Fatalf("ValidateLedger(v2 shared ledger) = %v", err)
-	}
-	sharedEncoded, err := EncodeLedger(shared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sharedEncoded["schemaVersion"] != SharedSurfaceLedgerSchemaVersion {
-		t.Fatalf("encoded schemaVersion = %v, want %d", sharedEncoded["schemaVersion"], SharedSurfaceLedgerSchemaVersion)
-	}
-
+	shared := Ledger{SchemaVersion: SharedSurfaceLedgerSchemaVersion, Targets: []Target{sharedTarget(".agents/skills/acr__example__pkg__review/SKILL.md")}}
+	oldShared := Ledger{SchemaVersion: BaselineLedgerSchemaVersion, Targets: shared.Targets}
+	misplaced, unowned := shared.Targets[0], shared.Targets[0]
+	misplaced.Path = "docs/guide.md"
+	unowned.Owner = ""
 	future := plain
 	future.SchemaVersion = CurrentLedgerSchemaVersion + 1
-	if err := ValidateLedger(future); err == nil || !strings.Contains(err.Error(), "unsupported realization schemaVersion "+strconv.Itoa(future.SchemaVersion)) {
-		t.Fatalf("ValidateLedger(future) = %v, want a loud refusal", err)
-	}
-}
-
-// TestLedgerOwnerAndPathMustAgree keeps the discriminator and the path from
-// drifting apart: neither alone may authorize a write to the shared surface.
-func TestLedgerOwnerAndPathMustAgree(t *testing.T) {
-	t.Parallel()
-
-	misplaced := sharedTarget(".agents/skills/acr__example__pkg__review/SKILL.md")
-	misplaced.Path = "docs/guide.md"
-	if err := ValidateLedger(Ledger{SchemaVersion: SharedSurfaceLedgerSchemaVersion, Targets: []Target{misplaced}}); err == nil ||
-		!strings.Contains(err.Error(), "outside") {
-		t.Fatalf("ValidateLedger(coordinator target outside the surface) = %v", err)
-	}
-
-	unowned := sharedTarget(".agents/skills/acr__example__pkg__review/SKILL.md")
-	unowned.Owner = ""
-	if err := ValidateLedger(Ledger{SchemaVersion: SharedSurfaceLedgerSchemaVersion, Targets: []Target{unowned}}); err == nil ||
-		!strings.Contains(err.Error(), "records no owner") {
-		t.Fatalf("ValidateLedger(shared path with no owner) = %v", err)
+	npm := testLedger(testTarget(".codex/skills/demo/SKILL.md", "notes", OwnershipGenerated))
+	npm.SchemaVersion = NPMLedgerSchemaVersion
+	npm.Targets[0].Entries[0].Source = "npm:acme/" + strings.Repeat("a", 208)
+	tooLong := testLedger(testTarget(".codex/skills/demo/SKILL.md", "notes", OwnershipGenerated))
+	tooLong.SchemaVersion = NPMLedgerSchemaVersion
+	tooLong.Targets[0].Entries[0].Source = npm.Targets[0].Entries[0].Source + "a"
+	for _, fixture := range []struct {
+		name   string
+		ledger Ledger
+		want   string
+	}{
+		{"v1 shared target", oldShared, "schemaVersion 2"},
+		{"v2 shared target", shared, ""},
+		{"shared owner outside surface", Ledger{SchemaVersion: shared.SchemaVersion, Targets: []Target{misplaced}}, "outside"},
+		{"surface without owner", Ledger{SchemaVersion: shared.SchemaVersion, Targets: []Target{unowned}}, "records no owner"},
+		{"future version", future, "unsupported realization schemaVersion " + strconv.Itoa(future.SchemaVersion)},
+		{"maximum npm name", npm, ""},
+		{"oversized npm name", tooLong, "source"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			if fixture.want != "" {
+				if err := ValidateLedger(fixture.ledger); err == nil || !strings.Contains(err.Error(), fixture.want) {
+					t.Fatalf("ValidateLedger() = %v, want %q", err, fixture.want)
+				}
+				return
+			}
+			encoded, err := EncodeLedger(fixture.ledger)
+			if err != nil || encoded["schemaVersion"] != fixture.ledger.SchemaVersion {
+				t.Fatalf("EncodeLedger() = %#v, %v", encoded, err)
+			}
+		})
 	}
 }

@@ -111,8 +111,11 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 		name, alias                                                             string
 		obstructed, syncFailure, replaceReceipt, checkpointFailure, brokenAlias bool
 		checkpointsBeforeFailure                                                int
+		tracked, replaceTarget                                                  bool
 	}{
 		{name: "immediate"},
+		{name: "tracked ownership-only removal", tracked: true},
+		{name: "same-content tracked replacement", tracked: true, replaceTarget: true},
 		{name: "retained-journal", obstructed: true},
 		{name: "retained-durability-gate", syncFailure: true},
 		{name: "retained-unrecorded-checkpoint", checkpointFailure: true},
@@ -125,7 +128,11 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := vendorSupersedeFixture(t, false)
-			seedStaleCursorHook(t, root, staleCursorHook, "legacy")
+			if tc.tracked {
+				seedTrackedReceiptTarget(t, root)
+			} else {
+				seedStaleCursorHook(t, root, staleCursorHook, "legacy")
+			}
 			hook := staleCursorHook
 			if tc.alias != "" {
 				hook = tc.alias
@@ -155,7 +162,9 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 				lockPaths[secondHook] = secondHook
 				hooks = append(hooks, secondHook)
 			}
-			seedReceiptBeforePull(t, root, lockPaths)
+			if !tc.tracked {
+				seedReceiptBeforePull(t, root, lockPaths)
+			}
 			app := migrateapp.NewApplication(mappedVendorRemote(t), "test")
 			run := func(dryRun bool) (migrate.MigrationReport, error) {
 				result, err := app.Execute(t.Context(), cli.Invocation{
@@ -172,7 +181,11 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 					t.Fatalf("preview with a pulled lock: wrote=%t, err=%v", report.Wrote, err)
 				}
 				for _, name := range hooks {
-					removal := migrate.MigrationOperation{Kind: "remove", Path: name, Effect: "delete-file"}
+					effect := "delete-file"
+					if tc.tracked {
+						effect = "drop-ownership"
+					}
+					removal := migrate.MigrationOperation{Kind: "remove", Path: name, Effect: effect}
 					if !slices.Contains(report.Plan.Operations, removal) {
 						t.Fatalf("preview did not plan the receipt-backed removal of %s", name)
 					}
@@ -233,13 +246,46 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			var restoreSync, restoreCheckpointWrite func()
+			var trackedOriginal os.FileInfo
+			var forwardReceipt string
+			checkTracked := func() {
+				t.Helper()
+				info, err := os.Stat(filepath.Join(root, hook))
+				if err != nil || !os.SameFile(trackedOriginal, info) || info.Mode() != trackedOriginal.Mode() ||
+					!info.ModTime().Equal(trackedOriginal.ModTime()) || readState(hook) != before[hook] {
+					t.Fatalf("migration rewrote the tracked target: %v", err)
+				}
+			}
+			if tc.tracked {
+				trackedOriginal, err = os.Stat(filepath.Join(root, hook))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Cleanup(realize.FailVendorCleanupSync(func() error {
 				for _, name := range hooks {
-					assertVendorPathExists(t, root, name, false)
+					assertVendorPathExists(t, root, name, tc.tracked)
 				}
 				assertVendorPathExists(t, root, vendor, false)
 				if source := vendorLockSource(t, root); source != "github:zeta/alpha" {
 					t.Fatalf("cleanup started before the new lock was published: %s", source)
+				}
+				if tc.tracked {
+					checkTracked()
+					forwardReceipt = readVendorContents(t, root, receipt)
+				}
+				if tc.replaceTarget {
+					alternate := filepath.Join(root, "replacement.sh")
+					if err := os.WriteFile(alternate, []byte(before[hook].content), before[hook].mode.Perm()); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(alternate, filepath.Join(root, hook)); err != nil {
+						t.Fatal(err)
+					}
+					trackedOriginal, err = os.Stat(filepath.Join(root, hook))
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				if tc.replaceReceipt && !tc.obstructed && !tc.checkpointFailure {
 					replaceReceipt()
@@ -265,6 +311,24 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 				t.Fatalf("migration with cleanup sync failure = %v, want EIO", err)
 			}
 			var incomplete *realize.IncompleteRecoveryError
+			if tc.tracked {
+				checkTracked()
+			}
+			if tc.replaceTarget {
+				if !errors.As(err, &incomplete) {
+					t.Fatalf("rollback accepted a replacement generation: %v", err)
+				}
+				rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), root)
+				if rolledBack || err == nil || !strings.Contains(err.Error(), hook) {
+					t.Fatalf("recovery accepted a replacement generation: rolledBack=%t, err=%v", rolledBack, err)
+				}
+				checkTracked()
+				assertVendorPathExists(t, root, incomplete.JournalDir, true)
+				assertVendorPathExists(t, root, vendor, true)
+				assertVendorContents(t, root, receipt, forwardReceipt)
+				assertVendorContents(t, root, ".agents/registry.lock", before[".agents/registry.lock"].content)
+				return
+			}
 			if tc.checkpointFailure || tc.brokenAlias {
 				if !errors.As(err, &incomplete) {
 					t.Fatalf("expected pending rollback: %v", err)
@@ -374,114 +438,13 @@ func TestMigrationSelectionRollsBackWithVendorCleanup(t *testing.T) {
 			if report, err := run(false); err != nil || !report.Wrote {
 				t.Fatalf("retry wrote=%t, err=%v", report.Wrote, err)
 			}
-			assertVendorPathExists(t, root, hook, false)
+			if tc.tracked {
+				checkTracked()
+			} else {
+				assertVendorPathExists(t, root, hook, false)
+			}
 			assertVendorPathExists(t, root, vendor, false)
 			assertVendorContents(t, root, vendorRoot+"operator/notes.md", "User vendor content.\n")
-		})
-	}
-}
-
-func TestMigrationRollbackKeepsTrackedReceiptTarget(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		replace bool
-	}{
-		{name: "unchanged"},
-		{name: "same-bytes replacement", replace: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			const receipt = ".agents/.acr-applied.json"
-			root := vendorSupersedeFixture(t, false)
-			seedTrackedReceiptTarget(t, root)
-			app := migrateapp.NewApplication(mappedVendorRemote(t), "test")
-			run := func(dryRun bool) (migrate.MigrationReport, error) {
-				result, err := app.Execute(t.Context(), cli.Invocation{
-					Command: cli.CommandMigrate, Subcommand: "tessl", ProjectDirectory: root, DryRun: dryRun,
-					Mappings: []string{"zeta/alpha=github:zeta/alpha@latest"}, NonInteractive: true,
-				})
-				report, _ := result.Value.(migrate.MigrationReport)
-				return report, err
-			}
-			target := filepath.Join(root, staleCursorHook)
-			stat := func() os.FileInfo {
-				t.Helper()
-				info, err := os.Stat(target)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return info
-			}
-			before := stat()
-			content := readVendorContents(t, root, staleCursorHook)
-			lock := readVendorContents(t, root, ".agents/registry.lock")
-			assertTarget := func(want os.FileInfo) {
-				t.Helper()
-				got := stat()
-				if !os.SameFile(want, got) || got.Mode() != want.Mode() || !got.ModTime().Equal(want.ModTime()) {
-					t.Fatal("migration rewrote the retained target")
-				}
-				assertVendorContents(t, root, staleCursorHook, content)
-			}
-			assertPreview := func() {
-				t.Helper()
-				report, err := run(true)
-				drop := migrate.MigrationOperation{Kind: "remove", Path: staleCursorHook, Effect: "drop-ownership"}
-				if err != nil || report.Wrote || !slices.Contains(report.Plan.Operations, drop) {
-					t.Fatalf("preview did not plan ownership-only removal: %+v, %v", report.Plan, err)
-				}
-			}
-			assertPreview()
-			var forwardReceipt string
-			restore := realize.FailVendorCleanupSync(func() error {
-				assertTarget(before)
-				forwardReceipt = readVendorContents(t, root, receipt)
-				if test.replace {
-					replacement := filepath.Join(root, "replacement.sh")
-					if err := os.WriteFile(replacement, []byte(content), before.Mode().Perm()); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Chmod(replacement, before.Mode().Perm()); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Rename(replacement, target); err != nil {
-						t.Fatal(err)
-					}
-					before = stat()
-				}
-				return syscall.EIO
-			})
-			t.Cleanup(restore)
-			_, err := run(false)
-			restore()
-			if !errors.Is(err, syscall.EIO) {
-				t.Fatalf("migration error = %v, want EIO", err)
-			}
-			assertTarget(before)
-			assertVendorContents(t, root, ".agents/registry.lock", lock)
-			assertVendorPathExists(t, root, vendorRoot+"alpha", true)
-			var incomplete *realize.IncompleteRecoveryError
-			if test.replace {
-				if !errors.As(err, &incomplete) {
-					t.Fatalf("rollback accepted a replacement generation: %v", err)
-				}
-				rolledBack, err := realize.RecoverTransactionsWithStatus(t.Context(), root)
-				if rolledBack || err == nil || !strings.Contains(err.Error(), staleCursorHook) {
-					t.Fatalf("recovery accepted a replacement generation: rolledBack=%t, err=%v", rolledBack, err)
-				}
-				assertVendorPathExists(t, root, incomplete.JournalDir, true)
-				assertVendorContents(t, root, receipt, forwardReceipt)
-				assertTarget(before)
-				return
-			}
-			if errors.As(err, &incomplete) {
-				t.Fatalf("rollback did not complete: %v", err)
-			}
-			assertPreview()
-			if report, err := run(false); err != nil || !report.Wrote {
-				t.Fatalf("retry wrote=%t, err=%v", report.Wrote, err)
-			}
-			assertTarget(before)
-			assertVendorPathExists(t, root, vendorRoot+"alpha", false)
 		})
 	}
 }

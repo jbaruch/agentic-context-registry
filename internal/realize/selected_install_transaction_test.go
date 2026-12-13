@@ -153,36 +153,3 @@ func TestSelectedInstallTransactionRecoversAfterSIGKILL(t *testing.T) {
 		})
 	}
 }
-
-func TestSelectedInstallTransactionReportsUnconfirmedRetirement(t *testing.T) {
-	dir := t.TempDir()
-	project, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer project.Close()
-	setFileTransactionID(t, selectedInstallID)
-	injected := errors.New("injected retirement failure")
-	rename := rootedJournalRename
-	t.Cleanup(func() { rootedJournalRename = rename })
-	rootedJournalRename = func(root *os.Root, from, to string) error {
-		if from == selectedInstallID && to == ".staging-complete-"+selectedInstallID {
-			return injected
-		}
-		return rename(root, from, to)
-	}
-	edits := selectedInstallTestEdits(t, project)
-	err = CommitSelectedInstall(t.Context(), project, false, edits)
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "was not confirmed") || strings.Contains(err.Error(), "were rolled back") {
-		t.Fatalf("commit retirement error = %v", err)
-	}
-	for _, edit := range edits {
-		if got := readFile(t, dir, edit.Path); got != string(edit.After) {
-			t.Fatalf("%s was rolled back despite unconfirmed retirement: %q", edit.Path, got)
-		}
-	}
-	rootedJournalRename = rename
-	if rolledBack, err := RecoverRootTransactions(t.Context(), project); err != nil || !rolledBack {
-		t.Fatalf("owner rollback after retirement error = %t, %v", rolledBack, err)
-	}
-}

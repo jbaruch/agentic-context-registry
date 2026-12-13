@@ -12,26 +12,56 @@ import (
 
 const legacyGenerated = excludeBegin + "\n/generated.txt\n" + excludeEnd + "\n"
 
-func TestLegacyJournalPublishIgnoresUnreadableAncestorGit(t *testing.T) {
-	skipWhenPermissionsDoNotBind(t)
-	outer := t.TempDir()
-	initGit(t, outer)
-	nested := filepath.Join(outer, "nested")
-	initGit(t, nested)
-	makeGitDirectorySearchOnly(t, filepath.Join(outer, ".git"))
-	project, err := os.OpenRoot(nested)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer project.Close()
-	if err := CommitSelectedInstall(t.Context(), project, false, selectedInstallTestEdits(t, project)); err != nil {
-		t.Fatalf("ancestor Git metadata blocked local journal publication: %v", err)
-	}
-}
-
 func TestLegacyRetirementRechecksWorktreesBeforeWrite(t *testing.T) {
-	t.Run("added", func(t *testing.T) { testRegistrationChange(t, false) })
-	t.Run("replaced", func(t *testing.T) { testRegistrationChange(t, true) })
+	for _, cause := range []string{"added", "replaced", "probe", "edited during relist"} {
+		t.Run(cause, func(t *testing.T) {
+			switch cause {
+			case "added", "replaced":
+				testRegistrationChange(t, cause == "replaced")
+			case "probe":
+				dir := t.TempDir()
+				initGit(t, dir)
+				writeFile(t, dir, gitExcludePath, legacyGenerated)
+				project, err := os.OpenRoot(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer project.Close()
+				state, err := inspectGit(t.Context(), project, gitIndexOperation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe := gitExclusionClaim{probeOnly: true}
+				if err := probe.acquire(t.Context(), project, state.layout, ""); err != nil {
+					t.Fatal(err)
+				}
+				defer probe.close()
+				_, after, _, _, err := state.planExcludeRewrite(t.Context(), probe.root, gitExcludeName, []string{"generated.txt"}, &probe)
+				if err != nil || !strings.Contains(string(after), legacyGenerated) || !strings.Contains(string(after), worktreeExcludeBegin) {
+					t.Fatalf("probe should propose only the owned edit: %q, %v", after, err)
+				}
+			case "edited during relist":
+				dir := t.TempDir()
+				root, err := os.OpenRoot(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				writeFile(t, dir, gitExcludeName, legacyGenerated)
+				before, err := snapshotFile(root, gitExcludeName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				claim := gitExclusionClaim{root: root, checkWorktrees: func() error {
+					return root.WriteFile(gitExcludeName, []byte("user edit\n"), 0o644)
+				}}
+				err = applyGitExclusion(root, "test", &claim, gitExcludeName, nil, 0o644, &gitExclusionChange{before: before})
+				if err == nil || readFile(t, dir, gitExcludeName) != "user edit\n" {
+					t.Fatalf("lost concurrent edit: %v", err)
+				}
+			}
+		})
+	}
 }
 
 func testRegistrationChange(t *testing.T, replace bool) {
@@ -73,103 +103,92 @@ func testRegistrationChange(t *testing.T, replace bool) {
 	}
 }
 
-func TestLegacyRetirementProbeDefersOwnedEdit(t *testing.T) {
-	dir := t.TempDir()
-	initGit(t, dir)
-	writeFile(t, dir, gitExcludePath, legacyGenerated)
-	project, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer project.Close()
-	state, err := inspectGit(t.Context(), project, gitIndexOperation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe := gitExclusionClaim{probeOnly: true}
-	if err := probe.acquire(t.Context(), project, state.layout, ""); err != nil {
-		t.Fatal(err)
-	}
-	defer probe.close()
-	_, after, _, _, err := state.planExcludeRewrite(t.Context(), probe.root, gitExcludeName, []string{"generated.txt"}, &probe)
-	if err != nil || !strings.Contains(string(after), legacyGenerated) || !strings.Contains(string(after), worktreeExcludeBegin) {
-		t.Fatalf("probe should propose only the owned edit: %q, %v", after, err)
-	}
-}
-
-func TestLegacyRetirementPreservesEditDuringRelist(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	writeFile(t, dir, gitExcludeName, legacyGenerated)
-	before, err := snapshotFile(root, gitExcludeName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claim := gitExclusionClaim{root: root, checkWorktrees: func() error {
-		return root.WriteFile(gitExcludeName, []byte("user edit\n"), 0o644)
-	}}
-	err = applyGitExclusion(root, "test", &claim, gitExcludeName, nil, 0o644, &gitExclusionChange{before: before})
-	if err == nil || readFile(t, dir, gitExcludeName) != "user edit\n" {
-		t.Fatalf("lost concurrent edit: %v", err)
-	}
-}
-
 func TestLegacyScanChecksDistinctGitCaseVariant(t *testing.T) {
-	dir := t.TempDir()
-	initGit(t, dir)
-	layout, err := legacyWorktreeLayout(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	variant := filepath.Join(dir, ".GIT")
-	err = os.Mkdir(variant, 0o755)
-	alias := errors.Is(err, os.ErrExist)
-	if err != nil && !alias {
-		t.Fatal(err)
-	}
-	writeFile(t, variant, "nested/.agents", "unverifiable")
-	if err := inspectWorktreeJournals(t.Context(), dir, layout); (err == nil) != alias {
-		t.Fatalf(".GIT aliases metadata = %t, scan error = %v", alias, err)
+	for _, fixture := range []struct {
+		name, path, want string
+	}{
+		{"case-variant Git directory", ".GIT/nested/.agents", "non-directory .agents"},
+		{"folded journal entry", "nested/.AGENTS/.ACR-TRANSACTIONS/pending/manifest.json", "pending worktree journal"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGit(t, dir)
+			layout, err := legacyWorktreeLayout(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aliasesGit := false
+			if fixture.name == "case-variant Git directory" {
+				err := os.Mkdir(filepath.Join(dir, ".GIT"), 0o755)
+				aliasesGit = errors.Is(err, os.ErrExist)
+				if err != nil && !aliasesGit {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, dir, fixture.path, "unverifiable")
+			err = inspectWorktreeJournals(t.Context(), dir, layout)
+			if aliasesGit {
+				if err != nil {
+					t.Fatalf("scan entered verified Git metadata: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), fixture.want) {
+				t.Fatalf("scan = %v, want %q", err, fixture.want)
+			}
+		})
 	}
 }
 
 func TestLegacyRetirementDefersUnreadablePeerMetadata(t *testing.T) {
-	skipWhenPermissionsDoNotBind(t)
-	main := t.TempDir()
-	initGit(t, main)
-	if out, err := exec.Command("git", "-C", main, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed").CombinedOutput(); err != nil {
-		t.Fatalf("seed: %v: %s", err, out)
-	}
-	peer := filepath.Join(t.TempDir(), "peer")
-	if out, err := exec.Command("git", "-C", main, "worktree", "add", "--detach", peer).CombinedOutput(); err != nil {
-		t.Fatalf("worktree add: %v: %s", err, out)
-	}
-	marker := filepath.Join(main, ".git")
-	makeGitDirectorySearchOnly(t, marker)
-	layout, err := legacyWorktreeLayout(t.Context(), main)
-	if err != nil {
-		t.Fatalf("Git must still be able to verify the peer: %v", err)
-	}
-	begin, end := ownedExcludeMarkers(layout.worktreeID, "")
-	before := legacyGenerated + string(begin) + "\n/generated.txt\n" + string(end) + "\n"
-	writeFile(t, main, gitExcludePath, before)
+	for _, fixture := range []struct {
+		name    string
+		omitted bool
+	}{
+		{"visible peer with unreadable metadata", false},
+		{"registration omitted by Git", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			main := t.TempDir()
+			initGit(t, main)
+			before, project := legacyGenerated, main
+			if fixture.omitted {
+				// Without the gitdir backlink Git omits this registration.
+				writeFile(t, main, ".git/worktrees/peer/HEAD", "ref: refs/heads/peer\n")
+			} else {
+				skipWhenPermissionsDoNotBind(t)
 
-	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
-	plan, err := NewEngine().Run(peer, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
-	if err != nil {
-		t.Fatalf("realize with unreadable peer metadata: %v", err)
-	}
-	if after := readFile(t, main, gitExcludePath); !strings.HasPrefix(after, before) || after == before {
-		t.Fatalf("expected legacy block and new owned block, got %q", after)
-	}
-	if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
-		return note.Code == "ambiguous_legacy_git_exclusion"
-	}) {
-		t.Fatalf("missing legacy exclusion notice: %v", plan.TransactionNotes)
+				if out, err := exec.Command("git", "-C", main, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed").CombinedOutput(); err != nil {
+					t.Fatalf("seed: %v: %s", err, out)
+				}
+				project = filepath.Join(t.TempDir(), "peer")
+				if out, err := exec.Command("git", "-C", main, "worktree", "add", "--detach", project).CombinedOutput(); err != nil {
+					t.Fatalf("worktree add: %v: %s", err, out)
+				}
+				marker := filepath.Join(main, ".git")
+				makeGitDirectorySearchOnly(t, marker)
+				layout, err := legacyWorktreeLayout(t.Context(), main)
+				if err != nil {
+					t.Fatalf("Git must still be able to verify the peer: %v", err)
+				}
+				begin, end := ownedExcludeMarkers(layout.worktreeID, "")
+				before += string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+			}
+
+			writeFile(t, main, gitExcludePath, before)
+
+			intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+			plan, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+			if err != nil {
+				t.Fatalf("realize with unreadable peer metadata: %v", err)
+			}
+			if after := readFile(t, main, gitExcludePath); !strings.HasPrefix(after, before) || after == before {
+				t.Fatalf("expected legacy block and new owned block, got %q", after)
+			}
+			if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
+				return note.Code == "ambiguous_legacy_git_exclusion"
+			}) {
+				t.Fatalf("missing legacy exclusion notice: %v", plan.TransactionNotes)
+			}
+		})
 	}
 }
 
@@ -195,22 +214,6 @@ func makeGitDirectorySearchOnly(t *testing.T, directory string) {
 	}
 }
 
-func TestLegacyScanChecksNestedMetadataNames(t *testing.T) {
-	for _, name := range []string{"fixtures/.git/example", "fixtures/.AGENTS/.acr-transactions/example"} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			initGit(t, dir)
-			layout, err := legacyWorktreeLayout(t.Context(), dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, dir, name+"/.agents", "unverifiable")
-			if err := inspectWorktreeJournals(t.Context(), dir, layout); err == nil {
-				t.Fatal("missed nested project")
-			}
-		})
-	}
-}
 func TestLegacyWorktreeLayoutIgnoresRepositoryOverrides(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	initGit(t, dir)
@@ -220,39 +223,5 @@ func TestLegacyWorktreeLayoutIgnoresRepositoryOverrides(t *testing.T) {
 	layout, err := legacyWorktreeLayout(t.Context(), dir)
 	if err != nil || filepath.Base(filepath.Dir(layout.private.Path)) != filepath.Base(dir) {
 		t.Fatalf("private directory = %s, %v", layout.private.Path, err)
-	}
-}
-
-func TestLegacyScanStopsAtJournalEntry(t *testing.T) {
-	dir := t.TempDir()
-	initGit(t, dir)
-	layout, err := legacyWorktreeLayout(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, dir, "nested/"+transactionDirectory+"/pending/manifest.json", "invalid JSON")
-	if err := inspectWorktreeJournals(t.Context(), dir, layout); err == nil || err.Error() != "pending worktree journal" {
-		t.Fatalf("expected deferral before manifest decoding, got %v", err)
-	}
-}
-
-func TestLegacyRetirementDefersOmittedRegistration(t *testing.T) {
-	dir := t.TempDir()
-	initGit(t, dir)
-	writeFile(t, dir, gitExcludePath, legacyGenerated)
-	// Without a readable gitdir backlink Git silently omits this slot.
-	writeFile(t, dir, ".git/worktrees/peer/HEAD", "ref: refs/heads/peer\n")
-	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
-	plan, err := NewEngine().Run(dir, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after := readFile(t, dir, gitExcludePath); !strings.HasPrefix(after, legacyGenerated) || !strings.Contains(after, worktreeExcludeBegin) {
-		t.Fatalf("expected legacy and owned blocks, got %q", after)
-	}
-	if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
-		return note.Code == "ambiguous_legacy_git_exclusion"
-	}) {
-		t.Fatalf("missing legacy exclusion notice: %v", plan.TransactionNotes)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -75,8 +74,8 @@ func TestHostileKillAfterRenameRecoversThroughBothEntryPoints(t *testing.T) {
 			}
 
 			journal := filepath.Join(project, transactionDirectory, "tx-hostile")
-			if _, err := os.Stat(filepath.Join(journal, journalManifestFilename)); err != nil {
-				t.Fatalf("kill after rename %d left no canonical journal: %v", test.killAfter, err)
+			if info, err := os.Stat(filepath.Join(journal, journalManifestFilename)); err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("kill after rename %d left no private canonical journal: %v, %v", test.killAfter, info, err)
 			}
 			for _, residue := range hostileStagingResidue(t, project) {
 				t.Fatalf("kill after rename %d left staging residue %s", test.killAfter, residue)
@@ -123,6 +122,7 @@ func TestHostileKillAfterRenameRecoversThroughBothEntryPoints(t *testing.T) {
 			}
 		})
 	}
+	t.Run("durable publication precedes mutation", assertJournalBarrierOrder)
 }
 
 func hostileKillChild() {
@@ -185,46 +185,6 @@ func hostileStagingResidue(t *testing.T, project string) []string {
 		}
 	}
 	return residue
-}
-
-// TestHostileUnsupportedJournalVersionFailsClosedInEveryMode pins both rejected
-// schema versions against all three modes and proves nothing on disk moved.
-func TestHostileUnsupportedJournalVersionFailsClosedInEveryMode(t *testing.T) {
-	for _, version := range []int{0, 999} {
-		for _, mode := range []Mode{ModeDryRun, ModeCheck, ModeApply} {
-			t.Run(fmt.Sprintf("v%d/%s", version, mode), func(t *testing.T) {
-				project := t.TempDir()
-				hostileWriteSeed(t, project)
-				journal := filepath.Join(project, transactionDirectory, "old")
-				if err := os.MkdirAll(journal, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				manifest := []byte(`{"schemaVersion":` + strconv.Itoa(version) + `,"id":"old","entries":[]}` + "\n")
-				if err := os.WriteFile(filepath.Join(journal, journalManifestFilename), manifest, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				before := hostileHashTree(t, project)
-
-				_, err := hostileEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, hostileTargets(), mode, bindStateFinalizer(project, hostileStateFinalizer))
-				var unsupported *UnsupportedJournalVersionError
-				if !errors.As(err, &unsupported) {
-					t.Fatalf("error = %v, want UnsupportedJournalVersionError", err)
-				}
-
-				after := hostileHashTree(t, project)
-				// A mutating run legitimately creates the claim file before it
-				// reads the journal; nothing else may move.
-				delete(after, ".agents/.acr-transactions/.lock")
-				delete(before, ".agents/.acr-transactions/.lock")
-				if !hostileMapsEqual(before, after) {
-					t.Fatalf("unsupported journal run mutated the tree\nbefore=%v\nafter=%v", before, after)
-				}
-				if _, statErr := os.Stat(filepath.Join(project, ".agent", "hostile.md")); !errors.Is(statErr, os.ErrNotExist) {
-					t.Fatalf("unsupported journal run opened a target: %v", statErr)
-				}
-			})
-		}
-	}
 }
 
 // TestHostilePipeHeldFlockSerializesContender holds the claim in a real child

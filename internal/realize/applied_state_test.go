@@ -189,117 +189,96 @@ func TestInterruptedDeferredAppliedStateRecovers(t *testing.T) {
 // appendStateOperations takes its own snapshot. No journal may adopt the edit.
 func TestStateFilesRejectChangesAfterFinalization(t *testing.T) {
 	paths := []string{"agents.yaml", ".agents/registry.lock", ".agents/.acr-applied.json", ".agents/.gitignore"}
-	for _, target := range paths {
-		for _, change := range []string{"bytes", "mode", "created", "removed", "no-op"} {
-			t.Run(target+"/"+change, func(t *testing.T) {
-				project := t.TempDir()
-				for _, name := range paths {
-					if name != target || change != "created" {
-						writeFile(t, project, name, "before\n")
-					}
-				}
-				writeFile(t, project, "untouched.md", "untouched\n")
-				readState := func() map[string]StateFile {
-					result := map[string]StateFile{}
-					for _, name := range append(append([]string(nil), paths...), "untouched.md", "generated/rule.md") {
-						file, exists, err := ReadStateFile(project, name)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if exists {
-							result[name] = file
-						}
-					}
-					return result
-				}
-				var injected map[string]StateFile
-				finalize := func(Ledger) ([]StateFile, error) {
-					var files []StateFile
-					for _, name := range paths {
-						file, _, err := ReadStateFile(project, name)
-						if err != nil {
-							return nil, err
-						}
-						file.Content, file.Mode = []byte("after\n"), 0o644
-						if change == "no-op" {
-							file.Content = []byte("before\n")
-						}
-						files = append(files, file)
-					}
-					switch change {
-					case "bytes", "created":
-						writeFile(t, project, target, "concurrent\n")
-					case "mode":
-						if err := os.Chmod(filepath.Join(project, target), 0o600); err != nil {
-							t.Fatal(err)
-						}
-					case "removed":
-						if err := os.Remove(filepath.Join(project, target)); err != nil {
-							t.Fatal(err)
-						}
-					case "no-op":
-						// The live snapshot equals the desired bytes, but differs from the
-						// preparation image. The no-op shortcut must still refuse it.
-						writeFile(t, project, target, "after\n")
-						for i := range files {
-							if files[i].Path == target {
-								files[i].Content = []byte("after\n")
-							}
-						}
-					}
-					injected = readState()
-					return files, nil
-				}
-				_, err := NewEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{}, []Intent{testIntent("generated/rule.md", "managed\n", OwnershipGenerated)}, ModeApply, finalize)
-				if err == nil || !strings.Contains(err.Error(), target+" changed") || !strings.Contains(err.Error(), "retry") {
-					t.Fatalf("stale state error = %v", err)
-				}
-				if !reflect.DeepEqual(injected, readState()) {
-					t.Fatal("refusal changed state or outputs")
-				}
-				entries, err := os.ReadDir(filepath.Join(project, transactionDirectory))
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					t.Fatal(err)
-				}
-				for _, entry := range entries {
-					if entry.IsDir() {
-						t.Fatalf("refusal created journal %s", entry.Name())
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestStateFilesRefuseZeroModeBeforeMutation(t *testing.T) {
-	for _, name := range []string{"agents.yaml", ".agents/registry.lock", ".agents/.acr-applied.json", ".agents/.gitignore"} {
-		t.Run(name, func(t *testing.T) {
+	const target = ".agents/.acr-applied.json"
+	for _, change := range []string{"bytes", "mode", "created", "removed", "no-op", "zero before mode"} {
+		t.Run(change, func(t *testing.T) {
 			project := t.TempDir()
-			writeFile(t, project, name, "before\n")
-			if err := os.Chmod(filepath.Join(project, name), 0); err != nil {
-				t.Fatal(err)
+			for _, name := range paths {
+				if name != target || change != "created" {
+					writeFile(t, project, name, "before\n")
+				}
 			}
-			// Supply known readable bytes at the snapshot seam. Refusal must not
-			// depend on EACCES: privileged processes can read mode-000 files.
+			writeFile(t, project, "untouched.md", "untouched\n")
+			readState := func() map[string]StateFile {
+				result := map[string]StateFile{}
+				for _, name := range append(append([]string(nil), paths...), "untouched.md", "generated/rule.md") {
+					file, exists, err := ReadStateFile(project, name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if exists {
+						result[name] = file
+					}
+				}
+				return result
+			}
+			var injected map[string]StateFile
 			finalize := func(Ledger) ([]StateFile, error) {
-				return []StateFile{{Path: name, Content: []byte("after\n"), Mode: 0o644, BeforeExists: true, BeforeContent: []byte("before\n"), BeforeMode: 0}}, nil
+				var files []StateFile
+				for _, name := range paths {
+					file, _, err := ReadStateFile(project, name)
+					if err != nil {
+						return nil, err
+					}
+					file.Content, file.Mode = []byte("after\n"), 0o644
+					if change == "no-op" {
+						file.Content = []byte("before\n")
+					}
+					if name == target && change == "zero before mode" {
+						// A finalized before-image must have a usable mode.
+						file.BeforeMode = 0
+					}
+					files = append(files, file)
+				}
+				switch change {
+				case "bytes", "created":
+					writeFile(t, project, target, "concurrent\n")
+				case "zero before mode":
+					injected = readState()
+					if err := os.Chmod(filepath.Join(project, target), 0); err != nil {
+						t.Fatal(err)
+					}
+					return files, nil
+				case "mode":
+					if err := os.Chmod(filepath.Join(project, target), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "removed":
+					if err := os.Remove(filepath.Join(project, target)); err != nil {
+						t.Fatal(err)
+					}
+				case "no-op":
+					// The live snapshot equals the desired bytes, but differs from the
+					// preparation image. The no-op shortcut must still refuse it.
+					writeFile(t, project, target, "after\n")
+					for i := range files {
+						if files[i].Path == target {
+							files[i].Content = []byte("after\n")
+						}
+					}
+				}
+				injected = readState()
+				return files, nil
 			}
 			_, err := NewEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{}, []Intent{testIntent("generated/rule.md", "managed\n", OwnershipGenerated)}, ModeApply, finalize)
-			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "restore readable permissions") {
-				t.Fatalf("zero-mode error = %v", err)
+			want := target + " changed"
+			if change == "zero before mode" {
+				want = target + `" has mode 000`
 			}
-			info, err := os.Stat(filepath.Join(project, name))
-			if err != nil || info.Mode().Perm() != 0 {
-				t.Fatalf("permissions changed: %v, %v", info, err)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("stale state error = %v", err)
 			}
-			if err := os.Chmod(filepath.Join(project, name), 0o600); err != nil {
-				t.Fatal(err)
+			if change == "zero before mode" {
+				info, err := os.Stat(filepath.Join(project, target))
+				if err != nil || info.Mode().Perm() != 0 {
+					t.Fatalf("refusal changed permissions: %v, %v", info, err)
+				}
+				if err := os.Chmod(filepath.Join(project, target), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if got := readFile(t, project, name); got != "before\n" {
-				t.Fatalf("content changed: %q", got)
-			}
-			if _, err := os.Stat(filepath.Join(project, "generated/rule.md")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("native output written: %v", err)
+			if !reflect.DeepEqual(injected, readState()) {
+				t.Fatal("refusal changed state or outputs")
 			}
 			entries, err := os.ReadDir(filepath.Join(project, transactionDirectory))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {

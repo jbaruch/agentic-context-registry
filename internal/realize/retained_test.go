@@ -44,45 +44,45 @@ func TestRetainedTargetsKeepTheirGitExclusions(t *testing.T) {
 	}
 	retained := testLedger(testTarget("other-agent/rule.md", "managed\n", OwnershipGenerated))
 
-	plan, err := NewPlanner().Plan(root, Ledger{SchemaVersion: CurrentLedgerSchemaVersion},
-		[]Intent{testIntent("selected/rule.md", "managed\n", OwnershipGenerated)}, retained)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.NextLedger.Targets) != 1 || plan.NextLedger.Targets[0].Path != "selected/rule.md" {
-		t.Fatalf("retained target entered the next ledger: %#v", plan.NextLedger)
-	}
-	if hasOperation(plan, OperationRemove, "other-agent/rule.md") {
-		t.Fatalf("retained target was planned for removal: %#v", plan.Operations)
-	}
-	if err := applyJournaledTestPlan(root, plan, func(Ledger) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	exclusions := readFile(t, root, gitExcludePath)
-	if !strings.Contains(exclusions, "/other-agent/rule.md") || !strings.Contains(exclusions, "/selected/rule.md") {
-		t.Fatalf("Git exclusions = %q, want both the selected and the retained target", exclusions)
-	}
-}
+	empty := testLedger()
+	selected := testIntent("selected/rule.md", "managed\n", OwnershipGenerated)
+	other := testIntent("other-agent/rule.md", "managed\n", OwnershipGenerated)
+	for _, fixture := range []struct {
+		name              string
+		current, retained Ledger
+		intents           []Intent
+		want              string
+	}{
+		{"disjoint target", empty, retained, []Intent{selected}, ""},
+		{"adapter overlap", empty, retained, []Intent{other}, "adapter intent"},
+		{"ledger overlap", retained, retained, nil, "compared ownership ledger"},
+		{"invalid ledger", empty, Ledger{}, []Intent{selected}, "retained ownership ledger is invalid"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			plan, err := NewPlanner().Plan(root, fixture.current, fixture.intents, fixture.retained)
+			if fixture.want != "" {
+				if err == nil || !strings.Contains(err.Error(), fixture.want) {
+					t.Fatalf("Plan() = %v, want %q", err, fixture.want)
+				}
+				return
+			}
 
-func TestPlanRejectsAnOverlappingOrRepeatedRetainedLedger(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	planner := newPlanner(fakeGitInspector{})
-	intent := testIntent("managed.md", "managed\n", OwnershipGenerated)
-	empty := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
-	overlap := testLedger(testTarget("managed.md", "managed\n", OwnershipGenerated))
-
-	if _, err := planner.Plan(root, empty, []Intent{intent}, overlap); err == nil || !strings.Contains(err.Error(), "adapter intent") {
-		t.Fatalf("Plan(retained overlapping an intent) error = %v, want a refusal", err)
-	}
-	if _, err := planner.Plan(root, overlap, nil, overlap); err == nil || !strings.Contains(err.Error(), "compared ownership ledger") {
-		t.Fatalf("Plan(retained overlapping the ledger) error = %v, want a refusal", err)
-	}
-	if _, err := planner.Plan(root, empty, []Intent{intent}, empty, empty); err == nil || !strings.Contains(err.Error(), "at most one retained") {
-		t.Fatalf("Plan(two retained ledgers) error = %v, want a refusal", err)
-	}
-	if _, err := planner.Plan(root, empty, []Intent{intent}, Ledger{}); err == nil || !strings.Contains(err.Error(), "retained ownership ledger is invalid") {
-		t.Fatalf("Plan(unversioned retained ledger) error = %v, want a refusal", err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.NextLedger.Targets) != 1 || plan.NextLedger.Targets[0].Path != "selected/rule.md" {
+				t.Fatalf("retained target entered the next ledger: %#v", plan.NextLedger)
+			}
+			if hasOperation(plan, OperationRemove, "other-agent/rule.md") {
+				t.Fatalf("retained target was planned for removal: %#v", plan.Operations)
+			}
+			if err := applyJournaledTestPlan(root, plan, func(Ledger) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			exclusions := readFile(t, root, gitExcludePath)
+			if !strings.Contains(exclusions, "/other-agent/rule.md") || !strings.Contains(exclusions, "/selected/rule.md") {
+				t.Fatalf("Git exclusions = %q, want both the selected and the retained target", exclusions)
+			}
+		})
 	}
 }

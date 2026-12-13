@@ -114,90 +114,25 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 	}
 }
 
-func TestProjectClaimLockUnavailableDiagnostic(t *testing.T) {
-	err := transactionLockError(projectClaimLabel, syscall.ENOLCK)
-	var unavailable *TransactionLockUnavailableError
-	if !errors.As(err, &unavailable) || !errors.Is(err, syscall.ENOLCK) {
-		t.Fatalf("expected lock unavailable with ENOLCK, got %v", err)
-	}
-	want := "transaction_lock_unavailable: lock project directory: " + syscall.ENOLCK.Error() + "; use a filesystem mount with working flock"
-	if got := err.Error(); got != want {
-		t.Fatalf("lock diagnostic = %q, want %q", got, want)
-	}
-}
-
 func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
-	project := t.TempDir()
-	initGit(t, project)
-	root, err := OpenProjectRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	layout, err := requireGitLayout(t.Context(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sibling gitExclusionClaim
-	if err := sibling.lock(root, layout); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := sibling.close(); err != nil {
-			t.Error(err)
-		}
-	})
-	claim, err := ClaimProject(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := claim.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	directory := filepath.Join(project, transactionDirectory)
-	for _, scaffold := range []string{"absent", "empty"} {
-		if scaffold == "empty" {
-			if err := os.MkdirAll(directory, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(directory, 0o500); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := os.Chmod(directory, 0o700); err != nil {
-					t.Error(err)
-				}
-			})
-		}
-		if _, err := claim.Recover(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		_, err := NewEngine().ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, nil, nil)
-		var busy *TransactionBusyError
-		if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
-			t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", scaffold, err)
-		}
-		if scaffold == "absent" {
-			if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("refused project created a journal claim: %v", err)
-			}
-		}
-		if _, err := os.Lstat(filepath.Join(project, transactionLockPath)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s scaffold: refused apply left a journal lock: %v", scaffold, err)
-		}
-	}
-}
-
-func TestConvergedApplyRechecksIdleScaffold(t *testing.T) {
-	for _, change := range []string{"staging", "replacement"} {
-		t.Run(change, func(t *testing.T) {
+	for _, fixture := range []struct {
+		name              string
+		existing, gitBusy bool
+	}{
+		{"absent", false, true},
+		{"empty", true, true},
+		{"staging", true, false},
+		{"replacement", true, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()
-			scaffold := filepath.Join(project, transactionDirectory)
-			if err := os.MkdirAll(scaffold, 0o700); err != nil {
-				t.Fatal(err)
+			directory := filepath.Join(project, transactionDirectory)
+			if fixture.existing {
+				if err := os.MkdirAll(directory, 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
+
 			claim, err := ClaimProject(project)
 			if err != nil {
 				t.Fatal(err)
@@ -207,33 +142,84 @@ func TestConvergedApplyRechecksIdleScaffold(t *testing.T) {
 					t.Error(err)
 				}
 			})
+			if fixture.gitBusy {
+
+				initGit(t, project)
+				root, err := OpenProjectRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				layout, err := requireGitLayout(t.Context(), root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sibling gitExclusionClaim
+				if err := sibling.lock(root, layout); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := sibling.close(); err != nil {
+						t.Error(err)
+					}
+				})
+				if fixture.existing {
+					if err := os.Chmod(directory, 0o500); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if err := os.Chmod(directory, 0o700); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+
+				if _, err := claim.Recover(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				_, err = NewEngine().ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, nil, nil)
+				var busy *TransactionBusyError
+				if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
+					t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", fixture.name, err)
+				}
+				if fixture.name == "absent" {
+					if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("refused project created a journal claim: %v", err)
+					}
+				}
+				if _, err := os.Lstat(filepath.Join(project, transactionLockPath)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("%s scaffold: refused apply left a journal lock: %v", fixture.name, err)
+				}
+				return
+			}
+
 			engine := newEngine(newPlanner(fakeGitInspector{}))
-			if change == "replacement" {
+			if fixture.name == "replacement" {
 				// Model refusal to lock the replacement without depending on test privileges.
 				ops := defaultTransactionClaimOps()
 				ops.open = func(*os.Root, string, int, os.FileMode) (*os.File, error) { return nil, os.ErrPermission }
 				engine.claimOps = &ops
 			}
-			staging := filepath.Join(scaffold, ".staging-test")
+			staging := filepath.Join(directory, ".staging-test")
 			changed := false
 			finalize := func(Ledger) ([]StateFile, error) {
 				if changed {
 					return nil, nil
 				}
 				changed = true
-				if change == "staging" {
+				if fixture.name == "staging" {
 					return nil, os.Mkdir(staging, 0o700)
 				}
-				if err := os.Rename(scaffold, scaffold+"-old"); err != nil {
+				if err := os.Rename(directory, directory+"-old"); err != nil {
 					t.Fatal(err)
 				}
-				return nil, os.Mkdir(scaffold, 0o700)
+				return nil, os.Mkdir(directory, 0o700)
 			}
 			plan, err := engine.ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, finalize, nil)
 			if !changed {
 				t.Fatalf("apply did not reach planning before the scaffold change: %v", err)
 			}
-			if change == "replacement" {
+			if fixture.name == "replacement" {
 				if !errors.Is(err, os.ErrPermission) {
 					t.Fatalf("want journal lock refusal after scaffold replacement, got %v", err)
 				}

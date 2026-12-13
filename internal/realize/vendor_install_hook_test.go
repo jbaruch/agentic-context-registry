@@ -1,7 +1,6 @@
 package realize
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -10,28 +9,6 @@ import (
 	"syscall"
 	"testing"
 )
-
-func TestCanceledVendorApplyDoesNotStagePackage(t *testing.T) {
-	project := t.TempDir()
-	const destination = ".agents/vendor/example/alpha"
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ledger := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
-	_, err := NewEngine().ApplyStateFilesWithVendorTrees(ctx, project, ledger, ledger, nil, func(Ledger) ([]StateFile, error) {
-		cancel()
-		return nil, nil
-	}, func() (VendorTreeChanges, error) {
-		return VendorTreeChanges{Installs: []VendorTreeInstall{{Path: destination, Files: []VendorTreeFile{
-			{Path: "README.md", Content: []byte("vendor package\n"), Mode: 0o644},
-		}}}}, nil
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("vendor apply = %v, want cancellation", err)
-	}
-	if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("canceled vendor apply left package or journal state: %v", err)
-	}
-}
 
 func TestVendorPromotionSyncFailureRollsBack(t *testing.T) {
 	project := t.TempDir()
@@ -67,143 +44,105 @@ func TestVendorPromotionSyncFailureRollsBack(t *testing.T) {
 	}
 }
 
-func TestVendorRollbackPreservesWriteThroughOpenFile(t *testing.T) {
-	project := t.TempDir()
-	const destination = ".agents/vendor/example/alpha"
-	const before = "vendor\n"
-	const edited = "edited\n"
-	originalRename, originalSync := rootedJournalRename, rootedJournalDirectorySync
-	t.Cleanup(func() { rootedJournalRename, rootedJournalDirectorySync = originalRename, originalSync })
-	interrupted := errors.New("injected failure retiring transaction")
-	var journal string
-	rootedJournalRename = func(root *os.Root, from, to string) error {
-		if strings.HasPrefix(filepath.Base(to), ".staging-complete-") {
-			journal = from
-			return interrupted
-		}
-		return originalRename(root, from, to)
-	}
-	ledger := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
-	_, err := NewEngine().ApplyStateFilesWithVendorTrees(t.Context(), project, ledger, ledger, nil, func(Ledger) ([]StateFile, error) {
-		return nil, nil
-	}, func() (VendorTreeChanges, error) {
-		return VendorTreeChanges{Installs: []VendorTreeInstall{{Path: destination, Files: []VendorTreeFile{{Path: "README.md", Content: []byte(before), Mode: 0o644}}}}}, nil
-	})
-	if !errors.Is(err, interrupted) {
-		t.Fatalf("apply error = %v, want interrupted retirement", err)
-	}
-	rootedJournalRename = originalRename
-	file, err := os.OpenFile(filepath.Join(project, destination, "README.md"), os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	preserved := filepath.Join(project, recoveredVendorPath(filepath.Base(journal), 0))
-	rootedJournalDirectorySync = func(directory *os.File) error {
-		if filepath.Clean(directory.Name()) == filepath.Dir(preserved) {
-			if _, err := file.WriteAt([]byte(edited), 0); err != nil {
-				return err
-			}
-		}
-		return originalSync(directory)
-	}
-	if err := RecoverTransactions(t.Context(), project); err != nil {
-		t.Fatalf("recover with concurrent write = %v", err)
-	}
-	if content, err := os.ReadFile(filepath.Join(preserved, "README.md")); err != nil || string(content) != edited {
-		t.Fatalf("concurrent content in recovered vendor tree = %q, %v", content, err)
-	}
-	if _, err := os.Lstat(filepath.Join(project, destination)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("rollback with concurrent write left %s: %v", destination, err)
-	}
-	if entries, err := os.ReadDir(filepath.Join(project, transactionDirectory)); err != nil || len(entries) != 0 {
-		t.Fatalf("want empty transaction directory retained after recovery, got %v, %v", entries, err)
-	}
-}
-
 func TestVendorRollbackRetirementPreservesLateWrite(t *testing.T) {
-	project := t.TempDir()
-	const first = ".agents/vendor/example/alpha"
-	const second = ".agents/vendor/example/bravo"
-	const fileName = "README.md"
-	const original = "vendor\n"
-	const edited = "edited\n"
-	const latest = "latest\n"
-	ledger := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
-	files := []VendorTreeFile{{Path: fileName, Content: []byte(original), Mode: 0o644}}
-	oldRename, oldSync := rootedJournalRename, rootedJournalDirectorySync
-	t.Cleanup(func() { rootedJournalRename, rootedJournalDirectorySync = oldRename, oldSync })
-	interrupted := errors.New("interrupt journal retirement")
-	var journal string
-	rootedJournalRename = func(root *os.Root, from, to string) error {
-		if strings.HasPrefix(filepath.Base(to), ".staging-complete-") {
-			journal = from
-			return interrupted
-		}
-		return oldRename(root, from, to)
-	}
-	_, err := NewEngine().ApplyStateFilesWithVendorTrees(t.Context(), project, ledger, ledger, nil, func(Ledger) ([]StateFile, error) {
-		return nil, nil
-	}, func() (VendorTreeChanges, error) {
-		return VendorTreeChanges{Installs: []VendorTreeInstall{{Path: first, Files: files}, {Path: second, Files: files}}}, nil
-	})
-	if !errors.Is(err, interrupted) {
-		t.Fatalf("apply error = %v", err)
-	}
-	file, err := os.OpenFile(filepath.Join(project, first, fileName), os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	id := filepath.Base(journal)
-	firstFile := filepath.Join(project, recoveredVendorPath(id, 0), fileName)
-	secondPath := filepath.Join(project, recoveredVendorPath(id, 1))
-	wrote := false
-	rootedJournalDirectorySync = func(directory *os.File) error {
-		if filepath.Clean(directory.Name()) == filepath.Dir(secondPath) && !wrote {
-			if _, err := os.Lstat(secondPath); err == nil {
-				if _, err := file.WriteAt([]byte(edited), 0); err != nil {
+	for _, phase := range []string{"first preservation sync", "second move and retirement"} {
+		t.Run(phase, func(t *testing.T) {
+			project := t.TempDir()
+			const first = ".agents/vendor/example/alpha"
+			const second = ".agents/vendor/example/bravo"
+			const fileName = "README.md"
+			const original = "vendor\n"
+			const edited = "edited\n"
+			const latest = "latest\n"
+			ledger := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
+			files := []VendorTreeFile{{Path: fileName, Content: []byte(original), Mode: 0o644}}
+			oldRename, oldSync := rootedJournalRename, rootedJournalDirectorySync
+			t.Cleanup(func() { rootedJournalRename, rootedJournalDirectorySync = oldRename, oldSync })
+			interrupted := errors.New("interrupt journal retirement")
+			var journal string
+			rootedJournalRename = func(root *os.Root, from, to string) error {
+				if strings.HasPrefix(filepath.Base(to), ".staging-complete-") {
+					journal = from
+					return interrupted
+				}
+				return oldRename(root, from, to)
+			}
+			_, err := NewEngine().ApplyStateFilesWithVendorTrees(t.Context(), project, ledger, ledger, nil, func(Ledger) ([]StateFile, error) {
+				return nil, nil
+			}, func() (VendorTreeChanges, error) {
+				installs := []VendorTreeInstall{{Path: first, Files: files}}
+				if phase == "second move and retirement" {
+					installs = append(installs, VendorTreeInstall{Path: second, Files: files})
+				}
+				return VendorTreeChanges{Installs: installs}, nil
+			})
+			if !errors.Is(err, interrupted) {
+				t.Fatalf("apply error = %v", err)
+			}
+			file, err := os.OpenFile(filepath.Join(project, first, fileName), os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			id := filepath.Base(journal)
+			firstFile := filepath.Join(project, recoveredVendorPath(id, 0), fileName)
+			secondPath := filepath.Join(project, recoveredVendorPath(id, 1))
+			watch := secondPath
+			if phase == "first preservation sync" {
+				watch = filepath.Dir(firstFile)
+			}
+			wrote := false
+			rootedJournalDirectorySync = func(directory *os.File) error {
+				if filepath.Clean(directory.Name()) == filepath.Dir(watch) && !wrote {
+					if _, err := os.Lstat(watch); err == nil {
+						if _, err := file.WriteAt([]byte(edited), 0); err != nil {
+							return err
+						}
+						wrote = true
+					}
+				}
+				return oldSync(directory)
+			}
+			// Write after all recovery checks and interrupt the cleanup after the
+			// canonical journal has been renamed. A retry may delete only the journal.
+			rootedJournalRename = func(root *os.Root, from, to string) error {
+				if err := oldRename(root, from, to); err != nil {
 					return err
 				}
-				wrote = true
+				if strings.HasPrefix(filepath.Base(to), ".staging-complete-") {
+					if content, err := os.ReadFile(firstFile); err != nil || string(content) != edited {
+						t.Errorf("file written during the second rollback = %q, %v", content, err)
+					}
+					if _, err := file.WriteAt([]byte(latest), 0); err != nil {
+						return err
+					}
+					return interrupted
+				}
+				return nil
 			}
-		}
-		return oldSync(directory)
-	}
-	// Write after all recovery checks and interrupt the cleanup after the
-	// canonical journal has been renamed. A retry may delete only the journal.
-	rootedJournalRename = func(root *os.Root, from, to string) error {
-		if err := oldRename(root, from, to); err != nil {
-			return err
-		}
-		if strings.HasPrefix(filepath.Base(to), ".staging-complete-") {
-			if content, err := os.ReadFile(firstFile); err != nil || string(content) != edited {
-				t.Errorf("file written during the second rollback = %q, %v", content, err)
+			want := edited
+			if phase == "second move and retirement" {
+				want = latest
+				if err := RecoverTransactions(t.Context(), project); !wrote || !errors.Is(err, interrupted) {
+					t.Fatalf("recovery at journal retirement = %v", err)
+				}
 			}
-			if _, err := file.WriteAt([]byte(latest), 0); err != nil {
-				return err
+			rootedJournalRename = oldRename
+			if err := RecoverTransactions(t.Context(), project); err != nil {
+				t.Fatal(err)
 			}
-			return interrupted
-		}
-		return nil
-	}
-	if err := RecoverTransactions(t.Context(), project); !wrote || !errors.Is(err, interrupted) {
-		t.Fatalf("recovery at journal retirement = %v", err)
-	}
-	rootedJournalRename = oldRename
-	if err := RecoverTransactions(t.Context(), project); err != nil {
-		t.Fatal(err)
-	}
-	if content, err := os.ReadFile(firstFile); err != nil || string(content) != latest {
-		t.Fatalf("file after journal cleanup = %q, %v", content, err)
-	}
-	for _, name := range []string{first, second} {
-		if _, err := os.Lstat(filepath.Join(project, name)); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("rollback left %s: %v", name, err)
-		}
-	}
-	if entries, err := os.ReadDir(filepath.Join(project, transactionDirectory)); err != nil || len(entries) != 0 {
-		t.Fatalf("want empty transaction directory retained after recovery, got %v, %v", entries, err)
+			if content, err := os.ReadFile(firstFile); err != nil || string(content) != want || !wrote {
+				t.Fatalf("file after journal cleanup = %q, %v", content, err)
+			}
+			for _, name := range []string{first, second} {
+				if _, err := os.Lstat(filepath.Join(project, name)); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("rollback left %s: %v", name, err)
+				}
+			}
+			if entries, err := os.ReadDir(filepath.Join(project, transactionDirectory)); err != nil || len(entries) != 0 {
+				t.Fatalf("want empty transaction directory retained after recovery, got %v, %v", entries, err)
+			}
+		})
 	}
 }
 

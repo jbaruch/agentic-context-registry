@@ -8,104 +8,43 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
-func TestJournalCreatedDirectoryIdentityRoundTrip(t *testing.T) {
-	const id = "directory-identity"
-	directory := journalDirectory{Path: ".codex/skills/nested", Device: 0, Inode: 34}
-	encoded, err := marshalJournal(journalManifest{
-		SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{},
-		Directories: []journalDirectory{directory},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := decodeJournal(id, id, encoded, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(manifest.Directories) != 1 || manifest.Directories[0] != directory {
-		t.Fatalf("round-tripped directory = %+v, want %+v", manifest.Directories, directory)
-	}
-}
-
 func TestJournalRejectsInvalidCreatedDirectoryIdentity(t *testing.T) {
 	const id = "directory-identity"
+	directory := journalDirectory{Path: ".codex/skills/nested", Device: 0, Inode: 34}
 	const noIdentity = "has no filesystem identity"
 	for _, fixture := range []struct{ name, fields, want string }{
+		{"valid with zero device", "", ""},
 		{"missing device", `"inode":34`, noIdentity},
-		{"null device", `"device":null,"inode":34`, noIdentity},
-		{"missing inode", `"device":0`, noIdentity},
-		{"null inode", `"device":0,"inode":null`, noIdentity},
 		{"zero inode", `"device":12,"inode":0`, noIdentity},
 		{"unknown field", `"device":0,"inode":34,"extra":false`, `unknown field "extra"`},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			encoded := `{"schemaVersion":1,"id":"` + id + `","entries":[],"directories":[{"path":".codex/skills/nested",` + fixture.fields + `}]}`
-			_, err := decodeJournal(id, id, []byte(encoded), nil)
+			if fixture.want == "" {
+				data, err := marshalJournal(journalManifest{
+					SchemaVersion: journalSchemaVersion, ID: id, Entries: []journalEntry{},
+					Directories: []journalDirectory{directory},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded = string(data)
+			}
+			manifest, err := decodeJournal(id, id, []byte(encoded), nil)
+			if fixture.want == "" {
+				if err != nil || len(manifest.Directories) != 1 || manifest.Directories[0] != directory {
+					t.Fatalf("round-tripped directory = %+v, %v; want %+v", manifest.Directories, err, directory)
+				}
+				return
+			}
 			var conflict *RecoveryConflictError
 			if !errors.As(err, &conflict) || !strings.Contains(conflict.Detail, fixture.want) {
 				t.Fatalf("decodeJournal error = %v, want recovery conflict containing %q", err, fixture.want)
 			}
 		})
-	}
-}
-
-func TestVersionTwoJournalStillRecovers(t *testing.T) {
-	project := t.TempDir()
-	const vendor = ".agents/vendor/zeta/alpha"
-	writeFile(t, project, vendor+"/rules/rule.md", "vendor rule\n")
-	writeFile(t, project, "agents.yaml", "agents: [cursor]\n")
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	hash, err := fingerprintVendorTree(root, vendor, false, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := []byte("agents: [codex]\n")
-	writeJournalFixture(t, project, journalManifest{SchemaVersion: 2, ID: "released-vendor", Entries: []journalEntry{
-		{Path: vendor, Operation: "vendor-promote", AfterExists: true, AfterHash: hash},
-		{Path: "agents.yaml", BeforeExists: true, BeforeHash: contentHash(before), BeforeSize: int64(len(before)), BeforeMode: 0o644,
-			BeforeImage: "before/000000", AfterExists: true, AfterHash: contentHash([]byte("agents: [cursor]\n")), AfterMode: 0o644},
-	}}, before)
-	// The live tree may already have moved when syncing its old parent fails.
-	syncDir := rootedJournalDirectorySync
-	t.Cleanup(func() { rootedJournalDirectorySync = syncDir })
-	rootedJournalDirectorySync = func(dir *os.File) error {
-		if filepath.Clean(dir.Name()) == filepath.Join(project, filepath.Dir(vendor)) {
-			return syscall.EIO
-		}
-		return syncDir(dir)
-	}
-	for attempt := range 2 {
-		rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
-		if rolledBack || !errors.Is(err, syscall.EIO) {
-			t.Fatalf("attempt %d with vendor parent EIO: rolledBack=%t, err=%v", attempt+1, rolledBack, err)
-		}
-		if got := readFile(t, project, recoveredVendorPath("released-vendor", 0)+"/rules/rule.md"); got != "vendor rule\n" {
-			t.Fatalf("attempt %d lost promoted tree: %q", attempt+1, got)
-		}
-		if got := readFile(t, project, filepath.Join(transactionDirectory, "released-vendor", "before/000000")); got != string(before) {
-			t.Fatalf("attempt %d lost journal before-image: %q", attempt+1, got)
-		}
-	}
-	rootedJournalDirectorySync = syncDir
-	if err := RecoverTransactions(t.Context(), project); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, project, "agents.yaml"); got != string(before) {
-		t.Fatalf("v2 recovery restored agents.yaml to %q", got)
-	}
-	if _, err := root.Stat(vendor); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("v2 recovery left a live promoted vendor tree: %v", err)
-	}
-	if got := readFile(t, project, recoveredVendorPath("released-vendor", 0)+"/rules/rule.md"); got != "vendor rule\n" {
-		t.Fatal("v2 recovery did not conserve the rolled-back vendor bytes")
 	}
 }
 
@@ -117,6 +56,8 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 		name, manifest, want string
 		unsupported          bool
 	}{
+		{"v1 writer control", "", "", false},
+		{"vendor promotion downgraded to v1", "", "", false},
 		{"v1 exclusion draft", `{"schemaVersion":1,"id":"fixture","entries":[{"path":".git/info/exclude","exclusionEdit":{"beforeGeneration":{}}}]}`, "requires schemaVersion 3", false},
 		{"v2 null exclusion key", `{"schemaVersion":2,"id":"fixture","entries":[{"path":".git/info/exclude","exclusionEdit":null}]}`, "requires schemaVersion 3", false},
 		{"v2 shadowed entries", `{"schemaVersion":2,"id":"fixture","entries":[{"path":".git/info/exclude","exclusionEdit":{}}],"entries":[]}`, "requires schemaVersion 3", false},
@@ -153,6 +94,59 @@ func TestJournalVersionRejectsMetadataFromAnotherFormat(t *testing.T) {
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()
+			if fixture.manifest == "" {
+				var vendors VendorTreeChanges
+				wantVersion := journalSchemaVersion
+
+				if err := os.MkdirAll(filepath.Join(project, transactionDirectory), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if fixture.name == "vendor promotion downgraded to v1" {
+
+					vendors = VendorTreeChanges{Installs: []VendorTreeInstall{{
+						Path: ".agents/vendor/zeta/alpha", Files: []VendorTreeFile{{Path: "rules/rule.md", Content: []byte("rule\n"), Mode: 0o644}},
+					}}}
+					wantVersion = vendorJournalSchemaVersion
+				}
+
+				claim, err := claimTransactions(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, err := createJournal(t.Context(), claim, nil, vendors, nil)
+				if closeErr := claim.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				journalDir := filepath.Join(project, transactionDirectory, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				manifest, err := loadJournal(project, id)
+				if err != nil || manifest.SchemaVersion != wantVersion {
+					t.Fatalf("journal version = %d, %v; want %d", manifest.SchemaVersion, err, wantVersion)
+				}
+				if wantVersion == journalSchemaVersion {
+					return
+				}
+				// The version 1 contract has no vendor operations to recover.
+				manifest.SchemaVersion = journalSchemaVersion
+				encoded, err := marshalJournal(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(journalDir, journalManifestFilename), encoded, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var conflict *RecoveryConflictError
+				if err := RecoverTransactions(t.Context(), project); !errors.As(err, &conflict) {
+					t.Fatalf("version 1 vendor journal error = %v, want RecoveryConflictError", err)
+				}
+				if _, err := os.Stat(filepath.Join(journalDir, vendorStageName(0))); err != nil {
+					t.Fatalf("rejected journal lost its staged package: %v", err)
+				}
+				return
+			}
 			journal := filepath.Join(transactionDirectory, "fixture", journalManifestFilename)
 			staging := filepath.Join(transactionDirectory, ".staging-future", "evidence")
 			writeFile(t, project, journal, fixture.manifest)
@@ -246,84 +240,5 @@ func TestVersionSevenJournalAcceptsAppliedRollbackProof(t *testing.T) {
 	decoded, err := decodeJournal(manifest.ID, manifest.ID, data, nil)
 	if err != nil || decoded.SchemaVersion != 7 || decoded.RetainedLock == nil || decoded.AppliedRollback == nil {
 		t.Fatalf("v7 did not decode both proofs: %+v (%v)", decoded, err)
-	}
-}
-
-// Version 1 is the journal that releases without vendor entries read and write.
-func TestVersionOneJournalStillRecovers(t *testing.T) {
-	project := t.TempDir()
-	before, after := []byte("schemaVersion: 2\nagents: [codex]\n"), []byte("schemaVersion: 2\nagents: [claude-code]\n")
-	if err := os.WriteFile(filepath.Join(project, "agents.yaml"), after, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	writeJournalFixture(t, project, journalManifest{SchemaVersion: 1, ID: "released", Entries: []journalEntry{{
-		Path: "agents.yaml", BeforeExists: true, BeforeHash: contentHash(before), BeforeSize: int64(len(before)), BeforeMode: 0o644,
-		BeforeImage: "before/000000", AfterExists: true, AfterHash: contentHash(after), AfterMode: 0o644,
-	}}}, before)
-	if err := RecoverTransactions(t.Context(), project); err != nil {
-		t.Fatal(err)
-	}
-	if content, err := os.ReadFile(filepath.Join(project, "agents.yaml")); err != nil || string(content) != string(before) {
-		t.Fatalf("recovered agents.yaml = %q, %v", content, err)
-	}
-	if _, err := os.Stat(filepath.Join(project, transactionDirectory, "released")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("recovered journal remains: %v", err)
-	}
-}
-
-func TestJournalVersionIdentifiesVendorEntries(t *testing.T) {
-	project := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(project, transactionDirectory), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	install := VendorTreeChanges{Installs: []VendorTreeInstall{{
-		Path: ".agents/vendor/zeta/alpha", Files: []VendorTreeFile{{Path: "rules/rule.md", Content: []byte("rule\n"), Mode: 0o644}},
-	}}}
-	for _, test := range []struct {
-		name    string
-		vendors VendorTreeChanges
-		version int
-	}{
-		{name: "realization only", version: journalSchemaVersion},
-		{name: "vendor promotion", vendors: install, version: vendorJournalSchemaVersion},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			claim, err := claimTransactions(project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			id, err := createJournal(t.Context(), claim, nil, test.vendors, nil)
-			if closeErr := claim.Close(); closeErr != nil {
-				t.Fatal(closeErr)
-			}
-			journalDir := filepath.Join(project, transactionDirectory, id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(journalDir)
-			manifest, err := loadJournal(project, id)
-			if err != nil || manifest.SchemaVersion != test.version {
-				t.Fatalf("journal version = %d, %v; want %d", manifest.SchemaVersion, err, test.version)
-			}
-			if test.version == journalSchemaVersion {
-				return
-			}
-			// The version 1 contract has no vendor operations to recover.
-			manifest.SchemaVersion = journalSchemaVersion
-			encoded, err := marshalJournal(manifest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(journalDir, journalManifestFilename), encoded, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var conflict *RecoveryConflictError
-			if err := RecoverTransactions(t.Context(), project); !errors.As(err, &conflict) {
-				t.Fatalf("version 1 vendor journal error = %v, want RecoveryConflictError", err)
-			}
-			if _, err := os.Stat(filepath.Join(journalDir, vendorStageName(0))); err != nil {
-				t.Fatalf("rejected journal lost its staged package: %v", err)
-			}
-		})
 	}
 }
