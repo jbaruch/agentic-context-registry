@@ -148,7 +148,7 @@ func apply(ctx context.Context, root *os.Root, project dependency.Project, resul
 // decision is left alone without a claim, so an unchanged init still works
 // beside a pending recovery.
 func write(root *os.Root) (project dependency.Project, written bool, err error) {
-	release, err := realize.ClaimRootSetupMutation(root, IgnorePath)
+	release, err := realize.ClaimRootSetupMutation(root)
 	if err != nil {
 		return project, false, err
 	}

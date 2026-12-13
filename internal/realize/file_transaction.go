@@ -155,7 +155,7 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	pending, err := setupMutationPending(claim.project, requestsTracking)
+	pending, err := setupMutationPending(claim.project, requestsTracking, false)
 	if err != nil {
 		return err
 	}

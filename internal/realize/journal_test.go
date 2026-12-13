@@ -587,13 +587,13 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 	for _, test := range []struct {
 		name, target string
 		track        bool
-		writes       []string
+		rooted       bool
 		refuse       bool
 	}{
 		{name: "track with receipt ignore", target: ".agents/.gitignore", track: true, refuse: true},
 		{name: "plain with receipt ignore", target: ".agents/.gitignore"},
-		{name: "plain writing the receipt ignore", target: ".agents/.gitignore", writes: []string{".agents/.gitignore"}, refuse: true},
-		{name: "plain writing another file", target: ".cursor/rules/generated.mdc", writes: []string{".agents/.gitignore"}},
+		{name: "rooted with receipt ignore", target: ".agents/.gitignore", rooted: true, refuse: true},
+		{name: "rooted with native output", target: ".cursor/rules/generated.mdc", rooted: true},
 		{name: "track with native output", target: ".cursor/rules/generated.mdc", track: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -604,7 +604,18 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 				Path: test.target, AfterExists: true, AfterHash: contentHash([]byte(current)), AfterMode: 0o644,
 			}}}, nil)
 			before := treeSnapshot(t, root)
-			_, release, err := ClaimSetupMutation(root, test.track, test.writes...)
+			var release func() error
+			var err error
+			if test.rooted {
+				project, openErr := os.OpenRoot(root)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer project.Close()
+				release, err = ClaimRootSetupMutation(project)
+			} else {
+				_, release, err = ClaimSetupMutation(root, test.track)
+			}
 			if test.refuse {
 				var conflict *RecoveryConflictError
 				if !errors.As(err, &conflict) || conflict.ID != "interrupted" || !strings.Contains(err.Error(), test.target) {

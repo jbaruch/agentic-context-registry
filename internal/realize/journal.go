@@ -403,20 +403,19 @@ func (claim *transactionClaim) retire(file *os.File) error {
 
 // ClaimSetupMutation admits a setup write only when it cannot strand journal
 // recovery. The caller holds the returned claim through the state write. This
-// never recovers or cleans a pending transaction. alsoWrites names project
-// files the caller writes besides the dependency state; a journal that may
-// restore one of them refuses the claim too.
-func ClaimSetupMutation(projectDirectory string, requestsTracking bool, alsoWrites ...string) (*os.Root, func() error, error) {
-	return claimSetupMutation(projectDirectory, requestsTracking, nil, alsoWrites...)
+// never recovers or cleans a pending transaction.
+func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (*os.Root, func() error, error) {
+	return claimSetupMutation(projectDirectory, requestsTracking, nil)
 }
 
-// ClaimRootSetupMutation admits a setup write in the caller's open checkout.
-func ClaimRootSetupMutation(root *os.Root, alsoWrites ...string) (func() error, error) {
+// ClaimRootSetupMutation admits a lock policy write to .agents/.gitignore
+// in the caller's open checkout.
+func ClaimRootSetupMutation(root *os.Root) (func() error, error) {
 	project, err := ClaimRootProject(root)
 	if err != nil {
 		return nil, err
 	}
-	return holdSetupMutation(project, false, nil, alsoWrites...)
+	return holdSetupMutation(project, false, true, nil)
 }
 
 // WriteSetupFile atomically replaces one project file through the root that
@@ -449,21 +448,21 @@ func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
 	return checkSetupMutation(root, requestsTracking)
 }
 
-func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps, alsoWrites ...string) (*os.Root, func() error, error) {
+func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (*os.Root, func() error, error) {
 	project, err := ClaimProject(projectDirectory)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := holdSetupMutation(project, requestsTracking, ops, alsoWrites...)
+	release, err := holdSetupMutation(project, requestsTracking, false, ops)
 	if err != nil {
 		return nil, nil, err
 	}
 	return project.Root(), release, nil
 }
 
-func holdSetupMutation(project *ProjectClaim, requestsTracking bool, ops *transactionClaimOps, alsoWrites ...string) (func() error, error) {
+func holdSetupMutation(project *ProjectClaim, requestsTracking, writesIgnore bool, ops *transactionClaimOps) (func() error, error) {
 	// Refuse an incompatible journal before touching its lock.
-	if _, err := setupMutationPending(project.Root(), requestsTracking, alsoWrites...); err != nil {
+	if _, err := setupMutationPending(project.Root(), requestsTracking, writesIgnore); err != nil {
 		return nil, errors.Join(err, project.Close())
 	}
 	claim, err := project.claimJournal(ops)
@@ -471,7 +470,7 @@ func holdSetupMutation(project *ProjectClaim, requestsTracking bool, ops *transa
 		return nil, errors.Join(err, project.Close())
 	}
 	release := func() error { return errors.Join(claim.Close(), project.Close()) }
-	if _, err := setupMutationPending(claim.project, requestsTracking, alsoWrites...); err != nil {
+	if _, err := setupMutationPending(claim.project, requestsTracking, writesIgnore); err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
@@ -489,7 +488,7 @@ func ClaimRootStateMutation(root *os.Root) (func() error, error) {
 		return nil, errors.Join(err, project.Close())
 	}
 	release := func() error { return errors.Join(claim.Close(), project.Close()) }
-	if _, err := setupMutationPending(claim.project, false); err != nil {
+	if _, err := setupMutationPending(claim.project, false, false); err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil
@@ -504,13 +503,13 @@ func checkSetupMutation(projectDirectory string, requestsTracking bool) error {
 		return WrapProjectAccessError("inspect transaction parent .agents", err)
 	}
 	defer project.Close()
-	_, err = setupMutationPending(project, requestsTracking)
+	_, err = setupMutationPending(project, requestsTracking, false)
 	return err
 }
 
 // setupMutationPending distinguishes a disjoint supported journal from one
 // whose targets block setup even when no new journal is needed.
-func setupMutationPending(project *os.Root, requestsTracking bool, alsoWrites ...string) (*PendingTransactionError, error) {
+func setupMutationPending(project *os.Root, requestsTracking, writesIgnore bool) (*PendingTransactionError, error) {
 	_, err := InspectRootTransactions(project)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) {
@@ -538,7 +537,7 @@ func setupMutationPending(project *os.Root, requestsTracking bool, alsoWrites ..
 	// Setup serializes and writes both dependency state files, regardless of
 	// which selection changed or whether tracking was requested.
 	for _, entry := range manifest.Entries {
-		if entry.Path == "agents.yaml" || entry.Path == ".agents/registry.lock" || slices.Contains(alsoWrites, entry.Path) {
+		if entry.Path == "agents.yaml" || entry.Path == ".agents/registry.lock" || writesIgnore && entry.Path == ".agents/.gitignore" {
 			target = entry.Path
 			break
 		}
