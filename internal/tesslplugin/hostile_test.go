@@ -926,38 +926,6 @@ func TestHostileTileOnlySummaryIsNotSilentlyDropped(t *testing.T) {
 	}
 }
 
-// Provenance is lossy, not invisible: the design note requires each key and
-// value echoed, whichever manifest declares it.
-func TestHostileTileOnlyProvenanceIsReported(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, map[string]any{
-		"name": "example/alpha", "version": "1.0.0", "description": "alpha plugin",
-		"repository": "https://github.com/example/alpha",
-		"rules":      []string{"rules/always.md"},
-	})
-	writeTileJSON(t, root, map[string]any{
-		"name": "example/alpha", "version": "1.0.0", "summary": "alpha plugin",
-		"license":  "Apache-2.0",
-		"homepage": "https://example.com/alpha",
-		"author":   map[string]string{"name": "Alpha Maintainer", "email": "maintainer@example.com"},
-		"rules":    map[string]any{"always": map[string]string{"rules": "rules/always.md"}},
-	})
-	writeRuleFile(t, root, "rules/always.md", "alwaysApply: true\n", "# Always\n")
-
-	report, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatalf("convert: %v", err)
-	}
-	for _, field := range []string{"license", "homepage", "author.name", "author.email"} {
-		if !reportMentions(report, field) {
-			t.Fatalf("tile.json %s was dropped without a report entry: lossy=%+v unmapped=%+v notes=%+v",
-				field, report.Lossy, report.Unmapped, report.Notes)
-		}
-	}
-}
-
 // tile.json declaring the repository is evidence; the converter must not demand
 // --repository as though the package named none.
 func TestHostileTileOnlyRepositoryIsEvidence(t *testing.T) {

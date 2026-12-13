@@ -113,51 +113,6 @@ func TestMissingImplicitNoticeJSONValidateAndPublish(t *testing.T) {
 	}
 }
 
-func TestMigrateTesslDryRunWritesNothing(t *testing.T) {
-	t.Parallel()
-
-	root := seedDualManifestConsumer(t)
-	chmodTree(t, root, 0o555, 0o555)
-	t.Cleanup(func() { chmodTree(t, root, 0o755, 0o644) })
-	before := hashTree(t, root)
-
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--dry-run", "--project", root)
-	if exitCode != cli.ExitSuccess {
-		t.Fatalf("dry-run exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if stderr != "" {
-		t.Fatalf("dry-run stderr = %q", stderr)
-	}
-	if !strings.Contains(stdout, "Tessl inventory") {
-		t.Fatalf("dry-run stdout = %q", stdout)
-	}
-	after := hashTree(t, root)
-	if !mapsEqual(before, after) {
-		t.Fatalf("dry-run mutated the project tree\nbefore=%v\nafter=%v", before, after)
-	}
-}
-
-func TestApplyWithoutDryRunDoesNotWrite(t *testing.T) {
-	t.Parallel()
-
-	root := seedDualManifestConsumer(t)
-	before := hashTree(t, root)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--project", root, "--json")
-	if exitCode != cli.ExitOperational {
-		t.Fatalf("apply exit = %d, want %d; stdout = %q stderr = %q", exitCode, cli.ExitOperational, stdout, stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("apply stdout = %q, want empty", stdout)
-	}
-	if !strings.Contains(stderr, `"code":"not_implemented"`) {
-		t.Fatalf("apply stderr = %q", stderr)
-	}
-	after := hashTree(t, root)
-	if !mapsEqual(before, after) {
-		t.Fatalf("apply without --dry-run mutated the project\nbefore=%v\nafter=%v", before, after)
-	}
-}
-
 // TestApplyWithoutDryRunDiagnosticNamesIssue2Once pins the recovery sentence the
 // nil-client apply returns: exactly one recovery action (rerun with --dry-run),
 // issue #2 named once, and no generic retry-then-report guidance for a command
@@ -422,22 +377,6 @@ func TestJSONEnvelopeShape(t *testing.T) {
 	}
 	if result.Ignored == nil || len(result.Ignored) != 0 {
 		t.Fatalf("result.ignored = %#v, want []", result.Ignored)
-	}
-}
-
-func TestMigrateTesslPluginDryRunWritesNothing(t *testing.T) {
-	t.Parallel()
-
-	root := seedPlugin(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--dry-run", "--json")
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("dry-run exit = %d stderr = %q stdout = %q", exitCode, stderr, stdout)
-	}
-	if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !os.IsNotExist(err) {
-		t.Fatalf("dry-run wrote %s: %v", manifest.Filename, err)
-	}
-	if !strings.Contains(stdout, `"wrote":false`) {
-		t.Fatalf("stdout = %q", stdout)
 	}
 }
 

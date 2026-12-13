@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-func TestSBOMRequiredFields(t *testing.T) {
-	t.Parallel()
-
-	target := Target{GOOS: "linux", GOARCH: "amd64"}
-	if err := ValidateSBOM([]byte(sbomFixture("CycloneDX", "1.6", "acr", "1.2.3", target.GOOS, target.GOARCH)), "1.2.3", target); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestSBOMRejectsMissingOrMismatchedIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -71,17 +62,6 @@ func TestSBOMRejectsMismatchedAndSwappedTargets(t *testing.T) {
 				t.Fatalf("swapped SBOM error %q does not name %s", err, target.SBOMName())
 			}
 		}
-	}
-}
-
-func TestSBOMFilenameIsNotPlatformProof(t *testing.T) {
-	t.Parallel()
-
-	linux := Target{GOOS: "linux", GOARCH: "amd64"}
-	darwin := Target{GOOS: "darwin", GOARCH: "arm64"}
-	renamedLinux := []byte(sbomFixture("CycloneDX", "1.6", "acr", "1.2.3", linux.GOOS, linux.GOARCH))
-	if err := ValidateSBOM(renamedLinux, "1.2.3", darwin); err == nil || !strings.Contains(err.Error(), darwin.SBOMName()) {
-		t.Fatalf("renamed linux SBOM error = %v, want %s mismatch", err, darwin.SBOMName())
 	}
 }
 

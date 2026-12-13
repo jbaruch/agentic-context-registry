@@ -1225,7 +1225,7 @@ func TestUninstallWithoutRemainingPackagesMakesNoNetworkCall(t *testing.T) {
 	loader.calls = 0
 	loader.failures[firstSource] = errors.New("remote must not be reached")
 
-	if _, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot); exitCode != cli.ExitSuccess {
+	if _, stderr, exitCode := runCLI(t, application, "uninstall", firstSource, "--project", projectRoot); exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("last-dependency uninstall exit = %d, stderr = %q", exitCode, stderr)
 	}
 	if loader.calls != 0 {

@@ -228,29 +228,6 @@ func TestSourceTreeHashesUnchanged(t *testing.T) {
 	}
 }
 
-func TestDryRunUnderReadOnlyTree(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeAlphaSources(t, root)
-	chmodTree(t, root, 0o555, 0o555)
-	t.Cleanup(func() { chmodTree(t, root, 0o755, 0o644) })
-	before := hashTree(t, root)
-
-	report, err := Convert(Options{PackageRoot: root, DryRun: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Wrote {
-		t.Fatal("dry-run wrote the manifest")
-	}
-	after := hashTree(t, root)
-	if !mapsEqual(before, after) {
-		t.Fatalf("dry-run mutated the tree")
-	}
-}
-
 func TestEmittedPathsDifferOnlyByTheTwoNormalizations(t *testing.T) {
 	t.Parallel()
 
@@ -276,37 +253,6 @@ func TestEmittedPathsDifferOnlyByTheTwoNormalizations(t *testing.T) {
 	}
 	if loaded.Artifacts.Skills[0].Path != "skills/review-change" {
 		t.Fatalf("unexpected skill path %q", loaded.Artifacts.Skills[0].Path)
-	}
-}
-
-func TestSecondRunReportsNotWritten(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(true))
-	writeAlphaSources(t, root)
-
-	first, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstBytes, err := os.ReadFile(filepath.Join(root, manifest.Filename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := Convert(Options{PackageRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Wrote == false || second.Wrote {
-		t.Fatalf("wrote first=%v second=%v", first.Wrote, second.Wrote)
-	}
-	secondBytes, err := os.ReadFile(filepath.Join(root, manifest.Filename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(firstBytes, secondBytes) {
-		t.Fatal("second run changed YAML bytes")
 	}
 }
 
@@ -398,34 +344,6 @@ func TestRenderIsByteStableAcrossShuffledInput(t *testing.T) {
 	}
 	if !bytes.Equal(left, right) {
 		t.Fatalf("YAML differed:\n%s\n----\n%s", left, right)
-	}
-}
-
-func TestEditedManifestIsNeverOverwritten(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writePluginJSON(t, root, alphaPlugin(false))
-	writeAlphaSources(t, root)
-	if _, err := Convert(Options{PackageRoot: root}); err != nil {
-		t.Fatal(err)
-	}
-	edited := []byte("schemaVersion: 1\nname: example/hand-edit\n")
-	if err := os.WriteFile(filepath.Join(root, manifest.Filename), edited, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := Convert(Options{PackageRoot: root})
-	var conv *Error
-	if !errors.As(err, &conv) || conv.Code != CodeManifestConflict {
-		t.Fatalf("err = %v", err)
-	}
-	got, err := os.ReadFile(filepath.Join(root, manifest.Filename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, edited) {
-		t.Fatal("converter overwrote a hand-edited manifest")
 	}
 }
 

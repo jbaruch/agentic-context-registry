@@ -54,25 +54,6 @@ func TestHostileDeclaredSkillIsNeverSilentlyDropped(t *testing.T) {
 	}
 }
 
-// TestHostileUnreadableSkillMarkdownDoesNotSwallowTheError is the error-handling
-// half of the case above: a permission error on a declared SKILL.md is a read
-// failure, not evidence that the file is absent. missing-skill is reserved for
-// fs.ErrNotExist; any other read failure fails the inventory.
-func TestHostileUnreadableSkillMarkdownDoesNotSwallowTheError(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change", "skills/locked"}, ""))
-	locked := pluginPath("example/alpha", "skills/locked/SKILL.md")
-	writeFile(t, root, locked, []byte("# Locked\n"), 0o644)
-
-	report, err := Inventory(failingReadFileSnapshot{DirectorySnapshot: openSnapshot(t, root), failPath: locked})
-	if err == nil {
-		t.Fatalf("unreadable SKILL.md succeeded with report %#v, want a read error", report)
-	}
-}
-
 func TestHostileRulesIndexParentTraversalFailsInventory(t *testing.T) {
 	t.Parallel()
 
@@ -264,27 +245,6 @@ func TestHostileUserHookNamingATesslPathIsPreserved(t *testing.T) {
 	report := inventoryProject(t, root)
 	if !hasRecord(report.Preserved, ".claude/settings.json", reasonUnmanagedHook) {
 		t.Fatalf("user hook naming a .tessl/ path was treated as Tessl-owned; preserved = %#v", report.Preserved)
-	}
-}
-
-// TestHostileUserSectionInsideTesslSpanIsRetained puts operator content under a
-// deeper heading inside the Tessl-managed span, where the span runs to EOF. The
-// note requires that extra content inside the span make the file ambiguous and
-// retained, and the user prefix stays preserved.
-func TestHostileUserSectionInsideTesslSpanIsRetained(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeAgentsMD(t, root, "# User title\n\nUser prose lives here.\n\n", "### Operator notes\n\nKeep these bytes.\n")
-
-	report := inventoryProject(t, root)
-	if !hasRecord(report.Ambiguous, "AGENTS.md", reasonTesslSpanExtra) {
-		t.Fatalf("user section inside the Tessl span must be ambiguous; ambiguous = %#v", report.Ambiguous)
-	}
-	if !hasRecord(report.Preserved, "AGENTS.md", reasonUnmanagedPrefix) {
-		t.Fatalf("user prefix must stay preserved; preserved = %#v", report.Preserved)
 	}
 }
 

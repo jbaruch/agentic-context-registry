@@ -53,7 +53,7 @@ func TestHostileEndToEndBothManifestShapesOnAReadOnlyTree(t *testing.T) {
 	if names["example/beta"] != "tile.json" {
 		t.Fatalf("legacy tile.json package = %q; packages = %#v", names["example/beta"], report.Packages)
 	}
-	for _, want := range []string{"Package example/alpha", "Package example/beta", "Preserved", "Unmapped", "Unsupported"} {
+	for _, want := range []string{"Tessl inventory", "Package example/alpha", "Package example/beta", "Preserved", "Unmapped", "Unsupported"} {
 		if !strings.Contains(textOut, want) {
 			t.Errorf("text output missing %q:\n%s", want, textOut)
 		}

@@ -76,6 +76,9 @@ func TestHostileNoneAfterOutdatedRemovesOnlyOwnedBytes(t *testing.T) {
 	if !bytes.Equal(userCommandSpan(afterClaude), userCommandSpan(before[".claude/settings.json"])) {
 		t.Fatalf("Claude user-command span changed: %s vs %s", afterClaude, before[".claude/settings.json"])
 	}
+	if !bytes.Contains(afterCodex, []byte("user-command")) {
+		t.Fatalf("Codex user command was removed: %s", afterCodex)
+	}
 	if !bytes.Contains(afterCodex, []byte("[hooks.state.user]\nlast_run = 123")) {
 		t.Fatalf("Codex trust state not byte-stable: %s", afterCodex)
 	}

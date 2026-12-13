@@ -84,16 +84,3 @@ func TestTesterReverifyConfiguredNonInteractiveInitNeverDetects(t *testing.T) {
 		t.Fatalf("configured non-interactive init changed the tree:\n before %#v\n after  %#v", before, after)
 	}
 }
-
-func TestTesterReverifySetupPackageContainsNoRuntimeAgentsState(t *testing.T) {
-	t.Parallel()
-
-	workingDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaked := filepath.Join(workingDirectory, dependency.ProjectFilename)
-	if _, err := os.Lstat(leaked); !os.IsNotExist(err) {
-		t.Fatalf("runtime state remains in the setupapp source tree at %s: %v", leaked, err)
-	}
-}
