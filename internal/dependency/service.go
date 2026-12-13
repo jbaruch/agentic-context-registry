@@ -333,6 +333,10 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
 			refresh[declaration.Source] = true
+		} else if strings.HasPrefix(declaration.Source, "tessl:") {
+			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
+				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+			}
 		}
 	}
 	state, outcome, err := service.resolveState(ctx, root, state, refresh, resolveSelection{sessionInstall: apply != nil})

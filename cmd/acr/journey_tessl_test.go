@@ -694,6 +694,11 @@ func TestCLITesslMixedPins(t *testing.T) {
 	registry.other = ffaArchive(t, files)
 	project := newJourneyProject(t, nil)
 	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: install\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
+	before := project.snapshot()
+	if got := project.run(cli.ExitOperational, "install").output(); !strings.Contains(got, "tessl:acme/other@1.2.3 has no content pin") || len(registry.calls) != 0 {
+		t.Fatalf("expected exact pin refusal before registry access: %s, %v", got, registry.calls)
+	}
+	project.assertUnchanged(before, "missing exact Tessl pin")
 	project.run(0, "install", "tessl:acme/other@1.2.3", "--lock-only")
 	state := loadJourneyState(t, project)
 	if journeyLock(t, state, tesslFixtureSource).Requested != "latest" || journeyLock(t, state, "tessl:acme/other").Requested != "1.2.3" {
