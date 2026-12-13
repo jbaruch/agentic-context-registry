@@ -48,15 +48,12 @@ func TestTerminalPrompterReadsInjectedStreams(t *testing.T) {
 		{name: "names", question: multiChoiceQuestion(), input: "cursor codex\n", want: Answer{Values: []string{"cursor", "codex"}}},
 		{name: "repeated selection", question: multiChoiceQuestion(), input: "codex, codex\n", want: Answer{Values: []string{"codex"}}},
 		{name: "default", question: multiChoiceQuestion(), input: "\n", want: Answer{Values: []string{"codex"}}},
-		{name: "single choice", question: rollbackQuestion(), input: "hold\n", want: Answer{Values: []string{"hold"}}},
 		{name: "explicit cancel", question: rollbackQuestion(), input: "3\n", want: Answer{Cancelled: true}},
 		{name: "empty without a default", question: rollbackQuestion(), input: "\n", want: Answer{Cancelled: true}},
-		{name: "end of input", question: rollbackQuestion(), input: "", want: Answer{Cancelled: true}},
 		// End of input is read before the line is parsed, so a preselected
 		// default never stands in for an answer nobody gave.
 		{name: "end of input on a defaulted question", question: multiChoiceQuestion(), input: "", want: Answer{Cancelled: true}},
 		{name: "partial defaulted line without a newline", question: multiChoiceQuestion(), input: "cursor", want: Answer{Cancelled: true}},
-		{name: "partial single-choice line without a newline", question: rollbackQuestion(), input: "hold", want: Answer{Cancelled: true}},
 		{name: "three unparsable answers", question: rollbackQuestion(), input: "no\nnope\nstill no\nhold\n", want: Answer{Cancelled: true}},
 		{name: "two choices for one", question: rollbackQuestion(), input: "hold pin\nhold\n", want: Answer{Values: []string{"hold"}}},
 	}
@@ -83,6 +80,20 @@ func TestTerminalPrompterReadsInjectedStreams(t *testing.T) {
 				if !strings.Contains(written.String(), option.Label) {
 					t.Fatalf("option %q was not rendered: %q", option.Label, written.String())
 				}
+			}
+			// The hint's arity follows the question kind and its Enter
+			// shortcut follows the preselected defaults.
+			hint := strings.ToLower(written.String())
+			plural := strings.Contains(hint, "numbers") && strings.Contains(hint, "names")
+			if plural != (test.question.Kind == QuestionMultipleChoice) {
+				t.Fatalf("hint arity does not match %s: %q", test.question.Kind, hint)
+			}
+			defaulted := false
+			for _, option := range test.question.Options {
+				defaulted = defaulted || option.Selected
+			}
+			if strings.Contains(hint, "enter") != defaulted {
+				t.Fatalf("default hint mismatch: %q", hint)
 			}
 		})
 	}

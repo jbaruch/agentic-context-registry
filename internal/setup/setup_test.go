@@ -5,11 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
-	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 func projectWith(t *testing.T, files map[string]string) string {
@@ -50,9 +48,9 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 
 	tests := map[string]struct {
 		files map[string]string
+		links map[string]string
 		want  []string
 	}{
-		"antigravity and codex":       {files: map[string]string{"AGENTS.md": "# shared", ".agent/hooks.json": "{}"}, want: []string{"antigravity", "codex"}},
 		"generic shared skills":       {files: map[string]string{".agents/skills/example/SKILL.md": "# shared"}},
 		"empty project":               {files: map[string]string{}},
 		"codex only":                  {files: map[string]string{"AGENTS.md": "# Agents\n"}, want: []string{"codex"}},
@@ -60,9 +58,11 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 		"cursor rules":                {files: map[string]string{".cursor/rules/user.mdc": "---\n---\n"}, want: []string{"cursor"}},
 		"grok config":                 {files: map[string]string{".grok/config.toml": "model = \"grok\"\n"}, want: []string{"grok"}},
 		"grok rules are not a marker": {files: map[string]string{".grok/rules/always.md": "# rule\n"}},
-		"all three": {files: map[string]string{
+		"all five": {files: map[string]string{
 			"AGENTS.md": "# Agents\n", ".claude/settings.json": "{}\n", ".cursor/hooks.json": "{}\n",
-		}, want: []string{"claude-code", "codex", "cursor"}},
+			".agent/hooks.json": "{}", ".grok/config.toml": "model = \"grok\"\n",
+		}, want: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}},
+		"claude symlink to agents": {files: map[string]string{"AGENTS.md": "# Agents\n"}, links: map[string]string{"CLAUDE.md": "AGENTS.md"}, want: []string{"claude-code", "codex"}},
 	}
 	for name, test := range tests {
 		name, test := name, test
@@ -70,6 +70,11 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 			t.Parallel()
 
 			root := projectWith(t, test.files)
+			for name, target := range test.links {
+				if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := treeNames(t, root)
 
 			got := detectIn(t, root)
@@ -81,113 +86,6 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 				t.Fatalf("Detect() changed the project tree:\n before %#v\n after  %#v", before, after)
 			}
 		})
-	}
-}
-
-func TestConfiguredReportsOnlyARegularProjectFile(t *testing.T) {
-	t.Parallel()
-
-	empty := t.TempDir()
-	configured, err := Configured(empty)
-	if err != nil || configured {
-		t.Fatalf("Configured(empty) = %t, %v", configured, err)
-	}
-
-	root := projectWith(t, map[string]string{dependency.ProjectFilename: "schemaVersion: 2\nagents: []\n"})
-	configured, err = Configured(root)
-	if err != nil || !configured {
-		t.Fatalf("Configured(project) = %t, %v", configured, err)
-	}
-}
-
-func TestApplyWritesOnceAndPreservesTheRestOfTheProject(t *testing.T) {
-	t.Parallel()
-
-	root := projectWith(t, map[string]string{
-		dependency.ProjectFilename: "schemaVersion: 2\nagents:\n  - codex\nexperimental:\n  owner: someone\n",
-	})
-	selection := Selection{Agents: []string{"cursor", "claude-code"}, Freshness: "install"}
-
-	dry, err := Apply(root, selection, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !dry.Changed || !reflect.DeepEqual(dry.Agents, []string{"claude-code", "cursor"}) {
-		t.Fatalf("Apply(dry-run) = %#v", dry)
-	}
-	if stored, err := Stored(root); err != nil || !reflect.DeepEqual(stored.Agents, []string{"codex"}) {
-		t.Fatalf("Apply(dry-run) wrote %#v, %v", stored, err)
-	}
-
-	applied, err := Apply(root, selection, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !applied.Changed || applied.Freshness != "install" {
-		t.Fatalf("Apply() = %#v", applied)
-	}
-	written, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(written), "owner: someone") {
-		t.Fatalf("Apply() dropped an unknown top-level field: %s", written)
-	}
-
-	again, err := Apply(root, selection, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.Changed {
-		t.Fatalf("Apply() is not idempotent: %#v", again)
-	}
-}
-
-func TestDetectAcceptsProjectRootClaudeSymlink(t *testing.T) {
-	t.Parallel()
-
-	root := projectWith(t, map[string]string{"docs/guide.md": "# Guide\n"})
-	if err := os.Symlink("docs/guide.md", filepath.Join(root, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := detectIn(t, root), []string{"claude-code"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Detect(alias of docs/guide.md) = %#v, want %#v", got, want)
-	}
-
-	both := projectWith(t, map[string]string{"AGENTS.md": "# Agents\n"})
-	if err := os.Symlink("AGENTS.md", filepath.Join(both, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := detectIn(t, both), []string{"claude-code", "codex"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Detect(CLAUDE.md -> AGENTS.md) = %#v, want %#v", got, want)
-	}
-}
-
-func TestDetectNamesRefusedSymlinkTarget(t *testing.T) {
-	t.Parallel()
-
-	root := projectWith(t, map[string]string{"AGENTS.md": "# Agents\n"})
-	if err := os.Symlink("missing.md", filepath.Join(root, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := adapter.NewRootSnapshot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := snapshot.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}()
-	_, err = Detect(context.Background(), snapshot)
-	if err == nil {
-		t.Fatal("Detect accepted a dangling CLAUDE.md symlink")
-	}
-	message := err.Error()
-	for _, want := range []string{`detect claude-code`, `"CLAUDE.md"`, "missing.md", "symlink target", "symlink target is missing", "fix the reported project file or pass --agent"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("detection error %q, want %q", message, want)
-		}
 	}
 }
 

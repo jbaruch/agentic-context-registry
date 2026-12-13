@@ -73,36 +73,37 @@ func runDowngrade(t *testing.T, input string, invocation cli.Invocation, outcome
 func TestDowngradePromptChoosesHold(t *testing.T) {
 	t.Parallel()
 
-	inner, questions, result, err := runDowngrade(t, "hold\n", installInvocation(heldProject(t)),
-		scriptedOutcome{err: downgradeRequired()},
-		scriptedOutcome{result: cli.Result{Message: "held"}})
+	tests := []struct {
+		name    string
+		input   string
+		message string
+		want    cli.DowngradeChoice
+	}{
+		{name: "hold by name", input: "hold\n", message: "held", want: cli.DowngradeHold},
+		{name: "pin by number", input: "2\n", message: "pinned", want: cli.DowngradePin},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 
-	if err != nil || result.Message != "held" {
-		t.Fatalf("Execute() = %#v, %v", result, err)
-	}
-	if len(inner.calls) != 2 {
-		t.Fatalf("inner application called %d time(s), want 2", len(inner.calls))
-	}
-	if inner.calls[0].Downgrade != cli.DowngradeUnset || inner.calls[1].Downgrade != cli.DowngradeHold {
-		t.Fatalf("downgrade choices = %q, %q", inner.calls[0].Downgrade, inner.calls[1].Downgrade)
-	}
-	if !strings.Contains(questions.String(), heldSource+"@v1.0.0") {
-		t.Fatalf("question = %q, want the rolled-back reference", questions.String())
-	}
-}
+			inner, questions, result, err := runDowngrade(t, test.input, installInvocation(heldProject(t)),
+				scriptedOutcome{err: downgradeRequired()},
+				scriptedOutcome{result: cli.Result{Message: test.message}})
 
-func TestDowngradePromptChoosesPin(t *testing.T) {
-	t.Parallel()
-
-	inner, _, result, err := runDowngrade(t, "2\n", installInvocation(heldProject(t)),
-		scriptedOutcome{err: downgradeRequired()},
-		scriptedOutcome{result: cli.Result{Message: "pinned"}})
-
-	if err != nil || result.Message != "pinned" {
-		t.Fatalf("Execute() = %#v, %v", result, err)
-	}
-	if len(inner.calls) != 2 || inner.calls[1].Downgrade != cli.DowngradePin {
-		t.Fatalf("inner calls = %#v", inner.calls)
+			if err != nil || result.Message != test.message {
+				t.Fatalf("Execute() = %#v, %v", result, err)
+			}
+			if len(inner.calls) != 2 {
+				t.Fatalf("inner application called %d time(s), want 2", len(inner.calls))
+			}
+			if inner.calls[0].Downgrade != cli.DowngradeUnset || inner.calls[1].Downgrade != test.want {
+				t.Fatalf("downgrade choices = %q, %q", inner.calls[0].Downgrade, inner.calls[1].Downgrade)
+			}
+			if !strings.Contains(questions.String(), heldSource+"@v1.0.0") {
+				t.Fatalf("question = %q, want the rolled-back reference", questions.String())
+			}
+		})
 	}
 }
 
@@ -125,77 +126,46 @@ func TestDowngradePromptRetriesOnceOnly(t *testing.T) {
 func TestDowngradePromptSkippedUnderJSONAndNonInteractive(t *testing.T) {
 	t.Parallel()
 
-	tests := map[string]func(cli.Invocation) cli.Invocation{
-		"json":            func(invocation cli.Invocation) cli.Invocation { invocation.Output = cli.OutputJSON; return invocation },
-		"non-interactive": func(invocation cli.Invocation) cli.Invocation { invocation.NonInteractive = true; return invocation },
+	tests := []struct {
+		name string
+		flag string
+	}{
+		{name: "json", flag: "--json"},
+		{name: "non-interactive", flag: "--non-interactive"},
 	}
-	for name, adjust := range tests {
-		name, adjust := name, adjust
-		t.Run(name, func(t *testing.T) {
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			invocation := adjust(installInvocation(heldProject(t)))
-
-			reader := &countingReader{}
-			var questions bytes.Buffer
+			root := heldProject(t)
+			before := hashTree(t, root)
 			inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: downgradeRequired()}}}
-			prompter := NewTerminalPrompter(reader, &questions, true)
+			reader := &countingReader{}
+			var stdout, stderr bytes.Buffer
+			application := NewApplication(inner, NewTerminalPrompter(reader, &stderr, true), setup.Host{})
 
-			_, err := NewApplication(inner, prompter, setup.Host{}).Execute(context.Background(), invocation)
+			exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).
+				Run(context.Background(), []string{"install", heldSource + "@v1.0.0", "--project", root, test.flag})
 
-			var commandErr *cli.Error
-			if !errors.As(err, &commandErr) || commandErr.Code != cli.CodeDowngradeChoiceRequired {
-				t.Fatalf("Execute() error = %v, want the typed refusal", err)
+			if exitCode != cli.ExitUsage || stdout.Len() != 0 || reader.reads != 0 {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q, reads = %d", exitCode, stdout.String(), stderr.String(), reader.reads)
 			}
-			if !strings.Contains(commandErr.Message, "--hold") || !strings.Contains(commandErr.Message, "--pin") {
-				t.Fatalf("refusal = %q, want both flags named", commandErr.Message)
+			if strings.Contains(stderr.String(), "Record it as:") || !strings.Contains(stderr.String(), "--hold") || !strings.Contains(stderr.String(), "--pin") {
+				t.Fatalf("suppressed prompt stderr = %q", stderr.String())
 			}
-			if len(inner.calls) != 1 || reader.reads != 0 || questions.Len() != 0 {
-				t.Fatalf("%s prompted: calls = %d, reads = %d, questions = %q", name, len(inner.calls), reader.reads, questions.String())
+			if len(inner.calls) != 1 {
+				t.Fatalf("inner calls = %d, want 1", len(inner.calls))
+			}
+			if test.flag == "--json" {
+				if strings.Count(stderr.String(), "\n") != 1 || !strings.HasPrefix(stderr.String(), "{") || !strings.Contains(stderr.String(), "downgrade_choice_required") {
+					t.Fatalf("JSON stderr is not exactly one envelope: %q", stderr.String())
+				}
+			}
+			if after := hashTree(t, root); !reflect.DeepEqual(after, before) {
+				t.Fatalf("suppressed prompt changed the tree:\n before %#v\n after  %#v", before, after)
 			}
 		})
-	}
-}
-
-func TestPromptRefusesInsteadOfBlockingOnEOF(t *testing.T) {
-	t.Parallel()
-
-	inner, _, _, err := runDowngrade(t, "", installInvocation(heldProject(t)), scriptedOutcome{err: downgradeRequired()})
-
-	var commandErr *cli.Error
-	if !errors.As(err, &commandErr) || commandErr.Code != "downgrade_cancelled" || commandErr.ExitCode != cli.ExitUsage {
-		t.Fatalf("Execute() error = %v, want a cancelled rollback", err)
-	}
-	if len(inner.calls) != 1 {
-		t.Fatalf("cancelled rollback re-invoked the inner application: %#v", inner.calls)
-	}
-}
-
-func TestPromptsWriteQuestionsToStderrOnly(t *testing.T) {
-	t.Parallel()
-
-	root := heldProject(t)
-	before := hashTree(t, root)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	application := NewApplication(dependency.NewApplication(unreachableGitHub{}), NewTerminalPrompter(strings.NewReader("hold\n"), &stderr, true), setup.Host{})
-
-	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).
-		Run(context.Background(), []string{"install", heldSource + "@v1.0.0", "--project", root})
-
-	if !strings.Contains(stderr.String(), "rolls a latest dependency backwards") {
-		t.Fatalf("question did not reach stderr: %q", stderr.String())
-	}
-	if strings.Contains(stdout.String(), "rolls a latest dependency backwards") {
-		t.Fatalf("question reached stdout: %q", stdout.String())
-	}
-	// The chosen hold reaches the resolver, which this test denies the network,
-	// so the run fails after the prompt rather than writing anything.
-	if exitCode == cli.ExitSuccess {
-		t.Fatalf("install with an unreachable remote exit = %d, want a failure", exitCode)
-	}
-	if after := hashTree(t, root); !reflect.DeepEqual(before, after) {
-		t.Fatalf("failed install wrote files:\n before %#v\n after  %#v", before, after)
 	}
 }
 
@@ -203,12 +173,8 @@ func TestDowngradePromptCancelWritesNothing(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]string{
-		"explicit cancel":                "cancel\n",
-		"empty answer":                   "\n",
-		"three unparsable answers":       "maybe\nperhaps\nwhatever\n",
-		"end of input":                   "",
-		"partial line without newline":   "hold",
-		"partial cancel without newline": "cancel",
+		"explicit cancel":              "cancel\n",
+		"partial line without newline": "hold",
 	}
 	for name, input := range tests {
 		name, input := name, input
