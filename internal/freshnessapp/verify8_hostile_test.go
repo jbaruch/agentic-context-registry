@@ -24,6 +24,9 @@ func TestVerify8SessionStartHookExcludesVendoredAndKeepsUpstream(t *testing.T) {
 
 	project := t.TempDir()
 	writeProjectFile(t, project, "agents.yaml", "schemaVersion: 3\nfreshness: outdated\n")
+	writeProjectFile(t, project, ".agents/registry.lock", "schemaVersion: 1\n")
+	writeProjectFile(t, project, ".agents/packages/immutable.txt", "package bytes\n")
+	writeProjectFile(t, project, ".codex/config.toml", "model = \"gpt-5\"\n")
 	before := hashProjectTree(t, project)
 	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{
 		{Source: "vendor:example/orphan", Status: dependency.OutdatedVendored, CurrentContentHash: "sha256:" + strings.Repeat("c", 64)},
@@ -46,30 +49,21 @@ func TestVerify8SessionStartHookExcludesVendoredAndKeepsUpstream(t *testing.T) {
 	if strings.Contains(result.Notices[0].Message, "vendor:") {
 		t.Fatalf("the vendored dependency leaked into the hook notice: %q", result.Notices[0].Message)
 	}
-	if after := hashProjectTree(t, project); after != before {
-		t.Fatalf("the session-start hook changed the project tree: before %s, after %s", before, after)
-	}
-}
 
-// TestVerify8SessionStartHookIsSilentForAVendorOnlyProject is the boundary case
-// of the row above: a project whose every dependency is vendored has nothing to
-// report at session start, and must produce no notice rather than an empty
-// "outdated" banner.
-func TestVerify8SessionStartHookIsSilentForAVendorOnlyProject(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	writeProjectFile(t, project, "agents.yaml", "schemaVersion: 3\nfreshness: outdated\n")
-	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{
-		{Source: "vendor:example/alpha", Status: dependency.OutdatedVendored},
+	// A project whose every dependency is vendored has nothing to report and
+	// must produce no notice rather than an empty "outdated" banner.
+	vendorOnly := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{
 		{Source: "vendor:example/orphan", Status: dependency.OutdatedVendored},
 	}}
-	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, checker)
-	result, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
+	vendorRunner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, vendorOnly)
+	vendorResult, err := vendorRunner.Run(context.Background(), project, freshness.PolicyOutdated)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Outdated) != 0 || len(result.Notices) != 0 {
-		t.Fatalf("vendor-only project produced session-start output: %#v", result)
+	if len(vendorResult.Outdated) != 0 || len(vendorResult.Notices) != 0 {
+		t.Fatalf("vendor-only project produced session-start output: %#v", vendorResult)
+	}
+	if after := hashProjectTree(t, project); after != before {
+		t.Fatalf("the session-start hook changed the project tree: before %s, after %s", before, after)
 	}
 }

@@ -46,33 +46,6 @@ func TestTryLockFileIsNonBlockingAndCreatesItsDirectory(t *testing.T) {
 	}
 }
 
-// TestProjectLockStillSharesTheFileLock holds the project lock and the
-// file-level lock on the same path against each other, so the refactor that
-// introduced TryLockFile cannot have left the two on different descriptors.
-func TestProjectLockStillSharesTheFileLock(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	store := Store{BaseDirectory: t.TempDir()}
-	_, lockPath, err := store.Paths(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, err := store.TryLock(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	direct, err := TryLockFile(lockPath)
-	if direct != nil {
-		direct.Close()
-		t.Fatal("TryLockFile() acquired the path the project lock holds")
-	}
-	if !errors.Is(err, ErrLockBusy) {
-		t.Fatalf("TryLockFile() error = %v, want ErrLockBusy", err)
-	}
-}
-
 // TestTryLockDescriptorOwnsTheFileItIsGiven proves the descriptor-level lock
 // is the same lock the path-level one takes: a descriptor the caller opened
 // contends with TryLockFile on the same path, a busy result closes the

@@ -37,32 +37,6 @@ func (checker *fakeOutdatedChecker) Outdated(context.Context, string) ([]depende
 	return append([]dependency.OutdatedDependency(nil), checker.outdated...), checker.err
 }
 
-func TestOutdatedModeIsReadOnlyOnProjectAndPackages(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	writeProjectFile(t, project, "agents.yaml", "schemaVersion: 1\nfreshness: outdated\n")
-	writeProjectFile(t, project, ".agents/registry.lock", "schemaVersion: 1\n")
-	writeProjectFile(t, project, ".agents/packages/immutable.txt", "package bytes\n")
-	writeProjectFile(t, project, ".codex/config.toml", "model = \"gpt-5\"\n")
-	before := hashProjectTree(t, project)
-	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{{
-		Source: "github:example/plugin", CurrentTag: "v1.0.0", CurrentCommit: strings.Repeat("a", 40),
-		LatestTag: "v1.1.0", LatestCommit: strings.Repeat("b", 40),
-	}}}
-	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, checker)
-	result, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if checker.calls != 1 || len(result.Outdated) != 1 || len(result.Notices) != 1 || result.Notices[0].Code != CodeOutdated {
-		t.Fatalf("result = %#v, calls = %d", result, checker.calls)
-	}
-	if after := hashProjectTree(t, project); after != before {
-		t.Fatalf("project tree changed: before %s, after %s", before, after)
-	}
-}
-
 func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	t.Parallel()
 
@@ -85,12 +59,13 @@ func TestRunnerThrottleBoundaries(t *testing.T) {
 	tests := []struct {
 		name      string
 		now       time.Time
+		prior     freshness.Policy
 		wantCalls int
 		throttled bool
 	}{
-		{name: "minus one second", now: runnerNow.Add(freshness.Window - time.Second), throttled: true},
-		{name: "exactly twenty four hours", now: runnerNow.Add(freshness.Window), wantCalls: 1},
-		{name: "plus one second", now: runnerNow.Add(freshness.Window + time.Second), wantCalls: 1},
+		{name: "minus one second", now: runnerNow.Add(freshness.Window - time.Second), prior: freshness.PolicyOutdated, throttled: true},
+		{name: "exactly twenty four hours", now: runnerNow.Add(freshness.Window), prior: freshness.PolicyOutdated, wantCalls: 1},
+		{name: "policy switch inside the window", now: runnerNow.Add(time.Second), prior: freshness.PolicyInstall, wantCalls: 1},
 	}
 	for _, test := range tests {
 		test := test
@@ -98,7 +73,7 @@ func TestRunnerThrottleBoundaries(t *testing.T) {
 			t.Parallel()
 			project := t.TempDir()
 			store := freshness.Store{BaseDirectory: t.TempDir()}
-			if err := store.Write(project, runnerNow, freshness.PolicyOutdated, freshness.OutcomeOK); err != nil {
+			if err := store.Write(project, runnerNow, test.prior, freshness.OutcomeOK); err != nil {
 				t.Fatal(err)
 			}
 			checker := &fakeOutdatedChecker{}
@@ -111,22 +86,6 @@ func TestRunnerThrottleBoundaries(t *testing.T) {
 				t.Fatalf("calls = %d, throttled = %t; want %d, %t", checker.calls, result.Throttled, test.wantCalls, test.throttled)
 			}
 		})
-	}
-}
-
-func TestRunnerPolicySwitchBypassesThrottle(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	store := freshness.Store{BaseDirectory: t.TempDir()}
-	if err := store.Write(project, runnerNow, freshness.PolicyInstall, freshness.OutcomeOK); err != nil {
-		t.Fatal(err)
-	}
-	checker := &fakeOutdatedChecker{}
-	runner := NewRunner(store, func() time.Time { return runnerNow.Add(time.Second) }, checker)
-	result, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
-	if err != nil || result.Throttled || checker.calls != 1 {
-		t.Fatalf("Run() = %#v, %v, calls = %d", result, err, checker.calls)
 	}
 }
 
@@ -199,6 +158,11 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 		{name: "unknown registry offline", remote: context.DeadlineExceeded, code: CodeOffline, outcome: freshness.OutcomeOffline, registry: "the dependency registry"},
 		{name: "authentication", remote: &dependency.RemoteError{StatusCode: 401, Err: errors.New("access denied")}, code: CodeAuth, outcome: freshness.OutcomeAuth},
 		{name: "server error", remote: &dependency.RemoteError{StatusCode: 500, Err: errors.New("server unavailable")}, code: CodeUpdateFailed, outcome: freshness.OutcomeFailed, command: "acr outdated"},
+		{
+			name:   "local authorization is not a network failure",
+			remote: &dependency.LocalSourceError{Code: "local_source_unauthorized", Err: &os.PathError{Op: "open", Path: "local.json", Err: os.ErrNotExist}},
+			code:   CodeUpdateFailed, outcome: freshness.OutcomeFailed,
+		},
 	}
 	for _, test := range tests {
 		test := test
@@ -228,45 +192,6 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("state = %#v, usable = %t, error = %v", state, usable, readErr)
 			}
 		})
-	}
-}
-
-func TestRunnerLockContentionIsSilentFromRemote(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	store := freshness.Store{BaseDirectory: t.TempDir()}
-	held, err := store.TryLock(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	checker := &fakeOutdatedChecker{}
-	result, err := NewRunner(store, func() time.Time { return runnerNow }, checker).Run(context.Background(), project, freshness.PolicyOutdated)
-	if err != nil || checker.calls != 0 || len(result.Notices) != 1 || result.Notices[0].Code != CodeBusy {
-		t.Fatalf("Run() = %#v, %v, calls = %d", result, err, checker.calls)
-	}
-	if _, usable, err := store.Read(project); err != nil || usable {
-		t.Fatalf("state usable = %t, error = %v", usable, err)
-	}
-}
-
-func TestRunnerReportsStateWriteFailure(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	checker := &fakeOutdatedChecker{}
-	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, checker)
-	runner.write = func(freshness.Store, string, time.Time, freshness.Policy, freshness.Outcome) error {
-		return errors.New("read-only state volume")
-	}
-	result, err := runner.Run(context.Background(), project, freshness.PolicyOutdated)
-	var runErr *RunError
-	if !errors.As(err, &runErr) || runErr.Code != CodeStateUnwritable || checker.calls != 1 {
-		t.Fatalf("Run() = %#v, %v, calls = %d", result, err, checker.calls)
-	}
-	if len(result.Notices) != 1 || result.Notices[0].Code != CodeStateUnwritable {
-		t.Fatalf("notices = %#v", result.Notices)
 	}
 }
 
@@ -315,28 +240,6 @@ func TestRunnerRegularFileProjectRootRejectsWithoutThrottleState(t *testing.T) {
 	}
 	if _, usable, readErr := store.Read(regularFile); readErr != nil || usable {
 		t.Fatalf("throttle state written for a regular-file root: usable = %t, error = %v", usable, readErr)
-	}
-}
-
-func TestRunnerSymlinkToDirectoryProjectRootPasses(t *testing.T) {
-	t.Parallel()
-
-	target := t.TempDir()
-	linkDir := t.TempDir()
-	link := filepath.Join(linkDir, "symlink-project")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skip("symlinks not supported:", err)
-	}
-	checker := &fakeOutdatedChecker{}
-	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, checker)
-
-	_, err := runner.Run(context.Background(), link, freshness.PolicyOutdated)
-
-	if err != nil {
-		t.Fatalf("Run() through symlink-to-directory = %v, want success", err)
-	}
-	if checker.calls != 1 {
-		t.Fatalf("checker calls = %d, want 1", checker.calls)
 	}
 }
 

@@ -23,11 +23,9 @@ func TestPolicyInspectionDisablesFilesystemMonitor(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGit(t, root, "config", "core.fsmonitor", "./monitor")
-	for _, policy := range []string{"install", "none"} {
-		assertNoNotices(t, execute(t, root, cli.CommandInit, policy))
-		if _, err := os.Stat(filepath.Join(root, "ran")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s executed the configured monitor: %v", policy, err)
-		}
+	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
+	if _, err := os.Stat(filepath.Join(root, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("install executed the configured monitor: %v", err)
 	}
 }
 

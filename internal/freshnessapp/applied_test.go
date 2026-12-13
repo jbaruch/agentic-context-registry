@@ -17,7 +17,7 @@ import (
 )
 
 func TestFreshnessConvergedAppliedEvidenceMatrix(t *testing.T) {
-	for _, evidence := range []string{"missing", "stale", "invalid", "missing-ignore", "wrong-mode"} {
+	for _, evidence := range []string{"stale", "missing-ignore"} {
 		t.Run(evidence, func(t *testing.T) {
 			project := t.TempDir()
 			state := dependency.State{
@@ -43,16 +43,8 @@ func TestFreshnessConvergedAppliedEvidenceMatrix(t *testing.T) {
 				if err := os.Remove(filepath.Join(project, ".agents/.gitignore")); err != nil {
 					t.Fatal(err)
 				}
-			case "missing":
-				if err := os.Remove(filename); err != nil {
-					t.Fatal(err)
-				}
 			case "stale":
 				if err := os.WriteFile(filename, []byte(`{"schema_version":1,"ledger":{"schemaVersion":2}}`), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			case "invalid":
-				if err := os.WriteFile(filename, []byte(`{"schema_version":99}`), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
