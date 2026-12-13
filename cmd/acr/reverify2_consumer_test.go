@@ -129,6 +129,7 @@ func TestReverify2ConsumerMigrationSurvivesTheProducerMerge(t *testing.T) {
 
 	binary := reverifyBuildACR(t)
 	project := reverify2ConsumerProject(t)
+	reverify2Put(t, project, "agents.yaml", "schemaVersion: 2\nfreshness: outdated\n", 0o644)
 	before := reverify2HashTree(t, project)
 
 	stdout, stderr, exitCode := reverifyRunACR(t, binary, t.TempDir(),

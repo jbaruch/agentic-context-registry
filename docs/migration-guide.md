@@ -100,21 +100,15 @@ Effective differences
   (none)
 ```
 
-The result must report no unexpected effective differences. `--dry-run` writes nothing. ACR packages the project already installed are carried through untouched, so a gradual migration can run beside them. If nonempty pre-existing ACR state selects different agents, or requests a different version of a package the mapping names, the command exits `1` with `project_state_conflict`; run `acr migrate tessl --dry-run --json` and follow the diagnostic. A dependency request conflict names the source and both requests, with an explicit `--map` override to keep the current request. Keep the other original migration options when retrying. For agent-selection or lock conflicts, review the corresponding `agents.yaml` or `.agents/registry.lock` state before retrying. Under the default policy, if a package lacks repository evidence, `unmapped_package` writes nothing; continue to [stage 2](#stage-2-resolve-missing-mappings) for the mapping retry. Empty or absent state is synthesized, so prior initialization is neither required nor desirable.
+The result must report no unexpected effective differences. `--dry-run` writes nothing. ACR packages the project already installed are carried through untouched, so a gradual migration can run beside them. If nonempty pre-existing ACR state selects different agents, or requests a different version of a package the mapping names, the command exits `1` with `project_state_conflict`; run `acr migrate tessl --dry-run --json` and follow the diagnostic. A dependency request conflict names the source and both requests, with an explicit `--map` override to keep the current request. Keep the other original migration options when retrying. For agent-selection or lock conflicts, review the corresponding `agents.yaml` or `.agents/registry.lock` state before retrying. See [stage 2](#stage-2-resolve-missing-mappings) for packages without repository evidence. Empty or absent state is synthesized, so prior initialization is neither required nor desirable.
 
 On disk now: nothing changed; the report shows the ACR state and native plan that coexistence would create.
 
 ## Stage 2: resolve missing mappings
 
-ACR never guesses a repository from a Tessl package name. With the default policy, a package without repository evidence exits `1` with `unmapped_package` and writes nothing:
+Under `install`, ACR uses the public Tessl registry for packages without repository evidence. Under `outdated` or `none`, those packages cause an `unmapped_package` refusal unless you map or vendor them.
 
-```console
-$ acr migrate tessl --dry-run
-# fixture: tessl-unmapped
-# exit: 1
-```
-
-Retry with an explicit mapping. `FROM` is the Tessl workspace/package identity; the right side is a canonical GitHub source and optional release or commit request:
+For an explicit mapping, use the Tessl workspace/package identity as `FROM` and a canonical GitHub source with an optional release or commit request on the right.
 
 ```console
 $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
@@ -204,7 +198,7 @@ Wrote .agents/.gitignore.
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.
 
-Commit `agents.yaml`. Consumer migration keeps the project's freshness policy unless you pass `--freshness install`, and stores `install` when no policy is set. With a stored `install` policy or explicit `--freshness install`, migration replaces exact versions from `tessl.json` with `latest`. It uses the mapped GitHub release or, without a mapping, the public Tessl registry. Explicit mapping versions and vendor choices take precedence. ACR also records missing `tessl:` snapshots for existing `latest` requests.
+Commit `agents.yaml`. Consumer migration keeps the project's freshness policy unless you pass `--freshness install`, and defaults to `install` when no policy is set. Under `install`, migration replaces exact versions from `tessl.json` with `latest`. It uses the mapped GitHub release or, without a mapping, the public Tessl registry. Explicit mapping versions and vendor choices take precedence. ACR also records missing `tessl:` snapshots for existing `latest` requests.
 
 A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never edits the reported rule. Un-ignore `agents.yaml` before committing. The lock follows the [freshness policy](dependencies.md#committing-the-lockfile). With tracked realization or with `outdated` or `none`, un-ignore `.agents/registry.lock` and commit it so fresh clones can use the reviewed pins. Under `install` without tracking, the lock is ignored runtime state, and a fresh clone can resolve a different Tessl snapshot with bare `acr install`. Choose `outdated` or `none` to share reviewed Tessl pins with fresh clones. When coexistence apply stores a policy, ACR writes the matching rule in `.agents/.gitignore`. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
 

@@ -106,6 +106,7 @@ func verify8Envelope(t *testing.T, stdout string) map[string]any {
 func TestVerify8BuiltBinaryVendorsAndFinalizesATesslConsumer(t *testing.T) {
 	binary := reverifyBuildACR(t)
 	root := verify8SeedTesslConsumer(t)
+	reverify2Put(t, root, "agents.yaml", "schemaVersion: 2\nfreshness: outdated\n", 0o644)
 	stateHome := t.TempDir()
 	sealed := reverify2HashTree(t, root)
 

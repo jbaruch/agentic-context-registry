@@ -14,6 +14,7 @@ import (
 func TestUnmappedPackagePreservesUnsupportedHookGuidance(t *testing.T) {
 	t.Parallel()
 	project := t.TempDir()
+	selectReviewedMigrationPolicy(t, project)
 	writeJSON(t, project, "tessl.json", map[string]any{
 		"name": "consumer",
 		"mode": "vendored",

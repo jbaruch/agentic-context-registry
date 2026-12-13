@@ -211,6 +211,9 @@ func TestRootSkillContinuesOtherPackages(t *testing.T) {
 		for _, dryRun := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/dry-run-%t", resolution, dryRun), func(t *testing.T) {
 				root := seedRootSkillConsumer(t)
+				if resolution == "unmapped" {
+					selectReviewedMigrationPolicy(t, root)
+				}
 				before := hashTreeWithModes(t, root)
 				remote := newMultiRepoGitHub(map[string][]byte{
 					"zeta/normal": hostileArchive(t, "zeta/normal", map[string]string{"skills/normal/SKILL.md": "# Normal\n"}),

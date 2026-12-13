@@ -271,9 +271,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		return migrate.MigrationReport{}, err
 	}
 	base := existing
-	if options.InstallLatest {
-		base.Project.Freshness = string(freshness.PolicyInstall)
-	}
+	policy, _ := freshness.Resolve(existing.Project.Freshness, string(freshness.PolicyInstall), options.InstallLatest)
+	base.Project.Freshness = string(policy)
 	existingVendors := make(map[string]bool)
 	for _, declaration := range existing.Project.Dependencies {
 		if identity, parseErr := dependency.ParseVendorSource(declaration.Source); parseErr == nil {
@@ -827,9 +826,6 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 	planBySource := make(map[string]migrate.VendorPlan, len(vendorPlans))
 	for _, plan := range vendorPlans {
 		planBySource[plan.Source] = plan
-	}
-	if state.Project.Freshness == "" {
-		state.Project.Freshness = string(freshness.PolicyInstall)
 	}
 	seenSources := make(map[string]string)
 	for index := range mappings {

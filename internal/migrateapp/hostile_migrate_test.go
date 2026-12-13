@@ -168,6 +168,7 @@ func TestHostileRefusalJSONIsPureAndWritesNothing(t *testing.T) {
 			exit: cli.ExitOperational,
 			arrange: func(t *testing.T) (string, cli.Application, []string) {
 				project := seedConsumer(t)
+				selectReviewedMigrationPolicy(t, project)
 				return project, &Application{service: newService(&integrationGitHub{}), fallback: cli.UnavailableApplication{}}, nil
 			},
 		},
@@ -296,11 +297,6 @@ func TestHostileRefusalJSONIsPureAndWritesNothing(t *testing.T) {
 			delete(after, ".agents/.acr-transactions")
 			if !mapsEqual(before, after) {
 				t.Fatalf("%s refusal mutated the tree\nbefore=%v\nafter=%v", test.code, before, after)
-			}
-			for _, state := range []string{dependency.ProjectFilename, dependency.LockFilename} {
-				if _, err := os.Stat(filepath.Join(project, filepath.FromSlash(state))); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("%s refusal wrote %s: %v", test.code, state, err)
-				}
 			}
 		})
 	}
@@ -778,6 +774,7 @@ func sortStrings(values []string) {
 // must leave every explicitly mapped sibling unwritten and unresolved too.
 func TestHostileUnmappedPackageBlocksItsMappedSiblings(t *testing.T) {
 	project := seedConsumer(t)
+	selectReviewedMigrationPolicy(t, project)
 	dependencies := map[string]any{"example/alpha": map[string]string{"version": "1.0.0"}}
 	mapFlags := []string{"--map", "example/alpha=github:example/alpha@latest"}
 	for _, name := range []string{"beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota"} {
