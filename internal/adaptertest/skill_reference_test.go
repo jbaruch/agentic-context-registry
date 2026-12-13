@@ -215,29 +215,6 @@ func assertShellScriptRunsTheHelper(t *testing.T, project, script, argument stri
 	}
 }
 
-// argumentValueCases are the complete shell arguments the fixture's Step 8
-// carries. Each names the variable a shell reads its value back through, or
-// the empty string when the argument is a `printf` operand, so the assertion
-// is over the value a command receives rather than over the bytes the file
-// happens to hold.
-//
-// Issue #92 round 5: an inner quote at an argument's first interior position
-// opened a second argument, and the first one's interior rebased — the
-// command still exited 0 and received different data. Both quote kinds and an
-// assignment are here because the defect reproduced in all three.
-var argumentValueCases = []struct {
-	name     string
-	source   string
-	variable string
-	rebased  bool
-}{
-	{name: "single quote at the first interior position", source: `"'archive' skills/advocate/scripts/check.sh"`},
-	{name: "double quote at the first interior position", source: `'"archive" skills/advocate/scripts/check.sh'`},
-	{name: "quoted path at the first interior position", source: `"'skills/advocate/scripts/check.sh' archive"`},
-	{name: "quote at the first interior position of an assignment value", source: `LABEL="'archive' skills/advocate/scripts/check.sh"`, variable: "LABEL"},
-	{name: "reference at the first interior position", source: `LEADING_HELPER="skills/advocate/scripts/check.sh --leading"`, variable: "LEADING_HELPER", rebased: true},
-}
-
 // closingBoundaryScript is the fixture's Step 9 block, indented as the
 // package writes it. The test locates it by these bytes rather than by a line
 // number, so the fixture and the assertion cannot drift apart silently.
@@ -353,25 +330,6 @@ func assertScriptOutput(t *testing.T, directory, script, want string) {
 	if stdout.String() != want {
 		t.Fatalf("run the block from %s stdout =\n%s\nwant\n%s", directory, stdout.String(), want)
 	}
-}
-
-// shellArgumentValue returns the value a shell gives one complete argument,
-// through the variable it assigns when the argument is an assignment.
-func shellArgumentValue(t *testing.T, project, variable, argument string) string {
-	t.Helper()
-	script := "printf '%s' " + argument
-	if variable != "" {
-		script = argument + "\nprintf '%s' \"$" + variable + "\"\n"
-	}
-	shell := exec.Command("sh", "-c", script)
-	shell.Dir = project
-	var stdout, stderr bytes.Buffer
-	shell.Stdout = &stdout
-	shell.Stderr = &stderr
-	if err := shell.Run(); err != nil {
-		t.Fatalf("read %q through a shell: %v\n%s", script, err, stderr.String())
-	}
-	return stdout.String()
 }
 
 // TestRealizedSkillFilesPreserveUnsupportedReferences holds the other half of
