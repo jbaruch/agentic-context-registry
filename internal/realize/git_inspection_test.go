@@ -26,7 +26,10 @@ func TestGitInspectionRejectsCheckIgnoreStderrOnSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", root)
-	output, err := RunInspectionGit(t.Context(), root, "inspect ignore rules", "check-ignore", "--", "ignored")
+	args := []string{"check-ignore", "--", "ignored"}
+	command, ctx, cancel := newInspectionGitCommand(t.Context(), root, append([]string{"--no-pager"}, args...)...)
+	defer cancel()
+	output, err := runPreparedInspectionGit(ctx, command, "inspect ignore rules", args...)
 	if output != nil || err == nil || err.Error() != "git check-ignore wrote to stderr: ignore warning; resolve the Git warning above and retry" {
 		t.Fatalf("Git inspection = %q, %v; want the stderr error and no output", output, err)
 	}
