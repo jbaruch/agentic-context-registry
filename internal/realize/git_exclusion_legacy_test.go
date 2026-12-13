@@ -235,3 +235,24 @@ func TestLegacyScanStopsAtJournalEntry(t *testing.T) {
 		t.Fatalf("expected deferral before manifest decoding, got %v", err)
 	}
 }
+
+func TestLegacyRetirementDefersOmittedRegistration(t *testing.T) {
+	dir := t.TempDir()
+	initGit(t, dir)
+	writeFile(t, dir, gitExcludePath, legacyGenerated)
+	// Without a readable gitdir backlink Git silently omits this slot.
+	writeFile(t, dir, ".git/worktrees/peer/HEAD", "ref: refs/heads/peer\n")
+	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+	plan, err := NewEngine().Run(dir, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := readFile(t, dir, gitExcludePath); !strings.HasPrefix(after, legacyGenerated) || !strings.Contains(after, worktreeExcludeBegin) {
+		t.Fatalf("expected legacy and owned blocks, got %q", after)
+	}
+	if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
+		return note.Code == "ambiguous_legacy_git_exclusion"
+	}) {
+		t.Fatalf("missing legacy exclusion notice: %v", plan.TransactionNotes)
+	}
+}

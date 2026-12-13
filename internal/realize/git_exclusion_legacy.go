@@ -59,6 +59,7 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 	}
 	var worktrees []worktreeRegistration
 	seen := make(map[string]bool)
+	linked := make(map[string]bool)
 	preservesOrder := false
 	// An owned copy must still win over any negation that preceded the legacy
 	// copy. Positive patterns alone can be moved without changing precedence.
@@ -83,6 +84,9 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 			return false, ctx.Err()
 		}
 		seen[layout.worktreeID] = true
+		if layout.linked {
+			linked[layout.private.Path] = true
+		}
 		start, covered := state.ownedBlockCovers(content, layout.worktreeID, patterns)
 		if !covered {
 			return false, nil
@@ -90,7 +94,21 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 		preservesOrder = preservesOrder || start > lastNegation
 		worktrees = append(worktrees, worktreeRegistration{worktree, layout})
 	}
-	if !seen[state.layout.worktreeID] || !preservesOrder {
+	// Git silently omits registrations whose backlinks it cannot read.
+	registrationsMatch := func() bool {
+		dir := filepath.Join(state.layout.common.Path, "worktrees")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return errors.Is(err, fs.ErrNotExist) && len(linked) == 0
+		}
+		for _, entry := range entries {
+			if !linked[filepath.Join(dir, entry.Name())] {
+				return false
+			}
+		}
+		return len(entries) == len(linked)
+	}
+	if !seen[state.layout.worktreeID] || !preservesOrder || !registrationsMatch() {
 		return false, nil
 	}
 	for _, worktree := range worktrees {
@@ -104,7 +122,7 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 			return err
 		}
 		changed := errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
-		if !bytes.Equal(list, current) {
+		if !bytes.Equal(list, current) || !registrationsMatch() {
 			return changed
 		}
 		// Reusing a path and commit can leave the porcelain list identical.
