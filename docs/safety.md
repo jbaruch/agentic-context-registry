@@ -10,6 +10,8 @@ Three rules apply to every row:
 
 ## Command matrix
 
+The undo steps that run `acr init` or `acr realize` after restoring state apply when the restored project is configured for ACR. For a first-time init, install, or Tessl migration into an unconfigured project, restore the prior contents or absence of the state and shared files, including `.agents/.gitignore`. Remove only the ACR-generated output created by the command. This restores the checkout directly.
+
 | Command | May create or overwrite | May remove | Never touches | Undo |
 | --- | --- | --- | --- | --- |
 | `acr init` | The `agents` and `freshness` fields in `agents.yaml`; a missing `.agents/registry.lock` needed for the two-file state transaction; ACR's own [lock policy block](dependencies.md#committing-the-lockfile) in `.agents/.gitignore` | No dependency, hold, lock row, artifact, or native output | Dependency declarations, holds, unknown `agents.yaml` fields, and all native files | Re-run `acr init` with the prior selections, or restore committed `agents.yaml` with `git checkout agents.yaml` and run `acr init` |
