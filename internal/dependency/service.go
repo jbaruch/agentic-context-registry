@@ -202,14 +202,6 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	before := cloneState(state)
 	if runtime.GOOS != "windows" {
 		state.Project.applyInstallPolicy(invocation)
-		if selectedSetup != nil {
-			state.Project.Agents = append([]string(nil), selectedSetup.Agents...)
-			sort.Strings(state.Project.Agents)
-			state.Project.Freshness = selectedSetup.Freshness
-			if selectedSetup.Track {
-				state.Project.EnableTrackedRealization()
-			}
-		}
 	}
 	declaration := Declaration{Source: source, Requested: requested}
 	refresh := requested == "latest"

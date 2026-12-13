@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -52,6 +53,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				freshnessChoice = []string{string(invocation.Freshness)}
 			}
 			result, err = application.service.InstallLocal(ctx, invocation.ProjectDirectory, invocation.LocalPath, invocation.DryRun, freshnessChoice...)
+			if err == nil && invocation.DryRun && invocation.SelectedInstallSetup != nil {
+				result.proposed.Project.applyInstallPolicy(&invocation)
+			}
 		} else if invocation.Reconcile {
 			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, nil)
 		} else {
@@ -138,6 +142,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 
 func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 	if invocation == nil {
+		return
+	}
+	if setup := invocation.SelectedInstallSetup; setup != nil {
+		project.Agents = slices.Sorted(slices.Values(setup.Agents))
+		project.Freshness = setup.Freshness
+		if setup.Track {
+			project.EnableTrackedRealization()
+		}
 		return
 	}
 	policy, _ := freshness.Resolve(project.Freshness, string(invocation.Freshness), invocation.FreshnessExplicit)
