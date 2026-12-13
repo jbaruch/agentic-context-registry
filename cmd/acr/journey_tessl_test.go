@@ -587,6 +587,20 @@ func TestCLITesslLatestRefusesIncompleteVersionListings(t *testing.T) {
 
 func TestCLITesslLatestFreshClone(t *testing.T) {
 	const manifest = "schemaVersion: 12\nagents: [codex]\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n"
+	t.Run("session install without apply callback", func(t *testing.T) {
+		registry := newTesslJourneyRegistry(t)
+		registry.pages[""] = tesslStablePage("1.2.3")
+		project := newJourneyProject(t, nil)
+		reverify2Put(t, project.root, dependency.ProjectFilename, manifest+"freshness: none\n", 0o644)
+		service := dependency.NewService(dependency.NewResolver(nil))
+		if _, err := service.ReconcileForFreshness(t.Context(), project.root, nil); err != nil {
+			t.Fatal(err)
+		}
+		state := loadJourneyState(t, project)
+		if state.Project.Freshness != "none" || journeyLock(t, state, tesslFixtureSource).PackageVersion != "1.2.3" {
+			t.Fatalf("expected a session pin with unchanged policy: %+v", state)
+		}
+	})
 	for _, tc := range []struct {
 		stored, want string
 		args         []string

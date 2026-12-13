@@ -57,7 +57,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				result.proposed.Project.applyInstallPolicy(&invocation)
 			}
 		} else if invocation.Reconcile {
-			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, nil)
+			result, err = application.service.reconcile(ctx, invocation.ProjectDirectory, invocation.DryRun, &invocation, resolveSelection{}, nil)
 		} else {
 			choice := DowngradeUnset
 			if !invocation.IfMissing {
