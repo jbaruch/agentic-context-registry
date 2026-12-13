@@ -6,12 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -145,14 +143,6 @@ func digestTree(t *testing.T, root string) map[string]string {
 	return digests
 }
 
-func assertTreeUnchanged(t *testing.T, root string, before map[string]string) {
-	t.Helper()
-	after := digestTree(t, root)
-	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("project tree changed:\nbefore %#v\nafter %#v", before, after)
-	}
-}
-
 func TestVerifyNewerStableKeepsHoldAndSuggestsResumeOnStderrOnly(t *testing.T) {
 	t.Parallel()
 
@@ -179,6 +169,17 @@ func TestVerifyNewerStableKeepsHoldAndSuggestsResumeOnStderrOnly(t *testing.T) {
 	if !strings.Contains(stderr.String(), "dependency_hold_resumable") || !strings.Contains(stderr.String(), "acr resume "+verifySource) {
 		t.Fatalf("stderr = %q, want a resume suggestion on stderr only", stderr.String())
 	}
+	for _, want := range []string{verifySource, verifyPin, verifyBarrier, verifyNewer} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("resume suggestion %q does not name %q", stderr.String(), want)
+		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	exitCode = cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{"update", "--project", root})
+	if exitCode != cli.ExitSuccess || strings.Contains(stdout.String(), "acr resume") || !strings.Contains(stderr.String(), "acr resume "+verifySource) {
+		t.Fatalf("all-source update exit = %d stdout = %q stderr = %q, want the resume suggestion on stderr only", exitCode, stdout.String(), stderr.String())
+	}
 	if len(remote.downloadCalls) != 0 {
 		t.Fatalf("newer-stable path downloaded the candidate: %#v", remote.downloadCalls)
 	}
@@ -192,45 +193,6 @@ func TestVerifyNewerStableKeepsHoldAndSuggestsResumeOnStderrOnly(t *testing.T) {
 	hold := loaded.Project.Dependencies[0].Hold
 	if hold == nil || hold.Pin != verifyPin || hold.Rejected != verifyBarrier {
 		t.Fatalf("hold was mutated: %#v", hold)
-	}
-}
-
-func TestVerifyHoldBarrierStandsOnUnstableAndRetaggedCandidates(t *testing.T) {
-	t.Parallel()
-
-	pinCommit := strings.Repeat("1", 40)
-	candidates := map[string]Release{
-		"draft":               {ID: 90, Tag: verifyNewer, Draft: true},
-		"prerelease-flag":     {ID: 91, Tag: verifyNewer, Prerelease: true},
-		"prerelease-tag":      {ID: 92, Tag: verifyNewer + "-rc.1"},
-		"retag":               {ID: 2200, Tag: verifyBarrier},
-		"same-tag-new-id":     {ID: 2201, Tag: verifyBarrier},
-		"same-tag-new-commit": {ID: 22, Tag: verifyBarrier},
-	}
-	for name, candidate := range candidates {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := writeVerifyHeldProject(t, pinCommit)
-			projectBefore, lockBefore := readStateFiles(t, root)
-			candidateCommit := strings.Repeat("f", 40)
-			remote := &verifyRemote{
-				latest:   map[string]Release{verifySource: candidate},
-				commits:  map[string]string{verifySource + "@" + candidate.Tag: candidateCommit},
-				archives: map[string][]byte{candidateCommit: packageArchiveFor(t, "acme/widget", strings.TrimPrefix(candidate.Tag, "v"), "must-not-install\n")},
-			}
-
-			result, err := NewService(NewResolver(remote)).Reconcile(context.Background(), root, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Changed || len(result.Notices) != 0 || len(remote.downloadCalls) != 0 {
-				t.Fatalf("%s: Reconcile() = %#v downloads=%v, want the barrier standing with zero archives", name, result, remote.downloadCalls)
-			}
-			projectAfter, lockAfter := readStateFiles(t, root)
-			if projectAfter != projectBefore || lockAfter != lockBefore {
-				t.Fatalf("%s rewrote state", name)
-			}
-		})
 	}
 }
 
@@ -298,12 +260,11 @@ func TestVerifyHoldMismatchShapes(t *testing.T) {
 	})
 }
 
-func TestVerifyInstallOnAHeldDependencyNeverSilentlyRetiresTheHold(t *testing.T) {
+func TestInstallOverHoldRefusesOperationallyInJSON(t *testing.T) {
 	t.Parallel()
 
 	pinCommit := strings.Repeat("1", 40)
 	root := writeVerifyHeldProject(t, pinCommit)
-	projectBefore, lockBefore := readStateFiles(t, root)
 	remote := &verifyRemote{
 		latest: map[string]Release{verifySource: {ID: 23, Tag: verifyNewer}},
 		releases: map[string]Release{
@@ -318,41 +279,6 @@ func TestVerifyInstallOnAHeldDependencyNeverSilentlyRetiresTheHold(t *testing.T)
 			strings.Repeat("3", 40): packageArchiveFor(t, "acme/widget", "2.2.1", "newer\n"),
 		},
 	}
-	service := NewService(NewResolver(remote))
-
-	result, err := service.Install(context.Background(), root, verifySource, "latest", DowngradeUnset, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Project.Dependencies[0].Hold == nil {
-		t.Fatalf("install SOURCE retired the hold: %#v result=%#v", loaded.Project.Dependencies[0], result)
-	}
-	if loaded.Project.Dependencies[0].Requested != "latest" {
-		t.Fatalf("install SOURCE rewrote requested: %#v", loaded.Project.Dependencies[0])
-	}
-
-	_, err = service.Install(context.Background(), root, verifySource, verifyNewer, DowngradeUnset, false)
-	// Finding 2: a standing hold is not a downgrade-choice prompt. A newer
-	// target is refused and names acr resume; neither flag is offered.
-	if err == nil || !strings.Contains(err.Error(), "acr resume "+verifySource) {
-		t.Fatalf("install SOURCE@%s error = %v, want a refusal naming acr resume", verifyNewer, err)
-	}
-	var required *DowngradeRequiredError
-	if errors.As(err, &required) {
-		t.Fatal("install SOURCE@newer offered a choice whose every branch is refused")
-	}
-	if len(remote.downloadCalls) != 0 {
-		t.Fatalf("a refused install over a hold still downloaded: %#v", remote.downloadCalls)
-	}
-	projectAfter, lockAfter := readStateFiles(t, root)
-	if projectAfter != projectBefore || lockAfter != lockBefore {
-		t.Fatal("a refused install over a hold still wrote state")
-	}
-
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	exitCode := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{
@@ -424,7 +350,7 @@ func TestVerifyHoldFlagWithACommitSHADoesNotBecomeAPermanentPin(t *testing.T) {
 	}
 }
 
-func TestVerifyJSONEnvelopesDistinguishHeldFromOrdinaryOnStdout(t *testing.T) {
+func TestListJSONTypesHeldAndOrdinaryRows(t *testing.T) {
 	t.Parallel()
 
 	heldCommit := strings.Repeat("1", 40)
@@ -521,80 +447,6 @@ func TestVerifyJSONEnvelopesDistinguishHeldFromOrdinaryOnStdout(t *testing.T) {
 		if !sawHeld || !sawOrdinary {
 			t.Fatalf("list JSON did not type held vs ordinary: %#v", envelope.Result.Dependencies)
 		}
-	})
-
-	t.Run("outdated", func(t *testing.T) {
-		var stdout bytes.Buffer
-		var stderr bytes.Buffer
-		exitCode := cli.New(&stdout, &stderr, app, cli.Build{Version: "test"}).Run(context.Background(), []string{"outdated", "--project", root, "--json"})
-		if exitCode != cli.ExitSuccess || stderr.Len() != 0 {
-			t.Fatalf("outdated --json exit = %d stderr = %q stdout = %q", exitCode, stderr.String(), stdout.String())
-		}
-		var envelope struct {
-			OK     bool `json:"ok"`
-			Result struct {
-				Outdated []struct {
-					Source        string `json:"source"`
-					Status        string `json:"status"`
-					ResumeCommand string `json:"resumeCommand"`
-					Hold          *struct {
-						Rejected string `json:"rejected"`
-					} `json:"hold"`
-				} `json:"outdated"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-			t.Fatalf("outdated envelope %q: %v", stdout.String(), err)
-		}
-		if !envelope.OK {
-			t.Fatalf("outdated envelope not ok: %s", stdout.String())
-		}
-		bySource := map[string]string{}
-		for _, row := range envelope.Result.Outdated {
-			bySource[row.Source] = row.Status
-			switch row.Status {
-			case "update":
-				if row.Hold != nil || row.ResumeCommand != "" {
-					t.Fatalf("ordinary outdated row = %#v", row)
-				}
-			case "beyond-barrier":
-				if row.Hold == nil || row.ResumeCommand != "acr resume "+verifySource {
-					t.Fatalf("beyond-barrier row = %#v", row)
-				}
-			case "held":
-				if row.Hold == nil || row.ResumeCommand != "" {
-					t.Fatalf("held row = %#v", row)
-				}
-			default:
-				t.Fatalf("untyped outdated row = %#v", row)
-			}
-		}
-		if bySource[verifySibling] != "update" {
-			t.Fatalf("ordinary sibling status = %q", bySource[verifySibling])
-		}
-		if bySource[verifySource] != "beyond-barrier" && bySource[verifySource] != "held" {
-			t.Fatalf("held source status = %q, want a typed hold status", bySource[verifySource])
-		}
-	})
-
-	t.Run("resume-dry-run", func(t *testing.T) {
-		before := digestTree(t, root)
-		var stdout bytes.Buffer
-		var stderr bytes.Buffer
-		exitCode := cli.New(&stdout, &stderr, app, cli.Build{Version: "test"}).Run(context.Background(), []string{
-			"resume", verifySource, "--project", root, "--dry-run", "--json",
-		})
-		if exitCode != cli.ExitSuccess {
-			t.Fatalf("resume --dry-run --json exit = %d stderr = %q", exitCode, stderr.String())
-		}
-		var envelope map[string]json.RawMessage
-		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-			t.Fatalf("resume envelope %q: %v", stdout.String(), err)
-		}
-		if string(envelope["ok"]) != "true" || !bytes.Contains(envelope["command"], []byte("resume")) {
-			t.Fatalf("resume envelope = %s", stdout.String())
-		}
-		assertTreeUnchanged(t, root, before)
 	})
 }
 

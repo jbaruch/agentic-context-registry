@@ -75,44 +75,6 @@ func TestInvalidDependencySourceIsUsage(t *testing.T) {
 	})
 }
 
-func TestInstallOperationalFailureKeepsOperationalGuidance(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	commit := strings.Repeat("b", 40)
-	remote := &fakeGitHub{
-		latest:   Release{ID: 20, Tag: "v2.0.0"},
-		commits:  map[string]string{"v2.0.0": commit},
-		archives: map[string][]byte{commit: []byte("not an archive")},
-	}
-	app := NewApplication(remote)
-
-	for _, format := range []string{"text", "json"} {
-		t.Run(format, func(t *testing.T) {
-			args := []string{"install", "github:owner/plugin", "--project", root}
-			if format == "json" {
-				args = append(args, "--json")
-			}
-			stdout, stderr, exitCode := runApplication(t, app, args...)
-			if exitCode != cli.ExitOperational || stdout != "" {
-				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-			if !strings.Contains(stderr, `"code":"dependency_operation_failed"`) && format == "json" {
-				t.Fatalf("stderr = %q, want dependency_operation_failed", stderr)
-			}
-			if !strings.Contains(stderr, "valid GitHub tarball") || !strings.Contains(stderr, operationalGuidance) {
-				t.Fatalf("stderr = %q, want the archive failure and operational guidance", stderr)
-			}
-			if strings.Contains(stderr, usageGuidance) {
-				t.Fatalf("operational failure carries usage guidance: %s", stderr)
-			}
-			if format == "text" && !strings.HasPrefix(stderr, "acr install: ") {
-				t.Fatalf("stderr = %q, want the install diagnostic prefix", stderr)
-			}
-		})
-	}
-}
-
 func assertCommandDiagnostic(t *testing.T, app cli.Application, args []string, wantExit int, wantStderr string) {
 	t.Helper()
 	stdout, stderr, exitCode := runApplication(t, app, args...)

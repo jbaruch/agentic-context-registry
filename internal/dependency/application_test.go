@@ -97,6 +97,17 @@ func TestApplicationMalformedArchiveLeavesProjectUnchanged(t *testing.T) {
 			t.Fatalf("failed install created %s: %v", relative, err)
 		}
 	}
+
+	textStdout, textStderr, textExit := runApplication(t, NewApplication(remote), "install", "github:owner/plugin", "--project", root)
+	if textExit != cli.ExitOperational || textStdout != "" {
+		t.Fatalf("text install exit = %d, stdout = %q, stderr = %q", textExit, textStdout, textStderr)
+	}
+	if !strings.Contains(textStderr, "valid GitHub tarball") || !strings.Contains(textStderr, operationalGuidance) || strings.Contains(textStderr, usageGuidance) {
+		t.Fatalf("text install stderr = %q, want operational guidance without usage guidance", textStderr)
+	}
+	if !strings.HasPrefix(textStderr, "acr install: ") {
+		t.Fatalf("text install stderr = %q, want the install diagnostic prefix", textStderr)
+	}
 }
 
 func TestApplicationDowngradeRequiresAnExplicitChoice(t *testing.T) {

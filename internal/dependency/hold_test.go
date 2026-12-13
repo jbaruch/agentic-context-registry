@@ -140,58 +140,6 @@ func TestHoldValidationRejectsUnsafeRecords(t *testing.T) {
 	}
 }
 
-func TestLockHoldMustMatchDeclaredBarrier(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		declared    *Hold
-		locked      *LockHold
-		wantMessage string
-	}{
-		{
-			name:        "lock barrier the project does not declare",
-			locked:      &LockHold{RejectedTag: "v1.4.0"},
-			wantMessage: "does not declare",
-		},
-		{
-			name:        "barriers disagree",
-			declared:    &Hold{Pin: "v1.3.2", Rejected: "v1.4.0"},
-			locked:      &LockHold{RejectedTag: "v1.5.0"},
-			wantMessage: "delete this dependency's entry from",
-		},
-		{
-			name:        "rejected commit is not a commit",
-			declared:    &Hold{Pin: "v1.3.2", Rejected: "v1.4.0"},
-			locked:      &LockHold{RejectedTag: "v1.4.0", RejectedCommit: "not-a-commit"},
-			wantMessage: "delete the rejectedCommit line",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			pin := "v1.3.2"
-			if test.declared == nil {
-				pin = "latest"
-			}
-			project := Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{
-				Source: "github:owner/plugin", Requested: "latest", Hold: test.declared,
-			}}}
-			lock := Lockfile{SchemaVersion: CurrentSchemaVersion, Dependencies: []LockedDependency{{
-				Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease, ReleaseID: 1,
-				Tag: strings.TrimPrefix(pin, "latest"), Commit: strings.Repeat("a", 40),
-				PackageVersion: "1.3.2", ContentHash: "sha256:" + strings.Repeat("b", 64), Hold: test.locked,
-			}}}
-			if test.declared == nil {
-				lock.Dependencies[0].Tag = "v1.3.2"
-			}
-			err := validateState(project, lock)
-			if err == nil || !strings.Contains(err.Error(), test.wantMessage) {
-				t.Fatalf("validateState() error = %v, want %q", err, test.wantMessage)
-			}
-		})
-	}
-}
-
 func TestLoadStateUpgradesSchemaVersionOneWithoutRewriting(t *testing.T) {
 	t.Parallel()
 
@@ -250,6 +198,8 @@ func TestLockHoldRecoveryInstructionsLoad(t *testing.T) {
 		declaredBarrier = "schemaVersion: 2\ndependencies:\n  - source: github:owner/plugin\n    requested: latest\n    hold:\n      pin: v1.3.2\n      rejected: v1.4.0\n"
 		lockedBarrier   = "schemaVersion: 2\ndependencies:\n  - source: github:owner/plugin\n    requested: latest\n    kind: release\n    releaseId: 987\n    tag: v1.3.2\n    commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    packageVersion: 1.3.2\n    contentHash: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n    hold:\n      rejectedTag: "
 	)
+	undeclared := "schemaVersion: 2\ndependencies:\n  - source: github:owner/plugin\n    requested: latest\n"
+	lockedPlain := lockedBarrier[:strings.Index(lockedBarrier, "    hold:")]
 	tests := []struct {
 		name          string
 		brokenProject string
@@ -270,6 +220,13 @@ func TestLockHoldRecoveryInstructionsLoad(t *testing.T) {
 			brokenLock:    lockedBarrier + "v1.5.0\n",
 			project:       strings.Replace(declaredBarrier, "rejected: v1.4.0", "rejected: v1.5.0", 1),
 			lock:          lockedBarrier + "v1.5.0\n",
+		},
+		{
+			name:          "delete the lock barrier the project does not declare",
+			brokenProject: undeclared,
+			brokenLock:    lockedBarrier + "v1.5.0\n",
+			project:       undeclared,
+			lock:          lockedPlain,
 		},
 		{
 			name:          "delete an invalid rejected commit",

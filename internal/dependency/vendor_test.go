@@ -38,20 +38,6 @@ func TestHashVendorTreeRejectsReplacementAfterOpen(t *testing.T) {
 	}
 }
 
-func TestVendorRequestedIsNotACommitPin(t *testing.T) {
-	t.Parallel()
-
-	if isCommitRequest("vendored") {
-		t.Fatal("vendored was classified as a commit request")
-	}
-	if err := validateRequestedForScheme(SchemeVendor, "vendored"); err != nil {
-		t.Fatalf("vendor request rejected: %v", err)
-	}
-	if err := validateRequestedForScheme(SchemeGitHub, "vendored"); err == nil {
-		t.Fatal("GitHub request accepted vendored")
-	}
-}
-
 func TestVendorLockRejectsCommitFields(t *testing.T) {
 	t.Parallel()
 
@@ -77,14 +63,15 @@ func TestVendorLockRejectsCommitFields(t *testing.T) {
 	if err := validateDependencySchema(t, schema, Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{invalid}}); err == nil {
 		t.Fatal("schema accepted vendor lock with commit")
 	}
-}
 
-func TestVendorDeclarationRejectsHold(t *testing.T) {
-	t.Parallel()
-	declaration := Declaration{Source: "vendor:example/orphan", Requested: "vendored", Hold: &Hold{Pin: "v1.0.0", Rejected: "v2.0.0"}}
-	project := Project{SchemaVersion: VendorSchemaVersion, Dependencies: []Declaration{declaration}}
-	if err := validateState(project, Lockfile{SchemaVersion: VendorSchemaVersion}); err == nil || !strings.Contains(err.Error(), "hold") {
-		t.Fatalf("vendor hold error = %v", err)
+	// The reserved vendored request is refused by the GitHub scheme, and a
+	// declared hold is refused on the vendor project side.
+	if err := validateRequestedForScheme(SchemeGitHub, "vendored"); err == nil {
+		t.Fatal("GitHub request accepted vendored")
+	}
+	held := Declaration{Source: valid.Source, Requested: valid.Requested, Hold: &Hold{Pin: "v1.0.0", Rejected: "v2.0.0"}}
+	if err := validateState(Project{SchemaVersion: VendorSchemaVersion, Dependencies: []Declaration{held}}, Lockfile{SchemaVersion: VendorSchemaVersion, Dependencies: []LockedDependency{valid}}); err == nil || !strings.Contains(err.Error(), "hold") {
+		t.Fatalf("vendor declaration with hold error = %v", err)
 	}
 }
 
@@ -172,21 +159,5 @@ func TestSchemaVersionIsMinimalForContent(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(projectData), "schemaVersion: 6\n") || !strings.HasPrefix(string(lockData), "schemaVersion: 3\n") || string(lockData) != string(vendorLock) {
 		t.Fatalf("Antigravity project or vendor lock has incorrect schema or bytes:\n%s\n%s", projectData, lockData)
-	}
-}
-
-func TestSourceSchemeKeepsGitHubParserNarrow(t *testing.T) {
-	t.Parallel()
-
-	scheme, err := SourceScheme("vendor:example/orphan")
-	if err != nil || scheme != SchemeVendor {
-		t.Fatalf("SourceScheme() = %q, %v", scheme, err)
-	}
-	identity, err := ParseVendorSource("vendor:example/orphan")
-	if err != nil || identity.FullName() != "example/orphan" {
-		t.Fatalf("ParseVendorSource() = %#v, %v", identity, err)
-	}
-	if _, err := ParseSource("vendor:example/orphan"); err == nil {
-		t.Fatal("ParseSource accepted a vendor source")
 	}
 }

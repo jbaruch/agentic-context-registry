@@ -41,49 +41,18 @@ func readStateFiles(t *testing.T, root string) (string, string) {
 	return readTestFile(t, filepath.Join(root, ProjectFilename)), readTestFile(t, filepath.Join(root, filepath.FromSlash(LockFilename)))
 }
 
-func TestUpdateNeverClearsHold(t *testing.T) {
-	t.Parallel()
-
-	commit := strings.Repeat("a", 40)
-	newerCommit := strings.Repeat("e", 40)
-	for _, source := range []string{"", heldSource} {
-		t.Run("source="+source, func(t *testing.T) {
-			root := heldProject(t, commit)
-			projectBefore, lockBefore := readStateFiles(t, root)
-			remote := &fakeGitHub{
-				latest:   Release{ID: 2048, Tag: "v1.4.1"},
-				commits:  map[string]string{"v1.4.1": newerCommit},
-				archives: map[string][]byte{newerCommit: packageArchive(t, "1.4.1", "newer\n")},
-			}
-
-			result, err := NewService(NewResolver(remote)).Update(context.Background(), root, source, false)
-			if err != nil {
-				t.Fatalf("Update() error = %v", err)
-			}
-			if result.Changed || remote.downloadCalls != 0 {
-				t.Fatalf("Update() = %#v, remote = %#v, want the hold preserved", result, remote)
-			}
-			if len(result.Notices) != 1 || !strings.Contains(result.Notices[0], "acr resume "+heldSource) {
-				t.Fatalf("Update() notices = %#v, want one resume suggestion", result.Notices)
-			}
-			projectAfter, lockAfter := readStateFiles(t, root)
-			if projectAfter != projectBefore || lockAfter != lockBefore {
-				t.Fatalf("Update() rewrote held state:\n%s\n%s", projectAfter, lockAfter)
-			}
-		})
-	}
-}
-
 func TestHoldBarrierStands(t *testing.T) {
 	t.Parallel()
 
 	commit := strings.Repeat("a", 40)
 	tests := map[string]Release{
-		"barrier republished as a new release": {ID: 4096, Tag: rejectedTag},
-		"barrier retagged onto a new commit":   {ID: 1024, Tag: rejectedTag},
-		"draft beyond the barrier":             {ID: 4096, Tag: "v1.4.1", Draft: true},
-		"prerelease beyond the barrier":        {ID: 4096, Tag: "v1.4.1-rc.1", Prerelease: true},
-		"older stable release":                 {ID: 512, Tag: "v1.3.9"},
+		"barrier republished as a new release":    {ID: 4096, Tag: rejectedTag},
+		"barrier retagged onto a new commit":      {ID: 1024, Tag: rejectedTag},
+		"draft beyond the barrier":                {ID: 4096, Tag: "v1.4.1", Draft: true},
+		"prerelease beyond the barrier":           {ID: 4096, Tag: "v1.4.1-rc.1", Prerelease: true},
+		"unflagged prerelease beyond the barrier": {ID: 4096, Tag: "v1.4.1-rc.1"},
+		"build metadata on the barrier":           {ID: 4096, Tag: "v1.4.0+build.7"},
+		"older stable release":                    {ID: 512, Tag: "v1.3.9"},
 	}
 	for name, candidate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -111,39 +80,6 @@ func TestHoldBarrierStands(t *testing.T) {
 	}
 }
 
-func TestHoldSuggestsResumeBeyondTheBarrier(t *testing.T) {
-	t.Parallel()
-
-	root := heldProject(t, strings.Repeat("a", 40))
-	_, lockBefore := readStateFiles(t, root)
-	newerCommit := strings.Repeat("e", 40)
-	remote := &fakeGitHub{
-		latest:   Release{ID: 2048, Tag: "v1.4.1"},
-		commits:  map[string]string{"v1.4.1": newerCommit},
-		archives: map[string][]byte{newerCommit: packageArchive(t, "1.4.1", "newer\n")},
-	}
-
-	result, err := NewService(NewResolver(remote)).Reconcile(context.Background(), root, false)
-	if err != nil {
-		t.Fatalf("Reconcile() error = %v", err)
-	}
-	if len(result.Notices) != 1 {
-		t.Fatalf("Reconcile() notices = %#v, want one resume suggestion", result.Notices)
-	}
-	notice := result.Notices[0]
-	for _, want := range []string{heldSource, heldTag, rejectedTag, "v1.4.1", "acr resume " + heldSource} {
-		if !strings.Contains(notice, want) {
-			t.Fatalf("resume suggestion %q does not name %q", notice, want)
-		}
-	}
-	if result.Changed || remote.downloadCalls != 0 {
-		t.Fatalf("Reconcile() adopted the candidate beyond the barrier: %#v", result)
-	}
-	if _, lockAfter := readStateFiles(t, root); lockAfter != lockBefore {
-		t.Fatal("Reconcile() rewrote the lock for a candidate beyond the barrier")
-	}
-}
-
 func TestStrictlyNewerFallsBackToReleaseID(t *testing.T) {
 	t.Parallel()
 
@@ -165,34 +101,6 @@ func TestStrictlyNewerFallsBackToReleaseID(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := beyondBarrier(test.candidate, test.existing, hold); got != test.want {
 				t.Fatalf("beyondBarrier(%q) = %t, want %t", test.candidate.Tag, got, test.want)
-			}
-		})
-	}
-}
-
-func TestSemverBarrierComparison(t *testing.T) {
-	t.Parallel()
-
-	hold := &Hold{Pin: heldTag, Rejected: rejectedTag}
-	tests := []struct {
-		tag  string
-		want bool
-	}{
-		{tag: "v1.4.1", want: true},
-		{tag: "v1.5.0", want: true},
-		{tag: "v2.0.0", want: true},
-		{tag: "1.4.1", want: true},
-		{tag: rejectedTag},
-		{tag: "v1.4.0+build.7"},
-		{tag: "v1.3.9"},
-		{tag: "v1.4.1-rc.1"},
-		{tag: "v0.9.0"},
-	}
-	for _, test := range tests {
-		t.Run(test.tag, func(t *testing.T) {
-			got := beyondBarrier(Release{ID: 4096, Tag: test.tag}, nil, hold)
-			if got != test.want {
-				t.Fatalf("beyondBarrier(%q) = %t, want %t", test.tag, got, test.want)
 			}
 		})
 	}

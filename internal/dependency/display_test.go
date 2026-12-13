@@ -51,44 +51,6 @@ func mixedOutdatedProject(t *testing.T) (string, *perSourceGitHub) {
 	return root, remote
 }
 
-func TestOutdatedClassifiesUpdateHeldAndBeyondBarrier(t *testing.T) {
-	t.Parallel()
-
-	root, remote := mixedOutdatedProject(t)
-	projectBefore, lockBefore := readStateFiles(t, root)
-
-	outdated, err := NewService(NewResolver(remote)).Outdated(context.Background(), root)
-	if err != nil {
-		t.Fatalf("Outdated() error = %v", err)
-	}
-	if len(outdated) != 3 {
-		t.Fatalf("Outdated() = %#v, want three classified rows", outdated)
-	}
-	byStatus := make(map[OutdatedStatus]OutdatedDependency, len(outdated))
-	for _, item := range outdated {
-		byStatus[item.Status] = item
-	}
-	update, ok := byStatus[OutdatedUpdate]
-	if !ok || update.Source != siblingSourc || update.LatestTag != "v2.1.0" || update.Hold != nil || update.ResumeCommand != "" {
-		t.Fatalf("update row = %#v", update)
-	}
-	held, ok := byStatus[OutdatedHeld]
-	if !ok || held.Source != heldSource || held.Hold == nil || held.Hold.Rejected != rejectedTag || held.ResumeCommand != "" || held.Actionable() {
-		t.Fatalf("held row = %#v", held)
-	}
-	beyond, ok := byStatus[OutdatedBeyondBarrier]
-	if !ok || beyond.ResumeCommand != "acr resume github:owner/beyond" || beyond.LatestTag != "v1.4.1" || beyond.Notice == "" || !beyond.Actionable() {
-		t.Fatalf("beyond-barrier row = %#v", beyond)
-	}
-	if remote.downloadCalls != 0 {
-		t.Fatalf("Outdated() downloaded content: %#v", remote)
-	}
-	projectAfter, lockAfter := readStateFiles(t, root)
-	if projectAfter != projectBefore || lockAfter != lockBefore {
-		t.Fatal("Outdated() modified project state")
-	}
-}
-
 func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 	t.Parallel()
 

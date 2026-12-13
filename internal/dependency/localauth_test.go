@@ -132,6 +132,17 @@ func TestLocalAuthorizationRejectsProjectOrSourceStoreAndSymlink(t *testing.T) {
 			t.Fatalf("created unsafe store: %v", err)
 		}
 	}
+	subdirBase := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", subdirBase)
+	if err := os.Symlink(project, filepath.Join(subdirBase, "local")); err != nil {
+		t.Fatal(err)
+	}
+	_, subdirErr := service.InstallLocal(context.Background(), project, source, false)
+	requireLocalCode(t, subdirErr, cli.CodeLocalAuthorizationUnwritable)
+	if entries, err := os.ReadDir(project); err != nil || len(entries) != 0 {
+		t.Fatalf("wrote through store subdirectory alias: %v %v", entries, err)
+	}
+
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	result, err := service.InstallLocal(context.Background(), project, source, false)
 	if err != nil {
@@ -153,6 +164,23 @@ func TestLocalAuthorizationRejectsProjectOrSourceStoreAndSymlink(t *testing.T) {
 	requireLocalCode(t, err, cli.CodeLocalAuthorizationUnwritable)
 	if readTestFile(t, outside) != "untouched" {
 		t.Fatal("wrote through authorization symlink")
+	}
+
+	// A coordination lock symlink to an absent target must never create it.
+	if err := os.Remove(filename); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filename + ".lock"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	lockTarget := filepath.Join(source, "unexpected-auth-lock")
+	if err := os.Symlink(lockTarget, filename+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.InstallLocal(context.Background(), project, source, false)
+	requireLocalCode(t, err, cli.CodeLocalAuthorizationUnwritable)
+	if _, err := os.Stat(lockTarget); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created source file through lock symlink: %v", err)
 	}
 }
 
@@ -177,39 +205,5 @@ func TestLocalAuthorizationPermissions(t *testing.T) {
 	info, err := os.Stat(filename)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("record permissions: %v %v", info, err)
-	}
-}
-
-func TestLocalAuthorizationRejectsSymlinkedStoreSubdirectory(t *testing.T) {
-	project, source, service, _ := localFixture(t)
-	base := os.Getenv("ACR_STATE_HOME")
-	if err := os.Symlink(project, filepath.Join(base, "local")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := service.InstallLocal(context.Background(), project, source, false)
-	requireLocalCode(t, err, cli.CodeLocalAuthorizationUnwritable)
-	entries, err := os.ReadDir(project)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("wrote through store alias: %v %v", entries, err)
-	}
-}
-
-func TestLocalAuthorizationLockNeverCreatesThroughSymlink(t *testing.T) {
-	project, source, service, _ := localFixture(t)
-	filename, _, err := localAuthorizationPath(project, "github:owner/plugin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(filename), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(source, "unexpected-auth-lock")
-	if err := os.Symlink(target, filename+".lock"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = service.InstallLocal(context.Background(), project, source, false)
-	requireLocalCode(t, err, cli.CodeLocalAuthorizationUnwritable)
-	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("created source file through lock symlink: %v", err)
 	}
 }
