@@ -64,6 +64,16 @@ func TestWindowsNativeJunctionRefusal(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, ".agents")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("junction refusal created claim state: %v", err)
 	}
+	if err := os.Rename(filepath.Join(dir, "Alias"), filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(dir, "nested")
+	initGit(t, project)
+	if err := ApplyFileTransaction(project, []FileTransactionEdit{{
+		Path: "generated.txt", Operation: "splice", BeforeAbsent: true, After: []byte("generated"), AfterMode: 0o666,
+	}}); err != nil {
+		t.Fatalf("ancestor junction blocked journal publication: %v", err)
+	}
 }
 
 func TestWindowsDirectoryFlushHandleValidation(t *testing.T) {

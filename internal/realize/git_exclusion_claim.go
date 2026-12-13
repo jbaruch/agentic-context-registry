@@ -32,13 +32,14 @@ const movedGitRecoveryGuidance = "If Git metadata moved with the checkout, use '
 // journal fence keeps siblings out after a crash releases the flock, until the
 // owning project recovers or an operator reconciles a removed worktree.
 type gitExclusionClaim struct {
-	root       *os.Root
-	directory  *os.File
-	lockFile   *os.File
-	layout     gitLayout
-	hasJournal bool
-	preparing  *gitExclusionFence
-	probeOnly  bool
+	root           *os.Root
+	directory      *os.File
+	lockFile       *os.File
+	checkWorktrees func() error
+	layout         gitLayout
+	hasJournal     bool
+	preparing      *gitExclusionFence
+	probeOnly      bool
 }
 
 var errGitExclusionNeedsRecovery = errors.New("Git exclusion fence needs guarded handling")

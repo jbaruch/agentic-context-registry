@@ -206,7 +206,7 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 	if claim == nil {
 		defer excludeRoot.Close()
 	}
-	snapshot, updated, change, note, err := state.planExcludeRewrite(excludeRoot, gitExcludeName, excluded)
+	snapshot, updated, change, note, err := state.planExcludeRewrite(ctx, excludeRoot, gitExcludeName, excluded, nil)
 	if err != nil {
 		return Ledger{}, nil, nil, err
 	}
@@ -335,24 +335,16 @@ func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdo
 
 // separator is a validated byte offset plus one. Zero means no proof.
 func (state gitContext) rewriteExclude(content []byte, targets []string, separator int) ([]byte, int, *TransactionNote, error) {
-	// Never attribute a prefix-only block to this checkout, even if only one
-	// worktree remains or its patterns happen to match this project's ledger.
-	legacyBegin, legacyEnd := excludeBegin, excludeEnd
-	if state.layout.prefix != "" {
-		scope := "[" + url.PathEscape(state.layout.prefix) + "]"
-		legacyBegin, legacyEnd = nestedExcludeBegin+scope, nestedExcludeEnd+scope
-	}
-	legacyStart, _, err := gitExcludeBlock(content, []byte(legacyBegin), []byte(legacyEnd))
+	legacyStart, _, err := state.legacyExcludeBlock(content)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	var note *TransactionNote
 	if legacyStart >= 0 {
 		note = &TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
-			Message: "ACR left legacy Git exclusions intact because their worktree owner is unknown. Re-realize affected worktrees before manually removing obsolete legacy patterns."}
+			Message: "ACR kept legacy Git exclusions whose owner is unknown. Re-realize affected projects in all worktrees and recover any pending journals so ACR can verify coverage and retire the block."}
 	}
-	scope := "[" + contentHash([]byte(state.layout.worktreeID+"\x00"+state.layout.prefix)) + "]"
-	begin, end := []byte(worktreeExcludeBegin+scope), []byte(worktreeExcludeEnd+scope)
+	begin, end := ownedExcludeMarkers(state.layout.worktreeID, state.layout.prefix)
 	blockStart, blockEnd, err := gitExcludeBlock(content, begin, end)
 	if err != nil {
 		return nil, 0, nil, err
@@ -384,19 +376,38 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		}
 		return append(result, block...), separator, note, nil
 	}
-	result := append([]byte(nil), content[:blockStart]...)
+	result, separator := spliceExcludeBlock(content, block, blockStart, blockEnd, separator)
+	return result, separator, note, nil
+}
+
+func (state gitContext) legacyExcludeBlock(content []byte) (int, int, error) {
+	begin, end := excludeBegin, excludeEnd
+	if state.layout.prefix != "" {
+		scope := "[" + url.PathEscape(state.layout.prefix) + "]"
+		begin, end = nestedExcludeBegin+scope, nestedExcludeEnd+scope
+	}
+	return gitExcludeBlock(content, []byte(begin), []byte(end))
+}
+
+func ownedExcludeMarkers(worktreeID, prefix string) ([]byte, []byte) {
+	scope := "[" + contentHash([]byte(worktreeID+"\x00"+prefix)) + "]"
+	return []byte(worktreeExcludeBegin + scope), []byte(worktreeExcludeEnd + scope)
+}
+
+func spliceExcludeBlock(content, block []byte, start, end, separator int) ([]byte, int) {
+	result := append([]byte(nil), content[:start]...)
 	result = append(result, block...)
-	result = append(result, content[blockEnd:]...)
+	result = append(result, content[end:]...)
 	switch {
-	case separator > blockEnd:
-		separator += len(block) - (blockEnd - blockStart)
-	case separator > blockStart:
+	case separator > end:
+		separator += len(block) - (end - start)
+	case separator > start:
 		separator = 0 // The splice removed that byte, not one that looks like it.
 	}
 	if separator != 0 && separator == len(result) {
-		return result[:separator-1], 0, note, nil
+		return result[:separator-1], 0
 	}
-	return result, separator, note, nil
+	return result, separator
 }
 
 func gitExcludeBlock(content, begin, end []byte) (int, int, error) {

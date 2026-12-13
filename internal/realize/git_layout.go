@@ -76,6 +76,10 @@ func (layout gitLayout) verify(project *os.Root) (err error) {
 	if err := verifyGitProjectBinding(held, layout.project.path); err != nil {
 		return err
 	}
+	return layout.verifyAnchors()
+}
+
+func (layout gitLayout) verifyAnchors() error {
 	if err := layout.marker.verify(); err != nil {
 		return err
 	}
@@ -145,7 +149,11 @@ func GitProjectPrefix(ctx context.Context, project *os.Root) (prefix string, fou
 	return layout.prefix, true, nil
 }
 
-func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err error) {
+func discoverGitLayout(ctx context.Context, project *os.Root) (gitLayout, error) {
+	return discoverGitLayoutWithEnv(ctx, project, os.Environ())
+}
+
+func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment []string) (_ gitLayout, err error) {
 	if err := verifyGitProject(project); err != nil {
 		return gitLayout{}, err
 	}
@@ -171,7 +179,6 @@ func discoverGitLayout(ctx context.Context, project *os.Root) (_ gitLayout, err 
 	if err := ctx.Err(); err != nil {
 		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, "", err)
 	}
-	environment := os.Environ()
 	var explicit, commonOverride bool
 	var ceilings, acrossSetting string
 	for _, variable := range environment {
