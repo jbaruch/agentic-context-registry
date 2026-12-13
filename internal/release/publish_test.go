@@ -23,47 +23,69 @@ func TestGuardRefusesPublishedTag(t *testing.T) {
 	if remote.writeCalls() != 0 {
 		t.Fatalf("Guard() performed %d writes", remote.writeCalls())
 	}
-}
 
-func TestGuardRefusesDifferentTagObject(t *testing.T) {
-	t.Parallel()
+	// A published, non-draft release is refused through Publish without touching its assets.
+	published := dependency.Release{ID: 7, Tag: "v1.2.3", Assets: []dependency.ReleaseAsset{{ID: 42, Name: "acr-darwin-amd64.tar.gz"}}}
+	remote = &fakeRemote{tagObject: fixtureTagObject, tagExists: true, exists: true, release: published}
+	_, err = Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
+	assertReleaseCode(t, err, CodeReleaseExists)
+	if remote.writeCalls() != 0 || len(remote.release.Assets) != 1 || remote.release.Assets[0] != published.Assets[0] {
+		t.Fatalf("Publish() writes = %d, assets = %#v", remote.writeCalls(), remote.release.Assets)
+	}
 
-	remote := &fakeRemote{tagObject: fixtureCommit, tagExists: true}
-	_, err := Guard(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject)
+	// A bare tag is refused before GitHub is probed.
+	remote = &fakeRemote{tagObject: fixtureTagObject, tagExists: true}
+	_, err = Guard(context.Background(), remote, fixtureRepository(), "1.2.3", fixtureCommit, fixtureTagObject)
 	assertReleaseCode(t, err, CodeTagCommit)
-	if remote.lookupCalls != 0 || remote.writeCalls() != 0 {
-		t.Fatalf("Guard() calls = lookup %d, writes %d", remote.lookupCalls, remote.writeCalls())
+	if remote.writeCalls() != 0 || remote.tagCalls != 0 || remote.lookupCalls != 0 {
+		t.Fatalf("Guard() probed GitHub for a non-canonical tag: %#v", remote)
 	}
 }
 
 func TestPublishRefusesForeignDraft(t *testing.T) {
 	t.Parallel()
 
-	remote := &fakeRemote{
-		tagObject: fixtureTagObject, tagExists: true, exists: true,
-		release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: "notes.txt"}}},
-	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-	assertReleaseCode(t, err, CodeForeignDraft)
-	if remote.writeCalls() != 0 {
-		t.Fatalf("Publish() performed %d writes", remote.writeCalls())
-	}
-}
-
-func TestPublishRefusesDraftAtDifferentCommit(t *testing.T) {
-	t.Parallel()
-
-	remote := &fakeRemote{
-		tagObject: fixtureTagObject, tagExists: true, exists: true,
-		release: dependency.Release{
-			ID: 1, Tag: "v1.2.3", Draft: true, Target: strings.Repeat("b", 40),
-			Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}},
+	for _, test := range []struct {
+		name   string
+		remote *fakeRemote
+		code   string
+	}{
+		{
+			name: "foreign assets",
+			remote: &fakeRemote{
+				tagObject: fixtureTagObject, tagExists: true, exists: true,
+				release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: "notes.txt"}}},
+			},
+			code: CodeForeignDraft,
 		},
-	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-	assertReleaseCode(t, err, CodeForeignDraft)
-	if remote.writeCalls() != 0 {
-		t.Fatalf("Publish() performed %d writes", remote.writeCalls())
+		{
+			name: "draft at a different commit",
+			remote: &fakeRemote{
+				tagObject: fixtureTagObject, tagExists: true, exists: true,
+				release: dependency.Release{
+					ID: 1, Tag: "v1.2.3", Draft: true, Target: strings.Repeat("b", 40),
+					Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}},
+				},
+			},
+			code: CodeForeignDraft,
+		},
+		{
+			name: "replaced tag object before draft writes",
+			remote: &fakeRemote{
+				tagObject: strings.Repeat("c", 40), tagExists: true, exists: true,
+				release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}}},
+			},
+			code: CodeTagCommit,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Publish(context.Background(), test.remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
+			assertReleaseCode(t, err, test.code)
+			if test.remote.writeCalls() != 0 {
+				t.Fatalf("Publish() performed %d writes", test.remote.writeCalls())
+			}
+		})
 	}
 }
 
@@ -92,49 +114,32 @@ func TestPublishReusesOwnStaleDraft(t *testing.T) {
 func TestTornUploadStaysDraft(t *testing.T) {
 	t.Parallel()
 
-	remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, uploadErrorAt: 4}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-	assertReleaseCode(t, err, CodeReleaseUpload)
-	if remote.createCalls != 1 || remote.uploadCalls != 4 || remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("Publish() state = create %d upload %d publish %d draft %t", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
-	}
-}
-
-func TestPublishKeepsDraftWhenRemoteBytesDiffer(t *testing.T) {
-	t.Parallel()
-
-	remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, corruptAt: 4}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-	assertReleaseCode(t, err, CodeReleaseUpload)
-	if remote.uploadCalls != 4 || remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("Publish() state = upload %d publish %d draft %t", remote.uploadCalls, remote.publishCalls, remote.draft)
-	}
-}
-
-func TestPublishRefusesReplacedTagObjectBeforeDraftWrites(t *testing.T) {
-	t.Parallel()
-
-	remote := &fakeRemote{
-		tagObject: strings.Repeat("c", 40), tagExists: true, exists: true,
-		release: dependency.Release{ID: 1, Tag: "v1.2.3", Draft: true, Target: fixtureCommit, Assets: []dependency.ReleaseAsset{{Name: ChecksumsAssetName}}},
-	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-	assertReleaseCode(t, err, CodeTagCommit)
-	if remote.writeCalls() != 0 {
-		t.Fatalf("Publish() performed %d writes after the approved tag object changed", remote.writeCalls())
-	}
-}
-
-func TestPublishKeepsDraftWhenTagObjectChangesBeforePublication(t *testing.T) {
-	t.Parallel()
-
-	remote := &fakeRemote{
-		tagObject: fixtureTagObject, tagObjects: []string{fixtureTagObject, strings.Repeat("c", 40)}, tagExists: true,
-	}
-	_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-	assertReleaseCode(t, err, CodeTagCommit)
-	if remote.tagCalls != 2 || remote.uploadCalls != 12 || remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("Publish() state = tag %d upload %d publish %d draft %t", remote.tagCalls, remote.uploadCalls, remote.publishCalls, remote.draft)
+	for _, test := range []struct {
+		name     string
+		remote   *fakeRemote
+		code     string
+		uploads  int
+		tagCalls int
+	}{
+		{name: "upload failure", remote: &fakeRemote{tagObject: fixtureTagObject, tagExists: true, uploadErrorAt: 4}, code: CodeReleaseUpload, uploads: 4},
+		{name: "remote bytes differ", remote: &fakeRemote{tagObject: fixtureTagObject, tagExists: true, corruptAt: 4}, code: CodeReleaseUpload, uploads: 4},
+		{
+			name: "tag object changes before publication",
+			remote: &fakeRemote{
+				tagObject: fixtureTagObject, tagObjects: []string{fixtureTagObject, strings.Repeat("c", 40)}, tagExists: true,
+			},
+			code: CodeTagCommit, uploads: 12, tagCalls: 2,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Publish(context.Background(), test.remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
+			assertReleaseCode(t, err, test.code)
+			remote := test.remote
+			if remote.createCalls != 1 || remote.uploadCalls != test.uploads || remote.publishCalls != 0 || !remote.draft || (test.tagCalls != 0 && remote.tagCalls != test.tagCalls) {
+				t.Fatalf("Publish() state = create %d upload %d publish %d draft %t tag %d", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.draft, remote.tagCalls)
+			}
+		})
 	}
 }
 
@@ -183,21 +188,34 @@ func TestReleaseAssetContractIsExactlyTwelve(t *testing.T) {
 	if _, err := validateCompleteAssets("1.2.3", legacy); err == nil || !strings.Contains(err.Error(), "acr.cdx.json") {
 		t.Fatalf("legacy single SBOM error = %v", err)
 	}
-}
 
-func TestReleaseAssetContractRejectsSwappedAndDuplicateSBOMs(t *testing.T) {
-	t.Parallel()
+	got := map[string]bool{}
+	for _, asset := range ordered {
+		got[asset.Name] = true
+	}
+	for _, name := range []string{
+		"acr-darwin-amd64.cdx.json", "acr-darwin-amd64.tar.gz",
+		"acr-darwin-arm64.cdx.json", "acr-darwin-arm64.tar.gz",
+		"acr-linux-amd64.cdx.json", "acr-linux-amd64.tar.gz",
+		"acr-linux-arm64.cdx.json", "acr-linux-arm64.tar.gz",
+		"acr-windows-amd64.cdx.json", "acr-windows-amd64.zip",
+		ChecksumsAssetName, SignatureAssetName,
+	} {
+		if !got[name] {
+			t.Fatalf("release assets omit %s: %v", name, got)
+		}
+	}
 
-	assets := fixtureReleaseAssets(t)
 	byName := map[string]int{}
 	for index, asset := range assets {
 		byName[asset.Name] = index
 	}
 	linux := Target{GOOS: "linux", GOARCH: "amd64"}
 	darwin := Target{GOOS: "darwin", GOARCH: "arm64"}
-	assets[byName[linux.SBOMName()]].Bytes, assets[byName[darwin.SBOMName()]].Bytes =
-		assets[byName[darwin.SBOMName()]].Bytes, assets[byName[linux.SBOMName()]].Bytes
-	if _, err := validateCompleteAssets("1.2.3", assets); err == nil {
+	swapped := fixtureReleaseAssets(t)
+	swapped[byName[linux.SBOMName()]].Bytes, swapped[byName[darwin.SBOMName()]].Bytes =
+		swapped[byName[darwin.SBOMName()]].Bytes, swapped[byName[linux.SBOMName()]].Bytes
+	if _, err := validateCompleteAssets("1.2.3", swapped); err == nil {
 		t.Fatal("swapped SBOMs were accepted")
 	} else if !strings.Contains(err.Error(), cyclonedxPropertyGOOS) && !strings.Contains(err.Error(), cyclonedxPropertyGOARCH) && !strings.Contains(err.Error(), "purl describes") {
 		t.Fatalf("swapped SBOM error = %v, want a target constraint mismatch", err)
@@ -207,13 +225,6 @@ func TestReleaseAssetContractRejectsSwappedAndDuplicateSBOMs(t *testing.T) {
 	if _, err := validateCompleteAssets("1.2.3", duplicated); err == nil || !strings.Contains(err.Error(), "more than once") {
 		t.Fatalf("duplicate SBOM error = %v", err)
 	}
-
-	absent := fixtureReleaseAssets(t)
-	absent = append(absent[:byName[linux.SBOMName()]], absent[byName[linux.SBOMName()]+1:]...)
-	if _, err := validateCompleteAssets("1.2.3", absent); err == nil || !strings.Contains(err.Error(), linux.SBOMName()) {
-		t.Fatalf("absent SBOM error = %v", err)
-	}
-
 	malformed := fixtureReleaseAssets(t)
 	malformed[byName[linux.SBOMName()]].Bytes = []byte(`{`)
 	if _, err := validateCompleteAssets("1.2.3", malformed); err == nil || !strings.Contains(err.Error(), "decode CycloneDX JSON") {

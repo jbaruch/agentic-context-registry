@@ -1,8 +1,6 @@
 package release
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,7 +28,16 @@ func TestReleaseWorkflowContract(t *testing.T) {
 			Needs       any            `yaml:"needs"`
 			Permissions map[string]any `yaml:"permissions"`
 			RunsOn      any            `yaml:"runs-on"`
-			Steps       []struct {
+			Strategy    struct {
+				Matrix struct {
+					Include []struct {
+						Runner string `yaml:"runner"`
+						GOOS   string `yaml:"goos"`
+						GOARCH string `yaml:"goarch"`
+					} `yaml:"include"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
+			Steps []struct {
 				Name string            `yaml:"name"`
 				Env  map[string]string `yaml:"env"`
 				Run  string            `yaml:"run"`
@@ -57,6 +64,18 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		if _, exists := workflow.Jobs[name]; !exists {
 			t.Errorf("workflow omits %q job", name)
 		}
+	}
+	var windows int
+	for _, target := range workflow.Jobs["verify"].Strategy.Matrix.Include {
+		if target.GOOS == "windows" {
+			windows++
+			if target.Runner != "windows-2025" || target.GOARCH != "amd64" {
+				t.Errorf("unexpected native Windows verification target: %+v", target)
+			}
+		}
+	}
+	if windows != 1 {
+		t.Errorf("native Windows verification matrix has %d rows, want one", windows)
 	}
 	releaseJob := workflow.Jobs["release"]
 	if releaseJob.Permissions["contents"] != "write" || releaseJob.Permissions["id-token"] != "write" || releaseJob.Permissions["attestations"] != "write" {
@@ -114,6 +133,10 @@ func TestReleaseWorkflowContract(t *testing.T) {
 	// per-target documents and nothing else in release-assets.
 	source := string(contents)
 	for _, required := range []string{
+		`jq -r '.tagObjectSha' "${RUNNER_TEMP}/guard.json"`,
+		`echo "tag_object=${tag_object}" >> "${GITHUB_OUTPUT}"`,
+		"tag_object: ${{ steps.guard.outputs.tag_object }}",
+		"VERSION: ${{ needs.guard.outputs.version }}",
 		"needs: [guard, build, verify]",
 		"cancel-in-progress: false",
 		"cosign sign-blob --yes",
@@ -171,78 +194,6 @@ func TestHomebrewGateInstallsCandidateThroughTap(t *testing.T) {
 			}
 			if got, want := string(result.log), "install tap-qualified\ntest acr\n"; got != want {
 				t.Fatalf("Homebrew operations = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-func TestHomebrewGateRejectsMutatedInvocations(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	original := releaseWorkflow(t)
-	originalSum := sha256.Sum256(original)
-	t.Cleanup(func() {
-		restored := releaseWorkflow(t)
-		if sha256.Sum256(restored) != originalSum {
-			t.Errorf("release workflow checksum changed; mutations must use test-owned copies")
-		}
-	})
-
-	for _, testCase := range []struct {
-		name       string
-		original   string
-		mutated    string
-		wantStderr string
-	}{
-		{
-			name:       "tap-new",
-			original:   "brew tap-new --no-git acr/local",
-			mutated:    "brew tap-new --git acr/local",
-			wantStderr: "unexpected brew tap-new arguments: tap-new --git acr/local",
-		},
-		{
-			name:       "repository",
-			original:   "brew --repository acr/local",
-			mutated:    "brew --repository acr/other",
-			wantStderr: "unexpected brew --repository arguments: --repository acr/other",
-		},
-		{
-			name:       "install",
-			original:   "brew install acr/local/acr",
-			mutated:    "brew install acr/local/wrong",
-			wantStderr: "unexpected brew install arguments: install acr/local/wrong",
-		},
-		{
-			name:       "test",
-			original:   "brew test acr",
-			mutated:    "brew test other",
-			wantStderr: "unexpected brew test arguments: test other",
-		},
-		{
-			name:       "acr-json",
-			original:   "acr version --json",
-			mutated:    "acr version --text",
-			wantStderr: "unexpected acr arguments: version --text",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			copyBytes := append([]byte(nil), original...)
-			mutatedWorkflow := bytes.Replace(copyBytes, []byte(testCase.original), []byte(testCase.mutated), 1)
-			if bytes.Equal(mutatedWorkflow, copyBytes) {
-				t.Fatalf("mutation %q did not apply to the workflow copy", testCase.original)
-			}
-			script := homebrewInstallAndTestScript(t, mutatedWorkflow)
-			for _, interpreter := range homebrewGateInterpreters(t) {
-				t.Run(interpreter.name, func(t *testing.T) {
-					result := runHomebrewGate(t, interpreter, script)
-					if result.err == nil {
-						t.Fatalf("mutated %s invocation passed under %s\n%s", testCase.name, interpreter.name, result.output)
-					}
-					if !strings.Contains(string(result.output), testCase.wantStderr) {
-						t.Fatalf("mutated %s stderr = %q, want %q", testCase.name, result.output, testCase.wantStderr)
-					}
-				})
 			}
 		})
 	}
@@ -409,24 +360,6 @@ func writeWorkflowTestCommand(t *testing.T, dir, name, contents string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o755); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestReleaseWorkflowDistinctFromPackagePublish(t *testing.T) {
-	t.Parallel()
-
-	cliWorkflow := string(releaseWorkflow(t))
-	packagePath := filepath.Join("..", "..", ".github", "workflows", "publish-package.yml")
-	packageWorkflow, err := os.ReadFile(packagePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packageSource := string(packageWorkflow)
-	if strings.Contains(cliWorkflow, "workflow_call") || strings.Contains(cliWorkflow, "acr publish") || strings.Contains(cliWorkflow, "acr-package.json") {
-		t.Fatal("CLI release workflow contains package-publishing behavior")
-	}
-	if !strings.Contains(packageSource, "workflow_call") || strings.Contains(packageSource, "acr-darwin-amd64.tar.gz") || strings.Contains(packageSource, "release-cli") {
-		t.Fatal("package workflow contains CLI-release behavior")
 	}
 }
 

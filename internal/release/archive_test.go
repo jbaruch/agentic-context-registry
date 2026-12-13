@@ -44,6 +44,11 @@ func TestReleaseRefusesPartialAssetSet(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "windows/amd64") {
 		t.Fatalf("Pack() error = %v, want missing windows/amd64", err)
 	}
+
+	unsupported := []Binary{{Target: Target{GOOS: "windows", GOARCH: "arm64"}, Bytes: []byte("windows")}}
+	if _, err := Pack(append(fixtureBinaries(), unsupported...), []byte("license\n")); err == nil || !strings.Contains(err.Error(), "windows") {
+		t.Fatalf("Pack() windows/arm64 error = %v", err)
+	}
 }
 
 func TestVerifyArchiveChecksum(t *testing.T) {

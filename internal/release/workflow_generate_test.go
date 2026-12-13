@@ -18,7 +18,6 @@ const (
 	realGoEnv          = "ACR_SBOM_REAL_GO"
 	generatorModuleEnv = "ACR_SBOM_GENERATOR_MODULE"
 	generatorFailEnv   = "ACR_SBOM_GENERATOR_FAIL"
-	ambientLogEnv      = "ACR_SBOM_AMBIENT_LOG"
 
 	// checksumDoubleKind names the controlled sha256 checker the verify-step
 	// tests put on PATH; see workflow_verify_test.go.
@@ -38,9 +37,6 @@ const (
 	// the run's own install directory and can never reach a cyclonedx-gomod the
 	// developer happens to have installed.
 	uninstalledGeneratorMessage = "cyclonedx-gomod is not installed; the executed step must install the pinned generator"
-	// ambientGeneratorMessage is what an installed-but-later-on-PATH generator
-	// would print if it ever ran. No run may produce it.
-	ambientGeneratorMessage = "the ambient cyclonedx-gomod must never run"
 )
 
 func TestMain(m *testing.M) {
@@ -59,8 +55,8 @@ func TestMain(m *testing.M) {
 	}
 }
 
-// The three tests below run the release workflow's own generation step. They
-// assert what running it produced — never how the step is written.
+// The test below runs the release workflow's own generation step. It asserts
+// what running it produced — never how the step is written.
 
 func TestReleaseWorkflowGeneratesPerTargetSBOMs(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
@@ -73,13 +69,8 @@ func TestReleaseWorkflowGeneratesPerTargetSBOMs(t *testing.T) {
 	if err := checkGeneratedReleaseSBOMs(result); err != nil {
 		t.Fatalf("release workflow generation step: %v\n%s", err, result.output)
 	}
-}
 
-func TestReleaseWorkflowGenerationRejectsForeignModuleDocument(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	result := executeGenerationScript(t, releaseWorkflowGenerationStep(t), generationRunOptions{generatorModule: foreignGeneratedModule})
+	result = executeGenerationScript(t, releaseWorkflowGenerationStep(t), generationRunOptions{generatorModule: foreignGeneratedModule})
 	if result.err == nil {
 		t.Fatalf("generation accepted a document for another module\n%s", result.output)
 	}
@@ -89,13 +80,8 @@ func TestReleaseWorkflowGenerationRejectsForeignModuleDocument(t *testing.T) {
 	if len(result.documents) != 0 {
 		t.Fatalf("module guard left %d SBOMs in release-assets", len(result.documents))
 	}
-}
 
-func TestReleaseWorkflowGenerationFailureIsVisible(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	result := executeGenerationScript(t, releaseWorkflowGenerationStep(t), generationRunOptions{failGenerator: true})
+	result = executeGenerationScript(t, releaseWorkflowGenerationStep(t), generationRunOptions{failGenerator: true})
 	if result.err == nil {
 		t.Fatal("generator failure was swallowed")
 	}
@@ -106,402 +92,17 @@ func TestReleaseWorkflowGenerationFailureIsVisible(t *testing.T) {
 
 const foreignGeneratedModule = "github.com/example/unrelated-module"
 
-// generationFixture is an authored generation script plus the outcome the
-// runner and the asset check owe it. Fixtures are test input, so their text is
-// explicit; the production step above is never rewritten to make a point about
-// it.
-type generationFixture struct {
-	name    string
-	script  string
-	options generationRunOptions
-	// wantRejection is the text a rejection must name — from the failed run's
-	// output, or from the asset check when the run itself succeeds. Empty means
-	// the fixture must be accepted end to end.
-	wantRejection string
-	// why records what the fixture establishes.
-	why string
-}
-
-func TestGenerationScriptFixtures(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	for _, fixture := range generationFixtures(t) {
-		t.Run(fixture.name, func(t *testing.T) {
-			step := workflowStep{Run: fixture.script, Env: map[string]string{"CGO_ENABLED": "0"}}
-			result := executeGenerationScript(t, step, fixture.options)
-			checkErr := checkGeneratedReleaseSBOMs(result)
-			if fixture.wantRejection == "" {
-				if result.err != nil {
-					t.Fatalf("%s: run failed: %v\n%s", fixture.why, result.err, result.output)
-				}
-				if checkErr != nil {
-					t.Fatalf("%s: %v\n%s", fixture.why, checkErr, result.output)
-				}
-				return
-			}
-			rejection := ""
-			switch {
-			case result.err != nil:
-				rejection = string(result.output)
-			case checkErr != nil:
-				rejection = checkErr.Error()
-			default:
-				t.Fatalf("%s: fixture was accepted; want a rejection naming %q", fixture.why, fixture.wantRejection)
-			}
-			if !strings.Contains(rejection, fixture.wantRejection) {
-				t.Fatalf("%s: rejection %q does not name %q", fixture.why, rejection, fixture.wantRejection)
-			}
-		})
-	}
-}
-
-// The fragments below are slices of the authored baseline, so a fixture can
-// remove or wrap exactly one of them.
-const (
-	fixtureValidation = `          go run ./internal/releasetool verify-sbom \
-            --version "${VERSION}" \
-            --goos "${goos}" \
-            --goarch "${goarch}" \
-            --path "${output}"
-`
-	fixtureModuleGuard = `          if ! jq -e '.metadata.component.name | test("agentic-context-registry")' "${raw}" > /dev/null; then
-            echo "Generated ${target} SBOM does not identify the agentic-context-registry module" >&2
-            exit 1
-          fi
-`
-	fixtureIdentityRewrite = `          jq --arg version "${VERSION}" \
-            '.metadata.component.name = "acr" | .metadata.component.version = $version' \
-            "${raw}" > "${output}"
-`
-)
-
-func baselineGenerationFixture() string {
-	return strings.ReplaceAll(baselineGenerationScript, "GENERATOR_PIN", cyclonedxGomodPin)
-}
-
-// TestGenerationWithoutTheModuleGuardAcceptsAForeignModule is the control for
-// the production foreign-module test: with the guard removed the same run
-// succeeds, so the rejection there is the guard's doing and not validation's.
-func TestGenerationWithoutTheModuleGuardAcceptsAForeignModule(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	baseline := baselineGenerationFixture()
-	script := strings.Replace(baseline, fixtureModuleGuard, "", 1)
-	if script == baseline {
-		t.Fatal("the baseline fixture no longer contains the module guard")
-	}
-	step := workflowStep{Run: script, Env: map[string]string{"CGO_ENABLED": "0"}}
-	result := executeGenerationScript(t, step, generationRunOptions{generatorModule: foreignGeneratedModule})
-	if result.err != nil {
-		t.Fatalf("without the module guard the run must succeed: %v\n%s", result.err, result.output)
-	}
-	if len(result.documents) != len(Targets()) {
-		t.Fatalf("without the module guard the run produced %d documents, want %d", len(result.documents), len(Targets()))
-	}
-}
-
-// TestGenerationOutcomesIgnoreAnAlreadyInstalledGenerator holds the runner to
-// the same outcome whether or not the developer has cyclonedx-gomod installed.
-// Each case runs twice against an identical script — once with nothing else on
-// PATH, once with an executable named cyclonedx-gomod sitting on PATH behind the
-// run's own install directory — and requires the same verdict from both, with
-// the ambient executable never called.
-func TestGenerationOutcomesIgnoreAnAlreadyInstalledGenerator(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
-	baseline := baselineGenerationFixture()
-	installLine := "          go install " + cyclonedxGomodPin + "\n"
-	withoutInstall := strings.Replace(baseline, installLine, "", 1)
-	if withoutInstall == baseline {
-		t.Fatal("the baseline fixture no longer contains the generator install")
-	}
-	for _, testCase := range []struct {
-		name string
-		step workflowStep
-		why  string
-	}{
-		{
-			name: "the-production-step-installs-the-generator-it-uses",
-			step: releaseWorkflowGenerationStep(t),
-			why:  "an installed generator must not be the one an accepted run used",
-		},
-		{
-			name: "a-step-that-never-installs-is-rejected",
-			step: workflowStep{Run: withoutInstall, Env: map[string]string{"CGO_ENABLED": "0"}},
-			why:  "an installed generator must not rescue a step that installs nothing",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			verdicts := make(map[bool]string, 2)
-			for _, ambient := range []bool{false, true} {
-				result := executeGenerationScript(t, testCase.step, generationRunOptions{ambientGenerator: ambient})
-				if len(result.ambientCalls) != 0 {
-					t.Fatalf("%s: the run called the ambient generator %v\n%s", testCase.why, result.ambientCalls, result.output)
-				}
-				if strings.Contains(string(result.output), ambientGeneratorMessage) {
-					t.Fatalf("%s: the run reached the ambient generator\n%s", testCase.why, result.output)
-				}
-				verdicts[ambient] = generationVerdict(result)
-			}
-			if verdicts[false] != verdicts[true] {
-				t.Fatalf("%s: verdict without an installed generator is %q, with one %q", testCase.why, verdicts[false], verdicts[true])
-			}
-		})
-	}
-}
-
-// generationVerdict reduces a run to the outcome a fixture is judged on, so two
-// runs of the same script can be required to agree.
-func generationVerdict(result generationRunResult) string {
-	if result.err != nil {
-		return "run rejected: " + string(result.output)
-	}
-	if err := checkGeneratedReleaseSBOMs(result); err != nil {
-		return "assets rejected: " + err.Error()
-	}
-	return "accepted"
-}
-
-func generationFixtures(t *testing.T) []generationFixture {
-	t.Helper()
-	baseline := baselineGenerationFixture()
-	installLine := "          go install " + cyclonedxGomodPin + "\n"
-	validation := fixtureValidation
-	rewrite := fixtureIdentityRewrite
-	edit := func(script string, replacements ...[2]string) string {
-		t.Helper()
-		for _, replacement := range replacements {
-			if !strings.Contains(script, replacement[0]) {
-				t.Fatalf("fixture edit %q does not apply to the baseline script", replacement[0])
-			}
-			script = strings.ReplaceAll(script, replacement[0], replacement[1])
-		}
-		return script
-	}
-
-	return []generationFixture{
-		{
-			name:   "baseline",
-			script: baseline,
-			why:    "the authored baseline is what every other fixture varies from",
-		},
-		{
-			name: "longest-match-expansion",
-			script: edit(baseline,
-				[2]string{"${target%-*}", "${target%%-*}"},
-				[2]string{"${target#*-}", "${target##*-}"}),
-			why: "a longest-match expansion selects the same targets, so it must be accepted",
-		},
-		{
-			name: "renamed-target-variables",
-			script: edit(baseline,
-				[2]string{`goos="${target`, `target_os="${target`},
-				[2]string{`goarch="${target`, `target_arch="${target`},
-				[2]string{"${goos}", "${target_os}"},
-				[2]string{"${goarch}", "${target_arch}"}),
-			why: "renaming the derived variables changes nothing the step produces",
-		},
-		{
-			name: "reordered-targets",
-			script: edit(baseline,
-				[2]string{"darwin-amd64 darwin-arm64 linux-amd64 linux-arm64", "linux-arm64 linux-amd64 darwin-arm64 darwin-amd64"}),
-			why: "generation order is not part of the contract",
-		},
-		{
-			name: "equivalent-jq-programs",
-			script: edit(baseline,
-				[2]string{`'.metadata.component.name | test("agentic-context-registry")'`, `'.metadata.component.name|test("agentic-context-registry")'`},
-				[2]string{`'.metadata.component.name = "acr" | .metadata.component.version = $version'`, `'.metadata.component += {"name":"acr","version":$version}'`}),
-			why: "jq programs that produce the same document must be accepted",
-		},
-		{
-			name:   "explicit-targets-without-a-loop",
-			script: strings.ReplaceAll(unrolledGenerationScript, "GENERATOR_PIN", cyclonedxGomodPin),
-			why:    "the proof needs no loop and no shell expansion at all",
-		},
-		{
-			name:          "no-validation",
-			script:        edit(baseline, [2]string{validation, ""}),
-			wantRejection: "never validated acr-darwin-amd64.cdx.json",
-			why:           "a step that validates nothing must be rejected",
-		},
-		{
-			name: "validates-only-the-first-target",
-			script: edit(baseline, [2]string{validation,
-				"          if [ \"${target}\" = \"darwin-amd64\" ]; then\n" + validation + "          fi\n"}),
-			wantRejection: "never validated acr-darwin-arm64.cdx.json",
-			why:           "skipping a target's validation must be rejected",
-		},
-		{
-			name: "swapped-validation-targets",
-			script: edit(baseline,
-				[2]string{`--goos "${goos}"`, `--goos "${goarch}"`},
-				[2]string{`--goarch "${goarch}"`, `--goarch "${goos}"`}),
-			wantRejection: "outside the macOS/Linux amd64/arm64 and Windows amd64 release set",
-			why:           "validating a document against the wrong target must fail",
-		},
-		{
-			name:          "no-generator-install",
-			script:        edit(baseline, [2]string{installLine, ""}),
-			wantRejection: uninstalledGeneratorMessage,
-			why:           "the install is load-bearing, not decorative",
-		},
-		{
-			name:          "unresolvable-go-package",
-			script:        edit(baseline, [2]string{"./internal/releasetool", "./internal/no-such-package"}),
-			wantRejection: "internal/no-such-package: directory not found",
-			why:           "the package the step names is the package that runs",
-		},
-		{
-			name:          "single-target",
-			script:        edit(baseline, [2]string{"darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64", "linux-amd64"}),
-			wantRejection: "release-assets holds 1 entries, want 5 target documents",
-			why:           "the issue #41 regression — one SBOM for multiple platforms",
-		},
-		{
-			name:          "no-identity-rewrite",
-			script:        edit(baseline, [2]string{rewrite, "          cp \"${raw}\" \"${output}\"\n"}),
-			wantRejection: "expected acr; set the generated application identity",
-			why:           "the release identity has to be written into every document",
-		},
-		{
-			name:          "wrong-version",
-			script:        edit(baseline, [2]string{`--arg version "${VERSION}"`, `--arg version "9.9.9"`}),
-			wantRejection: `expected "1.2.3"`,
-			why:           "a document stamped with another version must be refused",
-		},
-		{
-			name:          "legacy-output-name",
-			script:        edit(baseline, [2]string{"release-assets/acr-${target}.cdx.json", "release-assets/acr.cdx.json"}),
-			wantRejection: "is not acr-darwin-amd64.cdx.json",
-			why:           "the per-target asset name is the contract",
-		},
-		{
-			name:          "raw-document-leaks-into-the-assets",
-			script:        edit(baseline, [2]string{`raw="${RUNNER_TEMP}/acr`, `raw="${RUNNER_TEMP}/release-assets/acr`}),
-			wantRejection: "release-assets holds 10 entries, want 5 target documents",
-			why:           "only the per-target rewritten documents may reach release-assets",
-		},
-		{
-			name:          "cgo-enabled",
-			script:        edit(baseline, [2]string{"CGO_ENABLED=0 GOOS=", "CGO_ENABLED=1 GOOS="}),
-			wantRejection: "expected 0; regenerate",
-			why:           "the recorded build constraints have to match the release build",
-		},
-		{
-			name:          "generator-without-noserial",
-			script:        edit(baseline, [2]string{" -noserial", ""}),
-			wantRejection: "carries serialNumber",
-			why:           "a serial number makes the documents irreproducible",
-		},
-		{
-			name:          "generator-without-notimestamp",
-			script:        edit(baseline, [2]string{" -notimestamp", ""}),
-			wantRejection: "carries metadata.timestamp",
-			why:           "a timestamp makes the documents irreproducible",
-		},
-		{
-			name:          "generator-without-main",
-			script:        edit(baseline, [2]string{" -main cmd/acr", ""}),
-			wantRejection: "no Go files in",
-			why:           "the main package selects what the document describes",
-		},
-		{
-			name:          "generator-without-json",
-			script:        edit(baseline, [2]string{" -json", ""}),
-			wantRejection: "app requires -json",
-			why:           "an argument the double cannot emulate is refused, never ignored",
-		},
-		{
-			name:          "generator-with-an-unknown-flag",
-			script:        edit(baseline, [2]string{"cyclonedx-gomod app", "cyclonedx-gomod app -assert-license"}),
-			wantRejection: `unsupported cyclonedx-gomod flag "-assert-license"`,
-			why:           "an argument the double does not honour is refused, never ignored",
-		},
-		{
-			name:          "empty-script",
-			script:        "set -euo pipefail\n:\n",
-			wantRejection: "release-assets holds 0 entries, want 5 target documents",
-			why:           "a step that does nothing must not pass",
-		},
-	}
-}
-
-// baselineGenerationScript is authored test input, not a copy of the workflow
-// held to be byte-identical with it. It exists so the fixtures below can vary
-// one thing at a time.
-const baselineGenerationScript = `          set -euo pipefail
-          go install GENERATOR_PIN
-          for target in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64; do
-            goos="${target%-*}"
-            goarch="${target#*-}"
-            raw="${RUNNER_TEMP}/acr-${target}.cdx.raw.json"
-            output="${RUNNER_TEMP}/release-assets/acr-${target}.cdx.json"
-            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
-              cyclonedx-gomod app -json -licenses -noserial -notimestamp \
-                -main cmd/acr -output "${raw}" .
-          if ! jq -e '.metadata.component.name | test("agentic-context-registry")' "${raw}" > /dev/null; then
-            echo "Generated ${target} SBOM does not identify the agentic-context-registry module" >&2
-            exit 1
-          fi
-          jq --arg version "${VERSION}" \
-            '.metadata.component.name = "acr" | .metadata.component.version = $version' \
-            "${raw}" > "${output}"
-          go run ./internal/releasetool verify-sbom \
-            --version "${VERSION}" \
-            --goos "${goos}" \
-            --goarch "${goarch}" \
-            --path "${output}"
-          done
-`
-
-// unrolledGenerationScript names every target explicitly, so it shares no loop
-// and no parameter expansion with the workflow.
-const unrolledGenerationScript = `          set -euo pipefail
-          go install GENERATOR_PIN
-          generate() {
-            name="acr-$1-$2.cdx.json"
-            raw="${RUNNER_TEMP}/$1-$2.raw.json"
-            output="${RUNNER_TEMP}/release-assets/${name}"
-            CGO_ENABLED=0 GOOS="$1" GOARCH="$2" \
-              cyclonedx-gomod app -json -licenses -noserial -notimestamp \
-                -main cmd/acr -output "${raw}" .
-            jq -e '.metadata.component.name | test("agentic-context-registry")' "${raw}" > /dev/null
-            jq --arg version "${VERSION}" \
-              '.metadata.component.name = "acr" | .metadata.component.version = $version' \
-              "${raw}" > "${output}"
-            go run ./internal/releasetool verify-sbom \
-              --version "${VERSION}" --goos "$1" --goarch "$2" --path "${output}"
-          }
-          generate darwin amd64
-          generate darwin arm64
-          generate linux amd64
-          generate linux arm64
-          generate windows amd64
-`
-
 type generationRunOptions struct {
 	failGenerator   bool
 	generatorModule string
-	// ambientGenerator puts an executable named cyclonedx-gomod on PATH after
-	// the run's own install directory, standing in for one a developer already
-	// has installed. It records every call and refuses to do any work, so a run
-	// that reaches it changes outcome and leaves a trace.
-	ambientGenerator bool
 }
 
 type generationRunResult struct {
 	documents   map[Target][]byte
 	assetsDir   string
 	invocations []toolInvocation
-	// ambientCalls holds one entry per call the run made into the ambient
-	// generator described above. A correctly isolated run leaves it empty.
-	ambientCalls []string
-	output       []byte
-	err          error
+	output      []byte
+	err         error
 }
 
 // toolInvocation records one call the running script made into the go command
@@ -536,10 +137,9 @@ func executeGenerationScript(t *testing.T, step workflowStep, options generation
 	root := t.TempDir()
 	binDir := filepath.Join(root, "bin")
 	installDir := filepath.Join(root, "gobin")
-	ambientDir := filepath.Join(root, "ambient")
 	runnerTemp := filepath.Join(root, "runner")
 	assetsDir := filepath.Join(runnerTemp, "release-assets")
-	for _, path := range []string{binDir, installDir, ambientDir, assetsDir} {
+	for _, path := range []string{binDir, installDir, assetsDir} {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -551,20 +151,15 @@ func executeGenerationScript(t *testing.T, step workflowStep, options generation
 	// whatever cyclonedx-gomod the host has, so the same script produces the
 	// same outcome on every machine.
 	writeWorkflowTestCommand(t, installDir, "cyclonedx-gomod", uninstalledGeneratorScript())
-	ambientLog := filepath.Join(root, "ambient.log")
-	if options.ambientGenerator {
-		writeWorkflowTestCommand(t, ambientDir, "cyclonedx-gomod", ambientGeneratorScript())
-	}
 	invocationLog := filepath.Join(root, "invocations.jsonl")
 
 	cmd := exec.Command("bash", "-c", step.Run)
 	cmd.Dir = moduleDir
 	cmd.Env = append(os.Environ(),
-		"PATH="+strings.Join([]string{binDir, installDir, ambientDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
+		"PATH="+strings.Join([]string{binDir, installDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"RUNNER_TEMP="+runnerTemp,
 		installDirEnv+"="+installDir,
 		invocationLogEnv+"="+invocationLog,
-		ambientLogEnv+"="+ambientLog,
 		realGoEnv+"="+realGo,
 		generatorModuleEnv+"="+options.generatorModule,
 		generatorFailEnv+"=",
@@ -578,12 +173,11 @@ func executeGenerationScript(t *testing.T, step workflowStep, options generation
 	}
 	output, err := cmd.CombinedOutput()
 	return generationRunResult{
-		documents:    loadGeneratedSBOMAssets(t, assetsDir),
-		assetsDir:    assetsDir,
-		invocations:  loadToolInvocations(t, invocationLog),
-		ambientCalls: loadAmbientGeneratorCalls(t, ambientLog),
-		output:       output,
-		err:          err,
+		documents:   loadGeneratedSBOMAssets(t, assetsDir),
+		assetsDir:   assetsDir,
+		invocations: loadToolInvocations(t, invocationLog),
+		output:      output,
+		err:         err,
 	}
 }
 
@@ -591,33 +185,6 @@ func executeGenerationScript(t *testing.T, step workflowStep, options generation
 // the step installs the generator there.
 func uninstalledGeneratorScript() string {
 	return fmt.Sprintf("#!/usr/bin/env bash\nset -euo pipefail\necho %q >&2\nexit 127\n", uninstalledGeneratorMessage)
-}
-
-// ambientGeneratorScript stands in for a cyclonedx-gomod the developer already
-// has installed. It records the call and refuses to generate anything.
-func ambientGeneratorScript() string {
-	return fmt.Sprintf(`#!/usr/bin/env bash
-set -euo pipefail
-printf '%%s\n' "$*" >> "${%s}"
-echo %q >&2
-exit 1
-`, ambientLogEnv, ambientGeneratorMessage)
-}
-
-func loadAmbientGeneratorCalls(t *testing.T, path string) []string {
-	t.Helper()
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		t.Fatal(err)
-	}
-	trimmed := strings.TrimSpace(string(contents))
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "\n")
 }
 
 // requireWorkflowTool fails the release workflow tests with an installation

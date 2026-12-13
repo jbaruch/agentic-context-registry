@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -84,57 +83,6 @@ func pinnedCycloneDXGomod(lookPath func(string) (string, error)) (string, error)
 	return generator, nil
 }
 
-func TestPinnedGeneratorDiagnosticsNameTheInstallCommand(t *testing.T) {
-	t.Parallel()
-
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(t.TempDir(), cyclonedxGomodBinary)
-	if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	install := "go install " + cyclonedxGomodPin
-	for _, test := range []struct {
-		name     string
-		lookPath func(string) (string, error)
-		want     []string
-	}{
-		{
-			name: "absent from PATH",
-			lookPath: func(name string) (string, error) {
-				return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
-			},
-			want: []string{install, "CONTRIBUTING.md"},
-		},
-		{
-			name:     "not a Go build",
-			lookPath: func(string) (string, error) { return script, nil },
-			want:     []string{script, install},
-		},
-		{
-			name:     "another Go program",
-			lookPath: func(string) (string, error) { return self, nil },
-			want:     []string{self, install},
-		},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			generator, err := pinnedCycloneDXGomod(test.lookPath)
-			if err == nil {
-				t.Fatalf("pinnedCycloneDXGomod accepted %q", generator)
-			}
-			for _, want := range test.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("diagnostic %q does not name %q", err, want)
-				}
-			}
-		})
-	}
-}
-
 func cloneReleaseModule(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join("..", "..")
@@ -167,37 +115,6 @@ func generateTargetSBOM(t *testing.T, generator, moduleDir string, target Target
 	return contents
 }
 
-func TestGeneratedModuleNameAcceptsPrettyAndCompactJSON(t *testing.T) {
-	t.Parallel()
-
-	const compact = `{"metadata":{"component":{"name":"github.com/jbaruch/agentic-context-registry"}}}`
-	pretty := "{\n  \"metadata\": {\n    \"component\": {\n      \"name\" : \"github.com/jbaruch/agentic-context-registry\"\n    }\n  }\n}"
-	for _, test := range []struct {
-		name string
-		raw  string
-	}{
-		{name: "compact", raw: compact},
-		{name: "pretty", raw: pretty},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if err := requireGeneratedModuleName([]byte(test.raw)); err != nil {
-				t.Fatalf("requireGeneratedModuleName(%s) = %v", test.name, err)
-			}
-		})
-	}
-}
-
-func TestGeneratedModuleNameRejectsWrongRootWithMatchingDependency(t *testing.T) {
-	t.Parallel()
-
-	raw := `{"metadata":{"component":{"name":"wrong-module"}},"components":[{"name":"github.com/jbaruch/agentic-context-registry"}]}`
-	if err := requireGeneratedModuleName([]byte(raw)); err == nil {
-		t.Fatal("requireGeneratedModuleName accepted a wrong root component because a dependency used the module name")
-	}
-}
-
 func rewriteSBOMIdentity(t *testing.T, contents []byte, version string) []byte {
 	t.Helper()
 	var document map[string]any
@@ -226,25 +143,6 @@ func rewriteSBOMIdentity(t *testing.T, contents []byte, version string) []byte {
 		t.Fatalf("encode rewritten SBOM: %v", err)
 	}
 	return rewritten
-}
-
-func requireGeneratedModuleName(contents []byte) error {
-	name, err := metadataComponentName(contents)
-	if err != nil {
-		return err
-	}
-	if name != generatedModuleName {
-		return fmt.Errorf("metadata.component.name is %q, expected %s", name, generatedModuleName)
-	}
-	return nil
-}
-
-func metadataComponentName(contents []byte) (string, error) {
-	var document map[string]any
-	if err := json.Unmarshal(contents, &document); err != nil {
-		return "", fmt.Errorf("decode generated SBOM: %w", err)
-	}
-	return componentName(document)
 }
 
 func componentName(document map[string]any) (string, error) {

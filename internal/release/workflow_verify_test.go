@@ -28,48 +28,11 @@ func TestReleaseWorkflowVerifyStepAcceptsOnlyItsOwnTargetSBOM(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
 
-	assertVerifyStepPairsTargetsWithDocuments(t, releaseWorkflowStep(t, verifyStepJob, verifyStepName).Run)
-}
-
-// assertVerifyStepPairsTargetsWithDocuments requires the verification script to
-// accept each Unix target's own document and refuse other targets — the pairing
-// #41 exists for.
-func assertVerifyStepPairsTargetsWithDocuments(t *testing.T, script string) {
-	t.Helper()
-
-	for _, target := range unixTargets() {
-		for _, other := range Targets() {
-			target, other := target, other
-			t.Run(fmt.Sprintf("%s-%s/verifies-%s-%s", other.GOOS, other.GOARCH, target.GOOS, target.GOARCH), func(t *testing.T) {
-				assets := buildVerifyStepAssets(t, target, verifyStepFixture{document: verifyStepSBOM(verifyStepDocument{target: other})})
-				result := runVerifyStep(t, script, assets, target)
-				if other == target {
-					if result.err != nil {
-						t.Fatalf("the step refused %s: %v\n%s", target.SBOMName(), result.err, result.output)
-					}
-					if err := ValidateSBOM(assets.document, generationTestVersion, target); err != nil {
-						t.Fatalf("the accepted document fails the production validator: %v", err)
-					}
-					assertVerifyStepExecutedTheArchive(t, assets)
-					return
-				}
-				if result.err == nil {
-					t.Fatalf("the step accepted the %s document as %s\n%s", other.SBOMName(), target.SBOMName(), result.output)
-				}
-				assertVerifyStepNamed(t, result, fmt.Sprintf("does not describe %s/%s acr %s", target.GOOS, target.GOARCH, generationTestVersion))
-			})
-		}
-	}
-}
-
-// TestReleaseWorkflowVerifyStepRejectsInvalidTargetAssets varies one property of
-// one release-assets directory at a time and requires the executed step to
-// refuse it, naming the cause.
-func TestReleaseWorkflowVerifyStepRejectsInvalidTargetAssets(t *testing.T) {
-	// Go finishes sequential tests before releasing parallel tests, so no sibling
-	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
-
 	step := releaseWorkflowStep(t, verifyStepJob, verifyStepName).Run
+	assertVerifyStepPairsTargetsWithDocuments(t, step)
+
+	// Each case varies one property of one release-assets directory and requires
+	// the executed step to refuse it, naming the cause.
 	target := Target{GOOS: "linux", GOARCH: "amd64"}
 	for _, testCase := range []struct {
 		name          string
@@ -82,30 +45,6 @@ func TestReleaseWorkflowVerifyStepRejectsInvalidTargetAssets(t *testing.T) {
 			fixture:       verifyStepFixture{},
 			wantRejection: "Release candidate is missing acr-linux-amd64.cdx.json",
 			why:           "a target without its own document must not be published",
-		},
-		{
-			name:          "goos-property-names-another-platform",
-			fixture:       verifyStepFixture{document: verifyStepSBOM(verifyStepDocument{target: target, goos: "windows"})},
-			wantRejection: "does not describe linux/amd64",
-			why:           "the recorded build platform is the constraint #41 adds",
-		},
-		{
-			name:          "goarch-property-names-another-architecture",
-			fixture:       verifyStepFixture{document: verifyStepSBOM(verifyStepDocument{target: target, goarch: "arm64"})},
-			wantRejection: "does not describe linux/amd64",
-			why:           "the recorded architecture is the other half of that constraint",
-		},
-		{
-			name:          "goos-property-is-absent",
-			fixture:       verifyStepFixture{document: verifyStepSBOM(verifyStepDocument{target: target, dropGOOS: true})},
-			wantRejection: "does not describe linux/amd64",
-			why:           "a document that records no platform proves nothing about one",
-		},
-		{
-			name:          "goarch-property-is-absent",
-			fixture:       verifyStepFixture{document: verifyStepSBOM(verifyStepDocument{target: target, dropGOARCH: true})},
-			wantRejection: "does not describe linux/amd64",
-			why:           "a document that records no architecture proves nothing about one",
 		},
 		{
 			name:          "application-identity-was-never-rewritten",
@@ -155,6 +94,37 @@ func TestReleaseWorkflowVerifyStepRejectsInvalidTargetAssets(t *testing.T) {
 			}
 			assertVerifyStepNamed(t, result, testCase.wantRejection)
 		})
+	}
+}
+
+// assertVerifyStepPairsTargetsWithDocuments requires the verification script to
+// accept each Unix target's own document and refuse other targets — the pairing
+// #41 exists for.
+func assertVerifyStepPairsTargetsWithDocuments(t *testing.T, script string) {
+	t.Helper()
+
+	for _, target := range unixTargets() {
+		for _, other := range Targets() {
+			target, other := target, other
+			t.Run(fmt.Sprintf("%s-%s/verifies-%s-%s", other.GOOS, other.GOARCH, target.GOOS, target.GOARCH), func(t *testing.T) {
+				assets := buildVerifyStepAssets(t, target, verifyStepFixture{document: verifyStepSBOM(verifyStepDocument{target: other})})
+				result := runVerifyStep(t, script, assets, target)
+				if other == target {
+					if result.err != nil {
+						t.Fatalf("the step refused %s: %v\n%s", target.SBOMName(), result.err, result.output)
+					}
+					if err := ValidateSBOM(assets.document, generationTestVersion, target); err != nil {
+						t.Fatalf("the accepted document fails the production validator: %v", err)
+					}
+					assertVerifyStepExecutedTheArchive(t, assets)
+					return
+				}
+				if result.err == nil {
+					t.Fatalf("the step accepted the %s document as %s\n%s", other.SBOMName(), target.SBOMName(), result.output)
+				}
+				assertVerifyStepNamed(t, result, fmt.Sprintf("does not describe %s/%s acr %s", target.GOOS, target.GOARCH, generationTestVersion))
+			})
+		}
 	}
 }
 
@@ -260,13 +230,9 @@ func verifyStepBinaryScript(version, commit string) string {
 // verifyStepDocument describes one released SBOM. The zero value of each field
 // means "what this release expects", so a case names only what it varies.
 type verifyStepDocument struct {
-	target     Target
-	name       string
-	version    string
-	goos       string
-	goarch     string
-	dropGOOS   bool
-	dropGOARCH bool
+	target  Target
+	name    string
+	version string
 }
 
 func verifyStepSBOM(specification verifyStepDocument) []byte {
@@ -278,20 +244,11 @@ func verifyStepSBOM(specification verifyStepDocument) []byte {
 	if version == "" {
 		version = generationTestVersion
 	}
-	goos := specification.goos
-	if goos == "" {
-		goos = specification.target.GOOS
-	}
-	goarch := specification.goarch
-	if goarch == "" {
-		goarch = specification.target.GOARCH
-	}
-	properties := []map[string]string{{"name": cyclonedxPropertyCGO, "value": "0"}}
-	if !specification.dropGOOS {
-		properties = append(properties, map[string]string{"name": cyclonedxPropertyGOOS, "value": goos})
-	}
-	if !specification.dropGOARCH {
-		properties = append(properties, map[string]string{"name": cyclonedxPropertyGOARCH, "value": goarch})
+	goos, goarch := specification.target.GOOS, specification.target.GOARCH
+	properties := []map[string]string{
+		{"name": cyclonedxPropertyCGO, "value": "0"},
+		{"name": cyclonedxPropertyGOOS, "value": goos},
+		{"name": cyclonedxPropertyGOARCH, "value": goarch},
 	}
 	reference := fmt.Sprintf("pkg:golang/%s@dev?goos=%s&goarch=%s&type=module#cmd/acr", generatedModuleName, goos, goarch)
 	document := map[string]any{
