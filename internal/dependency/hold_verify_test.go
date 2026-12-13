@@ -3,11 +3,8 @@ package dependency
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,34 +110,6 @@ func writeVerifyHeldProject(t *testing.T, pinCommit string) string {
 		t.Fatal(err)
 	}
 	return root
-}
-
-func digestTree(t *testing.T, root string) map[string]string {
-	t.Helper()
-	digests := make(map[string]string)
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(contents)
-		digests[filepath.ToSlash(relative)] = hex.EncodeToString(sum[:])
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return digests
 }
 
 func TestVerifyNewerStableKeepsHoldAndSuggestsResumeOnStderrOnly(t *testing.T) {
@@ -449,8 +418,6 @@ func TestListJSONTypesHeldAndOrdinaryRows(t *testing.T) {
 		}
 	})
 }
-
-const verifyUnorderable = "nightly-20260820"
 
 func TestVerifyLockOnlyHoldRecoveryIsAnEditThatLoads(t *testing.T) {
 	t.Parallel()
