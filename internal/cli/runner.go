@@ -16,6 +16,8 @@ import (
 // Build is the CLI-facing alias for the resolved executable identity.
 type Build = buildinfo.Build
 
+const developmentBuildCode = "development_build"
+
 // Runner parses commands, invokes the application boundary, and renders output.
 type Runner struct {
 	stdout io.Writer
@@ -76,22 +78,24 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	var notices []Notice
 	result, err := r.app.Execute(context.WithValue(ctx, noticeContextKey{}, &notices), invocation)
 	result.Notices = append(result.Notices, notices...)
-	if err != nil {
-		if invocation.Output != OutputJSON {
-			if r.renderNotices(result.Notices) != ExitSuccess {
-				return ExitOperational
-			}
-		}
-		return r.renderApplicationError(string(command), invocation.Output == OutputJSON, result, installSourceError(invocation, err))
+	if r.build.IsDevelopment() {
+		result.Notices = append(result.Notices, Notice{
+			Code:    developmentBuildCode,
+			Message: fmt.Sprintf("Running development build %s.", r.build.Version),
+		})
 	}
-	if r.renderNotices(result.Notices) != ExitSuccess {
+	jsonOutput := invocation.Output == OutputJSON
+	if !jsonOutput && r.renderNotices(result.Notices) != ExitSuccess {
 		return ExitOperational
+	}
+	if err != nil {
+		return r.renderApplicationError(string(command), jsonOutput, result, installSourceError(invocation, err))
 	}
 	exitCode := result.ExitCode
 	if exitCode != ExitSuccess && !isFailureExitCode(exitCode) {
 		exitCode = ExitOperational
 	}
-	if invocation.Output == OutputJSON {
+	if jsonOutput {
 		if rendered := r.renderJSONResult(string(command), result, exitCode == ExitSuccess); rendered != ExitSuccess {
 			return rendered
 		}
@@ -212,7 +216,7 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 			Actionable: true,
 		})
 	}
-	return ExitSuccess
+	return r.renderNotices(result.Notices)
 }
 
 type resultEnvelope Result

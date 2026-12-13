@@ -459,6 +459,10 @@ Remote checks are limited to one attempt per project and policy in each 24-hour 
 
 The direct `acr freshness run` command preserves the normal process exit contract: operational, network, authentication, update, state-write, and lock-release failures exit `1`; preservation or ownership conflicts use the [exit-4 contract](#exit-4-refusal-codes); lock contention exits `0`. `--policy none` runs no check and exits `0` even when `agents.yaml` cannot be read, and reports that unreadable project state as a `freshness_update_failed` notice rather than staying silent. The generated wrapper converts all of these outcomes to `0`.
 
+## Development build notice
+
+Every dispatched command reports one `development_build` notice when `acr version` reports `dev`, a Go pseudo-version, or a SemVer prerelease. This includes dry runs and application errors. Text mode writes the notice to stderr. On success with `--json`, the notice goes to stderr and appears in `result.notices` on stdout. On a JSON application error, the notice appears in `result.notices` of the single error envelope on stderr. Stable builds, help, and version omit this notice.
+
 ## Release notice
 
 On a terminal, before a command's own output, `acr` prints one line on stderr when a stable release newer than the running build exists:
@@ -481,7 +485,7 @@ The notice is never printed, and no refresh runs, when the command carries `--js
 
 ## Output contract
 
-Human-readable results are written to stdout. Structured notices are written one per line to stderr. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code, while stderr notices describe the fail-open domain outcome.
+Human-readable results are written to stdout. Structured notices are written one per line to stderr. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code unless writing notices to stderr fails, in which case the process exits with operational status (1) after writing the stdout result. Stderr notices describe the fail-open domain outcome.
 
 Package resolution and migration errors in `acr install`, `acr update`, and `acr migrate tessl` escape non-printing characters so the message stays on one line. The message quotes release tags, versions, recorded commits, content hashes, and archive file names. Values longer than 128 bytes display with `...[truncated]`. Consumer validation shows the first issue and a count of any remaining issues. Run `acr validate` on the package to see every issue.
 

@@ -29,6 +29,8 @@ const journeySubprocessEndpoint = "ACR_JOURNEY_FIXTURE_ENDPOINT"
 // discovery on its first branch instead of shelling out to gh or git.
 const journeyToken = "journey-fixture-token"
 
+const fixtureBuildVersion = "1.2.3"
+
 // journeyRun is one command's complete process-visible result.
 type journeyRun struct {
 	args   []string
@@ -280,6 +282,7 @@ var journeyBinaryOnce struct {
 // whole process. A per-test cleanup cannot remove a binary its siblings still
 // run, so the removal happens after every consumer has finished.
 func TestMain(m *testing.M) {
+	version = fixtureBuildVersion
 	// No run in this process, nor any binary or subprocess it starts, may see
 	// the agents the developer happens to have installed.
 	restoreMachine, err := setuptest.IsolateMachine()
@@ -316,7 +319,7 @@ func journeyBuiltBinary(t *testing.T) string {
 		// TestMain still removes.
 		journeyBinaryOnce.directory = directory
 		binary := filepath.Join(directory, "acr")
-		command := exec.Command("go", "build", "-o", binary, "./cmd/acr")
+		command := exec.Command("go", "build", "-ldflags", "-X main.version="+fixtureBuildVersion, "-o", binary, "./cmd/acr")
 		command.Dir = filepath.Join("..", "..")
 		if output, buildErr := command.CombinedOutput(); buildErr != nil {
 			journeyBinaryOnce.err = errors.New("build acr: " + buildErr.Error() + "\n" + string(output))

@@ -166,6 +166,7 @@ var NoticeCodes = []string{
 	"applied_evidence_unavailable",
 	CodeDependencyHoldResumable,
 	"detected_agent_not_selected",
+	developmentBuildCode,
 	"directory_cleanup_skipped",
 	CodeTesslSnapshotPin,
 	"duplicate-effect",

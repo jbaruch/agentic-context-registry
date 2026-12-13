@@ -48,6 +48,7 @@ func TestDocumentedCommands(t *testing.T) {
 	t.Cleanup(func() {
 		version, commit = originalVersion, originalCommit
 	})
+	compareDocumentedStdout(t, normalizeCommandOutput("acr "+version+" plugin 1.2.3", root), "acr <version> plugin 1.2.3")
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
