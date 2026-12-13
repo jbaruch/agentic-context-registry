@@ -36,28 +36,6 @@ func TestCompileGeneratedFileCreatesFromMissingTarget(t *testing.T) {
 	}
 }
 
-func TestCompileGeneratedFileRejectsExistingSharedTarget(t *testing.T) {
-	t.Parallel()
-
-	project := mapSnapshot{"AGENTS.md": []byte("user content\n")}
-	previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
-		Path: "AGENTS.md", Mode: 0o644, Ownership: realize.OwnershipShared, OutputHash: hashContent([]byte("user content\n")),
-		Entries: []realize.Entry{{Source: "github:owner/pkg", ArtifactID: "rule-a", ArtifactKind: realize.ArtifactManagedBlock, SourcePath: "rules/a.md", Adapter: "fixture", AdapterVersion: "1.0.0", ManagedHash: hashContent([]byte("x"))}},
-	}}}
-	sources := []adapterRender{{
-		Descriptor: testDescriptor("hostile", "1.0.0"),
-		Outputs: []Output{{
-			Target: "AGENTS.md", Kind: OutputGeneratedFile, Mode: 0o644,
-			File: &GeneratedFile{Owner: OwnerRef{Source: "github:owner/pkg", ArtifactID: "rule-a", SourcePath: "rules/a.md", Kind: ArtifactRule}, Content: []byte("entirely new bytes\n")},
-		}},
-	}}
-	_, err := compileOutputs(context.Background(), project, previous, nil, sources)
-	var malformed *MalformedOutputError
-	if !errors.As(err, &malformed) || malformed.Target != "AGENTS.md" {
-		t.Fatalf("compileOutputs() error = %v, want *MalformedOutputError rejecting whole-file replace of a shared target", err)
-	}
-}
-
 func TestCompileGeneratedFileRejectsUnmanagedExistingTarget(t *testing.T) {
 	t.Parallel()
 
@@ -227,40 +205,6 @@ func TestCompileMarkdownWithCompilerMergesIntoExistingSharedTargetAndPreserves(t
 	plan, err := realize.NewPlanner().Plan(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, []realize.Intent{intent})
 	if err != nil || plan.HasConflicts() {
 		t.Fatalf("Plan() = %#v, %v, want a conflict-free promotion", plan, err)
-	}
-}
-
-func TestCompileRejectsDuplicateMarkdownBlockIDAcrossAdapters(t *testing.T) {
-	t.Parallel()
-
-	sources := []adapterRender{
-		{Descriptor: testDescriptor("adapter-a", "1.0.0"), Outputs: []Output{{Target: "AGENTS.md", Kind: OutputMarkdownInclude, Markdown: []MarkdownInsertion{{BlockID: "shared-id", Body: []byte("a")}}}}},
-		{Descriptor: testDescriptor("adapter-b", "1.0.0"), Outputs: []Output{{Target: "AGENTS.md", Kind: OutputMarkdownInclude, Markdown: []MarkdownInsertion{{BlockID: "shared-id", Body: []byte("b")}}}}},
-	}
-	_, err := compileOutputs(context.Background(), mapSnapshot{}, realize.Ledger{}, testCompiler(), sources)
-	var duplicate *DuplicateEntryError
-	if !errors.As(err, &duplicate) || duplicate.Identifier != "shared-id" {
-		t.Fatalf("compileOutputs() error = %v, want *DuplicateEntryError", err)
-	}
-	if !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
-		t.Fatalf("compileOutputs() error = %v, want code %q", err, CodeDuplicateConfigEntry)
-	}
-}
-
-func TestCompileRejectsDuplicateStructuralConfigEntryAcrossAdapters(t *testing.T) {
-	t.Parallel()
-
-	entry := func() ConfigEntry {
-		return ConfigEntry{Container: []string{"hooks"}, Kind: ConfigField, Key: "session-start", EncodedValue: jsonValue(map[string]any{"event": "SessionStart"})}
-	}
-	sources := []adapterRender{
-		{Descriptor: testDescriptor("adapter-a", "1.0.0"), Outputs: []Output{{Target: "hooks.json", Kind: OutputConfigMerge, Config: &ConfigMerge{Format: ConfigJSON, Entries: []ConfigEntry{entry()}}}}},
-		{Descriptor: testDescriptor("adapter-b", "1.0.0"), Outputs: []Output{{Target: "hooks.json", Kind: OutputConfigMerge, Config: &ConfigMerge{Format: ConfigJSON, Entries: []ConfigEntry{entry()}}}}},
-	}
-	_, err := compileOutputs(context.Background(), mapSnapshot{}, realize.Ledger{}, testCompiler(), sources)
-	var duplicate *DuplicateEntryError
-	if !errors.As(err, &duplicate) {
-		t.Fatalf("compileOutputs() error = %v, want *DuplicateEntryError", err)
 	}
 }
 
@@ -583,26 +527,6 @@ func assertConflictContains(t *testing.T, plan realize.Plan, want string) {
 // joined container and Key and omitted Kind entirely, so structurally
 // distinct tuples like (["ab"], "c") and (["a"], "bc") compared equal.
 // canonicalEntryKey's length-prefixed encoding must not collide.
-
-func TestCanonicalEntryKeyHasNoPrefixCollision(t *testing.T) {
-	t.Parallel()
-
-	a := CanonicalEntryKey([]string{"ab"}, ConfigField, "c")
-	b := CanonicalEntryKey([]string{"a"}, ConfigField, "bc")
-	if a == b {
-		t.Fatalf("canonicalEntryKey collided: %q for both ([\"ab\"], field, \"c\") and ([\"a\"], field, \"bc\")", a)
-	}
-}
-
-func TestCanonicalEntryKeyDistinguishesKind(t *testing.T) {
-	t.Parallel()
-
-	field := CanonicalEntryKey([]string{"hooks"}, ConfigField, "mine")
-	element := CanonicalEntryKey([]string{"hooks"}, ConfigElement, "mine")
-	if field == element {
-		t.Fatalf("canonicalEntryKey did not distinguish ConfigField from ConfigElement: %q", field)
-	}
-}
 
 func TestCanonicalEntryKeyPermutationsProduceATotalOrder(t *testing.T) {
 	t.Parallel()

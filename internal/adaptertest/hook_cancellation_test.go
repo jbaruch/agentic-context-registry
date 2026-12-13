@@ -615,3 +615,12 @@ func TestRealizedHookWatchdog(t *testing.T) {
 		}
 	}
 }
+
+func readWantFile(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}

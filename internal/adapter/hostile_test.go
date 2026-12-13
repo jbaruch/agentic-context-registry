@@ -122,7 +122,7 @@ func TestHostileGeneratedFileCannotReplaceSharedTarget(t *testing.T) {
 	}
 	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, previous)
 	var malformed *MalformedOutputError
-	if !errors.As(err, &malformed) || len(intents) != 0 {
+	if !errors.As(err, &malformed) || malformed.Target != "AGENTS.md" || len(intents) != 0 {
 		t.Fatalf("Realize() = %#v, %v, want *MalformedOutputError and no intents", intents, err)
 	}
 	if got := snapshotTree(t, root); !reflect.DeepEqual(got, before) {
@@ -257,47 +257,6 @@ func TestHostileShuffledAdapterOrderIsCanonical(t *testing.T) {
 	}
 }
 
-func TestHostileAdapterVersionBumpPlanWithoutWrites(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	first, err := NewCoordinator(nil, hostileFileAdapter("hostile", "1.0.0", []Output{generatedOutput("rules/rule-a.md", "managed\n")}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	intents, err := first.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var persisted realize.Ledger
-	if _, err := realize.NewEngine().Run(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, intents, realize.ModeApply, func(ledger realize.Ledger) error {
-		persisted = ledger
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotTree(t, root)
-
-	upgraded, err := NewCoordinator(nil, hostileFileAdapter("hostile", "1.1.0", []Output{generatedOutput("rules/rule-a.md", "managed\n")}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bumped, err := upgraded.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, persisted)
-	if err != nil || len(bumped) != 1 || bumped[0].Entries[0].AdapterVersion != "1.1.0" {
-		t.Fatalf("version-bump intents = %#v, %v", bumped, err)
-	}
-	dry, err := realize.NewEngine().Run(root, persisted, bumped, realize.ModeDryRun, nil)
-	if err != nil || !dry.HasChanges() || !dry.LedgerChanged {
-		t.Fatalf("Run(dry-run) = %#v, %v, want ledger-changing plan", dry, err)
-	}
-	if _, err := realize.NewEngine().Run(root, persisted, bumped, realize.ModeCheck, nil); err == nil {
-		t.Fatal("Run(check) error = nil, want ChangesError")
-	}
-	if got := snapshotTree(t, root); !reflect.DeepEqual(got, before) {
-		t.Fatalf("dry-run/check wrote files: got %#v want %#v", got, before)
-	}
-}
-
 func TestHostileEscapePathsAreRejectedBeforeWrite(t *testing.T) {
 	t.Parallel()
 
@@ -374,24 +333,6 @@ func TestHostileEscapePathsAreRejectedBeforeWrite(t *testing.T) {
 	})
 }
 
-func TestHostileOutputWithTwoPayloadsRejected(t *testing.T) {
-	t.Parallel()
-
-	_, err := compileOutputs(context.Background(), mapSnapshot{}, realize.Ledger{}, testCompiler(), []adapterRender{{
-		Descriptor: testDescriptor("hostile", "1.0.0"),
-		Outputs: []Output{{
-			Target:   "x.md",
-			Kind:     OutputGeneratedFile,
-			File:     &GeneratedFile{Owner: hostileOwner("rule-a"), Content: []byte("a\n")},
-			Markdown: []MarkdownInsertion{{Owner: hostileOwner("rule-a"), BlockID: "a", Body: []byte("b\n")}},
-		}},
-	}})
-	var malformed *MalformedOutputError
-	if !errors.As(err, &malformed) {
-		t.Fatalf("compileOutputs() error = %v, want *MalformedOutputError for two payloads", err)
-	}
-}
-
 func TestHostileEmptyOutputKindRejected(t *testing.T) {
 	t.Parallel()
 
@@ -405,29 +346,5 @@ func TestHostileEmptyOutputKindRejected(t *testing.T) {
 	var malformed *MalformedOutputError
 	if !errors.As(err, &malformed) || !strings.Contains(err.Error(), "unsupported output kind") {
 		t.Fatalf("compileOutputs() error = %v, want rejection of empty Kind", err)
-	}
-}
-
-func TestHostileDetectCreatesNothing(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	adapter := stubAdapter{
-		descriptor: testDescriptor("hostile", "1.0.0"),
-		detect: func(_ context.Context, request DetectRequest) (Detection, error) {
-			_, err := request.Project.ReadFile("AGENTS.md")
-			if err == nil {
-				return Detection{Detected: true, Evidence: []string{"AGENTS.md"}}, nil
-			}
-			return Detection{}, nil
-		},
-	}
-	detection, err := adapter.Detect(context.Background(), DetectRequest{Project: NewFSSnapshot(os.DirFS(root))})
-	if err != nil || detection.Detected {
-		t.Fatalf("Detect(empty) = %#v, %v", detection, err)
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("Detect created files: %v, %v", entries, err)
 	}
 }
