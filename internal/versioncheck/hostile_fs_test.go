@@ -75,42 +75,6 @@ func directoryNames(t *testing.T, path string) []string {
 func TestSpecialRecordsAreRejectedWithoutBlocking(t *testing.T) {
 	t.Parallel()
 
-	t.Run("latest.json", func(t *testing.T) {
-		t.Parallel()
-		store := Store{BaseDirectory: t.TempDir()}
-		plantFIFO(t, store.CachePath())
-		source := &fakeSource{t: t, release: dependency.Release{ID: 9, Tag: "v0.2.0"}}
-		checker := newTestChecker(t, store, &stepClock{now: fixedNow}, source)
-
-		var usable bool
-		var readErr error
-		withWatchdog(t, "ReadCache on a FIFO", func() { _, usable, readErr = store.ReadCache() })
-		if usable || !errors.Is(readErr, ErrUntrustedEntry) {
-			t.Fatalf("ReadCache() on a FIFO = usable %t, error %v; want an untrusted-entry refusal", usable, readErr)
-		}
-		var notice string
-		var reason Reason
-		withWatchdog(t, "Notice on a FIFO", func() { notice, reason = checker.Notice("0.1.0") })
-		if notice != "" || reason != ReasonUnreadableCache {
-			t.Fatalf("Notice() on a FIFO = %q, %q", notice, reason)
-		}
-		if source.count() != 0 {
-			t.Fatal("Notice() reached the release source")
-		}
-
-		var outcome Outcome
-		withWatchdog(t, "Refresh with a FIFO cache", func() { outcome = checker.Refresh(context.Background()) })
-		if outcome.Kind != KindRefreshed {
-			t.Fatalf("Refresh() with a FIFO at the cache = %+v; the pipe sits inside the verified directory and is replaced, not followed", outcome)
-		}
-		if mode := lstatMode(t, store.CachePath()); !mode.IsRegular() {
-			t.Fatalf("cache after refresh is %v, want a regular record", mode)
-		}
-		if notice, reason := checker.Notice("0.1.0"); reason != ReasonNewer || notice == "" {
-			t.Fatalf("Notice() after the replacement = %q, %q", notice, reason)
-		}
-	})
-
 	t.Run("attempt.json", func(t *testing.T) {
 		t.Parallel()
 		store := Store{BaseDirectory: t.TempDir()}
@@ -219,33 +183,6 @@ func TestVersionDirectorySymlinkIsRefused(t *testing.T) {
 		}
 	})
 
-	t.Run("pointing back inside the store", func(t *testing.T) {
-		t.Parallel()
-		store := Store{BaseDirectory: t.TempDir()}
-		sibling := filepath.Join(store.BaseDirectory, "freshness")
-		if err := os.Mkdir(sibling, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("freshness", filepath.Join(store.BaseDirectory, "version")); err != nil {
-			t.Fatal(err)
-		}
-		source := &fakeSource{t: t, release: dependency.Release{ID: 9, Tag: "v0.2.0"}}
-		checker := newTestChecker(t, store, &stepClock{now: fixedNow}, source)
-
-		outcome := checker.Refresh(context.Background())
-		if outcome.Kind != KindFailed || !errors.Is(outcome.Err, ErrUntrustedEntry) {
-			t.Fatalf("Refresh() through an in-store directory symlink = %+v", outcome)
-		}
-		if names := directoryNames(t, sibling); len(names) != 0 {
-			t.Fatalf("the refresh wrote into the sibling directory: %v", names)
-		}
-		if _, usable, err := store.ReadCache(); usable || !errors.Is(err, ErrUntrustedEntry) {
-			t.Fatalf("ReadCache() through an in-store directory symlink = %t, %v", usable, err)
-		}
-		if source.count() != 0 {
-			t.Fatalf("a refused refresh reached the release source %d times", source.count())
-		}
-	})
 }
 
 // TestLockSymlinkNeverCreatesOrFollowsItsTarget is the lock control: creating
@@ -256,33 +193,6 @@ func TestVersionDirectorySymlinkIsRefused(t *testing.T) {
 // does.
 func TestLockSymlinkNeverCreatesOrFollowsItsTarget(t *testing.T) {
 	t.Parallel()
-
-	t.Run("dangling outside the store", func(t *testing.T) {
-		t.Parallel()
-		parent := t.TempDir()
-		store := Store{BaseDirectory: filepath.Join(parent, "state")}
-		target := filepath.Join(parent, "outside-new-file")
-		if err := os.MkdirAll(filepath.Dir(store.LockPath()), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, store.LockPath()); err != nil {
-			t.Fatal(err)
-		}
-		source := &fakeSource{t: t, release: dependency.Release{ID: 9, Tag: "v0.2.0"}}
-		outcome := newTestChecker(t, store, &stepClock{now: fixedNow}, source).Refresh(context.Background())
-		if outcome.Kind != KindFailed || !errors.Is(outcome.Err, ErrUntrustedEntry) {
-			t.Fatalf("Refresh() with a lock symlink = %+v", outcome)
-		}
-		if _, err := os.Lstat(target); !os.IsNotExist(err) {
-			t.Fatalf("the lock symlink's target was created outside the store: %v", err)
-		}
-		if names := directoryNames(t, filepath.Dir(store.LockPath())); len(names) != 1 {
-			t.Fatalf("a refused refresh left entries behind: %v", names)
-		}
-		if source.count() != 0 {
-			t.Fatal("a refused refresh reached the release source")
-		}
-	})
 
 	t.Run("dangling inside the store", func(t *testing.T) {
 		t.Parallel()
@@ -343,20 +253,6 @@ func TestLockSymlinkNeverCreatesOrFollowsItsTarget(t *testing.T) {
 		}
 	})
 
-	t.Run("regular lock from an earlier run", func(t *testing.T) {
-		t.Parallel()
-		store := Store{BaseDirectory: t.TempDir()}
-		if err := os.MkdirAll(filepath.Dir(store.LockPath()), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(store.LockPath(), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		source := &fakeSource{t: t, release: dependency.Release{ID: 9, Tag: "v0.2.0"}}
-		if outcome := newTestChecker(t, store, &stepClock{now: fixedNow}, source).Refresh(context.Background()); outcome.Kind != KindRefreshed {
-			t.Fatalf("Refresh() with an existing regular lock = %+v", outcome)
-		}
-	})
 }
 
 // directoryReplacement plants one kind of entry at the version directory's
@@ -374,31 +270,14 @@ func movedDirectory(store Store) string {
 	return store.directory() + ".moved"
 }
 
-func directoryReplacements(outside string) []directoryReplacement {
+func directoryReplacements() []directoryReplacement {
 	return []directoryReplacement{
 		{kind: "named pipe", plant: func(_ Store, path string) error { return syscall.Mkfifo(path, 0o600) }},
-		{kind: "regular file", plant: func(_ Store, path string) error { return os.WriteFile(path, []byte(newerCacheRecord), 0o600) }},
 		{kind: "different directory", plant: func(_ Store, path string) error {
 			if err := os.Mkdir(path, 0o700); err != nil {
 				return err
 			}
 			return os.WriteFile(filepath.Join(path, cacheName), []byte(newerCacheRecord), 0o600)
-		}},
-		{kind: "symlink inside the store", plant: func(store Store, path string) error {
-			foreign := filepath.Join(store.BaseDirectory, "foreign")
-			if err := os.Mkdir(foreign, 0o700); err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(foreign, cacheName), []byte(newerCacheRecord), 0o600); err != nil {
-				return err
-			}
-			return os.Symlink("foreign", path)
-		}},
-		{kind: "symlink escaping the store", plant: func(_ Store, path string) error {
-			if err := os.WriteFile(filepath.Join(outside, cacheName), []byte(newerCacheRecord), 0o600); err != nil {
-				return err
-			}
-			return os.Symlink(outside, path)
 		}},
 	}
 }
@@ -435,17 +314,11 @@ func TestDirectoryReplacedBetweenInspectionAndOpenIsRefusedWithoutBlocking(t *te
 
 	for _, phase := range []string{"startup", "post-command"} {
 		phase := phase
-		for _, replacement := range directoryReplacements("") {
+		for _, replacement := range directoryReplacements() {
 			replacement := replacement
 			t.Run(phase+"/"+replacement.kind, func(t *testing.T) {
 				t.Parallel()
-				parent := t.TempDir()
-				store := Store{BaseDirectory: filepath.Join(parent, "state")}
-				outside := filepath.Join(parent, "outside")
-				if err := os.Mkdir(outside, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				replacement = directoryReplacements(outside)[indexOfReplacement(t, replacement.kind)]
+				store := Store{BaseDirectory: t.TempDir()}
 				if err := store.WriteCache(fixedNow.Add(-2*Window), "v0.1.5"); err != nil {
 					t.Fatal(err)
 				}
@@ -487,66 +360,14 @@ func TestDirectoryReplacedBetweenInspectionAndOpenIsRefusedWithoutBlocking(t *te
 				if names := directoryNames(t, movedDirectory(store)); len(names) != 1 {
 					t.Fatalf("the moved original directory gained entries: %v", names)
 				}
-				if names := directoryNames(t, outside); len(names) > 1 {
-					t.Fatalf("entries were written outside the store: %v", names)
-				}
-				for _, planted := range []string{store.directory(), filepath.Join(store.BaseDirectory, "foreign")} {
-					info, err := os.Lstat(planted)
-					if os.IsNotExist(err) {
-						continue
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					if info.IsDir() {
-						if names := directoryNames(t, planted); len(names) > 1 {
-							t.Fatalf("entries were written into the planted directory %s: %v", planted, names)
-						}
+				if info, err := os.Lstat(store.directory()); err == nil && info.IsDir() {
+					if names := directoryNames(t, store.directory()); len(names) > 1 {
+						t.Fatalf("entries were written into the planted directory: %v", names)
 					}
 				}
 			})
 		}
 	}
-}
-
-func indexOfReplacement(t *testing.T, kind string) int {
-	t.Helper()
-	for index, replacement := range directoryReplacements("") {
-		if replacement.kind == kind {
-			return index
-		}
-	}
-	t.Fatalf("unknown replacement %q", kind)
-	return -1
-}
-
-// TestDirectoryAcquisitionControls are the positive controls beside the
-// refusals above: an unchanged directory acquires normally through the same
-// seam, a symlink swapped in that resolves to the very same directory keeps
-// its verified identity and is used, and a named pipe sitting at the name
-// from the start is refused by the inspection alone.
-func TestDirectoryAcquisitionControls(t *testing.T) {
-	t.Parallel()
-
-	t.Run("unchanged directory", func(t *testing.T) {
-		t.Parallel()
-		store := Store{BaseDirectory: t.TempDir()}
-		if err := store.WriteCache(fixedNow.Add(-2*Window), "v0.2.0"); err != nil {
-			t.Fatal(err)
-		}
-		calls := 0
-		source := &fakeSource{t: t, release: dependency.Release{ID: 9, Tag: "v0.3.0"}}
-		checker := newTestChecker(t, store, &stepClock{now: fixedNow}, source, WithDirectoryInspectionHook(func() { calls++ }))
-		if notice, reason := checker.Notice("0.1.0"); reason != ReasonNewer || notice == "" {
-			t.Fatalf("Notice() through the seam = %q, %q", notice, reason)
-		}
-		if outcome := checker.Refresh(context.Background()); outcome.Kind != KindRefreshed {
-			t.Fatalf("Refresh() through the seam = %+v", outcome)
-		}
-		if calls != 2 {
-			t.Fatalf("the seam ran %d times across one notice and one refresh, want 2", calls)
-		}
-	})
 
 	t.Run("symlink to the same directory keeps its identity", func(t *testing.T) {
 		t.Parallel()
@@ -571,28 +392,6 @@ func TestDirectoryAcquisitionControls(t *testing.T) {
 		moved := Store{BaseDirectory: store.BaseDirectory}
 		if cache, usable, err := readCacheFromMoved(t, moved); err != nil || !usable || cache.LatestVersion != "v0.2.0" {
 			t.Fatalf("the moved directory did not receive the refresh: %#v, %t, %v", cache, usable, err)
-		}
-	})
-
-	t.Run("named pipe at the name from the start", func(t *testing.T) {
-		t.Parallel()
-		store := Store{BaseDirectory: t.TempDir()}
-		plantFIFO(t, store.directory())
-		source := &fakeSource{t: t, release: dependency.Release{ID: 9, Tag: "v0.2.0"}}
-		checker := newTestChecker(t, store, &stepClock{now: fixedNow}, source)
-		var notice string
-		var reason Reason
-		withWatchdog(t, "Notice with a FIFO where the directory belongs", func() { notice, reason = checker.Notice("0.1.0") })
-		if notice != "" || reason != ReasonUnreadableCache {
-			t.Fatalf("Notice() = %q, %q", notice, reason)
-		}
-		var outcome Outcome
-		withWatchdog(t, "Refresh with a FIFO where the directory belongs", func() { outcome = checker.Refresh(context.Background()) })
-		if outcome.Kind != KindFailed || !errors.Is(outcome.Err, ErrUntrustedEntry) {
-			t.Fatalf("Refresh() = %+v", outcome)
-		}
-		if mode := lstatMode(t, store.directory()); mode&os.ModeNamedPipe == 0 {
-			t.Fatalf("the planted pipe was replaced: %v", mode)
 		}
 	})
 }

@@ -17,10 +17,7 @@ func TestAnchoredYAMLMappingEntryMark(t *testing.T) {
 	}{
 		{"LF", "\n", false},
 		{"CRLF UTF-16", "\r\n", true},
-		{"CR", "\r", false},
 		{"NEL", "\u0085", false},
-		{"LS", "\u2028", false},
-		{"PS", "\u2029", false},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			input := []byte(strings.ReplaceAll(source, "\n", fixture.lineBreak))

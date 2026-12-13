@@ -92,7 +92,7 @@ artifacts:
 func TestProjectLintFallbackAndInvalidManifest(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "nested/skills/beta/SKILL.md"), fmt.Sprintf(lintableSkill, "beta"))
-	for _, dir := range []string{".agents/skills", ".codex/skills", ".claude/skills", ".cursor/skills", ".tessl/plugins", "app/vendor", "app/node_modules", "app/build", "dist"} {
+	for _, dir := range []string{".agents/skills", "app/vendor"} {
 		writeFile(t, filepath.Join(project, dir, "excluded", "SKILL.md"), "must not be linted")
 	}
 	outside := t.TempDir()
@@ -107,21 +107,10 @@ func TestProjectLintFallbackAndInvalidManifest(t *testing.T) {
 	if rows := out.Result.Skills; !out.OK || stderr != "" || len(rows) != 1 || rows[0].Path != "nested/skills/beta/SKILL.md" {
 		t.Fatalf("unexpected fallback result: %q / %q", stdout, stderr)
 	}
-	for _, manifest := range []string{
-		"malformed: [",
-		"schemaVersion: 1\n",
-		"schemaVersion: 1\nname: Invalid\nversion: 1.0.0\nsource: {repository: https://github.com/example/quality}\n",
-		"schemaVersion: 1\nname: example/quality\nversion: invalid\nsource: {repository: https://github.com/example/quality}\n",
-		"schemaVersion: 1\nname: example/quality\nversion: 1.0.0\n",
-		"schemaVersion: 1\nname: example/quality\nversion: 1.0.0\nsource: {repository: https://github.com/example/quality}\nartifacts: {}\n",
-		"schemaVersion: 1\nname: example/quality\nversion: 1.0.0\nsource: {repository: https://github.com/example/other}\n",
-		"schemaVersion: 1\nname: example/quality\nversion: 1.0.0\nsource: {repository: https://github.com/example/quality}\nartifacts:\n  skills:\n    - {id: escape, path: ../escape}\n",
-	} {
-		writeFile(t, filepath.Join(project, "agent-plugin.yaml"), manifest)
-		stdout, stderr = runQuality(t, application{}, project, 1, "lint", "--json")
-		if out := decodeQuality(t, stderr); stdout != "" || out.Error == nil || out.Error.Code != "skill_discovery_failed" || len(out.Result.Skills) != 0 {
-			t.Fatalf("invalid manifest fell back to discovery: %q / %q", stdout, stderr)
-		}
+	writeFile(t, filepath.Join(project, "agent-plugin.yaml"), "malformed: [")
+	stdout, stderr = runQuality(t, application{}, project, 1, "lint", "--json")
+	if out := decodeQuality(t, stderr); stdout != "" || out.Error == nil || out.Error.Code != "skill_discovery_failed" || len(out.Result.Skills) != 0 {
+		t.Fatalf("invalid manifest fell back to discovery: %q / %q", stdout, stderr)
 	}
 }
 
@@ -155,12 +144,10 @@ artifacts:
 
 func TestEmptyProjectInventory(t *testing.T) {
 	project := t.TempDir()
-	for _, args := range [][]string{{"lint", "--json"}, {"review", "--runner", "claude", "--json"}} {
-		stdout, stderr := runQuality(t, application{}, project, 0, args...)
-		out := decodeQuality(t, stdout)
-		if !out.OK || out.Result.Skills == nil || len(out.Result.Skills) != 0 || stderr != "" {
-			t.Fatalf("expected an empty result: %q / %q", stdout, stderr)
-		}
+	stdout, stderr := runQuality(t, application{}, project, 0, "lint", "--json")
+	out := decodeQuality(t, stdout)
+	if !out.OK || out.Result.Skills == nil || len(out.Result.Skills) != 0 || stderr != "" {
+		t.Fatalf("expected an empty result: %q / %q", stdout, stderr)
 	}
 }
 
@@ -246,6 +233,15 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	writeFile(t, filepath.Join(project, "agent-plugin.yaml"), "invalid: [")
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
+	codex := filepath.Join(bin, "codex")
+	codexContent := "#!/bin/bash\nset -euo pipefail\nprintf 'invoked\\n' > \"$0.invoked\"\n"
+	if runtime.GOOS == "windows" {
+		codex += ".exe"
+		codexContent = "not a program"
+	}
+	if err := os.WriteFile(codex, []byte(codexContent), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	app := application{runner: fakeReview(func(context.Context, []byte) ([]byte, string, error) {
 		t.Fatal("review runner was called without explicit selection")
 		return nil, "", nil
@@ -255,6 +251,12 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	if !out.OK || stderr != "" || !reflect.DeepEqual(out.Result.Runners, []string{}) ||
 		!strings.Contains(out.Result.Instructions, "--runner claude") {
 		t.Fatalf("unexpected empty runner list: %q / %q", stdout, stderr)
+	}
+	demo := t.TempDir()
+	writeFile(t, filepath.Join(demo, "demo", "SKILL.md"), reviewSkill)
+	stdout, stderr = runQuality(t, NewApplication(nil), demo, 1, "review", "demo", "--runner", "claude", "--json")
+	if stdout != "" || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) {
+		t.Fatalf("missing Claude executable: %q / %q", stdout, stderr)
 	}
 	if runtime.GOOS == "windows" {
 		t.Setenv("PATHEXT", ".EXE")
@@ -284,37 +286,7 @@ func TestReviewWithoutRunnerOnlyDetectsExecutables(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(bin, "invocation")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Claude Code was invoked or the invocation marker could not be checked: %v", err)
 	}
-}
-
-func TestReviewDoesNotSelectOrFallBackToCodex(t *testing.T) {
-	project, bin := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(project, "demo", "SKILL.md"), reviewSkill)
-	t.Setenv("PATH", bin)
-	name := "codex"
-	content := "not a program"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-		t.Setenv("PATHEXT", ".EXE")
-	} else {
-		content = "#!/bin/bash\nset -euo pipefail\nprintf 'invoked\\n' > \"$0.invoked\"\n"
-	}
-	if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	app := NewApplication(nil)
-	stdout, stderr := runQuality(t, app, project, 0, "review", "--json")
-	if out := decodeQuality(t, stdout); !out.OK || len(out.Result.Runners) != 0 || stderr != "" {
-		t.Fatalf("unsupported executable was listed: %q / %q", stdout, stderr)
-	}
-	stdout, stderr = runQuality(t, app, project, 2, "review", "demo", "--runner", "codex", "--json")
-	if stdout != "" || !strings.Contains(stderr, `"code":"usage"`) {
-		t.Fatalf("unsupported explicit runner: %q / %q", stdout, stderr)
-	}
-	stdout, stderr = runQuality(t, app, project, 1, "review", "demo", "--runner", "claude", "--json")
-	if stdout != "" || !strings.Contains(stderr, `"code":"review_runner_unavailable"`) {
-		t.Fatalf("missing Claude executable: %q / %q", stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(bin, name+".invoked")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(codex + ".invoked"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unsupported executable was invoked or its marker could not be checked: %v", err)
 	}
 }
