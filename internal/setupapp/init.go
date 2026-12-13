@@ -413,8 +413,8 @@ func freshnessQuestion() Question {
 		Prompt: "What should ACR do at session start?",
 		Kind:   QuestionSingleChoice,
 		Options: []Option{
-			{Value: string(cli.FreshnessOutdated), Label: "outdated — report newer stable releases", Selected: true},
-			{Value: string(cli.FreshnessInstall), Label: "install — reconcile latest dependencies and realize them"},
+			{Value: string(cli.FreshnessInstall), Label: "install — reconcile latest dependencies and realize them", Selected: true},
+			{Value: string(cli.FreshnessOutdated), Label: "outdated — report newer stable releases"},
 			{Value: string(cli.FreshnessNone), Label: "none — install no session-start hook"},
 		},
 	}

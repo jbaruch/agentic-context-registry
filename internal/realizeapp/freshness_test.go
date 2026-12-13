@@ -21,7 +21,7 @@ func (noPackageLoader) MaterializeLocked(context.Context, dependency.LockedDepen
 	return dependency.MaterializedPackage{}, nil, errors.New("unexpected package materialization")
 }
 
-func TestDefaultFreshnessPersistsOutdatedAndRealizesHook(t *testing.T) {
+func TestDefaultFreshnessPersistsInstallAndRealizesHook(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -38,10 +38,10 @@ func TestDefaultFreshnessPersistsOutdatedAndRealizesHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Project.Freshness != "outdated" {
-		t.Fatalf("freshness = %q, want outdated", loaded.Project.Freshness)
+	if loaded.Project.Freshness != "install" {
+		t.Fatalf("freshness = %q, want install", loaded.Project.Freshness)
 	}
-	assertFreshnessHooks(t, root, "outdated")
+	assertFreshnessHooks(t, root, "install")
 
 	checked, err := service.Run(context.Background(), root, nil, realize.ModeCheck)
 	if err != nil {

@@ -378,8 +378,8 @@ See [Publishing packages](publishing.md) for archive normalization, release asse
 
 `acr init`, and the first `acr install SOURCE` of a project that has no `agents.yaml`, select the agents to realize for and one session-start freshness policy:
 
-1. `outdated` checks for updates and is the default.
-2. `install` reconciles dependencies declared as `latest`.
+1. `install` reconciles dependencies declared as `latest` and is the default.
+2. `outdated` checks for updates.
 3. `none` installs no freshness hook.
 
 Only `install` with tracking disabled ignores `.agents/registry.lock`. Commit it in all other configurations. ACR writes that rule to `.agents/.gitignore` here and whenever a command stores a different policy. See [Committing the lockfile](dependencies.md#committing-the-lockfile).
@@ -421,7 +421,7 @@ After a successful `acr realize` or `acr check`, and after an `acr check` that e
 
 Selecting no agent is refused with exit `2` and the code `no_agent_selected` in every mode, because an `agents.yaml` that selects no adapter cannot realize anything. A configured project that cannot prompt returns its stored selection before detection runs at all, so a malformed detected agent file cannot fail an `acr init --non-interactive` that has nothing to decide.
 
-Declining a question exits `2` with the code `setup_cancelled` and writes nothing. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `outdated` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
+Declining a question exits `2` with the code `setup_cancelled` and writes nothing. Input that ends mid-question is declining: end of input is read before the answer line is parsed, so a preselected agent set or the preselected `install` never stands in for an answer nobody gave, and a partial line without its newline is not a submitted one.
 
 `acr install SOURCE@VERSION` that rolls a `latest` dependency backwards asks whether to record a `--hold` or a `--pin`. The question costs nothing: the install refuses before it resolves anything and before it writes either state file. Declining — an explicit cancel, an empty answer, end of input, or three unparsable answers — exits `2` with the code `downgrade_cancelled` and writes nothing.
 
@@ -451,7 +451,7 @@ $ acr freshness run --project PROJECT --policy none --json
 
 The wrapper never prompts and always exits `0`, so a missing binary, network failure, update failure, or ownership conflict cannot block agent startup. A throttled or no-change run emits nothing. When there is a status, the wrapper injects one native session-start context payload beginning `Session-start status — `; the wrapper emits canonical `hookSpecificOutput.additionalContext`, which the Cursor adapter translates to its native reply. Set `ACR_BIN` when the executable is not discoverable as `acr`. The offline retry command uses that executable and preserves the project argument. If GitHub returns the latest release but its tag lookup fails, the notice recommends `outdated` to retry the lookup without downloading an archive.
 
-A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`. An explicit `--policy` overrides the stored value for that invocation.
+A direct `acr freshness run` without `--policy` uses the `freshness` value stored in `agents.yaml`, defaulting to `install` when the field is absent. An explicit `--policy` overrides the stored value for that invocation.
 
 `outdated` is read-only and reports newer stable releases only for dependencies declared as `latest`. `install` first reconciles those dependencies, then applies the normal transactional realization path. It reuses existing Tessl locks without advancing them. Use an explicit `acr update` for Tessl updates. Explicit pins are not advanced by either policy. If hook configuration or realized package content changes, a `restart_required` notice names the affected agents. JSON results keep every realized agent in `agents` and place only the affected subset in `restartAgents`.
 

@@ -829,7 +829,7 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 		planBySource[plan.Source] = plan
 	}
 	if state.Project.Freshness == "" {
-		state.Project.Freshness = string(freshness.PolicyOutdated)
+		state.Project.Freshness = string(freshness.PolicyInstall)
 	}
 	seenSources := make(map[string]string)
 	for index := range mappings {

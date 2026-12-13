@@ -15,7 +15,7 @@ func TestResolve(t *testing.T) {
 	}{
 		{name: "explicit flag", stored: "outdated", flag: "install", explicit: true, want: PolicyInstall, persist: true},
 		{name: "stored", stored: "none", flag: "outdated", want: PolicyNone},
-		{name: "default", want: PolicyOutdated, persist: true},
+		{name: "default", want: PolicyInstall, persist: true},
 	}
 	for _, test := range tests {
 		test := test

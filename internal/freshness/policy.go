@@ -16,7 +16,7 @@ const (
 
 // Resolve chooses the effective policy and reports whether agents.yaml should
 // persist it. An explicit flag wins, followed by stored configuration; an
-// unconfigured project deterministically defaults to outdated.
+// unconfigured project deterministically defaults to install.
 func Resolve(stored, flag string, explicit bool) (Policy, bool) {
 	if explicit {
 		return Policy(flag), true
@@ -24,5 +24,5 @@ func Resolve(stored, flag string, explicit bool) (Policy, bool) {
 	if stored != "" {
 		return Policy(stored), false
 	}
-	return PolicyOutdated, true
+	return PolicyInstall, true
 }
