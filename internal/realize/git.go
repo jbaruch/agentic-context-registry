@@ -268,7 +268,7 @@ func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action stri
 	configureInspectionGit(command)
 	output, diagnostic, err := inspectionGitOutput(ctx, command, drain)
 	if err == nil && len(args) > 0 && args[0] == "check-ignore" && len(diagnostic) != 0 {
-		return nil, errors.New("git check-ignore wrote to stderr: " + string(bytes.TrimSpace(diagnostic)))
+		return nil, errors.New("git check-ignore wrote to stderr: " + string(bytes.TrimSpace(diagnostic)) + "; resolve the Git warning above and retry")
 	}
 	if err == nil {
 		return output, nil

@@ -22,12 +22,12 @@ func TestGitInspectionRejectsCheckIgnoreStderrOnSuccess(t *testing.T) {
 	}
 	root := t.TempDir()
 	shim := filepath.Join(root, "git")
-	if err := os.WriteFile(shim, []byte("#!/bin/sh\nset -eu\nprintf 'ignored\\n'\nprintf 'ignore warning\\n' >&2\n"), 0o755); err != nil {
+	if err := os.WriteFile(shim, []byte("#!/bin/bash\nset -euo pipefail\nprintf 'ignored\\n'\nprintf 'ignore warning\\n' >&2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", root)
 	output, err := RunInspectionGit(t.Context(), root, "inspect ignore rules", "check-ignore", "--", "ignored")
-	if output != nil || err == nil || err.Error() != "git check-ignore wrote to stderr: ignore warning" {
+	if output != nil || err == nil || err.Error() != "git check-ignore wrote to stderr: ignore warning; resolve the Git warning above and retry" {
 		t.Fatalf("Git inspection = %q, %v; want the stderr error and no output", output, err)
 	}
 }
