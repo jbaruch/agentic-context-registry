@@ -6,18 +6,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestReverifyBuiltBinaryDispatchesEveryStackedApplication(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "acr")
-	build := exec.Command("go", "build", "-o", binary, ".")
-	buildOutput, err := build.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build acr binary: %v\n%s", err, buildOutput)
-	}
+	binary := reverifyBuildACR(t)
 
 	tests := []struct {
 		name     string
