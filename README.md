@@ -110,7 +110,7 @@ Commands that change files take `--dry-run`, which prints the plan without writi
 
 | Policy | What it does | Pros | Cons | `.agents/registry.lock` |
 | --- | --- | --- | --- | --- |
-| `install` (default) | Reconciles eligible `latest` dependencies and realizes changes | Updates reach agents automatically | Session startup can fetch and apply changes. With an ignored lock, fresh clones resolve `latest` again and share no pin across machines. | Ignored unless [tracked realization](docs/realization.md#tracked-realization) is enabled (`acr init --track`), then commit |
+| `install` (default) | Reconciles eligible `latest` dependencies and realizes changes | Updates reach agents automatically | Session startup can fetch and apply changes. With an ignored lock, fresh clones resolve `latest` again and share no pin across machines. | Ignored unless [tracked realization](docs/realization.md#tracked-realization) is enabled (`acr init --track` or `acr realize --track`), then commit |
 | `outdated` | Reports newer stable releases for `latest` dependencies | Update notices with reviewed pins | Updates require a manual command | Commit |
 | `none` | Disables the freshness hook | No session-start freshness work | No automatic update notices | Commit |
 
