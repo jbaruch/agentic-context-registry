@@ -52,6 +52,12 @@ func TestCompileGeneratedFileRejectsUnmanagedExistingTarget(t *testing.T) {
 	if !errors.As(err, &malformed) {
 		t.Fatalf("compileOutputs() error = %v, want *MalformedOutputError rejecting unproven existing target", err)
 	}
+
+	shared := realize.Ledger{Targets: []realize.Target{{Path: "rules.md", Ownership: realize.OwnershipShared}}}
+	intents, err := compileOutputs(context.Background(), project, shared, nil, sources)
+	if !errors.As(err, &malformed) || malformed.Target != "rules.md" || len(intents) != 0 {
+		t.Fatalf("compileOutputs() = %#v, %v, want *MalformedOutputError for shared target and no intents", intents, err)
+	}
 }
 
 func TestCompileRejectsMalformedTaggedUnion(t *testing.T) {

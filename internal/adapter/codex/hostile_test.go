@@ -240,16 +240,6 @@ func codexSourceHookPackage(t *testing.T, source, id, relative string) adapter.P
 	}
 }
 
-func skillPackage(t *testing.T, source string, body []byte) adapter.Package {
-	t.Helper()
-	packageRoot := t.TempDir()
-	writeFixtureFile(t, packageRoot, "skills/review-change/SKILL.md", body, 0o644)
-	return adapter.Package{
-		Source: source, Root: os.DirFS(packageRoot),
-		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "review-change", Path: "skills/review-change"}}}},
-	}
-}
-
 func realizeOnly(t *testing.T, native adapter.Adapter, projectRoot string, packages []adapter.Package) ([]realize.Intent, error) {
 	t.Helper()
 	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), native)

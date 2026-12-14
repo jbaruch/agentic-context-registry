@@ -283,6 +283,30 @@ func TestManagedGitignoreJSONPreviewMatchesAppliedBytes(t *testing.T) {
 	}
 }
 
+func TestChangeJSONCreateAndRemove(t *testing.T) {
+	const invalid = "/legacy-\xe9*\n"
+	const legacyText = "/legacy-\uFFFD*\n"
+	for _, tc := range []struct {
+		operation, before, after, beforeText, afterText string
+	}{
+		{"create", "", invalid, "", legacyText},
+		{"remove", invalid, "", legacyText, ""},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			change := Change{Path: ".gitignore", Operation: tc.operation, Before: tc.before, After: tc.after}
+			raw, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var legacy legacyChangeJSON
+			if err := json.Unmarshal(raw, &legacy); err != nil {
+				t.Fatal(err)
+			}
+			checkChangeJSONImages(t, raw, legacy, tc.before, tc.after, tc.beforeText, tc.afterText)
+		})
+	}
+}
+
 // legacyChangeJSON sees only v1 fields. Pointers distinguish non-null strings
 // (including empty strings) from absent or null images.
 type legacyChangeJSON struct {

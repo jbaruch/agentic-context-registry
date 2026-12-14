@@ -161,6 +161,23 @@ func TestScanMarkdownFenceOwnership(t *testing.T) {
 	}
 }
 
+func TestMarkdownFenceSourceMapping(t *testing.T) {
+	const body = "- ~~~sh\r\n\ta\r\n\tb\r"
+	source := []byte(body)
+	var count int
+	scanMarkdown(source, func(markdownInline, shellSource, bool) {}, func(sourceSpan) {}, func(sourceSpan) {}, func(span shellSpan, logical shellSource) {
+		count++
+		wantSpan := shellSpan{sourceSpan{9, len(body)}, false}
+		wantOffsets := []int{10, 10, 10, 12, 14, 14, 14, 15, 16}
+		if span != wantSpan || string(logical.data) != "  a\n  b\r\n" || !slices.Equal(logical.offsets, wantOffsets) {
+			t.Fatalf("got span %v, logical %q, offsets %v; want span %v, logical %q, offsets %v", span, logical.data, logical.offsets, wantSpan, "  a\n  b\r\n", wantOffsets)
+		}
+	}, nil)
+	if count != 1 || string(source) != body {
+		t.Fatalf("got %d shell fences and source %q; want one fence and unchanged source %q", count, source, body)
+	}
+}
+
 func TestScanMarkdownRootAndQuoteExclusions(t *testing.T) {
 	const inline = "Run `marker text` from the root of the checkout containing this file.\n"
 	for _, tc := range []struct {

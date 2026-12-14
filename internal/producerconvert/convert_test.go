@@ -2480,6 +2480,35 @@ func assertCorrection14Applied(t *testing.T, root string, plan Plan) {
 	absent(t, root, transactionPath)
 }
 
+func TestCorrection14ApplyRejectsInternalModeZeroBeforeClaim(t *testing.T) {
+	for _, operation := range []string{"create", "modify"} {
+		t.Run(operation, func(t *testing.T) {
+			root, opts := fixture(t)
+			p, err := Prepare(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := treeAt(t, root)
+			p.changes = append(p.changes, Change{Path: "unsafe", Operation: operation, After: "data", AfterMode: 0})
+			// The public report is deliberately innocent; internal operations govern Apply.
+			report, err := p.apply(transactionHooks{Before: func(phase, name string) error {
+				if phase == "edit" || phase == "write" {
+					t.Fatal("unsafe operation reached edits")
+				}
+				return nil
+			}})
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Code != "unsupported_file_mode" || refusal.Path != "unsafe" || report.Wrote {
+				t.Fatalf("mode refusal: %+v %v", report, err)
+			}
+			if !matches(original, treeAt(t, root)) {
+				t.Fatal("refusal changed input")
+			}
+			assertCorrection14NoResidue(t, root)
+		})
+	}
+}
+
 func TestCorrection14SelectedAncestorAlias(t *testing.T) {
 	for _, inGit := range []bool{false, true} {
 		for _, relative := range []bool{false, true} {

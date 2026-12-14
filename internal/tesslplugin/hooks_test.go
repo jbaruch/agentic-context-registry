@@ -126,4 +126,10 @@ func TestNativeHooksForEveryAdapterAreNotWidening(t *testing.T) {
 	if len(hooks) != 1 {
 		t.Fatalf("hooks = %#v", hooks)
 	}
+
+	plugin.NativeHooks["windsurf"] = plugin.NativeHooks["cursor"]
+	hooks, err = mapPluginHooks(plugin)
+	if err != nil || len(hooks) != 1 {
+		t.Fatalf("all supported adapters plus a foreign adapter: hooks = %#v, err = %v", hooks, err)
+	}
 }
