@@ -6,6 +6,8 @@ Preservation-safe Markdown and structured-configuration compilation is implement
 
 ## Native Windows project subset
 
+This subset is experimental and outside the 1.0 contract; see [compatibility](compatibility.md#platform-support).
+
 On Windows AMD64, use Git for Windows and a standalone checkout on a fixed
 local NTFS volume. Start with an existing `agents.yaml` that selects only
 `codex` and sets `freshness: none`. Leave shared skills and tracked realization

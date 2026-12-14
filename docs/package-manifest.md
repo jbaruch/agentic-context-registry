@@ -40,7 +40,7 @@ Hooks execute directly on macOS and Linux in both versions. A hook's fields are 
 
 ACR passes leading `~` and `#` in hook arguments literally. Quote tokens such as `"~"`, `"~/literal"`, and `"#literal"` in YAML so they are read as strings.
 
-A declaration can be valid on any authoring host. Publication still requires compatibility with macOS (`darwin`) or Linux. The [native Windows project subset](realization.md#native-windows-project-subset) supports these hooks only for Codex. Windows-only packages remain outside the publication target set. Broader Windows support is tracked in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
+A declaration can be valid on any authoring host. Publication still requires compatibility with macOS (`darwin`) or Linux. The experimental [native Windows project subset](realization.md#native-windows-project-subset) supports these hooks only for Codex. Windows-only packages remain outside the publication target set. Broader Windows support is tracked in [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14).
 
 Consumer realization checks compatibility against the host OS before adapter planning, but not yet before dependency writes or transaction recovery. A mismatch reports the package source, target OS, offending field or hook, and a remedy. See [Removing a dependency](cli.md#removing-a-dependency) for recovery on an incompatible host.
 

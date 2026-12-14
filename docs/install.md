@@ -1,6 +1,6 @@
 # Installing acr
 
-ACR supports project operations on macOS and Linux on amd64 or arm64. WSL uses the Linux build for its architecture, not the Windows ZIP. On native Windows AMD64, `acr install`, `acr check`, `acr realize`, and `acr uninstall` are supported only within the [Codex project subset on local NTFS](realization.md#native-windows-project-subset). For hooks, see the [PowerShell requirements](adapters.md#native-adapters). The release workflow builds a portable native Windows AMD64 ZIP and checks it with `acr.exe version --json`.
+ACR supports project operations on macOS and Linux on amd64 or arm64. WSL uses the Linux build for its architecture, not the Windows ZIP. On native Windows AMD64, `acr install`, `acr check`, `acr realize`, and `acr uninstall` are experimental, outside the 1.0 contract, and limited to the [Codex project subset on local NTFS](realization.md#native-windows-project-subset). For hooks, see the [PowerShell requirements](adapters.md#native-adapters). The release workflow builds a portable native Windows AMD64 ZIP and checks it with `acr.exe version --json`.
 
 ## Homebrew
 
