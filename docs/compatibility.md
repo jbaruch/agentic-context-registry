@@ -18,7 +18,7 @@ Not covered:
 
 - Human-readable message wording. Use the codes.
 - Internal Go packages. Only the `acr` binary is supported.
-- Adapter version bumps (`Descriptor.Version`). They track upstream agent changes and change the ledger stamp, so the next plan is non-empty even when no bytes change. `acr check` then exits `3` once. That is expected, not a breaking change ([adapters](adapters.md)).
+- Adapter version bumps (`Descriptor.Version`). They track upstream agent changes and change the ledger stamp, so the next plan is non-empty even when no bytes change. `acr check` then exits `3` on each run until `acr realize` applies the update. That is expected, not a breaking change ([adapters](adapters.md)).
 
 ## Schema evolution
 
