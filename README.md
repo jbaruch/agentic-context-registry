@@ -18,12 +18,14 @@ See [Installing acr](docs/install.md) for verified direct downloads and `go inst
 One command, in any project directory:
 
 ```text non-executable
-acr install github:OWNER/REPO
+acr install OWNER/REPO
 ```
 
-The first `acr install` asks which agents you use, then writes their files. Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
+`OWNER/REPO` is shorthand for `github:OWNER/REPO`, the canonical spelling ACR stores in `agents.yaml` and `.agents/registry.lock`. Both are accepted on the command line.
 
-Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. The project's own test package, `github:jbaruch/ffa-acr-dogfood`, is one you can install right now.
+The first `acr install` in a project with no `agents.yaml` selects the agents for you, without a question on a non-terminal or with `--non-interactive`. It pre-selects the agents whose files the project shows and the agents installed on this machine, leaves out any that would conflict, and then writes their files. In a terminal it asks you to confirm that selection, along with a session-start freshness policy. Pass `--agent` only to override that choice, or when detection finds no agent. Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
+
+Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. The project's own test package, `jbaruch/ffa-acr-dogfood`, is one you can install right now.
 
 For skills distributed through npm, use `acr install npm:scope/package@VERSION`. See [Public npm Agent Skills](docs/dependencies.md#public-npm-agent-skills).
 
@@ -52,7 +54,7 @@ A command reference, not a sequence: `acr install` already writes the agent file
 
 ```text non-executable
 acr init
-acr install github:OWNER/REPO
+acr install OWNER/REPO
 acr realize
 acr check
 acr verify
@@ -60,8 +62,8 @@ acr list
 acr outdated
 acr update
 acr freshness run
-acr resume github:OWNER/REPO
-acr uninstall github:OWNER/REPO
+acr resume OWNER/REPO
+acr uninstall OWNER/REPO
 acr validate
 acr lint
 acr review
@@ -77,8 +79,8 @@ Run `acr help COMMAND` for the options of any command.
 
 Set up and install:
 
-- `acr init` picks the agents to write for and the update policy. The first `acr install` in a fresh project asks the same questions.
-- `acr install github:OWNER/REPO` adds a package. Add `@v1.2.3` or `@COMMIT` to pin it. Without a version it follows the latest release.
+- `acr init` picks the agents to write for and the session-start freshness policy. On a terminal, the first `acr install` in a project with no `agents.yaml` asks the same questions.
+- `acr install OWNER/REPO` adds a package. Add `@v1.2.3` or `@COMMIT` to pin it. Without a version it follows the latest release.
 - Private repositories work too. ACR reads `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`, then your Git credentials.
 - `acr install`, `acr update` and `acr uninstall` write the agent files after they change `agents.yaml` and the lock. `--lock-only` stops before that.
 - `acr realize` rebuilds the agent files from the existing lock, for example after a fresh clone, for a subset with `--agent`, or to recover an interrupted run.
@@ -88,12 +90,12 @@ Keep it current:
 - `acr outdated` reports newer releases and changes nothing.
 - `acr update` moves `latest` packages forward. Pins stay put. It prints each package's locked version as `SOURCE OLD -> NEW`, or `unchanged` when nothing moved.
 - `acr check` reports whether the files on disk match what `acr realize` would write. Exit `3` means they do not.
-- `acr install github:OWNER/REPO@v1.2.3 --hold` rolls a broken `latest` package back to a known-good version and blocks the release that broke it. `acr resume github:OWNER/REPO` lifts the block.
+- `acr install OWNER/REPO@v1.2.3 --hold` rolls a broken `latest` package back to a known-good version and blocks the release that broke it. `acr resume OWNER/REPO` lifts the block.
 - `acr freshness run` is the command the session-start hook calls to check for updates.
 
 Remove:
 
-- `acr uninstall github:OWNER/REPO` removes the package and everything it wrote. Your own text stays.
+- `acr uninstall OWNER/REPO` removes the package and everything it wrote. Your own text stays.
 
 Publish your own package:
 
@@ -129,10 +131,10 @@ ACR writes the [lock rule](docs/dependencies.md#committing-the-lockfile) in `.ag
 
 Before: a directory holding one file, `CLAUDE.md`, with two lines of your own notes.
 
-The run, with the setup questions answered by flags and the version pinned so the output stays reproducible:
+The run pins the version, the agents (`--agent`), and the freshness policy (`--freshness`), so the output does not depend on which agents this machine has. Those flags are optional; without them, the first install selects agents as described under [Try it](#try-it).
 
 ```text non-executable
-$ acr install github:jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
+$ acr install jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 56 realization change(s) for claude-code, codex, cursor.
 ```
@@ -155,7 +157,7 @@ Every file ACR generates has a name starting `acr__OWNER__REPO__`, so you can al
 Undo is one command:
 
 ```text non-executable
-$ acr uninstall github:jbaruch/ffa-acr-dogfood
+$ acr uninstall jbaruch/ffa-acr-dogfood
 Removed github:jbaruch/ffa-acr-dogfood@v0.9.39; deleted 53 target(s) and spliced 1 shared target(s) for claude-code, codex, cursor.
 ```
 
