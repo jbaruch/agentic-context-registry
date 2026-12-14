@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 const (
@@ -123,6 +124,52 @@ func TestFirstInstallAndPolicyChangeKeepTheLockRuleCurrent(t *testing.T) {
 	if got := readProjectFile(t, project, ".agents/.gitignore"); got != want {
 		t.Fatalf("after realize: .agents/.gitignore = %q, want %q", got, want)
 	}
+}
+
+func TestRealizeRecreatesGeneratedCodexConfigInClone(t *testing.T) {
+	project := newLockPolicyProject(t)
+	pkg := newJourneySmallPackage(t, "local/example", "1.0.0")
+	github := newInProcessJourneyGitHub(t)
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	project.github = github
+	project.run(0, "install", pkg.source, "--agent", "codex", "--freshness", "outdated", "--non-interactive")
+
+	const config = ".codex/config.toml"
+	original := readProjectFile(t, project, config)
+	ledger, err := realize.DecodeLedger(loadJourneyState(t, project).Lock.Realization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, target := range ledger.Targets {
+		if target.Path == config && target.Ownership == realize.OwnershipGenerated {
+			for _, entry := range target.Entries {
+				if entry.ArtifactID == "freshness-session-start" && entry.ArtifactKind == realize.ArtifactStructuredEntry {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("lock does not record the generated-only freshness config entry")
+	}
+	journeyGit(t, project.root, "check-ignore", config)
+	journeyGit(t, project.root, "add", "agents.yaml", ".agents/.gitignore", ".agents/registry.lock")
+	journeyGit(t, project.root, "commit", "-m", "Record reviewed dependencies")
+
+	clone := newJourneyProject(t, github)
+	journeyGit(t, clone.root, "clone", "--local", project.root, ".")
+	assertProjectAbsent(t, clone, config)
+	clone.run(0, "realize")
+	if got := readProjectFile(t, clone, config); got != original {
+		t.Fatalf("cloned config = %q, want %q", got, original)
+	}
+	clone.run(0, "check")
+	settled := clone.snapshot()
+	if run := clone.run(0, "realize"); !strings.Contains(run.stdout, "Realization is already current for codex.") {
+		t.Fatalf("second realize did not report zero changes: %s", run.stdout)
+	}
+	clone.assertUnchanged(settled, "second realization in the clone")
 }
 
 func TestInitReportsAUserRuleItWillNotEdit(t *testing.T) {
