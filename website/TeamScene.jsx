@@ -195,7 +195,7 @@ function Office({ privateRepo }) {
 export function TeamScene({ names, active, privateRepo, action, local }) {
   const id = privateRepo ? 'studio' : 'home'
   return <svg className="people" viewBox="0 0 640 282" role="img"
-    aria-label={`${names[active]} at the keyboard, ${action}. ${names[1-active]} at the other desk.`}>
+    aria-label={`${names[active]} is ${action}.`}>
     <defs>
       <linearGradient id={id+'-wall'} x2="0" y2="1">
         <stop stopColor={privateRepo ? '#4e4589' : '#29375e'}/>

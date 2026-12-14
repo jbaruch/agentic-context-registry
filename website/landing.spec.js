@@ -5,13 +5,16 @@ test('compare plugin distribution and replay the example', async ({ page }) => {
   const demo = page.locator('#demo')
   await demo.getByRole('button', { name: 'Pause' }).click()
   await expect(demo.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
-  await expect(demo.getByText('No scripts', { exact: true })).toBeVisible()
+  const missingScript = demo.getByText('No doctor.py', { exact: true })
+  await expect(missingScript).toHaveCount(3)
+  await expect(missingScript.first()).toBeVisible()
   await demo.getByRole('radio', { name: 'Without ACR' }).focus()
   await page.keyboard.press('ArrowRight')
   await expect(demo.getByText('4 skills', { exact: true })).toHaveCount(3)
+  await expect(demo.getByText(/doctor\.py/)).toBeVisible()
   await expect(demo.getByText('acr install jbaruch/agentic-unifi', { exact: true })).toBeVisible()
   await demo.getByRole('button', { name: 'Replay' }).click()
-  await expect(demo.getByText('No scripts', { exact: true })).toBeVisible()
+  await expect(missingScript.first()).toBeVisible()
   await page.getByRole('link', { name: 'Install a plugin' }).click()
   await expect(page).toHaveURL(/#try$/)
 })
@@ -20,8 +23,8 @@ test('release policies update eligible projects and preserve pins', async ({ pag
   await page.goto('/')
   const story = page.locator('#story')
   await story.scrollIntoViewIfNeeded()
-  for (const expected of ['author’s laptop', 'Web picks up', 'Mobile gets', 'API stays']) {
-    await expect(story.getByText(expected, { exact: false }).last()).toBeVisible()
+  for (const expected of [/generated files/, /Web/, /Mobile/, /API/]) {
+    await expect(story.getByRole('heading', { name: expected })).toBeVisible()
     await story.locator('.progress').evaluate(el => {
       for (const animation of el.getAnimations()) animation.finish()
     })
@@ -74,16 +77,18 @@ test('the comparison and installation instructions survive without scripts', asy
 
 test('visitors can distinguish shipped checks from upcoming features', async ({ page }) => {
   await page.goto('/')
-  await page.getByText('How do people find a plugin?').click()
-  await expect(page.getByRole('link', { name: 'Follow the catalog project' })).toHaveAttribute(
+  await page.getByText('Help people find your plugin').click()
+  const catalog = page.getByRole('link', { name: 'searchable catalog' })
+  await expect(catalog).toHaveAttribute(
     'href', 'https://github.com/jbaruch/agentic-context-registry/issues/430')
+  await expect(catalog.locator('..')).toContainText(/planned.*public GitHub repositories only/)
   const quality = page.locator('#quality')
   await expect(quality.getByRole('row', { name: /Lint/ })).toContainText('acr lint')
   await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner claude')
   await expect(quality.getByRole('row', { name: /Evals/ })).toContainText('Coming soon')
   await expect(quality.getByRole('row', { name: /Evals/ }).getByRole('link')).toHaveAttribute('href', /issues\/431$/)
-  await page.getByText('How can my team review every update?').click()
-  await expect(page.getByText(/Package hooks remain active/)).toBeVisible()
+  await page.getByText('Review an update or roll it back').click()
+  await expect(page.getByText(/outdated or none, installed hooks still run/)).toBeVisible()
 })
 
 test('the first install explains trust and links to all three update policies', async ({ page }) => {
@@ -111,26 +116,29 @@ test('the support matrix exposes non-fatal hook skips and their CI signal', asyn
   await expect(notice).toContainText('result.notices')
   await expect(support.getByRole('row', { name: /Grok/ })).toContainText('5/6')
   await expect(support.getByRole('row', { name: /Antigravity/ })).toContainText('4/6')
+  await expect(support.getByRole('row', { name: /Copilot CLI \(main\)/ })).toContainText('6/6')
+  await expect(support.getByText(/GitHub Copilot CLI support .*after v0\.17\.0/)).toBeVisible()
   await expect(support.getByText(/Grok skips Stop/)).toBeVisible()
   await expect(support.getByText(/Antigravity skips SessionEnd and UserPromptSubmit/)).toBeVisible()
 })
 
-test('the format comparison separates the proposed skill importer from MCP support', async ({ page }) => {
+test('the format comparison distinguishes skill imports on main from MCP support', async ({ page }) => {
   await page.goto('/#agent-plugins')
   const formats = page.locator('#agent-plugins')
-  await expect(formats.getByRole('link', { name: 'Agent Plugins v1' })).toHaveAttribute(
+  await expect(formats.getByRole('link', { name: 'Agent Plugins v1', exact: true })).toHaveAttribute(
     'href', 'https://agent-plugins.org/specification')
   await expect(formats).toContainText('plugin.json')
   await expect(formats).toContainText('agent-plugin.yaml')
-  const proposal = formats.getByRole('link', { name: /planned/i })
-  await expect(proposal).toHaveAttribute('href', /issues\/433$/)
-  await expect(proposal.locator('..')).toContainText('mcp.json')
+  const importer = formats.getByRole('link', { name: /Importing skills from plugin\.json/ })
+  await expect(importer).toHaveAttribute('href', /package-manifest\.md#agent-plugins-specification$/)
+  await expect(importer).toContainText(/main after v0\.17\.0/)
+  await expect(importer.locator('..')).toContainText(/imports skills.*rejects plugins.*mcp\.json/)
 })
 
 test('the comparison explains the differences without a competitor walkthrough', async ({ page }) => {
   await page.goto('/#hook-example')
   const comparison = page.locator('#sources')
-  await expect(comparison.getByRole('heading', { name: 'How is ACR different?' })).toBeInViewport()
+  await expect(comparison.getByRole('heading', { name: /Plugin formats/ })).toBeInViewport()
   const apm = page.locator('#apm')
   await expect(apm).toContainText('Microsoft APM')
   await expect(apm).toContainText('apm.yml')
