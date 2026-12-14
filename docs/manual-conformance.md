@@ -55,7 +55,7 @@ run used `github:jbaruch/ffa-acr-dogfood@v0.9.38`:
 acr init --agent claude-code --agent codex --freshness outdated --non-interactive
 acr install github:OWNER/REPO@TAG --non-interactive
 acr list
-acr realize
+acr realize                     # install already wrote the files; expect no change
 acr check
 acr outdated
 acr install --non-interactive   # repeat: reconcile changes nothing

@@ -49,26 +49,26 @@ Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, an
 ## CLI
 
 ```text non-executable
-acr init
-acr install github:OWNER/REPO
-acr realize
-acr check
-acr verify
-acr list
-acr outdated
-acr update
-acr freshness run
-acr resume github:OWNER/REPO
-acr uninstall github:OWNER/REPO
-acr validate
-acr lint
-acr review
-acr review --runner claude
-acr publish
-acr migrate tessl-plugin
-acr migrate tessl
-acr prepare-exclusion
-acr reconcile-exclusion FENCE_DIGEST
+acr init                              # choose agents and freshness policy
+acr install github:OWNER/REPO         # add a package and write its agent files
+acr realize                           # rebuild agent files from the lock; install already writes them
+acr check                             # report whether files match the lock
+acr verify                            # verify a tracked realization offline
+acr list                              # list declared and resolved dependencies
+acr outdated                          # report newer releases; change nothing
+acr update                            # move latest packages forward
+acr freshness run                     # session-start update check
+acr resume github:OWNER/REPO          # lift a rollback hold
+acr uninstall github:OWNER/REPO       # remove a package and its files
+acr validate                          # check agent-plugin.yaml offline
+acr lint                              # check project skills offline
+acr review                            # list detected runners
+acr review --runner claude            # score project skills with Claude Code
+acr publish                           # create a GitHub Release for a tagged commit
+acr migrate tessl-plugin              # convert a Tessl plugin to an ACR package
+acr migrate tessl                     # move a project from Tessl in stages
+acr prepare-exclusion                 # retire a pending worktree exclusion fence, before worktree removal
+acr reconcile-exclusion FENCE_DIGEST  # finish retiring the fence after worktree removal
 ```
 
 Run `acr help COMMAND` for the options of any command.
