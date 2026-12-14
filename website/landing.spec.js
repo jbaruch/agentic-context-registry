@@ -77,6 +77,9 @@ test('the comparison and installation instructions survive without scripts', asy
 
 test('visitors can distinguish shipped checks from upcoming features', async ({ page }) => {
   await page.goto('/')
+  await expect(page.locator('.pitch .eyebrow, #try .eyebrow, .status')).toContainText(['Beta', 'Beta', 'Beta'])
+  await expect(page.getByRole('link', { name: 'v0.18.0 release notes' })).toHaveAttribute(
+    'href', 'https://github.com/jbaruch/agentic-context-registry/releases/tag/v0.18.0')
   await page.getByText('Help people find your plugin').click()
   const catalog = page.getByRole('link', { name: 'searchable catalog' })
   await expect(catalog).toHaveAttribute(
@@ -116,23 +119,33 @@ test('the support matrix exposes non-fatal hook skips and their CI signal', asyn
   await expect(notice).toContainText('result.notices')
   await expect(support.getByRole('row', { name: /Grok/ })).toContainText('5/6')
   await expect(support.getByRole('row', { name: /Antigravity/ })).toContainText('4/6')
-  await expect(support.getByRole('row', { name: /Copilot CLI \(main\)/ })).toContainText('6/6')
-  await expect(support.getByText(/GitHub Copilot CLI support .*after v0\.17\.0/)).toBeVisible()
   await expect(support.getByText(/Grok skips Stop/)).toBeVisible()
   await expect(support.getByText(/Antigravity skips SessionEnd and UserPromptSubmit/)).toBeVisible()
 })
 
-test('the format comparison distinguishes skill imports on main from MCP support', async ({ page }) => {
+test('the Copilot CLI row explains which files it shares with other agents', async ({ page }) => {
+  await page.goto('/#support')
+  const support = page.locator('#support')
+  const copilot = support.getByRole('row', { name: /GitHub Copilot CLI/ })
+  await expect(copilot.getByRole('rowheader')).toHaveText('GitHub Copilot CLI')
+  await expect(copilot.getByRole('cell')).toHaveText(['.md', 'Yes', 'No', '6/6'])
+  await expect(copilot).toHaveAccessibleDescription(/same AGENTS\.md.*Claude Code, Codex.*block.*root AGENTS\.md/)
+  await expect(copilot).toHaveAccessibleDescription(/\.github\/skills.*\.claude\/skills.*\.agents\/skills/)
+  await expect(copilot).toHaveAccessibleDescription(/select Claude Code.*reuses.*\.claude\/settings\.json.*\.github\/hooks\/acr\.json/)
+  await expect(support.getByRole('link', { name: 'Copilot CLI' })).toHaveAttribute(
+    'href', /adapters\.md#copilot$/)
+})
+
+test('the format comparison explains which Agent Plugins v1 packages install', async ({ page }) => {
   await page.goto('/#agent-plugins')
   const formats = page.locator('#agent-plugins')
   await expect(formats.getByRole('link', { name: 'Agent Plugins v1', exact: true })).toHaveAttribute(
     'href', 'https://agent-plugins.org/specification')
-  await expect(formats).toContainText('plugin.json')
-  await expect(formats).toContainText('agent-plugin.yaml')
-  const importer = formats.getByRole('link', { name: /Importing skills from plugin\.json/ })
+  await expect(formats).toContainText(/installs skills from Agent Plugins v1 packages on GitHub/)
+  const importer = formats.getByRole('link', { name: 'Installing from plugin.json' })
   await expect(importer).toHaveAttribute('href', /package-manifest\.md#agent-plugins-specification$/)
-  await expect(importer).toContainText(/main after v0\.17\.0/)
-  await expect(importer.locator('..')).toContainText(/imports skills.*rejects plugins.*mcp\.json/)
+  await expect(importer.locator('..')).toContainText(/plugin\.json at the repository root if there's no agent-plugin\.yaml/)
+  await expect(importer.locator('..')).toContainText(/ignores client extensions.*rejects packages.*mcp\.json/)
 })
 
 test('the comparison explains the differences without a competitor walkthrough', async ({ page }) => {

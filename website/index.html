@@ -153,11 +153,12 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
         <tr><th scope="row">Cursor</th><td>.mdc</td><td>Yes</td><td>Yes</td><td>6/6</td></tr>
         <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>5/6</td></tr>
         <tr><th scope="row">Antigravity</th><td>Shared</td><td>Shared</td><td>Shared</td><td>4/6</td></tr>
-        <tr><th scope="row">Copilot CLI (main)</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
+        <tr aria-describedby="copilot-files copilot-hooks"><th scope="row">GitHub Copilot CLI</th><td>.md</td><td>Yes</td><td>No</td><td>6/6</td></tr>
       </tbody>
     </table>
+    <p class="note" id="copilot-files"><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md#copilot">Copilot CLI</a> reads the same <code>AGENTS.md</code> or <code>CLAUDE.md</code> as Claude Code, Codex or Grok. Otherwise it gets a separate block in the root <code>AGENTS.md</code>. Skills go in <code>.github/skills</code> by default. ACR reuses <code>.claude/skills</code> with Claude Code or <code>.agents/skills</code> when you set <code>sharedSkills: true</code>.</p>
+    <p class="note" id="copilot-hooks">If you select Claude Code, Copilot reuses its hooks from <code>.claude/settings.json</code>. Otherwise ACR writes <code>.github/hooks/acr.json</code>. To run hooks, install at the root of a Git worktree on macOS or Linux and trust that folder in Copilot.</p>
     <p class="note">Grok skips <code>Stop</code>. Antigravity skips <code>SessionEnd</code> and <code>UserPromptSubmit</code>. Even with all six events registered, test that the hook works in each agent.</p>
-    <p class="note"><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md#copilot">GitHub Copilot CLI support</a> landed on <code>main</code> after v0.17.0. Use a trusted Git worktree on macOS or Linux for hooks.</p>
     <details>
       <summary>Using several agents in one repo</summary>
       <p>The Scripts column covers standalone scripts. A script inside a skill installs with that skill.</p>
@@ -174,7 +175,7 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <dl class="formats">
         <div>
           <dt><a href="https://agent-plugins.org/specification">Agent Plugins v1</a><code>plugin.json</code></dt>
-          <dd>The specification covers skills and MCP servers. ACR uses the same skill format and adds rules, hooks and standalone scripts.</dd>
+          <dd>ACR installs skills from Agent Plugins v1 packages on GitHub. The native ACR format also supports rules, hooks and standalone scripts.</dd>
         </div>
         <div id="apm">
           <dt><a href="https://github.com/microsoft/apm">Microsoft APM</a><code>apm.yml</code></dt>
@@ -185,8 +186,8 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
           <dd>ACR locks individual skills from either source alongside your plugins.</dd>
         </div>
       </dl>
-      <p class="source-plan"><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/package-manifest.md#agent-plugins-specification">Importing skills from plugin.json (added to main after v0.17.0)</a>
-        If a GitHub repo has no <code>agent-plugin.yaml</code>, ACR imports skills from a root <code>plugin.json</code>. It ignores client extensions and rejects plugins that include the MCP server configuration file, <code>mcp.json</code>.</p>
+      <p class="source-plan"><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/package-manifest.md#agent-plugins-specification">Installing from plugin.json</a>
+        ACR reads <code>plugin.json</code> at the repository root if there's no <code>agent-plugin.yaml</code>. It ignores client extensions and rejects packages that include <code>mcp.json</code>, the MCP server configuration file.</p>
     </div>
   </section>
   <section class="wrap" id="quality">
@@ -226,7 +227,7 @@ scoop install acr/acr</code></pre>
     <h3>Remove the plugin</h3>
     <pre><code>acr uninstall jbaruch/agentic-unifi</code></pre>
   </section>
-  <aside class="wrap status">Maintained by <a href="https://github.com/jbaruch">Baruch Sadogursky</a> · Beta · <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/compatibility.md">1.0 compatibility plan</a></aside>
+  <aside class="wrap status">Maintained by <a href="https://github.com/jbaruch">Baruch Sadogursky</a> · Beta · <a href="https://github.com/jbaruch/agentic-context-registry/releases/tag/v0.18.0">v0.18.0 release notes</a> · <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/compatibility.md">1.0 compatibility plan</a></aside>
   </main>
   <footer class="wrap"><a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Share feedback on GitHub ↗</a> <a href="./liquid-glass-license.txt">Liquid Glass UI · MIT</a></footer>
   <script type="module" src="./main.jsx"></script>
