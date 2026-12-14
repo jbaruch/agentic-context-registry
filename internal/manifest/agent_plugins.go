@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
-	"go.yaml.in/yaml/v4"
+	"github.com/jbaruch/agentic-context-registry/internal/skillfrontmatter"
 )
 
 const (
@@ -26,10 +26,7 @@ const (
 // ErrAgentPluginsMCP identifies a package that ships unsupported MCP configuration.
 var ErrAgentPluginsMCP = errors.New("mcp.json bundles MCP configuration, which ACR does not support. Choose a skills-only release or publish one without mcp.json")
 
-var (
-	agentPluginsName      = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,62}[a-z0-9])?$`)
-	agentPluginsSkillName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-)
+var agentPluginsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,62}[a-z0-9])?$`)
 
 // LoadAgentPlugins adapts an extracted repository root to the ACR package model.
 // fallbackVersion comes from the immutable GitHub resolution.
@@ -174,34 +171,25 @@ func discoverAgentPluginsSkills(packageFS fs.FS) ([]SkillArtifact, []string, err
 			warnings = append(warnings, "ignored "+diagnostic.Token(filename)+" with invalid Agent Skills frontmatter")
 			continue
 		}
-		if err := validateSkillTreeFS(packageFS, directory); err != nil {
-			return nil, nil, err
-		}
 		skills = append(skills, SkillArtifact{ID: entry.Name(), Path: directory})
 	}
 	return skills, warnings, nil
 }
 
 func validAgentPluginsSkill(data []byte, folder string) bool {
-	if len(folder) > 64 || !agentPluginsSkillName.MatchString(folder) || !utf8.Valid(data) {
+	if !utf8.Valid(data) {
 		return false
 	}
-	first, rest, _ := bytes.Cut(data, []byte("\n"))
-	if string(bytes.TrimSuffix(first, []byte("\r"))) != "---" {
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	fields, _, err := skillfrontmatter.Parse(lines)
+	if err != nil {
 		return false
 	}
-	for before := rest; len(rest) > 0; {
-		line, after, _ := bytes.Cut(rest, []byte("\n"))
-		if string(bytes.TrimSuffix(line, []byte("\r"))) == "---" {
-			var fields map[string]any
-			if err := yaml.Unmarshal(before[:len(before)-len(rest)], &fields); err != nil {
-				return false
-			}
-			name, _ := fields["name"].(string)
-			description, _ := fields["description"].(string)
-			return name == folder && strings.TrimSpace(description) != "" && utf8.RuneCountInString(description) <= 1024
+	valid := true
+	skillfrontmatter.CheckFields(fields, folder, func(level, _, _ string, _ int) {
+		if level == "error" {
+			valid = false
 		}
-		rest = after
-	}
-	return false
+	})
+	return valid
 }

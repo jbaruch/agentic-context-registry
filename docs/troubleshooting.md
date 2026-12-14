@@ -204,6 +204,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `stage_tracked_realization` | Review the recorded paths and stage them yourself. For exact paths Git already ignores, use `git --literal-pathspecs add -f -- PATH` or change your own ignore rules. |
 | `lossy` | Producer or consumer normalization has information with no v1 ACR field. |
 | `no-version-control` | Finalization tracking checks do not apply outside a Git worktree. |
+| `agent_plugin_warning` | ACR skipped an invalid skill or ignored a field in `plugin.json`. Review the message for the skill or field name. |
 | `package_archive_cache_unavailable` | The verified archive cache could not be used. Check cache permissions or set `ACR_STATE_HOME` to a writable directory outside the project. Package downloads still require verification. |
 | `restart_required` | Install-mode freshness changed native files for the named agents. |
 | `adapter_hook_skipped` | Antigravity skipped an event it cannot deliver. Select a compatible adapter to deliver it. Grok skips `Stop`, the built-in freshness advisory, and all hooks outside a Linux or macOS Git checkout. Rules and skills still realize. Grok refuses package hooks beside Claude Code or Cursor. See [Grok](adapters.md#grok). |

@@ -230,7 +230,7 @@ func (resolver *Resolver) finishResolution(ctx context.Context, repository Repos
 	if err != nil {
 		return LockedDependency{}, err
 	}
-	verified, err := verifyPackageArchive(archive, repository, plugin, locked, resolver.warningWriter)
+	verified, err := verifyPackageArchive(ctx, archive, repository, plugin, locked, resolver.warningWriter)
 	if err != nil {
 		return LockedDependency{}, err
 	}
@@ -403,7 +403,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 		var archive []byte
 		archive, cacheErr = cache.read(key)
 		if cacheErr == nil && archive != nil && access.ArchiveAccessible(ctx, repository, locked.Commit) {
-			if result, cleanup, err := materializeVerifiedLock(archive, repository, plugin, locked, resolver.warningWriter); err == nil {
+			if result, cleanup, err := materializeVerifiedLock(ctx, archive, repository, plugin, locked, resolver.warningWriter); err == nil {
 				return result, cleanup, nil
 			}
 		}
@@ -412,15 +412,15 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
-	result, cleanup, err = materializeVerifiedLock(archive, repository, plugin, locked, resolver.warningWriter)
+	result, cleanup, err = materializeVerifiedLock(ctx, archive, repository, plugin, locked, resolver.warningWriter)
 	if err == nil && useCache && cacheErr == nil {
 		cacheErr = cache.publish(key, archive)
 	}
 	return result, cleanup, err
 }
 
-func materializeVerifiedLock(archive []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (MaterializedPackage, func() error, error) {
-	pkg, contentHash, remove, err := materializePackageArchive(archive, repository, plugin, cli.DiagnosticToken(locked.Source), "materialization", locked, warnings)
+func materializeVerifiedLock(ctx context.Context, archive []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (MaterializedPackage, func() error, error) {
+	pkg, contentHash, remove, err := materializePackageArchive(ctx, archive, repository, plugin, cli.DiagnosticToken(locked.Source), "materialization", locked, warnings)
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}

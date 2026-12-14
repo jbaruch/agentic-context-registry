@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -34,13 +35,13 @@ type verifiedPackage struct {
 	ManifestFilename string
 }
 
-func verifyPackageArchive(contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, error) {
+func verifyPackageArchive(ctx context.Context, contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, error) {
 	// Keep the canonical bare source unquoted in verification diagnostics.
 	source := repository.String()
 	if plugin != "" {
 		source = cli.DiagnosticToken(source + "#" + plugin)
 	}
-	pkg, hash, cleanup, err := materializePackageArchive(contents, repository, plugin, source, "verification", locked, warnings)
+	pkg, hash, cleanup, err := materializePackageArchive(ctx, contents, repository, plugin, source, "verification", locked, warnings)
 	if err != nil {
 		return verifiedPackage{}, err
 	}
@@ -50,7 +51,7 @@ func verifyPackageArchive(contents []byte, repository Repository, plugin string,
 	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, nil
 }
 
-func materializePackageArchive(contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
+func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("create package %s directory: %w; verify temporary storage is writable and retry", purpose, diagnostic.OpaqueError(err))
@@ -89,8 +90,8 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 	if err != nil {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", diagnosticSource, manifest.ConsumerError(err))
 	}
-	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource)
+	if err := verifyPackageIdentity(value, repository, diagnosticSource, manifestFilename); err != nil {
+		return MaterializedPackage{}, "", nil, err
 	}
 	var hash string
 	if files == nil {
@@ -101,14 +102,23 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 	if err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
-	if warnings != nil {
-		for _, notice := range notices {
-			if _, err := fmt.Fprintf(warnings, "warning: %s: %s\n", diagnosticSource, notice); err != nil {
-				return MaterializedPackage{}, "", nil, fmt.Errorf("write plugin.json warning: %w", diagnostic.OpaqueError(err))
-			}
+	for _, notice := range notices {
+		message := diagnosticSource + ": " + notice
+		if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeAgentPluginWarning, Message: message}) || warnings == nil {
+			continue
+		}
+		if _, err := fmt.Fprintf(warnings, "warning: %s\n", message); err != nil {
+			return MaterializedPackage{}, "", nil, fmt.Errorf("write plugin.json warning: %w", diagnostic.OpaqueError(err))
 		}
 	}
 	return MaterializedPackage{Root: root, Manifest: value, manifestFilename: manifestFilename}, hash, remove, nil
+}
+
+func verifyPackageIdentity(value manifest.Manifest, repository Repository, diagnosticSource, manifestFilename string) error {
+	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
+		return fmt.Errorf("downloaded package identity %s does not match %s; fix %s and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource, manifestFilename)
+	}
+	return nil
 }
 
 // ExtractPackageArchive extracts a single-root GitHub-compatible package

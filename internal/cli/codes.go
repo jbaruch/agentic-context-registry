@@ -16,6 +16,7 @@ const (
 	CodeFinalizationConflict         = "finalization_conflict"
 	CodeFinalizationFailed           = "finalization_failed"
 	CodeMappingConflict              = "mapping_conflict"
+	CodeAgentPluginWarning           = "agent_plugin_warning"
 	CodeArchiveCacheUnavailable      = "package_archive_cache_unavailable"
 	CodePendingTransaction           = "pending_transaction"
 	CodeProjectStateConflict         = "project_state_conflict"
@@ -177,6 +178,7 @@ var NoticeCodes = []string{
 	"lock_policy_conflict",
 	"lossy",
 	"no-version-control",
+	CodeAgentPluginWarning,
 	CodeArchiveCacheUnavailable,
 	"restart_required",
 	"shared_file_requires_commit",

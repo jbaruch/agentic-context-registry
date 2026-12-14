@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -17,13 +18,13 @@ func TestAgentPluginsNativeManifestPrecedence(t *testing.T) {
 		"rules/guidance.md": "# Guidance",
 		"scripts/report.sh": "#!/bin/sh\n",
 	}
-	native, err := verifyPackageArchive(testArchive(t, "root", files), repository, "", LockedDependency{}, nil)
+	native, err := verifyPackageArchive(t.Context(), testArchive(t, "root", files), repository, "", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	files["plugin.json"] = "not JSON"
 	files["mcp.json"] = "{}"
-	dual, err := verifyPackageArchive(testArchive(t, "root", files), repository, "", LockedDependency{}, nil)
+	dual, err := verifyPackageArchive(t.Context(), testArchive(t, "root", files), repository, "", LockedDependency{}, nil)
 	if err != nil || dual != native {
 		t.Fatalf("native-and-spec archive = %+v, %v, want %+v", dual, err, native)
 	}
@@ -46,8 +47,21 @@ func TestAgentPluginsArchiveRefusesSpecialMCP(t *testing.T) {
 	if err := errors.Join(archive.Close(), compressed.Close()); err != nil {
 		t.Fatal(err)
 	}
-	_, err := verifyPackageArchive(data.Bytes(), Repository{Owner: "owner", Name: "plugin"}, "", LockedDependency{}, nil)
+	_, err := verifyPackageArchive(t.Context(), data.Bytes(), Repository{Owner: "owner", Name: "plugin"}, "", LockedDependency{}, nil)
 	if !errors.Is(err, manifest.ErrAgentPluginsMCP) {
 		t.Fatalf("archive verification = %v, want MCP refusal", err)
+	}
+}
+
+func TestPackageIdentityMismatchNamesManifest(t *testing.T) {
+	repository := Repository{Owner: "owner", Name: "plugin"}
+	value := manifest.Manifest{Name: "other/plugin", Source: manifest.Source{Repository: "https://github.com/other/plugin"}}
+	for _, filename := range []string{manifest.Filename, manifest.AgentPluginsFilename} {
+		t.Run(filename, func(t *testing.T) {
+			err := verifyPackageIdentity(value, repository, repository.String(), filename)
+			if err == nil || !strings.Contains(err.Error(), "fix "+filename+" and publish") {
+				t.Fatalf("identity error = %v, want remediation naming %s", err, filename)
+			}
+		})
 	}
 }

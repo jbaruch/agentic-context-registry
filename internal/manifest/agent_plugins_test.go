@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
@@ -19,6 +20,11 @@ func TestLoadAgentPlugins(t *testing.T) {
 		wantError   string
 	}{
 		{name: "valid", document: schema + `,"name":"a.-b","version":"1.2.3","author":{"url":"any string"},"keywords":["portable"]`, wantVersion: "1.2.3"},
+		{name: "missing schema", document: `"name":"valid"`, wantError: "$schema must be"},
+		{name: "non-string schema", document: `"$schema":1,"name":"valid"`, wantError: "$schema must be"},
+		{name: "malformed JSON", document: schema + `,"name":`, wantError: "valid JSON object"},
+		{name: "long name", document: schema + `,"name":"` + strings.Repeat("a", 65) + `"`, wantError: "name must be"},
+		{name: "double hyphen", document: schema + `,"name":"has--double"`, wantError: "name must be"},
 		{name: "schema", document: `"$schema":"https://example.org/plugin.schema.json","name":"valid"`, wantError: "$schema must be"},
 		{name: "name", document: schema + `,"name":"two..dots"`, wantError: "name must be"},
 		{name: "unknown", document: schema + `,"name":"valid","skills":1e1000`, wantVersion: "2.0.0", wantWarning: "unknown field"},
@@ -68,9 +74,11 @@ func TestLoadAgentPlugins(t *testing.T) {
 
 func TestLoadAgentPluginsSkipsInvalidSkill(t *testing.T) {
 	root := fstest.MapFS{
-		"plugin.json":             {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"plugin"}`)},
-		"skills/invalid/SKILL.md": {Data: []byte("---\nname: mismatch\ndescription: A skill.\n---\n")},
-		"skills/1-good/SKILL.md":  {Data: []byte("---\nname: 1-good\ndescription: A skill.\n---\n")},
+		"plugin.json":                {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"plugin"}`)},
+		"skills/invalid/SKILL.md":    {Data: []byte("---\nname: mismatch\ndescription: A skill.\n---\n")},
+		"skills/bad-compat/SKILL.md": {Data: []byte("---\nname: bad-compat\ndescription: A skill.\ncompatibility: ''\n---\n")},
+		"skills/bad-meta/SKILL.md":   {Data: []byte("---\nname: bad-meta\ndescription: A skill.\nmetadata: {version: 1}\n---\n")},
+		"skills/1-good/SKILL.md":     {Data: []byte("---\nname: 1-good\ndescription: A skill.\n---\n")},
 	}
 	value, files, warnings, err := LoadAgentPlugins(root, "upstream/plugin", "1.0.0", false)
 	if err != nil {
@@ -82,7 +90,38 @@ func TestLoadAgentPluginsSkipsInvalidSkill(t *testing.T) {
 	if want := []string{"plugin.json", "skills/1-good/SKILL.md"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("content files = %v, want %v", files, want)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "skills/invalid/SKILL.md") {
+	if len(warnings) != 3 || !strings.Contains(warnings[0], "skills/bad-compat/SKILL.md") ||
+		!strings.Contains(warnings[1], "skills/bad-meta/SKILL.md") || !strings.Contains(warnings[2], "skills/invalid/SKILL.md") {
 		t.Errorf("warnings = %q, want an invalid skill diagnostic", warnings)
+	}
+}
+
+type countingSkillFS struct {
+	fstest.MapFS
+	referenceReads int
+}
+
+func (f *countingSkillFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == "skills/guide/references" {
+		f.referenceReads++
+	}
+	return f.MapFS.ReadDir(name)
+}
+
+func TestLoadAgentPluginsInventoriesSupportTreeOnce(t *testing.T) {
+	root := &countingSkillFS{MapFS: fstest.MapFS{
+		"plugin.json":                      {Data: []byte(`{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"plugin"}`)},
+		"skills/guide/SKILL.md":            {Data: []byte("---\nname: guide\ndescription: A guide.\n---\n")},
+		"skills/guide/references/guide.md": {},
+	}}
+	_, files, _, err := LoadAgentPlugins(root, "upstream/plugin", "1.0.0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"plugin.json", "skills/guide/SKILL.md", "skills/guide/references/guide.md"}; !reflect.DeepEqual(files, want) {
+		t.Fatalf("files = %v, want %v", files, want)
+	}
+	if root.referenceReads != 1 {
+		t.Fatalf("support directory read %d times, want one", root.referenceReads)
 	}
 }

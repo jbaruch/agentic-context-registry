@@ -8,6 +8,8 @@ The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/a
 
 The [Agent Plugins specification](https://agent-plugins.org/specification) v1.0.0 defines a directory format that clients load from a root `plugin.json`. ACR resolves, pins and verifies packages, then writes each agent's native files. Both formats use Agent Skills. ACR also supports rules, hooks and standalone scripts, and refuses plugins that ship the specification's `mcp.json` ([issue #4](https://github.com/jbaruch/agentic-context-registry/issues/4)).
 
+For `plugin.json` packages, ACR warns about unknown fields and skips invalid skills with a warning, ignores extensions, and supports only repository-root installs without `#plugin` selectors.
+
 `acr install owner/repo` installs a GitHub repository's spec plugin when the root has no `agent-plugin.yaml`. A semantic `version` in `plugin.json` must match the release tag, with an optional `v` prefix on the tag. If the version is omitted or non-semantic, ACR uses the release tag without its optional `v` prefix, or `0.0.0+<full-commit-sha>` for a commit pin.
 
 ## Identity and Versioning

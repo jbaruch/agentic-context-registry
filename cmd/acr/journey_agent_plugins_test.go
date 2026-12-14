@@ -63,10 +63,21 @@ func TestCLIAgentPluginsJourney(t *testing.T) {
 	}
 
 	before := project.snapshot()
-	release("3.0.0", strings.TrimSuffix(document, "}")+`,"version":"2.0.0"}`, companion)
-	mismatch := project.run(1, "update", "--json")
-	if !strings.Contains(mismatch.stderr, "does not match package version") || !strings.Contains(mismatch.stderr, "matching plugin.json metadata") {
+	release("3.0.0", strings.TrimSuffix(document, "}")+`,"version":"2.0.0","futureField":true}`, companion)
+	mismatch := project.runSubprocess(1, "update", "--json")
+	message, _ := journeyError(t, mismatch.stderr)["message"].(string)
+	if !strings.Contains(message, "does not match package version") || !strings.Contains(message, "matching plugin.json metadata") {
 		t.Fatalf("release mismatch = %s", mismatch.stderr)
+	}
+	result, _ := journeyEnvelope(t, mismatch.stderr)["result"].(map[string]any)
+	notices, _ := result["notices"].([]any)
+	if len(notices) != 1 {
+		t.Fatalf("want one warning in the error envelope, got %v", result)
+	}
+	notice, _ := notices[0].(map[string]any)
+	detail, _ := notice["message"].(string)
+	if notice["code"] != "agent_plugin_warning" || !strings.Contains(detail, "futureField") {
+		t.Fatalf("unexpected plugin warning: %v", notice)
 	}
 	project.assertUnchanged(before, "update to a mismatched release")
 	release("4.0.0", document, companion, journeyFile{path: "mcp.json", body: "{}"})
