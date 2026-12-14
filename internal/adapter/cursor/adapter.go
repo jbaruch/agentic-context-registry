@@ -41,7 +41,7 @@ func (Adapter) Descriptor() adapter.Descriptor {
 
 func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter.Detection, error) {
 	evidence, err := adapter.ExistingEvidence(request.Project,
-		[]string{hooksPath, ".cursor/mcp.json"}, []string{".cursor/skills"})
+		[]string{hooksPath, ".cursor/mcp.json", ".cursorrules"}, []string{".cursor/rules", ".cursor/skills"})
 	if err != nil {
 		return adapter.Detection{}, err
 	}

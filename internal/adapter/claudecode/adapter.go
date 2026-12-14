@@ -31,7 +31,7 @@ func (Adapter) Descriptor() adapter.Descriptor {
 
 func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter.Detection, error) {
 	evidence, err := adapter.ExistingEvidence(request.Project,
-		[]string{".claude/CLAUDE.md", settingsPath, "CLAUDE.md"}, []string{".claude/skills"})
+		[]string{".claude/CLAUDE.md", settingsPath, ".claude/settings.local.json", "CLAUDE.md"}, []string{".claude/skills"})
 	if err != nil {
 		return adapter.Detection{}, err
 	}
