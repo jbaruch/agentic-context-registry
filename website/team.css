@@ -1,0 +1,153 @@
+#team-tabs { margin-bottom: 18px }
+#team-tabs > [role=tablist], #team-tabs:has(> a) {
+  display: flex;
+  width: min(100%, 350px);
+  gap: 4px;
+  padding: 4px;
+  background: #192340;
+  border-radius: 999px;
+}
+#team-tabs button, #team-tabs a {
+  position: relative;
+  flex: 1;
+  border-radius: 999px;
+  cursor: pointer;
+  padding: 9px 4px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+}
+#team-tabs [aria-selected=true], #team-tabs button:hover { color: white }
+#team-tabs [data-glass-traveling] button { color: var(--muted) }
+#team-tabs :focus-visible { outline: 2px solid var(--mint); outline-offset: 3px }
+.team-stories { display: grid; grid-template-columns: minmax(0, 1fr) }
+/* Show one story while the scripts load, and keep the other paused after mount. */
+#team-tabs:has(> a) + .team-stories:not(:has(#enterprise:target, #enterprise-scene:target)) #enterprise,
+#team-tabs:has(> a) + .team-stories:has(#enterprise:target, #enterprise-scene:target) #oss,
+#team-tabs:has(#oss-tab[aria-selected=true]) + .team-stories #enterprise,
+#team-tabs:has(#enterprise-tab[aria-selected=true]) + .team-stories #oss {
+  visibility: hidden;
+  & .flow * { animation-play-state: paused !important }
+}
+#share:has(#enterprise:target, #enterprise-scene:target) a[href="#enterprise"],
+#share:not(:has(#enterprise:target, #enterprise-scene:target)) a[href="#oss"] { background: #4434cc; color: white }
+.team-stories article {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 6%;
+  align-items: center;
+  padding: 28px 0;
+  border-top: 1px solid var(--edge);
+  scroll-margin-top: 86px;
+  grid-area: 1 / 1;
+}
+.team-stories .brief { min-width: 0 }
+.case-heading { display: flex; align-items: center; gap: 18px }
+.case-heading img { flex: none; width: clamp(72px, 19vw, 96px); height: auto; border-radius: 50% }
+.case-heading span { display: block }
+.team-stories h3 { font-size: clamp(28px, 2.6vw, 38px); line-height: 1.15 }
+.team-stories pre { margin-top: 20px }
+#oss .brief span, .pitch li a:hover { color: var(--mint) }
+.brief p a { text-decoration: underline; text-underline-offset: 4px }
+.movie {
+  --signal: #87ffdf;
+  background: linear-gradient(145deg, #1a2b50, #10172d);
+  border: 1px solid #98bbff47;
+  border-radius: 24px;
+  overflow: hidden;
+  min-width: 0;
+}
+#enterprise .movie { --signal: #c5beff; background: linear-gradient(145deg, #312d62, #121831) }
+.movie .transport { padding: 12px 20px; margin: 0 }
+.movie .chapters { flex: 1; max-width: 360px }
+.movie .chapters button[aria-pressed=true] { color: var(--signal) }
+.movie .people { width: 100%; display: block }
+.movie .terminal { padding: 16px 24px; background: #080f22; font: 15px/1.6 ui-monospace, monospace }
+.movie .who { color: #aab9d8; font-size: 13px }
+.movie code { display: block; width: max-content; max-width: 100%; margin: 4px 0; color: white; font-size: 16px }
+.movie code::before { content: '$ '; color: var(--signal); user-select: none }
+.movie .response { color: var(--signal); font-size: 14px }
+.movie .flow p { margin: 0; padding: 16px 24px; min-height: 110px; font-size: 16px }
+.movie .flow .progress { animation-duration: 7s; background: var(--signal) }
+.movie .waiting { filter: brightness(.85) }
+.movie .thumb { opacity: 0 }
+.movie .parcel { opacity: 0 }
+@keyframes tilt {
+  0%, 100% { transform: rotate(0deg) }
+  18%, 36% { transform: rotate(7deg) }
+  22%, 32% { transform: rotate(3deg) }
+  62% { transform: rotate(-5deg) }
+}
+@keyframes type-near {
+  0%, 100% { transform: rotate(0) }
+  45% { transform: rotate(-5deg) }
+}
+@keyframes type-far {
+  0%, 100% { transform: translateY(-6px) }
+  50% { transform: translateY(1px) }
+}
+@keyframes blink { 0%, 41%, 48%, 100% { transform: scaleY(1) } 44% { transform: scaleY(.08) } }
+@keyframes glance {
+  0%, 100% { transform: translate(0, 0) }
+  10%, 48% { transform: translate(.6px, .7px) }
+  55%, 84% { transform: translate(-2px, 0) }
+}
+@keyframes raise-brow {
+  0%, 54%, 88%, 100% { transform: translateY(0) }
+  62%, 76% { transform: translateY(-3px) }
+}
+@keyframes steam { from { transform: translateY(5px); opacity: .75 } to { transform: translateY(-10px); opacity: 0 } }
+@keyframes carry {
+  0% { offset-distance: 0%; opacity: 0 }
+  8%, 90% { opacity: 1 }
+  100% { offset-distance: 100%; opacity: 0 }
+}
+@keyframes command { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0) } }
+@keyframes approve {
+  0%, 100% { transform: rotate(0) }
+  20%, 75% { transform: rotate(-68deg) }
+  29% { transform: rotate(-62deg) }
+}
+@keyframes swap-hand { 0%, 100% { opacity: 0 } 13%, 85% { opacity: 1 } }
+@keyframes hide-hand { 0%, 100% { opacity: 1 } 13%, 85% { opacity: 0 } }
+@keyframes result-in { from { transform: translateY(4px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes confirmed {
+  0% { transform: scale(0); opacity: 0 }
+  70% { transform: scale(1.2); opacity: 1 }
+  100% { transform: scale(1); opacity: 1 }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .movie .flow:not(.finished) .working .actor-head { transform-origin: 105px 143px; animation: tilt 6s ease-in-out both }
+  .movie .flow:not(.finished) .working .vik-gaze { animation: glance 6s ease-in-out both }
+  .movie .flow:not(.finished) .working .vik-brow { animation: raise-brow 6s ease-in-out both }
+  .movie .flow:not(.finished) .working .near-arm { transform-origin: 104px 184px; animation: type-near .27s .25s 8 ease-in-out }
+  .movie .flow:not(.finished) .working .far-hand { animation: type-far .27s .25s 8 ease-in-out }
+  .movie .flow:not(.finished) .working .forearm { transform-origin: 110px 218px; animation: approve 2.4s 3.4s both }
+  .movie .flow:not(.finished) .working .thumb { animation: swap-hand 2.4s 3.4s both }
+  .movie .flow:not(.finished) .working .fingers { animation: hide-hand 2.4s 3.4s both }
+  .movie .flow:not(.finished) .blink { transform-box: fill-box; transform-origin: center; animation: blink 3.2s 2 }
+  .movie .flow:not(.finished) .waiting .blink { animation-delay: .6s }
+  .movie .flow:not(.finished) .steam { animation: steam 2.2s 3 }
+  .movie .flow:not(.finished) .parcel { animation: carry 1s 2.25s both; filter: drop-shadow(0 0 6px #56f5e7) }
+  .upload .parcel { offset-path: path('M235 168 Q234 68 286 68') }
+  .download .parcel { offset-path: path('M354 68 Q405 68 405 168') }
+  .movie .flow:not(.finished) code { animation: command 2s .25s steps(var(--letters)) both }
+  .movie .flow:not(.finished) .confirmation { animation: confirmed .42s 3.2s both }
+  .movie .flow:not(.finished) .response { animation: result-in .42s 3.2s both }
+  .movie .flow.paused * { animation-play-state: paused !important }
+}
+@media (max-width: 940px) {
+  .team-stories article { grid-template-columns: 1fr; align-content: start; gap: 24px }
+  .movie { width: min(100%, 680px); justify-self: center; grid-row: 1 }
+}
+@media (max-width: 570px) {
+  .movie .transport { padding: 8px; gap: 6px }
+  .movie .flow p { font-size: 15px; padding: 14px; min-height: 140px }
+  .movie .terminal { padding: 14px; font-size: 14px }
+  .movie .response { min-height: 3.2em; font-size: 13px }
+  .movie code { font-size: clamp(12px, 3.55vw, 16px) }
+  #enterprise-scene code { min-height: 3.2em }
+  .movie .chapters button { font-size: 13px }
+  .team-stories article { padding: 14px 0 30px }
+}
