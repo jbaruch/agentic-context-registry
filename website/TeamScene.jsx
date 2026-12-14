@@ -2,13 +2,61 @@ import React from 'react'
 
 const people = {
   Maya: { skin: '#b96946', hair: '#291934', shirt: '#ff9c67', trim: '#b94457', curls: true },
-  Leo: { skin: '#ffbc8e', hair: '#492346', shirt: '#81eee1', trim: '#27829b', glasses: true },
+  Vik: { skin: '#ffbc8e', hair: '#492346', shirt: '#81eee1', trim: '#27829b', glasses: true },
   Nora: { skin: '#e99a73', hair: '#14243d', shirt: '#b6a0ff', trim: '#6851bf', bun: true, glasses: true },
-  Kai: { skin: '#995239', hair: '#1c1933', shirt: '#7dbaff', trim: '#355bc2', curls: true, beard: true },
+  Serge: { skin: '#ffbd99', hair: '#824831', shirt: '#4d76a1', trim: '#233f6a', Portrait: Serge },
+}
+
+function Serge({ skin, hair }) {
+  return <>
+    <path fill="#542e29" d="M117 53C78 44 46 89 75 127L81 136L83 129L98 132L108 91L142 87Q144 54 117 53Z"/>
+    <path fill={skin} d="M89 93Q96 60 124 62Q143 65 144 90L143 99L153 111Q155 115 145 116L142 132Q140 147 121 143Q97 139 90 114Z"/>
+    <path fill="#ea8e71" d="M145 116Q132 116 136 110Q132 119 145 119ZM121 68Q97 79 102 116L88 112V80Z"/>
+    <path fill={hair} d="M120 57Q145 51 143 81Q139 65 123 65Q102 68 98 98L91 120L81 130L80 124L75 129C46 85 81 36 120 57Z"/>
+    <path fill="#bd7951" d="M71 103Q63 58 111 55Q74 62 71 103ZM82 103Q86 61 120 61Q93 68 82 103ZM122 58Q137 56 140 70Q135 60 122 58Z"/>
+    <path fill="#68342b" d="M88 101Q82 110 80 119L83 104L78 111Q82 86 97 79Q89 91 88 101Z"/>
+    <ellipse cx="94" cy="108" rx="7" ry="9" fill={skin}/>
+    <path d="M91 108q2-6 6-1" stroke="#b55f52" strokeWidth="2.2" fill="none" strokeLinecap="round"/>
+    <path fill={hair} d="M116 93Q122 86 133 90Q137 94 131 94Q123 92 116 95Z"/>
+    <g className="blink">
+      <path fill="#fff3dc" d="M119 101Q126 95 134 100Q129 108 119 101Z"/>
+      <circle cx="129" cy="101" r="3.9" fill="#304761"/>
+      <circle cx="130" cy="100" r="1.2" fill="white"/>
+    </g>
+    <path fill="#59372e" d="M99 96Q104 113 116 117Q125 111 136 114L146 117Q149 145 135 149L136 151L129 150L125 152Q100 149 98 118Z"/>
+    <path fill="#784838" d="M114 124Q120 110 137 114L146 117L148 124L137 121Q129 121 114 124Z"/>
+    <path d="M125 124Q132 130 142 124" fill="none" stroke={skin} strokeWidth="2.8" strokeLinecap="round"/>
+    <path d="M104 115Q106 132 112 135M111 129Q114 139 120 141M126 139L128 146M133 136L133 142" fill="none" stroke="#bb8a70" strokeWidth="2" strokeLinecap="round"/>
+  </>
+}
+
+function Head({ hair, skin, shirt, trim, bun, curls, glasses }) {
+  return <>
+    <ellipse cx="107" cy="100" rx="38" ry="40" fill={hair}/>
+    {bun && <circle cx="80" cy="63" r="23" fill={hair}/>}
+    {curls && [[78,85],[92,70],[114,65],[135,72],[145,85],[76,104],[87,119]].map(([cx,cy]) =>
+      <circle key={cx} cx={cx} cy={cy} r="15" fill={hair}/>)}
+    <path fill={skin} d="M97 85Q125 72 142 92L144 105L152 116Q154 119 145 120L142 133Q139 145 119 141Q97 137 94 119Z"/>
+    <path fill={hair} d="M85 111 81 89Q118 57 150 85Q139 101 108 90L100 115Z"/>
+    <circle cx="96" cy="115" r="9" fill={skin}/>
+    <path d="M92 115q3-5 7 1" stroke="#682b39" fill="none" strokeWidth="2" strokeLinecap="round"/>
+    <path d="M124 100q6-3 11 1" stroke={hair} strokeWidth="3" fill="none" strokeLinecap="round"/>
+    <ellipse className="blink" cx="132" cy="109" rx="2.7" ry="4" fill="#22162f"/>
+    <path d="M131 126q4 5 10 1" stroke="#713443" strokeWidth="2.4" strokeLinecap="round" fill="none"/>
+    {glasses && <g fill="none" stroke="#101c39" strokeWidth="3">
+      <rect x="120" y="102" width="23" height="17" rx="6"/>
+      <path d="M120 106 101 104M143 106h5"/>
+    </g>}
+    {!glasses && <g>
+      <path d="M84 112C65 59 127 45 143 79" fill="none" stroke={trim} strokeWidth="7"/>
+      <rect x="80" y="99" width="21" height="32" rx="10" fill={shirt} stroke={trim} strokeWidth="4"/>
+      <rect x="83" y="106" width="6" height="17" rx="3" fill="#fff" opacity=".55"/>
+    </g>}
+  </>
 }
 
 function Developer({ name, right, active }) {
-  const { skin, hair, shirt, trim, curls, bun, glasses, beard } = people[name]
+  const { skin, hair, shirt, trim, bun, Portrait = Head } = people[name]
   return <g transform={right ? 'translate(640 0) scale(-1 1)' : undefined}>
     <g className={active ? 'working' : 'waiting'}>
       <path fill="#141d3a" stroke="#566394" strokeWidth="3" d="M68 264 49 164Q47 151 61 150H92L127 256Z" />
@@ -19,27 +67,7 @@ function Developer({ name, right, active }) {
       <path fill={trim} d="M73 182Q113 163 116 204L123 229H158V250H70Z" />
       <path d="M90 151Q112 174 130 152" fill="none" stroke={trim} strokeWidth="5" />
       <g className="actor-head">
-        <ellipse cx="107" cy="100" rx="38" ry="40" fill={hair}/>
-        {bun && <circle cx="80" cy="63" r="23" fill={hair}/>}
-        {curls && [[78,85],[92,70],[114,65],[135,72],[145,85],[76,104],[87,119]].map(([cx,cy]) =>
-          <circle key={cx} cx={cx} cy={cy} r="15" fill={hair}/>)}
-        <path fill={skin} d="M97 85Q125 72 142 92L144 105L152 116Q154 119 145 120L142 133Q139 145 119 141Q97 137 94 119Z"/>
-        <path fill={hair} d="M85 111 81 89Q118 57 150 85Q139 101 108 90L100 115Z"/>
-        <circle cx="96" cy="115" r="9" fill={skin}/>
-        <path d="M92 115q3-5 7 1" stroke="#682b39" fill="none" strokeWidth="2" strokeLinecap="round"/>
-        {beard && <path fill={hair} d="M101 115Q112 135 127 125L144 123Q148 151 122 144Q104 141 101 115Z"/>}
-        <path d="M124 100q6-3 11 1" stroke={hair} strokeWidth="3" fill="none" strokeLinecap="round"/>
-        <ellipse className="blink" cx="132" cy="109" rx="2.7" ry="4" fill="#22162f"/>
-        <path d="M131 126q4 5 10 1" stroke={beard ? skin : '#713443'} strokeWidth="2.4" strokeLinecap="round" fill="none"/>
-        {glasses && <g fill="none" stroke="#101c39" strokeWidth="3">
-          <rect x="120" y="102" width="23" height="17" rx="6"/>
-          <path d="M120 106 101 104M143 106h5"/>
-        </g>}
-        {!glasses && <g>
-          <path d="M84 112C65 59 127 45 143 79" fill="none" stroke={trim} strokeWidth="7"/>
-          <rect x="80" y="99" width="21" height="32" rx="10" fill={shirt} stroke={trim} strokeWidth="4"/>
-          <rect x="83" y="106" width="6" height="17" rx="3" fill="#fff" opacity=".55"/>
-        </g>}
+        <Portrait {...people[name]} />
       </g>
       <path d="M136 177 156 213 184 222" fill="none" stroke={trim} strokeWidth="19" strokeLinecap="round"/>
       <g className="far-hand">

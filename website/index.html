@@ -50,23 +50,33 @@
     <div class="team-stories">
       <article id="oss">
         <div class="brief">
-        <span>Public GitHub repo</span>
-        <h3>One maintainer, three agents</h3>
-        <p>Imagine Maya maintains <a href="https://github.com/jbaruch/agentic-unifi">Agentic UniFi</a>. Leo uses Claude Code, Codex and Cursor. He wants the same network skills in all three.</p>
-        <pre><code>acr install jbaruch/agentic-unifi</code></pre>
-        <p>Maya shares one command in the README. Leo gets four skills with their helper scripts and references in each agent’s native directory.</p>
-        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Create your first plugin ↗</a>
+          <div class="case-heading">
+            <img src="./vik.webp" width="96" height="96" alt="Vik">
+            <div>
+              <span>Public GitHub example</span>
+              <h3>One maintainer, three agents</h3>
+            </div>
+          </div>
+          <p>Imagine Vik wants the same <a href="https://github.com/jbaruch/agentic-unifi">Agentic UniFi</a> skills in Claude Code, Codex and Cursor. Maya, the maintainer in this example, shares one command in the README.</p>
+          <pre><code>acr install jbaruch/agentic-unifi</code></pre>
+          <p>Vik runs it once. Each agent gets four skills, their helper scripts and reference files in its own directory.</p>
+          <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Create your first plugin ↗</a>
         </div>
         <div id="oss-scene" class="movie" role="group" aria-label="Open source walkthrough"></div>
       </article>
       <article id="enterprise">
         <div class="brief">
-        <span>Private GitHub example</span>
-        <h3>Roll out an internal standard</h3>
-        <p>Nora maintains a private review plugin. Kai’s team wants to test the new hook before adopting it. They use their existing GitHub access and review new releases together.</p>
-        <pre><code>acr install acme/review-policy --freshness outdated</code></pre>
-        <p>Kai’s project tracks the latest release with update notices. He commits <code>agents.yaml</code> and the reviewed lock so new teammates get the same version with <code>acr install</code>.</p>
-        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Manage versions and access ↗</a>
+          <div class="case-heading">
+            <img src="./serge.webp" width="96" height="96" alt="Serge">
+            <div>
+              <span>Private GitHub example</span>
+              <h3>Roll out an internal standard</h3>
+            </div>
+          </div>
+          <p>Serge’s team wants to test a new hook in Nora’s private review plugin before adopting it. They use their existing GitHub access to review the release together.</p>
+          <pre><code>acr install acme/review-policy --freshness outdated</code></pre>
+          <p>Serge gets update notices. Once the team approves a release, he commits <code>agents.yaml</code> and the lockfile so new teammates get the same version with <code>acr install</code>.</p>
+          <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Manage versions and access ↗</a>
         </div>
         <div id="enterprise-scene" class="movie" role="group" aria-label="Enterprise walkthrough"></div>
       </article>

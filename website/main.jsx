@@ -213,13 +213,13 @@ const community = [
     label: 'Install', actor: 1, action: 'installing the public plugin',
     command: 'acr install jbaruch/agentic-unifi',
     outcome: '4 skills per agent · Claude Code, Codex and Cursor',
-    caption: 'Leo reviews the plugin and installs it for his three agents. The scripts and reference files come with it.',
+    caption: 'Vik reviews the plugin and installs it for his three agents. The scripts and reference files come with it.',
   },
   {
     label: 'Check', actor: 1, action: 'checking the installed files',
     command: 'acr check',
     outcome: 'All three agents have the expected files.',
-    caption: 'Leo checks for drift against the lock. He can inspect the files without connecting to a network controller.',
+    caption: 'Vik checks for drift against the lock. He can inspect the files without connecting to a network controller.',
     local: true,
   },
 ]
@@ -235,13 +235,13 @@ const company = [
     label: 'Inspect', actor: 1, action: 'checking for new releases',
     command: 'acr outdated',
     outcome: 'v1.2.0 installed · v1.3.0 available',
-    caption: 'Kai checks for updates. His files stay on v1.2.0 while the team reviews the new hook on GitHub.',
+    caption: 'Serge checks for updates. His files stay on v1.2.0 while the team reviews the new hook on GitHub.',
   },
   {
     label: 'Update', actor: 1, action: 'updating the approved plugin',
     command: 'acr update acme/review-policy',
     outcome: 'Review rules and hook updated to v1.3.0.',
-    caption: 'After approval, Kai updates this dependency, commits the lock and restarts the agent to load the new hook.',
+    caption: 'After approval, Serge updates this dependency, commits the lock and restarts the agent to load the new hook.',
   },
 ]
 
@@ -271,9 +271,9 @@ function Walkthrough({ id, names, roles, steps, privateRepo }) {
 }
 
 createRoot(document.querySelector('#oss-scene')).render(
-  <Walkthrough id="oss-scene" steps={community} names={['Maya', 'Leo']} roles={['Maintainer', 'Developer']} />
+  <Walkthrough id="oss-scene" steps={community} names={['Maya', 'Vik']} roles={['Maintainer', 'Developer']} />
 )
 createRoot(document.querySelector('#enterprise-scene')).render(
-  <Walkthrough id="enterprise-scene" steps={company} names={['Nora', 'Kai']} roles={['Platform engineer', 'Service owner']} privateRepo />
+  <Walkthrough id="enterprise-scene" steps={company} names={['Nora', 'Serge']} roles={['Platform engineer', 'Service owner']} privateRepo />
 )
 createRoot(document.getElementById('team-tabs')).render(<AudienceTabs />)

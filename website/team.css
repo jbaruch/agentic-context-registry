@@ -43,6 +43,9 @@
   grid-area: 1 / 1;
 }
 .team-stories .brief { min-width: 0 }
+.case-heading { display: flex; align-items: center; gap: 18px }
+.case-heading img { flex: none; width: clamp(72px, 19vw, 96px); height: auto; border-radius: 50% }
+.case-heading span { display: block }
 .team-stories h3 { font-size: clamp(28px, 2.6vw, 38px); line-height: 1.15 }
 .team-stories pre { margin-top: 20px }
 #oss .brief span, .pitch li a:hover { color: var(--mint) }

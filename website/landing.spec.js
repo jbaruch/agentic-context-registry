@@ -86,18 +86,22 @@ test('visitors can distinguish shipped checks from upcoming features', async ({ 
 for (const [area, steps] of [
   ['oss', [
     ['Maya', 'acr publish', 'available on GitHub'],
-    ['Leo', 'acr install jbaruch/agentic-unifi', '4 skills per agent'],
-    ['Leo', 'acr check', 'expected files'],
+    ['Vik', 'acr install jbaruch/agentic-unifi', '4 skills per agent'],
+    ['Vik', 'acr check', 'expected files'],
   ]],
   ['enterprise', [
     ['Nora', 'acr publish', 'Private release'],
-    ['Kai', 'acr outdated', 'v1.2.0 installed'],
-    ['Kai', 'acr update acme/review-policy', 'updated to v1.3.0'],
+    ['Serge', 'acr outdated', 'v1.2.0 installed'],
+    ['Serge', 'acr update acme/review-policy', 'updated to v1.3.0'],
   ]],
 ]) {
   test(area + ' walkthrough keeps the person, command and result together', async ({ page }) => {
     await page.goto('/#' + area)
     const film = page.locator('#' + area + '-scene')
+    await expect(page.locator('#' + area + ' .brief')).toContainText(steps[1][0])
+    const portrait = page.getByRole('img', { name: steps[1][0], exact: true })
+    await expect(portrait).toBeVisible()
+    await expect.poll(() => portrait.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
     await film.scrollIntoViewIfNeeded()
     await film.getByRole('button', { name: 'Pause' }).click()
     const animations = film.locator('.flow')
@@ -107,6 +111,9 @@ for (const [area, steps] of [
     await film.getByRole('button', { name: 'Play', exact: true }).click()
     for (const [person, command, result] of steps) {
       await expect(film.getByRole('img')).toHaveAccessibleName(new RegExp('^' + person))
+      await expect(film.getByText(person, { exact: true })).toBeVisible()
+      await expect(film.locator('.who')).toContainText(person)
+      await expect(film.locator('.flow p')).toContainText(person)
       await expect(film.locator('code')).toHaveText(command)
       await animations.evaluate(node => {
         for (const animation of node.getAnimations({ subtree: true })) animation.currentTime = 4200
