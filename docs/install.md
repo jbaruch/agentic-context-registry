@@ -25,7 +25,7 @@ When a newer release exists, an `acr` command run on a terminal prints one line 
 
 ## Windows installation
 
-These options are for native Windows x64 (AMD64). In WSL, use the Linux build for your architecture.
+These options are experimental on native Windows x64 (AMD64). Please try them and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new). In WSL, use the Linux build for your architecture.
 
 If you already have Scoop installed, run these commands in PowerShell to add the [ACR bucket](https://github.com/jbaruch/scoop-acr) and install `acr`:
 

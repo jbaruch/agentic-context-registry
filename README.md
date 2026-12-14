@@ -10,7 +10,7 @@ ACR is a package manager for AI coding agent instructions. It consumes packages 
 brew install jbaruch/agentic-context-registry/acr
 ```
 
-On native Windows x64, see [Windows installation via Scoop or the verified ZIP](docs/install.md#windows-installation).
+On native Windows x64, try the experimental [Scoop or verified ZIP installation](docs/install.md#windows-installation) and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new).
 See [Installing acr](docs/install.md) for verified direct downloads and `go install`.
 
 ## Try it

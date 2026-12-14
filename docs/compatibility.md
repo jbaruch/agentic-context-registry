@@ -39,4 +39,4 @@ A command, flag, code, JSON field or format feature is announced as deprecated i
 - CI and its platform matrix: [`checks.yml`](../.github/workflows/checks.yml).
 - Distribution channels and native Windows limits: [install](install.md).
 
-**Decision needed** ([#14](https://github.com/jbaruch/agentic-context-registry/issues/14)): is native Windows supported for 1.0, or explicitly out of scope? Until decided, nothing here promises Windows behavior.
+The 1.0 compatibility contract covers macOS and Linux, including WSL as Linux. Native Windows (the documented Codex-on-NTFS subset, the Windows ZIP and Scoop) is experimental and outside this contract. It may change in any release. Please try it and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new) (see [#14](https://github.com/jbaruch/agentic-context-registry/issues/14)).
