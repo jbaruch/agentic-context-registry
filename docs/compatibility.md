@@ -9,7 +9,7 @@ After 1.0, a breaking change to any of these needs a major release:
 - CLI commands, flags and positional arguments listed in the [CLI reference](cli.md).
 - Exit codes, with their meanings in the [CLI exit-code table](cli.md#exit-codes) and the [troubleshooting](troubleshooting.md) lookup.
 - Refusal and notice codes (`RefusalCodes` and `NoticeCodes` in `internal/cli/codes.go`). Adding a code is minor. Renaming or removing one is major.
-- `--json` output: field names, types and meaning. Success output goes to stdout. The error envelope and diagnostics go to stderr. `command` is optional, and `error.message` wording is not covered.
+- `--json` output: field names, types and meaning. Success output goes to stdout, and so does the result envelope of `acr freshness run --json` even when `ok` is false (exit 4 on a preservation conflict). Error envelopes and diagnostics go to stderr. `command` is optional, and `error.message` wording is not covered.
 - File formats: `agents.yaml`, `.agents/registry.lock` and `agent-plugin.yaml`, with their [schemas](../schemas/) and the [package manifest contract](package-manifest.md).
 
 Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md).
