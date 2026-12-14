@@ -22,18 +22,16 @@
 #team-tabs [data-glass-traveling] button { color: var(--muted) }
 #team-tabs :focus-visible { outline: 2px solid var(--mint); outline-offset: 3px }
 .team-stories { display: grid; grid-template-columns: minmax(0, 1fr) }
-/* Keep both scenes mounted so tab changes preserve playback position. */
+/* Show one story while the scripts load, and keep the other paused after mount. */
+#team-tabs:has(> a) + .team-stories:not(:has(#enterprise:target, #enterprise-scene:target)) #enterprise,
+#team-tabs:has(> a) + .team-stories:has(#enterprise:target, #enterprise-scene:target) #oss,
 #team-tabs:has(#oss-tab[aria-selected=true]) + .team-stories #enterprise,
 #team-tabs:has(#enterprise-tab[aria-selected=true]) + .team-stories #oss {
   visibility: hidden;
   & .flow * { animation-play-state: paused !important }
 }
-@media (scripting: none) {
-  .team-stories:not(:has(#enterprise:target)) #enterprise,
-  .team-stories:has(#enterprise:target) #oss { display: none }
-  #share:has(#enterprise:target) a[href="#enterprise"],
-  #share:not(:has(#enterprise:target)) a[href="#oss"] { background: #4434cc; color: white }
-}
+#share:has(#enterprise:target, #enterprise-scene:target) a[href="#enterprise"],
+#share:not(:has(#enterprise:target, #enterprise-scene:target)) a[href="#oss"] { background: #4434cc; color: white }
 .team-stories article {
   display: grid;
   grid-template-columns: 2fr 3fr;
@@ -126,7 +124,7 @@
   .movie .flow.paused * { animation-play-state: paused !important }
 }
 @media (max-width: 940px) {
-  .team-stories article { grid-template-columns: 1fr; gap: 24px }
+  .team-stories article { grid-template-columns: 1fr; align-content: start; gap: 24px }
   .movie { width: min(100%, 680px); justify-self: center; grid-row: 1 }
 }
 @media (max-width: 570px) {

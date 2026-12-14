@@ -148,3 +148,12 @@ test('shared scene links select the right audience on a phone', async ({ page })
     await expect(page.locator('#' + id + '-scene')).toBeInViewport({ ratio: 0.8 })
   }
 })
+
+test('a shared audience link keeps the tabs in view on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 850 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/#enterprise')
+  await expect(page.getByRole('tab', { name: 'Enterprise' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tablist')).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('#enterprise-scene')).toBeInViewport({ ratio: 1 })
+})

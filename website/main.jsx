@@ -161,9 +161,7 @@ function AudienceTabs() {
       if (!id) return
       setActive(id)
       // Initial fragment navigation can precede the scene getting its height.
-      if (location.hash === '#' + id + '-scene') {
-        document.getElementById(id + '-scene').scrollIntoView()
-      }
+      document.getElementById(location.hash.slice(1)).scrollIntoView()
     }
     followLink()
     window.addEventListener('hashchange', followLink)
