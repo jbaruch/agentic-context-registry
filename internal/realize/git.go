@@ -3,6 +3,7 @@ package realize
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/url"
@@ -206,7 +207,7 @@ func planGitExclusionEdit(ctx context.Context, project *os.Root, ledger Ledger, 
 	if claim == nil {
 		defer excludeRoot.Close()
 	}
-	snapshot, updated, change, note, err := state.planExcludeRewrite(ctx, excludeRoot, gitExcludeName, excluded, nil)
+	snapshot, updated, change, note, err := state.planExcludeRewrite(ctx, excludeRoot, gitExcludeName, excluded, claim, false)
 	if err != nil {
 		return Ledger{}, nil, nil, err
 	}
@@ -378,6 +379,11 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		var builder strings.Builder
 		builder.Write(begin)
 		builder.WriteByte('\n')
+		if state.layout.linked {
+			builder.WriteString(worktreeOwnerComment)
+			builder.WriteString(base64.RawStdEncoding.EncodeToString([]byte(state.layout.worktreeID + "\x00" + state.layout.prefix)))
+			builder.WriteByte('\n')
+		}
 		for _, target := range targets {
 			builder.WriteString(gitExcludePattern(state.layout.prefix + target))
 			builder.WriteByte('\n')
