@@ -2,7 +2,7 @@
 
 ACR is a package manager for AI coding agent instructions. It consumes packages from GitHub and Agent Skills bundled in public npm packages. Realizing a package writes files in your agents' native formats and leaves your own files alone. The command is `acr`.
 
-**Pre-alpha.** Everything below works today on macOS and Linux. Expect breaking changes before 1.0. See the [compatibility contract](docs/compatibility.md) for what 1.0 will promise.
+**Beta.** Everything below works today on macOS and Linux. No breaking changes are planned before 1.0. See the [compatibility contract](docs/compatibility.md) for what 1.0 will promise.
 
 ## Install
 
