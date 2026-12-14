@@ -325,17 +325,37 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 }
 
 // entryHashes returns every managed hash that identifies a current entry: its
-// exact raw value and, for JSON, its whitespace-compacted value. Another tool
-// that rewrites a shared JSON file, such as Tessl re-indenting
-// .claude/settings.json, changes an entry's whitespace without changing its
-// value. ACR records the compact form, so any layout of an unchanged entry
-// still carries the recorded hash. Every ownership check uses this one matcher.
+// exact raw value and, for JSON, its whitespace-compacted value and its
+// canonical value. Another tool that rewrites a shared JSON file, such as Tessl
+// re-indenting .claude/settings.json, changes an entry's whitespace without
+// changing its value. Another tool may also write <, > and & literally where
+// Cursor's json.Marshal wrote \u003c, \u003e and \u0026, which changes no value.
+// ACR records the Go-marshaled form, so any layout of an unchanged entry still
+// carries the recorded hash. Every ownership check uses this one matcher.
 func entryHashes(format adapter.ConfigFormat, location *configLocation) []string {
 	hashes := []string{structuredEntryHash(format, location.container, location.kind, location.key, location.raw)}
 	if compact, changed := compactJSON(format, location.raw); changed {
 		hashes = append(hashes, structuredEntryHash(format, location.container, location.kind, location.key, compact))
 	}
+	if canonical, changed := canonicalJSON(format, location.raw); changed {
+		hashes = append(hashes, structuredEntryHash(format, location.container, location.kind, location.key, canonical))
+	}
 	return hashes
+}
+
+// canonicalJSON returns raw compacted with <, > and & escaped as \u003c,
+// \u003e and \u0026, the spelling Go's json.Marshal writes into ledgers, and whether
+// that differs from raw. Only JSON has this form here.
+func canonicalJSON(format adapter.ConfigFormat, raw []byte) ([]byte, bool) {
+	if format != adapter.ConfigJSON {
+		return nil, false
+	}
+	var compact, escaped bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return nil, false
+	}
+	json.HTMLEscape(&escaped, compact.Bytes())
+	return escaped.Bytes(), !bytes.Equal(escaped.Bytes(), raw)
 }
 
 func ownedEntryMatches(format adapter.ConfigFormat, location *configLocation, managedHash string) bool {
