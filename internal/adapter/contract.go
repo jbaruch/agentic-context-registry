@@ -109,6 +109,13 @@ type DirectorySnapshot interface {
 	ReadDir(path string) ([]ObservedEntry, error)
 }
 
+// EntrySnapshot optionally checks whether a path exists, including symlink
+// leaves, without reading its contents.
+type EntrySnapshot interface {
+	Snapshot
+	EntryExists(path string) (bool, error)
+}
+
 // LinkSnapshot is the confined extension used when a caller must inventory a
 // link itself without following it.
 type LinkSnapshot interface {
@@ -234,6 +241,12 @@ func (snapshot FSSnapshot) ReadFile(path string) (ObservedFile, error) {
 	return ObservedFile{Path: path, Content: content, Mode: info.Mode(), Hash: hashContent(content)}, nil
 }
 
+// EntryExists implements EntrySnapshot.
+func (snapshot FSSnapshot) EntryExists(filename string) (bool, error) {
+	_, err := fs.Lstat(snapshot.fsys, filename)
+	return entryExists(err)
+}
+
 // ReadDir implements DirectorySnapshot.
 func (snapshot FSSnapshot) ReadDir(directory string) ([]ObservedEntry, error) {
 	entries, err := fs.ReadDir(snapshot.fsys, directory)
@@ -311,6 +324,22 @@ func (snapshot *RootSnapshot) Close() error {
 // rather than silently read past.
 func (snapshot *RootSnapshot) ReadFile(path string) (ObservedFile, error) {
 	return snapshot.readFile(path, openRegularFile)
+}
+
+// EntryExists implements EntrySnapshot without following a symlink leaf.
+func (snapshot *RootSnapshot) EntryExists(filename string) (bool, error) {
+	if err := realize.ValidateParentDirectories(snapshot.root, filename); err != nil {
+		return false, err
+	}
+	_, err := snapshot.root.Lstat(filename)
+	return entryExists(err)
+}
+
+func entryExists(err error) (bool, error) {
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, diagnostic.OpaqueError(err)
 }
 
 // ReadLink returns a leaf symlink target without following it.

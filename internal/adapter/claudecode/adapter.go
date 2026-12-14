@@ -3,7 +3,6 @@ package claudecode
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -38,16 +37,15 @@ func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter
 	}
 	// Claude Code worktree setups symlink settings.local.json. Existence in any
 	// form is evidence; the file is never read, so its type cannot fail detection.
-	if directories, ok := request.Project.(adapter.DirectorySnapshot); ok {
-		entries, err := directories.ReadDir(".claude")
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return adapter.Detection{}, fmt.Errorf("inspect detection evidence %q: %w", ".claude", err)
+	if project, ok := request.Project.(adapter.EntrySnapshot); ok {
+		const localSettings = ".claude/settings.local.json"
+		exists, err := project.EntryExists(localSettings)
+		if err != nil {
+			return adapter.Detection{}, fmt.Errorf("inspect detection evidence %q: %w", localSettings, err)
 		}
-		for _, entry := range entries {
-			if entry.Path == ".claude/settings.local.json" {
-				evidence = append(evidence, entry.Path)
-				sort.Strings(evidence)
-			}
+		if exists {
+			evidence = append(evidence, localSettings)
+			sort.Strings(evidence)
 		}
 	}
 	return adapter.Detection{Detected: len(evidence) != 0, Evidence: evidence}, nil
