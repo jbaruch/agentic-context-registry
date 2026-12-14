@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080c19">
-  <title>Agentic Context Registry · A package manager for coding agents</title>
-  <meta name="description" content="Ship rules, skills, scripts and hooks together. See how ACR updates Claude Code, Codex and Cursor while preserving your local instructions.">
+  <title>Agentic Context Registry · A package manager for coding agent plugins</title>
+  <meta name="description" content="Share coding agent plugins from public or private GitHub repositories. Install skills, rules, scripts and hooks together with one command.">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -19,26 +19,47 @@
           <path d="M2 12 20 2 38 12 20 22Z" fill="#81f3d9"/>
         </svg>acr
       </a>
-      <nav><a href="#package">How it works</a><a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a></nav>
+      <nav><a href="#share">Use cases</a><a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a></nav>
     </header>
     <div id="home" class="wrap">
       <div class="pitch">
         <div class="eyebrow">Agentic Context Registry</div>
-        <h1>Fix it once.<br>Ship it to <em>every agent.</em></h1>
-        <p>ACR is a package manager for coding agents. Your team can install a fix you made locally with one command.</p>
+        <h1>Share your<br>agent setup <em>in one command.</em></h1>
+        <p>ACR is a package manager for coding agent plugins. Bundle skills, rules, scripts and hooks in a versioned release.</p>
         <ul>
-          <li><b>Ship the whole workflow.</b> Version a skill, its rules, helper scripts and hooks together.</li>
-          <li><b>Choose your agent.</b> Get native files and keep your project notes.</li>
-          <li><b>Control updates.</b> Pin a version, spot drift and roll back a bad release.</li>
+          <li><b>Open source.</b> Give users one install command instead of a checklist of files to copy from GitHub.</li>
+          <li><b>Enterprise.</b> Share internal plugins through private GitHub repos. Each team controls its upgrades.</li>
         </ul>
-        <div id="cta"><a href="#try">Try ACR ↓</a></div>
+        <div id="cta"><a href="#try">Install a plugin ↓</a></div>
       </div>
       <div id="demo">
-        <h2>One rule, three files</h2>
-        <p>Without ACR, editing CLAUDE.md leaves AGENTS.md and Cursor’s rules unchanged. With ACR, release your shared rule and run <code>acr update</code> in a project following <code>latest</code>. All three get <code>pnpm test</code>. Your own notes stay in place.</p>
+        <h2>One plugin, three agents</h2>
+        <p>Copying SKILL.md by hand can leave scripts and references behind. Run <code>acr install jbaruch/agentic-unifi</code> to install the complete plugin for the agents you select. Get later releases with <code>acr update</code>.</p>
       </div>
     </div>
   </div>
+  <section id="share" class="wrap">
+    <div class="eyebrow">Public and private distribution</div>
+    <h2>Who are you sharing with?</h2>
+    <div class="audiences">
+      <article>
+        <span>Open source · Public GitHub repo</span>
+        <h3>Give contributors one command</h3>
+        <p>Take <a href="https://github.com/jbaruch/agentic-unifi">Agentic UniFi</a>. Its users run Claude Code, Codex or Cursor. The maintainer publishes one release and puts one command in the README.</p>
+        <pre><code>acr install jbaruch/agentic-unifi</code></pre>
+        <p>Users get the plugin’s four skills with their helper scripts and references. ACR installs them in each selected agent’s native directories. When you ship a fix, users can run <code>acr update</code>.</p>
+        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Create your first plugin ↗</a>
+      </article>
+      <article>
+        <span>Enterprise · Private GitHub example</span>
+        <h3>Roll out an internal standard</h3>
+        <p>Your platform team packages review rules and a hook that checks edits. Developers use their existing GitHub access. Here’s a fictional service team’s version pin.</p>
+        <pre><code>acr install acme/review-policy@v1.3.0</code></pre>
+        <p>Commit <code>agents.yaml</code> so new teammates can run <code>acr install</code> after cloning. Pilot the next release in one repo while other teams stay pinned. No separate registry account required.</p>
+        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Manage versions and access ↗</a>
+      </article>
+    </div>
+  </section>
   <section id="package" class="wrap">
     <div class="eyebrow">Inside a context plugin</div>
     <h2>A docs ticket just triggered a code change.</h2>
@@ -61,12 +82,12 @@
   </section>
   <section class="wrap lifecycle">
     <div class="eyebrow">From one laptop to the whole team</div>
-    <h2>Give instructions a release cycle.</h2>
+    <h2>How to ship your own plugin.</h2>
     <div class="steps">
       <article><span>01 / Author</span><h3>Test the fix</h3>
         <p>Run <code>acr lint</code> to catch malformed skills. Get feedback with <code>acr review --runner claude</code>. Replay the ticket yourself to check that the agent only changes the README.</p></article>
       <article><span>02 / Publish</span><h3>Share a release</h3>
-        <p>Run <code>acr validate</code> before publishing a GitHub Release. Your team can use a private repo. No separate registry account required.</p></article>
+        <p>Check the manifest with <code>acr validate</code>. Tag the matching version, then run <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/publishing.md"><code>acr publish</code></a> from the clean, tagged checkout.</p></article>
       <article><span>03 / Install</span><h3>Onboard in one command</h3>
         <p>Commit <code>agents.yaml</code>. After cloning, teammates run <code>acr install</code> to set up the selected agents. ACR keeps handwritten notes outside its marked blocks.</p></article>
       <article><span>04 / Maintain</span><h3>Control the rollout</h3>
@@ -76,20 +97,18 @@
   </section>
   <section id="try" class="wrap">
     <div class="eyebrow">Try ACR · Pre-alpha</div>
-    <h2>Install the skill behind this page.</h2>
-    <p>This site uses <a href="https://github.com/bilalgursen/liquid-glass">Liquid Glass UI</a>. Give three agents its design skill and reference files in a fresh directory. The skill teaches agents how to use the components. Your app installs the UI separately.</p>
+    <h2>Try Agentic UniFi.</h2>
+    <p>Install a real plugin in an empty folder and inspect the files. You don’t need a UniFi console for this demo. Connecting the plugin to a network is a separate step that requires privileged access.</p>
     <h3>Get the CLI</h3>
     <pre><code>brew install jbaruch/agentic-context-registry/acr</code></pre>
     <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md">Other installation methods ↗</a>
-    <h3>Install the skill and check the files</h3>
+    <h3>Install the plugin</h3>
     <pre><code>mkdir acr-demo &amp;&amp; cd acr-demo &amp;&amp;
-  acr install 'skills-sh:bilalgursen/liquid-glass#liquid-glass@ce60ac1563d41a28db965233eeb793e6608b7774' \
-    --agent claude-code --agent codex --agent cursor \
-    --freshness none --non-interactive &amp;&amp;
+  acr install jbaruch/agentic-unifi &amp;&amp;
   acr check</code></pre>
-    <p>Look for <code>SKILL.md</code> under <code>.claude/skills/</code>, <code>.codex/skills/</code> and <code>.cursor/skills/</code>. The lock records the commit and content hash.</p>
-    <h3>Remove it again</h3>
-    <pre><code>acr uninstall 'skills-sh:bilalgursen/liquid-glass#liquid-glass'</code></pre>
+    <p>Look in the skills directory of each selected agent. <a href="https://github.com/jbaruch/agentic-unifi/blob/v0.1.1/agent-plugin.yaml">Release v0.1.1</a> includes skills for network operations, health checks, upgrades and diagnostics. The unpinned command follows the latest release.</p>
+    <h3>Remove the plugin</h3>
+    <pre><code>acr uninstall jbaruch/agentic-unifi</code></pre>
   </section>
   </main>
   <footer class="wrap">Agentic Context Registry <a href="./liquid-glass-license.txt">Liquid Glass UI · MIT</a></footer>

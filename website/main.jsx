@@ -4,9 +4,9 @@ import { ArrowDown, Check, CircleAlert, Pause, Play, RotateCcw } from 'lucide-re
 import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
 
 const agents = [
-  ['Claude Code', 'CLAUDE.md'],
-  ['Codex', 'AGENTS.md'],
-  ['Cursor', '.cursor/rules/*.mdc'],
+  ['Claude Code', '.claude/skills/', 'Skill only'],
+  ['Codex', '.codex/skills/', 'No scripts'],
+  ['Cursor', '.cursor/skills/', 'Old copy'],
 ]
 const modes = [
   { value: 'manual', label: 'Without ACR' },
@@ -56,37 +56,36 @@ function Demo() {
       )}
     </svg>
     <div className="transport">
-      <GlassTabs className="bg-slate-950/50! [&_[role=radio]]:text-white!" highlightClassName="bg-indigo-500" aria-label="Compare updates" options={modes} value={modes[step].value}
+      <GlassTabs className="bg-slate-950/50! [&_[role=radio]]:text-white!" highlightClassName="bg-indigo-500" aria-label="Compare installation methods" options={modes} value={modes[step].value}
         onValueChange={value => choose(modes.findIndex(mode => mode.value === value))} />
       {button}
     </div>
     <div key={step} className={'flow ' + state}>
       <GlassCard className="source px-2 py-4" tint={0.64}>
-        <div className="caption">{packaged ? 'Team rules · v1.3.0' : 'Manual edit · CLAUDE.md'}</div>
-        <code>{packaged ? '$ acr update' : 'npm test → pnpm test'}</code>
+        <div className="caption">{packaged ? 'Agentic UniFi · v0.1.1' : 'Manual setup · GitHub'}</div>
+        <code>{packaged ? 'acr install jbaruch/agentic-unifi' : 'Copy SKILL.md × 3'}</code>
       </GlassCard>
       <div className="files">
-        {agents.map(([name, path], i) => {
-          const current = packaged || i === 0
-          return <div key={name} className={'file ' + (current ? 'current' : 'stale')}>
+        {agents.map(([name, path, gap]) =>
+          <div key={name} className={'file ' + (packaged ? 'current' : 'stale')}>
             <div><b>{name}</b><code>{path}</code></div>
-            <span>{current ? <Check aria-label="Updated" /> : <CircleAlert aria-label="Stale" />}
-              {current ? 'pnpm test' : 'npm test'}</span>
+            <span>{packaged ? <Check aria-label="Installed" /> : <CircleAlert aria-label="Incomplete" />}
+              {packaged ? '4 skills' : gap}</span>
           </div>
-        })}
+        )}
       </div>
-      <p>{packaged ? 'A project tracking the latest release picks up the new rule for all three agents in one update.' : 'You switched to pnpm. Two agents still have the old command because only CLAUDE.md changed.'}</p>
+      <p>{packaged ? 'Each selected agent gets the same four skills, helper scripts and reference files.' : 'Your teammate copied the instructions. Where are the scripts they call? Who copies the next fix?'}</p>
       {progress}
     </div>
-    <div className="local">AGENTS.md · Preserved note · “Use port 4200 locally.”</div>
+    <div className="local">Next release · Run acr update to refresh unpinned plugins.</div>
   </>
 }
 
 createRoot(document.querySelector('#demo')).render(<Demo />)
 createRoot(document.querySelector('#cta')).render(<>
   <GlassButton asChild size="lg" material="tinted" className="bg-teal-200 text-slate-950"
-    icon={<ArrowDown />}><a href="#try">Try ACR</a></GlassButton>
-  <span>Pre-alpha</span>
+    icon={<ArrowDown />}><a href="#try">Install a plugin</a></GlassButton>
+  <a className="author" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Publish your own ↗</a>
 </>)
 
 const scenes = [
