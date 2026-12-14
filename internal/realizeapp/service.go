@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"reflect"
 	"runtime"
 	"slices"
@@ -377,7 +376,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
-	produced := adapter.Selection{Agents: agentIDs, SharedSkills: state.Project.SharedSkills && ownsShared}
 
 	// A shared-only ledger can be reconciled by the coordinator alone.
 	if len(agentIDs) == 0 {
@@ -529,7 +527,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseGrokOverlap(visible, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
-		if err := refuseCopilotOverlap(root, visible, produced, agentIDs, packages, carried, appliedCarried); err != nil {
+		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -1025,8 +1023,8 @@ func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Inte
 	return nil
 }
 
-// refuseCopilotOverlap protects against mismatched hook ownership and duplicate skill trees.
-func refuseCopilotOverlap(root *os.Root, visible, produced adapter.Selection, selected []string, packages []adapter.Package, retained ...realize.Ledger) error {
+// refuseCopilotOverlap protects against mismatched hook ownership and stale or duplicate skill trees.
+func refuseCopilotOverlap(visible adapter.Selection, selected, configured []string, ownsShared bool, packages []adapter.Package, retained ...realize.Ledger) error {
 	if !slices.Contains(visible.Agents, "copilot") {
 		return nil
 	}
@@ -1039,28 +1037,6 @@ func refuseCopilotOverlap(root *os.Root, visible, produced adapter.Selection, se
 		}
 	}
 	visible.Skills = len(skills) != 0
-	if trees := visible.CopilotSkillTrees(); slices.Contains(selected, "copilot") && visible.Skills && len(trees) != 0 && !slices.Contains(produced.CopilotSkillTrees(), trees[0]) {
-		for _, skill := range skills {
-			name, err := adapter.NativeArtifactName(skill.Source, skill.ArtifactID)
-			if err != nil {
-				return err
-			}
-			filename := path.Join(trees[0], name, "SKILL.md")
-			if !retainsCopilotSkill(retained, filename, skill) {
-				return missingCopilotSkill(filename)
-			}
-			info, err := root.Lstat(filename)
-			if errors.Is(err, os.ErrNotExist) {
-				return missingCopilotSkill(filename)
-			}
-			if err != nil {
-				return fmt.Errorf("inspect retained Copilot skill %q: %w", filename, err)
-			}
-			if !info.Mode().IsRegular() {
-				return missingCopilotSkill(filename)
-			}
-		}
-	}
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
 			if target.Path == copilot.HooksConfig && claudeWritesHooks {
@@ -1075,24 +1051,12 @@ func refuseCopilotOverlap(root *os.Root, visible, produced adapter.Selection, se
 	if visible.Refuses(adapter.ConflictCopilotSkillTrees) {
 		return fmt.Errorf("%w. Copilot loads %s. Keep only one of claude-code and sharedSkills beside copilot", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.CopilotSkillTrees(), " and "))
 	}
-	return nil
-}
-
-func retainsCopilotSkill(retained []realize.Ledger, filename string, skill adapter.UnsupportedCombination) bool {
-	for _, ledger := range retained {
-		for _, target := range ledger.Targets {
-			if target.Path == filename && slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool {
-				return entry.ArtifactKind == realize.ArtifactFile && entry.Source == skill.Source && entry.ArtifactID == skill.ArtifactID
-			}) {
-				return true
-			}
-		}
+	// The coordinator refreshes shared skills only when all configured agents
+	// are selected. A retained skill entry cannot prove its support files are current.
+	if visible.Skills && visible.SharedSkills && !ownsShared {
+		return refuseWithoutHostAgents(selected, configured, "copilot", "Copilot", configured)
 	}
-	return false
-}
-
-func missingCopilotSkill(filename string) error {
-	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent copilot would link package skill %s, which this selection neither realizes nor retains; add the agent that writes it or run without --agent", filename)}
+	return nil
 }
 
 var errNoAgentsSelected = fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)

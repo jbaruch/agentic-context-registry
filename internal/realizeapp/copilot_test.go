@@ -395,7 +395,7 @@ func TestCopilotRefusesRelocatedRuleBesideAliasedHost(t *testing.T) {
 func TestCopilotSubsetRefusesMissingSharedSkillTree(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"copilot", "cursor"}, true)
 	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "copilot")
-	if code != cli.ExitUsage || !strings.Contains(stderr, ".agents/skills") {
+	if code != cli.ExitUsage || !strings.Contains(stderr, "--agent copilot also needs cursor") {
 		t.Fatalf("realize exit %d: %s", code, stderr)
 	}
 	assertCopilotAbsent(t, root, "AGENTS.md", ".agents/skills", ".github/skills")
@@ -415,11 +415,18 @@ func TestCopilotKeepsSingleClaudeHookBindingAcrossCodexSubset(t *testing.T) {
 	}
 }
 
-func TestCopilotSubsetRequiresEachRetainedSkill(t *testing.T) {
+func TestCopilotSubsetRequiresSharedSkillRefresh(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"copilot", "cursor"}, true)
+	loader := app.service.loader.(fixtureLoader)
+	const nativeSkill = ".agents/skills/acr__example__all-agents__guide/"
+	const oldSupport = "original guidance\n"
+	const newSupport = "updated guidance\n"
+	support := filepath.Join(loader.root, "skills", "guide", "support.md")
+	writeFixture(t, support, []byte(oldSupport), 0o644)
 	realizeGrokSubset(t, app, root)
-	realizeGrokSubset(t, app, root, "--agent", "copilot")
-	before := readProjectFile(t, root, "AGENTS.md")
+	if got := string(readProjectFile(t, root, nativeSkill+"support.md")); got != oldSupport {
+		t.Fatalf("initial support file = %q, want %q", got, oldSupport)
+	}
 
 	state, err := dependency.LoadState(root)
 	if err != nil {
@@ -433,26 +440,19 @@ func TestCopilotSubsetRequiresEachRetainedSkill(t *testing.T) {
 	if err := dependency.WriteState(root, state); err != nil {
 		t.Fatal(err)
 	}
-	loader := app.service.loader.(fixtureLoader)
-	loader.manifest.Artifacts.Skills = append(loader.manifest.Artifacts.Skills, manifest.SkillArtifact{ID: "extra", Path: "skills/extra"})
-	writeFixture(t, filepath.Join(loader.root, "skills", "extra", "SKILL.md"), []byte("---\nname: extra\ndescription: Extra\n---\n"), 0o644)
-	writeFixture(t, filepath.Join(loader.root, "rules", "guidance.md"), []byte("# Guidance\n\nSee skills/extra/SKILL.md\n"), 0o644)
-	app.service = NewService(loader)
+	writeFixture(t, support, []byte(newSupport), 0o644)
 
-	const extra = ".agents/skills/acr__example__all-agents__extra/SKILL.md"
-	assertCopilotAbsent(t, root, extra)
 	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "copilot")
-	if code != cli.ExitUsage || !strings.Contains(stderr, extra) {
-		t.Fatalf("realize exit %d: %s", code, stderr)
+	if code != cli.ExitUsage || !strings.Contains(stderr, "--agent copilot also needs cursor") {
+		t.Fatalf("Copilot-only realization exit %d, want usage naming cursor: %s", code, stderr)
 	}
-	if got := readProjectFile(t, root, "AGENTS.md"); string(got) != string(before) {
-		t.Fatalf("refused realization changed AGENTS.md: %s", got)
+	if got := string(readProjectFile(t, root, nativeSkill+"support.md")); got != oldSupport {
+		t.Fatalf("refused realization changed support file to %q", got)
 	}
-	assertCopilotAbsent(t, root, extra)
-	realizeGrokSubset(t, app, root)
-	readProjectFile(t, root, extra)
-	if got := readProjectFile(t, root, "AGENTS.md"); !strings.Contains(string(got), extra) {
-		t.Fatalf("full realization omitted the new skill link: %s", got)
+
+	realizeGrokSubset(t, app, root, "--agent", "copilot", "--agent", "cursor")
+	if got := string(readProjectFile(t, root, nativeSkill+"support.md")); got != newSupport {
+		t.Fatalf("refreshed support file = %q, want %q", got, newSupport)
 	}
 }
 
