@@ -93,7 +93,10 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 func TestDetectAcceptsSymlinkedClaudeLocalSettings(t *testing.T) {
 	t.Parallel()
 
-	root := projectWith(t, map[string]string{".claude/settings.json": "{}\n", "elsewhere.json": "{}\n"})
+	root := projectWith(t, map[string]string{"elsewhere.json": "{}\n"})
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink("../elsewhere.json", filepath.Join(root, ".claude", "settings.local.json")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
