@@ -52,7 +52,6 @@ const (
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
 	ConflictGrokRuleHost      ConflictKind = "grok_rule_host"
-	ConflictCopilotHooks      ConflictKind = "copilot_hooks"
 	ConflictCopilotSkillTrees ConflictKind = "copilot_skill_trees"
 	ConflictCopilotRuleHost   ConflictKind = "copilot_rule_host"
 )
@@ -150,9 +149,6 @@ func (selection Selection) Conflicts() []SelectionConflict {
 		}
 	}
 	if selection.has("copilot") && selection.has("claude-code") {
-		if selection.Hooks {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCopilotHooks, Agents: []string{"copilot", "claude-code"}})
-		}
 		if selection.Skills && len(selection.CopilotSkillTrees()) > 1 {
 			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCopilotSkillTrees, Agents: []string{"copilot", "claude-code"}})
 		}

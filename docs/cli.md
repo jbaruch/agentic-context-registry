@@ -401,7 +401,7 @@ On a project with no `agents.yaml`, every agent the project tree shows is pre-se
 
 - `grok` is left out beside `claude-code` or `cursor`, because Grok loads the hook and skill files ACR realizes for those two and realization [refuses that combination](adapters.md#grok) once a package ships a hook. Where the project tree already shows Grok, an installed `claude-code` or `cursor` is the one left out.
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.
-- `copilot` is left out when the project would expose two package rule hosts, an unreadable rule host, or Claude Code package hooks with arguments Copilot may drop. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
+- `copilot` is left out when the project would expose two package rule hosts, or an unreadable rule host. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
 - `antigravity` is left out when only the machine shows it. Antigravity loads package skills only with `sharedSkills: true`, which a project without `agents.yaml` does not have and setup never writes, and package rules only from a root `AGENTS.md` that Codex or Claude Code realizes.
 - `cursor` is left out beside an `antigravity` and rule host the project tree shows, because Cursor would load the package rules in `AGENTS.md` a second time from `.cursor/rules`.
 

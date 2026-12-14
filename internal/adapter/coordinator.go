@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -94,11 +95,17 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 			return nil, nil, err
 		}
 	}
+	claudeHooks := slices.ContainsFunc(coordinator.adapters, func(candidate Adapter) bool {
+		return candidate.Descriptor().ID == "claude-code"
+	})
 	var skipped []Notice
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
 		switch {
 		case c.AdapterID == "copilot" && c.Kind == ArtifactHook:
+			if claudeHooks {
+				continue
+			}
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for Stop, for the built-in freshness advisory, or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})

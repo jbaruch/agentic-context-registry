@@ -526,7 +526,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseGrokOverlap(visible, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
-		if err := refuseCopilotOverlap(visible, packages, carried, appliedCarried); err != nil {
+		if err := refuseCopilotOverlap(visible, agentIDs, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -548,6 +548,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					grokHookLayout = true
 				}
 			case copilot.Adapter:
+				if slices.Contains(agentIDs, "claude-code") {
+					continue
+				}
 				if !slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
 					continue
 				}
@@ -1009,34 +1012,37 @@ func refuseRetainedCopilotRules(intents []realize.Intent, carried realize.Ledger
 	return nil
 }
 
-// refuseCopilotOverlap prevents Copilot from importing Claude package handlers
-// whose arguments the CLI drops, including handlers kept by a subset.
-func refuseCopilotOverlap(visible adapter.Selection, packages []adapter.Package, retained ...realize.Ledger) error {
+// refuseCopilotOverlap protects against mismatched hook ownership and duplicate skill trees.
+func refuseCopilotOverlap(visible adapter.Selection, selected []string, packages []adapter.Package, retained ...realize.Ledger) error {
 	if !slices.Contains(visible.Agents, "copilot") {
 		return nil
 	}
-	var hooks, skills []adapter.UnsupportedCombination
+	var skills []adapter.UnsupportedCombination
+	claudeWritesHooks := slices.Contains(selected, "claude-code") && slices.ContainsFunc(packages, func(pkg adapter.Package) bool {
+		return len(pkg.Manifest.Artifacts.Hooks) != 0
+	})
 	for _, pkg := range packages {
-		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			hooks = append(hooks, adapter.UnsupportedCombination{AdapterID: "copilot", Source: pkg.Source, ArtifactID: hook.ID, Kind: adapter.ArtifactHook, Event: hook.Event})
-		}
 		for _, skill := range pkg.Manifest.Artifacts.Skills {
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "copilot", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
-	visible.Hooks, visible.Skills = len(hooks) != 0, len(skills) != 0
-	if visible.Refuses(adapter.ConflictCopilotHooks) {
-		return fmt.Errorf("%w. Copilot also runs Claude Code package hooks but drops their command arguments. Remove copilot or claude-code from agents.yaml, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
-	}
+	visible.Skills = len(skills) != 0
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
+			if target.Path == copilot.HooksConfig && claudeWritesHooks {
+				for _, entry := range target.Entries {
+					if entry.Adapter == "copilot" && entry.ArtifactKind == realize.ArtifactStructuredEntry {
+						return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: "this --agent selection keeps Copilot package hooks and would add Claude Code hooks that Copilot also loads. Add --agent copilot or run without --agent"}
+					}
+				}
+			}
 			if target.Path != ".claude/settings.json" {
 				continue
 			}
 			for _, entry := range target.Entries {
 				if entry.Adapter == "claude-code" && entry.ArtifactKind == realize.ArtifactStructuredEntry && !adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
 					combination := adapter.UnsupportedCombination{AdapterID: "copilot", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
-					return fmt.Errorf("%w. The --agent selection retains Claude Code package hook %q, which Copilot can run without its arguments. Remove claude-code from agents.yaml and run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID)
+					return fmt.Errorf("%w. The --agent selection retains Claude Code package hook %q, which Copilot also loads. Include both adapters to share hooks, or run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID)
 				}
 			}
 		}

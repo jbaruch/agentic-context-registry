@@ -235,8 +235,6 @@ func explain(conflict adapter.SelectionConflict) explanation {
 		}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
-	case adapter.ConflictCopilotHooks:
-		return explanation{reason: "Copilot CLI drops arguments from ACR's Claude Code hook handlers", label: "copilot conflicts with claude-code package hooks"}
 	case adapter.ConflictCopilotSkillTrees:
 		return explanation{reason: "copilot would discover both .claude/skills and .agents/skills", label: "copilot sees two package skill trees"}
 	case adapter.ConflictGrokRuleHost:

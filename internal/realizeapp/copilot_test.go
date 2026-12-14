@@ -93,15 +93,35 @@ func TestCopilotRefusesTwoSkillTrees(t *testing.T) {
 	assertCopilotAbsent(t, root, ".claude/skills", ".agents/skills")
 }
 
-func TestCopilotRefusesClaudePackageHooks(t *testing.T) {
+func TestCopilotReusesClaudePackageHooks(t *testing.T) {
 	for _, args := range [][]string{nil, {"--agent", "claude-code"}} {
 		root, app := copilotHookFixture(t, []string{"claude-code", "copilot"})
+		initRepository(t, root)
 		stdout, stderr, code := runCLI(t, app, append([]string{"realize", "--project", root, "--json"}, args...)...)
-		if code != cli.ExitConflict || !strings.Contains(stderr, "unsupported_adapter_capability") || !strings.Contains(stderr, "drops their command arguments") {
+		if code != cli.ExitSuccess || strings.Contains(stdout+stderr, adapter.CodeHookSkipped) {
 			t.Fatalf("realize %v exit %d: %s %s", args, code, stdout, stderr)
 		}
-		assertCopilotAbsent(t, root, ".claude/settings.json", copilot.HooksConfig)
+		settings := readProjectFile(t, root, ".claude/settings.json")
+		if !strings.Contains(string(settings), "'literal $arg'") {
+			t.Fatalf("Claude hook is missing its literal argument: %s", settings)
+		}
+		assertCopilotAbsent(t, root, ".github/hooks")
 	}
+}
+
+func TestClaudeSubsetRefusesRetainedCopilotHooks(t *testing.T) {
+	root, app := copilotHookFixture(t, []string{"copilot"})
+	if output, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	realizeGrokSubset(t, app, root)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code", "--json")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "keeps Copilot package hooks") {
+		t.Fatalf("realize exit %d: %s", code, stderr)
+	}
+	assertCopilotAbsent(t, root, ".claude/settings.json")
+	realizeGrokSubset(t, app, root, "--agent", "claude-code", "--agent", "copilot")
+	assertCopilotAbsent(t, root, copilot.HooksConfig)
 }
 
 func TestCopilotRefusesRetainedClaudeHook(t *testing.T) {
@@ -302,6 +322,7 @@ func TestCopilotSkipsHooksOutsideGitRoot(t *testing.T) {
 func copilotHookFixture(t *testing.T, agents []string) (string, *Application) {
 	t.Helper()
 	root, pkg, state, value := realizationFixture(t)
+	value.Artifacts.Rules = nil
 	script := "#!/bin/bash\nset -euo pipefail\n" +
 		"if [ \"$#\" -ne 1 ] || [ \"$1\" != 'literal $arg' ]; then exit 1; fi\n" +
 		"python3 -c 'import json, sys; data = json.load(sys.stdin); assert data[\"session_id\"] == \"session\" and data[\"hook_event_name\"] == \"PreToolUse\" and data[\"tool_use_id\"] == \"call\" and data[\"transcript_path\"] is None and data[\"tool_input\"] == {\"command\": \"echo ok\"}'\n" +
