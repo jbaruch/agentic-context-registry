@@ -45,9 +45,9 @@ $ acr version --json
 
 Scoop is a temporary package-manager option until installation from the default WinGet catalog is verified. To install without Scoop, follow the [verified portable ZIP instructions](#native-windows-amd64).
 
-## Direct download (supported, not recommended)
+## Direct download
 
-The release archive is verifiable and works without Homebrew, but this supported path has no upgrade path. Each new release requires downloading and verifying the archive again by hand; Homebrew moves an installed copy forward with `brew upgrade`. The [release notice](cli.md#release-notice) still appears for a directly downloaded binary, pointing at the releases page and this document, but the upgrade itself is manual: download and verify the new archive exactly as below.
+On macOS and Linux, direct download is supported. The release archive is verifiable and works without Homebrew. Each new release requires downloading and verifying the archive again by hand; Homebrew moves an installed copy forward with `brew upgrade`. The [release notice](cli.md#release-notice) still appears for a directly downloaded binary, pointing at the releases page and this document, but the upgrade itself is manual: download and verify the new archive exactly as below.
 
 Choose the archive for the current machine.
 
@@ -121,6 +121,8 @@ $ ./acr version --json
 ```
 
 ### Native Windows AMD64
+
+The native Windows ZIP is [experimental](compatibility.md#platform-support).
 
 When a stable release includes the Windows ZIP, download it, its matching SBOM, and the two verification files listed above from that same release. In PowerShell, change to the download directory and set the archive filename.
 
