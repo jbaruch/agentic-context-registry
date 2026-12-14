@@ -70,6 +70,7 @@ func TestInvalidTileSkillPathsKeepExistingError(t *testing.T) {
 		{name: "tile escape", declaration: "../SKILL.md", invalid: "..", tile: true},
 		{name: "tile absolute", declaration: "/SKILL.md", invalid: "/", tile: true},
 		{name: "plugin whitespace", declaration: " "},
+		{name: "plugin backslash", declaration: "bad\\path/.."},
 		{name: "plugin escape", declaration: "../SKILL.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,10 +85,8 @@ func TestInvalidTileSkillPathsKeepExistingError(t *testing.T) {
 			} else {
 				writePluginJSON(t, root, identity, map[string]any{"skills": []string{tc.declaration}})
 			}
-			if !tc.tile {
-				// An invalid declaration must not fall back to the real root skill.
-				writeFile(t, root, pluginPath(identity, "SKILL.md"), []byte("# Review\n"), 0o644)
-			}
+			// An invalid declaration must not fall back to the real root skill.
+			writeFile(t, root, pluginPath(identity, "SKILL.md"), []byte("# Review\n"), 0o644)
 			_, err := Inventory(openSnapshot(t, root))
 			if err == nil {
 				t.Fatal("inventory accepted an invalid declaration")

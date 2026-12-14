@@ -87,11 +87,11 @@ func TestTesslDirectoryDepthRecovery(t *testing.T) {
 
 func TestMigrateFallbackEscapesCompleteGuidance(t *testing.T) {
 	guidance := strings.Repeat("check the published package; ", 700) + "then rerun migration"
-	cause := errors.New("refused\n\x1b\u202e")
+	cause := errors.New("refused\n\x1b\u202e\U000e0001")
 	err := fmt.Errorf("verify package: %w; %s", cause, guidance)
 	got := migrateCLIError(err)
 	var cliErr *cli.Error
-	want := `verify package: refused\u000a\u001b\u202e; ` + guidance
+	want := `verify package: refused\u000a\u001b\u202e\U000e0001; ` + guidance
 	if !errors.As(got, &cliErr) || cliErr.Message != want || !errors.Is(got, cause) {
 		t.Fatalf("fallback lost guidance or cause: %.200q", got)
 	}
