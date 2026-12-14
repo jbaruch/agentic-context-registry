@@ -15,7 +15,8 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 	for _, scenario := range []string{
 		"remove", "reuse", "prunable", "pending fence", "sibling branch", "registration reappears",
 		"foreign repository", "unknown repository", "unverified slot", "marker mismatch", "pending journal",
-		"invalid owner identity", "malformed owner prefix", "pattern outside scope", "invalid commondir", "missing backlink",
+		"invalid owner identity", "leading-zero inode", "malformed owner prefix", "pattern outside scope",
+		"invalid commondir", "missing backlink",
 		"same common override", "different common override",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -179,19 +180,28 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				writeFile(t, repo, gitExcludePath, strings.Replace(before, line, liveOwner, 1))
 				git("worktree", "remove", "--force", worktree)
 				git("worktree", "remove", "--force", live)
-			case "invalid owner identity":
+			case "invalid owner identity", "leading-zero inode":
 				line := gcTestOwnerLine(t, before, stalePattern)
 				id, scope, ok := strings.Cut(string(gcTestDecodeOwner(t, line)), "\x00")
 				if !ok || !strings.Contains(id, ":") {
 					t.Fatal("owner record lacks a registration identity")
 				}
-				invalidID := id[:strings.LastIndexByte(id, ':')+1] + "invalid-timestamp"
+				stampStart := strings.LastIndexByte(id, ':') + 1
+				invalidID := id[:stampStart] + "invalid-timestamp"
+				if scenario == "leading-zero inode" {
+					inodeStart := strings.LastIndexByte(id[:stampStart-1], ':') + 1
+					invalidID = id[:inodeStart] + "0" + id[inodeStart:]
+				}
 				begin, end := ownedExcludeMarkers(id, "")
 				newBegin, newEnd := ownedExcludeMarkers(invalidID, "")
 				replacement := worktreeOwnerComment + base64.RawStdEncoding.EncodeToString([]byte(invalidID+"\x00"+scope))
 				malformed := strings.NewReplacer(string(begin), string(newBegin), string(end), string(newEnd), line, replacement).Replace(before)
 				writeFile(t, repo, gitExcludePath, malformed)
-				git("worktree", "remove", "--force", worktree)
+				if scenario == "invalid owner identity" {
+					git("worktree", "remove", "--force", worktree)
+				} else {
+					before = malformed
+				}
 			case "malformed owner prefix":
 				line := gcTestOwnerLine(t, before, stalePattern)
 				id, scope, ok := strings.Cut(string(gcTestDecodeOwner(t, line)), "\x00")
@@ -279,11 +289,12 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := readFile(t, repo, gitExcludePath)
-			if scenario == "malformed owner prefix" && !strings.HasPrefix(got, before) {
+			if (scenario == "malformed owner prefix" || scenario == "leading-zero inode") && !strings.HasPrefix(got, before) {
 				t.Fatalf("collection changed the malformed owner's block: %q", got)
 			}
 			keepStale := scenario == "marker mismatch" || scenario == "unknown repository" || scenario == "unverified slot" ||
-				scenario == "invalid owner identity" || scenario == "malformed owner prefix" || scenario == "pattern outside scope" ||
+				scenario == "invalid owner identity" || scenario == "leading-zero inode" || scenario == "malformed owner prefix" ||
+				scenario == "pattern outside scope" ||
 				scenario == "invalid commondir" || scenario == "missing backlink"
 			if strings.Contains(got, stalePattern+"\n") != keepStale ||
 				strings.Contains(got, "/live.md\n") != (scenario != "marker mismatch") ||

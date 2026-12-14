@@ -183,11 +183,15 @@ func linkedRegistrationName(id string) (string, bool) {
 	name = strings.Join(parts[:suffix], ":")
 	device, inode, stamp := parts[suffix], parts[suffix+1], parts[suffix+2]
 	// Git worktree identities retain the native signed device spelling on Unix.
-	_, deviceErr := strconv.ParseUint(device, 10, 64)
+	deviceNumber, deviceErr := strconv.ParseUint(device, 10, 64)
+	validDevice := deviceErr == nil && strconv.FormatUint(deviceNumber, 10) == device
 	if strings.HasPrefix(device, "-") {
-		_, deviceErr = strconv.ParseInt(device, 10, 64)
+		signedDevice, err := strconv.ParseInt(device, 10, 64)
+		validDevice = err == nil && strconv.FormatInt(signedDevice, 10) == device
 	}
 	inodeNumber, inodeErr := strconv.ParseUint(inode, 10, 64)
-	_, stampErr := strconv.ParseInt(stamp, 10, 64)
-	return name, deviceErr == nil && inodeErr == nil && inodeNumber != 0 && stampErr == nil && fenceBasename(name)
+	stampNumber, stampErr := strconv.ParseInt(stamp, 10, 64)
+	return name, validDevice &&
+		inodeErr == nil && inodeNumber != 0 && strconv.FormatUint(inodeNumber, 10) == inode &&
+		stampErr == nil && strconv.FormatInt(stampNumber, 10) == stamp && fenceBasename(name)
 }
