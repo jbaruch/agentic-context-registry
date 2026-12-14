@@ -26,7 +26,7 @@ nav a:hover, .more:hover, footer a:hover { color: var(--mint); text-decoration: 
     linear-gradient(#0e162d, #080c19);
 }
 #home { display: grid; grid-template-columns: 1fr 1fr; gap: 7%; align-items: center; padding: 26px 0 56px }
-.eyebrow, .caption, .case-heading span, .formats span, .local, dt { font: 600 12px/1.5 ui-monospace, monospace }
+.eyebrow, .caption, .case-heading span, .local, dt { font: 600 12px/1.5 ui-monospace, monospace }
 .eyebrow, .caption, .case-heading span { text-transform: uppercase; letter-spacing: .1em; color: var(--mint) }
 h1, h2, h3 { font-weight: 650; text-wrap: balance }
 h1 { margin: 20px 0 28px; font-size: clamp(42px, 4.55vw, 63px); letter-spacing: -.049em; line-height: 1.02 }
@@ -92,13 +92,13 @@ h2 { font-size: clamp(36px, 4vw, 58px); line-height: 1.08; letter-spacing: -.055
 .case .more { margin-top: 0 }
 dl { margin-top: 18px }
 dl > div { display: grid; grid-template-columns: 5.5em 1fr; padding: 13px 0; border-bottom: 1px solid var(--edge) }
-dl > div:first-child { padding-top: 0 }
+#package dl > div:first-child { padding-top: 0 }
 dt { color: var(--mint); font-size: 15px }
 dd b { color: white; font-weight: 550 }
 .more, #try p a { color: var(--mint); text-underline-offset: 4px }
 .more { display: inline-block; margin-top: 22px }
 #try p a { text-decoration: underline }
-.case-heading span, .formats span { color: #adbbff }
+.case-heading span { color: #adbbff }
 h3 { font-size: 22px; letter-spacing: -.035em; margin-top: 8px }
 #try { max-width: 950px }
 #try h3 { margin-top: 22px }
@@ -164,31 +164,21 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
   .pitch ul { font-size: 15px; margin-top: 16px }
   #cta { margin-top: 20px }
 }
-.audiences { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7% }
-.audiences h3 { font-size: clamp(24px, 2.3vw, 32px) }
-.hook-example { margin-block: 18px }
-details p b { color: #f6f8ff }
-.hook-example h3 { font-size: 19px }
-.hook-example pre { user-select: text }
-.formats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4% }
-.formats article { border-top: 1px solid var(--edge); padding-top: 18px; scroll-margin-top: 18px }
-.formats span { font-size: 15px }
-.formats h3 { margin-top: 2px; font-size: 26px }
-.formats h3 a::after { content: " ↗" / ""; font-size: .72em; color: var(--muted) }
-.formats p { margin-top: 8px }
-.formats p a, details a, .author:hover, .formats h3 a:hover { text-decoration: underline; text-underline-offset: 4px }
+#agent-plugins, #hook-example, #apm { scroll-margin-top: 28px }
+.formats > div { grid-template-columns: max(22%, 180px) 1fr; padding-block: 16px; border-top: 1px solid var(--edge); border-bottom: 0 }
+.formats dt { color: #f6f8ff; font: 600 18px/1.45 system-ui, sans-serif }
+.formats dt code { display: block; font-size: 14px; font-weight: 400; color: #adbbff }
+.formats dd { max-width: 80ch }
+.formats a, .lead a, details a, .author:hover { text-decoration: underline; text-underline-offset: 4px }
 .source-plan, .hook-note { background: #111c34; padding: 18px 22px; border-radius: 14px; font-size: 16px }
-.source-plan { margin: 26px 0 20px }
-.source-plan a:first-child { display: block; width: fit-content; margin-bottom: 6px; font-weight: 600 }
+.source-plan { margin-top: 8px }
+.source-plan a { display: block; width: fit-content; margin-bottom: 4px; font-weight: 600 }
 .hook-note { margin-bottom: 16px; background: #211c2a }
 .hook-note b { color: #ffc6ac }
 #cta { flex-wrap: wrap }
-@media (max-width: 850px) {
-  .audiences, .formats { grid-template-columns: minmax(0, 1fr); gap: 20px }
-  .formats article { padding-top: 12px }
-  .formats p { margin-top: 4px }
-}
 @media (max-width: 570px) {
+  .formats > div { grid-template-columns: 1fr; gap: 8px }
+  .formats dt { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px }
   #cta { gap: 12px }
   #cta .author { font-size: 14px }
 }
@@ -213,7 +203,6 @@ th { color: #f6f8ff; font-weight: 600 }
 thead { background: #141e38 }
 thead th { color: var(--mint); font-size: 15px }
 .quality td:last-child { width: 26% }
-.example { display: block; color: var(--mint); margin-top: 18px; font-size: 14px }
 @media (max-width: 740px) {
   nav { gap: 12px }
   nav a:first-child { display: none }

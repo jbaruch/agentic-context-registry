@@ -120,29 +120,25 @@ test('the format comparison separates the proposed skill importer from MCP suppo
   const formats = page.locator('#agent-plugins')
   await expect(formats.getByRole('link', { name: 'Agent Plugins v1' })).toHaveAttribute(
     'href', 'https://agent-plugins.org/specification')
-  await expect(formats).toContainText('pre-tool-use')
+  await expect(formats).toContainText('plugin.json')
+  await expect(formats).toContainText('agent-plugin.yaml')
   const proposal = formats.getByRole('link', { name: /planned/i })
   await expect(proposal).toHaveAttribute('href', /issues\/433$/)
   await expect(proposal.locator('..')).toContainText('mcp.json')
-  await expect(formats.getByRole('link', { name: '§11.3' })).toHaveAttribute(
-    'href', 'https://agent-plugins.org/specification#113-unsupported-components-and-failures')
 })
 
-test('the same hook example distinguishes APM packages from ACR plugins', async ({ page }) => {
-  await page.goto('/#apm')
+test('the comparison explains the differences without a competitor walkthrough', async ({ page }) => {
+  await page.goto('/#hook-example')
+  const comparison = page.locator('#sources')
+  await expect(comparison.getByRole('heading', { name: 'How is ACR different?' })).toBeInViewport()
   const apm = page.locator('#apm')
-  await expect(apm.getByRole('link', { name: 'Microsoft APM' })).toHaveAttribute(
-    'href', 'https://github.com/microsoft/apm')
+  await expect(apm).toContainText('Microsoft APM')
   await expect(apm).toContainText('apm.yml')
-  await expect(apm).toContainText('.apm/hooks/')
-  await expect(page.locator('#agent-plugins')).toContainText('agent-plugin.yaml')
-  await page.getByRole('link', { name: 'translates its reply' }).click()
-  const example = page.locator('details').filter({ has: page.locator('#hook-example') })
-  await expect(example.getByText(/We packaged/)).toBeVisible()
-  await expect(example).toContainText('hookSpecificOutput.permissionDecision')
-  await expect(example).toContainText('"permission": "deny"')
-  await expect(example).toContainText('APM 0.40.3')
-  await expect(example).toContainText('ACR 0.17.0')
+  await expect(apm).toContainText('hook decisions')
+  await expect(comparison).toContainText('npm')
+  await expect(comparison).toContainText('skills.sh')
+  await expect(comparison.locator('pre, details')).toHaveCount(0)
+  await expect(comparison).not.toContainText(/\.apm\/hooks|permissionDecision|acr install/)
 })
 
 test('enterprise example links to least-privilege access for the plugin repo', async ({ page }) => {

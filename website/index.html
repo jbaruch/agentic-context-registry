@@ -165,73 +165,25 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
   <section class="wrap" id="sources">
     <div id="agent-plugins">
       <div class="eyebrow">Plugin formats</div>
-      <h2>Where does the hook go?</h2>
-      <p class="lead">You’ve shared a code review skill. Now you want its script to check every edit before the agent makes it.</p>
-      <div class="formats">
-        <article>
-          <span>plugin.json</span>
-          <h3><a href="https://agent-plugins.org/specification">Agent Plugins v1</a></h3>
-          <p>Clients discover <code>skills/*/SKILL.md</code> and MCP servers in <code>mcp.json</code>. A skill can include a script. Running it on a tool event needs a client extension that other clients may ignore.</p>
-        </article>
-        <article id="apm">
-          <span>apm.yml</span>
-          <h3><a href="https://github.com/microsoft/apm">Microsoft APM</a></h3>
-          <p>APM maps <code>PreToolUse</code> from <a href="https://microsoft.github.io/apm/producer/write-primitives/#hooks-and-commands">JSON files in <code>.apm/hooks/</code></a> to each agent’s configuration. The manifest can also declare dependencies, MCP servers and <a href="https://microsoft.github.io/apm/consumer/approve-executables/">executable approvals</a>.</p>
-        </article>
-        <article>
-          <span>agent-plugin.yaml</span>
-          <h3><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/package-manifest.md">ACR plugins</a></h3>
-          <p>Declare <code>pre-tool-use</code> and the script path alongside skills, rules and standalone scripts. ACR registers the hook and <a href="#hook-example">translates its reply</a> when the agent calls it.</p>
-        </article>
-      </div>
-      <p class="source-plan"><a href="https://github.com/jbaruch/agentic-context-registry/issues/433">Planned source · Agent Plugins</a>
-        ACR will install skills from GitHub repos with a root <code>plugin.json</code> using the usual pins, lockfile and updates. The proposed importer ignores client extensions. It rejects packages with <code>mcp.json</code>, a stricter limit than <a href="https://agent-plugins.org/specification#113-unsupported-components-and-failures">§11.3</a>, which says to ignore unsupported components.</p>
+      <h2 id="hook-example">How is ACR different?</h2>
+      <p class="lead">Use <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/package-manifest.md"><code>agent-plugin.yaml</code></a> to ship skills, rules, scripts and hooks in one release.</p>
+      <dl class="formats">
+        <div>
+          <dt><a href="https://agent-plugins.org/specification">Agent Plugins v1</a><code>plugin.json</code></dt>
+          <dd>The standard covers skills and MCP servers. ACR pairs skills with portable rules and hooks. Bundled MCP servers are unsupported.</dd>
+        </div>
+        <div id="apm">
+          <dt>Microsoft APM<code>apm.yml</code></dt>
+          <dd>Both tools lock versions and register hooks. APM offers organization-wide policies. ACR translates hook decisions so you can reuse one script across agents.</dd>
+        </div>
+        <div>
+          <dt>npm and skills.sh</dt>
+          <dd>ACR locks individual skills from either source alongside complete plugins.</dd>
+        </div>
+      </dl>
+      <p class="source-plan"><a href="https://github.com/jbaruch/agentic-context-registry/issues/433">Planned · Agent Plugins import</a>
+        ACR will import skills from GitHub repos with a root <code>plugin.json</code>, excluding client extensions and packages with <code>mcp.json</code>.</p>
     </div>
-    <details>
-      <summary>How does a hook block a tool call?</summary>
-      <p id="hook-example">We packaged the same test script twice. It always returns <code>deny</code> in <code>hookSpecificOutput.permissionDecision</code>. Here’s how we registered it for Codex and Cursor.</p>
-      <div class="audiences hook-example">
-        <article><h3>APM · .apm/hooks/check.json</h3>
-          <pre><code>{
-  "hooks": {
-    "PreToolUse": [{
-      "hooks": [{
-        "type": "command",
-        "command": "./scripts/check.sh"
-      }]
-    }]
-  }
-}</code></pre>
-        </article>
-        <article><h3>ACR · agent-plugin.yaml excerpt</h3>
-          <pre><code>artifacts:
-  hooks:
-    - id: protect-generated
-      event: pre-tool-use
-      path: hooks/check.sh</code></pre>
-          <p>Both tools registered <code>PreToolUse</code> for Codex and <code>preToolUse</code> for Cursor.</p>
-        </article>
-      </div>
-      <p><b>APM 0.40.3</b> pointed both agents directly at the script. Both commands returned the original JSON.</p>
-      <p><b>ACR 0.17.0</b> kept <a href="https://developers.openai.com/codex/hooks/">Codex’s decision field</a> and translated the same denial into <a href="https://cursor.com/docs/hooks">Cursor’s <code>"permission": "deny"</code></a>. The script needed no agent-specific branches.</p>
-      <p>We ran the installed commands locally. Actual enforcement depends on the agent. <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md#hook-delivery">See the event mappings and limits</a>.</p>
-    </details>
-    <details>
-      <summary>When would I use Microsoft APM or ACR?</summary>
-      <p>Both install from GitHub, lock versions and write native agent files. Choose <a href="https://microsoft.github.io/apm/reference/targets-matrix/">APM</a> if you need Copilot, MCP servers or organization-wide policies. ACR doesn’t currently support those features or import <code>apm.yml</code>.</p>
-      <p>Use ACR to ship one hook with a shared input and output format. Teams choose agents and update behavior in <code>agents.yaml</code>. They can review the locked commit before applying it or take fixes at session start.</p>
-    </details>
-    <details>
-      <summary>Already using npm or skills.sh?</summary>
-      <div class="audiences">
-        <article><h3>npm</h3>
-          <p>npm provides <a href="https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/">integrity locks</a> and <a href="https://docs.npmjs.com/cli/v11/commands/npm-audit/">signature checks</a>. ACR can verify the archive of a public scoped package and extract skills without running npm lifecycle scripts.</p>
-          <code class="example">acr install npm:scope/package@1.2.3</code></article>
-        <article><h3>skills.sh</h3>
-          <p><a href="https://skills.sh/docs">skills.sh</a> offers discovery and security audits. Its <a href="https://github.com/vercel-labs/skills">CLI</a> supports skill locks. ACR can lock a selected GitHub skill and its support files alongside your other plugins.</p>
-          <code class="example">acr install 'skills-sh:owner/repo#skill'</code></article>
-      </div>
-    </details>
   </section>
   <section class="wrap" id="quality">
     <div class="eyebrow">Skill quality</div>
