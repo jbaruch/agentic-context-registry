@@ -456,3 +456,14 @@ jobs:
           git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C tap commit -m "Update acr to ${VERSION}"
           git -C tap push origin HEAD:main
+
+  goproxy:
+    name: Warm Go module proxy
+    needs: release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Request the tagged module so pkg.go.dev indexes it
+        env:
+          TAG: ${{ github.ref_name }}
+        run: curl -fsS "https://proxy.golang.org/github.com/jbaruch/agentic-context-registry/@v/${TAG}.info"
