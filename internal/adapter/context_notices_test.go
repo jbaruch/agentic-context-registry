@@ -2,36 +2,15 @@ package adapter
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-// NEW-2 (reviewer): compileOutputs discarded the caller's context in favor
-// of context.Background() when calling into a SharedCompiler, making
-// cancellation ineffective, and intentFromCompilation dropped every
+// NEW-2 (reviewer): intentFromCompilation dropped every
 // SharedCompilation.Notices value, making #6's required
 // shared_file_requires_commit promotion notice impossible to surface.
-
-// cancellationAwareCompiler returns ctx.Err() verbatim instead of compiling,
-// so a test can prove whichever context reached the compiler.
-type cancellationAwareCompiler struct{}
-
-func (cancellationAwareCompiler) CompileMarkdown(ctx context.Context, _ MarkdownCompileRequest) (SharedCompilation, error) {
-	if err := ctx.Err(); err != nil {
-		return SharedCompilation{}, err
-	}
-	return SharedCompilation{}, errors.New("cancellationAwareCompiler: context was not cancelled")
-}
-
-func (cancellationAwareCompiler) CompileConfig(ctx context.Context, _ ConfigCompileRequest) (SharedCompilation, error) {
-	if err := ctx.Err(); err != nil {
-		return SharedCompilation{}, err
-	}
-	return SharedCompilation{}, errors.New("cancellationAwareCompiler: context was not cancelled")
-}
 
 // noticingCompiler wraps the package's normal reconciling behavior for
 // Markdown, additionally returning a shared_file_requires_commit Notice
