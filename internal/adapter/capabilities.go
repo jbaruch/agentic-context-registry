@@ -89,7 +89,7 @@ func unsupportedCombinations(adapters []Adapter, packages []Package) []Unsupport
 			}
 			for _, hook := range pkg.Manifest.Artifacts.Hooks {
 				if !artifacts[ArtifactHook] || !events[hook.Event] ||
-					descriptor.ID == "grok" && IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
+					(descriptor.ID == "grok" || descriptor.ID == "copilot") && IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 					found = append(found, UnsupportedCombination{descriptor.ID, pkg.Source, hook.ID, ArtifactHook, hook.Event})
 				}
 			}

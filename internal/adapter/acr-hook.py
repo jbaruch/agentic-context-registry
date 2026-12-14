@@ -399,6 +399,11 @@ def emit(agent: str, event: str, path: str, value: Union[dict[str, Any], bytes],
             if "permissionDecision" not in specific:
                 specific.pop("permissionDecisionReason", None)
                 specific.pop("updatedInput", None)
+# acr:copilot
+    elif agent == "copilot":
+        # Copilot replies are constructed by copilot_reply and failure.
+        pass
+# acr:end
 # acr:antigravity
     elif agent == "antigravity":
         validate_antigravity(event, value)
@@ -458,6 +463,13 @@ def drop_fields(value: dict[str, Any], keys: tuple[str, ...], path: str) -> bool
 
 
 def failure(agent: str, event: str, path: str, message: str, kind: str = "runtime") -> int:
+# acr:copilot
+    if agent == "copilot":
+        message = hook_message(path, event, kind, message, "Repair this hook and run acr realize before retrying.")
+        note(path, message)
+        return emit(agent, event, path, {"permissionDecision": "deny", "permissionDecisionReason": message}
+                    if event == "pre-tool-use" else {})
+# acr:end
 # acr:grok
     if agent == "grok":
         message = hook_message(path, event, kind, message, "Repair this hook and run acr realize before retrying.")
@@ -642,6 +654,82 @@ def translate(agent: str, event: str, path: str, raw: bytes, stderr: bytes, code
     return emit(agent, event, path, {})
 
 
+# acr:copilot
+def copilot_input(raw: bytes, event: str) -> tuple[bytes, bool]:
+    value = object_json(raw.decode("utf-8"))
+    if not string_field(value, "sessionId") or not os.path.isabs(string_field(value, "cwd")):
+        raise ValueError("missing session ID or absolute cwd")
+    value.update(hook_event_name=EVENTS[event], session_id=value["sessionId"],
+                 transcript_path=string_field(value, "transcriptPath") or None)
+    for native, canonical in (("initialPrompt", "initial_prompt"), ("stopReason", "stop_reason"),
+                              ("toolName", "tool_name"), ("toolResult", "tool_response"),
+                              ("toolUseId", "tool_use_id")):
+        if native in value:
+            value[canonical] = value[native]
+    if event in ("pre-tool-use", "post-tool-use"):
+        arguments = value.get("toolArgs")
+        if isinstance(arguments, str):
+            arguments = object_json(arguments)
+        if not string_field(value, "toolName") or not isinstance(arguments, dict):
+            raise ValueError("missing tool name or object input")
+        value["tool_input"] = arguments
+    if event == "stop":
+        if not isinstance(value.setdefault("stop_hook_active", False), bool):
+            raise ValueError("stop_hook_active must be a boolean")
+    return json.dumps(value, allow_nan=False).encode("utf-8"), value.get("stop_hook_active") is True
+
+
+def copilot_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int, stopping: bool) -> int:
+    text = raw.decode("utf-8").strip() if code == 0 else ""
+    structured = text.startswith("{")
+    value = object_json(text) if structured else {}
+    raw_specific: Any = value.get("hookSpecificOutput", {})
+    if not isinstance(raw_specific, dict):
+        raise ValueError("hookSpecificOutput must be an object")
+    specific = cast(dict[str, Any], raw_specific)
+    if string_field(specific, "hookEventName") not in ("", EVENTS[event]):
+        raise ValueError("hook response event does not match")
+    decision = string_field(value, "decision")
+    permission = string_field(specific, "permissionDecision")
+    reason = string_field(specific, "permissionDecisionReason") or string_field(value, "reason")
+    detail = reason or stderr.decode("utf-8", errors="replace").strip()
+    context = string_field(specific, "additionalContext") or string_field(value, "systemMessage")
+    if "continue" in value and not isinstance(value["continue"], bool):
+        raise ValueError("continue must be a boolean")
+
+    reply: dict[str, Any] = {}
+    if event == "pre-tool-use":
+        if decision not in ("", "block", "approve") or permission not in ("", "deny", "ask", "allow", "defer"):
+            raise ValueError("invalid hook decision")
+        if code == 2 or decision == "block" or value.get("continue") is False or permission == "deny":
+            reply = {"permissionDecision": "deny", "permissionDecisionReason":
+                     hook_message(path, event, "intentional", detail, "Review this hook's policy before retrying.")}
+        elif "updatedInput" in specific or "updatedInput" in value:
+            return failure("copilot", event, path, "Copilot input rewrites are unsupported")
+        elif permission in ("ask", "allow") or decision == "approve":
+            reply["permissionDecision"] = permission if permission in ("ask", "allow") else "allow"
+            if reason:
+                reply["permissionDecisionReason"] = reason
+    elif event == "stop" and not stopping and value.get("continue") is not False:
+        if code == 2 or decision == "block" or context:
+            reply = {"decision": "block", "reason":
+                     hook_message(path, event, "intentional", detail or context, "Review this hook's policy before continuing.")}
+    elif event in ("session-start", "post-tool-use"):
+        if code == 2:
+            context = hook_message(path, event, "intentional", detail, "")
+        elif event == "session-start" and not structured:
+            context = text
+        if context:
+            reply["additionalContext"] = context
+    elif (code == 2 or text) and event != "stop":
+        note(path, f"Copilot {EVENTS[event]} dropped unsupported hook output.")
+    if stderr:
+        sys.stderr.buffer.write(stderr)
+        sys.stderr.buffer.flush()
+    return emit("copilot", event, path, reply)
+
+
+# acr:end
 # acr:grok
 def grok_input(raw: bytes, event: str) -> bytes:
     value = antigravity_object(raw.decode("utf-8"))
@@ -846,6 +934,9 @@ def main() -> int:
         print("ACR hook: expected <codex|cursor> <event> <project-relative-hook-path> [args...]", file=sys.stderr)
         return 1
 # acr:end
+# acr:copilot     if len(sys.argv) < 4 or sys.argv[1] != "copilot" or sys.argv[2] not in EVENTS:
+# acr:copilot         print("ACR hook: expected copilot <event> <project-relative-hook-path> [args...]", file=sys.stderr)
+# acr:copilot         return 1
 # acr:grok     grok_events = ("session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "session-end")
 # acr:grok     if len(sys.argv) < 4 or sys.argv[1] != "grok" or sys.argv[2] not in grok_events:
 # acr:grok         print(f"ACR hook: expected grok <{'|'.join(grok_events)}> <project-relative-hook-path> [args...]", file=sys.stderr)
@@ -878,8 +969,15 @@ def main() -> int:
     if os.path.commonpath((os.path.realpath(root), target)) != os.path.realpath(root):
         return failure(agent, event, path, "hook path resolves outside the realized project root")
     raw = sys.stdin.buffer.read()
+# acr:copilot
+    copilot_stopping = False
+# acr:end
     try:
         canonical = cursor_input(raw, event) if agent == "cursor" else raw
+# acr:copilot
+        if agent == "copilot":
+            canonical, copilot_stopping = copilot_input(raw, event)
+# acr:end
 # acr:grok
         if agent == "grok":
             canonical = grok_input(raw, event)
@@ -900,6 +998,10 @@ def main() -> int:
 # acr:legacy         timeout = int(os.environ.get("acr_hook_timeout", "3" if agent == "codex" and event == "session-end" else "600")) * 3 // 4
         default = "3" if agent == "codex" and event == "session-end" else "600"
         timeout = int(os.environ.get("acr_hook_timeout", "30" if agent == "antigravity" else default)) * 3 // 4
+# acr:end
+# acr:copilot
+        if agent == "copilot":
+            timeout = int(os.environ.get("acr_hook_timeout", "30")) * 3 // 4
 # acr:end
 # acr:grok
         if agent == "grok":
@@ -1001,6 +1103,10 @@ def main() -> int:
     if code not in (0, 2):
         return failure(agent, event, path, f"exited {code}; stdout discarded")
     try:
+# acr:copilot
+        if agent == "copilot":
+            return copilot_reply(event, path, stdout, stderr, code, copilot_stopping)
+# acr:end
 # acr:antigravity
 # acr:legacy         return translate(agent, event, path, stdout, stderr, code)
         return translate(agent, event, path, stdout, stderr, code, native)

@@ -55,6 +55,8 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	key := `"command":`
 	if entry.AdapterID == "codex" {
 		key = "\ncommand = "
+	} else if entry.AdapterID == "copilot" {
+		key = `"bash":`
 	}
 	before, value, ok := strings.Cut(want, key)
 	if !ok || !strings.HasPrefix(old, before+key) {
@@ -78,8 +80,10 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		return false, nil
 	}
 	end := "\nacr_hook_status=$?\n"
-	if entry.AdapterID == "grok" {
+	if entry.AdapterID == "copilot" || entry.AdapterID == "grok" {
 		end = "; then acr_hook_status=0; else acr_hook_status=$?; fi\n"
+	}
+	if entry.AdapterID == "grok" {
 		command = strings.ReplaceAll(command, `'"'"'`, "'")
 		inner, ok := strings.CutPrefix(priorCommand, "/bin/bash -c '")
 		if !ok || !strings.HasSuffix(inner, "'") {

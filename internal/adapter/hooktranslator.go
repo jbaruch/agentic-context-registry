@@ -14,7 +14,7 @@ import (
 // with a maximum of 3; use 3 to leave time for the SessionEnd watchdog:
 // https://learn.chatgpt.com/docs/hooks#configuration
 func HookTimeoutSeconds(agent string, event manifest.HookEvent) int {
-	if agent == "antigravity" {
+	if agent == "antigravity" || agent == "copilot" {
 		return 30
 	}
 	if agent == "grok" {
@@ -41,6 +41,9 @@ func AntigravityHookTranslator() []byte { return translatorBytes("antigravity") 
 // GrokHookTranslator adds native Grok translation to the shared supervisor.
 func GrokHookTranslator() []byte { return translatorBytes("grok") }
 
+// CopilotHookTranslator adds Copilot's native input and output mapping.
+func CopilotHookTranslator() []byte { return translatorBytes("copilot") }
+
 // Keep previously realized runtime bytes (and ownership hashes) stable.
 func translatorBytes(agent string) []byte {
 	return renderTranslator(hookTranslator, agent)
@@ -58,6 +61,8 @@ func renderTranslator(source, agent string) []byte {
 		switch line {
 		case "# acr:antigravity\n":
 			section = "antigravity"
+		case "# acr:copilot\n":
+			section = "copilot"
 		case "# acr:grok\n":
 			section = "grok"
 		case "# acr:strict-json\n":
@@ -83,6 +88,10 @@ func renderTranslator(source, agent string) []byte {
 			} else if legacy, ok := strings.CutPrefix(line, "# acr:legacy "); ok {
 				if agent != "antigravity" {
 					rendered.WriteString(legacy)
+				}
+			} else if copilot, ok := strings.CutPrefix(line, "# acr:copilot "); ok {
+				if agent == "copilot" {
+					rendered.WriteString(copilot)
 				}
 			} else if grok, ok := strings.CutPrefix(line, "# acr:grok "); ok {
 				if agent == "grok" {
@@ -120,6 +129,11 @@ func HookFailureCommand(agent string, event manifest.HookEvent, message string) 
 	if agent == "grok" && event == manifest.HookUserPromptSubmit {
 		reply["decision"] = "block"
 		reply["reason"] = message
+	} else if agent == "copilot" {
+		if event == manifest.HookPreToolUse {
+			reply["permissionDecision"] = "deny"
+			reply["permissionDecisionReason"] = message
+		}
 	} else if agent == "antigravity" || agent == "grok" {
 		if event == manifest.HookPreToolUse {
 			reply["decision"] = "deny"
@@ -158,7 +172,7 @@ func TranslatedHookCommand(runtime, agent string, event manifest.HookEvent, hook
 
 	invocation := ShellJoin("acr_hook_timeout=\"$acr_hook_timeout\" acr_hook_command_pid=\"$$\" python3 -I "+runtime, []string{agent, string(event), hookPath})
 	quote := ShellQuote
-	if agent == "antigravity" || agent == "grok" {
+	if agent == "antigravity" || agent == "grok" || agent == "copilot" {
 		// A leading # or ~ in a package argument is shell syntax too.
 		// Preserve the existing adapters' command bytes and ownership hashes.
 		quote = SingleQuote
@@ -168,8 +182,8 @@ func TranslatedHookCommand(runtime, agent string, event manifest.HookEvent, hook
 	outputStart := "acr_hook_output=$(\n"
 	outputEnd := ")\nacr_hook_status=$?\n"
 	cancelled := "129|130|141|143) exit \"$acr_hook_status\" ;;\n"
-	if agent == "grok" {
-		// The Grok Bash wrapper has errexit enabled. Explicitly capture both
+	if agent == "grok" || agent == "copilot" {
+		// The Bash wrapper has errexit enabled. Explicitly capture both
 		// statuses so failures still publish a native denial.
 		child = "if " + shellJoin(invocation, args, quote) + "; then acr_hook_status=0; else acr_hook_status=$?; fi\n"
 		outputStart = "if " + outputStart

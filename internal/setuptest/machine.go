@@ -20,7 +20,7 @@ import (
 // added there without being added here fails loudly instead of leaking.
 var agentCommands = map[string]bool{
 	"agy": true, "antigravity": true, "claude": true, "codex": true,
-	"cursor": true, "cursor-agent": true, "grok": true,
+	"copilot": true, "cursor": true, "cursor-agent": true, "grok": true,
 }
 
 // isAgentCommand ignores case: on a case-insensitive volume, the macOS

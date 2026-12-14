@@ -562,7 +562,7 @@ func TestSymlinkedClaudeInstructionHost(t *testing.T) {
 	})
 }
 
-func TestInitGrokProjectSchema(t *testing.T) {
+func TestInitAdapterProjectSchema(t *testing.T) {
 	t.Setenv("ACR_VERSION_CHECK", "off")
 	for _, test := range []struct {
 		agent        string
@@ -571,6 +571,7 @@ func TestInitGrokProjectSchema(t *testing.T) {
 		mergedAgents []string
 	}{
 		{agent: "grok", schema: 7, mergedAgents: []string{"codex", "grok"}},
+		{agent: "copilot", schema: 13, mergedAgents: []string{"codex", "copilot"}},
 		{agent: "antigravity", schema: 6, detectFrom: ".agents/GEMINI.md", mergedAgents: []string{"antigravity", "codex"}},
 	} {
 		t.Run(test.agent+"/fresh", func(t *testing.T) {

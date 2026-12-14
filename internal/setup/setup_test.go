@@ -51,18 +51,21 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 		links map[string]string
 		want  []string
 	}{
-		"generic shared skills":       {files: map[string]string{".agents/skills/example/SKILL.md": "# shared"}},
-		"empty project":               {files: map[string]string{}},
-		"codex only":                  {files: map[string]string{"AGENTS.md": "# Agents\n"}, want: []string{"codex"}},
-		"claude only":                 {files: map[string]string{"CLAUDE.md": "# Claude\n"}, want: []string{"claude-code"}},
-		"cursor rules":                {files: map[string]string{".cursor/rules/user.mdc": "---\n---\n"}, want: []string{"cursor"}},
-		"claude local settings":       {files: map[string]string{".claude/settings.local.json": "{}\n"}, want: []string{"claude-code"}},
-		"grok config":                 {files: map[string]string{".grok/config.toml": "model = \"grok\"\n"}, want: []string{"grok"}},
-		"grok rules are not a marker": {files: map[string]string{".grok/rules/always.md": "# rule\n"}},
-		"all five": {files: map[string]string{
+		"generic shared skills":           {files: map[string]string{".agents/skills/example/SKILL.md": "# shared"}},
+		"empty project":                   {files: map[string]string{}},
+		"codex only":                      {files: map[string]string{"AGENTS.md": "# Agents\n"}, want: []string{"codex"}},
+		"claude only":                     {files: map[string]string{"CLAUDE.md": "# Claude\n"}, want: []string{"claude-code"}},
+		"cursor rules":                    {files: map[string]string{".cursor/rules/user.mdc": "---\n---\n"}, want: []string{"cursor"}},
+		"claude local settings":           {files: map[string]string{".claude/settings.local.json": "{}\n"}, want: []string{"claude-code"}},
+		"copilot settings":                {files: map[string]string{".github/copilot/settings.json": "{}"}, want: []string{"copilot"}},
+		"copilot local settings":          {files: map[string]string{".github/copilot/settings.local.json": "{}"}, want: []string{"copilot"}},
+		"copilot outputs are not markers": {files: map[string]string{".github/hooks/acr.json": "{}"}},
+		"grok config":                     {files: map[string]string{".grok/config.toml": "model = \"grok\"\n"}, want: []string{"grok"}},
+		"grok rules are not a marker":     {files: map[string]string{".grok/rules/always.md": "# rule\n"}},
+		"all six": {files: map[string]string{
 			"AGENTS.md": "# Agents\n", ".claude/settings.json": "{}\n", ".cursor/hooks.json": "{}\n",
-			".agent/hooks.json": "{}", ".grok/config.toml": "model = \"grok\"\n",
-		}, want: []string{"antigravity", "claude-code", "codex", "cursor", "grok"}},
+			".agent/hooks.json": "{}", ".grok/config.toml": "model = \"grok\"\n", ".github/copilot/settings.json": "{}",
+		}, want: []string{"antigravity", "claude-code", "codex", "copilot", "cursor", "grok"}},
 		"claude symlink to agents": {files: map[string]string{"AGENTS.md": "# Agents\n"}, links: map[string]string{"CLAUDE.md": "AGENTS.md"}, want: []string{"claude-code", "codex"}},
 	}
 	for name, test := range tests {
