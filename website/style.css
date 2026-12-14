@@ -29,9 +29,11 @@ nav a:hover, .more:hover, footer a:hover { color: var(--mint); text-decoration: 
 .eyebrow, .caption, article span, .local, dt { font: 600 12px/1.5 ui-monospace, monospace }
 .eyebrow, .caption, article span { text-transform: uppercase; letter-spacing: .1em; color: var(--mint) }
 h1, h2, h3 { font-weight: 650; text-wrap: balance }
-h1 { margin: 20px 0 28px; font-size: clamp(46px, 4.9vw, 68px); letter-spacing: -.049em; line-height: .99 }
+h1 { margin: 20px 0 28px; font-size: clamp(42px, 4.55vw, 63px); letter-spacing: -.049em; line-height: 1.02 }
 em { display: block; font-style: normal; color: var(--mint); background: linear-gradient(115deg, #8fffe2, #89bcff 68%, #bfa7ff); background-clip: text; -webkit-text-fill-color: transparent }
 p, dd { color: var(--muted) }
+.install-line { display: block; margin-top: 18px; color: var(--mint); user-select: all; font-size: clamp(13px, 1.35vw, 17px) }
+.install-line::before { content: '$ '; color: var(--muted); user-select: none }
 .pitch p { font-size: clamp(17px, 1.42vw, 20px); max-width: 43ch; margin-top: 14px }
 code { font-family: ui-monospace, monospace; font-size: .91em; color: #e2e9ff; overflow-wrap: anywhere }
 #cta { gap: 18px; margin-top: 28px }
