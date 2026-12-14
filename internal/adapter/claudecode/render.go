@@ -8,6 +8,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -68,6 +69,11 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			event, ok := nativeEvent(hook.Event)
 			if !ok {
 				return nil, adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q uses event %q", hook.ID, hook.Event)
+			}
+			for i, arg := range hook.Args {
+				if !utf8.ValidString(arg) || strings.ContainsRune(arg, 0) {
+					return nil, fmt.Errorf("Claude Code hook %q from %s: args[%d] must be valid UTF-8 without NUL; edit args in agent-plugin.yaml", hook.ID, pkg.Source, i)
+				}
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".claude/hooks", name, adapter.SourceBasename(hook.Path))

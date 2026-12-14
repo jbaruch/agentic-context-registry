@@ -213,3 +213,16 @@ func sha256Hash(content []byte) string {
 	digest := sha256.Sum256(content)
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
+
+func TestRenderRejectsUnencodableHookArguments(t *testing.T) {
+	for name, arg := range map[string]string{"NUL": "a\x00b", "invalid UTF-8": "a\xffb"} {
+		t.Run(name, func(t *testing.T) {
+			pkg := hookProbePackage(t, "hooks/session-start.sh")
+			pkg.Manifest.Artifacts.Hooks[0].Args = []string{"ok", arg}
+			_, err := claudecode.New().Render(context.Background(), adapter.RenderRequest{Packages: []adapter.Package{pkg}})
+			if err == nil || !strings.Contains(err.Error(), "args[1] must be valid UTF-8 without NUL") {
+				t.Fatalf("Render error = %v", err)
+			}
+		})
+	}
+}
