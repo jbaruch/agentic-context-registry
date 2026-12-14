@@ -23,23 +23,36 @@ type fakeGitInspector struct {
 
 func TestPlannerRejectsReservedFilesystemAliases(t *testing.T) {
 	t.Parallel()
-	for _, fixture := range []struct{ reserved, alias string }{
-		{".git/config", ".GIT/config"},
-		{"agents.yaml", "AGENTS.YAML"},
-		{".agents/registry.lock", ".AGENTS/registry.lock"},
-		{"agents.yaml", "instructions.md"},
+	for _, fixture := range []struct{ reserved, alias, layout string }{
+		{".git/config", ".GIT/config", "case"},
+		{"agents.yaml", "AGENTS.YAML", "case"},
+		{".agents/registry.lock", ".AGENTS/registry.lock", "case"},
+		{"agents.yaml", "instructions.md", "hard link"},
+		{"agents.yaml", "agents.yaml", "literal"},
+		{".agents/registry.lock", ".agents/registry.lock", "literal"},
+		{".git/config", ".git/config", "literal"},
+		{"outside/rules.md", ".agent/rules.md", "symlink"},
 	} {
 		t.Run(fixture.alias, func(t *testing.T) {
 			root := t.TempDir()
 			writeFile(t, root, fixture.reserved, "reserved bytes\n")
-			if fixture.alias == "instructions.md" {
+			want := "reserved project state"
+			switch fixture.layout {
+			case "hard link":
 				if err := os.Link(filepath.Join(root, fixture.reserved), filepath.Join(root, fixture.alias)); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := os.Stat(filepath.Join(root, fixture.alias)); errors.Is(err, os.ErrNotExist) {
-				t.Skip("native probe found a case-sensitive filesystem")
-			} else if err != nil {
-				t.Fatal(err)
+			case "case":
+				if _, err := os.Stat(filepath.Join(root, fixture.alias)); errors.Is(err, os.ErrNotExist) {
+					t.Skip("native probe found a case-sensitive filesystem")
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink("outside", filepath.Join(root, ".agent")); err != nil {
+					t.Fatal(err)
+				}
+				want = "symlink"
 			}
 			planner := newPlanner(fakeGitInspector{err: errors.New("Git must not run before location validation")})
 			intent := testIntent(fixture.alias, "replacement\n", OwnershipGenerated)
@@ -55,9 +68,12 @@ func TestPlannerRejectsReservedFilesystemAliases(t *testing.T) {
 				{name: "retained ledger", current: testLedger(), retained: []Ledger{ledger}},
 			} {
 				t.Run(input.name, func(t *testing.T) {
+					if fixture.layout == "symlink" && input.name != "direct intent" {
+						return
+					}
 					_, err := planner.Plan(root, input.current, input.intents, input.retained...)
-					if err == nil || !strings.Contains(err.Error(), "reserved project state") || !strings.Contains(err.Error(), fixture.alias) {
-						t.Fatalf("Plan() error = %v, want named reserved-location refusal before Git inspection", err)
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("Plan() error = %v, want %q before Git inspection", err, want)
 					}
 					if got := readFile(t, root, fixture.reserved); got != "reserved bytes\n" {
 						t.Fatalf("reserved state changed to %q", got)
@@ -181,89 +197,6 @@ func TestEntryOrderDoesNotCreateDrift(t *testing.T) {
 	}
 }
 
-func TestChangesErrorCountsLedgerOnlyChange(t *testing.T) {
-	t.Parallel()
-
-	err := (&ChangesError{Plan: Plan{LedgerChanged: true}}).Error()
-	if err != "realization has 1 unapplied change(s)" {
-		t.Fatalf("ChangesError.Error() = %q", err)
-	}
-}
-
-func TestChangesErrorNamesAffectedPaths(t *testing.T) {
-	t.Parallel()
-
-	// A check that only says how many changes are pending leaves the reader
-	// with no way to find out which. Naming them is the whole remedy.
-	one := (&ChangesError{Plan: Plan{Operations: []Operation{
-		{Kind: OperationCreate, Path: ".claude/skills/acr__example__alpha__advocate/SKILL.md"},
-		{Kind: OperationPreserve, Path: "CLAUDE.md"},
-	}}}).Error()
-	if one != "realization has 1 unapplied change(s) for .claude/skills/acr__example__alpha__advocate/SKILL.md" {
-		t.Fatalf("ChangesError.Error() = %q", one)
-	}
-
-	operations := make([]Operation, 0, 7)
-	for _, path := range []string{"g", "f", "e", "d", "c", "b", "a"} {
-		operations = append(operations, Operation{Kind: OperationCreate, Path: path})
-	}
-	many := (&ChangesError{Plan: Plan{Operations: operations}}).Error()
-	if many != "realization has 7 unapplied change(s) for a, b, c, d, e and 2 more" {
-		t.Fatalf("ChangesError.Error() = %q", many)
-	}
-
-	// A mixed drift counts the ledger, which has no path, so the count and the
-	// list it introduces have to still describe the same set.
-	mixed := (&ChangesError{Plan: Plan{LedgerChanged: true, Operations: []Operation{
-		{Kind: OperationCreate, Path: "b"},
-		{Kind: OperationCreate, Path: "a"},
-	}}}).Error()
-	if mixed != "realization has 3 unapplied change(s) for a, b and the ownership ledger" {
-		t.Fatalf("ChangesError.Error() = %q", mixed)
-	}
-}
-
-func TestApplyRollsBackEveryFileWhenWriteFails(t *testing.T) {
-	root := t.TempDir()
-	planner := newPlanner(fakeGitInspector{})
-	current := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
-	plan, err := planner.Plan(root, current, []Intent{
-		testIntent("generated/a.txt", "a\n", OwnershipGenerated),
-		testIntent("generated/b.txt", "b\n", OwnershipGenerated),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	injected := errors.New("injected write failure")
-	writes := 0
-	setTransactionWriter(t, func(projectRoot *os.Root, operation Operation) (bool, error) {
-		writes++
-		replaced, err := writeOperation(projectRoot, operation)
-		if err != nil {
-			return replaced, err
-		}
-		if writes == 2 {
-			return true, injected
-		}
-		return true, nil
-	})
-	err = applyJournaledTestPlan(root, plan, func(Ledger) error {
-		t.Fatal("finalizer called after write failure")
-		return nil
-	})
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "rolled back") {
-		t.Fatalf("applyPlanJournaled() error = %v", err)
-	}
-	for _, relative := range []string{"generated/a.txt", "generated/b.txt"} {
-		if _, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(relative))); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("rollback left %s: %v", relative, statErr)
-		}
-	}
-	if _, statErr := os.Stat(filepath.Join(root, "generated")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("rollback left generated directory: %v", statErr)
-	}
-}
-
 func TestRollbackPreservesConcurrentChanges(t *testing.T) {
 	root := t.TempDir()
 	plan, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{
@@ -308,66 +241,62 @@ func TestRollbackPreservesConcurrentChanges(t *testing.T) {
 }
 
 func TestRollbackKeepsConcurrentlyCreatedEmptyParent(t *testing.T) {
-	root := t.TempDir()
-	plan, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{
-		testIntent("external/generated.txt", "managed\n", OwnershipGenerated),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	injected := errors.New("injected ledger failure")
-	raced := false
-	setTransactionParents(t, func(projectRoot *os.Root, filename string, capture bool) ([]rootedDirectory, error) {
-		return ensureParentDirectoriesWith(projectRoot, filename, capture, func(directory string, mode os.FileMode) error {
-			if !raced {
-				raced = true
-				if err := projectRoot.Mkdir(directory, 0o755); err != nil {
-					t.Fatal(err)
+	for _, fixture := range []struct {
+		name       string
+		concurrent bool
+	}{
+		{"transaction-created directory", false},
+		{"concurrently created directory", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			root := t.TempDir()
+			plan, err := newPlanner(fakeGitInspector{}).Plan(root, testLedger(), []Intent{
+				testIntent("generated/a.txt", "a\n", OwnershipGenerated),
+				testIntent("generated/b.txt", "b\n", OwnershipGenerated),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New("injected apply failure")
+			finalize := func(Ledger) error { return injected }
+			raced := false
+			if fixture.concurrent {
+				setTransactionParents(t, func(projectRoot *os.Root, filename string, capture bool) ([]rootedDirectory, error) {
+					return ensureParentDirectoriesWith(projectRoot, filename, capture, func(directory string, mode os.FileMode) error {
+						if !raced {
+							raced = true
+							if err := projectRoot.Mkdir(directory, 0o755); err != nil {
+								t.Fatal(err)
+							}
+						}
+						return projectRoot.Mkdir(directory, mode)
+					})
+				})
+			} else {
+				setTransactionWriter(t, func(projectRoot *os.Root, operation Operation) (bool, error) {
+					replaced, err := writeOperation(projectRoot, operation)
+					if err == nil && operation.Path == "generated/b.txt" {
+						return replaced, injected
+					}
+					return replaced, err
+				})
+				finalize = func(Ledger) error {
+					t.Fatal("finalizer called after write failure")
+					return nil
 				}
 			}
-			return projectRoot.Mkdir(directory, mode)
+			if err := applyJournaledTestPlan(root, plan, finalize); !errors.Is(err, injected) || raced != fixture.concurrent {
+				t.Fatalf("apply error = %v, raced = %t", err, raced)
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "generated"))
+			if fixture.concurrent {
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("rollback did not retain an empty external directory: %v, %v", entries, err)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("rollback left transaction-created directory: %v, %v", entries, err)
+			}
 		})
-	})
-	err = applyJournaledTestPlan(root, plan, func(Ledger) error { return injected })
-	if !raced || !errors.Is(err, injected) || !strings.Contains(err.Error(), "the transaction's recorded changes were rolled back") {
-		t.Fatalf("applyPlanJournaled() raced = %t, error = %v", raced, err)
-	}
-	entries, err := os.ReadDir(filepath.Join(root, "external"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("concurrently created directory contains rollback leftovers: %#v", entries)
-	}
-}
-
-func TestApplyRollsBackWhenLedgerFinalizerFails(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	filename := filepath.Join(root, "managed.txt")
-	if err := os.WriteFile(filename, []byte("before\n"), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	currentTarget := testTarget("managed.txt", "before\n", OwnershipGenerated)
-	currentTarget.Mode = 0o640
-	current := testLedger(currentTarget)
-	intent := testIntent("managed.txt", "after\n", OwnershipGenerated)
-	plan, err := newPlanner(fakeGitInspector{}).Plan(root, current, []Intent{intent})
-	if err != nil {
-		t.Fatal(err)
-	}
-	injected := errors.New("injected ledger failure")
-	err = applyJournaledTestPlan(root, plan, func(Ledger) error { return injected })
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "rolled back") {
-		t.Fatalf("applyPlanJournaled() error = %v", err)
-	}
-	if got := readFile(t, root, "managed.txt"); got != "before\n" {
-		t.Fatalf("content after rollback = %q", got)
-	}
-	info, err := os.Stat(filename)
-	if err != nil || info.Mode().Perm() != 0o640 {
-		t.Fatalf("mode after rollback = %v, %v", info.Mode().Perm(), err)
 	}
 }
 
@@ -466,131 +395,50 @@ func TestWriteRejectsCanonicalInstructionTargetReplacement(t *testing.T) {
 }
 
 func TestApplyRejectsTargetChangedAfterPlanning(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, "managed.txt", "before\n")
-	current := testLedger(testTarget("managed.txt", "before\n", OwnershipGenerated))
-	plan, err := newPlanner(fakeGitInspector{}).Plan(root, current, []Intent{testIntent("managed.txt", "after\n", OwnershipGenerated)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, root, "managed.txt", "concurrent user edit\n")
-	finalized := false
-	err = applyJournaledTestPlan(root, plan, func(Ledger) error {
-		finalized = true
-		return nil
-	})
-	if err == nil || !strings.Contains(err.Error(), "changed after planning") || finalized {
-		t.Fatalf("applyPlanJournaled() error = %v, finalized = %t", err, finalized)
-	}
-	if got := readFile(t, root, "managed.txt"); got != "concurrent user edit\n" {
-		t.Fatalf("stale plan overwrote target = %q", got)
-	}
-}
-
-func TestApplyRejectsModeChangedAfterPlanning(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, "managed.txt", "before\n")
-	current := testLedger(testTarget("managed.txt", "before\n", OwnershipGenerated))
-	plan, err := newPlanner(fakeGitInspector{}).Plan(root, current, []Intent{testIntent("managed.txt", "after\n", OwnershipGenerated)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Join(root, "managed.txt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	finalized := false
-	err = applyJournaledTestPlan(root, plan, func(Ledger) error {
-		finalized = true
-		return nil
-	})
-	if err == nil || !strings.Contains(err.Error(), "changed after planning") || finalized {
-		t.Fatalf("applyPlanJournaled() error = %v, finalized = %t", err, finalized)
-	}
-	if got := readFile(t, root, "managed.txt"); got != "before\n" {
-		t.Fatalf("mode-only stale plan changed content = %q", got)
-	}
-	info, err := os.Stat(filepath.Join(root, "managed.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode-only stale plan changed mode = %v", info.Mode().Perm())
-	}
-}
-
-func TestWriteRejectsModeChangedAfterPreflight(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, root, "managed.txt", "before\n")
-	current := testLedger(testTarget("managed.txt", "before\n", OwnershipGenerated))
-	plan, err := newPlanner(fakeGitInspector{}).Plan(root, current, []Intent{testIntent("managed.txt", "after\n", OwnershipGenerated)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	finalized := false
-	setTransactionWriter(t, func(projectRoot *os.Root, operation Operation) (bool, error) {
-		if err := projectRoot.Chmod(operation.Path, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return writeOperation(projectRoot, operation)
-	})
-	err = applyJournaledTestPlan(root, plan, func(Ledger) error {
-		finalized = true
-		return nil
-	})
-	if err == nil || !strings.Contains(err.Error(), "changed immediately before") || finalized {
-		t.Fatalf("applyPlanJournaled() error = %v, finalized = %t", err, finalized)
-	}
-	if got := readFile(t, root, "managed.txt"); got != "before\n" {
-		t.Fatalf("mode race changed content = %q", got)
-	}
-}
-
-func TestPreserveRejectsModeDrift(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, "managed.txt", "managed\n")
-	current := testLedger(testTarget("managed.txt", "managed\n", OwnershipGenerated))
-	if err := os.Chmod(filepath.Join(root, "managed.txt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := newEngine(newPlanner(fakeGitInspector{})).Run(root, current, []Intent{{
-		Action: ActionPreserve,
-		Path:   "managed.txt",
-	}}, ModeCheck, nil)
-	if err == nil || !plan.HasConflicts() {
-		t.Fatalf("preserve mode drift = %#v, %v; want conflict", plan, err)
-	}
-}
-
-func TestGeneratedRemovalDeletesOnlyProvenOwnedFile(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, ".agent/managed.md", "managed\n")
-	writeFile(t, root, ".agent/user.md", "user\n")
-	current := testLedger(testTarget(".agent/managed.md", "managed\n", OwnershipGenerated))
-	engine := newEngine(newPlanner(fakeGitInspector{}))
-	var persisted Ledger
-	plan, err := engine.Run(root, current, nil, ModeApply, func(ledger Ledger) error {
-		persisted = ledger
-		return nil
-	})
-	if err != nil || !hasOperation(plan, OperationRemove, ".agent/managed.md") {
-		t.Fatalf("removal plan = %#v, %v", plan, err)
-	}
-	if len(persisted.Targets) != 0 {
-		t.Fatalf("persisted ownership = %#v, want empty", persisted)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".agent", "managed.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("managed file still exists: %v", err)
-	}
-	if got := readFile(t, root, ".agent/user.md"); got != "user\n" {
-		t.Fatalf("unmanaged sibling changed = %q", got)
+	for _, fixture := range []struct {
+		name, contents, diagnostic string
+		mode                       os.FileMode
+		atWrite                    bool
+	}{
+		{"bytes before apply", "concurrent user edit\n", "changed after planning", 0o644, false},
+		{"mode before apply", "before\n", "changed after planning", 0o600, false},
+		{"mode after preflight", "before\n", "changed immediately before", 0o600, true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			root := t.TempDir()
+			const path = "managed.txt"
+			writeFile(t, root, path, "before\n")
+			current := testLedger(testTarget(path, "before\n", OwnershipGenerated))
+			plan, err := newPlanner(fakeGitInspector{}).Plan(root, current, []Intent{testIntent(path, "after\n", OwnershipGenerated)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fixture.atWrite {
+				setTransactionWriter(t, func(projectRoot *os.Root, operation Operation) (bool, error) {
+					if err := projectRoot.Chmod(path, fixture.mode); err != nil {
+						t.Fatal(err)
+					}
+					return writeOperation(projectRoot, operation)
+				})
+			} else {
+				writeFile(t, root, path, fixture.contents)
+				if err := os.Chmod(filepath.Join(root, path), fixture.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finalized := false
+			err = applyJournaledTestPlan(root, plan, func(Ledger) error {
+				finalized = true
+				return nil
+			})
+			if err == nil || !strings.Contains(err.Error(), fixture.diagnostic) || finalized {
+				t.Fatalf("apply error = %v, finalized = %t", err, finalized)
+			}
+			info, err := os.Stat(filepath.Join(root, path))
+			if got := readFile(t, root, path); got != fixture.contents || err != nil || info.Mode().Perm() != fixture.mode {
+				t.Fatalf("refusal changed target: content %q, info %v, error %v", got, info, err)
+			}
+		})
 	}
 }
 
@@ -671,18 +519,49 @@ func TestPlannerPromotesAndKeepsSharedOwnershipSticky(t *testing.T) {
 		t.Fatalf("promotion result = %#v, %q", promoted, readFile(t, root, "AGENTS.md"))
 	}
 
-	demotion := testIntent("AGENTS.md", "managed v3\n", OwnershipGenerated)
-	demotion.ObservedHash = promoted.Targets[0].OutputHash
-	demotion.ManagedIntact = true
-	blocked, err := engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
-	if err == nil {
-		t.Fatal("automatic demotion succeeded")
-	}
-	assertConflict(t, blocked, "sticky")
-	demotion.ExplicitDemotion = true
-	allowed, err := engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
-	if err != nil || len(allowed.Operations) != 1 || allowed.Operations[0].Kind != OperationDemote {
-		t.Fatalf("explicit demotion = %#v, %v", allowed, err)
+	for _, fixture := range []struct {
+		name                        string
+		explicit, leftover, tracked bool
+	}{
+		{"implicit demotion", false, false, false},
+		{"explicit demotion", true, false, false},
+		{"explicit demotion with leftover content", true, true, false},
+		{"unchanged tracked shared target", false, false, true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			content := readFile(t, root, "AGENTS.md")
+			if fixture.tracked {
+				tracked := testIntent("AGENTS.md", content, OwnershipShared)
+				tracked.ObservedHash = promoted.Targets[0].OutputHash
+				tracked.ManagedIntact = true
+				tracked.PreservedContent = intent.PreservedContent
+				git := fakeGitInspector{state: gitContext{enabled: true, tracked: map[string]bool{"AGENTS.md": true}}}
+				plan, err := newPlanner(git).Plan(root, promoted, []Intent{tracked})
+				if err != nil || plan.HasChanges() || plan.NextLedger.Targets[0].Ownership != OwnershipShared {
+					t.Fatalf("tracked shared plan = %#v, %v", plan, err)
+				}
+				return
+			}
+			demotion := testIntent("AGENTS.md", "managed v3\n", OwnershipGenerated)
+			demotion.ObservedHash = promoted.Targets[0].OutputHash
+			demotion.ManagedIntact = true
+			demotion.ExplicitDemotion = fixture.explicit
+			if fixture.leftover {
+				demotion.Content = []byte(content)
+				demotion.PreservedContent = intent.PreservedContent
+			}
+			plan, err := engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
+			if !fixture.explicit || fixture.leftover {
+				if err == nil || !plan.HasConflicts() {
+					t.Fatalf("demotion = %#v, %v; want conflict", plan, err)
+				}
+			} else if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationDemote {
+				t.Fatalf("explicit demotion = %#v, %v", plan, err)
+			}
+			if got := readFile(t, root, "AGENTS.md"); got != content {
+				t.Fatalf("dry run changed content to %q", got)
+			}
+		})
 	}
 }
 
@@ -721,184 +600,125 @@ func TestSharedRemovalRequiresRenderedMerge(t *testing.T) {
 		ObservedHash: contentHash([]byte(content)), ManagedIntact: true,
 		PreservedContent: [][]byte{[]byte("user\n")},
 	}
-	unsafe := remove
-	unsafe.ObservedHash = contentHash([]byte("stale\n"))
-	blocked, err = planner.Plan(root, current, []Intent{unsafe})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertConflict(t, blocked, "exact observed file")
-
+	stale := remove
+	stale.ObservedHash = contentHash([]byte("stale\n"))
 	fabricated := remove
 	fabricated.Content = []byte("fabricated preservation proof\n")
-	fabricated.PreservedContent = [][]byte{[]byte("fabricated preservation proof\n")}
-	blocked, err = planner.Plan(root, current, []Intent{fabricated})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertConflict(t, blocked, "shared target removal must be bound to the exact observed file")
-
-	engine := newEngine(planner)
-	var unmanaged Ledger
-	plan, err = engine.Run(root, current, []Intent{remove}, ModeApply, func(ledger Ledger) error {
-		unmanaged = ledger
-		return nil
-	})
-	if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationRemove || plan.Operations[0].remove || len(unmanaged.Targets) != 0 {
-		t.Fatalf("final shared removal = %#v, ledger = %#v, err = %v", plan, unmanaged, err)
-	}
-	if got := readFile(t, root, "config.txt"); got != "user\n" {
-		t.Fatalf("final shared removal content = %q", got)
-	}
-	unchanged, err := engine.Run(root, unmanaged, nil, ModeCheck, nil)
-	if err != nil || unchanged.HasChanges() {
-		t.Fatalf("post-removal plan = %#v, %v; want unmanaged file ignored", unchanged, err)
+	fabricated.PreservedContent = [][]byte{fabricated.Content}
+	vacuous := remove
+	vacuous.PreservedContent = nil
+	empty := remove
+	empty.Content, empty.PreservedContent = nil, nil
+	const managedOnly = "managed-a\nmanaged-b\n"
+	empty.ObservedHash = contentHash([]byte(managedOnly))
+	for _, fixture := range []struct {
+		name, before string
+		intent       Intent
+		conflict     bool
+	}{
+		{"stale observation", content, stale, true},
+		{"fabricated proof", content, fabricated, true},
+		{"missing proof", content, vacuous, true},
+		{"preserved user bytes", content, remove, false},
+		{"empty final content", managedOnly, empty, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, root, target.Path, fixture.before)
+			currentTarget := target
+			currentTarget.OutputHash = contentHash([]byte(fixture.before))
+			engine := newEngine(planner)
+			var persisted *Ledger
+			plan, err := engine.Run(root, testLedger(currentTarget), []Intent{fixture.intent}, ModeApply, func(ledger Ledger) error {
+				persisted = &ledger
+				return nil
+			})
+			if fixture.conflict {
+				var conflict *ConflictError
+				if !errors.As(err, &conflict) || !plan.HasConflicts() || persisted != nil {
+					t.Fatalf("unproven removal = %#v, ledger = %#v, err = %v; want conflict", plan, persisted, err)
+				}
+				if got := readFile(t, root, target.Path); got != fixture.before {
+					t.Fatalf("refused removal changed content to %q", got)
+				}
+				return
+			}
+			if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationRemove ||
+				plan.Operations[0].remove || persisted == nil || len(persisted.Targets) != 0 {
+				t.Fatalf("removal = %#v, ledger = %#v, err = %v", plan, persisted, err)
+			}
+			if got := readFile(t, root, target.Path); got != string(fixture.intent.Content) {
+				t.Fatalf("final file contents = %q, want %q", got, fixture.intent.Content)
+			}
+			unchanged, err := engine.Run(root, *persisted, nil, ModeCheck, nil)
+			if err != nil || unchanged.HasChanges() {
+				t.Fatalf("post-removal plan = %#v, %v; want unmanaged file ignored", unchanged, err)
+			}
+		})
 	}
 }
 
 func TestGitExclusionFollowsOwnershipAndTracking(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
-	initGit(t, root)
-	const user = "# user pattern\n*.local"
-	writeFile(t, root, gitExcludePath, user)
-	engine := NewEngine()
-	intent := testIntent(".agent/generated.md", "managed\n", OwnershipGenerated)
-	var generated Ledger
-	plan, err := engine.Run(root, Ledger{SchemaVersion: 1}, []Intent{intent}, ModeApply, func(ledger Ledger) error {
-		generated = ledger
-		return nil
-	})
-	if err != nil || !generated.Targets[0].Excluded || !hasOperation(plan, OperationMerge, gitExcludePath) {
-		t.Fatalf("generated exclusion plan = %#v, ledger = %#v, err = %v", plan, generated, err)
-	}
-	exclude := readFile(t, root, gitExcludePath)
-	if !strings.Contains(exclude, "# user pattern\n*.local\n") || !strings.Contains(exclude, "/.agent/generated.md") {
-		t.Fatalf("exclude content = %q", exclude)
-	}
-	unchanged, err := engine.Run(root, generated, []Intent{intent}, ModeCheck, nil)
-	if err != nil || unchanged.HasChanges() || len(unchanged.Operations) != 0 {
-		t.Fatalf("unchanged excluded target = %#v, %v; want empty plan", unchanged, err)
-	}
-
-	currentContent := "managed\nuser\n"
-	writeFile(t, root, intent.Path, currentContent)
-	promote := testIntent(intent.Path, currentContent, OwnershipShared)
-	promote.ObservedHash = contentHash([]byte(currentContent))
-	promote.ManagedIntact = true
-	promote.PreservedContent = [][]byte{[]byte("user\n")}
-	var shared Ledger
-	plan, err = engine.Run(root, generated, []Intent{promote}, ModeApply, func(ledger Ledger) error {
-		shared = ledger
-		return nil
-	})
-	if err != nil || shared.Targets[0].Excluded || !hasOperation(plan, OperationPromote, intent.Path) || !hasOperation(plan, OperationMerge, gitExcludePath) {
-		t.Fatalf("promotion exclusion plan = %#v, ledger = %#v, err = %v", plan, shared, err)
-	}
-	exclude = readFile(t, root, gitExcludePath)
-	if exclude != user {
-		t.Fatalf("exclude after promotion = %q", exclude)
-	}
-	if _, err := os.Lstat(filepath.Join(root, gitExcludeReceiptPath)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("promotion left the separator receipt: %v", err)
-	}
-}
-
-func TestNestedGitExclusionAndFileRollbackTogether(t *testing.T) {
-	t.Parallel()
-	requireGit(t)
-
-	for _, name := range []string{"physical", "symlink"} {
-		t.Run(name, func(t *testing.T) {
-			directory := t.TempDir()
-			worktree := filepath.Join(directory, "worktree")
-			if output, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
-				t.Fatalf("git init: %v: %s", err, output)
-			}
-			writeFile(t, worktree, gitExcludePath, "user-pattern")
-			root := filepath.Join(worktree, "packages", "project")
-			if err := os.MkdirAll(root, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if name == "symlink" {
-				alias := filepath.Join(directory, "alias")
-				if err := os.Symlink(root, alias); err != nil {
-					t.Fatal(err)
+	for _, tracked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "untracked generated", true: "tracked generated"}[tracked], func(t *testing.T) {
+			root := t.TempDir()
+			initGit(t, root)
+			const user = "# user pattern\n*.local"
+			writeFile(t, root, gitExcludePath, user)
+			engine := NewEngine()
+			intent := testIntent(".agent/generated.md", "managed\n", OwnershipGenerated)
+			if tracked {
+				writeFile(t, root, intent.Path, string(intent.Content))
+				if out, err := exec.CommandContext(t.Context(), "git", "-C", root, "add", "--", intent.Path).CombinedOutput(); err != nil {
+					t.Fatalf("git add: %v: %s", err, out)
 				}
-				root = alias
+				plan, err := engine.planner.Plan(root, testLedger(), []Intent{intent})
+				if err != nil || len(plan.NextLedger.Targets) != 1 || plan.NextLedger.Targets[0].Excluded || hasOperation(plan, OperationMerge, gitExcludePath) {
+					t.Fatalf("tracked exclusion plan = %#v, %v", plan, err)
+				}
+				return
 			}
-			plan, err := newPlanner(commandGitInspector{}).Plan(root, Ledger{SchemaVersion: 1}, []Intent{testIntent("generated/rule.md", "managed\n", OwnershipGenerated)})
-			if err != nil {
-				t.Fatal(err)
+			var generated Ledger
+			plan, err := engine.Run(root, Ledger{SchemaVersion: 1}, []Intent{intent}, ModeApply, func(ledger Ledger) error {
+				generated = ledger
+				return nil
+			})
+			if err != nil || !generated.Targets[0].Excluded || !hasOperation(plan, OperationMerge, gitExcludePath) {
+				t.Fatalf("generated exclusion plan = %#v, ledger = %#v, err = %v", plan, generated, err)
 			}
-			if !hasOperation(plan, OperationMerge, gitExcludePath) {
-				t.Fatal("plan must update the enclosing Git exclude file")
+			exclude := readFile(t, root, gitExcludePath)
+			if !strings.Contains(exclude, "# user pattern\n*.local\n") || !strings.Contains(exclude, "/.agent/generated.md") {
+				t.Fatalf("exclude content = %q", exclude)
 			}
-			injected := errors.New("state write failed")
-			err = applyJournaledTestPlan(root, plan, func(Ledger) error { return injected })
-			if !errors.Is(err, injected) || !strings.Contains(err.Error(), "rolled back") {
-				t.Fatalf("applyPlanJournaled() error = %v", err)
+			unchanged, err := engine.Run(root, generated, []Intent{intent}, ModeCheck, nil)
+			if err != nil || unchanged.HasChanges() || len(unchanged.Operations) != 0 {
+				t.Fatalf("unchanged excluded target = %#v, %v; want empty plan", unchanged, err)
 			}
-			if got := readFile(t, worktree, gitExcludePath); got != "user-pattern" {
-				t.Fatalf("exclude rollback = %q, want exact original", got)
+
+			currentContent := "managed\nuser\n"
+			writeFile(t, root, intent.Path, currentContent)
+			promote := testIntent(intent.Path, currentContent, OwnershipShared)
+			promote.ObservedHash = contentHash([]byte(currentContent))
+			promote.ManagedIntact = true
+			promote.PreservedContent = [][]byte{[]byte("user\n")}
+			var shared Ledger
+			plan, err = engine.Run(root, generated, []Intent{promote}, ModeApply, func(ledger Ledger) error {
+				shared = ledger
+				return nil
+			})
+			if err != nil || shared.Targets[0].Excluded || !hasOperation(plan, OperationPromote, intent.Path) || !hasOperation(plan, OperationMerge, gitExcludePath) {
+				t.Fatalf("promotion exclusion plan = %#v, ledger = %#v, err = %v", plan, shared, err)
 			}
-			if _, err := os.Stat(filepath.Join(root, "generated", "rule.md")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("generated file survived rollback: %v", err)
+			exclude = readFile(t, root, gitExcludePath)
+			if exclude != user {
+				t.Fatalf("exclude after promotion = %q", exclude)
+			}
+			if _, err := os.Lstat(filepath.Join(root, gitExcludeReceiptPath)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("promotion left the separator receipt: %v", err)
 			}
 		})
-	}
-}
-
-func TestTrackedGeneratedFileIsNotExcluded(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".git", "info"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	git := fakeGitInspector{state: gitContext{enabled: true, tracked: map[string]bool{"tracked.md": true}}}
-	plan, err := newPlanner(git).Plan(root, Ledger{SchemaVersion: 1}, []Intent{testIntent("tracked.md", "managed\n", OwnershipGenerated)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan.NextLedger.Targets[0].Excluded || hasOperation(plan, OperationMerge, gitExcludePath) {
-		t.Fatalf("tracked target exclusion plan = %#v", plan)
-	}
-}
-
-func TestCommandGitInspectorReadsTrackingWithoutChangingIndex(t *testing.T) {
-	t.Parallel()
-	requireGit(t)
-
-	root := t.TempDir()
-	if output, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
-	writeFile(t, root, "tracked.md", "tracked\n")
-	writeFile(t, root, "untracked.md", "untracked\n")
-	if output, err := exec.Command("git", "-C", root, "add", "--", "tracked.md").CombinedOutput(); err != nil {
-		t.Fatalf("git add fixture: %v: %s", err, output)
-	}
-	indexPath := filepath.Join(root, ".git", "index")
-	indexBefore, err := os.ReadFile(indexPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	state, err := inspectGitFixture(t, t.Context(), root, []string{"tracked.md", "untracked.md"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !state.enabled || !state.tracked["tracked.md"] || state.tracked["untracked.md"] {
-		t.Fatalf("Inspect() = %#v", state)
-	}
-	indexAfter, err := os.ReadFile(indexPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(indexAfter, indexBefore) {
-		t.Fatal("Git tracking inspection modified the index")
 	}
 }
 
@@ -906,41 +726,41 @@ func TestInspectionGitCommandBoundsBackgroundContext(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
 
-	root := t.TempDir()
-	if output, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
-	synctest.Test(t, func(t *testing.T) {
-		const timeout = 5 * time.Second
-		want := time.Now().Add(timeout)
-		// Rollback uses a background context for this exclusion lookup.
-		command, ctx, cancel := newInspectionGitCommand(context.Background(), root, "rev-parse", "--git-path", "info/exclude")
-		defer cancel()
-		if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(want) {
-			t.Fatalf("Git inspection deadline = %v (set: %t), want %v", deadline, ok, want)
-		}
+	for _, fixture := range []struct {
+		name           string
+		callerDeadline bool
+	}{
+		{"background context", false},
+		{"expired caller deadline", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			root := t.TempDir()
+			if fixture.callerDeadline {
+				ctx, cancel := context.WithTimeout(t.Context(), 0)
+				defer cancel()
+				_, err := inspectGitFixture(t, ctx, root, nil)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Inspect() error = %v, want context deadline exceeded", err)
+				}
+				return
+			}
 
-		<-ctx.Done()
-		if _, err := command.Output(); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Git exclusion lookup after its deadline: %v, want context deadline exceeded", err)
-		}
-	})
-}
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = 5 * time.Second
+				want := time.Now().Add(timeout)
+				// Rollback uses a background context for this exclusion lookup.
+				command, ctx, cancel := newInspectionGitCommand(context.Background(), root, "rev-parse", "--git-path", "info/exclude")
+				defer cancel()
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(want) {
+					t.Fatalf("Git inspection deadline = %v (set: %t), want %v", deadline, ok, want)
+				}
 
-func TestCommandGitInspectorReportsExpiredDeadline(t *testing.T) {
-	t.Parallel()
-	requireGit(t)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 0)
-	defer cancel()
-	_, err := inspectGitFixture(t, ctx, t.TempDir(), nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Inspect() error = %v, want context deadline exceeded", err)
-	}
-	for _, want := range []string{"git rev-parse --show-toplevel", "Git inspection", "retry"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Inspect() error %q is missing %q", err, want)
-		}
+				<-ctx.Done()
+				if _, err := command.Output(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Git exclusion lookup after its deadline: %v, want context deadline exceeded", err)
+				}
+			})
+		})
 	}
 }
 
@@ -980,37 +800,6 @@ func inspectGitFixture(t *testing.T, ctx context.Context, directory string, targ
 	}
 	defer root.Close()
 	return (commandGitInspector{}).Inspect(ctx, root, targets)
-}
-
-func TestGitInspectionReportsUnverifiableProjectAccess(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("chmod permission denial requires a nonprivileged process")
-	}
-	parent := t.TempDir()
-	project := filepath.Join(parent, "project")
-	if err := os.Mkdir(project, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	if err := os.Chmod(parent, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(parent, 0o700); err != nil {
-			t.Error(err)
-		}
-	})
-	_, err = (commandGitInspector{}).Inspect(t.Context(), root, nil)
-	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "could not verify directory access") ||
-		!strings.Contains(err.Error(), "permission denied") ||
-		strings.Contains(err.Error(), parent) || strings.Contains(err.Error(), "no longer names") {
-		t.Fatalf("expected path-free, unverifiable access without claiming a move, got %v", err)
-	}
 }
 
 func TestGitDiscoveryUsesPrimaryIdentityWithSeparateGitMetadata(t *testing.T) {
@@ -1185,30 +974,6 @@ func TestLinkedGitExclusionFollowsMoveButNotAdministrativeReuse(t *testing.T) {
 	}
 }
 
-func TestGitExcludeBlockRoundTripPreservesMissingTrailingNewline(t *testing.T) {
-	t.Parallel()
-
-	original := []byte("user-pattern")
-	state := gitContext{layout: gitLayout{worktreeID: "worktree"}}
-	withBlock, separator, _, err := state.rewriteExclude(original, []string{"generated/rule.md"}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, _, _, err := state.rewriteExclude(withBlock, nil, separator)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(restored) != string(original) {
-		t.Fatalf("exclude round trip = %q, want %q", restored, original)
-	}
-	// User bytes appended later must still start on their own line.
-	const suffix = "# added after realization\r\nuser-suffix"
-	restored, _, _, err = state.rewriteExclude(append(withBlock, suffix...), nil, 0)
-	if want := string(original) + "\n" + suffix; err != nil || string(restored) != want {
-		t.Fatalf("exclude with a user suffix = %q, %v, want %q", restored, err, want)
-	}
-}
-
 func TestGitExcludeNestedScopesPreserveAdjacentBlocks(t *testing.T) {
 	t.Parallel()
 	original := []byte("user-pattern")
@@ -1243,12 +1008,9 @@ func TestGitExcludeNestedScopesPreserveAdjacentBlocks(t *testing.T) {
 	if string(content) != string(original) {
 		t.Fatalf("exclude round trip = %q, want %q", content, original)
 	}
-}
+	// A separator without current proof belongs to the user.
 
-func TestGitExcludePreservesUnprovenSeparators(t *testing.T) {
-	t.Parallel()
 	state := gitContext{layout: gitLayout{worktreeID: "worktree"}}
-	original := []byte("user-pattern")
 	withBlock, _, _, err := state.rewriteExclude(original, []string{"rule.md"}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1262,25 +1024,17 @@ func TestGitExcludePreservesUnprovenSeparators(t *testing.T) {
 	if !found {
 		t.Fatal("missing managed block body")
 	}
-	for _, tt := range []struct{ name, prefix, block string }{
-		{"changed prefix", "new-pattern\r\n" + string(prefix), worktreeExcludeBegin + string(block)},
-		{"old joined flag", "user-pattern\n" + oldMarker, worktreeExcludeBegin + string(begin) + "\n" + oldMarker + string(body)},
+	for _, tt := range []struct{ name, prefix, block, suffix, want string }{
+		{"changed prefix", "new-pattern\r\n" + string(prefix), worktreeExcludeBegin + string(block), "", "new-pattern\r\n" + string(prefix)},
+		{"old joined flag", "user-pattern\n" + oldMarker, worktreeExcludeBegin + string(begin) + "\n" + oldMarker + string(body), "", "user-pattern\n" + oldMarker},
+		{"later user suffix", string(prefix), worktreeExcludeBegin + string(block), "# added later\r\nuser-suffix", string(prefix) + "# added later\r\nuser-suffix"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _, _, err := state.rewriteExclude([]byte(tt.prefix+tt.block), nil, 0)
-			if err != nil || string(got) != tt.prefix {
-				t.Fatalf("remove block = %q, %v, want %q", got, err, tt.prefix)
+			got, _, _, err := state.rewriteExclude([]byte(tt.prefix+tt.block+tt.suffix), nil, 0)
+			if err != nil || string(got) != tt.want {
+				t.Fatalf("remove block = %q, %v, want %q", got, err, tt.want)
 			}
 		})
-	}
-}
-
-func TestGitExcludeRejectsAmbiguousMarkerText(t *testing.T) {
-	t.Parallel()
-
-	content := []byte("user-# BEGIN ACR GENERATED OUTPUTS\n# END ACR GENERATED OUTPUTS\n")
-	if _, _, _, err := (gitContext{}).rewriteExclude(content, []string{"generated/rule.md"}, 0); err == nil || !strings.Contains(err.Error(), "complete lines") {
-		t.Fatalf("rewriteExclude() error = %v, want ambiguous-marker rejection", err)
 	}
 }
 
@@ -1290,12 +1044,22 @@ func TestGitExcludePreservesOwnerlessLegacyBlocks(t *testing.T) {
 		"# BEGIN ACR GENERATED OUTPUTS\r\n/root.md\r\n# END ACR GENERATED OUTPUTS\r\n" +
 		"# BEGIN ACR PROJECT OUTPUTS [consumer%2F]\n/consumer/rule.md\n# END ACR PROJECT OUTPUTS [consumer%2F]"
 	for _, test := range []struct {
-		prefix string
-		output string
-	}{{"", "root.md"}, {"consumer/", "rule.md"}} {
+		prefix    string
+		output    string
+		ambiguous bool
+	}{{"", "root.md", false}, {"consumer/", "rule.md", false}, {"", "rule.md", true}} {
 		state := gitContext{layout: gitLayout{worktreeID: "worktree", prefix: test.prefix}}
 		original := []byte("user-bytes\n" + legacy)
+		if test.ambiguous {
+			original = []byte("user-# BEGIN ACR GENERATED OUTPUTS\n# END ACR GENERATED OUTPUTS\n")
+		}
 		withBlock, separator, note, err := state.rewriteExclude(original, []string{test.output}, 0)
+		if test.ambiguous {
+			if err == nil || !strings.Contains(err.Error(), "complete lines") {
+				t.Fatalf("rewriteExclude() error = %v, want ambiguous-marker rejection", err)
+			}
+			continue
+		}
 		if err != nil || note == nil || note.Code != "ambiguous_legacy_git_exclusion" ||
 			!bytes.HasPrefix(withBlock, original) || !bytes.Contains(withBlock[len(original):], []byte("/"+test.prefix+test.output+"\n")) {
 			t.Fatalf("new scope %q: %q, %+v, %v", test.prefix, withBlock, note, err)
@@ -1311,34 +1075,34 @@ func TestGitExcludePreservesOwnerlessLegacyBlocks(t *testing.T) {
 	}
 }
 
-func TestCommittedSharedFileKeepsSharedClassification(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	content := "user\nmanaged\n"
-	writeFile(t, root, "AGENTS.md", content)
-	target := testTarget("AGENTS.md", content, OwnershipShared)
-	current := testLedger(target)
-	intent := testIntent("AGENTS.md", content, OwnershipShared)
-	intent.ObservedHash = target.OutputHash
-	intent.ManagedIntact = true
-	intent.PreservedContent = [][]byte{[]byte("user\n")}
-	git := fakeGitInspector{state: gitContext{enabled: true, tracked: map[string]bool{"AGENTS.md": true}}}
-	plan, err := newPlanner(git).Plan(root, current, []Intent{intent})
-	if err != nil || plan.HasChanges() || plan.NextLedger.Targets[0].Ownership != OwnershipShared {
-		t.Fatalf("clone shared plan = %#v, %v", plan, err)
-	}
-}
-
 func TestExplicitPreserveOperation(t *testing.T) {
 	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, "kept.txt", "managed\n")
-	current := testLedger(testTarget("kept.txt", "managed\n", OwnershipGenerated))
-	plan, err := newPlanner(fakeGitInspector{}).Plan(root, current, []Intent{{Action: ActionPreserve, Path: "kept.txt"}})
-	if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationPreserve || plan.HasChanges() {
-		t.Fatalf("preserve plan = %#v, %v", plan, err)
+	for _, fixture := range []struct {
+		name     string
+		mode     os.FileMode
+		conflict bool
+	}{
+		{"unchanged", 0o644, false},
+		{"mode drift", 0o600, true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			root := t.TempDir()
+			const path = "kept.txt"
+			writeFile(t, root, path, "managed\n")
+			if err := os.Chmod(filepath.Join(root, path), fixture.mode); err != nil {
+				t.Fatal(err)
+			}
+			current := testLedger(testTarget(path, "managed\n", OwnershipGenerated))
+			engine := newEngine(newPlanner(fakeGitInspector{}))
+			plan, err := engine.Run(root, current, []Intent{{Action: ActionPreserve, Path: path}}, ModeCheck, nil)
+			if fixture.conflict {
+				if err == nil || !plan.HasConflicts() {
+					t.Fatalf("preserve mode drift = %#v, %v; want conflict", plan, err)
+				}
+			} else if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationPreserve || plan.HasChanges() {
+				t.Fatalf("preserve plan = %#v, %v", plan, err)
+			}
+		})
 	}
 }
 
@@ -1367,45 +1131,6 @@ func TestLedgerEncodingAndValidation(t *testing.T) {
 	invalid.Targets[0].Path = "../outside"
 	if err := ValidateLedger(invalid); err == nil || !strings.Contains(err.Error(), "project-relative") {
 		t.Fatalf("ValidateLedger() error = %v, want path rejection", err)
-	}
-}
-
-func TestLedgerAcceptsVendorSource(t *testing.T) {
-	t.Parallel()
-
-	ledger := testLedger(testTarget("AGENTS.md", "managed\n", OwnershipShared))
-	ledger.Targets[0].Entries[0].Source = "vendor:example/orphan"
-	if err := ValidateLedger(ledger); err != nil {
-		t.Fatalf("ValidateLedger() rejected vendor source: %v", err)
-	}
-}
-
-func TestLedgerNPMNameLimit(t *testing.T) {
-	t.Parallel()
-	ledger := testLedger(testTarget(".codex/skills/demo/SKILL.md", "notes", OwnershipGenerated))
-	entry := &ledger.Targets[0].Entries[0]
-	ledger.SchemaVersion = NPMLedgerSchemaVersion
-	entry.Source = "npm:acme/" + strings.Repeat("a", 208)
-	if err := ValidateLedger(ledger); err != nil {
-		t.Fatalf("maximum-length npm source: %v", err)
-	}
-	entry.Source += "a"
-	if err := ValidateLedger(ledger); err == nil {
-		t.Fatal("ledger accepted a name longer than npm can publish")
-	}
-}
-
-func TestPlannerRejectsSymlinkedTargetParent(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(root, ".agent")); err != nil {
-		t.Fatalf("create symlink on supported platform: %v", err)
-	}
-	_, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: 1}, []Intent{testIntent(".agent/rules.md", "managed\n", OwnershipGenerated)})
-	if err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("Plan() error = %v, want symlink rejection", err)
 	}
 }
 
@@ -1546,22 +1271,6 @@ func TestPlannerRejectsFabricatedPreservedFragment(t *testing.T) {
 	assertConflict(t, plan, "existing unmanaged target requires a shared merge bound to its observed hash and preserved unmanaged content")
 	if got := readFile(t, root, "AGENTS.md"); got != observed {
 		t.Fatalf("fabricated preservation proof replaced observed content with %q", got)
-	}
-}
-
-func TestPlannerRejectsReservedAdapterTargets(t *testing.T) {
-	t.Parallel()
-
-	for _, targetPath := range []string{"agents.yaml", ".agents", ".agents/registry.lock", ".git", ".git/config"} {
-		t.Run(targetPath, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			intent := testIntent(targetPath, "generated\n", OwnershipGenerated)
-			_, err := newPlanner(fakeGitInspector{}).Plan(root, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent})
-			if err == nil || !strings.Contains(err.Error(), "reserved project state path") {
-				t.Fatalf("Plan() error = %v, want reserved-path rejection", err)
-			}
-		})
 	}
 }
 

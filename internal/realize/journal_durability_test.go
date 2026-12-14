@@ -13,32 +13,51 @@ import (
 
 func TestRollbackJournalWaitsForRestoredParents(t *testing.T) {
 	const id = "interrupted"
-	const hook = ".cursor/hooks/run.sh"
-	const before = "# preserved hook\r\n"
-	const after = "# replacement\n"
+
 	const vendor = ".agents/vendor/example/rules"
 	recoveryDir := recoveredVendorDirectory(id)
 	for _, tc := range []struct {
 		name    string
 		version int
 		failDir string
+		promote bool
 	}{
-		{"v1 file parent", 1, ".cursor/hooks"},
-		{"v2 stale hook parent", 2, ".cursor/hooks"},
-		{"v2 vendor rename source", 2, recoveryDir},
-		{"v2 after vendor directory cleanup", 2, ".agents"},
+		{"v1 declaration parent", 1, ".", false},
+		{"v2 stale hook parent", 2, ".cursor/hooks", false},
+		{"v2 vendor rename source", 2, recoveryDir, false},
+		{"v2 after vendor directory cleanup", 2, ".agents", false},
+		{"v2 promotion destination parent", 2, filepath.Dir(vendor), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := t.TempDir()
-			file := journalEntry{Path: hook, BeforeExists: true, BeforeImage: "before/000000",
-				BeforeHash: contentHash([]byte(before)), BeforeSize: int64(len(before)), BeforeMode: 0o755}
+			path, before, after := ".cursor/hooks/run.sh", "# preserved hook\r\n", "# replacement\n"
+			mode := uint32(0o755)
+			if tc.version == 1 || tc.promote {
+				path, before, after = "agents.yaml", "schemaVersion: 2\nagents: [codex]\n", "schemaVersion: 2\nagents: [cursor]\n"
+				mode = 0o644
+			}
+			file := journalEntry{Path: path, BeforeExists: true, BeforeImage: "before/000000",
+				BeforeHash: contentHash([]byte(before)), BeforeSize: int64(len(before)), BeforeMode: mode}
 			manifest := journalManifest{SchemaVersion: tc.version, ID: id, Entries: []journalEntry{file}}
-			if tc.version == 1 {
-				writeFile(t, project, hook, after)
+			if tc.version == 1 || tc.promote {
+				writeFile(t, project, path, after)
 				manifest.Entries[0].AfterExists = true
 				manifest.Entries[0].AfterHash = contentHash([]byte(after))
 				manifest.Entries[0].AfterMode = 0o644
-			} else {
+			}
+			if tc.promote {
+				writeFile(t, project, vendor+"/rule.md", "original vendor rule\n")
+				root, err := os.OpenRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				hash, err := fingerprintVendorTree(root, vendor, false, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				manifest.Entries = append(manifest.Entries, journalEntry{Path: vendor, Operation: vendorPromotion, AfterExists: true, AfterHash: hash})
+			} else if tc.version == 2 {
 				// The migration removed the stale hook and moved the retired package.
 				writeFile(t, project, vendor+"/rule.md", "original vendor rule\n")
 				tree, err := PlanVendorTreeRetirement(project, vendor)
@@ -77,6 +96,11 @@ func TestRollbackJournalWaitsForRestoredParents(t *testing.T) {
 					rootedJournalDirectorySync = syncDir
 				}
 				rolledBack, err := RecoverTransactionsWithStatus(t.Context(), project)
+				if tc.promote {
+					if got := readFile(t, project, recoveredVendorPath(id, 1)+"/rule.md"); got != "original vendor rule\n" {
+						t.Fatalf("attempt %d lost promoted vendor: %q", attempt+1, got)
+					}
+				}
 				if attempt < 2 {
 					if rolledBack || !errors.Is(err, syscall.EIO) {
 						t.Fatalf("attempt %d: rolledBack=%t, err=%v, want false and EIO", attempt+1, rolledBack, err)
@@ -87,19 +111,26 @@ func TestRollbackJournalWaitsForRestoredParents(t *testing.T) {
 				} else if err != nil || !rolledBack {
 					t.Fatalf("after clearing EIO: rolledBack=%t, err=%v", rolledBack, err)
 				}
-				info, err := os.Stat(filepath.Join(project, hook))
-				if err != nil || info.Mode().Perm() != 0o755 || readFile(t, project, hook) != before {
-					t.Fatalf("attempt %d did not restore exact hook bytes and mode: %v", attempt+1, err)
+				if tc.promote && attempt < 2 {
+					continue
+				}
+				info, err := os.Stat(filepath.Join(project, path))
+				if err != nil || uint32(info.Mode().Perm()) != mode || readFile(t, project, path) != before {
+					t.Fatalf("attempt %d did not restore exact file bytes and mode: %v", attempt+1, err)
 				}
 				if restored != nil && !os.SameFile(restored, info) {
 					t.Fatal("retry replaced the already restored hook")
 				}
 				restored = info
-				if tc.version == 2 && readFile(t, project, vendor+"/rule.md") != "original vendor rule\n" {
+				if tc.version == 2 && !tc.promote && readFile(t, project, vendor+"/rule.md") != "original vendor rule\n" {
 					t.Fatal("vendor bytes were not restored")
 				}
 			}
-			for _, name := range []string{journal, filepath.Join(project, recoveryDir)} {
+			remaining := filepath.Join(project, recoveryDir)
+			if tc.promote {
+				remaining = filepath.Join(project, vendor)
+			}
+			for _, name := range []string{journal, remaining} {
 				if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("expected %s retired after successful recovery, got %v", name, err)
 				}

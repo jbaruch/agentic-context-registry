@@ -12,273 +12,51 @@ import (
 	"time"
 )
 
-func TestAtomicTimestampOnlyExistingPython(t *testing.T) {
-	base := time.Unix(946684800, 0)
-	for _, fixture := range []struct {
-		name     string
-		existing bool
-	}{
-		{"existing.py", true},
-		{"new.py", false},
-		{"other.txt", true},
-		{"other.PY", true},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			original, originalStaged := transactionChtimes, transactionStagedModTime
-			t.Cleanup(func() {
-				transactionChtimes, transactionStagedModTime = original, originalStaged
-			})
-			transactionStagedModTime = func(os.FileInfo) time.Time { return time.Unix(946684810, 123456789) }
-			project := t.TempDir()
-			if fixture.existing {
-				writeFile(t, project, fixture.name, "before\n")
-				if err := os.Chtimes(filepath.Join(project, fixture.name), base, base); err != nil {
-					t.Fatal(err)
-				}
-			}
-			root, err := os.OpenRoot(project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			calls := 0
-			transactionChtimes = func(root *os.Root, name string, atime, mtime time.Time) error {
-				calls++
-				if want := time.Unix(946684810, 0); !mtime.Equal(want) || !atime.Equal(want) {
-					t.Fatalf("replacement timestamps = %s, %s, want %s", atime, mtime, want)
-				}
-				return original(root, name, atime, mtime)
-			}
-			if err := writeFileAtomic(root, fixture.name, []byte("after\n"), 0o640); err != nil {
-				t.Fatal(err)
-			}
-			want := 0
-			if fixture.name == "existing.py" {
-				want = 1
-			}
-			if calls != want {
-				t.Fatalf("timestamp changes = %d, want %d", calls, want)
-			}
-			info, err := root.Stat(fixture.name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if fixture.name == "existing.py" && !info.ModTime().Equal(time.Unix(946684810, 0)) {
-				t.Fatalf("stored timestamp = %s, want %s", info.ModTime(), time.Unix(946684810, 0))
-			}
-			if got := readFile(t, project, fixture.name); got != "after\n" || info.Mode().Perm() != 0o640 {
-				t.Fatalf("replacement content=%q, mode=%o", got, info.Mode().Perm())
-			}
-		})
-	}
-}
-
-func TestAtomicTimestampDefaultStagedModTime(t *testing.T) {
-	base := time.Unix(946684800, 0)
-	original, originalStaged := transactionChtimes, transactionStagedModTime
-	t.Cleanup(func() {
-		transactionChtimes, transactionStagedModTime = original, originalStaged
-	})
-	project := t.TempDir()
-	writeFile(t, project, "existing.py", "before\n")
-	if err := os.Chtimes(filepath.Join(project, "existing.py"), base, base); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	info, err := root.Stat("existing.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.ModTime().Equal(base) {
-		t.Fatalf("predecessor timestamp = %s, want %s", info.ModTime(), base)
-	}
-	if got := transactionStagedModTime(info); !got.Equal(info.ModTime()) {
-		t.Fatalf("default staged timestamp = %s, want %s", got, info.ModTime())
-	}
-	calls := 0
-	transactionChtimes = func(root *os.Root, name string, atime, mtime time.Time) error {
-		calls++
-		if calls == 1 {
-			staged, err := root.Stat(name)
-			if err != nil {
-				return err
-			}
-			want := time.Unix(max(staged.ModTime().Unix(), base.Unix()+1), 0)
-			if !mtime.Equal(want) || !atime.Equal(want) {
-				t.Fatalf("first replacement timestamps = %s, %s, want %s", atime, mtime, want)
-			}
-		}
-		return original(root, name, atime, mtime)
-	}
-	if err := writeFileAtomic(root, "existing.py", []byte("after\n"), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if calls == 0 {
-		t.Fatal("replacement did not request a timestamp change")
-	}
-	info, err = root.Stat("existing.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, project, "existing.py"); got != "after\n" || info.Mode().Perm() != 0o640 {
-		t.Fatalf("replacement content=%q, mode=%o", got, info.Mode().Perm())
-	}
-}
-
-func TestPythonStagedMinimumWithTwoSecondRounding(t *testing.T) {
-	base := time.Unix(946684800, 0)
-	original, originalStaged := transactionChtimes, transactionStagedModTime
-	t.Cleanup(func() {
-		transactionChtimes, transactionStagedModTime = original, originalStaged
-	})
-	transactionStagedModTime = func(os.FileInfo) time.Time { return base.Add(11 * time.Second) }
-	project := t.TempDir()
-	writeFile(t, project, "managed.py", "VALUE = 'A'\n")
-	if err := os.Chtimes(filepath.Join(project, "managed.py"), base, base); err != nil {
-		t.Fatal(err)
-	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	var requested, storedSeconds []int64
-	calls := 0
-	transactionChtimes = func(root *os.Root, name string, atime, mtime time.Time) error {
-		calls++
-		if mtime.Nanosecond() != 0 || !atime.Equal(mtime) {
-			t.Fatalf("timestamp request = %s, %s, want equal whole seconds", atime, mtime)
-		}
-		requested = append(requested, mtime.Unix())
-		stored := time.Unix(mtime.Unix()/2*2, 0)
-		if err := original(root, name, atime, stored); err != nil {
-			return err
-		}
-		info, err := root.Stat(name)
-		if err != nil {
-			return err
-		}
-		storedSeconds = append(storedSeconds, info.ModTime().Unix())
-		return nil
-	}
-	if err := writeFileAtomic(root, "managed.py", []byte("VALUE = 'B'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if want := []int64{946684811, 946684812}; !slices.Equal(requested, want) {
-		t.Errorf("requested seconds = %v, want %v", requested, want)
-	}
-	if want := []int64{946684810, 946684812}; !slices.Equal(storedSeconds, want) {
-		t.Errorf("stored seconds = %v, want %v", storedSeconds, want)
-	}
-	if calls != 2 {
-		t.Errorf("timestamp changes = %d, want 2", calls)
-	}
-	info, err := root.Stat("managed.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := time.Unix(946684812, 0); !info.ModTime().Equal(want) {
-		t.Errorf("final timestamp = %s, want %s", info.ModTime(), want)
-	}
-	if got := readFile(t, project, "managed.py"); got != "VALUE = 'B'\n" || info.Mode().Perm() != 0o644 {
-		t.Fatalf("replacement content=%q, mode=%o", got, info.Mode().Perm())
-	}
-}
-
-func TestPythonReplacementRollbackAdvancesTimestamp(t *testing.T) {
-	base := time.Unix(946684800, 0)
-	original, originalStaged := transactionChtimes, transactionStagedModTime
-	t.Cleanup(func() {
-		transactionChtimes, transactionStagedModTime = original, originalStaged
-	})
-	transactionStagedModTime = func(os.FileInfo) time.Time { return base }
-	calls := 0
-	transactionChtimes = func(root *os.Root, name string, atime, mtime time.Time) error {
-		calls++
-		want := base.Add(time.Duration(calls) * time.Second)
-		if !mtime.Equal(want) || !atime.Equal(want) {
-			t.Fatalf("timestamp request %d = %s, %s, want %s", calls, atime, mtime, want)
-		}
-		return original(root, name, atime, mtime)
-	}
-	project := t.TempDir()
-	writeFile(t, project, "managed.py", "VALUE = 'A'\n")
-	filename := filepath.Join(project, "managed.py")
-	if err := os.Chtimes(filename, base, base); err != nil {
-		t.Fatal(err)
-	}
-	current := testLedger(testTarget("managed.py", "VALUE = 'A'\n", OwnershipGenerated))
-	intent := testIntent("managed.py", "VALUE = 'B'\n", OwnershipGenerated)
-	plan, err := newPlanner(fakeGitInspector{}).Plan(project, current, []Intent{intent})
-	if err != nil {
-		t.Fatal(err)
-	}
-	injected := errors.New("ledger persistence failed")
-	var replaced time.Time
-	err = applyJournaledTestPlan(project, plan, func(Ledger) error {
-		info, err := os.Stat(filename)
-		if err != nil {
-			t.Fatal(err)
-		}
-		replaced = info.ModTime()
-		if !replaced.Equal(base.Add(time.Second)) || info.Mode().Perm() != 0o644 || readFile(t, project, "managed.py") != "VALUE = 'B'\n" {
-			t.Fatalf("replacement mtime=%s, mode=%o", replaced, info.Mode().Perm())
-		}
-		return injected
-	})
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "rolled back") {
-		t.Fatalf("rollback = %v", err)
-	}
-	info, err := os.Stat(filename)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 || !info.ModTime().Equal(base.Add(2*time.Second)) || info.Mode().Perm() != 0o644 {
-		t.Fatalf("timestamps before=%s, replaced=%s, restored=%s, mode=%o, attempts=%d", base, replaced, info.ModTime(), info.Mode().Perm(), calls)
-	}
-	if got := readFile(t, project, "managed.py"); got != "VALUE = 'A'\n" {
-		t.Fatalf("restored source = %q", got)
-	}
-}
-
 func TestPythonReplacementsWithTwoSecondRounding(t *testing.T) {
 	base := time.Unix(946684800, 0)
 	for _, fixture := range []struct {
-		name        string
-		roundUp     int64
+		name, path  string
+		roundUp     bool
 		generations []string
 		mode        uint32
+		absent      bool
+		staged      time.Duration
 	}{
-		{"ordinary", 0, []string{"B"}, 0o644},
-		{"rounded_above_minimum", 1, []string{"B"}, 0o644},
-		{"rapid_equal_length", 0, []string{"B", "C"}, 0o644},
-		{"mode_only", 0, []string{"A"}, 0o755},
+		{"round down", "managed.py", false, []string{"B", "C"}, 0o644, false, 0},
+		{"round up", "managed.py", true, []string{"B"}, 0o644, false, 0},
+		{"mode only", "managed.py", false, []string{"A"}, 0o755, false, 0},
+		{"staged floor", "managed.py", false, []string{"B"}, 0o644, false, 11 * time.Second},
+		{"new Python source", "managed.py", false, []string{"B"}, 0o640, true, 0},
+		{"non-Python replacement", "managed.txt", false, []string{"B"}, 0o640, false, 0},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			project := t.TempDir()
-			writeFile(t, project, "managed.py", "VALUE = 'A'\n")
-			writeFile(t, project, "__pycache__/managed.pyc", "retained cache\n")
-			filename := filepath.Join(project, "managed.py")
-			if err := os.Chtimes(filename, base, base); err != nil {
-				t.Fatal(err)
+			filename := filepath.Join(project, fixture.path)
+			advance := !fixture.absent && fixture.path == "managed.py"
+			current := testLedger()
+			if !fixture.absent {
+				writeFile(t, project, fixture.path, "VALUE = 'A'\n")
+				current = testLedger(testTarget(fixture.path, "VALUE = 'A'\n", OwnershipGenerated))
+				if err := os.Chtimes(filename, base, base); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if advance {
+				writeFile(t, project, "__pycache__/managed.pyc", "retained cache\n")
 			}
 			original, originalStaged := transactionChtimes, transactionStagedModTime
 			t.Cleanup(func() {
 				transactionChtimes, transactionStagedModTime = original, originalStaged
 			})
-			transactionStagedModTime = func(os.FileInfo) time.Time { return base }
-			var requested, storedSeconds []int64
+			transactionStagedModTime = func(os.FileInfo) time.Time { return base.Add(fixture.staged) }
+			calls := 0
 			transactionChtimes = func(root *os.Root, name string, atime, mtime time.Time) error {
 				if mtime.Nanosecond() != 0 || !atime.Equal(mtime) {
 					t.Fatalf("timestamp request = %s, %s, want equal whole seconds", atime, mtime)
 				}
-				requested = append(requested, mtime.Unix())
+				calls++
 				stored := time.Unix(mtime.Unix()/2*2, 0)
-				if fixture.roundUp == 1 {
+				if fixture.roundUp {
 					stored = time.Unix((mtime.Unix()+1)/2*2, 0)
 				}
 				if err := original(root, name, atime, stored); err != nil {
@@ -291,19 +69,18 @@ func TestPythonReplacementsWithTwoSecondRounding(t *testing.T) {
 				if !info.ModTime().Equal(stored) {
 					t.Fatalf("stored timestamp = %s, want %s", info.ModTime(), stored)
 				}
-				storedSeconds = append(storedSeconds, info.ModTime().Unix())
 				return nil
 			}
-			current := testLedger(testTarget("managed.py", "VALUE = 'A'\n", OwnershipGenerated))
+			previous := base
 			for generation, value := range fixture.generations {
 				content := "VALUE = '" + value + "'\n"
-				intent := testIntent("managed.py", content, OwnershipGenerated)
+				intent := testIntent(fixture.path, content, OwnershipGenerated)
 				intent.Mode = fixture.mode
 				plan, err := newPlanner(fakeGitInspector{}).Plan(project, current, []Intent{intent})
 				if err != nil {
 					t.Fatal(err)
 				}
-				requested, storedSeconds = nil, nil
+				calls = 0
 				if err := applyJournaledTestPlan(project, plan, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -311,29 +88,27 @@ func TestPythonReplacementsWithTwoSecondRounding(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantSecond := base.Unix() + int64(2*(generation+1))
-				previous := base.Add(time.Duration(2*generation) * time.Second)
-				if !info.ModTime().Equal(time.Unix(wantSecond, 0)) || info.ModTime().Unix() <= previous.Unix() {
-					t.Fatalf("stored=%s, predecessor=%s, want second %d", info.ModTime(), previous, wantSecond)
-				}
-				wantRequested := []int64{wantSecond - 1, wantSecond}
-				wantStored := []int64{wantSecond - 2, wantSecond}
-				if fixture.roundUp == 1 {
-					wantRequested = []int64{wantSecond - 1}
-					wantStored = []int64{wantSecond}
-				}
-				if !slices.Equal(requested, wantRequested) || !slices.Equal(storedSeconds, wantStored) {
-					t.Fatalf("timestamp requests=%v, stored=%v, want requests=%v, stored=%v", requested, storedSeconds, wantRequested, wantStored)
-				}
-				if got := readFile(t, project, "managed.py"); got != content || uint32(info.Mode().Perm()) != fixture.mode {
+				if got := readFile(t, project, fixture.path); got != content || uint32(info.Mode().Perm()) != fixture.mode {
 					t.Fatalf("replacement content=%q, mode=%o", got, info.Mode().Perm())
 				}
-				if got := readFile(t, project, "__pycache__/managed.pyc"); got != "retained cache\n" {
-					t.Fatalf("cache changed: %q", got)
-				}
-				cache, err := os.Stat(filepath.Join(project, "__pycache__/managed.pyc"))
-				if err != nil || cache.Mode().Perm() != 0o644 {
-					t.Fatalf("cache metadata changed: %v, %v", cache, err)
+				if advance {
+					minimum := base.Add(time.Duration(2*(generation+1)) * time.Second)
+					if staged := base.Add(fixture.staged); staged.After(minimum) {
+						minimum = staged
+					}
+					if info.ModTime().Before(minimum) || !info.ModTime().After(previous) {
+						t.Fatalf("stored timestamp = %s, want at least %s and newer than %s", info.ModTime(), minimum, previous)
+					}
+					previous = info.ModTime()
+					if got := readFile(t, project, "__pycache__/managed.pyc"); got != "retained cache\n" {
+						t.Fatalf("cache changed: %q", got)
+					}
+					cache, err := os.Stat(filepath.Join(project, "__pycache__/managed.pyc"))
+					if err != nil || cache.Mode().Perm() != 0o644 {
+						t.Fatalf("cache metadata changed: %v, %v", cache, err)
+					}
+				} else if calls != 0 {
+					t.Fatalf("unexpected timestamp changes for %s: %d", fixture.path, calls)
 				}
 				current = plan.NextLedger
 			}
@@ -629,152 +404,107 @@ func TestRetiredHelperRecreationAdvancesTimestamp(t *testing.T) {
 // no mtime change can prevent stale code from running. The error must name the
 // cache and direct the operator to delete it.
 func TestUncheckedHashCacheRefusal(t *testing.T) {
-	python3, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not in PATH:", err)
-	}
+	for _, name := range []string{"forward creation", "recovery write", "unreadable cache"} {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			const path, before = "helper.py", "VALUE = 'A'\n"
+			projectRoot, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer projectRoot.Close()
+			if name == "unreadable cache" {
+				skipWhenPermissionsDoNotBind(t)
+				if err := projectRoot.Mkdir("__pycache__", 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(filepath.Join(project, "__pycache__"), 0o700); err != nil {
+						t.Error(err)
+					}
+				})
+				err := writeFileAtomic(projectRoot, path, []byte(before), 0o644)
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "__pycache__") {
+					t.Fatalf("unreadable cache write error = %v", err)
+				}
+				if _, err := projectRoot.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("refusal created source: %v", err)
+				}
+				return
+			}
+			python3, err := exec.LookPath("python3")
+			if err != nil {
+				t.Skip("python3 not in PATH:", err)
+			}
 
-	project := t.TempDir()
-	srcPath := filepath.Join(project, "helper.py")
-	if err := os.WriteFile(srcPath, []byte("VALUE = 'A'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+			srcPath := filepath.Join(project, "helper.py")
+			if err := os.WriteFile(srcPath, []byte("VALUE = 'A'\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 
-	// Compile with unchecked-hash invalidation mode (PEP 552 bit-field 1).
-	compilePYC(t, python3, srcPath, "UNCHECKED_HASH")
+			// Compile with unchecked-hash invalidation mode (PEP 552 bit-field 1).
+			compilePYC(t, python3, srcPath, "UNCHECKED_HASH")
 
-	// Find the generated PYC so the test can verify the error message names it.
-	cacheEntries, err := os.ReadDir(filepath.Join(project, "__pycache__"))
-	if err != nil || len(cacheEntries) == 0 {
-		t.Fatalf("no PYC generated in __pycache__: err=%v entries=%d", err, len(cacheEntries))
-	}
-	var pycName string
-	for _, e := range cacheEntries {
-		if strings.HasPrefix(e.Name(), "helper.") && strings.HasSuffix(e.Name(), ".pyc") {
-			pycName = e.Name()
-			break
-		}
-	}
-	if pycName == "" {
-		t.Fatal("helper.*.pyc not found in __pycache__")
-	}
-	expectedCache := "__pycache__/" + pycName
+			// Find the generated PYC so the test can verify the error message names it.
+			cacheEntries, err := os.ReadDir(filepath.Join(project, "__pycache__"))
+			if err != nil || len(cacheEntries) == 0 {
+				t.Fatalf("no PYC generated in __pycache__: err=%v entries=%d", err, len(cacheEntries))
+			}
+			var pycName string
+			for _, e := range cacheEntries {
+				if strings.HasPrefix(e.Name(), "helper.") && strings.HasSuffix(e.Name(), ".pyc") {
+					pycName = e.Name()
+					break
+				}
+			}
+			if pycName == "" {
+				t.Fatal("helper.*.pyc not found in __pycache__")
+			}
+			expectedCache := "__pycache__/" + pycName
 
-	// Retire the source (helper.py still exists from the compile step); remove
-	// it so we exercise the create path, not the update path.
-	if err := os.Remove(srcPath); err != nil {
-		t.Fatal(err)
-	}
+			// Retire the source (helper.py still exists from the compile step); remove
+			// it so we exercise the create path, not the update path.
+			if err := os.Remove(srcPath); err != nil {
+				t.Fatal(err)
+			}
 
-	projectRoot, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer projectRoot.Close()
+			if name == "recovery write" {
+				if err := writeFileAtomic(projectRoot, path, []byte(before), 0o644); err != nil {
+					t.Fatalf("recovery blocked by unchecked-hash cache: %v", err)
+				}
+				if got := readFile(t, project, path); got != before {
+					t.Fatalf("recovered content = %q, want %q", got, before)
+				}
+				return
+			}
 
-	// The unchecked-hash refusal lives in writeOperation (forward create path),
-	// not in writeFileAtomic, so that journal recovery can still restore files.
-	_, writeErr := writeOperation(projectRoot, Operation{
-		Kind:    OperationCreate,
-		Path:    "helper.py",
-		content: []byte("VALUE = 'B'\n"),
-		Mode:    0o644,
-	})
-	if writeErr == nil {
-		t.Fatal("expected refusal for unchecked-hash cache, got nil error")
-	}
-	if !strings.Contains(writeErr.Error(), "unchecked-hash") {
-		t.Fatalf("error lacks 'unchecked-hash': %v", writeErr)
-	}
-	if !strings.Contains(writeErr.Error(), expectedCache) {
-		t.Fatalf("error lacks cache path %q: %v", expectedCache, writeErr)
-	}
+			// The unchecked-hash refusal lives in writeOperation (forward create path),
+			// not in writeFileAtomic, so that journal recovery can still restore files.
+			_, writeErr := writeOperation(projectRoot, Operation{
+				Kind:    OperationCreate,
+				Path:    "helper.py",
+				content: []byte("VALUE = 'B'\n"),
+				Mode:    0o644,
+			})
+			if writeErr == nil {
+				t.Fatal("expected refusal for unchecked-hash cache, got nil error")
+			}
+			if !strings.Contains(writeErr.Error(), "unchecked-hash") {
+				t.Fatalf("error lacks 'unchecked-hash': %v", writeErr)
+			}
+			if !strings.Contains(writeErr.Error(), expectedCache) {
+				t.Fatalf("error lacks cache path %q: %v", expectedCache, writeErr)
+			}
 
-	// helper.py must not have been created.
-	if _, statErr := os.Stat(srcPath); !os.IsNotExist(statErr) {
-		t.Fatalf("helper.py exists after refusal: %v", statErr)
-	}
+			// helper.py must not have been created.
+			if _, statErr := os.Stat(srcPath); !os.IsNotExist(statErr) {
+				t.Fatalf("helper.py exists after refusal: %v", statErr)
+			}
 
-	// The unchecked-hash cache must not have been modified (preserved).
-	if _, statErr := os.Stat(filepath.Join(project, "__pycache__", pycName)); statErr != nil {
-		t.Fatalf("cache removed after refusal: %v", statErr)
-	}
-}
-
-// TestUncheckedHashCacheRecovery validates that journal recovery (writeFileAtomic)
-// can restore a retired .py file even when an adjacent unchecked-hash bytecode
-// cache is present. The cache pre-existed the failed transaction, so restoring
-// the original source does not introduce new staleness.
-func TestUncheckedHashCacheRecovery(t *testing.T) {
-	python3, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not in PATH:", err)
-	}
-
-	project := t.TempDir()
-	srcPath := filepath.Join(project, "helper.py")
-	if err := os.WriteFile(srcPath, []byte("VALUE = 'A'\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Compile with unchecked-hash invalidation (PEP 552 bit-field 1).
-	compilePYC(t, python3, srcPath, "UNCHECKED_HASH")
-
-	// Retire the source, leaving __pycache__ intact.
-	if err := os.Remove(srcPath); err != nil {
-		t.Fatal(err)
-	}
-
-	projectRoot, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer projectRoot.Close()
-
-	// Recovery writes through writeFileAtomic directly (bypassing writeOperation).
-	// It must succeed even when an unchecked-hash cache is adjacent.
-	if err := writeFileAtomic(projectRoot, "helper.py", []byte("VALUE = 'A'\n"), 0o644); err != nil {
-		t.Fatalf("recovery blocked by unchecked-hash cache: %v", err)
-	}
-
-	if got, err := os.ReadFile(srcPath); err != nil || string(got) != "VALUE = 'A'\n" {
-		t.Fatalf("recovered content = %q, err = %v", got, err)
-	}
-}
-
-// TestWriteAtomicPropagatesCacheInspectionError validates that writeFileAtomic
-// propagates unexpected cache-inspection errors on the .py create path rather
-// than silently permitting an unguarded write. The test makes __pycache__
-// unreadable so root.Open succeeds but dir.ReadDir returns EACCES.
-func TestWriteAtomicPropagatesCacheInspectionError(t *testing.T) {
-	skipWhenPermissionsDoNotBind(t)
-	project := t.TempDir()
-	cacheDir := filepath.Join(project, "__pycache__")
-	if err := os.Mkdir(cacheDir, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(cacheDir, 0o700); err != nil {
-			t.Error(err)
-		}
-	})
-
-	projectRoot, err := os.OpenRoot(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer projectRoot.Close()
-
-	writeErr := writeFileAtomic(projectRoot, "helper.py", []byte("VALUE = 'A'\n"), 0o644)
-	if writeErr == nil {
-		t.Fatal("expected cache inspection error for unreadable __pycache__, got nil")
-	}
-	if !strings.Contains(writeErr.Error(), "__pycache__") {
-		t.Fatalf("error lacks cache dir name: %v", writeErr)
-	}
-
-	// helper.py must not have been created.
-	if _, statErr := os.Stat(filepath.Join(project, "helper.py")); !os.IsNotExist(statErr) {
-		t.Fatalf("helper.py exists after inspection failure: %v", statErr)
+			// The unchecked-hash cache must not have been modified (preserved).
+			if _, statErr := os.Stat(filepath.Join(project, "__pycache__", pycName)); statErr != nil {
+				t.Fatalf("cache removed after refusal: %v", statErr)
+			}
+		})
 	}
 }

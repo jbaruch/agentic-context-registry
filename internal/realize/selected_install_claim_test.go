@@ -38,12 +38,25 @@ func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		applyErr error
+		nested   bool
 	}{
 		{name: "commit"},
 		{name: "rollback", applyErr: injected},
+		{name: "unreadable outer Git metadata", nested: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if test.nested {
+				skipWhenPermissionsDoNotBind(t)
+				initGit(t, dir)
+				outer := dir
+				dir = filepath.Join(outer, "nested")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				initGit(t, dir)
+				makeGitDirectorySearchOnly(t, filepath.Join(outer, ".git"))
+			}
 			project, err := os.OpenRoot(dir)
 			if err != nil {
 				t.Fatal(err)
@@ -101,36 +114,64 @@ func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 }
 
 func TestSelectedInstallTransactionClaimReleaseFailureKeepsCommittedPair(t *testing.T) {
-	dir := t.TempDir()
-	project, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer project.Close()
-	edits := selectedInstallTestEdits(t, project)
-	injected := errors.New("injected claim retirement failure")
-	ops := defaultTransactionClaimOps()
-	ops.remove = func(root *os.Root, name string) error {
-		if name == filepath.Base(transactionLockPath) {
-			return injected
-		}
-		return root.Remove(name)
-	}
-	err = commitSelectedInstall(t.Context(), project, false, edits, FileTransactionHooks{claimOps: &ops})
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), transactionLockPath) ||
-		strings.Contains(err.Error(), "were rolled back") || strings.Contains(err.Error(), "was not confirmed") {
-		t.Fatalf("commit returned the wrong claim release failure: %v", err)
-	}
-	for _, edit := range edits {
-		live, err := snapshotJournalFile(project, edit.Path)
-		if err != nil || !live.exists || string(live.content) != string(edit.After) || uint32(live.mode.Perm()) != edit.AfterMode {
-			t.Fatalf("claim release failure changed committed %s: %#v, %v", edit.Path, live, err)
-		}
-	}
-	if notes, err := InspectRootTransactions(project); err != nil || len(notes) != 0 {
-		t.Fatalf("claim release failure left a pending or staged journal: %v, %v", notes, err)
-	}
-	if rolledBack, err := RecoverRootTransactions(t.Context(), project); err != nil || rolledBack {
-		t.Fatalf("owner retry after confirmed commit = %t, %v", rolledBack, err)
+	for _, fixture := range []struct {
+		name, diagnostic string
+		pending          bool
+	}{
+		{"claim release", transactionLockPath, false},
+		{"journal retirement", "was not confirmed", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			project, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer project.Close()
+			edits := selectedInstallTestEdits(t, project)
+			setFileTransactionID(t, selectedInstallID)
+			injected := errors.New("injected retirement failure")
+			ops := defaultTransactionClaimOps()
+			rename := rootedJournalRename
+			t.Cleanup(func() { rootedJournalRename = rename })
+			if fixture.pending {
+				rootedJournalRename = func(root *os.Root, from, to string) error {
+					if from == selectedInstallID && to == ".staging-complete-"+selectedInstallID {
+						return injected
+					}
+					return rename(root, from, to)
+				}
+			} else {
+				ops.remove = func(root *os.Root, name string) error {
+					if name == filepath.Base(transactionLockPath) {
+						return injected
+					}
+					return root.Remove(name)
+				}
+			}
+			err = commitSelectedInstall(t.Context(), project, false, edits, FileTransactionHooks{claimOps: &ops})
+			if !errors.Is(err, injected) || !strings.Contains(err.Error(), fixture.diagnostic) ||
+				strings.Contains(err.Error(), "were rolled back") || strings.Contains(err.Error(), "was not confirmed") != fixture.pending {
+				t.Fatalf("commit returned the wrong failure: %v", err)
+			}
+			for _, edit := range edits {
+				live, err := snapshotJournalFile(project, edit.Path)
+				if err != nil || !live.exists || string(live.content) != string(edit.After) || uint32(live.mode.Perm()) != edit.AfterMode {
+					t.Fatalf("failure changed replaced %s: %#v, %v", edit.Path, live, err)
+				}
+			}
+			notes, err := InspectRootTransactions(project)
+			var pending *PendingTransactionError
+			if fixture.pending {
+				if !errors.As(err, &pending) || pending.ID != selectedInstallID {
+					t.Fatalf("unconfirmed commit lost its pending journal: %v", err)
+				}
+			} else if err != nil || len(notes) != 0 {
+				t.Fatalf("claim release failure left journal residue: %v, %v", notes, err)
+			}
+			rootedJournalRename = rename
+			if rolledBack, err := RecoverRootTransactions(t.Context(), project); err != nil || rolledBack != fixture.pending {
+				t.Fatalf("owner retry = %t, %v; want rollback=%t", rolledBack, err, fixture.pending)
+			}
+		})
 	}
 }

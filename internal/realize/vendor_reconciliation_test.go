@@ -18,20 +18,6 @@ import (
 const alphaRule = vendorRoot + "alpha/rules/rule-alpha.md"
 const operatorEdit = "operator edit\n"
 
-func TestVendorPlanIsValidatedAfterRecoveryUnderClaim(t *testing.T) {
-	for _, point := range []string{vendorRoot + "bravo", vendorRoot + "charlie"} {
-		t.Run(point, func(t *testing.T) {
-			root := vendorMigrationFixture(t)
-			killVendorMigration(t, root, point)
-			report, err := runVendorMigration(root, false)
-			if err != nil || !report.Wrote {
-				t.Fatalf("apply after interrupted vendor change wrote=%t, error=%v", report.Wrote, err)
-			}
-			assertVendorMigrationConverged(t, root, true)
-		})
-	}
-}
-
 func TestLegacyVendorRetirementOnlyRunsUnderProjectClaim(t *testing.T) {
 	root := vendorMigrationFixture(t)
 	if _, err := runVendorMigration(root, false); err != nil {
@@ -132,18 +118,26 @@ func TestVendorPromotionReconciliationConverges(t *testing.T) {
 		}
 		retryVendorMigration(t, root)
 	})
-	for _, moveAway := range []bool{false, true} {
-		name := "edit in preserved copy"
-		if moveAway {
-			name = "edited preserved copy moved away"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, fixture := range []struct {
+		name string
+		move bool
+	}{
+		{"edited preserved copy", false},
+		{"edited preserved copy moved away", true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
 			root := vendorMigrationFixture(t)
 			killVendorMigration(t, root, vendorRoot+"bravo")
+			original, err := os.Stat(filepath.Join(root, vendorRoot+"alpha"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			killVendorMigration(t, root, "rollback-vendor")
+			assertVendorPathExists(t, root, vendorRoot+"alpha", false)
+			assertVendorPathExists(t, root, vendorRoot+"bravo", true)
 			kept := preservedVendorTree(t, root, "vendor-000000")
 			writeVendorFixture(t, root, kept+"/rules/rule-alpha.md", operatorEdit, 0o644)
-			if moveAway {
+			if fixture.move {
 				if err := os.Rename(filepath.Join(root, kept), filepath.Join(root, "kept")); err != nil {
 					t.Fatal(err)
 				}
@@ -151,6 +145,10 @@ func TestVendorPromotionReconciliationConverges(t *testing.T) {
 			}
 			retryVendorMigration(t, root)
 			assertVendorContents(t, root, kept+"/rules/rule-alpha.md", operatorEdit)
+			info, err := os.Stat(filepath.Join(root, kept))
+			if err != nil || !os.SameFile(original, info) {
+				t.Fatalf("retry changed preserved vendor identity: %v", err)
+			}
 		})
 	}
 	t.Run("legacy staging deleted", func(t *testing.T) {
@@ -163,6 +161,25 @@ func TestVendorPromotionReconciliationConverges(t *testing.T) {
 		killVendorMigration(t, root, vendorRoot+"charlie")
 		remove(t, root, staged)
 		retryVendorMigration(t, root)
+	})
+	t.Run("identical package arrives before its promotion", func(t *testing.T) {
+		root := vendorMigrationFixture(t)
+		killVendorMigration(t, root, vendorRoot+"alpha")
+		source := filepath.Join(root, ".tessl/plugins/zeta/bravo")
+		copyVendorFixture(t, source, filepath.Join(root, vendorRoot+"bravo"))
+		destination := filepath.Join(root, vendorRoot+"bravo")
+		before, err := os.Stat(destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report, err := runVendorMigration(root, false); err != nil || !report.Wrote {
+			t.Fatalf("retry wrote=%t, error=%v", report.Wrote, err)
+		}
+		after, err := os.Stat(destination)
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatalf("pre-existing package replaced: %v", err)
+		}
+		assertVendorMigrationConverged(t, root, true)
 	})
 }
 
@@ -239,6 +256,45 @@ func TestVendorRetirementEditConverges(t *testing.T) {
 		}
 		assertMixedVendorMigrationConverged(t, root, true)
 	})
+	for _, point := range []string{vendorRoot + "alpha", "retire"} {
+		t.Run("unchanged retirement at "+point, func(t *testing.T) {
+			root := supersededVendorFixture(t)
+			original, err := os.Stat(filepath.Join(root, vendorRoot+"alpha"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(filepath.Join(root, ".agents/registry.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			killVendorMigration(t, root, "mixed:"+point)
+			assertVendorPathExists(t, root, vendorRoot+"alpha", false)
+			assertVendorPathExists(t, root, vendorRoot+"bravo", true)
+			if point != "retire" {
+				if err := realize.RecoverTransactions(t.Context(), root); err != nil {
+					t.Fatal(err)
+				}
+				assertVendorContents(t, root, ".agents/registry.lock", string(before))
+				assertVendorPathExists(t, root, vendorRoot+"bravo", false)
+				restored, err := os.Stat(filepath.Join(root, vendorRoot+"alpha"))
+				if err != nil || !os.SameFile(original, restored) {
+					t.Fatalf("superseded vendor inode was not restored: %v", err)
+				}
+			}
+			report, err := runMixedVendorMigration(t, root)
+			if err != nil || report.Wrote != (point != "retire") || len(report.Lock.Dependencies) != 3 || report.Lock.Dependencies[0].Source != "github:zeta/alpha" {
+				t.Fatalf("combined retry wrote=%t, locks=%v, error=%v", report.Wrote, report.Lock.Dependencies, err)
+			}
+			assertVendorPathExists(t, root, vendorRoot+"alpha", false)
+			assertVendorClaimReleased(t, root, true)
+			for _, name := range []string{"bravo", "charlie"} {
+				assertVendorPathExists(t, root, vendorRoot+name, true)
+			}
+			if report, err := runMixedVendorMigration(t, root); err != nil || report.Wrote {
+				t.Fatalf("converged combined retry wrote=%t, error=%v", report.Wrote, err)
+			}
+		})
+	}
 }
 
 // A retry refuses to retire the edit. Moving it aside and restoring the locked

@@ -8,6 +8,7 @@ import (
 
 	"strings"
 	"syscall"
+	"time"
 )
 
 // ArmVendorMigrationCrash is visible only to the external test package.
@@ -16,7 +17,8 @@ func ArmVendorMigrationCrash(point string) {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
 			panic(err)
 		}
-		select {}
+		time.Sleep(time.Second)
+		panic("SIGKILL did not terminate the child")
 	}
 	transactionRenameHook = func(target string) {
 		if point == target {

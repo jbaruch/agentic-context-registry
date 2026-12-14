@@ -36,15 +36,50 @@ func TestGitInspectionRejectsCheckIgnoreStderrOnSuccess(t *testing.T) {
 }
 
 func TestGitInspectionProjectDirectoryDisappeared(t *testing.T) {
+	t.Parallel()
 	requireGit(t)
-	project := filepath.Join(t.TempDir(), "missing")
-	_, err := RunInspectionGit(t.Context(), project, "inspect Git worktree", "rev-parse", "--show-toplevel")
-	var exit *exec.ExitError
-	var metadata *GitMetadataError
-	if !errors.As(err, &metadata) || !errors.As(err, &exit) || exit.ExitCode() != 128 ||
-		!strings.Contains(err.Error(), `could not enter the selected project directory`) ||
-		!strings.Contains(err.Error(), "verify --project") || strings.Contains(err.Error(), project) {
-		t.Fatalf("Git inspection error = %v, want a relative project location and original Git exit", err)
+	for _, name := range []string{"missing checkout", "denied ancestor"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "denied ancestor" {
+				if os.Geteuid() == 0 {
+					t.Skip("chmod permission denial requires a nonprivileged process")
+				}
+				parent := t.TempDir()
+				project := filepath.Join(parent, "project")
+				if err := os.Mkdir(project, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				root, err := os.OpenRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				if err := os.Chmod(parent, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(parent, 0o700); err != nil {
+						t.Error(err)
+					}
+				})
+				_, err = (commandGitInspector{}).Inspect(t.Context(), root, nil)
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "could not verify directory access") ||
+					!strings.Contains(err.Error(), "permission denied") ||
+					strings.Contains(err.Error(), parent) || strings.Contains(err.Error(), "no longer names") {
+					t.Fatalf("expected path-free, unverifiable access without claiming a move, got %v", err)
+				}
+				return
+			}
+			project := filepath.Join(t.TempDir(), "missing")
+			_, err := RunInspectionGit(t.Context(), project, "inspect Git worktree", "rev-parse", "--show-toplevel")
+			var exit *exec.ExitError
+			var metadata *GitMetadataError
+			if !errors.As(err, &metadata) || !errors.As(err, &exit) || exit.ExitCode() != 128 ||
+				!strings.Contains(err.Error(), `could not enter the selected project directory`) ||
+				!strings.Contains(err.Error(), "verify --project") || strings.Contains(err.Error(), project) {
+				t.Fatalf("Git inspection error = %v, want a relative project location and original Git exit", err)
+			}
+		})
 	}
 }
 
@@ -55,18 +90,45 @@ func TestTrackedRealizationReadsIndexWithoutExclusionDirectory(t *testing.T) {
 	if output, err := exec.CommandContext(t.Context(), "git", "-C", project, "add", "--", "tracked.md").CombinedOutput(); err != nil {
 		t.Fatalf("git add: %v: %s", err, output)
 	}
-	if err := os.Rename(filepath.Join(project, ".git", "info"), filepath.Join(project, ".git", "saved-info")); err != nil {
-		t.Fatal(err)
-	}
-	paths := []string{"tracked.md", "untracked.md"}
-	got, err := TrackedPaths(WithoutGitExclusion(t.Context()), project, paths)
-	if err != nil || !got["tracked.md"] || got["untracked.md"] {
-		t.Fatalf("tracked-mode index inspection = %v, %v", got, err)
-	}
-	_, err = TrackedPaths(t.Context(), project, paths)
-	var metadata *GitMetadataError
-	if !errors.As(err, &metadata) || metadata.component != gitExclude || !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("ordinary inspection with missing exclusion directory = %v", err)
+	writeFile(t, project, "untracked.md", "untracked\n")
+	indexBefore := readFile(t, project, ".git/index")
+	for _, fixture := range []struct {
+		name                        string
+		missingExclude, trackedOnly bool
+	}{
+		{"ordinary checkout", false, false},
+		{"tracked-only checkout without exclusions", true, true},
+		{"ordinary checkout without exclusions", true, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			if fixture.missingExclude {
+				info := filepath.Join(project, ".git", "info")
+				if err := os.Rename(info, info+"-saved"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Rename(info+"-saved", info); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			ctx := t.Context()
+			if fixture.trackedOnly {
+				ctx = WithoutGitExclusion(ctx)
+			}
+			got, err := TrackedPaths(ctx, project, []string{"tracked.md", "untracked.md"})
+			if fixture.missingExclude && !fixture.trackedOnly {
+				var metadata *GitMetadataError
+				if !errors.As(err, &metadata) || metadata.component != gitExclude || !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("inspection with no exclusion directory = %v", err)
+				}
+			} else if err != nil || !got["tracked.md"] || got["untracked.md"] {
+				t.Fatalf("tracked paths = %v, %v", got, err)
+			}
+			if gotIndex := readFile(t, project, ".git/index"); gotIndex != indexBefore {
+				t.Fatal("Git tracking inspection modified the index")
+			}
+		})
 	}
 }
 
