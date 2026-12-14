@@ -70,9 +70,9 @@ Pass requires all of these, each observed and written down, none inferred:
   with the documented not-declared refusal and changes no file.
 - The lock records a **nonempty** commit, release ID, tag and
   `sha256:` content hash, and they match the release GitHub serves.
-- `acr realize` reports a **nonzero** change count and writes nonempty rules,
-  skill companions and hooks; executable artifacts land at `0755` and the rest
-  at `0644`.
+- The first `acr install` reports a **nonzero** realization change count and
+  writes nonempty rules, skill companions and hooks; executable artifacts land
+  at `0755` and the rest at `0644`. Both `acr realize` runs report zero changes.
 - `acr check` reports current, and repeated `install` and `realize` leave a
   byte-and-mode-identical tree.
 - With only an immutable pin, `acr outdated` reports that no dependencies track
