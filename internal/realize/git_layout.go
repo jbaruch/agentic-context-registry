@@ -529,12 +529,16 @@ func gitWorktreeIdentity(private string, linked bool, info os.FileInfo) (string,
 		if !ok || !info.Mode().IsRegular() {
 			return "", gitMetadata(gitVerifyOperation, gitCommonMarker, gitInvalid, nil)
 		}
-		return fmt.Sprintf("linked:%s:%s:%d", filepath.Base(private), identity, info.ModTime().UnixNano()), nil
+		return linkedWorktreeIdentity(filepath.Base(private), identity, info.ModTime().UnixNano()), nil
 	}
 	if !ok || !info.IsDir() {
 		return "", gitMetadata(gitVerifyOperation, gitPrivateDir, gitInvalid, nil)
 	}
 	return "primary:" + identity, nil
+}
+
+func linkedWorktreeIdentity(name, identity string, stamp int64) string {
+	return fmt.Sprintf("linked:%s:%s:%d", name, identity, stamp)
 }
 
 func (layout gitLayout) verifyExclusion(project *os.Root, root *os.Root) error {

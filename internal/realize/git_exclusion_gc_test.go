@@ -15,7 +15,8 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 	for _, scenario := range []string{
 		"remove", "reuse", "prunable", "pending fence", "sibling branch", "registration reappears",
 		"foreign repository", "unknown repository", "unverified slot", "marker mismatch", "pending journal",
-		"invalid owner identity", "leading-zero inode", "malformed owner prefix", "pattern outside scope",
+		"invalid owner identity", "leading-zero inode", "malformed owner prefix",
+		"nonzero trailing bits", "embedded carriage return", "pattern outside scope",
 		"invalid commondir", "missing backlink",
 		"same common override", "different common override",
 	} {
@@ -215,6 +216,30 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				before = strings.NewReplacer(string(begin), string(newBegin), string(end), string(newEnd), line, replacement).Replace(before)
 				writeFile(t, repo, gitExcludePath, before)
 				git("worktree", "remove", "--force", worktree)
+			case "nonzero trailing bits", "embedded carriage return":
+				line := gcTestOwnerLine(t, before, stalePattern)
+				record := gcTestDecodeOwner(t, line)
+				if scenario == "nonzero trailing bits" && len(record)%3 == 0 {
+					// Shorten the fixed timestamp by one digit so the payload has unused bits.
+					id, scope, _ := strings.Cut(string(record), "\x00")
+					shortID := id[:len(id)-1]
+					begin, end := ownedExcludeMarkers(id, "")
+					newBegin, newEnd := ownedExcludeMarkers(shortID, "")
+					before = strings.NewReplacer(string(begin), string(newBegin), string(end), string(newEnd)).Replace(before)
+					record = []byte(shortID + "\x00" + scope)
+				}
+				encoded := base64.RawStdEncoding.EncodeToString(record)
+				var malformed string
+				if scenario == "nonzero trailing bits" {
+					const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+					last := strings.IndexByte(alphabet, encoded[len(encoded)-1])
+					malformed = encoded[:len(encoded)-1] + string(alphabet[last+1])
+				} else {
+					malformed = encoded[:1] + "\r" + encoded[1:]
+				}
+				before = strings.Replace(before, line, worktreeOwnerComment+malformed, 1)
+				writeFile(t, repo, gitExcludePath, before)
+				git("worktree", "remove", "--force", worktree)
 			case "pattern outside scope":
 				modified := strings.Replace(before, stalePattern+"\n", "/outside.md\n", 1)
 				writeFile(t, repo, gitExcludePath, modified)
@@ -289,11 +314,13 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := readFile(t, repo, gitExcludePath)
-			if (scenario == "malformed owner prefix" || scenario == "leading-zero inode") && !strings.HasPrefix(got, before) {
+			malformedOwner := scenario == "malformed owner prefix" || scenario == "leading-zero inode" ||
+				scenario == "nonzero trailing bits" || scenario == "embedded carriage return"
+			if malformedOwner && !strings.HasPrefix(got, before) {
 				t.Fatalf("collection changed the malformed owner's block: %q", got)
 			}
 			keepStale := scenario == "marker mismatch" || scenario == "unknown repository" || scenario == "unverified slot" ||
-				scenario == "invalid owner identity" || scenario == "leading-zero inode" || scenario == "malformed owner prefix" ||
+				scenario == "invalid owner identity" || malformedOwner ||
 				scenario == "pattern outside scope" ||
 				scenario == "invalid commondir" || scenario == "missing backlink"
 			if strings.Contains(got, stalePattern+"\n") != keepStale ||

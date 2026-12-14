@@ -288,7 +288,7 @@ ACR is the sole writer and reader of the linked-worktree owner record. It writes
 2. Project path relative to the worktree root, with a trailing slash for nested projects and an empty field for the root project.
 3. Repository identity, in the form `<device>:<inode>` for the Git common directory.
 
-The collector accepts only v2. The earlier v1 format had only the first two fields and lacked repository identity. Collection leaves blocks with malformed or unsupported owner records in place. Realization in the owning worktree can replace an older record with v2.
+ACR collects blocks only when their owner records are byte-identical to what ACR writes and keeps blocks with any other owner record. Hand-edited owner records are unsupported.
 
 A pending exclusion journal keeps its fence and the shared exclusion file intact until recovery or reconciliation. Follow the [retirement procedure](#retire-a-linked-worktree-with-a-pending-exclusion-fence) before removing a linked worktree that owns a pending fence.
 

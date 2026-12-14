@@ -108,19 +108,23 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 	for line := range bytes.Lines(content) {
 		lineStart := offset
 		offset += len(line)
-		encoded, found := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte(worktreeOwnerComment))
+		stored := string(bytes.TrimSuffix(line, []byte("\n")))
+		encoded, found := strings.CutPrefix(stored, worktreeOwnerComment)
 		if !found {
 			continue
 		}
-		owner, err := base64.RawStdEncoding.DecodeString(string(encoded))
+		owner, err := base64.RawStdEncoding.Strict().DecodeString(encoded)
 		if err != nil {
 			continue
 		}
 		id, scope, ok := strings.Cut(string(owner), "\x00")
 		prefix, ownerRepo, scoped := strings.Cut(scope, "\x00")
-		registration, linked := linkedRegistrationName(id)
+		registration, canonicalID, linked := parseLinkedWorktreeIdentity(id)
+		if prefix != "" {
+			prefix = strings.TrimSuffix(prefix, "/") + "/"
+		}
 		if !ok || !scoped || !linked || ownerRepo != repository || id == state.layout.worktreeID ||
-			!validGitProjectPrefix(prefix) {
+			!validGitProjectPrefix(prefix) || encodeWorktreeOwner(canonicalID, prefix, repository) != stored {
 			continue
 		}
 		begin, end := ownedExcludeMarkers(id, prefix)
@@ -130,7 +134,7 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 		}
 		patterns := exclusionBlockPatterns(content[start:stop])
 		anchor := gitExcludePattern(prefix)
-		if len(patterns) < 2 || patterns[0] != worktreeOwnerComment+string(encoded) ||
+		if len(patterns) < 2 ||
 			slices.ContainsFunc(patterns[1:], func(pattern string) bool { return !strings.HasPrefix(pattern, anchor) }) {
 			continue
 		}
@@ -169,29 +173,32 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 	return content, separator
 }
 
-func linkedRegistrationName(id string) (string, bool) {
+func parseLinkedWorktreeIdentity(id string) (name, canonical string, ok bool) {
 	name, linked := strings.CutPrefix(id, "linked:")
 	if !linked {
-		return "", false
+		return "", "", false
 	}
 	// The identity suffix has three fields. Git names may contain colons.
 	parts := strings.Split(name, ":")
 	if len(parts) < 4 {
-		return "", false
+		return "", "", false
 	}
 	suffix := len(parts) - 3
 	name = strings.Join(parts[:suffix], ":")
 	device, inode, stamp := parts[suffix], parts[suffix+1], parts[suffix+2]
 	// Git worktree identities retain the native signed device spelling on Unix.
 	deviceNumber, deviceErr := strconv.ParseUint(device, 10, 64)
-	validDevice := deviceErr == nil && strconv.FormatUint(deviceNumber, 10) == device
+	canonicalDevice := strconv.FormatUint(deviceNumber, 10)
 	if strings.HasPrefix(device, "-") {
-		signedDevice, err := strconv.ParseInt(device, 10, 64)
-		validDevice = err == nil && strconv.FormatInt(signedDevice, 10) == device
+		var signedDevice int64
+		signedDevice, deviceErr = strconv.ParseInt(device, 10, 64)
+		canonicalDevice = strconv.FormatInt(signedDevice, 10)
 	}
 	inodeNumber, inodeErr := strconv.ParseUint(inode, 10, 64)
 	stampNumber, stampErr := strconv.ParseInt(stamp, 10, 64)
-	return name, validDevice &&
-		inodeErr == nil && inodeNumber != 0 && strconv.FormatUint(inodeNumber, 10) == inode &&
-		stampErr == nil && strconv.FormatInt(stampNumber, 10) == stamp && fenceBasename(name)
+	if deviceErr != nil || inodeErr != nil || inodeNumber == 0 || stampErr != nil || !fenceBasename(name) {
+		return "", "", false
+	}
+	identity := canonicalDevice + ":" + strconv.FormatUint(inodeNumber, 10)
+	return name, linkedWorktreeIdentity(name, identity, stampNumber), true
 }

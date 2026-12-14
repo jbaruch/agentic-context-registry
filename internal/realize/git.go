@@ -380,9 +380,7 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		builder.Write(begin)
 		builder.WriteByte('\n')
 		if state.layout.linked {
-			builder.WriteString(worktreeOwnerComment)
-			owner := state.layout.worktreeID + "\x00" + state.layout.prefix + "\x00" + state.layout.exclusionRepositoryID()
-			builder.WriteString(base64.RawStdEncoding.EncodeToString([]byte(owner)))
+			builder.WriteString(encodeWorktreeOwner(state.layout.worktreeID, state.layout.prefix, state.layout.exclusionRepositoryID()))
 			builder.WriteByte('\n')
 		}
 		for _, target := range targets {
@@ -404,6 +402,11 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 	}
 	result, separator := spliceExcludeBlock(content, block, blockStart, blockEnd, separator)
 	return result, separator, note, nil
+}
+
+func encodeWorktreeOwner(id, prefix, repository string) string {
+	owner := id + "\x00" + prefix + "\x00" + repository
+	return worktreeOwnerComment + base64.RawStdEncoding.EncodeToString([]byte(owner))
 }
 
 func (state gitContext) legacyExcludeBlock(content []byte) (int, int, error) {
