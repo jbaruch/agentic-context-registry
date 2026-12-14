@@ -1,0 +1,42 @@
+# Compatibility contract
+
+This page is the contract that 1.0.0 will be held to. Until 1.0, ACR is pre-alpha and any of it may change.
+
+## What semantic versioning covers
+
+After 1.0, a breaking change to any of these needs a major release:
+
+- CLI commands, flags and positional arguments listed in the [CLI reference](cli.md).
+- Exit codes, with their meanings in the [CLI exit-code table](cli.md#exit-codes) and the [troubleshooting](troubleshooting.md) lookup.
+- Refusal and notice codes (`RefusalCodes` and `NoticeCodes` in `internal/cli/codes.go`). Adding a code is minor. Renaming or removing one is major.
+- `--json` output: field names, types and meaning. Success output goes to stdout, and so does the result envelope of `acr freshness run --json` even when `ok` is false (exit 4 on a preservation conflict). Error envelopes and diagnostics go to stderr. `command` is optional, and `error.message` wording is not covered.
+- File formats: `agents.yaml`, `.agents/registry.lock` and `agent-plugin.yaml`, with their [schemas](../schemas/) and the [package manifest contract](package-manifest.md).
+
+Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md).
+
+Not covered:
+
+- Human-readable message wording. Use the codes.
+- Internal Go packages. Only the `acr` binary is supported.
+- Adapter version bumps (`Descriptor.Version`). They track upstream agent changes and change the ledger stamp, so the next plan is non-empty even when no bytes change. `acr check` then exits `3` on each run until `acr realize` applies the update. That is expected, not a breaking change ([adapters](adapters.md)).
+
+## Schema evolution
+
+Project and lock files are written at the lowest schema version their contents need. The supported ranges, and the refusal of a version above them, are in [schema versions](dependencies.md#schema-versions).
+
+For the whole 1.x series:
+
+- Readers keep accepting every version accepted at 1.0.
+- A new optional field, or a new version for a new capability, is minor. A capability may raise the minimum version ACR writes. An older client refusing that newer version is expected, not breaking.
+- A new required field, or removing or changing the meaning of a field, is major.
+
+## Deprecation
+
+A command, flag, code, JSON field or format feature is announced as deprecated in the release notes for at least one minor release before a major release removes it.
+
+## Platform support
+
+- CI and its platform matrix: [`checks.yml`](../.github/workflows/checks.yml).
+- Distribution channels and native Windows limits: [install](install.md).
+
+**Decision needed** ([#14](https://github.com/jbaruch/agentic-context-registry/issues/14)): is native Windows supported for 1.0, or explicitly out of scope? Until decided, nothing here promises Windows behavior.
