@@ -37,7 +37,7 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 | `grok` | `1.1.0` | Yes | Yes | No | Five events |
 | `copilot` (CLI tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
 
-The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok does not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
+The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 
 Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, and `PostToolUse` package hooks in trusted Git checkouts on Linux or macOS. Hooks require `/bin/bash` and `python3` ≥ 3.9 on Grok's `PATH`. ACR skips `Stop` and the built-in freshness advisory, and refuses package hooks when Grok is paired with Claude Code or Cursor. See the [Grok adapter details](docs/adapters.md#grok).
 
@@ -173,8 +173,9 @@ Removed github:jbaruch/ffa-acr-dogfood@v0.9.39; deleted 53 target(s) and spliced
 - Claude Code: rules go into a block ACR manages in `CLAUDE.md`. Skills, scripts, and hooks go under `.claude/`, and hooks are registered in `.claude/settings.json`.
 - Codex: rules go into a block ACR manages in `AGENTS.md`. Skills, scripts, and hooks go under `.codex/`, and hooks are registered in `.codex/config.toml`.
 - Cursor: rules go into `.cursor/rules/<name>.mdc`, one file per rule. Skills, scripts, and hooks go under `.cursor/`, and hooks are registered in `.cursor/hooks.json`.
+- Copilot CLI uses a managed rule block in root `AGENTS.md` or reuses the instruction host that Claude Code, Codex, or Grok writes. Skills go in `.github/skills/<name>/` or reuse `.claude/skills/` or `.agents/skills/`. Native hooks use `.github/hooks/<name>/<basename>`, `.github/hooks/acr-hook.py`, and `.github/hooks/acr.json`. With Claude Code selected, Copilot reuses its hooks in `.claude/settings.json`. See [Copilot adapter details](docs/adapters.md#copilot).
 
-ACR has no adapter for Gemini, VS Code, GitHub, or OpenHands, so it never writes to `.gemini`, `.vscode`, `.github`, or `.openhands`. ACR never realizes or removes them, including during a Tessl migration.
+Under `.github`, agent realization manages only the Copilot paths listed above. The `<name>` directories use ACR’s namespaced artifact names. ACR writes it only with `copilot` selected and can remove its owned output when uninstalling a package or reconciling a changed selection. ACR leaves `.gemini`, `.vscode`, and `.openhands` untouched during consumer realization.
 
 Some tools read skills from a shared `.agents/skills/` folder rather than an agent-specific one. Set `sharedSkills: true` in `agents.yaml` and ACR also copies every package skill there, as `.agents/skills/acr__OWNER__REPO__<skill>`. Only skills are copied. Rules and hooks stay out, because a generic reader has no way to run hooks or scope rules. `acr migrate tessl` turns this on when the Tessl project already used that folder. `acr init` never does.
 

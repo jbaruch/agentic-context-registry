@@ -34,18 +34,13 @@ func TestReadmeNamesEveryUncoveredTesslTree(t *testing.T) {
 	if strings.Join(uncovered, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("uncovered source trees = %q, want %q", uncovered, want)
 	}
-	for _, family := range []string{".gemini", ".vscode", ".github", ".openhands"} {
+	for _, family := range uncovered {
 		if !strings.Contains(readme, "`"+family+"`") {
 			t.Errorf("README does not name uncovered Tessl tree %s", family)
 		}
 	}
-	for _, statement := range []string{
-		"ACR never realizes or removes them",
-		"WSL counts as Linux",
-	} {
-		if !strings.Contains(readme, statement) {
-			t.Errorf("README lacks deferred-capability statement %q", statement)
-		}
+	if !strings.Contains(readme, "WSL counts as Linux") {
+		t.Error("README lacks the WSL platform statement")
 	}
 	issueURL := regexp.MustCompile(`https://github\.com/jbaruch/agentic-context-registry/issues/[1-9][0-9]*`)
 	for _, bullet := range deferredCapabilityBullets(t, readme) {

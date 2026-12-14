@@ -136,7 +136,7 @@ A link naming `.tessl` state this run deletes is never retained: the target goes
 
 `.agents/skills` being a symbolic link fails the inventory outright, naming the remedy: ACR writes real files there and never writes through a link it does not own.
 
-`.openhands/skills` has no ACR adapter and no mapped equivalent, so it blocks with a named remedy the way `gemini`, `github` and `vscode` do rather than losing its skill links silently. `.github/mcp.json` is GitHub's evidence too: an MCP-only GitHub consumer keeps the uncovered-agent guard instead of finalizing with its `tessl mcp start` integration left in place.
+`.openhands/skills` has no ACR adapter and no mapped equivalent, so it blocks with a named remedy the way `gemini`, `github` and `vscode` do rather than losing its skill links silently. During finalization, `.github/mcp.json` counts as evidence for the uncovered `github` migration target. The Copilot adapter manages skills and hooks under `.github/` and leaves MCP configuration untouched.
 
 ### Instruction hosts
 
@@ -148,7 +148,7 @@ ACR authors no MCP server entry. Finalization retires the one Tessl integration 
 
 Automatic retirement fires only when **all** hold: the map key is exactly `tessl`; the entry sits in the recognised server map of a **supported** agent's config; `type` is `"stdio"`; `command` is the bare name `tessl` with no path separator; `args` deep-equals `["mcp","start"]`; and the entry carries no other key. That is the object real Tessl 0.105.0 writes, verified against Claude Code, Codex and Cursor output, so an ordinary consumer cuts over with no prompt and no flag.
 
-The mutation list is three files, named rather than derived from the detection list: `.mcp.json`, `.cursor/mcp.json`, and `.codex/config.toml`. `.vscode/mcp.json`, `.github/mcp.json` and `.gemini/settings.json` belong to agents ACR neither supports nor replaces and are never edited. Presence alone classifies nothing: a config holding no Tessl entry is ordinary user configuration.
+The mutation list is three files, named rather than derived from the detection list: `.mcp.json`, `.cursor/mcp.json`, and `.codex/config.toml`. `.vscode/mcp.json`, `.github/mcp.json` and `.gemini/settings.json` are outside the migration mutation list and stay untouched. Presence alone classifies nothing: a config holding no Tessl entry is ordinary user configuration.
 
 A name alone never authorizes deletion, and a shape alone never does either. A user server named `tessl-proxy` survives whatever command it runs. An entry keyed `tessl` that fails the predicate — a wrapper command, an absolute path, an extra argument, an `env` block — is retained byte for byte and blocks with `mcp-ambiguous`; a config that does not parse is retained and blocks with `mcp-malformed-config`. There is no `--retire-mcp` flag and no force path: the remedy is to remove the entry yourself and re-run.
 
@@ -344,7 +344,7 @@ The example below is the **inventory** report for `acr migrate tessl --dry-run -
 }
 ```
 
-`agents[]` lists Tessl per-agent native trees that have evidence. ACR currently covers `claude-code`, `codex`, and `cursor`; `gemini`, `github`, `vscode` and `openhands` are uncovered. An uncovered agent is an unsupported *target*, not an unsupported artifact. #2's equivalence gate is the covered intersection. `.agents/skills` is not in this list: it is a surface with computed coverage, reported in `sharedSkills[]`.
+`agents[]` lists Tessl per-agent native trees that have evidence. Migration equivalence covers `claude-code`, `codex`, and `cursor`. The migration targets `gemini`, `github`, `vscode`, and `openhands` remain uncovered. An uncovered agent is an unsupported *target*, not an unsupported artifact. #2's equivalence gate is the covered intersection. `.agents/skills` is not in this list: it is a surface with computed coverage, reported in `sharedSkills[]`.
 
 `.agents/` is shared: Tessl writes `.agents/skills/tessl__*`, ACR writes `.agents/skills/acr__*` and owns `.agents/registry.lock` and `agents.yaml`. Finalization works by positively identified file, never by directory. `.agents/registry.lock`, `.agents/vendor/**` and `.agents/.acr-transactions/**` stay unreachable from every producer: an adapter target under `.agents` is refused as before, and the shared surface goes through a separate predicate that accepts only `.agents/skills/acr__…`.
 
