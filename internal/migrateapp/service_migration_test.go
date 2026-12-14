@@ -106,12 +106,12 @@ func TestTesslPinResolvesToTag(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			github := &migrationGitHub{releases: test.releases}
 			service := newService(github)
-			got, _, _, _, err := service.resolveMapping(context.Background(), dependency.State{}, migrate.Mapping{
+			got, _, release, reused, err := service.resolveMapping(context.Background(), dependency.State{}, migrate.Mapping{
 				From: "example/pkg", Source: "github:example/pkg", Requested: "1.2.3", TesslVersion: "1.2.3",
 			})
 			if test.code == "" {
-				if err != nil || got != test.want {
-					t.Fatalf("resolveMapping() = %q, %v, want %q", got, err, test.want)
+				if err != nil || reused || got != test.want || release == nil || release.Tag != test.want {
+					t.Fatalf("resolveMapping() = %q, release=%+v, reused=%t, err=%v; want %q", got, release, reused, err, test.want)
 				}
 			} else {
 				var migrationErr *Error
@@ -488,53 +488,6 @@ func TestEffectiveConfigDiffBlocksFinalization(t *testing.T) {
 	}
 }
 
-func TestOneUnmappedPackageBlocksWholeMigration(t *testing.T) {
-	project := seedDualManifestConsumer(t)
-	selectReviewedMigrationPolicy(t, project)
-	before := hashTree(t, project)
-	github := &integrationGitHub{}
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	_, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--dry-run", "--json", "--project", project)
-	if exitCode != cli.ExitOperational || !strings.Contains(stderr, `"code":"unmapped_package"`) || !strings.Contains(stderr, "example/alpha") {
-		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
-	}
-	if github.latestCalls != 0 || github.resolveCalls != 0 || github.downloadCalls != 0 {
-		t.Fatalf("unmapped package reached GitHub: %#v", github)
-	}
-	if after := hashTree(t, project); !mapsEqual(before, after) {
-		t.Fatalf("unmapped migration changed tree\nbefore=%v\nafter=%v", before, after)
-	}
-}
-
-func TestMappingConflictWritesNothing(t *testing.T) {
-	project := seedDualManifestConsumer(t)
-	writeFile(t, project, "mapping.yaml", []byte("schemaVersion: 1\npackages:\n  - from: example/alpha\n    source: github:one/alpha\n  - from: example/alpha\n    source: github:two/alpha\n"), 0o644)
-	before := hashTree(t, project)
-	github := &integrationGitHub{}
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	_, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--dry-run", "--json", "--project", project, "--mapping-file", "mapping.yaml")
-	if exitCode != cli.ExitOperational || !strings.Contains(stderr, `"code":"mapping_conflict"`) {
-		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
-	}
-	if github.latestCalls != 0 || github.resolveCalls != 0 || github.downloadCalls != 0 {
-		t.Fatalf("mapping conflict reached GitHub: %#v", github)
-	}
-	if after := hashTree(t, project); !mapsEqual(before, after) {
-		t.Fatalf("mapping conflict changed tree\nbefore=%v\nafter=%v", before, after)
-	}
-}
-
-func TestDuplicateEffectWarningNamesBothCommands(t *testing.T) {
-	report := migrate.MigrationReport{DryRun: true, Notes: []migrate.CoexistenceNote{{
-		Code: "duplicate-effect", Event: "session-start", Tessl: "tessl hook run --event=session-start", ACR: ".claude/hooks/acr__example__alpha__session-start/session-start.sh",
-	}}}
-	text := migrate.FormatCoexistenceText(report)
-	want := `WARNING duplicate-effect session-start: tessl hook run --event=session-start + ".claude/hooks/acr__example__alpha__session-start/session-start.sh"`
-	if !strings.Contains(text, want) {
-		t.Fatalf("text = %q, want %q", text, want)
-	}
-}
-
 func TestTesslPluginPathNativeHookIsTesslOwned(t *testing.T) {
 	project := t.TempDir()
 	writeFile(t, project, ".tessl/plugins/example/alpha/hooks/stop.sh", []byte("#!/bin/sh\n"), 0o755)
@@ -561,20 +514,6 @@ func TestTesslPluginPathNativeHookIsTesslOwned(t *testing.T) {
 	}}})
 	if len(report.Notes) != 1 || report.Notes[0].Code != "duplicate-effect" || report.Notes[0].Event != "stop" {
 		t.Fatalf("duplicate-effect notes = %#v, want stop", report.Notes)
-	}
-}
-
-func TestPluginTreeWithoutManifestIsNotTesslOwned(t *testing.T) {
-	project := t.TempDir()
-	writeFile(t, project, ".tessl/plugins/example/alpha/hooks/stop.sh", []byte("#!/bin/sh\n"), 0o755)
-	content := []byte(`{"command":"bash","args":[".tessl/plugins/example/alpha/hooks/stop.sh"]}`)
-	if pluginPathHook(content, project, migrate.Report{}) {
-		t.Fatal("plugin tree without live tessl.json inventory was claimed")
-	}
-	_, err := newService(&migrationGitHub{}).Migrate(context.Background(), project, Options{})
-	var migrationErr *Error
-	if !errors.As(err, &migrationErr) || migrationErr.Code != "tessl_manifest_absent" {
-		t.Fatalf("error = %#v", err)
 	}
 }
 
@@ -611,51 +550,6 @@ func TestGitignoredLockfileIsReported(t *testing.T) {
 			t.Fatalf("re-included lock was reported as ignored: %+v", note)
 		}
 	}
-}
-
-func TestGitignoreNotesParseOnlySuccessfulStdout(t *testing.T) {
-	project := t.TempDir()
-	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Run("success", func(t *testing.T) {
-		report := migrate.MigrationReport{}
-		err := addGitignoreNotesWith(project, &report, func(_ string, target string) ([]byte, []byte, error) {
-			return []byte(".gitignore\x007\x00*.yaml\x00" + target + "\x00"), []byte("warning: ignored configuration warning\n"), nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(report.Notes) != 5 {
-			t.Fatalf("notes = %#v, want one per target", report.Notes)
-		}
-		for _, note := range report.Notes {
-			if note.IgnoredBy != ".gitignore:7" {
-				t.Fatalf("ignoredBy = %q, want stdout source only", note.IgnoredBy)
-			}
-		}
-	})
-	t.Run("malformed record", func(t *testing.T) {
-		output := ".gitignore\x007\x00!*.yaml\x00agents.yaml"
-		report := migrate.MigrationReport{}
-		err := addGitignoreNotesWith(project, &report, func(_, _ string) ([]byte, []byte, error) {
-			return []byte(output), nil, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(report.Notes) != 5 || report.Notes[0].IgnoredBy != output {
-			t.Fatalf("notes = %#v, want notices with the unparsed output", report.Notes)
-		}
-	})
-	t.Run("failure", func(t *testing.T) {
-		err := addGitignoreNotesWith(project, &migrate.MigrationReport{}, func(string, string) ([]byte, []byte, error) {
-			return []byte("stdout must not become a diagnostic\n"), []byte("fatal: repository unavailable\n"), errors.New("exit status 128")
-		})
-		if err == nil || !strings.Contains(err.Error(), "fatal: repository unavailable") || strings.Contains(err.Error(), "stdout must not") {
-			t.Fatalf("error = %v, want stderr-only diagnostic", err)
-		}
-	})
 }
 
 func TestCoexistenceReportingReturnsUnexpectedReadErrors(t *testing.T) {

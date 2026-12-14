@@ -116,6 +116,9 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			project := seedDualManifestConsumer(t)
 			writeFile(t, project, "CLAUDE.md", test.claude, 0o644)
+			base := reverifyReadFile(t, project, "AGENTS.md")
+			const operator = "# Operator instructions\n\n"
+			writeFile(t, project, "AGENTS.md", append([]byte(operator), base...), 0o644)
 			claudeBefore := reverifyReadFile(t, project, "CLAUDE.md")
 			tesslBefore := reverifyTesslOwnedSurface(t, project)
 			if len(tesslBefore) < 20 {
@@ -138,6 +141,9 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 			hostileAssertNoACRSpanUnderTessl(t, project)
 
 			agents := reverifyReadFile(t, project, "AGENTS.md")
+			if !bytes.HasPrefix(agents, []byte(operator)) {
+				t.Errorf("AGENTS.md lost its operator prefix:\n%s", agents)
+			}
 			if !bytes.Contains(agents, []byte("acr:begin")) {
 				t.Errorf("AGENTS.md carries no ACR managed block:\n%s", agents)
 			}
@@ -175,8 +181,28 @@ func TestReverifyFullConsumerHostsEveryAgentOutsideTessl(t *testing.T) {
 					t.Errorf("agent tree lost its ACR native %s", native)
 				}
 			}
+			if !test.claudeHosting {
+				converged, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeDryRun)
+				if err != nil {
+					t.Fatalf("realize dry-run on the migrated consumer: %v", err)
+				}
+				reverifyAssertNoTesslOwnedOperation(t, "converged realize", converged.Plan)
+				if converged.Plan.HasChanges() {
+					t.Errorf("realize on the migrated consumer is not converged: %#v", converged.Plan.Operations)
+				}
+				if _, err := application.service.realizer.Run(context.Background(), project, nil, realize.ModeCheck); err != nil {
+					t.Fatalf("realize check on the migrated consumer: %v", err)
+				}
+
+				if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
+					t.Fatalf("realize changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
+				}
+				hostileAssertNoACRSpanUnderTessl(t, project)
+
+			}
 		})
 	}
+	t.Run("first realization without migration", reverifyAssertUnrealizedPlanAvoidsTessl)
 }
 
 // TestReverifyUserRuleBehindATesslOwnedFileStaysAHostCandidate proves the
@@ -240,46 +266,6 @@ func TestReverifyTesslRulesEscapingIncludeWritesNothing(t *testing.T) {
 	if after := hostileProjectTree(t, project); !mapsEqual(before, after) {
 		t.Fatalf("refusal mutated the tree\nbefore=%v\nafter=%v", before, after)
 	}
-}
-
-// TestReverifyRealizeOnMigratedConsumerPlansNothingUnderTessl closes the second
-// half of the round-1 finding: the host-selection defect was reachable from
-// `acr realize` on an already-migrated tree, not only from migration. The
-// migrated consumer is re-planned through the realization service in every
-// read-only mode, and no operation may name a Tessl-owned path.
-func TestReverifyRealizeOnMigratedConsumerPlansNothingUnderTessl(t *testing.T) {
-	project := seedDualManifestConsumer(t)
-	service := newService(reverifyFullConsumerGitHub(t))
-	application := &Application{service: service, fallback: cli.UnavailableApplication{}}
-	args := append([]string{"migrate", "tessl", "--json", "--project", project}, reverifyMapFlags()...)
-	if _, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
-	}
-	tesslBefore := reverifyTesslOwnedSurface(t, project)
-
-	converged, err := service.realizer.Run(context.Background(), project, nil, realize.ModeDryRun)
-	if err != nil {
-		t.Fatalf("realize dry-run on the migrated consumer: %v", err)
-	}
-	reverifyAssertNoTesslOwnedOperation(t, "converged realize", converged.Plan)
-	if converged.Plan.HasChanges() {
-		t.Errorf("realize on the migrated consumer is not converged: %#v", converged.Plan.Operations)
-	}
-	if _, err := service.realizer.Run(context.Background(), project, nil, realize.ModeCheck); err != nil {
-		t.Fatalf("realize check on the migrated consumer: %v", err)
-	}
-
-	if after := reverifyTesslOwnedSurface(t, project); !mapsEqual(tesslBefore, after) {
-		t.Fatalf("realize changed Tessl-owned bytes or modes\nbefore=%v\nafter=%v", tesslBefore, after)
-	}
-	hostileAssertNoACRSpanUnderTessl(t, project)
-
-	// A converged plan is empty, so on its own it proves nothing about host
-	// selection. The second phase runs the realization planner over an
-	// unrealized Tessl consumer -- ACR dependencies resolved, nothing written
-	// yet -- which is where realize derives its own hosts and where the round-1
-	// finding said the defect was reachable without migration.
-	reverifyAssertUnrealizedPlanAvoidsTessl(t)
 }
 
 func reverifyAssertUnrealizedPlanAvoidsTessl(t *testing.T) {

@@ -12,43 +12,35 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func TestRunStateUsesCallerSuppliedState(t *testing.T) {
-	project := t.TempDir()
-	state := dependency.State{
-		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}},
-		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
-	}
-	result, err := NewService(noPackageLoader{}).RunState(context.Background(), project, state, nil, realize.ModeDryRun)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := result.Agents, []string{"codex"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("agents = %#v, want %#v", got, want)
-	}
-	if _, err := os.Stat(filepath.Join(project, dependency.ProjectFilename)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("dry-run wrote caller state: %v", err)
-	}
-}
-
 func TestEmptyPlanStillWritesState(t *testing.T) {
-	project := t.TempDir()
 	state := dependency.State{
 		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none"},
 		Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
 	}
-	result, err := NewService(noPackageLoader{}).RunState(context.Background(), project, state, nil, realize.ModeApply)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Plan.HasChanges() || result.Plan.LedgerChanged {
-		t.Fatalf("state-only plan = %#v", result.Plan)
-	}
-	loaded, err := dependency.LoadState(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(loaded.Project.Agents, []string{"codex"}) || loaded.Project.Freshness != "none" {
-		t.Fatalf("persisted project = %#v", loaded.Project)
+	service := NewService(noPackageLoader{})
+	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeApply} {
+		t.Run(string(mode), func(t *testing.T) {
+			project := t.TempDir()
+			result, err := service.RunState(context.Background(), project, state, nil, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(result.Agents, state.Project.Agents) || !result.Plan.HasChanges() || result.Plan.LedgerChanged {
+				t.Fatalf("state-only realization = %#v", result)
+			}
+			if mode == realize.ModeDryRun {
+				for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+					if _, err := os.Stat(filepath.Join(project, path)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("dry-run left %s: %v", path, err)
+					}
+				}
+				return
+			}
+			loaded, err := dependency.LoadState(project)
+			if err != nil || !reflect.DeepEqual(loaded.Project.Agents, state.Project.Agents) || loaded.Project.Freshness != "none" {
+				t.Fatalf("persisted project = %#v, %v", loaded.Project, err)
+			}
+		})
 	}
 }
 

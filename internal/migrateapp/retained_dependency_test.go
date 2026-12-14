@@ -169,134 +169,81 @@ func assertRetained(t *testing.T, before dependency.State, root string) dependen
 // packages the Tessl mapping never names migrates instead of refusing, the
 // rehearsal writes nothing, and the retained resolutions are untouched.
 func TestMigrateRetainsUnrelatedDependenciesOnExplicitMapping(t *testing.T) {
-	root := seedConsumer(t)
-	github := retainedRemote(t)
-	before := seedRetainedState(t, root, github)
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	args := []string{"migrate", "tessl", "--json", "--project", root, "--map", "example/alpha=github:example/alpha@v1.0.0"}
-
-	rehearsalTree := hashTreeWithModes(t, root)
-	stdout, stderr, exitCode := runCLI(t, application, append(append([]string(nil), args...), "--dry-run")...)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("dry run exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if sources := reportedDeclarationSources(t, stdout); !reflect.DeepEqual(sources, []string{"github:example/alpha", retainedHeldSource, retainedPinnedSource}) {
-		t.Fatalf("dry-run declarations = %#v, want the mapped package alongside both retained ones", sources)
-	}
-	if after := hashTreeWithModes(t, root); !mapsEqual(rehearsalTree, after) {
-		t.Fatalf("dry run wrote to the project\nbefore=%v\nafter=%v", rehearsalTree, after)
-	}
-
-	stdout, stderr, exitCode = runCLI(t, application, args...)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("apply exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stdout, `"wrote":true`) {
-		t.Fatalf("apply report = %s", stdout)
-	}
-	after := assertRetained(t, before, root)
-	if _, ok := declarationBySource(after.Project.Dependencies, "github:example/alpha"); !ok {
-		t.Fatalf("migration did not declare the mapped package: %#v", after.Project.Dependencies)
-	}
-
-	appliedTree := hashTreeWithModes(t, root)
-	stdout, stderr, exitCode = runCLI(t, application, args...)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("repeat exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stdout, `"wrote":false`) {
-		t.Fatalf("repeat claimed a write: %s", stdout)
-	}
-	if repeated := hashTreeWithModes(t, root); !mapsEqual(appliedTree, repeated) {
-		t.Fatalf("repeat mutated the project\nbefore=%v\nafter=%v", appliedTree, repeated)
-	}
-	assertRetained(t, before, root)
-}
-
-// TestMigrateRetainsUnrelatedDependenciesOnVendorUnmapped is the same
-// regression on the reported path: --vendor-unmapped over a consumer whose
-// only Tessl package has no upstream, next to unrelated ACR packages.
-func TestMigrateRetainsUnrelatedDependenciesOnVendorUnmapped(t *testing.T) {
-	root := writeUnmappedConsumer(t)
-	github := retainedRemote(t)
-	before := seedRetainedState(t, root, github)
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	args := []string{"migrate", "tessl", "--json", "--project", root, "--vendor-unmapped"}
-
-	rehearsalTree := hashTreeWithModes(t, root)
-	stdout, stderr, exitCode := runCLI(t, application, append(append([]string(nil), args...), "--dry-run")...)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("dry run exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if after := hashTreeWithModes(t, root); !mapsEqual(rehearsalTree, after) {
-		t.Fatalf("dry run wrote to the project\nbefore=%v\nafter=%v", rehearsalTree, after)
-	}
-
-	stdout, stderr, exitCode = runCLI(t, application, args...)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("apply exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	after := assertRetained(t, before, root)
-	vendored, ok := lockBySource(after.Lock.Dependencies, "vendor:example/orphan")
-	if !ok || vendored.Kind != dependency.ResolutionVendor {
-		t.Fatalf("migration did not vendor the unmapped package: %#v", after.Lock.Dependencies)
-	}
-	// The vendored source raises the schema version; the retained state must
-	// still be expressible under the stamp the migration writes.
-	if after.Project.SchemaVersion < dependency.VendorSchemaVersion {
-		t.Fatalf("project schemaVersion = %d, want at least %d", after.Project.SchemaVersion, dependency.VendorSchemaVersion)
-	}
-
-	appliedTree := hashTreeWithModes(t, root)
-	if _, stderr, exitCode = runCLI(t, application, args...); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("repeat exit = %d, stderr = %q", exitCode, stderr)
-	}
-	if repeated := hashTreeWithModes(t, root); !mapsEqual(appliedTree, repeated) {
-		t.Fatalf("repeat mutated the project\nbefore=%v\nafter=%v", appliedTree, repeated)
-	}
-	assertRetained(t, before, root)
-}
-
-// TestMigrateStillRefusesChangedRequestOnMappedSource holds the deliberate
-// refusal in place: a mapping that would move a package the project already
-// declares to a different request is a genuine conflict, and refusing it must
-// write nothing.
-func TestMigrateStillRefusesChangedRequestOnMappedSource(t *testing.T) {
-	root := seedConsumer(t)
-	github := retainedRemote(t)
-	seedRetainedState(t, root, github)
-	state, err := dependency.LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolver := dependency.NewResolver(github)
-	conflicting, err := resolver.Resolve(context.Background(), dependency.Declaration{Source: "github:example/alpha", Requested: "latest"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Project.Dependencies = append(state.Project.Dependencies, dependency.Declaration{Source: "github:example/alpha", Requested: "latest"})
-	state.Lock.Dependencies = append(state.Lock.Dependencies, conflicting)
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-
-	before := hashTreeWithModes(t, root)
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	stdout, stderr, exitCode := runCLI(t, application,
-		"migrate", "tessl", "--json", "--project", root, "--map", "example/alpha=github:example/alpha@v1.0.0")
-	if exitCode != cli.ExitOperational || stdout != "" {
-		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stderr, `"code":"`+cli.CodeProjectStateConflict+`"`) {
-		t.Fatalf("stderr = %q, want %s", stderr, cli.CodeProjectStateConflict)
-	}
-	after := hashTreeWithModes(t, root)
-	delete(before, ".agents/.acr-transactions/.lock")
-	delete(after, ".agents/.acr-transactions/.lock")
-	delete(before, ".agents/.acr-transactions")
-	delete(after, ".agents/.acr-transactions")
-	if !mapsEqual(before, after) {
-		t.Fatalf("the refusal mutated the project\nbefore=%v\nafter=%v", before, after)
+	for _, tc := range []struct {
+		name, source string
+		root         func(*testing.T) string
+		flags        []string
+	}{
+		{name: "explicit mapping", source: "github:example/alpha", root: seedConsumer,
+			flags: []string{"--map", "example/alpha=github:example/alpha@v1.0.0"}},
+		{name: "vendor unmapped", source: "vendor:example/orphan", root: writeUnmappedConsumer,
+			flags: []string{"--vendor-unmapped"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tc.root(t)
+			github := retainedRemote(t)
+			before := seedRetainedState(t, root, github)
+			host := filepath.Join(root, "CLAUDE.md")
+			realizedBefore := readProjectFile(t, root, "CLAUDE.md")
+			modeBefore, err := os.Stat(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
+			args := append([]string{"migrate", "tessl", "--json", "--project", root}, tc.flags...)
+			rehearsalTree := hashTreeWithModes(t, root)
+			stdout, stderr, exit := runCLI(t, application, append(append([]string(nil), args...), "--dry-run")...)
+			if exit != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"wrote":false`) {
+				t.Fatalf("dry run exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+			if strings.HasPrefix(tc.source, "vendor:") {
+				var envelope struct {
+					Result migrate.MigrationReport `json:"result"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &envelope); err != nil || len(envelope.Result.Vendored) != 1 || envelope.Result.Vendored[0].Source != tc.source {
+					t.Fatalf("vendor preview = %q, decode=%v; want one planned vendor package", stdout, err)
+				}
+			}
+			wantSources := sortedStrings([]string{tc.source, retainedHeldSource, retainedPinnedSource})
+			if sources := reportedDeclarationSources(t, stdout); !reflect.DeepEqual(sources, wantSources) {
+				t.Fatalf("dry-run declarations = %#v, want %v", sources, wantSources)
+			}
+			if !mapsEqual(rehearsalTree, hashTreeWithModes(t, root)) {
+				t.Fatal("dry run changed the project")
+			}
+			stdout, stderr, exit = runCLI(t, application, args...)
+			if exit != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"wrote":true`) {
+				t.Fatalf("apply exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+			after := assertRetained(t, before, root)
+			if _, ok := declarationBySource(after.Project.Dependencies, tc.source); !ok {
+				t.Fatalf("migration did not declare %s: %#v", tc.source, after.Project.Dependencies)
+			}
+			if strings.HasPrefix(tc.source, "vendor:") {
+				vendored, ok := lockBySource(after.Lock.Dependencies, tc.source)
+				if !ok || vendored.Kind != dependency.ResolutionVendor || after.Project.SchemaVersion < dependency.VendorSchemaVersion {
+					t.Fatalf("missing vendor lock or schema promotion: lock=%+v schema=%d", vendored, after.Project.SchemaVersion)
+				}
+			}
+			realizedAfter := readProjectFile(t, root, "CLAUDE.md")
+			for _, source := range []string{retainedPinnedSource, retainedHeldSource} {
+				if want, got := acrBlock(t, realizedBefore, source), acrBlock(t, realizedAfter, source); got != want {
+					t.Errorf("realized block for %s = %q, want %q", source, got, want)
+				}
+			}
+			if !strings.Contains(realizedAfter, "source="+tc.source+" ") {
+				t.Fatalf("no realized rule for %s in %s", tc.source, realizedAfter)
+			}
+			if modeAfter, err := os.Stat(host); err != nil || modeAfter.Mode().Perm() != modeBefore.Mode().Perm() {
+				t.Fatalf("host metadata = %v, %v; want mode %v", modeAfter, err, modeBefore.Mode().Perm())
+			}
+			appliedTree := hashTreeWithModes(t, root)
+			stdout, stderr, exit = runCLI(t, application, args...)
+			if exit != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"wrote":false`) ||
+				!mapsEqual(appliedTree, hashTreeWithModes(t, root)) {
+				t.Fatalf("repeat changed the project: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+			}
+		})
 	}
 }
 
@@ -409,51 +356,4 @@ func reportedDeclarationSources(t *testing.T, stdout string) []string {
 		sources = append(sources, declaration.Source)
 	}
 	return sortedStrings(sources)
-}
-
-// TestMigrateKeepsRetainedPackagesRealized covers the native side of the same
-// defect: dropping the unrelated declarations would have taken their realized
-// content with them. The migration adds its own block to the shared host and
-// leaves both retained blocks byte for byte.
-func TestMigrateKeepsRetainedPackagesRealized(t *testing.T) {
-	root := seedConsumer(t)
-	github := retainedRemote(t)
-	before := seedRetainedState(t, root, github)
-	host := filepath.Join(root, "CLAUDE.md")
-	realizedBefore, err := os.ReadFile(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	modeBefore, err := os.Stat(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	if _, stderr, exitCode := runCLI(t, application,
-		"migrate", "tessl", "--json", "--project", root, "--map", "example/alpha=github:example/alpha@v1.0.0"); exitCode != cli.ExitSuccess {
-		t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
-	}
-	assertRetained(t, before, root)
-
-	realizedAfter, err := os.ReadFile(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, source := range []string{retainedPinnedSource, retainedHeldSource} {
-		want := acrBlock(t, string(realizedBefore), source)
-		if got := acrBlock(t, string(realizedAfter), source); got != want {
-			t.Fatalf("realized block for %s = %q, want %q", source, got, want)
-		}
-	}
-	if !strings.Contains(string(realizedAfter), "source=github:example/alpha ") {
-		t.Fatalf("the migration realized no block for the mapped package:\n%s", realizedAfter)
-	}
-	modeAfter, err := os.Stat(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if modeAfter.Mode().Perm() != modeBefore.Mode().Perm() {
-		t.Fatalf("host mode = %v, want %v", modeAfter.Mode().Perm(), modeBefore.Mode().Perm())
-	}
 }

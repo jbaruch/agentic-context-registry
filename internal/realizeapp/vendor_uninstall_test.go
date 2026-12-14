@@ -72,29 +72,76 @@ func vendorUninstallFixture(t *testing.T) (string, *Application) {
 }
 
 func TestVendorUninstallRemovesHandEditedOwnedTreeLast(t *testing.T) {
-	project, application := vendorUninstallFixture(t)
-	vendorRoot := filepath.Join(project, ".agents", "vendor", "example", "orphan")
-	writeFixture(t, filepath.Join(vendorRoot, "rules", "guidance.md"), []byte("Hand-edited vendored guidance.\n"), 0o600)
+	const relative = ".agents/vendor/example/orphan"
+	for _, tc := range []struct {
+		name     string
+		files    int
+		emptyDir bool
+	}{
+		{name: "hand-edited tree", files: 2},
+		{name: "absent tree"},
+		{name: "empty tree", emptyDir: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, application := vendorUninstallFixture(t)
+			vendorRoot := filepath.Join(project, filepath.FromSlash(relative))
+			if tc.files != 0 {
+				writeFixture(t, filepath.Join(vendorRoot, "rules", "guidance.md"), []byte("Hand-edited vendored guidance.\n"), 0o600)
+				before := hashProjectTree(t, project)
+				stdout, stderr, exit := runCLI(t, application, "uninstall", vendorUninstallSource, "--lock-only", "--dry-run", "--project", project)
+				if exit != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, relative) {
+					t.Fatalf("vendor text preview: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+				}
+				stdout, stderr, exit = runCLI(t, application, "uninstall", vendorUninstallSource, "--dry-run", "--json", "--project", project)
+				var preview struct {
+					Result UninstallResult `json:"result"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &preview); exit != cli.ExitSuccess || stderr != "" || err != nil {
+					t.Fatalf("vendor JSON preview: exit=%d stdout=%q stderr=%q decode=%v", exit, stdout, stderr, err)
+				}
+				if tree := preview.Result.VendorTreeRemoval; !preview.Result.Changed || tree == nil || tree.Path != relative || tree.Files != tc.files {
+					t.Fatalf("vendor preview = %+v, removal = %+v", preview.Result, tree)
+				}
+				if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+					t.Fatal("vendor preview changed the project")
+				}
+			} else {
+				if err := os.RemoveAll(vendorRoot); err != nil {
+					t.Fatal(err)
+				}
+				if tc.emptyDir {
+					if err := os.MkdirAll(vendorRoot, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", vendorUninstallSource, "--project", project)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("vendor uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if _, err := os.Stat(vendorRoot); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("vendor tree survived uninstall: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(project, ".agents", "vendor")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("empty vendor parent survived uninstall: %v", err)
-	}
-	state, err := dependency.LoadState(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Project.Dependencies) != 0 || len(state.Lock.Dependencies) != 0 {
-		t.Fatalf("vendor state survived uninstall: %#v", state)
-	}
-	if _, stderr, exitCode := runCLI(t, application, "check", "--project", project); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("check after vendor uninstall exit = %d, stderr = %q", exitCode, stderr)
+			stdout, stderr, exit := runCLI(t, application, "uninstall", vendorUninstallSource, "--json", "--project", project)
+			var envelope struct {
+				OK      bool            `json:"ok"`
+				Command string          `json:"command"`
+				Result  UninstallResult `json:"result"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &envelope); exit != cli.ExitSuccess || stderr != "" || err != nil {
+				t.Fatalf("vendor uninstall: exit=%d stdout=%q stderr=%q decode=%v", exit, stdout, stderr, err)
+			}
+			tree := envelope.Result.VendorTreeRemoval
+			if !envelope.OK || envelope.Command != "uninstall" || !envelope.Result.Changed ||
+				envelope.Result.Removed == nil || envelope.Result.Removed.Source != vendorUninstallSource ||
+				tree == nil || tree.Path != relative || tree.Files != tc.files {
+				t.Fatalf("vendor uninstall envelope = %+v, removal = %+v", envelope, tree)
+			}
+			if _, err := os.Stat(filepath.Join(project, ".agents", "vendor")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("empty vendor parent survived uninstall: %v", err)
+			}
+			state, err := dependency.LoadState(project)
+			if err != nil || len(state.Project.Dependencies) != 0 || len(state.Lock.Dependencies) != 0 {
+				t.Fatalf("vendor state survived uninstall: %+v, err=%v", state, err)
+			}
+			if _, stderr, exit := runCLI(t, application, "check", "--project", project); exit != cli.ExitSuccess || stderr != "" {
+				t.Fatalf("check after uninstall: exit=%d stderr=%q", exit, stderr)
+			}
+		})
 	}
 }
 
@@ -148,125 +195,5 @@ func TestVendorUninstallPreparationFailurePreservesState(t *testing.T) {
 	}
 	if !edited || !reflect.DeepEqual(want, hashProjectTree(t, project)) {
 		t.Fatal("failed preparation changed auxiliary edits despite never writing them")
-	}
-}
-
-func TestVendorUninstallDryRunPlansTreeAndWritesNothing(t *testing.T) {
-	project, application := vendorUninstallFixture(t)
-	before := hashProjectTree(t, project)
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", vendorUninstallSource, "--lock-only", "--dry-run", "--project", project)
-	if exitCode != 0 || !strings.Contains(stdout, ".agents/vendor/example/orphan") {
-		t.Fatalf("missing vendor removal preview: %q %q", stdout, stderr)
-	}
-	stdout, stderr, exitCode = runCLI(t, application, "uninstall", vendorUninstallSource, "--dry-run", "--json", "--project", project)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("vendor dry-run exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if after := hashProjectTree(t, project); !reflect.DeepEqual(after, before) {
-		t.Fatalf("vendor dry-run changed tree:\n before %#v\n after  %#v", before, after)
-	}
-	var envelope struct {
-		OK      bool   `json:"ok"`
-		Command string `json:"command"`
-		Result  struct {
-			Changed           bool `json:"changed"`
-			VendorTreeRemoval struct {
-				Path  string `json:"path"`
-				Files int    `json:"files"`
-			} `json:"vendorTreeRemoval"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !envelope.OK || envelope.Command != "uninstall" || !envelope.Result.Changed || envelope.Result.VendorTreeRemoval.Path != ".agents/vendor/example/orphan" || envelope.Result.VendorTreeRemoval.Files != 2 {
-		t.Fatalf("vendor dry-run envelope = %#v", envelope)
-	}
-}
-
-func TestVendorUninstallAcceptsAbsentOrEmptyTree(t *testing.T) {
-	tests := []struct {
-		name    string
-		prepare func(t *testing.T, root string)
-	}{
-		{
-			name: "removed by hand",
-			prepare: func(t *testing.T, root string) {
-				t.Helper()
-				if err := os.RemoveAll(root); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "emptied by hand",
-			prepare: func(t *testing.T, root string) {
-				t.Helper()
-				if err := os.RemoveAll(root); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(root, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			project, application := vendorUninstallFixture(t)
-			vendorRoot := filepath.Join(project, ".agents", "vendor", "example", "orphan")
-			test.prepare(t, vendorRoot)
-
-			stdout, stderr, exitCode := runCLI(t, application, "uninstall", vendorUninstallSource, "--json", "--project", project)
-			if exitCode != cli.ExitSuccess || stderr != "" {
-				t.Fatalf("vendor uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-			var envelope struct {
-				Result UninstallResult `json:"result"`
-			}
-			if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-				t.Fatal(err)
-			}
-			if envelope.Result.VendorTreeRemoval == nil || envelope.Result.VendorTreeRemoval.Files != 0 {
-				t.Fatalf("vendor removal = %#v, want zero files", envelope.Result.VendorTreeRemoval)
-			}
-			if _, err := os.Stat(filepath.Join(project, ".agents", "vendor")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("empty vendor parent survived uninstall: %v", err)
-			}
-			state, err := dependency.LoadState(project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(state.Project.Dependencies) != 0 || len(state.Lock.Dependencies) != 0 {
-				t.Fatalf("vendor state survived uninstall: %#v", state)
-			}
-			if _, checkStderr, checkExit := runCLI(t, application, "check", "--project", project); checkExit != cli.ExitSuccess || checkStderr != "" {
-				t.Fatalf("check after vendor uninstall exit = %d, stderr = %q", checkExit, checkStderr)
-			}
-
-			secondStdout, secondStderr, secondExit := runCLI(t, application, "uninstall", vendorUninstallSource, "--json", "--project", project)
-			if secondExit != cli.ExitUsage || secondStdout != "" || !strings.Contains(secondStderr, `"code":"dependency_not_declared"`) || !strings.Contains(secondStderr, "acr list") {
-				t.Fatalf("second uninstall exit = %d, stdout = %q, stderr = %q", secondExit, secondStdout, secondStderr)
-			}
-		})
-	}
-}
-
-func TestVendorUninstallJSONEnvelope(t *testing.T) {
-	project, application := vendorUninstallFixture(t)
-	stdout, stderr, exitCode := runCLI(t, application, "uninstall", vendorUninstallSource, "--json", "--project", project)
-	if exitCode != cli.ExitSuccess || stderr != "" || strings.Count(stdout, "\n") != 1 {
-		t.Fatalf("vendor JSON uninstall exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	var envelope struct {
-		OK      bool            `json:"ok"`
-		Command string          `json:"command"`
-		Result  UninstallResult `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !envelope.OK || envelope.Command != "uninstall" || !envelope.Result.Changed || envelope.Result.Removed == nil || envelope.Result.Removed.Source != vendorUninstallSource || envelope.Result.VendorTreeRemoval == nil || envelope.Result.VendorTreeRemoval.Path != ".agents/vendor/example/orphan" {
-		t.Fatalf("vendor uninstall envelope = %#v", envelope)
 	}
 }

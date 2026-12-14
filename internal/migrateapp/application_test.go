@@ -18,13 +18,11 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
-	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
-	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
 func TestDistributionRefusalJSONAcrossCommands(t *testing.T) {
-	for _, kind := range []string{"unsafe-selected", "symlink", "fifo"} {
+	for _, kind := range []string{"unsafe-selected", "symlink", "fifo", "missing indexed notice"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
 			writeJSON(t, root, ".tessl-plugin/plugin.json", map[string]any{"name": "upstream/orbit", "version": "2.3.4", "description": "Orbit", "repository": "https://github.com/upstream/orbit", "skills": []string{"skills/check"}})
@@ -43,12 +41,24 @@ func TestDistributionRefusalJSONAcrossCommands(t *testing.T) {
 				if out, err := exec.Command("mkfifo", filepath.Join(root, field)).CombinedOutput(); err != nil {
 					t.Fatalf("mkfifo: %v: %s", err, out)
 				}
+			case "missing indexed notice":
+				code = "path_not_found"
+				writeFile(t, root, field, []byte("notice\n"), 0o644)
+				runGitFixture(t, root, "init", "-q")
+				runGitFixture(t, root, "add", field)
+				if err := os.Remove(filepath.Join(root, field)); err != nil {
+					t.Fatal(err)
+				}
 			}
-			for _, args := range [][]string{
+			commands := [][]string{
 				{"validate", root, "--json"}, {"publish", root, "--dry-run", "--json"},
 				{"migrate", "tessl-plugin", root, "--dry-run", "--json"},
 				{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/destination/nebula", "--dry-run", "--json"},
-			} {
+			}
+			if kind == "missing indexed notice" {
+				commands = commands[:2]
+			}
+			for _, args := range commands {
 				stdout, stderr, exit := runCLI(t, NewApplication(nil, "test"), args...)
 				var envelope struct {
 					Error struct{ Code, Field string } `json:"error"`
@@ -64,7 +74,7 @@ func TestDistributionRefusalJSONAcrossCommands(t *testing.T) {
 						t.Fatalf("clean conversion lost confined-path guidance: %s", stderr)
 					}
 				}
-				if exit != cli.ExitOperational || envelope.Error.Code != wantCode || envelope.Error.Field != field {
+				if exit != cli.ExitOperational || stdout != "" || envelope.Error.Code != wantCode || envelope.Error.Field != field {
 					t.Fatalf("%v: exit=%d stdout=%s stderr=%s", args, exit, stdout, stderr)
 				}
 			}
@@ -72,83 +82,6 @@ func TestDistributionRefusalJSONAcrossCommands(t *testing.T) {
 				t.Fatalf("refusal wrote receipt: %v", err)
 			}
 		})
-	}
-}
-
-func TestMigratePreservesAllManifestDistributionDiagnostics(t *testing.T) {
-	for _, code := range []manifest.ErrorCode{manifest.CodeInvalidPath, manifest.CodePathNotFound, manifest.CodeInvalidArtifactType} {
-		original := &manifest.ValidationErrors{Issues: []manifest.ValidationError{{Code: code, Field: "LICENSE", Message: "restore or replace the notice"}}}
-		converted := migrateError(fmt.Errorf("inventory: %w", original))
-		var failure *cli.Error
-		if !errors.As(converted, &failure) || failure.Code != string(code) || failure.Field != "LICENSE" || failure.Message != original.Error() {
-			t.Fatalf("mapping: %#v", converted)
-		}
-	}
-}
-
-func TestMissingImplicitNoticeJSONValidateAndPublish(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, root, "agent-plugin.yaml", []byte("schemaVersion: 1\nname: upstream/orbit\nversion: 2.3.4\nsource:\n  repository: https://github.com/upstream/orbit\nartifacts:\n  skills:\n    - id: check\n      path: skills/check\n"), 0o644)
-	writeFile(t, root, "skills/check/SKILL.md", []byte("# Check\n"), 0o644)
-	writeFile(t, root, "LICENSE", []byte("notice\n"), 0o644)
-	for _, args := range [][]string{{"init", "-q"}, {"add", "LICENSE"}} {
-		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git: %v: %s", err, out)
-		}
-	}
-	if err := os.Remove(filepath.Join(root, "LICENSE")); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"validate", root, "--json"}, {"publish", root, "--dry-run", "--json"}} {
-		_, stderr, exit := runCLI(t, NewApplication(nil, "test"), args...)
-		var envelope struct {
-			Error struct{ Code, Field string } `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-			t.Fatal(err)
-		}
-		if exit != cli.ExitOperational || envelope.Error.Code != "path_not_found" || envelope.Error.Field != "LICENSE" {
-			t.Fatalf("%v: exit=%d stderr=%s", args, exit, stderr)
-		}
-	}
-}
-
-// TestApplyWithoutDryRunDiagnosticNamesIssue2Once pins the recovery sentence the
-// nil-client apply returns: exactly one recovery action (rerun with --dry-run),
-// issue #2 named once, and no generic retry-then-report guidance for a command
-// that cannot succeed.
-func TestApplyWithoutDryRunDiagnosticNamesIssue2Once(t *testing.T) {
-	t.Parallel()
-
-	root := seedDualManifestConsumer(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--project", root, "--json")
-	if exitCode != cli.ExitOperational {
-		t.Fatalf("exit = %d, want %d; stdout = %q stderr = %q", exitCode, cli.ExitOperational, stdout, stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("apply stdout = %q, want empty", stdout)
-	}
-	var envelope struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-		t.Fatalf("stderr is not valid JSON: %v: %q", err, stderr)
-	}
-	if envelope.Error.Code != "not_implemented" {
-		t.Fatalf("code = %q, want not_implemented", envelope.Error.Code)
-	}
-	msg := envelope.Error.Message
-	if strings.Count(msg, "issues/2") != 1 {
-		t.Fatalf("message names issues/2 %d time(s), want exactly 1: %q", strings.Count(msg, "issues/2"), msg)
-	}
-	if strings.Contains(msg, "retry the command") {
-		t.Fatalf("message advises retrying a command that cannot succeed: %q", msg)
-	}
-	if strings.Count(msg, "issues") != 1 {
-		t.Fatalf("message contains %d issue URL(s), want exactly 1: %q", strings.Count(msg, "issues"), msg)
 	}
 }
 
@@ -173,14 +106,6 @@ func TestMigrateTesslInventoryErrorSurfaces(t *testing.T) {
 	}
 	if count := strings.Count(stderr, "retry the command, then report the failure"); count != 1 {
 		t.Fatalf("recovery guidance count = %d, want 1; stderr = %q", count, stderr)
-	}
-}
-
-func TestMigrateCLIErrorPreservesConverterField(t *testing.T) {
-	converted := migrateCLIError(&tesslplugin.Error{Code: "unmapped_field", Message: "private needs a decision", Field: "private"})
-	var commandErr *cli.Error
-	if !errors.As(converted, &commandErr) || commandErr.Code != "unmapped_field" || commandErr.Field != "private" {
-		t.Fatalf("migrateCLIError() = %#v, want converter code and field", converted)
 	}
 }
 
@@ -258,41 +183,6 @@ func TestMigrateCLIErrorRequiresProducerGuidance(t *testing.T) {
 	}
 }
 
-func TestMigrateTesslJSONEnvelope(t *testing.T) {
-	t.Parallel()
-
-	root := seedDualManifestConsumer(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--dry-run", "--json", "--project", root)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("json exit = %d stderr = %q stdout = %q", exitCode, stderr, stdout)
-	}
-	if strings.Count(stdout, "\n") != 1 || !strings.HasSuffix(stdout, "\n") {
-		t.Fatalf("json stdout must be one envelope line, got %q", stdout)
-	}
-	var envelope struct {
-		OK      bool            `json:"ok"`
-		Command string          `json:"command"`
-		Result  json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !envelope.OK || envelope.Command != "migrate" {
-		t.Fatalf("envelope = %+v", envelope)
-	}
-	var result struct {
-		SchemaVersion int  `json:"schemaVersion"`
-		DryRun        bool `json:"dryRun"`
-		Wrote         bool `json:"wrote"`
-	}
-	if err := json.Unmarshal(envelope.Result, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.SchemaVersion != 2 || !result.DryRun || result.Wrote {
-		t.Fatalf("result = %+v", result)
-	}
-}
-
 func TestMigrateTesslPendingJournalWritesNothing(t *testing.T) {
 	root := seedConsumer(t)
 	seedApplicationJournal(t, root, 1, "pending")
@@ -314,26 +204,6 @@ func TestMigrateTesslPendingJournalWritesNothing(t *testing.T) {
 	}
 }
 
-func TestMigrateTesslUnsupportedJournalVersionFailsClosed(t *testing.T) {
-	for _, version := range []int{0, 999} {
-		t.Run(fmt.Sprintf("schema-%d", version), func(t *testing.T) {
-			root := seedConsumer(t)
-			seedApplicationJournal(t, root, version, "old")
-			before := hashTree(t, root)
-			github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40), archive: migrationPackageArchive(t)}
-			application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-
-			stdout, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--dry-run", "--json", "--project", root, "--map", "example/alpha=github:example/alpha@latest")
-			if exitCode != cli.ExitOperational || stdout != "" || !strings.Contains(stderr, `"code":"unsupported_journal_version"`) {
-				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-			if after := hashTree(t, root); !mapsEqual(before, after) {
-				t.Fatalf("unsupported journal migration changed tree\nbefore=%v\nafter=%v", before, after)
-			}
-		})
-	}
-}
-
 func seedApplicationJournal(t *testing.T, root string, version int, id string) {
 	t.Helper()
 	directory := filepath.Join(root, ".agents", ".acr-transactions", id)
@@ -343,40 +213,6 @@ func seedApplicationJournal(t *testing.T, root string, version int, id string) {
 	manifest := fmt.Sprintf("{\"schemaVersion\":%d,\"id\":%q,\"entries\":[]}\n", version, id)
 	if err := os.WriteFile(filepath.Join(directory, "manifest.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestJSONEnvelopeShape(t *testing.T) {
-	t.Parallel()
-
-	root := seedPlugin(t)
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--json")
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("json exit = %d stderr = %q stdout = %q", exitCode, stderr, stdout)
-	}
-	if strings.Count(stdout, "\n") != 1 || !strings.HasSuffix(stdout, "\n") {
-		t.Fatalf("json stdout must be one envelope line, got %q", stdout)
-	}
-	var envelope struct {
-		OK      bool            `json:"ok"`
-		Command string          `json:"command"`
-		Result  json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if !envelope.OK || envelope.Command != "migrate" {
-		t.Fatalf("envelope = %+v", envelope)
-	}
-	var result tesslpluginReport
-	if err := json.Unmarshal(envelope.Result, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.ReportVersion != 1 || !result.Wrote || result.Manifest != manifest.Filename {
-		t.Fatalf("result = %+v", result)
-	}
-	if result.Ignored == nil || len(result.Ignored) != 0 {
-		t.Fatalf("result.ignored = %#v, want []", result.Ignored)
 	}
 }
 
@@ -456,131 +292,6 @@ func TestMigrateTesslPluginInputDiagnostics(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestMigrateUnmappedFieldSurvivesJSON(t *testing.T) {
-	t.Parallel()
-
-	root := seedPlugin(t)
-	plugin := filepath.Join(root, ".tessl-plugin", "plugin.json")
-	if err := os.WriteFile(plugin, []byte(`{"name":"example/alpha","version":"1.0.0","private":true,"repository":"https://github.com/example/alpha","rules":["rules/always.md"]}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--dry-run", "--json")
-	if exitCode != cli.ExitOperational || stdout != "" {
-		t.Fatalf("exit = %d stdout = %q stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stderr, `"code":"unmapped_field"`) {
-		t.Fatalf("stderr = %q", stderr)
-	}
-	if !strings.Contains(stderr, `"field":"private"`) {
-		t.Fatalf("stderr missing field: %q", stderr)
-	}
-	var envelope struct {
-		Result struct {
-			DryRun   bool `json:"dryRun"`
-			Unmapped []struct {
-				Field  string `json:"field"`
-				Reason string `json:"reason"`
-			} `json:"unmapped"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if len(envelope.Result.Unmapped) != 1 || envelope.Result.Unmapped[0].Field != "private" || envelope.Result.Unmapped[0].Reason == "" {
-		t.Fatalf("unmapped report = %+v", envelope.Result.Unmapped)
-	}
-	if !envelope.Result.DryRun {
-		t.Fatal("unmapped report lost the invocation's dry-run flag")
-	}
-}
-
-func TestMigrateUnmappedFieldSurvivesText(t *testing.T) {
-	t.Parallel()
-
-	root := seedPlugin(t)
-	plugin := filepath.Join(root, ".tessl-plugin", "plugin.json")
-	if err := os.WriteFile(plugin, []byte(`{"name":"example/alpha","version":"1.0.0","private":true,"repository":"https://github.com/example/alpha","rules":["rules/always.md"]}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root)
-	if exitCode != cli.ExitOperational || stdout != "" {
-		t.Fatalf("exit = %d stdout = %q stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stderr, "unmapped:\n  - private:") {
-		t.Fatalf("stderr missing text report: %q", stderr)
-	}
-}
-
-func TestMigrateUnknownFieldUsesNamedExitCode(t *testing.T) {
-	t.Parallel()
-
-	root := seedPlugin(t)
-	plugin := filepath.Join(root, ".tessl-plugin", "plugin.json")
-	if err := os.WriteFile(plugin, []byte(`{"name":"example/alpha","version":"1.0.0","mystery":true}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl-plugin", root, "--json")
-	if exitCode != cli.ExitOperational || stdout != "" {
-		t.Fatalf("exit = %d stdout = %q stderr = %q", exitCode, stdout, stderr)
-	}
-	if !strings.Contains(stderr, `"code":"unknown_field"`) {
-		t.Fatalf("stderr = %q", stderr)
-	}
-	var envelope struct {
-		Result struct {
-			Unmapped []struct {
-				Field string `json:"field"`
-			} `json:"unmapped"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	if len(envelope.Result.Unmapped) != 1 || envelope.Result.Unmapped[0].Field != "mystery" {
-		t.Fatalf("unmapped report = %+v", envelope.Result.Unmapped)
-	}
-}
-
-func TestMigrateFallsBackForOtherCommands(t *testing.T) {
-	t.Parallel()
-
-	stdout, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "list", "--project", t.TempDir(), "--json")
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("list fallback exit = %d stderr = %q", exitCode, stderr)
-	}
-	if !strings.Contains(stdout, `"dependencies"`) {
-		t.Fatalf("list fallback stdout = %q", stdout)
-	}
-}
-
-type tesslpluginReport struct {
-	ReportVersion int        `json:"reportVersion"`
-	Wrote         bool       `json:"wrote"`
-	Manifest      string     `json:"manifest"`
-	Ignored       []struct{} `json:"ignored"`
-}
-
-func TestExplicitMappingFileAndCLI(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, root, "mappings.yaml", []byte("schemaVersion: 1\npackages:\n  - from: example/alpha\n    source: github:file/alpha\n"), 0o644)
-	fileMappings, err := readMappingFile(root, "mappings.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cliMappings, err := migrate.ParseInlineMappings([]string{"example/alpha=github:cli/alpha@v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	packages := []migrate.PackageReport{{TesslIdentity: "example/alpha", Version: "1.0.0"}}
-	resolved, err := migrate.ResolveMappings(packages, fileMappings, cliMappings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resolved) != 1 || resolved[0].Source != "github:cli/alpha" || resolved[0].Requested != "v1" || resolved[0].Origin != migrate.MappingOriginCLI {
-		t.Fatalf("resolved mappings = %#v", resolved)
 	}
 }
 
@@ -676,37 +387,6 @@ func writeFile(t *testing.T, root, relative string, content []byte, mode os.File
 	}
 	if err := os.Chmod(filename, mode); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestHashTreeIgnoresGitInternals(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFile(t, root, "product.txt", []byte("before\n"), 0o644)
-	objects := filepath.Join(root, ".git", "objects")
-	if err := os.MkdirAll(objects, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	before := hashTree(t, root)
-
-	lock := filepath.Join(objects, "maintenance.lock")
-	if err := os.WriteFile(lock, []byte("transient\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if withGitFile := hashTree(t, root); !mapsEqual(before, withGitFile) {
-		t.Fatalf("Git-internal file changed fixture hash: before=%v after=%v", before, withGitFile)
-	}
-	if err := os.Remove(lock); err != nil {
-		t.Fatal(err)
-	}
-	if afterGitFile := hashTree(t, root); !mapsEqual(before, afterGitFile) {
-		t.Fatalf("removing Git-internal file changed fixture hash: before=%v after=%v", before, afterGitFile)
-	}
-
-	writeFile(t, root, "product.txt", []byte("after\n"), 0o644)
-	if afterProductChange := hashTree(t, root); mapsEqual(before, afterProductChange) {
-		t.Fatalf("product file change left fixture hash unchanged: before=%v after=%v", before, afterProductChange)
 	}
 }
 

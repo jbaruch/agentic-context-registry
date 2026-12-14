@@ -26,19 +26,33 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		agents              []string
 		shared              bool
 		host, content, want string
+		carried             []string
 	}{
-		{"codex", []string{"codex", "antigravity"}, true, "AGENTS.md", "user\n", ""},
-		{"claude shared host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", ""},
-		{"codex and claude share one host", []string{"claude-code", "codex", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", ""},
-		{"wrong host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "user\n", "CLAUDE.md"},
-		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md"},
-		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes"},
-		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically"},
-		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "select Codex"},
-		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "Enable sharedSkills"},
-		{"cursor rule duplicate", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", ".cursor/rules"},
+		{"codex", []string{"codex", "antigravity"}, true, "AGENTS.md", "user\n", "", nil},
+		{"claude shared host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", "", nil},
+		{"codex and claude share one host", []string{"claude-code", "codex", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", "", nil},
+		{"wrong host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "user\n", "CLAUDE.md", nil},
+		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md", nil},
+		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes", nil},
+		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically", nil},
+		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "select Codex", nil},
+		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "Enable sharedSkills", nil},
+		{"cursor rule duplicate", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", ".cursor/rules", nil},
+		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: ".cursor/rules"},
+		{name: "planned Cursor with carried root", agents: []string{"cursor"}, carried: []string{"codex", "antigravity"}, want: ".cursor/rules"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.carried) != 0 {
+				root, _, app := uninstallFixture(t, tc.carried, firstSource)
+				initRepository(t, root)
+				realizeProject(t, app, root)
+				before := hashProjectTree(t, root)
+				_, err := app.service.Run(ctx, root, tc.agents, realize.ModeApply)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+					t.Fatalf("carried rule refusal = %v", err)
+				}
+				return
+			}
 			root, loader, service := sharedSkillFixture(t, tc.agents, tc.shared, firstSource)
 			pkg := loader.packages[firstSource]
 			pkg.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
@@ -510,30 +524,6 @@ func TestAntigravityCoSelectsFreshnessWithCursorAndClaude(t *testing.T) {
 	}
 	if result, err := service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 		t.Fatalf("freshness check: %v", err)
-	}
-}
-
-func TestAntigravityRefusesCarriedCursorRules(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
-	initRepository(t, root)
-	realizeProject(t, app, root)
-	before := hashProjectTree(t, root)
-	_, err := app.service.Run(context.Background(), root, []string{"codex", "antigravity"}, realize.ModeApply)
-	if err == nil || !strings.Contains(err.Error(), ".cursor/rules") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatalf("carried Cursor rule: %v", err)
-	}
-}
-
-func TestCursorRefusesCarriedAntigravityRuleDelivery(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"codex", "antigravity"}, firstSource)
-	initRepository(t, root)
-	realizeProject(t, app, root)
-	before := hashProjectTree(t, root)
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		_, err := app.service.Run(context.Background(), root, []string{"cursor"}, mode)
-		if err == nil || !strings.Contains(err.Error(), ".cursor/rules") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("carried root rule %v: %v", mode, err)
-		}
 	}
 }
 

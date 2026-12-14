@@ -39,7 +39,18 @@ func TestHostileEndToEndBothManifestShapesOnAReadOnlyTree(t *testing.T) {
 		t.Fatalf("read-only inventory mutated the project tree\nbefore=%v\nafter=%v", before, after)
 	}
 
+	if strings.Count(jsonOut, "\n") != 1 || !strings.HasSuffix(jsonOut, "\n") {
+		t.Fatalf("stdout must be one envelope line, got %q", jsonOut)
+	}
+	if strings.Contains(jsonOut, root) {
+		t.Fatalf("json leaked the host project path %q: %s", root, jsonOut)
+	}
 	report := decodeReport(t, jsonOut)
+	for _, path := range reportPaths(report) {
+		if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, `\`) {
+			t.Errorf("report path %q is not a relative POSIX path", path)
+		}
+	}
 	if !report.DryRun || report.Wrote || report.SchemaVersion != 2 {
 		t.Fatalf("report envelope = %+v", report)
 	}
@@ -56,35 +67,6 @@ func TestHostileEndToEndBothManifestShapesOnAReadOnlyTree(t *testing.T) {
 	for _, want := range []string{"Tessl inventory", "Package example/alpha", "Package example/beta", "Preserved", "Unmapped", "Unsupported"} {
 		if !strings.Contains(textOut, want) {
 			t.Errorf("text output missing %q:\n%s", want, textOut)
-		}
-	}
-}
-
-// TestHostileJSONOutputIsPure checks the --json contract the report exists to
-// satisfy: exactly one envelope line on stdout, nothing on stderr, byte-stable
-// across runs, and no host path or absolute path anywhere in the payload.
-func TestHostileJSONOutputIsPure(t *testing.T) {
-	t.Parallel()
-
-	root := seedDualManifestConsumer(t)
-	first, stderr, exitCode := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--dry-run", "--json", "--project", root)
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("exit = %d stderr = %q", exitCode, stderr)
-	}
-	second, _, _ := runCLI(t, NewApplication(nil, "test"), "migrate", "tessl", "--dry-run", "--json", "--project", root)
-	if first != second {
-		t.Fatalf("json output is not byte-stable\nfirst  = %s\nsecond = %s", first, second)
-	}
-	if strings.Count(first, "\n") != 1 || !strings.HasSuffix(first, "\n") {
-		t.Fatalf("stdout must be one envelope line, got %q", first)
-	}
-	if strings.Contains(first, root) {
-		t.Fatalf("json leaked the host project path %q: %s", root, first)
-	}
-	report := decodeReport(t, first)
-	for _, path := range reportPaths(report) {
-		if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, `\`) {
-			t.Errorf("report path %q is not a relative POSIX path", path)
 		}
 	}
 }

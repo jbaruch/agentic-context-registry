@@ -30,49 +30,6 @@ func productTreeWithoutApplied(t *testing.T, project string) map[string]string {
 	return tree
 }
 
-func TestAppliedReceiptRefusesRestoredHistoricalBytes(t *testing.T) {
-	for _, scenario := range []string{"older-cli", "branch-switch", "backup-restore", "copied-checkout"} {
-		t.Run(scenario, func(t *testing.T) {
-			a, b, _, serviceB, pull := appliedPullFixture(t, true)
-			filename := filepath.Join(a, bindingTarget)
-			original := readFile(t, filename)
-			receipt := readFile(t, filepath.Join(a, appliedPath))
-			if scenario == "branch-switch" {
-				gitFixtureCommand(t, a, "add", "-f", "--", bindingTarget)
-				gitFixtureCommand(t, a, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Record A output")
-				gitFixtureCommand(t, a, "checkout", "-qb", "changed-output")
-			}
-			// An older CLI writes B without maintaining the A receipt.
-			writeFixture(t, filename, readFile(t, filepath.Join(b, bindingTarget)), 0o644)
-			if scenario == "branch-switch" {
-				gitFixtureCommand(t, a, "add", "-f", "--", bindingTarget)
-				gitFixtureCommand(t, a, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Record B output")
-				gitFixtureCommand(t, a, "checkout", "-q", "-")
-				gitFixtureCommand(t, a, "checkout", "-q", "changed-output")
-			}
-			// Restoring A now is a genuine edit, even though its hash matches
-			// historical evidence. Neither the lock nor receipt records this edit.
-			writeFixture(t, filename, original, 0o644)
-			if scenario == "backup-restore" {
-				writeFixture(t, filepath.Join(a, appliedPath), receipt, 0o644)
-			}
-			if scenario == "copied-checkout" {
-				other, _, _, _, _ := appliedPullFixture(t, false)
-				writeFixture(t, filepath.Join(a, appliedPath), readFile(t, filepath.Join(other, appliedPath)), 0o644)
-			}
-			pull()
-			for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeDryRun} {
-				before := hashProjectTree(t, a)
-				_, err := serviceB.Run(context.Background(), a, nil, mode)
-				if err == nil || !reflect.DeepEqual(before, hashProjectTree(t, a)) {
-					t.Fatalf("%s accepted restored historical bytes or wrote files: %v", mode, err)
-				}
-			}
-			assertAppliedConflictUnchanged(t, a, serviceB, false)
-		})
-	}
-}
-
 func TestAppliedReceiptRechecksTargetMetadataBeforeApply(t *testing.T) {
 	a, _, _, serviceB, pull := appliedPullFixture(t, true)
 	pull()

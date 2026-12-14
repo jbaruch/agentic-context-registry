@@ -276,7 +276,7 @@ func TestAppliedReceiptCannotReplaceCommittedSharedTarget(t *testing.T) {
 func TestAppliedReceiptConvergedEvidenceIsNotDrift(t *testing.T) {
 	for _, evidence := range []string{"missing", "stale", "invalid", "wrong-mode"} {
 		t.Run(evidence, func(t *testing.T) {
-			a, _, serviceA, _, _ := appliedPullFixture(t, true)
+			a, _, serviceA, _, _ := appliedPullFixture(t, evidence != "invalid")
 			switch evidence {
 			case "missing":
 				if err := os.Remove(filepath.Join(a, appliedPath)); err != nil {
@@ -313,6 +313,9 @@ func TestAppliedReceiptConvergedEvidenceIsNotDrift(t *testing.T) {
 			result, err := serviceA.Run(context.Background(), a, nil, realize.ModeApply)
 			if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 {
 				t.Fatalf("evidence-only apply counted realization changes: %v, %#v", err, result)
+			}
+			if evidence == "invalid" && (len(result.Notices) != 1 || result.Notices[0].Code != "applied_evidence_unavailable") {
+				t.Fatalf("invalid receipt apply notice = %#v", result.Notices)
 			}
 			assertNoAuxiliaryChanges(t, result.Plan)
 			assertAppliedEqualsCommitted(t, a)

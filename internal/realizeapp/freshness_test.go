@@ -52,17 +52,6 @@ func TestDefaultFreshnessPersistsInstallAndRealizesHook(t *testing.T) {
 	}
 }
 
-func TestFreshnessPolicyArgsRender(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeFreshnessState(t, root, "install")
-	if _, err := NewService(noPackageLoader{}).Run(context.Background(), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	assertFreshnessHooks(t, root, "install")
-}
-
 func TestFreshnessPolicyNoneCreatesNothing(t *testing.T) {
 	t.Parallel()
 

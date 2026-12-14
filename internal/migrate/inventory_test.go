@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +21,9 @@ func TestInventoryClassifiesByPackage(t *testing.T) {
 	seedAlpha(t, root, alphaPlugin(true, []string{"skills/review-change"}, ""))
 	seedBeta(t, root, betaTile("skills/legacy-skill/SKILL.md"))
 	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", true)
+	writeNativeSkills(t, root, ".codex/skills", "example/alpha", "review-change", true)
+	writeNativeSkills(t, root, ".cursor/skills", "example/alpha", "review-change", true)
+	writeRulesMD(t, root, []string{"example/alpha/rules/always-rule.md"})
 	writeCursorMDC(t, root, "example/alpha", "always-rule", ruleSource(t, root, "example/alpha", "always-rule"))
 
 	report := inventoryProject(t, root)
@@ -55,6 +60,16 @@ func TestInventoryClassifiesByPackage(t *testing.T) {
 	if seen["example/beta:rule:legacy-rule"] != classMigratable {
 		t.Fatalf("beta rule = %s", seen["example/beta:rule:legacy-rule"])
 	}
+	skills := artifactsOfKind(report, "example/alpha", kindSkill)
+	wantNatives := []string{
+		".claude/skills/tessl__review-change",
+		".codex/skills/tessl__review-change",
+		".cursor/skills/tessl__review-change",
+	}
+	if len(skills) != 1 || skills[0].Digest == "" || !slices.Equal(skills[0].Natives, wantNatives) {
+		t.Fatalf("alpha skills = %+v, want one digest and links %v", skills, wantNatives)
+	}
+
 }
 
 func TestClassificationCodes(t *testing.T) {
@@ -81,6 +96,11 @@ func TestClassificationCodes(t *testing.T) {
 	writeJSON(t, root, ".cursor/mcp.json", map[string]any{"mcpServers": map[string]any{"tessl": map[string]any{}}})
 	writeCodexTOML(t, root, false, true)
 
+	link := pluginPath("example/alpha", "rules/alias.md")
+	if err := os.Symlink("always-rule.md", filepath.Join(root, filepath.FromSlash(link))); err != nil {
+		t.Fatal(err)
+	}
+
 	report := inventoryProject(t, root)
 	if !hasRecord(report.Unmapped, ".tessl/RULES.md", reasonTesslIndex) {
 		t.Fatalf("unmapped = %#v", report.Unmapped)
@@ -94,6 +114,9 @@ func TestClassificationCodes(t *testing.T) {
 	if !hasRecord(report.Unmapped, pluginPath("example/alpha", "README.md"), reasonUndeclaredPlugin) {
 		t.Fatalf("undeclared plugin file not unmapped: %#v", report.Unmapped)
 	}
+	if !hasRecord(report.Unmapped, link, reasonPluginSymlink) {
+		t.Fatalf("undeclared symlink not unmapped: %#v", report.Unmapped)
+	}
 	// Presence alone no longer classifies an MCP config: only the entry keyed
 	// tessl is reported, and an entry ACR cannot prove is ambiguous, never
 	// removable.
@@ -103,167 +126,35 @@ func TestClassificationCodes(t *testing.T) {
 	if !hasMCPEntry(report.MCP, ".codex/config.toml", MCPCanonical, reasonMCPRetiredShape) {
 		t.Fatalf("codex mcp entry = %#v", report.MCP)
 	}
-	if artifactClass(t, report, "example/alpha", kindRule, "gone") != classAmbiguous {
-		t.Fatalf("missing RULES.md target not ambiguous")
-	}
-	if artifactClass(t, report, "example/alpha", kindSkill, "review-change") != classAmbiguous {
-		t.Fatalf("duplicate tessl__review-change must be ambiguous on alpha")
-	}
-	if artifactClass(t, report, "example/beta", kindSkill, "review-change") != classAmbiguous {
-		t.Fatalf("duplicate tessl__review-change must be ambiguous on beta")
-	}
-}
-
-func TestDuplicateTesslSkillName(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0", "example/beta": "2.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	seedBeta(t, root, betaTile("skills/legacy-skill/SKILL.md"))
-	writeSkillTree(t, root, "example/beta", "review-change", map[string]string{"SKILL.md": "# Beta\n"})
-	writeTileJSON(t, root, "example/beta", map[string]any{
-		"name":    "example/beta",
-		"version": "2.0.0",
-		"rules":   map[string]any{"legacy-rule": map[string]string{"rules": "rules/legacy-rule.md"}},
-		"skills": map[string]any{
-			"legacy-skill":  map[string]string{"path": "skills/legacy-skill/SKILL.md"},
-			"review-change": map[string]string{"path": "skills/review-change/SKILL.md"},
-		},
-	})
-
-	report := inventoryProject(t, root)
-	if artifactClass(t, report, "example/alpha", kindSkill, "review-change") != classAmbiguous {
-		t.Fatal("alpha duplicate skill must be ambiguous")
-	}
-	if artifactClass(t, report, "example/beta", kindSkill, "review-change") != classAmbiguous {
-		t.Fatal("beta duplicate skill must be ambiguous")
-	}
-	if artifactClass(t, report, "example/beta", kindSkill, "legacy-skill") != classMigratable {
-		t.Fatal("non-colliding Cursor-style unique skill must stay migratable")
-	}
-}
-
-func TestDuplicateUnsupportedSkillStaysUnsupported(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0", "example/beta": "2.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	link := filepath.Join(root, filepath.FromSlash(pluginPath("example/alpha", "skills/review-change/link.md")))
-	if err := os.Symlink("SKILL.md", link); err != nil {
-		t.Fatal(err)
-	}
-	seedBeta(t, root, betaTile("skills/legacy-skill/SKILL.md"))
-	writeSkillTree(t, root, "example/beta", "review-change", map[string]string{"SKILL.md": "# Beta review\n"})
-	writeTileJSON(t, root, "example/beta", map[string]any{
-		"name":    "example/beta",
-		"version": "2.0.0",
-		"rules":   map[string]any{"legacy-rule": map[string]string{"rules": "rules/legacy-rule.md"}},
-		"skills": map[string]any{
-			"legacy-skill":  map[string]string{"path": "skills/legacy-skill/SKILL.md"},
-			"review-change": map[string]string{"path": "skills/review-change/SKILL.md"},
-		},
-	})
-
-	report := inventoryProject(t, root)
-	if artifactClass(t, report, "example/alpha", kindSkill, "review-change") != classUnsupported {
-		t.Fatal("escaped skill must stay unsupported when duplicated")
-	}
-	if artifactClass(t, report, "example/beta", kindSkill, "review-change") != classAmbiguous {
-		t.Fatal("duplicate migratable skill must still be ambiguous")
-	}
-}
-
-func TestInventoryPreservesUnmanagedSpans(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeAgentsMD(t, root, "# User title\n\nUser prose lives here.\n\n", "")
-	writeRulesMD(t, root, []string{"example/alpha/rules/always-rule.md", "example/alpha/rules/paths-rule.md"})
-	writeFile(t, root, ".claude/settings.local.json", []byte(`{"permissions":{}}`+"\n"), 0o644)
-	writeClaudeSettings(t, root, true)
-
-	report := inventoryProject(t, root)
-	if !hasRecord(report.Preserved, "AGENTS.md", reasonUnmanagedPrefix) {
-		t.Fatalf("user prefix not preserved: %#v", report.Preserved)
-	}
-	if !hasRecord(report.Preserved, ".claude/settings.local.json", reasonUnmanagedConfig) {
-		t.Fatalf("settings.local.json not preserved: %#v", report.Preserved)
-	}
-	if !hasRecord(report.Preserved, ".claude/settings.json", reasonUnmanagedHook) {
-		t.Fatalf("user hook not preserved: %#v", report.Preserved)
-	}
-	assertPreservedHoldsUserFiles(t, report)
-}
-
-func TestUserHookBesideTesslHook(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		path string
-		seed func(t *testing.T, root string)
-	}{
-		{name: "settings.json", path: ".claude/settings.json", seed: func(t *testing.T, root string) { writeClaudeSettings(t, root, true) }},
-		{name: "config.toml", path: ".codex/config.toml", seed: func(t *testing.T, root string) { writeCodexTOML(t, root, true, false) }},
-		{name: "hooks.json", path: ".cursor/hooks.json", seed: func(t *testing.T, root string) { writeCursorHooks(t, root, true) }},
-	}
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-			seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-			test.seed(t, root)
-			report := inventoryProject(t, root)
-			if !hasRecord(report.Preserved, test.path, reasonUnmanagedHook) {
-				t.Fatalf("preserved = %#v", report.Preserved)
-			}
-		})
-	}
-}
-
-func TestIsTesslCommandRecognizesDispatcherLiteral(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		command string
-		want    bool
-	}{
-		{
-			command: `tessl hook run --plugin-path=".tessl/plugins/example/alpha" --event="SessionStart" --agent=claude-code --schema-version=1`,
-			want:    true,
-		},
-		{
-			command: "./scripts/notify.sh --state .tessl/state.json",
-			want:    false,
-		},
-		{
-			command: `bash "${TESSL_PLUGIN_DIR}/hooks/session-start.sh"`,
-			want:    false,
-		},
-		{
-			command: `${CLAUDE_PROJECT_DIR}/.tessl/hooks/run.sh`,
-			want:    false,
-		},
-		{
-			command: `./scripts/notify.sh --message "tessl hook run"`,
-			want:    false,
-		},
-		{
-			command: `./scripts/notify.sh # document tessl hook run for operators`,
-			want:    false,
-		},
-	}
-	for _, test := range tests {
-		if got := isTesslCommand(test.command); got != test.want {
-			t.Errorf("isTesslCommand(%q) = %v, want %v", test.command, got, test.want)
+	for _, tc := range []struct{ identity, kind, id, class string }{
+		{"example/alpha", kindRule, "gone", classAmbiguous},
+		{"example/alpha", kindRule, "always-rule", classMigratable},
+		{"example/alpha", kindSkill, "review-change", classAmbiguous},
+		{"example/beta", kindSkill, "review-change", classAmbiguous},
+		{"example/beta", kindSkill, "legacy-skill", classMigratable},
+	} {
+		if class := artifactClass(t, report, tc.identity, tc.kind, tc.id); class != tc.class {
+			t.Errorf("%s/%s: classification = %q, want %q", tc.identity, tc.id, class, tc.class)
 		}
 	}
+	rules := normalizeTestRules(t, root, "example/alpha")
+	if gone := ruleByID(t, rules, "gone"); !gone.Ambiguous || gone.Reason != reasonMissingRule {
+		t.Fatalf("missing indexed rule = %+v, want missing-rule ambiguity", gone)
+	}
+	t.Run("unsupported takes precedence over collision", func(t *testing.T) {
+		link := pluginPath("example/alpha", "skills/review-change/link.md")
+		if err := os.Symlink("SKILL.md", filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+		report := inventoryProject(t, root)
+		if got := artifactClass(t, report, "example/alpha", kindSkill, "review-change"); got != classUnsupported {
+			t.Errorf("duplicate skill with unsupported native = %q, want unsupported", got)
+		}
+		if got := artifactClass(t, report, "example/beta", kindSkill, "review-change"); got != classAmbiguous {
+			t.Errorf("other duplicate skill = %q, want ambiguous", got)
+		}
+	})
+
 }
 
 // TestTesslPluginPathHookInventoryClassifiedPreserved covers the inventory
@@ -351,55 +242,6 @@ func TestUncoveredAgentReported(t *testing.T) {
 	}
 	if len(gemini.Evidence) == 0 {
 		t.Fatal("uncovered agent still needs evidence paths")
-	}
-}
-
-func TestInventoryClassifiesReferenceConsumer(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeRulesMD(t, root, []string{"example/alpha/rules/always-rule.md", "example/alpha/rules/paths-rule.md"})
-	writeAgentsMD(t, root, "# User title\n\nUser prose lives here.\n\n", "")
-	writeFile(t, root, "CLAUDE.md", []byte("# Claude user notes\n"), 0o644)
-	writeFile(t, root, ".claude/settings.local.json", []byte(`{"permissions":{}}`+"\n"), 0o644)
-	writeClaudeSettings(t, root, false)
-
-	report := inventoryProject(t, root)
-	if artifactClass(t, report, "example/alpha", kindRule, "always-rule") != classMigratable {
-		t.Fatal("reference-consumer rule must stay a migratable artifact")
-	}
-	if artifactClass(t, report, "example/alpha", kindRule, "paths-rule") != classMigratable {
-		t.Fatal("reference-consumer paths-rule must stay a migratable artifact")
-	}
-	if !hasRecord(report.Preserved, "AGENTS.md", reasonUnmanagedPrefix) {
-		t.Fatalf("user AGENTS.md not preserved: %#v", report.Preserved)
-	}
-	if !hasRecord(report.Preserved, "CLAUDE.md", reasonUnmanagedPrefix) {
-		t.Fatalf("user CLAUDE.md not preserved: %#v", report.Preserved)
-	}
-	if !hasRecord(report.Unmapped, rulesIndexPath, reasonTesslIndex) {
-		t.Fatalf("RULES.md must stay unmapped, not preserved: %#v", report.Unmapped)
-	}
-	assertPreservedHoldsUserFiles(t, report)
-	assertNoDoubleOwnership(t, report)
-}
-
-func TestPluginTreeSymlinkIsUnmapped(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	link := filepath.Join(root, filepath.FromSlash(pluginPath("example/alpha", "rules/alias.md")))
-	if err := os.Symlink("always-rule.md", link); err != nil {
-		t.Fatal(err)
-	}
-
-	report := inventoryProject(t, root)
-	if !hasRecord(report.Unmapped, pluginPath("example/alpha", "rules/alias.md"), reasonPluginSymlink) {
-		t.Fatalf("plugin-tree symlink not unmapped: %#v", report.Unmapped)
 	}
 }
 
@@ -498,24 +340,6 @@ func TestInventoryKeepsUserFileWhenItIncludesTesslRule(t *testing.T) {
 	assertNoDoubleOwnership(t, report)
 }
 
-func TestInventoryPreservesCopiedSkillExtraFile(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", false)
-	writeFile(t, root, ".claude/skills/tessl__review-change/NOTES.md", []byte("notes\n"), 0o644)
-
-	report := inventoryProject(t, root)
-	if artifactClass(t, report, "example/alpha", kindSkill, "review-change") != classMigratable {
-		t.Fatal("skill with extra native file must stay migratable")
-	}
-	if !hasRecord(report.Preserved, ".claude/skills/tessl__review-change/NOTES.md", reasonUnmanagedSkill) {
-		t.Fatalf("NOTES.md not preserved: %#v", report.Preserved)
-	}
-}
-
 func TestOrphanTesslNativesAreUnmapped(t *testing.T) {
 	t.Parallel()
 
@@ -525,27 +349,34 @@ func TestOrphanTesslNativesAreUnmapped(t *testing.T) {
 	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", false)
 	writeFile(t, root, ".claude/skills/tessl__review-change/NOTES.md", []byte("notes\n"), 0o644)
 	writeCursorMDC(t, root, "example/alpha", "always-rule", ruleSource(t, root, "example/alpha", "always-rule"))
-	writeFile(t, root, ".cursor/rules/user-rule.mdc", []byte("---\nalwaysApply: true\n---\n\n# User\n"), 0o644)
 	writeFile(t, root, ".cursor/rules/tessl__rule__example__alpha__ghost-rule.mdc", []byte("---\nalwaysApply: true\n---\n\n# Ghost\n"), 0o644)
 	writeFile(t, root, ".claude/skills/tessl__ghost-skill/SKILL.md", []byte("# Ghost skill\n"), 0o644)
 	writeFile(t, root, ".codex/skills/tessl__ghost-skill/SKILL.md", []byte("# Ghost skill\n"), 0o644)
+	writeFile(t, root, ".openhands/skills/tessl-ghost/SKILL.md", []byte("# Ghost skill\n"), 0o644)
+	writeFile(t, root, ".gemini/skills/tessl__ghost/SKILL.md", []byte("# Ghost skill\n"), 0o644)
+	baseline := inventoryProject(t, root)
+	writeFile(t, root, ".cursor/rules/user-rule.mdc", []byte("---\nalwaysApply: true\n---\n\n# User\n"), 0o644)
 	writeFile(t, root, ".claude/skills/operator-skill/SKILL.md", []byte("# Operator\n"), 0o644)
 
 	report := inventoryProject(t, root)
+	skills := artifactsOfKind(report, "example/alpha", kindSkill)
+	if len(skills) != 1 || skills[0].Classification != classMigratable || skills[0].Digest == "" {
+		t.Fatalf("copied skill with operator notes should stay migratable: %+v", skills)
+	}
+
 	for _, orphan := range []string{
 		".cursor/rules/tessl__rule__example__alpha__ghost-rule.mdc",
 		".claude/skills/tessl__ghost-skill/SKILL.md",
 		".codex/skills/tessl__ghost-skill/SKILL.md",
+		".openhands/skills/tessl-ghost/SKILL.md",
+		".gemini/skills/tessl__ghost/SKILL.md",
 	} {
 		if !hasRecord(report.Unmapped, orphan, reasonOrphanNative) {
 			t.Errorf("orphan %s not unmapped: %#v", orphan, report.Unmapped)
 		}
 	}
-	if hasRecord(report.Unmapped, ".cursor/rules/user-rule.mdc", reasonOrphanNative) {
-		t.Fatal("user rule must not be classified as an orphan Tessl native")
-	}
-	if hasRecord(report.Unmapped, ".claude/skills/operator-skill/SKILL.md", reasonOrphanNative) {
-		t.Fatal("operator skill must not be classified as an orphan Tessl native")
+	if !reflect.DeepEqual(report, baseline) {
+		t.Fatal("adding an operator rule and skill beside Tessl natives changed their inventory")
 	}
 	claimedRule := ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc"
 	if hasRecord(report.Unmapped, claimedRule, reasonOrphanNative) {
@@ -559,6 +390,15 @@ func TestOrphanTesslNativesAreUnmapped(t *testing.T) {
 	}
 	if hasRecord(report.Unmapped, ".claude/skills/tessl__review-change/SKILL.md", reasonOrphanNative) {
 		t.Fatal("claimed skill native must not be unmapped")
+	}
+	writeFile(t, root, ".claude/skills/tessl__review-change/SKILL.md", []byte("# Edited\n"), 0o644)
+	diverged := inventoryProject(t, root)
+	if class := artifactClass(t, diverged, "example/alpha", kindSkill, "review-change"); class != classAmbiguous {
+		t.Fatalf("edited managed skill class = %q, want ambiguous", class)
+	}
+	skill := skillByID(t, normalizeTestSkills(t, root, "example/alpha"), "review-change")
+	if skill.Reason != reasonNativeDivergence {
+		t.Errorf("edited managed skill reason = %q, want %q", skill.Reason, reasonNativeDivergence)
 	}
 }
 

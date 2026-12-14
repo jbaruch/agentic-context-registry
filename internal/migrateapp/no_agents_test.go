@@ -106,8 +106,13 @@ func TestMigrationNoAgentsExplainsNativeEvidenceRecovery(t *testing.T) {
 }
 
 func TestMigrationNoAgentsRecoversFromInstalledTesslSkillLinks(t *testing.T) {
-	for _, agent := range []struct{ id, dir string }{{"claude-code", ".claude/skills"}, {"codex", ".codex/skills"}, {"cursor", ".cursor/skills"}} {
-		t.Run(agent.id, func(t *testing.T) {
+	for _, agent := range []struct{ name, id, native string }{
+		{"Claude skill link", "claude-code", ".claude/skills/tessl__review"},
+		{"Codex skill link", "codex", ".codex/skills/tessl__review"},
+		{"Cursor skill link", "cursor", ".cursor/skills/tessl__review"},
+		{"Cursor rule file", "cursor", ".cursor/rules/tessl__rule__example__alpha__always.mdc"},
+	} {
+		t.Run(agent.name, func(t *testing.T) {
 			root := noAgentConsumer(t)
 			writeJSON(t, root, ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json", map[string]any{"name": "example/alpha", "version": "1.0.0", "rules": []string{"rules"}, "skills": []string{"skills/review"}})
 			writeFile(t, root, ".tessl/plugins/example/alpha/skills/review/SKILL.md", []byte("# Review\nReview changes carefully.\n"), 0o644)
@@ -118,22 +123,24 @@ func TestMigrationNoAgentsRecoversFromInstalledTesslSkillLinks(t *testing.T) {
 			args := []string{"migrate", "tessl", "--vendor-unmapped", "--json", "--project", root}
 			before := hashTreeWithModes(t, root)
 			_, stderr, exit := runCLI(t, app, append(append([]string(nil), args...), "--dry-run")...)
-			t.Logf("before native recovery: exit=%d stderr=%s", exit, stderr)
-			if exit != cli.ExitOperational {
+			if exit != cli.ExitOperational || !strings.Contains(stderr, "no supported agent output") {
 				t.Fatalf("missing native evidence unexpectedly accepted: %d %s", exit, stderr)
 			}
 			if !mapsEqual(before, hashTreeWithModes(t, root)) {
 				t.Fatal("preview refusal changed tree")
 			}
-			// Restore the real native link to this installed skill, as the remedy
-			// requests. No Tessl command, remote registry or fabricated package is used.
-			if err := os.MkdirAll(filepath.Join(root, agent.dir), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			native := filepath.Join(agent.dir, "tessl__review")
-			target := "../../.tessl/plugins/example/alpha/skills/review"
-			if err := os.Symlink(target, filepath.Join(root, native)); err != nil {
-				t.Fatal(err)
+			native := filepath.Join(root, filepath.FromSlash(agent.native))
+			const target = "../../.tessl/plugins/example/alpha/skills/review"
+			const rule = "---\nalwaysApply: true\n---\nAlways.\n"
+			if strings.HasSuffix(agent.native, ".mdc") {
+				writeFile(t, root, agent.native, []byte(rule), 0o644)
+			} else {
+				if err := os.MkdirAll(filepath.Dir(native), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, native); err != nil {
+					t.Fatal(err)
+				}
 			}
 			inventory, err := NewService().Inventory(root)
 			if err != nil {
@@ -151,8 +158,12 @@ func TestMigrationNoAgentsRecoversFromInstalledTesslSkillLinks(t *testing.T) {
 			if got := loadRemigrationState(t, root).Project.Agents; !reflect.DeepEqual(got, []string{agent.id}) {
 				t.Fatalf("realized agents=%v", got)
 			}
-			if got, err := os.Readlink(filepath.Join(root, native)); err != nil || got != target {
-				t.Fatalf("Tessl link changed: %s %v", got, err)
+			if strings.HasSuffix(agent.native, ".mdc") {
+				if got := readProjectFile(t, root, agent.native); got != rule {
+					t.Errorf("Tessl rule changed: %q", got)
+				}
+			} else if got, err := os.Readlink(native); err != nil || got != target {
+				t.Errorf("Tessl link changed: %s %v", got, err)
 			}
 			before = hashTreeWithModes(t, root)
 			output := requireMigrationSuccess(t, app, args...)
@@ -201,30 +212,5 @@ func TestMigrationNoAgentsKeepsOtherCommandSelectionGuidance(t *testing.T) {
 				t.Fatalf("%s --agent selected %v", command, got)
 			}
 		})
-	}
-}
-
-func TestMigrationNoAgentsRecoversFromInstalledCursorRule(t *testing.T) {
-	root := noAgentConsumer(t)
-	app := NewApplication(dependencytest.NewRemote(), "test")
-	args := []string{"migrate", "tessl", "--vendor-unmapped", "--json", "--project", root}
-	_, stderr, exit := runCLI(t, app, append(append([]string(nil), args...), "--dry-run")...)
-	if exit != cli.ExitOperational || !strings.Contains(stderr, "no supported agent output") {
-		t.Fatalf("missing evidence: %d %s", exit, stderr)
-	}
-	const native = ".cursor/rules/tessl__rule__example__alpha__always.mdc"
-	content := []byte("---\nalwaysApply: true\n---\nAlways.\n")
-	writeFile(t, root, native, content, 0o644)
-	before := hashTreeWithModes(t, root)
-	requireMigrationSuccess(t, app, append(append([]string(nil), args...), "--dry-run")...)
-	if !mapsEqual(before, hashTreeWithModes(t, root)) {
-		t.Fatal("accepted preview changed tree")
-	}
-	requireMigrationSuccess(t, app, args...)
-	if got := loadRemigrationState(t, root).Project.Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
-		t.Fatalf("selected agents=%v", got)
-	}
-	if got, err := os.ReadFile(filepath.Join(root, native)); err != nil || string(got) != string(content) {
-		t.Fatalf("Tessl rule changed: %q %v", got, err)
 	}
 }

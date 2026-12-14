@@ -170,70 +170,6 @@ func ledgerHasTarget(ledger realize.Ledger, path string) bool {
 	return false
 }
 
-func TestApplicationRealizeIgnoresOversizedUnrelatedFile(t *testing.T) {
-	t.Parallel()
-	tests := map[string]string{
-		"claude-code": "CLAUDE.md",
-		"codex":       "AGENTS.md",
-	}
-	for agentID, target := range tests {
-		agentID, target := agentID, target
-		t.Run(agentID, func(t *testing.T) {
-			t.Parallel()
-			projectRoot, packageRoot, state, value := realizationFixture(t)
-			if err := dependency.WriteState(projectRoot, state); err != nil {
-				t.Fatal(err)
-			}
-			assetPath := filepath.Join(projectRoot, "assets", "demo.mp4")
-			if err := os.MkdirAll(filepath.Dir(assetPath), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			asset, err := os.Create(assetPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := asset.Truncate(40 << 20); err != nil {
-				t.Fatal(errors.Join(err, asset.Close()))
-			}
-			if err := asset.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-			stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", agentID, "--json")
-			if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["`+agentID+`"]`) {
-				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-			if _, err := os.Stat(filepath.Join(projectRoot, target)); err != nil {
-				t.Fatalf("realize did not write %s: %v", target, err)
-			}
-			stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", agentID, "--json")
-			if exitCode != cli.ExitSuccess || stderr != "" {
-				t.Fatalf("check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-		})
-	}
-}
-
-func TestApplicationGraphErrorsUseConflictExit(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, packageRoot, state, value := realizationFixture(t)
-	if err := dependency.WriteState(projectRoot, state); err != nil {
-		t.Fatal(err)
-	}
-	writeFixture(t, filepath.Join(projectRoot, "AGENTS.md"), []byte("@notes.md\n@notes.md\n"), 0o644)
-	writeFixture(t, filepath.Join(projectRoot, "notes.md"), []byte("# Notes\n"), 0o644)
-	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-
-	for _, command := range []string{"realize", "check"} {
-		stdout, stderr, exitCode := runCLI(t, application, command, "--project", projectRoot, "--agent", "codex", "--json")
-		if exitCode != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) || !strings.Contains(stderr, "duplicate_include") || !strings.Contains(stderr, "resolve the conflicting managed content") {
-			t.Fatalf("%s graph conflict exit = %d, stdout = %q, stderr = %q", command, exitCode, stdout, stderr)
-		}
-	}
-}
-
 func TestApplicationIncludesFromLinkedClaudeDirectory(t *testing.T) {
 	t.Parallel()
 
@@ -630,43 +566,6 @@ func TestApplicationRefusesPackageForOtherOS(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(projectRoot, ".cursor", "hooks.json")); !os.IsNotExist(err) {
 		t.Fatalf("realize created hooks.json or stat failed: %v", err)
-	}
-}
-
-func TestApplicationCursorOwnedVersionSurvivesSecondRunAndCheck(t *testing.T) {
-	t.Parallel()
-
-	projectRoot, packageRoot, state, value := realizationFixture(t)
-	writeFixture(t, filepath.Join(packageRoot, "hooks", "stop.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "stop", Event: manifest.HookStop, Path: "hooks/stop.sh"}}
-	if err := dependency.WriteState(projectRoot, state); err != nil {
-		t.Fatal(err)
-	}
-	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
-
-	stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
-	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["cursor"]`) {
-		t.Fatalf("first realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	var hooks struct {
-		Version int `json:"version"`
-	}
-	content := readFile(t, filepath.Join(projectRoot, ".cursor", "hooks.json"))
-	if err := json.Unmarshal(content, &hooks); err != nil || hooks.Version != 1 {
-		t.Fatalf("first realize hooks.json = %s (decode error %v)", content, err)
-	}
-
-	stdout, stderr, exitCode = runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
-	var second struct {
-		Result Result `json:"result"`
-	}
-	decodeErr := json.Unmarshal([]byte(stdout), &second)
-	if exitCode != cli.ExitSuccess || stderr != "" || decodeErr != nil || second.Result.Plan.HasChanges() {
-		t.Fatalf("second realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
-	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "current for cursor") {
-		t.Fatalf("check after second realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
 }
 

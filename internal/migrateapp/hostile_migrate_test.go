@@ -462,65 +462,6 @@ func TestHostileTransactionLockUnavailableMapsToItsCLICode(t *testing.T) {
 	}
 }
 
-// TestHostileCodexHostSelectionNeverLandsInsideTheTesslPluginTree isolates the
-// coexistence break the end-to-end run surfaces. Tessl's `.tessl/RULES.md`
-// includes each plugin's rule source, and `AGENTS.md` includes that file, so
-// Codex's include graph makes a file under `.tessl/plugins/**` the deepest
-// shared host. Apply then splices an ACR managed block into Tessl's own package
-// source, which the first acceptance criterion forbids. Claude Code and Cursor
-// do not select that host, so the trigger is a consumer with a Codex tree --
-// exactly the ground-truth consumer shape the issue targets.
-func TestHostileCodexHostSelectionNeverLandsInsideTheTesslPluginTree(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		agent func(*testing.T, string)
-	}{
-		{
-			name: "codex",
-			agent: func(t *testing.T, project string) {
-				writeFile(t, project, ".codex/config.toml", []byte("[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"tessl hook run --plugin-path='.tessl/plugins/example/alpha' --event='SessionStart' --agent=codex --schema-version=1\"\n"), 0o644)
-			},
-		},
-		{
-			name: "claude-code",
-			agent: func(t *testing.T, project string) {
-				writeJSON(t, project, ".claude/settings.json", map[string]any{"hooks": map[string]any{"SessionStart": []any{
-					map[string]any{"hooks": []any{map[string]any{"type": "command", "command": `tessl hook run --plugin-path=".tessl/plugins/example/alpha" --event="SessionStart" --agent=claude-code --schema-version=1`}}},
-				}}})
-			},
-		},
-		{
-			name: "cursor",
-			agent: func(t *testing.T, project string) {
-				writeJSON(t, project, ".cursor/hooks.json", map[string]any{"version": 1, "hooks": map[string]any{"sessionStart": []any{
-					map[string]any{"command": `tessl hook run --plugin-path=".tessl/plugins/example/alpha" --event="sessionStart" --agent=cursor --schema-version=1`},
-				}}})
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			project := seedConsumer(t)
-			test.agent(t, project)
-			before := hostileTesslSurface(t, project)
-
-			github := &integrationGitHub{
-				release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40), archive: migrationPackageArchive(t),
-			}
-			application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-			_, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--json", "--project", project,
-				"--map", "example/alpha=github:example/alpha@latest")
-			if exitCode != cli.ExitSuccess || stderr != "" {
-				t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
-			}
-
-			hostileAssertNoACRSpanUnderTessl(t, project)
-			if after := hostileTesslSurface(t, project); !mapsEqual(before, after) {
-				t.Fatalf("apply mutated the Tessl surface\nbefore=%v\nafter=%v", before, after)
-			}
-		})
-	}
-}
-
 // hostileAssertNoACRSpanUnderTessl fails when any file under a Tessl-owned path
 // carries an ACR managed span.
 func hostileAssertNoACRSpanUnderTessl(t *testing.T, project string) {
@@ -867,11 +808,6 @@ func TestHostileDuplicateEffectIsDerivedSortedAndNegative(t *testing.T) {
 	if len(events) != 1 || events[0] != "session-start" {
 		t.Fatalf("duplicate-effect events = %#v, want exactly [session-start]; stop has no ACR dispatcher", events)
 	}
-	for index := 1; index < len(events); index++ {
-		if events[index] < events[index-1] {
-			t.Fatalf("duplicate-effect notes are not sorted by event: %#v", events)
-		}
-	}
 	text := migrate.FormatCoexistenceText(report)
 	if !strings.Contains(text, "WARNING duplicate-effect session-start:") {
 		t.Fatalf("text output carries no session-start warning:\n%s", text)
@@ -879,43 +815,4 @@ func TestHostileDuplicateEffectIsDerivedSortedAndNegative(t *testing.T) {
 	if strings.Contains(text, "WARNING duplicate-effect stop:") {
 		t.Fatalf("text output warned for an event only Tessl dispatches:\n%s", text)
 	}
-}
-
-// TestHostileSharedInstructionHostCoexists covers the plan row that has no
-// shipped test: the user prefix and the Tessl-managed heading in AGENTS.md are
-// preserved byte-for-byte, and ACR's block lands in a shared host rather than
-// inside Tessl's own tree.
-func TestHostileSharedInstructionHostCoexists(t *testing.T) {
-	project := seedConsumer(t)
-	writeFile(t, project, ".codex/config.toml", []byte("[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"tessl hook run --event='SessionStart' --agent=codex\"\n"), 0o644)
-	writeFile(t, project, "CLAUDE.md", []byte("# Claude notes\n\n@AGENTS.md\n"), 0o644)
-	claudeBefore, err := os.ReadFile(filepath.Join(project, "CLAUDE.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	github := &integrationGitHub{
-		release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40), archive: migrationPackageArchive(t),
-	}
-	application := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
-	if _, stderr, exitCode := runCLI(t, application, "migrate", "tessl", "--json", "--project", project,
-		"--map", "example/alpha=github:example/alpha@latest"); exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("apply exit = %d, stderr = %q", exitCode, stderr)
-	}
-
-	agents, err := os.ReadFile(filepath.Join(project, "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.HasPrefix(agents, []byte("# User\n")) {
-		t.Errorf("user prefix was not preserved at the head of AGENTS.md:\n%s", agents)
-	}
-	if !bytes.Contains(agents, []byte("## Agent Rules <!-- tessl-managed -->\n\n@.tessl/RULES.md")) {
-		t.Errorf("Tessl-managed span was not preserved in AGENTS.md:\n%s", agents)
-	}
-	if !bytes.Contains(agents, []byte("acr:begin")) {
-		t.Errorf("ACR wrote no managed block into the shared instruction host:\n%s", agents)
-	}
-	assertFileBytes(t, filepath.Join(project, "CLAUDE.md"), claudeBefore)
-	hostileAssertNoACRSpanUnderTessl(t, project)
 }

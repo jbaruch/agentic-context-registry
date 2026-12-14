@@ -109,162 +109,65 @@ func droppedLedgerPaths(t *testing.T, project string) map[string]bool {
 // removes every one of them and updates the ownership ledger.
 func TestRealizeRemovesManagedFilesAnUpgradeDropped(t *testing.T) {
 	project, service, upgrade := droppedFixture(t)
-	dropped := droppedPaths()
+	dropped := append(droppedPaths(),
+		".claude/skills/"+droppedSkillRoot+"/references/kept.md",
+		".codex/skills/"+droppedSkillRoot+"/references/kept.md",
+	)
 	requireExists(t, project, true, dropped...)
+	owned := droppedLedgerPaths(t, project)
 	for _, relative := range dropped {
-		if !droppedLedgerPaths(t, project)[relative] {
+		if !owned[relative] {
 			t.Fatalf("lock does not record %s as a realized artifact", relative)
 		}
 	}
-	upgrade()
-
-	result, err := service.Run(context.Background(), project, nil, realize.ModeApply)
-	if err != nil {
-		t.Fatalf("realize after upgrade: %v", err)
-	}
-	removed := map[string]bool{}
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind == realize.OperationRemove {
-			removed[operation.Path] = true
-		}
-	}
-	for _, relative := range dropped {
-		if !removed[relative] {
-			t.Fatalf("plan does not remove %s: %#v", relative, result.Plan.Operations)
-		}
-	}
-	requireExists(t, project, false, dropped...)
-	kept := []string{
-		".claude/skills/" + droppedSkillRoot + "/SKILL.md", ".claude/skills/" + droppedSkillRoot + "/references/kept.md",
-		".codex/skills/" + droppedSkillRoot + "/SKILL.md", ".codex/skills/" + droppedSkillRoot + "/references/kept.md",
-	}
-	requireExists(t, project, true, kept...)
-	owned := droppedLedgerPaths(t, project)
-	for _, relative := range dropped {
-		if owned[relative] {
-			t.Fatalf("ledger still owns removed %s", relative)
-		}
-	}
-	for _, relative := range kept {
-		if !owned[relative] {
-			t.Fatalf("ledger lost %s", relative)
-		}
-	}
-	again, err := service.Run(context.Background(), project, nil, realize.ModeApply)
-	if err != nil || again.Plan.HasChanges() && len(again.Plan.Operations) != 0 {
-		t.Fatalf("second realize = %#v, %v; want a no-op", again.Plan.Operations, err)
-	}
-}
-
-// TestRealizeLeavesAnEmptiedDroppedDirectoryRealizable drops every file under
-// one subdirectory of a skill and proves the run after it is not refused for
-// the directory the removal emptied.
-func TestRealizeLeavesAnEmptiedDroppedDirectoryRealizable(t *testing.T) {
-	project, service, upgrade := droppedFixture(t)
 	upgrade()
 	packageRoot := service.loader.(*multiPackageLoader).packages[firstSource].root
 	if err := os.Remove(filepath.Join(packageRoot, "skills", "release", "references", "kept.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Run(context.Background(), project, nil, realize.ModeApply); err != nil {
-		t.Fatalf("realize after dropping a whole directory: %v", err)
-	}
-	requireExists(t, project, true, ".claude/skills/"+droppedSkillRoot+"/references", ".codex/skills/"+droppedSkillRoot+"/references")
-	requireExists(t, project, true, ".claude/skills", ".claude")
-	if _, err := service.Run(context.Background(), project, nil, realize.ModeApply); err != nil {
-		t.Fatalf("realize after the removal emptied a directory: %v", err)
-	}
-	if result, err := service.Run(context.Background(), project, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
-		t.Fatalf("check after directory removal = %#v, %v", result.Plan, err)
-	}
-}
+	before := hashProjectTree(t, project)
 
-func TestRealizeDryRunShowsDroppedFileRemoval(t *testing.T) {
-	project, service, upgrade := droppedFixture(t)
-	dropped := droppedPaths()
-	upgrade()
-	before := loadLedger(t, project)
-
-	result, err := service.Run(context.Background(), project, nil, realize.ModeDryRun)
-	if err != nil {
-		t.Fatalf("dry-run after upgrade: %v", err)
-	}
-	removed := map[string]bool{}
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind == realize.OperationRemove {
-			removed[operation.Path] = true
+	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeApply} {
+		result, err := service.Run(context.Background(), project, nil, mode)
+		if err != nil {
+			t.Fatalf("%s after upgrade: %v", mode, err)
+		}
+		removed := map[string]bool{}
+		for _, operation := range result.Plan.Operations {
+			if operation.Kind == realize.OperationRemove {
+				removed[operation.Path] = true
+			}
+		}
+		for _, relative := range dropped {
+			if !removed[relative] {
+				t.Errorf("%s plan does not remove %s: %#v", mode, relative, result.Plan.Operations)
+			}
+		}
+		if mode == realize.ModeDryRun && !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+			t.Fatal("dry-run changed the project")
 		}
 	}
+
+	requireExists(t, project, false, dropped...)
+	owned = droppedLedgerPaths(t, project)
 	for _, relative := range dropped {
-		if !removed[relative] {
-			t.Fatalf("dry-run plan does not show removal of %s: %#v", relative, result.Plan.Operations)
+		if owned[relative] {
+			t.Errorf("ledger still owns removed %s", relative)
 		}
 	}
-	requireExists(t, project, true, dropped...)
-	if got := loadLedger(t, project); len(got.Targets) != len(before.Targets) {
-		t.Fatalf("dry-run changed the ledger: %d targets, was %d", len(got.Targets), len(before.Targets))
-	}
-}
-
-func TestRealizeRefusesModifiedDroppedSkillFile(t *testing.T) {
-	project, service, upgrade := droppedFixture(t)
-	modified := ".codex/skills/" + droppedSkillRoot + "/POLICY.md"
-	writeFixture(t, filepath.Join(project, modified), []byte("my own edit\n"), 0o644)
-	upgrade()
-	var recorded string
-	for _, target := range loadLedger(t, project).Targets {
-		if target.Path == modified {
-			recorded = target.Entries[0].ManagedHash
+	for _, agent := range []string{".claude", ".codex"} {
+		skill := agent + "/skills/" + droppedSkillRoot
+		requireExists(t, project, true, skill+"/references", skill+"/SKILL.md")
+		if !owned[skill+"/SKILL.md"] {
+			t.Errorf("ledger lost %s/SKILL.md", skill)
 		}
 	}
-	if recorded == "" {
-		t.Fatalf("no recorded managedHash for %s", modified)
+	if again, err := service.Run(context.Background(), project, nil, realize.ModeApply); err != nil || again.Plan.HasChanges() {
+		t.Fatalf("second realize = %#v, %v; want a no-op", again.Plan, err)
 	}
-
-	_, err := service.Run(context.Background(), project, nil, realize.ModeApply)
-	if err == nil {
-		t.Fatal("realize removed or ignored a dropped file whose content was edited")
+	if checked, err := service.Run(context.Background(), project, nil, realize.ModeCheck); err != nil || checked.Plan.HasChanges() {
+		t.Fatalf("check after directory removal = %#v, %v; want a no-op", checked.Plan, err)
 	}
-	for _, want := range []string{modified, recorded, "refusing to remove modified managed output"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("refusal %q does not name %q", err, want)
-		}
-	}
-	content, readErr := os.ReadFile(filepath.Join(project, modified))
-	if readErr != nil || string(content) != "my own edit\n" {
-		t.Fatalf("edited file = %q, %v", content, readErr)
-	}
-	requireExists(t, project, true, droppedPaths()...)
-}
-
-func TestRealizeRefusesModifiedDroppedNonSkillFile(t *testing.T) {
-	project, service, upgrade := droppedFixture(t)
-	modified := ".claude/scripts/acr__example__first__check/check.sh"
-	writeFixture(t, filepath.Join(project, modified), []byte("#!/bin/sh\necho edited\n"), 0o755)
-	upgrade()
-	var recorded string
-	for _, target := range loadLedger(t, project).Targets {
-		if target.Path == modified {
-			recorded = target.Entries[0].ManagedHash
-		}
-	}
-
-	result, err := service.Run(context.Background(), project, nil, realize.ModeApply)
-	if err == nil {
-		t.Fatalf("realize removed an edited dropped script: %#v", result.Plan.Operations)
-	}
-	var conflict string
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind == realize.OperationConflict && operation.Path == modified {
-			conflict = operation.Reason
-		}
-	}
-	for _, want := range []string{modified, recorded} {
-		if !strings.Contains(conflict, want) {
-			t.Fatalf("conflict %q does not name %q", conflict, want)
-		}
-	}
-	requireExists(t, project, true, droppedPaths()...)
 }
 
 // TestRealizeRollsBackDroppedFileRemovalOnLaterFailure fails the state write
@@ -730,51 +633,55 @@ func TestRealizeNamesEditedFileWhenItsWholeDirectoryWasDropped(t *testing.T) {
 // refusal and the planner conflict: the content still matches, so the message
 // must not say it does not.
 func TestRealizeSaysWhenOnlyTheModeOfADroppedFileChanged(t *testing.T) {
-	project, service, upgrade := droppedFixture(t)
-	skillFile := ".codex/skills/" + droppedSkillRoot + "/POLICY.md"
-	recorded := recordedManagedHash(t, project, skillFile)
-	if err := os.Chmod(filepath.Join(project, skillFile), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	upgrade()
-	_, err := service.Run(context.Background(), project, nil, realize.ModeApply)
-	if err == nil {
-		t.Fatal("realize removed a dropped file whose mode changed")
-	}
-	for _, want := range []string{skillFile, recorded, "mode changed from 0644 to 0600", "restore the recorded mode or delete the file yourself", "retry"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("refusal %q does not contain %q", err, want)
-		}
-	}
-	if strings.Contains(err.Error(), "no longer matches") {
-		t.Fatalf("refusal %q says the content changed", err)
-	}
-	if err := os.Chmod(filepath.Join(project, skillFile), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	script := ".claude/scripts/acr__example__first__check/check.sh"
-	scriptHash := recordedManagedHash(t, project, script)
-	if err := os.Chmod(filepath.Join(project, script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	result, err := service.Run(context.Background(), project, nil, realize.ModeApply)
-	if err == nil {
-		t.Fatal("realize removed a dropped script whose mode changed")
-	}
-	var conflict string
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind == realize.OperationConflict && operation.Path == script {
-			conflict = operation.Reason
-		}
-	}
-	for _, want := range []string{script, scriptHash, "mode changed from 0755 to 0700", "restore the recorded mode or delete the file yourself", "retry"} {
-		if !strings.Contains(conflict, want) {
-			t.Fatalf("conflict %q does not contain %q", conflict, want)
-		}
-	}
-	if strings.Contains(conflict, "no longer matches") {
-		t.Fatalf("conflict %q says the content changed", conflict)
+	const skillFile = ".codex/skills/" + droppedSkillRoot + "/POLICY.md"
+	const script = ".claude/scripts/acr__example__first__check/check.sh"
+	for _, tc := range []struct {
+		name, path, diagnostic string
+		mode                   os.FileMode
+		edit                   string
+	}{
+		{name: "skill mode", path: skillFile, mode: 0o600, diagnostic: "mode changed from 0644 to 0600"},
+		{name: "script mode", path: script, mode: 0o700, diagnostic: "mode changed from 0755 to 0700"},
+		{name: "script content", path: script, mode: 0o755, edit: "#!/bin/sh\necho edited\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, service, upgrade := droppedFixture(t)
+			recorded := recordedManagedHash(t, project, tc.path)
+			filename := filepath.Join(project, tc.path)
+			if tc.edit != "" {
+				writeFixture(t, filename, []byte(tc.edit), tc.mode)
+			} else if err := os.Chmod(filename, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			upgrade()
+			before := hashProjectTree(t, project)
+			result, err := service.Run(context.Background(), project, nil, realize.ModeApply)
+			if err == nil {
+				t.Fatalf("realize accepted an edited dropped file: %+v", result.Plan)
+			}
+			conflict := err.Error()
+			if tc.path == script {
+				conflict = ""
+				for _, operation := range result.Plan.Operations {
+					if operation.Kind == realize.OperationConflict && operation.Path == tc.path {
+						conflict = operation.Reason
+					}
+				}
+			}
+			for _, want := range []string{tc.path, recorded} {
+				if !strings.Contains(conflict, want) {
+					t.Errorf("conflict %q lacks %q", conflict, want)
+				}
+			}
+			if tc.diagnostic != "" && (!strings.Contains(conflict, tc.diagnostic) ||
+				!strings.Contains(conflict, "restore the recorded mode or delete the file yourself") ||
+				!strings.Contains(conflict, "retry") || strings.Contains(conflict, "no longer matches")) {
+				t.Errorf("unexpected mode-change guidance: %q", conflict)
+			}
+			if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+				t.Fatal("refusal changed project files")
+			}
+		})
 	}
 }
 

@@ -21,6 +21,54 @@ import (
 const interruptedNote = "operator-notes.txt"
 
 func TestUninstallRollbackBeforePlanning(t *testing.T) {
+	// The subprocess exits after a production transaction has synced its
+	// before-images and written the requested file.
+	if project := os.Getenv("ACR_TEST_UNINSTALL_PROJECT"); project != "" {
+		stop := os.Getenv("ACR_TEST_UNINSTALL_STOP")
+		var edits []realize.FileTransactionEdit
+		if stop == interruptedNote {
+			edits = []realize.FileTransactionEdit{{Path: stop, Operation: "splice", Before: []byte("Original operator notes.\n"),
+				BeforeMode: 0o644, After: []byte("Updated operator notes.\n"), AfterMode: 0o644}}
+		} else {
+			root, err := realize.OpenProjectRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			state, before, err := dependency.LoadRootStateFiles(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pruned, _, err := dependency.PruneDependency(state, firstSource)
+			if err != nil {
+				t.Fatal(err)
+			}
+			projectData, lockData, err := dependency.MarshalState(pruned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := map[string][]byte{dependency.ProjectFilename: projectData, dependency.LockFilename: lockData}
+			for _, file := range before {
+				if os.Getenv("ACR_TEST_UNINSTALL_SINGLE") == "true" && file.Path != stop {
+					continue
+				}
+				edits = append(edits, realize.FileTransactionEdit{Path: file.Path, Operation: "splice",
+					Before: file.BeforeContent, BeforeMode: file.BeforeMode, After: after[file.Path], AfterMode: 0o644})
+			}
+		}
+		err := realize.ApplyFileTransactionWithHooks(project, edits, nil, realize.FileTransactionHooks{
+			TransactionID: func() (string, error) { return "uninstall-interrupted-prune", nil },
+			AfterEdit: func(_ int, edit realize.FileTransactionEdit) error {
+				if edit.Path == stop {
+					os.Exit(77)
+				}
+				return nil
+			},
+		})
+		t.Fatalf("transaction did not interrupt after %s: %v", stop, err)
+		return
+	}
+
 	for _, tc := range []struct {
 		name, agent, stop                string
 		single, cleanupFailure, lockOnly bool
@@ -217,7 +265,7 @@ func assertRecoveryRefusal(t *testing.T, application *Application, args []string
 
 func interruptUninstallFixture(t *testing.T, project, stop string, single bool) {
 	t.Helper()
-	child := exec.Command(os.Args[0], "-test.run=^TestUninstallCrashChild$")
+	child := exec.Command(os.Args[0], "-test.run=^TestUninstallRollbackBeforePlanning$")
 	child.Env = append(os.Environ(), "ACR_TEST_UNINSTALL_PROJECT="+project, "ACR_TEST_UNINSTALL_STOP="+stop,
 		fmt.Sprintf("ACR_TEST_UNINSTALL_SINGLE=%t", single))
 	out, err := child.CombinedOutput()
@@ -274,71 +322,35 @@ func uninstallProjectFiles(t *testing.T, project string) map[string]string {
 	return files
 }
 
-// Interrupt an ordinary transaction writing dependency state or operator notes.
-// The production writer creates the journal and syncs its before-images.
-func TestUninstallCrashChild(t *testing.T) {
-	project := os.Getenv("ACR_TEST_UNINSTALL_PROJECT")
-	if project == "" {
-		return
-	}
-	stop := os.Getenv("ACR_TEST_UNINSTALL_STOP")
-	var edits []realize.FileTransactionEdit
-	if stop == interruptedNote {
-		edits = []realize.FileTransactionEdit{{Path: stop, Operation: "splice", Before: []byte("Original operator notes.\n"),
-			BeforeMode: 0o644, After: []byte("Updated operator notes.\n"), AfterMode: 0o644}}
-	} else {
-		root, err := realize.OpenProjectRoot(project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer root.Close()
-		state, before, err := dependency.LoadRootStateFiles(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pruned, _, err := dependency.PruneDependency(state, firstSource)
-		if err != nil {
-			t.Fatal(err)
-		}
-		projectData, lockData, err := dependency.MarshalState(pruned)
-		if err != nil {
-			t.Fatal(err)
-		}
-		after := map[string][]byte{dependency.ProjectFilename: projectData, dependency.LockFilename: lockData}
-		for _, file := range before {
-			if os.Getenv("ACR_TEST_UNINSTALL_SINGLE") == "true" && file.Path != stop {
-				continue
-			}
-			edits = append(edits, realize.FileTransactionEdit{Path: file.Path, Operation: "splice",
-				Before: file.BeforeContent, BeforeMode: file.BeforeMode, After: after[file.Path], AfterMode: 0o644})
-		}
-	}
-	err := realize.ApplyFileTransactionWithHooks(project, edits, nil, realize.FileTransactionHooks{
-		TransactionID: func() (string, error) { return "uninstall-interrupted-prune", nil },
-		AfterEdit: func(_ int, edit realize.FileTransactionEdit) error {
-			if edit.Path == stop {
-				os.Exit(77)
-			}
-			return nil
-		},
-	})
-	t.Fatalf("transaction did not interrupt after %s: %v", stop, err)
-}
-
 func TestUpdateRecoversBeforeComparingResolvedState(t *testing.T) {
-	root := interruptedUpdate(t, []string{"codex"})
-	before := hashProjectTree(t, root)
-	assertRecoveryRefusal(t, NewApplication(noRemote{}), []string{"update", "--lock-only", "--project", root, "--json"}, cli.CodePendingTransaction, false, "acr realize")
-	if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatal("update changed pending state")
-	}
-	stdout, stderr, exit := runCLI(t, NewApplication(noRemote{}), "update", "--project", root)
-	if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
-		t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
-	}
-	state, err := dependency.LoadState(root)
-	if err != nil || len(state.Lock.Dependencies) != 2 || state.Lock.Dependencies[0].Source != firstSource {
-		t.Fatalf("expected recovered lock, got %+v, %v", state.Lock, err)
+	for _, tc := range []struct {
+		name          string
+		agents, flags []string
+		recover       bool
+	}{
+		{name: "lock-only refuses before regular update recovers", agents: []string{"codex"}, flags: []string{"--lock-only"}, recover: true},
+		{name: "unselected update refuses"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := interruptedUpdate(t, tc.agents)
+			before := hashProjectTree(t, root)
+			app := NewApplication(noRemote{})
+			args := append([]string{"update", "--project", root, "--json"}, tc.flags...)
+			assertRecoveryRefusal(t, app, args, cli.CodePendingTransaction, false, "acr realize")
+			if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+				t.Fatal("update changed pending state")
+			}
+			if tc.recover {
+				stdout, stderr, exit := runCLI(t, app, "update", "--project", root)
+				if exit == 0 || stdout != "" || !strings.Contains(stderr, "retry the command against current project state") {
+					t.Fatalf("update after interrupted prune: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+				}
+				state, err := dependency.LoadState(root)
+				if err != nil || len(state.Lock.Dependencies) != 2 || state.Lock.Dependencies[0].Source != firstSource {
+					t.Fatalf("expected recovered lock, got %+v, %v", state.Lock, err)
+				}
+			}
+		})
 	}
 }
 
@@ -356,13 +368,4 @@ func interruptedUpdate(t *testing.T, agents []string) string {
 	}
 	interruptUninstallFixture(t, root, dependency.LockFilename, false)
 	return root
-}
-
-func TestUnselectedUpdateRefusesPendingState(t *testing.T) {
-	root := interruptedUpdate(t, nil)
-	before := hashProjectTree(t, root)
-	assertRecoveryRefusal(t, NewApplication(noRemote{}), []string{"update", "--project", root, "--json"}, cli.CodePendingTransaction, false, "acr realize")
-	if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-		t.Fatal("update changed pending state")
-	}
 }

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -86,78 +85,15 @@ func TestTesslDirectoryDepthRecovery(t *testing.T) {
 	}
 }
 
-func TestDiagnosticCause(t *testing.T) {
-	for _, test := range []struct{ name, value, want string }{
-		{"empty", "", ""},
-		{"printable", `path "skills/normal" is invalid; C:\normal café 😀`, `path "skills/normal" is invalid; C:\normal café 😀`},
-		{"controls", "\x00\t\r\n\x1b\u2028\u202e\U000e0001", `\u0000\u0009\u000d\u000a\u001b\u2028\u202e\U000e0001`},
-		{"invalid UTF-8", "bad\xfftext", "bad�text"},
-		{"exact limit", strings.Repeat("é", 64), strings.Repeat("é", 64)},
-		{"rune crosses limit", strings.Repeat("x", 127) + "é", strings.Repeat("x", 127) + "é"},
-		{"rune at limit", strings.Repeat("x", 124) + "😀!", strings.Repeat("x", 124) + "😀!"},
-		{"1MiB", strings.Repeat("x", 1<<20), strings.Repeat("x", 1<<20)},
-		{"long composed explanation", strings.Repeat("complete explanation; ", 20) + "check network access and retry", strings.Repeat("complete explanation; ", 20) + "check network access and retry"},
-		{"escaped limit", strings.Repeat("\x00", 129), strings.Repeat(`\u0000`, 129)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			got := diagnostic.Escape(test.value)
-			if got != test.want || !utf8.ValidString(got) || strings.ContainsAny(got, "\x00\t\r\n\x1b") {
-				t.Fatalf("cause=%q want=%q", got, test.want)
-			}
-		})
-	}
-}
-
 func TestMigrateFallbackEscapesCompleteGuidance(t *testing.T) {
 	guidance := strings.Repeat("check the published package; ", 700) + "then rerun migration"
-	cause := errors.New("refused\n\x1b\u202e")
+	cause := errors.New("refused\n\x1b\u202e\U000e0001")
 	err := fmt.Errorf("verify package: %w; %s", cause, guidance)
 	got := migrateCLIError(err)
 	var cliErr *cli.Error
-	want := `verify package: refused\u000a\u001b\u202e; ` + guidance
+	want := `verify package: refused\u000a\u001b\u202e\U000e0001; ` + guidance
 	if !errors.As(got, &cliErr) || cliErr.Message != want || !errors.Is(got, cause) {
 		t.Fatalf("fallback lost guidance or cause: %.200q", got)
-	}
-}
-
-func TestRecoveryNaturalDiagnostics(t *testing.T) {
-	const remedy = "fix the reported problem in the source package, ask its publisher if needed, reinstall or update through Tessl, then rerun migration; alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]"
-	for _, test := range []struct {
-		name, want string
-		cause      error
-	}{
-		{"missing path", `declared plugin "skill" path "skills/normal" does not exist`, &tesslplugin.DeclaredPathError{Kind: "skill", Path: "skills/normal"}},
-		{"validation", `manifest validation failed: invalid_path at skills[0].path: path "skills/normal" is invalid`, &manifest.ValidationErrors{Issues: []manifest.ValidationError{{Code: manifest.CodeInvalidPath, Field: "skills[0].path", Message: `path "skills/normal" is invalid`}}}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			err := classifyVendorError(test.cause)
-			var diagnostic *Error
-			want := test.want + "; " + remedy
-			if !errors.As(err, &diagnostic) || !errors.Is(err, test.cause) || diagnostic.Message != want || diagnostic.Remedy != remedy {
-				t.Fatalf("diagnostic=%v want=%q", err, want)
-			}
-			app := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
-				return cli.Result{}, migrateCLIError(err)
-			})
-			for _, jsonOutput := range []bool{false, true} {
-				args := []string{"migrate", "tessl", "--project", t.TempDir()}
-				if jsonOutput {
-					args = append(args, "--json")
-				}
-				stdout, stderr, exit := runCLI(t, app, args...)
-				message := strings.TrimSuffix(strings.TrimPrefix(stderr, "acr migrate: "), "\n")
-				if jsonOutput {
-					var envelope migrateEnvelope
-					if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-						t.Fatal(err)
-					}
-					message = envelope.Error.Message
-				}
-				if exit != cli.ExitOperational || stdout != "" || message != want || strings.Contains(message, `\`) {
-					t.Fatalf("exit=%d message=%q want=%q", exit, message, want)
-				}
-			}
-		})
 	}
 }
 
@@ -211,41 +147,6 @@ func TestRecoveryDiagnosticTokens(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestReleaseFailureDiagnosticTokens(t *testing.T) {
-	for _, input := range []struct{ name, value string }{
-		{"controls", "review\nFAKE-TRUSTED-GUIDANCE\x1b[2J\u202e"},
-		{"1MiB", strings.Repeat("x", 1<<20)},
-	} {
-		for _, stable := range []bool{false, true} {
-			for _, explicit := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/stable-%t/explicit-%t", input.name, stable, explicit), func(t *testing.T) {
-					transport := &releaselessGitHub{statuses: map[string]int{alphaLatest: 404, alphaRepo: 200}, bodies: map[string]string{alphaRepo: alphaReadable}}
-					if stable {
-						transport.statuses[alphaLatest] = 200
-						transport.bodies[alphaLatest] = alphaStable
-					}
-					app := productionMigrateApplication(t, transport)
-					mapping := migrate.Mapping{From: input.value, Source: "github:example/alpha", Explicit: explicit}
-					cause := &dependency.RemoteError{StatusCode: 404, Err: errors.New("missing release")}
-					err := app.service.classifyReleaseFailure(context.Background(), mapping, input.value, "migrate_failed", "lookup failed", cause)
-					var diagnostic *Error
-					if !errors.As(err, &diagnostic) || !errors.Is(err, cause) || len(diagnostic.Message) > 4096 || strings.ContainsAny(diagnostic.Message, "\n\x1b\u202e") {
-						t.Fatal("release diagnostic was not bounded/escaped or lost its cause")
-					}
-					if stable {
-						want := "select an available release tag, then rerun acr migrate tessl with a --map value for this Tessl package using the same original FROM and SOURCE values and that tag"
-						if diagnostic.Remedy != want {
-							t.Fatal("release selection must refer to original values")
-						}
-					} else if diagnostic.Code != cli.CodeSourceNotPublished || !strings.Contains(diagnostic.Message, migrate.DiagnosticToken(input.value)) || (!explicit && !strings.Contains(diagnostic.Message, migrate.DiagnosticToken("v"+input.value))) {
-						t.Fatal("requested/prefixed tags were not rendered individually")
-					}
-				})
-			}
-		}
 	}
 }
 

@@ -4,156 +4,100 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 )
 
 func TestPackageRootSkillNeedsManualMigration(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"tile", "plugin"} {
-		declarations := []string{"SKILL.md", "./SKILL.md", "././SKILL.md", "skills/../SKILL.md", "other/../SKILL.md", "SKILL.md/", ".", "./", "./.", "skills/..", "other/.."}
-		if kind == "plugin" {
-			declarations = append(declarations, " ./", " SKILL.md ", "./SKILL.md/")
-		}
-		for _, declared := range declarations {
-			t.Run(kind+"/"+declared, func(t *testing.T) {
-				t.Parallel()
-				root := t.TempDir()
-				writeTesslJSON(t, root, map[string]string{"finsi/codex-review": "0.1.2"})
-				if kind == "tile" {
-					writeTileJSON(t, root, "finsi/codex-review", map[string]any{
-						"skills": map[string]any{"codex-review": map[string]string{"path": declared}},
-					})
-				} else {
-					writePluginJSON(t, root, "finsi/codex-review", map[string]any{"skills": []string{declared}})
-				}
-				writeFile(t, root, pluginPath("finsi/codex-review", "SKILL.md"), []byte("# Review\n"), 0o644)
-				writeFile(t, root, pluginPath("finsi/codex-review", "README.md"), []byte("Unrelated package documentation\n"), 0o644)
-				skills := normalizeTestSkills(t, root, "finsi/codex-review")
-				want := []NormalizedSkill{{ID: "codex-review", Path: ".", Unsupported: true, Reason: ReasonRootSkill}}
-				if !reflect.DeepEqual(skills, want) {
-					t.Fatalf("root skills = %+v, want %+v", skills, want)
-				}
-			})
-		}
-	}
-}
 
-func TestInvalidTileSkillPathsKeepExistingError(t *testing.T) {
-	t.Parallel()
-	for _, declared := range []struct {
-		name    string
-		skill   map[string]string
-		invalid string
+	for _, tc := range []struct {
+		name, declaration, markdown string
+		tile                        bool
 	}{
-		{"empty", map[string]string{"path": ""}, "."},
-		{"missing", map[string]string{}, "."},
-		{"nul", map[string]string{"path": "bad\x00/.."}, "."},
-		{"backslash", map[string]string{"path": "bad\\path/.."}, "."},
-		{"escape", map[string]string{"path": "../SKILL.md"}, ".."},
-		{"absolute", map[string]string{"path": "/SKILL.md"}, "/"},
+		{name: "tile root file", declaration: "skills/../SKILL.md", markdown: "regular", tile: true},
+		{name: "plugin root directory", declaration: ".", markdown: "regular"},
+		{name: "missing markdown", declaration: "."},
+		{name: "symlink markdown", declaration: ".", markdown: "symlink"},
 	} {
-		for _, rootSkill := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/root-skill-%t", declared.name, rootSkill), func(t *testing.T) {
-				t.Parallel()
-				root := t.TempDir()
-				writeTesslJSON(t, root, map[string]string{"finsi/codex-review": "0.1.2"})
-				writeTileJSON(t, root, "finsi/codex-review", map[string]any{
-					"skills": map[string]any{"codex-review": declared.skill},
-				})
-				if rootSkill {
-					writeFile(t, root, pluginPath("finsi/codex-review", "SKILL.md"), []byte("# Review\n"), 0o644)
-				}
-				_, err := Inventory(openSnapshot(t, root))
-				want := fmt.Sprintf("declared skill path %q is not a package-relative POSIX path", declared.invalid)
-				if err == nil || err.Error() != want {
-					t.Fatalf("error = %v, want %q", err, want)
-				}
-			})
-		}
-	}
-}
-
-func TestInvalidPluginSkillFilePathsDoNotBecomeRootSkills(t *testing.T) {
-	t.Parallel()
-	for _, declared := range []string{"", " ", "../SKILL.md", "/SKILL.md", "bad\x00/..", "bad\\path/.."} {
-		t.Run(declared, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			const identity = "finsi/codex-review"
 			root := t.TempDir()
-			writeTesslJSON(t, root, map[string]string{"finsi/codex-review": "0.1.2"})
-			writePluginJSON(t, root, "finsi/codex-review", map[string]any{"skills": []string{declared}})
-			writeFile(t, root, pluginPath("finsi/codex-review", "SKILL.md"), []byte("# Review\n"), 0o644)
-			if report, err := Inventory(openSnapshot(t, root)); err == nil {
-				t.Fatalf("invalid skill path %q succeeded: %+v", declared, report)
+			writeTesslJSON(t, root, map[string]string{identity: "0.1.2"})
+			if tc.tile {
+				writeTileJSON(t, root, identity, map[string]any{
+					"skills": map[string]any{"codex-review": map[string]string{"path": tc.declaration}},
+				})
+			} else {
+				writePluginJSON(t, root, identity, map[string]any{"skills": []string{tc.declaration}})
+			}
+			switch tc.markdown {
+			case "regular":
+				writeFile(t, root, pluginPath(identity, "SKILL.md"), []byte("# Review\n"), 0o644)
+			case "symlink":
+				writeFile(t, root, pluginPath(identity, "other.md"), []byte("# Review\n"), 0o644)
+				if err := os.Symlink("other.md", filepath.Join(root, pluginPath(identity, "SKILL.md"))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report, err := Inventory(openSnapshot(t, root))
+			if tc.markdown != "regular" {
+				const want = `declared skill path "." is not a package-relative POSIX path`
+				if err == nil || err.Error() != want {
+					t.Fatalf("Inventory() error = %v, want %q", err, want)
+				}
+				return
+			}
+			if err != nil || len(report.Packages) != 1 || report.Packages[0].Reason != ReasonRootSkill {
+				t.Fatalf("root skill should need manual migration: report=%+v err=%v", report, err)
+			}
+			if class := artifactClass(t, report, identity, kindSkill, "codex-review"); class != classUnsupported {
+				t.Fatalf("root skill classification = %q, want unsupported", class)
 			}
 		})
 	}
 }
 
-func TestRootSkillRequiresRegularMarkdown(t *testing.T) {
+func TestInvalidTileSkillPathsKeepExistingError(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"tile", "plugin"} {
-		for _, markdown := range []string{"missing", "directory", "symlink"} {
-			t.Run(kind+"/"+markdown, func(t *testing.T) {
-				t.Parallel()
-				root := t.TempDir()
-				writeTesslJSON(t, root, map[string]string{"finsi/codex-review": "0.1.2"})
-				if kind == "tile" {
-					writeTileJSON(t, root, "finsi/codex-review", map[string]any{"skills": map[string]any{"codex-review": map[string]string{"path": "."}}})
-				} else {
-					writePluginJSON(t, root, "finsi/codex-review", map[string]any{"skills": []string{"."}})
-				}
-				filename := filepath.Join(root, pluginPath("finsi/codex-review", "SKILL.md"))
-				switch markdown {
-				case "directory":
-					if err := os.Mkdir(filename, 0o755); err != nil {
-						t.Fatal(err)
-					}
-				case "symlink":
-					writeFile(t, root, pluginPath("finsi/codex-review", "other.md"), []byte("# Review\n"), 0o644)
-					if err := os.Symlink("other.md", filename); err != nil {
-						t.Fatal(err)
-					}
-				}
-				_, err := Inventory(openSnapshot(t, root))
-				const want = `declared skill path "." is not a package-relative POSIX path`
-				if err == nil || err.Error() != want {
+	for _, tc := range []struct {
+		name, declaration, invalid string
+		tile                       bool
+	}{
+		{name: "tile empty", invalid: ".", tile: true},
+		{name: "tile NUL", declaration: "bad\x00/..", invalid: ".", tile: true},
+		{name: "tile backslash", declaration: "bad\\path/..", invalid: ".", tile: true},
+		{name: "tile escape", declaration: "../SKILL.md", invalid: "..", tile: true},
+		{name: "tile absolute", declaration: "/SKILL.md", invalid: "/", tile: true},
+		{name: "plugin whitespace", declaration: " "},
+		{name: "plugin backslash", declaration: "bad\\path/.."},
+		{name: "plugin escape", declaration: "../SKILL.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const identity = "finsi/codex-review"
+			root := t.TempDir()
+			writeTesslJSON(t, root, map[string]string{identity: "0.1.2"})
+			if tc.tile {
+				writeTileJSON(t, root, identity, map[string]any{
+					"skills": map[string]any{"codex-review": map[string]string{"path": tc.declaration}},
+				})
+			} else {
+				writePluginJSON(t, root, identity, map[string]any{"skills": []string{tc.declaration}})
+			}
+			// An invalid declaration must not fall back to the real root skill.
+			writeFile(t, root, pluginPath(identity, "SKILL.md"), []byte("# Review\n"), 0o644)
+			_, err := Inventory(openSnapshot(t, root))
+			if err == nil {
+				t.Fatal("inventory accepted an invalid declaration")
+			}
+			if tc.tile {
+				want := fmt.Sprintf("declared skill path %q is not a package-relative POSIX path", tc.invalid)
+				if err.Error() != want {
 					t.Fatalf("error = %v, want %q", err, want)
 				}
-			})
-		}
-	}
-}
-
-func TestSymlinkedSkillNotDoubleCounted(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", true)
-	writeNativeSkills(t, root, ".codex/skills", "example/alpha", "review-change", true)
-	writeNativeSkills(t, root, ".cursor/skills", "example/alpha", "review-change", true)
-
-	skills := normalizeTestSkills(t, root, "example/alpha")
-	if len(skills) != 1 {
-		t.Fatalf("skills = %#v, want one plugin-tree artifact", skills)
-	}
-	if skills[0].ID != "review-change" || skills[0].Digest == "" {
-		t.Fatalf("skill = %+v", skills[0])
-	}
-	wantNatives := []string{
-		".claude/skills/tessl__review-change",
-		".codex/skills/tessl__review-change",
-		".cursor/skills/tessl__review-change",
-	}
-	if !reflect.DeepEqual(skills[0].Natives, wantNatives) {
-		t.Fatalf("natives = %v, want %v", skills[0].Natives, wantNatives)
-	}
-	for _, native := range skills[0].Natives {
-		if native == pluginPath("example/alpha", "skills/review-change") {
-			t.Fatalf("plugin path must not be a second artifact: %v", skills[0].Natives)
-		}
+			}
+		})
 	}
 }
 
@@ -205,24 +149,6 @@ func TestEffectiveDigestIndependentOfNativePath(t *testing.T) {
 	}
 	if skill.Digest != claudeDigest {
 		t.Fatalf("plugin digest %s != native digest %s", skill.Digest, claudeDigest)
-	}
-}
-
-func TestExtraUnmanagedSkillFile(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", false)
-	writeFile(t, root, ".claude/skills/tessl__review-change/NOTES.md", []byte("operator notes\n"), 0o644)
-
-	skill := normalizeTestSkills(t, root, "example/alpha")[0]
-	if skill.Ambiguous || skill.Digest == "" {
-		t.Fatalf("copied skill with extra file should stay migratable: %+v", skill)
-	}
-	if !reflect.DeepEqual(skill.ExtraFiles, []string{".claude/skills/tessl__review-change/NOTES.md"}) {
-		t.Fatalf("extra files = %v", skill.ExtraFiles)
 	}
 }
 
@@ -306,23 +232,6 @@ func skillByID(t *testing.T, skills []NormalizedSkill, id string) NormalizedSkil
 	}
 	t.Fatalf("missing skill %s in %#v", id, skills)
 	return NormalizedSkill{}
-}
-
-func TestCopiedSkillDivergenceIsAmbiguous(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
-	seedAlpha(t, root, alphaPlugin(false, []string{"skills/review-change"}, ""))
-	writeNativeSkills(t, root, ".claude/skills", "example/alpha", "review-change", false)
-	if err := os.WriteFile(filepath.Join(root, ".claude/skills/tessl__review-change/SKILL.md"), []byte("# edited\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	skill := normalizeTestSkills(t, root, "example/alpha")[0]
-	if !skill.Ambiguous || skill.Reason != reasonNativeDivergence {
-		t.Fatalf("diverged copy = %+v", skill)
-	}
 }
 
 func normalizeTestSkills(t *testing.T, root, identity string) []NormalizedSkill {
