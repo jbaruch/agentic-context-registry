@@ -193,7 +193,7 @@ func TestMachineReadableCodeRegistriesMatchDocs(t *testing.T) {
 		if strings.HasPrefix(line, "## ") {
 			inNoticeSection = line == "## Notices"
 		}
-		if !strings.HasPrefix(line, "|") {
+		if !strings.Contains(line, "|") {
 			continue
 		}
 		row := splitMarkdownRow(line)
