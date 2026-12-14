@@ -1,6 +1,6 @@
 # Installing acr
 
-ACR supports project operations on macOS and Linux on amd64 or arm64. WSL uses the Linux build for its architecture, not the Windows ZIP. On native Windows AMD64, `acr install`, `acr check`, `acr realize`, and `acr uninstall` are supported only within the [Codex project subset on local NTFS](realization.md#native-windows-project-subset). For hooks, see the [PowerShell requirements](adapters.md#native-adapters). The release workflow builds a portable native Windows AMD64 ZIP and checks it with `acr.exe version --json`.
+ACR supports project operations on macOS and Linux on amd64 or arm64. WSL uses the Linux build for its architecture, not the Windows ZIP. On native Windows AMD64, `acr install`, `acr check`, `acr realize`, and `acr uninstall` are experimental, outside the 1.0 contract, and limited to the [Codex project subset on local NTFS](realization.md#native-windows-project-subset). For hooks, see the [PowerShell requirements](adapters.md#native-adapters). The release workflow builds a portable native Windows AMD64 ZIP and checks it with `acr.exe version --json`.
 
 ## Homebrew
 
@@ -25,7 +25,7 @@ When a newer release exists, an `acr` command run on a terminal prints one line 
 
 ## Windows installation
 
-These options are for native Windows x64 (AMD64). In WSL, use the Linux build for your architecture.
+These options are experimental on native Windows x64 (AMD64). Please try them and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new). In WSL, use the Linux build for your architecture.
 
 If you already have Scoop installed, run these commands in PowerShell to add the [ACR bucket](https://github.com/jbaruch/scoop-acr) and install `acr`:
 
@@ -45,9 +45,9 @@ $ acr version --json
 
 Scoop is a temporary package-manager option until installation from the default WinGet catalog is verified. To install without Scoop, follow the [verified portable ZIP instructions](#native-windows-amd64).
 
-## Direct download (supported, not recommended)
+## Direct download
 
-The release archive is verifiable and works without Homebrew, but this supported path has no upgrade path. Each new release requires downloading and verifying the archive again by hand; Homebrew moves an installed copy forward with `brew upgrade`. The [release notice](cli.md#release-notice) still appears for a directly downloaded binary, pointing at the releases page and this document, but the upgrade itself is manual: download and verify the new archive exactly as below.
+On macOS and Linux, direct download is supported. The release archive is verifiable and works without Homebrew. Each new release requires downloading and verifying the archive again by hand; Homebrew moves an installed copy forward with `brew upgrade`. The [release notice](cli.md#release-notice) still appears for a directly downloaded binary, pointing at the releases page and this document, but the upgrade itself is manual: download and verify the new archive exactly as below.
 
 Choose the archive for the current machine.
 
@@ -121,6 +121,8 @@ $ ./acr version --json
 ```
 
 ### Native Windows AMD64
+
+The native Windows ZIP is [experimental](compatibility.md#platform-support).
 
 When a stable release includes the Windows ZIP, download it, its matching SBOM, and the two verification files listed above from that same release. In PowerShell, change to the download directory and set the archive filename.
 

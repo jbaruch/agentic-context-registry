@@ -10,7 +10,7 @@ ACR is a package manager for AI coding agent instructions. It consumes packages 
 brew install jbaruch/agentic-context-registry/acr
 ```
 
-On native Windows x64, see [Windows installation via Scoop or the verified ZIP](docs/install.md#windows-installation).
+On native Windows x64, try the experimental [Scoop or verified ZIP installation](docs/install.md#windows-installation) and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new).
 See [Installing acr](docs/install.md) for verified direct downloads and `go install`.
 
 ## Try it
@@ -42,7 +42,7 @@ Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, an
 
 ### Deferred capabilities
 
-- Native Windows AMD64 project support is limited to `acr install`, `acr check`, `acr realize`, and `acr uninstall` in the [Codex project subset on local NTFS](docs/realization.md#native-windows-project-subset). See [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14), the [PowerShell requirements for hooks](docs/adapters.md#native-adapters), and the [portable Windows AMD64 ZIP instructions](docs/install.md#native-windows-amd64). WSL counts as Linux and uses the Linux build.
+- Native Windows AMD64 project support is experimental and limited to `acr install`, `acr check`, `acr realize`, and `acr uninstall` in the [Codex project subset on local NTFS](docs/realization.md#native-windows-project-subset). See [issue #14](https://github.com/jbaruch/agentic-context-registry/issues/14), the [PowerShell requirements for hooks](docs/adapters.md#native-adapters), and the [portable Windows AMD64 ZIP instructions](docs/install.md#native-windows-amd64). WSL counts as Linux and uses the Linux build.
 - Hosted accounts: there are none. Everything lives in your project's `agents.yaml` and `.agents/registry.lock`. Scope is recorded in [issue #13](https://github.com/jbaruch/agentic-context-registry/issues/13).
 - MCP server configuration: packages cannot carry it ([issue #4](https://github.com/jbaruch/agentic-context-registry/issues/4)), and ACR never writes an MCP entry. The Tessl migration removes only the Tessl MCP entry it can identify with certainty. Every other entry is left byte for byte ([issue #94](https://github.com/jbaruch/agentic-context-registry/issues/94)).
 
