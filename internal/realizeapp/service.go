@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
@@ -991,25 +992,30 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 // Refuse relocated rule blocks when the chosen host's former producer is
 // outside the subset, so its still-visible block would survive.
 func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Intent, carried realize.Ledger) error {
-	aliased, err := adapter.CopilotInstructionHosts(project)
-	if err != nil {
-		return err
-	}
-	visible := func(path string) bool { return adapter.CopilotInstructionHost(path) || slices.Contains(aliased, path) }
+	hosts := sync.OnceValues(func() ([]string, error) {
+		return adapter.CopilotInstructionHosts(project)
+	})
 	for _, target := range carried.Targets {
-		if !visible(target.Path) {
-			continue
-		}
 		for _, kept := range target.Entries {
 			if kept.ArtifactKind != realize.ArtifactManagedBlock {
 				continue
 			}
 			for _, intent := range intents {
-				if intent.Action != realize.ActionEnsure || !visible(intent.Path) {
+				if intent.Action != realize.ActionEnsure {
 					continue
 				}
 				for _, entry := range intent.Entries {
-					if entry.ArtifactKind == realize.ArtifactManagedBlock && entry.Source == kept.Source && entry.ArtifactID == kept.ArtifactID {
+					if entry.ArtifactKind != realize.ArtifactManagedBlock || entry.Source != kept.Source || entry.ArtifactID != kept.ArtifactID {
+						continue
+					}
+					aliased, err := hosts()
+					if err != nil {
+						return err
+					}
+					visible := func(path string) bool {
+						return adapter.CopilotInstructionHost(path) || slices.Contains(aliased, path)
+					}
+					if visible(target.Path) && visible(intent.Path) {
 						return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("this --agent selection keeps package rules in %s and would add a second copy that Copilot also loads in %s; add --agent %s or run without --agent", target.Path, intent.Path, kept.Adapter)}
 					}
 				}

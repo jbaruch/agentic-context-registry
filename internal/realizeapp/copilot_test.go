@@ -455,3 +455,13 @@ func TestCopilotSubsetRequiresEachRetainedSkill(t *testing.T) {
 		t.Fatalf("full realization omitted the new skill link: %s", got)
 	}
 }
+
+func TestCopilotSkillOnlyIgnoresInstructionSymlink(t *testing.T) {
+	root, app := copilotRetainedFixture(t, false, true)
+	writeFixture(t, filepath.Join(root, ".github", "notes.md"), []byte("Existing notes.\n"), 0o644)
+	if err := os.Symlink("notes.md", filepath.Join(root, ".github", "copilot-instructions.md")); err != nil {
+		t.Fatal(err)
+	}
+	realizeGrokSubset(t, app, root)
+	readProjectFile(t, root, ".github/skills/acr__example__all-agents__guide/SKILL.md")
+}
