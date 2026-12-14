@@ -90,8 +90,8 @@ func materializePackageArchive(ctx context.Context, contents []byte, repository 
 	if err != nil {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", diagnosticSource, manifest.ConsumerError(err))
 	}
-	if err := verifyPackageIdentity(value, repository, diagnosticSource, manifestFilename); err != nil {
-		return MaterializedPackage{}, "", nil, err
+	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
+		return MaterializedPackage{}, "", nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource)
 	}
 	var hash string
 	if files == nil {
@@ -112,13 +112,6 @@ func materializePackageArchive(ctx context.Context, contents []byte, repository 
 		}
 	}
 	return MaterializedPackage{Root: root, Manifest: value, manifestFilename: manifestFilename}, hash, remove, nil
-}
-
-func verifyPackageIdentity(value manifest.Manifest, repository Repository, diagnosticSource, manifestFilename string) error {
-	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
-		return fmt.Errorf("downloaded package identity %s does not match %s; fix %s and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource, manifestFilename)
-	}
-	return nil
 }
 
 // ExtractPackageArchive extracts a single-root GitHub-compatible package

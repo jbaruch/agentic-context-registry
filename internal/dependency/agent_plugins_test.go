@@ -53,15 +53,15 @@ func TestAgentPluginsArchiveRefusesSpecialMCP(t *testing.T) {
 	}
 }
 
-func TestPackageIdentityMismatchNamesManifest(t *testing.T) {
-	repository := Repository{Owner: "owner", Name: "plugin"}
-	value := manifest.Manifest{Name: "other/plugin", Source: manifest.Source{Repository: "https://github.com/other/plugin"}}
-	for _, filename := range []string{manifest.Filename, manifest.AgentPluginsFilename} {
-		t.Run(filename, func(t *testing.T) {
-			err := verifyPackageIdentity(value, repository, repository.String(), filename)
-			if err == nil || !strings.Contains(err.Error(), "fix "+filename+" and publish") {
-				t.Fatalf("identity error = %v, want remediation naming %s", err, filename)
-			}
-		})
+func TestPackageArchiveRejectsNativeManifestIdentityMismatch(t *testing.T) {
+	repository := Repository{Owner: "other", Name: "plugin"}
+	files := map[string]string{
+		"agent-plugin.yaml": modeManifest,
+		"rules/guidance.md": "# Guidance",
+		"scripts/report.sh": "#!/bin/sh\n",
+	}
+	_, err := verifyPackageArchive(t.Context(), testArchive(t, "root", files), repository, "", LockedDependency{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "fix agent-plugin.yaml and publish a new release") {
+		t.Fatalf("archive verification = %v, want identity mismatch with agent-plugin.yaml remediation", err)
 	}
 }
