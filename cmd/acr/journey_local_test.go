@@ -778,25 +778,44 @@ func TestInstructionAliasRootCaseContainment(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := snapshotProjectTree(t, project.root)
-			if fixture.reason == mismatch {
+			// A project YAML fixture is already configured, so first install
+			// skips detection. Its reserved alias still has to refuse realization.
+			if fixture.alias != "AGENTS.YAML" {
+				var reservedBefore string
+				if fixture.reason == reserved {
+					reservedBefore = readProjectText(t, project.root, fixture.alias)
+				}
 				result := project.run(1, installArgs(pkg)...)
 				assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", fixture.alias, fixture.reason)
-				for _, want := range []string{fixture.component, "align on-disk native-host names and link-target spelling"} {
-					if !strings.Contains(result.stderr, want) {
-						t.Fatalf("refusal = %q, want %q", result.stderr, want)
+				if fixture.reason == mismatch {
+					for _, want := range []string{fixture.component, "align on-disk native-host names and link-target spelling"} {
+						if !strings.Contains(result.stderr, want) {
+							t.Fatalf("refusal = %q, want %q", result.stderr, want)
+						}
 					}
-				}
-				if strings.Contains(result.stderr, "escapes the project") {
-					t.Fatal(result.stderr)
+					if strings.Contains(result.stderr, "escapes the project") {
+						t.Fatal(result.stderr)
+					}
+				} else if got := readProjectText(t, project.root, fixture.alias); got != reservedBefore {
+					t.Fatal("detection modified reserved bytes")
 				}
 				assertTreeUnchanged(t, before, project.root, "case-equivalent detection refusal")
-				assertNoSetupState(t, project.root)
+				if fixture.alias != ".AGENTS/registry.lock" {
+					assertNoSetupState(t, project.root)
+				}
 			}
 			project.run(0, installArgs(pkg, "claude-code", "codex")...)
 			before = snapshotProjectTree(t, project.root)
+			var reservedBefore string
+			if fixture.reason == reserved {
+				reservedBefore = readProjectText(t, project.root, fixture.alias)
+			}
 			result := project.run(1, "realize", "--agent", "claude-code", "--agent", "codex")
 			assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", fixture.alias, fixture.reason)
 			assertTreeUnchanged(t, before, project.root, "case-equivalent realization refusal")
+			if fixture.reason == reserved && readProjectText(t, project.root, fixture.alias) != reservedBefore {
+				t.Fatal("realization modified reserved bytes")
+			}
 			assertLink(t, project.root, "CLAUDE.md", fixture.alias)
 			assertInstructionLinkMetadata(t, project.path("CLAUDE.md"), linkBefore)
 			assertNoInstructionJournal(t, project.root)
