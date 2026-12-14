@@ -120,8 +120,14 @@ func TestWorktreeTellsNoGitViewFromGitFailures(t *testing.T) {
 
 func TestWorktreeOwnershipRefusalDoesNotEnableFallback(t *testing.T) {
 	repo, _ := packageRepository(t, false)
+	// The refused path itself contains the not-a-repository text, so a
+	// substring match on Git's diagnostic would wrongly enable the fallback.
+	collision := filepath.Join(filepath.Dir(repo), "not a git repository")
+	if err := os.Rename(repo, collision); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-	_, err := PackageListing(context.Background(), repo)
+	_, err := PackageListing(context.Background(), collision)
 	var failure *Error
 	if !errors.As(err, &failure) || failure.Code != CodeGitAccess || !strings.Contains(err.Error(), "dubious ownership") {
 		t.Fatalf("ownership refusal = %v", err)
