@@ -2,32 +2,54 @@ package realize
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-const worktreeOwnerComment = "# ACR WORKTREE OWNER v1 "
+const worktreeOwnerComment = "# ACR WORKTREE OWNER v2 "
 
-// Registration absence must be corroborated by the administrative directory.
-// Git can omit a registration with an unreadable backlink from its listing.
-func (state gitContext) collectWorktreeExclusions(ctx context.Context, claim *gitExclusionClaim, content []byte, separator int) ([]byte, int, error) {
+func (layout gitLayout) exclusionRepositoryID() string {
+	return fmt.Sprintf("%d:%d", layout.common.Device, layout.common.Inode)
+}
+
+// Worktree names can be reused. Only an absent slot or a verified commondir
+// identity can distinguish a retired registration from a live owner.
+func (layout gitLayout) exclusionRegistration(name string) (id string, verified bool) {
+	common, err := namedTransactionLstat(layout.common.Path)
+	if err != nil || !layout.common.matches(common) {
+		return "", false
+	}
+	worktrees := filepath.Join(layout.common.Path, "worktrees")
+	parent, err := namedTransactionLstat(worktrees)
+	if err != nil || !parent.IsDir() {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	slot := filepath.Join(worktrees, name)
+	registration, err := namedTransactionLstat(slot)
+	if err != nil || !registration.IsDir() {
+		return "", errors.Is(err, os.ErrNotExist)
+	}
+	marker, err := namedTransactionLstat(filepath.Join(slot, "commondir"))
+	if err != nil {
+		return "", false
+	}
+	id, err = gitWorktreeIdentity(slot, true, marker)
+	return id, err == nil
+}
+
+func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int) ([]byte, int) {
 	type removal struct {
 		start, end   int
 		registration string
+		observedID   string
 	}
-	worktrees := filepath.Join(state.layout.common.Path, "worktrees")
-	absent := func(registration string) bool {
-		parent, err := os.Lstat(worktrees)
-		if err == nil && parent.IsDir() {
-			_, err = os.Lstat(filepath.Join(worktrees, registration))
-		}
-		return errors.Is(err, os.ErrNotExist)
-	}
+	repository := state.layout.exclusionRepositoryID()
 	var removals []removal
 	offset := 0
 	for line := range bytes.Lines(content) {
@@ -41,9 +63,10 @@ func (state gitContext) collectWorktreeExclusions(ctx context.Context, claim *gi
 		if err != nil {
 			continue
 		}
-		id, prefix, ok := strings.Cut(string(owner), "\x00")
+		id, scope, ok := strings.Cut(string(owner), "\x00")
+		prefix, ownerRepo, scoped := strings.Cut(scope, "\x00")
 		registration, linked := linkedRegistrationName(id)
-		if !ok || !linked || !absent(registration) {
+		if !ok || !scoped || !linked || ownerRepo != repository {
 			continue
 		}
 		begin, end := ownedExcludeMarkers(id, prefix)
@@ -52,25 +75,18 @@ func (state gitContext) collectWorktreeExclusions(ctx context.Context, claim *gi
 			continue
 		}
 		patterns := exclusionBlockPatterns(content[start:stop])
+		anchor := gitExcludePattern(prefix)
 		if len(patterns) < 2 || patterns[0] != worktreeOwnerComment+string(encoded) ||
-			slices.ContainsFunc(patterns[1:], func(pattern string) bool { return !strings.HasPrefix(pattern, "/") }) {
+			slices.ContainsFunc(patterns[1:], func(pattern string) bool { return !strings.HasPrefix(pattern, anchor) }) {
 			continue
 		}
-		removals = append(removals, removal{start, stop, registration})
+		observed, verified := state.layout.exclusionRegistration(registration)
+		if verified && observed != id {
+			removals = append(removals, removal{start, stop, registration, observed})
+		}
 	}
 	if len(removals) == 0 {
-		return content, separator, nil
-	}
-	const action = "list worktrees for Git exclusion cleanup"
-	list := func() ([]byte, error) {
-		return RunInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
-	}
-	before, err := list()
-	if err != nil {
-		return nil, 0, err
-	}
-	if !bytes.HasPrefix(before, []byte("worktree ")) || !bytes.HasSuffix(before, []byte{0, 0}) {
-		return nil, 0, errors.New("Git returned an incomplete worktree listing during exclusion cleanup; check 'git worktree list' and retry")
+		return content, separator
 	}
 	prior := claim.checkWorktrees
 	claim.checkWorktrees = func() error {
@@ -79,12 +95,11 @@ func (state gitContext) collectWorktreeExclusions(ctx context.Context, claim *gi
 				return err
 			}
 		}
-		current, err := list()
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(before, current) || slices.ContainsFunc(removals, func(block removal) bool { return !absent(block.registration) }) {
-			return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+		for _, block := range removals {
+			current, verified := state.layout.exclusionRegistration(block.registration)
+			if !verified || current != block.observedID {
+				return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+			}
 		}
 		return nil
 	}
@@ -94,7 +109,7 @@ func (state gitContext) collectWorktreeExclusions(ctx context.Context, claim *gi
 			content, separator = spliceExcludeBlock(content, nil, block.start, block.end, separator)
 		}
 	}
-	return content, separator, nil
+	return content, separator
 }
 
 func linkedRegistrationName(id string) (string, bool) {
@@ -102,13 +117,20 @@ func linkedRegistrationName(id string) (string, bool) {
 	if !linked {
 		return "", false
 	}
-	// Strip the device, inode and modification time. Git names may contain colons.
-	for range 3 {
-		index := strings.LastIndexByte(name, ':')
-		if index < 0 {
-			return "", false
-		}
-		name = name[:index]
+	// The identity suffix has three fields. Git names may contain colons.
+	parts := strings.Split(name, ":")
+	if len(parts) < 4 {
+		return "", false
 	}
-	return name, fenceBasename(name)
+	suffix := len(parts) - 3
+	name = strings.Join(parts[:suffix], ":")
+	device, inode, stamp := parts[suffix], parts[suffix+1], parts[suffix+2]
+	// Git worktree identities retain the native signed device spelling on Unix.
+	_, deviceErr := strconv.ParseUint(device, 10, 64)
+	if strings.HasPrefix(device, "-") {
+		_, deviceErr = strconv.ParseInt(device, 10, 64)
+	}
+	inodeNumber, inodeErr := strconv.ParseUint(inode, 10, 64)
+	_, stampErr := strconv.ParseInt(stamp, 10, 64)
+	return name, deviceErr == nil && inodeErr == nil && inodeNumber != 0 && stampErr == nil && fenceBasename(name)
 }

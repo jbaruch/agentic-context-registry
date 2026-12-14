@@ -381,7 +381,8 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		builder.WriteByte('\n')
 		if state.layout.linked {
 			builder.WriteString(worktreeOwnerComment)
-			builder.WriteString(base64.RawStdEncoding.EncodeToString([]byte(state.layout.worktreeID + "\x00" + state.layout.prefix)))
+			owner := state.layout.worktreeID + "\x00" + state.layout.prefix + "\x00" + state.layout.exclusionRepositoryID()
+			builder.WriteString(base64.RawStdEncoding.EncodeToString([]byte(owner)))
 			builder.WriteByte('\n')
 		}
 		for _, target := range targets {
