@@ -7,7 +7,7 @@ This page is the contract that 1.0.0 will be held to. Until 1.0, ACR is pre-alph
 After 1.0, a breaking change to any of these needs a major release:
 
 - CLI commands, flags and positional arguments listed in the [CLI reference](cli.md).
-- Exit codes `0` through `4`, as defined in [troubleshooting](troubleshooting.md).
+- Exit codes, with their meanings in the [CLI exit-code table](cli.md#exit-codes) and the [troubleshooting](troubleshooting.md) lookup.
 - Refusal and notice codes (`RefusalCodes` and `NoticeCodes` in `internal/cli/codes.go`). Adding a code is minor. Renaming or removing one is major.
 - `--json` output: field names, types and meaning. Success output goes to stdout. The error envelope and diagnostics go to stderr. `command` is optional, and `error.message` wording is not covered.
 - File formats: `agents.yaml`, `.agents/registry.lock` and `agent-plugin.yaml`, with their [schemas](../schemas/) and the [package manifest contract](package-manifest.md).
