@@ -35,14 +35,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Review this runtime pin monthly alongside the website dependencies.
-          node-version: '26.15.0'
+          node-version: '24.24.0'
           package-manager-cache: false
       - run: npm ci
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps --only-shell chromium
       - run: npm test
       - name: Upload the tested site
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
