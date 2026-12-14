@@ -1,11 +1,9 @@
 package realizeapp
 
 import (
-	"bytes"
 	"fmt"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -13,8 +11,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
-
-var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 
 func hasCarriedAntigravity(carried realize.Ledger) bool {
 	for _, target := range carried.Targets {
@@ -135,13 +131,8 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			}
 			content = file.Content
 		}
-		const ruleFileLimit = 24_000
-		if match := antigravityInlineInclude.FindIndex(content); match != nil {
-			line := bytes.Count(content[:match[0]], []byte{'\n'}) + 1
-			return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, ruleFileLimit)
-		}
-		if size := len(content); size > ruleFileLimit {
-			return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, ruleFileLimit)
+		if err := adapter.VerifyAntigravityRuleContent(content); err != nil {
+			return err
 		}
 	}
 	for _, source := range slices.Sorted(maps.Keys(rootRules)) {

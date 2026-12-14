@@ -126,12 +126,22 @@ func Compatible(kept, candidates []string, layout Layout) (selected []string, wi
 	for {
 		conflict, agent, found := firstAdded(layout.Conflicts(selected), existing, kept)
 		if !found {
-			sort.Slice(withheld, func(left, right int) bool { return withheld[left].Agent < withheld[right].Agent })
-			return selected, withheld
+			break
 		}
 		selected = slices.DeleteFunc(selected, func(other string) bool { return other == agent })
 		withheld = append(withheld, Withheld{Agent: agent, Conflict: conflict})
 	}
+	// Undo removals whose conflict disappeared when another agent was
+	// withheld. Try the most recently removed agents first.
+	for index, held := range slices.Backward(withheld) {
+		trial := Union(selected, []string{held.Agent})
+		if len(layout.Conflicts(trial)) == 0 {
+			selected = trial
+			withheld = slices.Delete(withheld, index, index+1)
+		}
+	}
+	sort.Slice(withheld, func(left, right int) bool { return withheld[left].Agent < withheld[right].Agent })
+	return selected, withheld
 }
 
 // firstAdded finds the first conflict that kept does not already cause and

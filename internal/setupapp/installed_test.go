@@ -60,9 +60,9 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 		project    []string
 		commands   []string
 		file       string
+		detectTree bool
 		wantAgents []string
 		wantNotice []string
-		absent     string
 	}{
 		"grok beside claude-code": {
 			commands: []string{"claude", "grok"}, wantAgents: []string{"claude-code"},
@@ -82,8 +82,15 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 		},
 		"grok where codex rules land in AGENTS.override.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, file: "AGENTS.override.md", wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "No 'acr init --agent' command is suggested, because realization would refuse that selection in this project layout."},
-			absent:     "run 'acr init",
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
+		},
+		"project grok withholds installed codex in an override layout": {
+			project: []string{"grok"}, commands: []string{"codex"}, file: "AGENTS.override.md", wantAgents: []string{"grok"},
+			wantNotice: []string{"detected_agent_not_selected: codex was detected", "not AGENTS.override.md", "run 'acr init --agent codex' in the project directory, which leaves out grok."},
+		},
+		"both project agents are detected in an override layout": {
+			detectTree: true, file: "AGENTS.override.md", wantAgents: []string{"codex"},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
 		},
 		"grok beside codex with a root AGENTS.md": {
 			project: []string{"codex"}, commands: []string{"grok"}, file: "AGENTS.md", wantAgents: []string{"codex", "grok"},
@@ -101,6 +108,15 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 				}
 			}
 			application := installedApplication(nil, &recordingPrompter{interactive: true}, test.project, test.commands...)
+			if test.detectTree {
+				if err := os.Mkdir(filepath.Join(root, ".grok"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, ".grok", "config.toml"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				application.detect = detectProject
+			}
 
 			_, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root, "--non-interactive")
 
@@ -117,9 +133,6 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 				if !strings.Contains(stderr, want) {
 					t.Fatalf("stderr = %q, want %q", stderr, want)
 				}
-			}
-			if test.absent != "" && strings.Contains(stderr, test.absent) {
-				t.Fatalf("stderr = %q, want no %q", stderr, test.absent)
 			}
 		})
 	}
@@ -329,6 +342,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		commands   []string
 		wantNotice string
 		wantReason string
+		files      map[string]string
 	}{
 		"one installed agent missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "codex"},
@@ -360,12 +374,23 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			stored: sharedSkillsProject, commands: []string{"agy"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
+		"cursor is offered when the override layout withholds antigravity": {
+			stored: sharedSkillsProject, commands: []string{"agy", "cursor-agent"},
+			files:      map[string]string{"AGENTS.override.md": "Project notes.\n"},
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, cursor", "cursor", "--agent codex --agent cursor"),
+		},
+		"oversized root withholds antigravity even with sharedSkills": {
+			stored: sharedSkillsProject, commands: []string{"agy"},
+			files:      map[string]string{"AGENTS.md": strings.Repeat("é", 12_001) + "\n"},
+			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + " Not offered: antigravity, because root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified." + noticeHeldEnd,
+		},
 		"cursor is not offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},
 			wantNotice: fmt.Sprintf(noticeLead+noticeCursor+noticeHeldEnd, "cursor"),
 		},
 		"no command is suggested where realization would refuse the whole selection": {
 			stored: "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "grok", "codex"},
+			files:      map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project notes.\n"},
 			wantReason: "once a package ships a hook",
 		},
 		// realize --agent codex succeeds here, and every installed agent is
@@ -382,6 +407,11 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			t.Run(name+"/"+command, func(t *testing.T) {
 				t.Parallel()
 				root := configuredProject(t, test.stored)
+				for name, content := range test.files {
+					if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
 				application := installedApplication(succeeding(), &recordingPrompter{}, nil, test.commands...)
 				if _, err := dependency.LoadState(root); err != nil {
 					t.Fatalf("fixture must be readable so a silent row is not a failed read: %v", err)

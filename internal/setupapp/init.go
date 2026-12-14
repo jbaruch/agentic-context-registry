@@ -64,6 +64,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 // A project with no agents.yaml pre-selects every agent its tree shows, as it
 // always has, and every agent installed on the machine except one
 // setup.Compatible withholds because realization would refuse it beside them.
+// A layout refusal among project agents also needs a compatible default.
 // A withheld agent the answer still omits is reported by name, also when
 // nothing else is left to select.
 //
@@ -87,6 +88,9 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	preselected, withheld := stored.Agents, []setup.Withheld(nil)
 	if !configured {
 		preselected, withheld = setup.Compatible(project, installed, layout)
+		if len(layout.RuleHosts(preselected)) != 0 {
+			preselected, withheld = setup.Compatible(nil, setup.Union(project, installed), layout)
+		}
 	}
 	selected := preselected
 	if interactive {
@@ -222,6 +226,11 @@ func explain(conflict adapter.SelectionConflict) explanation {
 			found.fix = ", then add 'sharedSkills: true' to " + dependency.ProjectFilename
 		}
 		return found
+	case adapter.ConflictAntigravityRuleContent:
+		return explanation{
+			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
+			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
+		}
 	case adapter.ConflictCursorRules:
 		return explanation{
 			reason: "cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule",
@@ -231,7 +240,6 @@ func explain(conflict adapter.SelectionConflict) explanation {
 		return explanation{
 			reason: "grok loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import, this project's instruction files put package rules where grok would miss them or see them twice, and realization refuses that once a package ships a rule",
 			label:  "does not load this project's package rule file exactly once",
-			fix:    " once package rules land in one file grok loads",
 		}
 	default:
 		return explanation{
