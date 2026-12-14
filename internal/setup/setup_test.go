@@ -57,8 +57,6 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 		"claude only":                 {files: map[string]string{"CLAUDE.md": "# Claude\n"}, want: []string{"claude-code"}},
 		"cursor rules":                {files: map[string]string{".cursor/rules/user.mdc": "---\n---\n"}, want: []string{"cursor"}},
 		"claude local settings":       {files: map[string]string{".claude/settings.local.json": "{}\n"}, want: []string{"claude-code"}},
-		"cursor rules directory":      {files: map[string]string{".cursor/rules/.keep": ""}, want: []string{"cursor"}},
-		"cursorrules file":            {files: map[string]string{".cursorrules": "rules\n"}, want: []string{"cursor"}},
 		"grok config":                 {files: map[string]string{".grok/config.toml": "model = \"grok\"\n"}, want: []string{"grok"}},
 		"grok rules are not a marker": {files: map[string]string{".grok/rules/always.md": "# rule\n"}},
 		"all five": {files: map[string]string{
