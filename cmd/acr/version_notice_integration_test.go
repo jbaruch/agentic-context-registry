@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -149,5 +150,18 @@ func TestReleaseNoticeSurroundsARealizationTransaction(t *testing.T) {
 	}
 	if _, err := os.Lstat(claimDirectory); !os.IsNotExist(err) {
 		t.Fatalf("claim residue after the final realization: %v", err)
+	}
+
+	harness.clock.Advance(versioncheck.Window)
+	harness.source.err = context.DeadlineExceeded
+	published := harness.cacheBytes()
+	var stdout, stderr bytes.Buffer
+	exit = runComposed(project.composedClient(), strings.NewReader(""), &stdout, &stderr, []string{"missing"}, project.freshness, harness.options())
+	if exit != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `unknown command "missing"`) {
+		t.Fatalf("refused command with a failing refresh: exit=%d stdout=%q stderr=%q", exit, stdout.String(), stderr.String())
+	}
+	attempt, usable, err := harness.store.ReadAttempt()
+	if harness.source.count() != 3 || err != nil || !usable || attempt.AttemptedAt != harness.clock.Now() || !bytes.Equal(harness.cacheBytes(), published) {
+		t.Fatalf("failed refresh did not retain the cache and record its attempt: %#v, %t, %v", attempt, usable, err)
 	}
 }

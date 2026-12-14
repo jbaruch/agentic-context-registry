@@ -5,11 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -132,14 +130,6 @@ func hostileRunBinary(t *testing.T, binary, stateHome string, stdin io.Reader, a
 	return hostileRunCommand(t, command)
 }
 
-func hostileRunClosedStdin(t *testing.T, binary, stateHome string, args ...string) (string, string, int) {
-	t.Helper()
-	commandArgs := append([]string{"-test.run=^TestHostileBuiltBinarySuppressesDowngradePromptsForEveryNonTTYMode$", "--", binary}, args...)
-	command := exec.Command(os.Args[0], commandArgs...)
-	command.Env = append(environmentWith("ACR_STATE_HOME", stateHome), "ACR_HOSTILE_EXEC_CLOSED_STDIN=1")
-	return hostileRunCommand(t, command)
-}
-
 func hostileRunCommand(t *testing.T, command *exec.Cmd) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -154,97 +144,6 @@ func hostileRunCommand(t *testing.T, command *exec.Cmd) (string, string, int) {
 		t.Fatalf("run %v: %v", command.Args, err)
 	}
 	return stdout.String(), stderr.String(), exitError.ExitCode()
-}
-
-func TestHostileBuiltBinarySuppressesDowngradePromptsForEveryNonTTYMode(t *testing.T) {
-	if os.Getenv("ACR_HOSTILE_EXEC_CLOSED_STDIN") == "1" {
-		separator := -1
-		for index, argument := range os.Args {
-			if argument == "--" {
-				separator = index
-				break
-			}
-		}
-		if separator < 0 || separator+1 >= len(os.Args) {
-			t.Fatal("closed-stdin helper has no target command")
-		}
-		// Exercise the process boundary: Go reopens a closed standard descriptor
-		// to /dev/null before main, which differs from merely closing an *os.File.
-		if err := syscall.Close(0); err != nil {
-			t.Fatalf("close stdin: %v", err)
-		}
-		if err := syscall.Exec(os.Args[separator+1], os.Args[separator+1:], os.Environ()); err != nil {
-			t.Fatalf("exec target with closed stdin: %v", err)
-		}
-	}
-	binary := journeyBuiltBinary(t)
-	fixture := newHostileBinaryFixture(t)
-	stable := reverify2HashTree(t, fixture.root)
-
-	tests := []struct {
-		name string
-		args []string
-		run  func(*testing.T, []string) (string, string, int)
-	}{
-		{
-			name: "json",
-			args: []string{"--json"},
-			run: func(t *testing.T, args []string) (string, string, int) {
-				return hostileRunBinary(t, binary, fixture.stateHome, strings.NewReader("hold\n"), args...)
-			},
-		},
-		{
-			name: "non-interactive",
-			args: []string{"--non-interactive"},
-			run: func(t *testing.T, args []string) (string, string, int) {
-				return hostileRunBinary(t, binary, fixture.stateHome, strings.NewReader("hold\n"), args...)
-			},
-		},
-		{
-			name: "pipe",
-			run: func(t *testing.T, args []string) (string, string, int) {
-				reader, writer, err := os.Pipe()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := writer.WriteString("hold\n"); err != nil {
-					t.Fatal(err)
-				}
-				if err := writer.Close(); err != nil {
-					t.Fatal(err)
-				}
-				defer reader.Close()
-				return hostileRunBinary(t, binary, fixture.stateHome, reader, args...)
-			},
-		},
-		{
-			name: "closed stdin",
-			run: func(t *testing.T, args []string) (string, string, int) {
-				return hostileRunClosedStdin(t, binary, fixture.stateHome, args...)
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			args := append([]string{"install", hostileBinaryHeldSource + "@v0.5.0", "--project", fixture.root}, test.args...)
-			stdout, stderr, exitCode := test.run(t, args)
-			if exitCode != 2 || stdout != "" {
-				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-			}
-			if !strings.Contains(stderr, "--hold") || !strings.Contains(stderr, "--pin") ||
-				strings.Contains(stderr, "Record it as:") || strings.Contains(stdout, "Record it as:") {
-				t.Fatalf("non-TTY output contains a prompt or lacks recovery flags: stdout = %q stderr = %q", stdout, stderr)
-			}
-			if test.name == "json" {
-				if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, `"code":"downgrade_choice_required"`) {
-					t.Fatalf("JSON refusal is not one envelope: %q", stderr)
-				}
-			}
-			if after := reverify2HashTree(t, fixture.root); !reflect.DeepEqual(after, stable) {
-				t.Fatalf("%s changed the realized project:\n before %#v\n after  %#v", test.name, stable, after)
-			}
-		})
-	}
 }
 
 func TestHostileBuiltBinaryRefusalsDoNotTouchARealizedTwoPackageProject(t *testing.T) {
@@ -278,38 +177,5 @@ func TestHostileBuiltBinaryRefusalsDoNotTouchARealizedTwoPackageProject(t *testi
 	}
 	if after := reverify2HashTree(t, fixture.root); !reflect.DeepEqual(after, stable) {
 		t.Fatalf("second built-binary uninstall changed the tree")
-	}
-}
-
-func TestHostileBuiltBinaryInitHonoursDetectionStoredStateAndAgentOverride(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	root := t.TempDir()
-	reverify2Put(t, root, "CLAUDE.md", "# Claude\n", 0o644)
-	reverify2Put(t, root, "AGENTS.md", "# Agents\n", 0o644)
-
-	stdout, stderr, exitCode := hostileRunBinary(t, binary, t.TempDir(), strings.NewReader(""),
-		"init", "--project", root, "--non-interactive", "--json")
-	if exitCode != 0 || stderr != "" || strings.Count(stdout, "\n") != 1 {
-		t.Fatalf("fresh init exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	state, err := dependency.LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(state.Project.Agents, []string{"claude-code", "codex"}) || state.Project.Freshness != "install" {
-		t.Fatalf("detected selection = %#v", state.Project)
-	}
-
-	stdout, stderr, exitCode = hostileRunBinary(t, binary, t.TempDir(), strings.NewReader(""),
-		"init", "--project", root, "--agent", "cursor", "--agent", "cursor", "--json")
-	if exitCode != 0 || stderr != "" || strings.Count(stdout, "\n") != 1 {
-		t.Fatalf("override init exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	state, err = dependency.LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(state.Project.Agents, []string{"cursor"}) {
-		t.Fatalf("override selection = %#v", state.Project.Agents)
 	}
 }

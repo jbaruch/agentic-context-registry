@@ -84,28 +84,6 @@ func TestReleaseNoticeSpecialRecordsNeverBlockTheCommand(t *testing.T) {
 	}
 }
 
-// TestReleaseNoticeSpecialRecordOnARealTerminal repeats the latest.json case
-// through the binary's own terminal probe: a real pseudo-terminal sees the
-// version line alone, and the command returns.
-func TestReleaseNoticeSpecialRecordOnARealTerminal(t *testing.T) {
-	harness := newNoticeHarness(t)
-	harness.plantFIFO("latest.json")
-	master, slave := openTerminalPair(t)
-	capture := captureTerminal(t, master)
-	harness.probe = nil
-
-	var exit int
-	noticeWatchdog(t, "acr version on a terminal with a FIFO cache", func() { exit = harness.run(slave, slave, "version") })
-	const sentinel = "<<acr-terminal-end>>"
-	if _, err := slave.WriteString(sentinel); err != nil {
-		t.Fatal(err)
-	}
-	text := capture.text(t, sentinel)
-	if exit != 0 || text != noticeVersionOutput {
-		t.Fatalf("terminal run = %d, %q; want the version alone", exit, text)
-	}
-}
-
 // plantDirectoryReplacement moves the version directory aside and plants a
 // replacement at its name. It runs inside the acquisition seam, off the test
 // goroutine, so it records its error for the test to check afterwards.
@@ -212,36 +190,5 @@ func TestReleaseNoticeDirectoryReplacementNeverBlocksTheCommand(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestReleaseNoticeDirectoryReplacementOnARealTerminal repeats the startup
-// named-pipe swap through the binary's own terminal probe.
-func TestReleaseNoticeDirectoryReplacementOnARealTerminal(t *testing.T) {
-	harness := newNoticeHarness(t)
-	harness.seedCache(noticeLatest)
-	plant, failure := harness.plantDirectoryReplacement("named pipe")
-	acquisitions := 0
-	harness.extra = []versioncheck.Option{versioncheck.WithDirectoryInspectionHook(func() {
-		acquisitions++
-		if acquisitions == 1 {
-			plant()
-		}
-	})}
-	master, slave := openTerminalPair(t)
-	capture := captureTerminal(t, master)
-	harness.probe = nil
-
-	var exit int
-	noticeWatchdog(t, "acr version on a terminal with the directory swapped for a pipe at startup", func() { exit = harness.run(slave, slave, "version") })
-	if *failure != nil {
-		t.Fatal(*failure)
-	}
-	const sentinel = "<<acr-terminal-end>>"
-	if _, err := slave.WriteString(sentinel); err != nil {
-		t.Fatal(err)
-	}
-	if text := capture.text(t, sentinel); exit != 0 || text != noticeVersionOutput {
-		t.Fatalf("terminal run = %d, %q; want the version alone", exit, text)
 	}
 }

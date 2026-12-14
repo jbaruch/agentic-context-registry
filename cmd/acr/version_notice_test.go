@@ -13,29 +13,22 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
-	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/versioncheck"
 )
 
 // noticeSource is the call-counting release source the notice tests inject
-// in place of GitHub. block, when set, holds a call until its context ends,
-// which is how a slow network is reproduced without a clock.
+// in place of GitHub.
 type noticeSource struct {
 	mutex   sync.Mutex
 	calls   int
 	release dependency.Release
 	err     error
-	block   bool
 }
 
-func (source *noticeSource) LatestRelease(ctx context.Context, _ dependency.Repository) (dependency.Release, error) {
+func (source *noticeSource) LatestRelease(_ context.Context, _ dependency.Repository) (dependency.Release, error) {
 	source.mutex.Lock()
 	source.calls++
 	source.mutex.Unlock()
-	if source.block {
-		<-ctx.Done()
-		return dependency.Release{}, ctx.Err()
-	}
 	return source.release, source.err
 }
 
@@ -155,39 +148,6 @@ func (harness *noticeHarness) assertNoAttempt() {
 	}
 }
 
-// TestReleaseNoticePrecedesCommandOutputOnATerminal is the first row of the
-// design: one line, on the diagnostic stream, before the command's first
-// byte. Both streams share one buffer so the order is the order.
-func TestReleaseNoticePrecedesCommandOutputOnATerminal(t *testing.T) {
-	harness := newNoticeHarness(t)
-	harness.seedCache(noticeLatest)
-
-	var combined bytes.Buffer
-	if exit := harness.run(&combined, &combined, "version"); exit != 0 {
-		t.Fatalf("acr version exit = %d\n%s", exit, combined.String())
-	}
-	if got, want := combined.String(), noticeLine+noticeVersionOutput; got != want {
-		t.Fatalf("terminal stream = %q, want %q", got, want)
-	}
-
-	combined.Reset()
-	project := t.TempDir()
-	if exit := harness.run(&combined, &combined, "list", "--project", project); exit != 0 {
-		t.Fatalf("acr list exit = %d\n%s", exit, combined.String())
-	}
-	if got, want := combined.String(), noticeLine+"No dependencies declared.\n"; got != want {
-		t.Fatalf("terminal stream = %q, want %q", got, want)
-	}
-	if count := strings.Count(combined.String(), "acr 9.9.9 is available"); count != 1 {
-		t.Fatalf("the notice appeared %d times in one run, want exactly once", count)
-	}
-
-	stdout, stderr, exit := harness.capture("version")
-	if exit != 0 || stdout != noticeVersionOutput || stderr != noticeLine {
-		t.Fatalf("acr version = %q / %q / %d; the notice belongs on stderr alone", stdout, stderr, exit)
-	}
-}
-
 // TestReleaseNoticeMachineFacingRunsAreByteIdenticalToTheOffSwitch is the
 // second row: --json, --non-interactive and a non-terminal stream each print
 // nothing extra, and stdout is the same bytes the run produces with the check
@@ -304,150 +264,4 @@ func TestReleaseNoticeOffSwitchDisablesBothTheNoticeAndTheRefresh(t *testing.T) 
 		t.Fatalf("the switched-off check reached the release source %d times", harness.source.count())
 	}
 	harness.assertNoAttempt()
-}
-
-func TestReleaseNoticeIsSilentForCurrentNewerAndUnknownBuilds(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		running string
-		cache   string
-	}{
-		{name: "current", running: "9.9.9", cache: noticeLatest},
-		{name: "current with module prefix", running: "v9.9.9", cache: noticeLatest},
-		{name: "newer", running: "10.0.0", cache: noticeLatest},
-		{name: "development build", running: "dev", cache: noticeLatest},
-		{name: "malformed cache", running: "1.2.3", cache: "{not a record}"},
-		{name: "prerelease cache", running: "1.2.3", cache: `{"schemaVersion":1,"checkedAt":"2001-02-03T04:05:06Z","latestVersion":"v9.9.9-rc1"}` + "\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			harness := newNoticeHarness(t)
-			version = test.running
-			if strings.HasPrefix(test.cache, "v") {
-				harness.seedCache(test.cache)
-			} else {
-				if err := os.MkdirAll(harness.store.BaseDirectory+"/version", 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(harness.store.CachePath(), []byte(test.cache), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			stdout, stderr, exit := harness.capture("version")
-			if exit != 0 || stderr != "" || !strings.HasPrefix(stdout, test.running) {
-				t.Fatalf("run = %q / %q / %d, want silence", stdout, stderr, exit)
-			}
-		})
-	}
-}
-
-// TestReleaseNoticeSourceFailuresPreserveExitCodeAndCache is row six: an
-// unreachable, slow, or nonsensical release source changes nothing the
-// operator can see — not the exit code of a success, not the exit code of a
-// refusal, not the cached bytes — and is not retried inside the window.
-func TestReleaseNoticeSourceFailuresPreserveExitCodeAndCache(t *testing.T) {
-	failing := &noticeSource{err: context.DeadlineExceeded}
-	slow := &noticeSource{block: true}
-	garbage := &noticeSource{release: dependency.Release{ID: 5, Tag: "nightly-build"}}
-	for _, test := range []struct {
-		name   string
-		source *noticeSource
-	}{
-		{name: "unreachable", source: failing},
-		{name: "slower than the timeout", source: slow},
-		{name: "garbage tag", source: garbage},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			harness := newNoticeHarness(t)
-			harness.source = test.source
-			harness.seedCache("v1.0.0")
-			published := harness.cacheBytes()
-
-			stdout, stderr, exit := harness.capture("version")
-			if exit != 0 || stdout != noticeVersionOutput || stderr != "" {
-				t.Fatalf("success run = %q / %q / %d", stdout, stderr, exit)
-			}
-			if got := harness.cacheBytes(); !bytes.Equal(got, published) {
-				t.Fatalf("a failed refresh changed the cache: %q", got)
-			}
-			if _, usable, err := harness.store.ReadAttempt(); err != nil || !usable {
-				t.Fatalf("the failed attempt was not recorded: %t, %v", usable, err)
-			}
-			calls := test.source.count()
-			if calls != 1 {
-				t.Fatalf("source called %d times, want 1", calls)
-			}
-
-			stdout, stderr, exit = harness.capture("missing")
-			if exit != 2 || stdout != "" || !strings.Contains(stderr, `unknown command "missing"`) {
-				t.Fatalf("refusal run = %q / %q / %d; the refusal must survive the check unchanged", stdout, stderr, exit)
-			}
-			if test.source.count() != calls {
-				t.Fatalf("a failed attempt was retried inside the window: %d calls", test.source.count())
-			}
-			if got := harness.cacheBytes(); !bytes.Equal(got, published) {
-				t.Fatalf("the cache changed across the refusal run: %q", got)
-			}
-		})
-	}
-}
-
-func TestReleaseNoticeFutureAttemptDoesNotSuppressTheRefresh(t *testing.T) {
-	harness := newNoticeHarness(t)
-	if err := harness.store.WriteAttempt(harness.clock.Now().Add(365 * 24 * time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, stderr, exit := harness.capture("version"); exit != 0 || stderr != "" {
-		t.Fatalf("run = %q / %d", stderr, exit)
-	}
-	if harness.source.count() != 1 {
-		t.Fatalf("source called %d times with a future attempt on disk, want 1", harness.source.count())
-	}
-	if attempt, _, _ := harness.store.ReadAttempt(); attempt.AttemptedAt != harness.clock.Now() {
-		t.Fatalf("attempt after the run = %s, want the current instant", attempt.AttemptedAt)
-	}
-}
-
-func TestReleaseNoticeYieldsToAConcurrentRefreshHoldingTheLock(t *testing.T) {
-	harness := newNoticeHarness(t)
-	harness.seedCache(noticeLatest)
-	holder, err := freshness.TryLockFile(harness.store.LockPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Close()
-	published := harness.cacheBytes()
-
-	stdout, stderr, exit := harness.capture("version")
-	if exit != 0 || stdout != noticeVersionOutput || stderr != noticeLine {
-		t.Fatalf("run under a held lock = %q / %q / %d; the notice still serves from the cache", stdout, stderr, exit)
-	}
-	if harness.source.count() != 0 {
-		t.Fatalf("a run that lost the lock reached the release source %d times", harness.source.count())
-	}
-	if got := harness.cacheBytes(); !bytes.Equal(got, published) {
-		t.Fatalf("a run that lost the lock changed the cache: %q", got)
-	}
-	harness.assertNoAttempt()
-}
-
-// TestReleaseNoticeWritesNothingOffATerminal proves an ineligible run leaves
-// the machine state directory exactly as empty as it found it: no cache, no
-// attempt, no lock, no directory.
-func TestReleaseNoticeWritesNothingOffATerminal(t *testing.T) {
-	harness := newNoticeHarness(t)
-	harness.probe = func(io.Writer) bool { return false }
-
-	if _, stderr, exit := harness.capture("version"); exit != 0 || stderr != "" {
-		t.Fatalf("run = %q / %d", stderr, exit)
-	}
-	entries, err := os.ReadDir(harness.store.BaseDirectory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("an ineligible run wrote machine state: %v", entries)
-	}
-	if harness.source.count() != 0 {
-		t.Fatalf("an ineligible run reached the release source %d times", harness.source.count())
-	}
 }

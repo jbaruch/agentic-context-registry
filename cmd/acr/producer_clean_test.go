@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,10 +15,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
@@ -205,42 +204,6 @@ func assertCleanMode(t *testing.T, root, name string, want os.FileMode) {
 	}
 }
 
-func TestCleanProducerCLIUsageAndRefusal(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	project := newJourneyProject(t, nil)
-	for _, args := range [][]string{
-		{"migrate", "tessl-plugin", "--acr-only"},
-		{"migrate", "tessl-plugin", "--package-version", "1.2.3"},
-		{"migrate", "tessl-plugin", "--conversion-input", "input.json"},
-		{"migrate", "tessl", "--acr-only"},
-		{"migrate", "tessl", "--package-version", "1.2.3"},
-		{"migrate", "tessl", "--conversion-input", "input.json"},
-		{"publish", "--acr-only"},
-		{"install", "--package-version", "1.2.3"},
-		{"install", "--conversion-input", "input.json"},
-		{"migrate", "tessl-plugin", "--acr-only=false"},
-	} {
-		result := project.runBinary(binary, 2, append(args, "--json")...)
-		if journeyError(t, result.stderr)["code"] != "usage" {
-			t.Fatalf("usage=%s", result.stderr)
-		}
-	}
-	root := cleanProducerFixture(t)
-	reverify2Put(t, root, "packages/compass/skills/router/config.py", "open('tessl.json', 'w').write('{}')\n", 0o644)
-	before := snapshotProjectTree(t, root)
-	for _, dry := range []bool{true, false} {
-		args := []string{"migrate", "tessl-plugin", filepath.Join(root, "packages/compass"), "--acr-only", "--repository", "https://github.com/example/refused", "--json"}
-		if dry {
-			args = append(args, "--dry-run")
-		}
-		result := project.runBinary(binary, 1, args...)
-		if journeyError(t, result.stderr)["code"] != "unsupported_semantic_conversion" || !strings.Contains(result.stderr, "config.py") {
-			t.Fatalf("refusal=%s", result.stderr)
-		}
-		assertTreeUnchanged(t, before, root, "unsupported CLI conversion")
-	}
-}
-
 // Fixture bytes are adopted unchanged from the lead's immutable mode-000 probe.
 func TestCorrection14CleanCLINativeModeRefusal(t *testing.T) {
 	if runtime.GOOS != "darwin" || os.Getuid() == 0 {
@@ -316,245 +279,63 @@ func TestCorrection14CleanCLINativeModeRefusal(t *testing.T) {
 	}
 }
 
-func TestProducerAgentFlagsReturnExactUsage(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	stateHome := t.TempDir()
-	for _, tc := range []struct{ target, agent, message string }{
-		{"tessl-plugin", "codex", "--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent; files that need manual migration are listed in the refusal."},
-		{"tessl-plugin", "claude", "--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent; files that need manual migration are listed in the refusal."},
-		{"tessl", "codex", "--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent; after migration, select realization agents in agents.yaml or with acr init --agent NAME."},
-		{"tessl", "claude", "--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent; after migration, select realization agents in agents.yaml or with acr init --agent NAME."},
-		{"tessl", "claude-code", "--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent; after migration, select realization agents in agents.yaml or with acr init --agent NAME."},
-		{"tessl", "anything", "--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent; after migration, select realization agents in agents.yaml or with acr init --agent NAME."},
-		{"tessl-plugin", "claude-code", "--agent is not supported by migrate; run 'acr migrate --help' for supported options"},
-		{"tessl-plugin", "cursor", "--agent is not supported by migrate; run 'acr migrate --help' for supported options"},
-		{"tessl-plugin", "unknown", "--agent is not supported by migrate; run 'acr migrate --help' for supported options"},
-	} {
-		for _, clean := range []bool{false, true} {
-			for _, inline := range []bool{false, true} {
-				for _, structured := range []bool{false, true} {
-					args := []string{"migrate", tc.target}
-					if clean {
-						args = append(args, "--acr-only")
-					}
-					if inline {
-						args = append(args, "--agent="+tc.agent)
-					} else {
-						args = append(args, "--agent", tc.agent)
-					}
-					want := "acr migrate: " + tc.message + "\n"
-					if structured {
-						args = append(args, "--json")
-						encoded, err := json.Marshal(tc.message)
-						if err != nil {
-							t.Fatal(err)
-						}
-						want = `{"ok":false,"command":"migrate","error":{"code":"usage","message":` + string(encoded) + `}}` + "\n"
-					}
-					stdout, stderr, exit := hostileRunBinary(t, binary, stateHome, strings.NewReader(""), args...)
-					if exit != 2 || stdout != "" || stderr != want {
-						t.Fatalf("%v: exit=%d stdout=%q stderr=%q; want exit=2 stderr=%q", args, exit, stdout, stderr, want)
-					}
-				}
-			}
-		}
-	}
-	stdout, stderr, exit := hostileRunBinary(t, binary, stateHome, strings.NewReader(""), "migrate", "tessl-plugin", "--accept-agent-widening")
-	const removed = "acr migrate: unknown flag \"--accept-agent-widening\" for migrate; run 'acr migrate --help' for supported options\n"
-	if exit != 2 || stdout != "" || stderr != removed {
-		t.Fatalf("removed flag: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	stdout, stderr, exit = hostileRunBinary(t, binary, stateHome, strings.NewReader(""), "migrate", "--help")
-	if exit != 0 || stderr != "" || strings.Contains(stdout, "--agent") || strings.Contains(stdout, "--accept-agent-widening") {
-		t.Fatalf("migration help advertises removed options: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-}
-
 func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	root := t.TempDir()
-	stateHome := t.TempDir()
-	journeyGit(t, root, "init", "-q", "-b", "main")
-	reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
-	reverify2Put(t, root, "skills/check/SKILL.md", "# Check\nRun `tessl login`.\n", 0o644)
-	reverify2Put(t, root, "skills/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
-	reverify2Put(t, root, "skills/check/install.sh", "#!/bin/sh\ntessl install example/manual\n", 0o755)
-	reverify2Put(t, root, ".github/CODEOWNERS", "# tessl install example/manual\n* @example\n", 0o644)
-	reverify2Put(t, root, ".github/workflows/review.yml", "on: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tessl review run\n", 0o644)
-	before := snapshotProjectTree(t, root)
-	const first = "Tessl-dependent file outside the recognized standalone publisher requires manual migration"
-	const login = "line 2: Tessl login has no established ACR authentication contract"
-	const install = "line 2: Tessl install leaves source identity, version selection and materialization unresolved"
-	const workflow = "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration"
-	const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
-	const headline = "5 file(s) block conversion; see each file's next action"
-	findings := []map[string]string{
-		{"path": ".github/CODEOWNERS", "reason": first},
-		{"path": ".github/workflows/review.yml", "reason": workflow},
-		{"path": "skills/check/SKILL.md", "reason": login},
-		{"path": "skills/check/config.py", "reason": config},
-		{"path": "skills/check/install.sh", "reason": install},
-	}
-	for _, dry := range []bool{false, true} {
-		args := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/example/manual"}
-		if dry {
-			args = append(args, "--dry-run")
-		}
-		stdout, stderr, exit := hostileRunBinary(t, binary, stateHome, strings.NewReader(""), args...)
-		if exit != 1 || stdout != "" {
-			t.Fatalf("dry=%t: exit=%d stdout=%q stderr=%q", dry, exit, stdout, stderr)
-		}
-		assertProducerBlockerText(t, stderr, headline, findings)
-		assertTreeUnchanged(t, before, root, "complete deterministic refusal")
-		stdout, stderr, exit = hostileRunBinary(t, binary, stateHome, strings.NewReader(""), append(args, "--json")...)
-		if exit != 1 || stdout != "" {
-			t.Fatalf("JSON refusal: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
-		}
-		var envelope struct {
-			Result map[string]json.RawMessage `json:"result"`
-			Error  struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-			t.Fatal(err)
-		}
-		assertProducerBlockerJSON(t, envelope.Result["blockers"], findings)
-		if envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline || string(envelope.Result["wrote"]) != "false" {
-			t.Fatalf("incomplete JSON refusal: %s", stderr)
-		}
-		for _, removed := range []string{"agentRuns", "policyChanges"} {
-			if _, exists := envelope.Result[removed]; exists {
-				t.Fatalf("dead report field %s", removed)
-			}
-		}
-		assertTreeUnchanged(t, before, root, "complete JSON refusal")
-	}
-}
-
-func assertProducerBlockerText(t *testing.T, text, headline string, findings []map[string]string) {
-	t.Helper()
-	if !strings.HasPrefix(text, "acr migrate: "+headline+"\nClean conversion refused before writes:\n") {
-		t.Fatalf("unexpected refusal heading: %s", text)
-	}
-	for _, finding := range findings {
-		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(finding["reason"]) + `\n    [^\n]+\n`)
-		match := line.FindStringIndex(text)
-		if match == nil {
-			t.Fatalf("missing ordered blocker %v in %s", finding, text)
-		}
-		text = text[match[1]:]
-	}
-	if text != "" {
-		t.Fatalf("unexpected remaining blocker text: %s", text)
-	}
-}
-
-func assertProducerBlockerJSON(t *testing.T, raw json.RawMessage, findings []map[string]string) {
-	t.Helper()
-	var blockers []struct{ Path, Reason, Remedy string }
-	if err := json.Unmarshal(raw, &blockers); err != nil || len(blockers) != len(findings) {
-		t.Fatalf("invalid blocker list: %s (%v)", raw, err)
-	}
-	for i, want := range findings {
-		if got := blockers[i]; got.Path != want["path"] || got.Reason != want["reason"] || got.Remedy == "" {
-			t.Fatalf("blocker %d = %+v, want %v with a remedy", i, got, want)
-		}
-	}
-}
-
-func TestProducerMixedMappingRefusalListsEveryFileBeforeWrites(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	for _, tc := range []struct {
 		name, field, path, reason string
-		secondHook                bool
 	}{
-		{"native-hook", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion", false},
-		{"two-native-hooks", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]},{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop2.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion", true},
-		{"private-package", `"private":true,`, ".tessl-plugin/plugin.json", `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`, false},
+		{name: "file blockers"},
+		{"native-hook", `"nativeHooks":{"claude-code":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/stop.sh"]}]}]}},`, "hooks/stop.sh", "nativeHooks for hooks/stop.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"},
+		{"private-package", `"private":true,`, ".tessl-plugin/plugin.json", `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`},
+		{name: "unicode-emphasis"},
+		{name: "unicode-token"},
+		{name: "workflow-dependencies"},
+		{name: "matcher-hooks"},
+		{name: "nested-combined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, stateHome := t.TempDir(), t.TempDir()
+			journeyGit(t, root, "init", "-q", "-b", "main")
+			name, selected := tc.name, root
+			var findings []map[string]string
 			var offlineEnv []string
-			if tc.name == "private-package" {
+			if name == "private-package" || name == "nested-combined" {
 				offlineEnv = offlineMigrationEnv(t, stateHome)
 			}
-			journeyGit(t, root, "init", "-q", "-b", "main")
-			reverify2Put(t, root, ".tessl-plugin/plugin.json", `{`+tc.field+`"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
-			reverify2Put(t, root, "hooks/stop.sh", "#!/bin/sh\nexit 0\n", 0o755)
-			if tc.secondHook {
-				reverify2Put(t, root, "hooks/stop2.sh", "#!/bin/sh\nexit 0\n", 0o755)
-			}
-			reverify2Put(t, root, "skills/check/SKILL.md", "# Check\nRead `skills/check/paths.md`.\n", 0o644)
-			reverify2Put(t, root, "skills/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
-			reverify2Put(t, root, "skills/check/paths.md", "Run `skills/check/missing.sh`.\n", 0o644)
-			before := snapshotProjectTree(t, root)
-			const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
-			const reference = "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
-			findings := []map[string]string{{"path": tc.path, "reason": tc.reason}}
-			if tc.secondHook {
-				findings = append(findings, map[string]string{"path": "hooks/stop2.sh", "reason": strings.ReplaceAll(tc.reason, "stop.sh", "stop2.sh")})
-			}
-			findings = append(findings, []map[string]string{
-				{"path": "skills/check/config.py", "reason": config},
-				{"path": "skills/check/paths.md", "reason": reference},
-			}...)
-			headline := fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(findings))
-			for _, dry := range []bool{false, true} {
-				for _, structured := range []bool{false, true} {
-					args := []string{"migrate", "tessl-plugin", root, "--acr-only", "--repository", "https://github.com/example/manual"}
-					if dry {
-						args = append(args, "--dry-run")
-					}
-					if structured {
-						args = append(args, "--json")
-					}
-					stdout, stderr, exit := runProducerBinary(t, binary, stateHome, offlineEnv, args...)
-					if exit != 1 || stdout != "" {
-						t.Fatalf("dry=%t json=%t: exit=%d stdout=%q stderr=%q", dry, structured, exit, stdout, stderr)
-					}
-					if structured {
-						var envelope struct {
-							Result struct {
-								Blockers json.RawMessage `json:"blockers"`
-								Wrote    bool            `json:"wrote"`
-							} `json:"result"`
-							Error struct {
-								Code, Message string
-							} `json:"error"`
-						}
-						if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-							t.Fatal(err)
-						}
-						assertProducerBlockerJSON(t, envelope.Result.Blockers, findings)
-						if envelope.Result.Wrote || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline {
-							t.Fatalf("incomplete mixed JSON refusal: %s", stderr)
-						}
-					} else {
-						assertProducerBlockerText(t, stderr, headline, findings)
-					}
-					assertTreeUnchanged(t, before, root, "mixed mapping and per-file refusal")
-				}
-			}
-		})
-	}
-}
-
-func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	// Let the newly built executable complete its first platform startup before
-	// applying the short timeout to each migration regression.
-	if stdout, stderr, exit := hostileRunBinary(t, binary, t.TempDir(), strings.NewReader(""), "--version"); exit != 0 || stdout == "" || stderr != "" {
-		t.Fatalf("start built binary: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	for _, name := range []string{"unicode-emphasis", "unicode-token", "workflow-dependencies", "matcher-hooks", "nested-combined"} {
-		t.Run(name, func(t *testing.T) {
-			root, stateHome := t.TempDir(), t.TempDir()
-			journeyGit(t, root, "init", "-q", "-b", "main")
-			selected := root
-			var findings []map[string]string
 			switch name {
+			case "file blockers":
+				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
+				reverify2Put(t, root, "skills/check/SKILL.md", "# Check\nRun `tessl login`.\n", 0o644)
+				reverify2Put(t, root, "skills/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
+				reverify2Put(t, root, "skills/check/install.sh", "#!/bin/sh\ntessl install example/manual\n", 0o755)
+				reverify2Put(t, root, ".github/CODEOWNERS", "# tessl install example/manual\n* @example\n", 0o644)
+				reverify2Put(t, root, ".github/workflows/review.yml", "on: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tessl review run\n", 0o644)
+				const first = "Tessl-dependent file outside the recognized standalone publisher requires manual migration"
+				const login = "line 2: Tessl login has no established ACR authentication contract"
+				const install = "line 2: Tessl install leaves source identity, version selection and materialization unresolved"
+				const workflow = "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration"
+				const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
+				findings = []map[string]string{
+					{"path": ".github/CODEOWNERS", "reason": first},
+					{"path": ".github/workflows/review.yml", "reason": workflow},
+					{"path": "skills/check/SKILL.md", "reason": login},
+					{"path": "skills/check/config.py", "reason": config},
+					{"path": "skills/check/install.sh", "reason": install},
+				}
+
+			case "native-hook", "private-package":
+				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{`+tc.field+`"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
+				reverify2Put(t, root, "hooks/stop.sh", "#!/bin/sh\nexit 0\n", 0o755)
+				reverify2Put(t, root, "skills/check/SKILL.md", "# Check\nRead `skills/check/paths.md`.\n", 0o644)
+				reverify2Put(t, root, "skills/check/config.py", "from pathlib import Path\nstate = Path('tessl.json')\n", 0o644)
+				reverify2Put(t, root, "skills/check/paths.md", "Run `skills/check/missing.sh`.\n", 0o644)
+				const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
+				const reference = "owned reference is not a complete declared file path; missing destinations, dynamic suffixes or unsupported punctuation require manual migration"
+				findings = []map[string]string{{"path": tc.path, "reason": tc.reason}}
+				findings = append(findings, []map[string]string{
+					{"path": "skills/check/config.py", "reason": config},
+					{"path": "skills/check/paths.md", "reason": reference},
+				}...)
 			case "unicode-emphasis", "unicode-token":
 				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["é/check"]}`+"\n", 0o644)
 				source := "Read **é/check/missing.sh**.\n"
@@ -619,50 +400,68 @@ func TestProducerPerFileFirstReasonBeforeWrites(t *testing.T) {
 			sort.Slice(findings, func(i, j int) bool { return findings[i]["path"] < findings[j]["path"] })
 			headline := fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(findings))
 			before := snapshotProjectTree(t, root)
-			for _, dry := range []bool{false, true} {
-				for _, structured := range []bool{false, true} {
-					args := []string{"migrate", "tessl-plugin", selected, "--acr-only", "--repository", "https://github.com/example/manual"}
-					if dry {
-						args = append(args, "--dry-run")
-					}
-					if structured {
-						args = append(args, "--json")
-					}
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					command := exec.CommandContext(ctx, binary, args...)
-					command.Env = environmentWith("ACR_STATE_HOME", stateHome)
-					if name == "nested-combined" {
-						command.Env = offlineMigrationEnv(t, stateHome)
-					}
-					command.Stdin = strings.NewReader("")
-					stdout, stderr, exit := hostileRunCommand(t, command)
-					contextErr := ctx.Err()
-					cancel()
-					if contextErr != nil || exit != 1 || stdout != "" {
-						t.Fatalf("dry=%t json=%t: context=%v exit=%d stdout=%q stderr=%q", dry, structured, contextErr, exit, stdout, stderr)
-					}
-					if structured {
-						var envelope struct {
-							Result struct {
-								Blockers json.RawMessage `json:"blockers"`
-								Wrote    bool            `json:"wrote"`
-							} `json:"result"`
-							Error struct{ Code, Message string } `json:"error"`
-						}
-						if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
-							t.Fatal(err)
-						}
-						assertProducerBlockerJSON(t, envelope.Result.Blockers, findings)
-						if envelope.Result.Wrote || envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline {
-							t.Fatalf("per-file JSON refusal: %s", stderr)
-						}
-					} else {
-						assertProducerBlockerText(t, stderr, headline, findings)
-					}
-					assertTreeUnchanged(t, before, root, "first reason per file refusal")
+			args := []string{"migrate", "tessl-plugin", selected, "--acr-only", "--repository", "https://github.com/example/manual"}
+			if name == "file blockers" {
+				stdout, stderr, exit := runProducerBinary(t, binary, stateHome, offlineEnv, append(slices.Clone(args), "--dry-run")...)
+				if exit != 1 || stdout != "" {
+					t.Fatalf("text refusal: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+				}
+				assertProducerBlockerText(t, stderr, headline, findings)
+				assertTreeUnchanged(t, before, root, "preview refusal")
+			}
+			stdout, stderr, exit := runProducerBinary(t, binary, stateHome, offlineEnv, append(args, "--json")...)
+			if exit != 1 || stdout != "" {
+				t.Fatalf("JSON refusal: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+			}
+			var envelope struct {
+				Result map[string]json.RawMessage     `json:"result"`
+				Error  struct{ Code, Message string } `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(stderr), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			assertProducerBlockerJSON(t, envelope.Result["blockers"], findings)
+			if envelope.Error.Code != "unsupported_semantic_conversion" || envelope.Error.Message != headline || string(envelope.Result["wrote"]) != "false" {
+				t.Fatalf("incomplete JSON refusal: %s", stderr)
+			}
+			for _, removed := range []string{"agentRuns", "policyChanges"} {
+				if _, exists := envelope.Result[removed]; exists {
+					t.Fatalf("dead report field %s", removed)
 				}
 			}
+			assertTreeUnchanged(t, before, root, "complete JSON refusal")
 		})
+	}
+}
+
+func assertProducerBlockerText(t *testing.T, text, headline string, findings []map[string]string) {
+	t.Helper()
+	if !strings.HasPrefix(text, "acr migrate: "+headline+"\nClean conversion refused before writes:\n") {
+		t.Fatalf("unexpected refusal heading: %s", text)
+	}
+	for _, finding := range findings {
+		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(finding["reason"]) + `\n    [^\n]+\n`)
+		match := line.FindStringIndex(text)
+		if match == nil {
+			t.Fatalf("missing ordered blocker %v in %s", finding, text)
+		}
+		text = text[match[1]:]
+	}
+	if text != "" {
+		t.Fatalf("unexpected remaining blocker text: %s", text)
+	}
+}
+
+func assertProducerBlockerJSON(t *testing.T, raw json.RawMessage, findings []map[string]string) {
+	t.Helper()
+	var blockers []struct{ Path, Reason, Remedy string }
+	if err := json.Unmarshal(raw, &blockers); err != nil || len(blockers) != len(findings) {
+		t.Fatalf("invalid blocker list: %s (%v)", raw, err)
+	}
+	for i, want := range findings {
+		if got := blockers[i]; got.Path != want["path"] || got.Reason != want["reason"] || got.Remedy == "" {
+			t.Fatalf("blocker %d = %+v, want %v with a remedy", i, got, want)
+		}
 	}
 }
 

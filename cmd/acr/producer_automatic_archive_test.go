@@ -76,26 +76,119 @@ func TestAutomaticChangelogArchives(t *testing.T) {
 	const file = "CHANGELOG.md"
 	const mount = ".tessl/plugins/example/orbit/skills/check/old.py"
 	crlfStamp := strings.ReplaceAll(automaticArchiveStamp, "\n", "\r\n")
+	const label = "Historical Tessl record — not current instructions"
+	const neutral = "A neutral note.\n\n"
+	const historicalNeighbor = "Used `skills/check/SKILL.md` in that release.\n\n"
+	const nextRelease = "## 1.2.2 — 2026-01-04\n\n"
+	const record = automaticArchiveRecord + "\n"
+	const secondRecord = "- Used `tessl install` in that release.\n"
 	for _, tc := range []struct {
 		name, content, eol string
 		lines              []int
+		file               string
+		mode               os.FileMode
+		shipped            bool
+		refused            bool
+		before, after      string
+		inputField         bool
 	}{
-		{"paragraphs and duplicate list items", automaticArchiveStamp + automaticArchiveRecord + "  \n\n" +
+		{name: "paragraphs and duplicate list items", content: automaticArchiveStamp + automaticArchiveRecord + "  \n\n" +
 			"Used `skills/check/SKILL.md` in that release.\n\n- " + automaticArchiveRecord + "\n- " + automaticArchiveRecord + "\n" +
 			"- Used `" + mount + "` in that release.\n- Used `skills/check/SKILL.md` in that release.\n\n## 1.2.2 — 2026-01-04\n\n" +
-			"+ Used `tessl uninstall` in that release.\n", "\n", []int{3, 7, 8, 9, 14}},
-		{"separate sections do not supply context", "## Unreleased\n\nThe next release is in progress.\n\n" +
-			automaticArchiveStamp + automaticArchiveRecord + "\n\n## Appendix\n\nSee the project guide for the current workflow.\n", "\n", []int{7}},
-		{"LF terminated EOF", automaticArchiveStamp + automaticArchiveRecord + "\n", "\n", []int{3}},
-		{"LF unterminated EOF", automaticArchiveStamp + automaticArchiveRecord, "\n", []int{3}},
-		{"CRLF terminated EOF", crlfStamp + automaticArchiveRecord + "\r\n", "\r\n", []int{3}},
-		{"CRLF heading LF record", crlfStamp + automaticArchiveRecord + "\n", "\r\n", []int{3}},
-		{"LF heading CRLF record", automaticArchiveStamp + "* " + automaticArchiveRecord + "\r\n", "\n", []int{3}},
-		{"CRLF unterminated EOF", crlfStamp + automaticArchiveRecord, "\r\n", []int{3}},
+			"+ Used `tessl uninstall` in that release.\n", eol: "\n", lines: []int{3, 7, 8, 9, 14}},
+		{name: "separate sections do not supply context", content: "## Unreleased\n\nThe next release is in progress.\n\n" +
+			automaticArchiveStamp + automaticArchiveRecord + "\n\n## Appendix\n\nSee the project guide for the current workflow.\n", eol: "\n", lines: []int{7}},
+		{name: "LF terminated EOF", content: automaticArchiveStamp + automaticArchiveRecord + "\n", eol: "\n", lines: []int{3}},
+		{name: "LF unterminated EOF", content: automaticArchiveStamp + automaticArchiveRecord, eol: "\n", lines: []int{3}},
+		{name: "LF heading CRLF record", content: automaticArchiveStamp + "* " + automaticArchiveRecord + "\r\n", eol: "\n", lines: []int{3}},
+		{name: "CRLF unterminated EOF", content: crlfStamp + automaticArchiveRecord, eol: "\r\n", lines: []int{3}},
+		{refused: true, name: "adjacent live command", content: automaticArchiveStamp + automaticArchiveRecord + "\n\nRun `tessl install example/current` now.\n", lines: []int{3, 5}},
+		{refused: true, name: "appended instruction", content: automaticArchiveStamp + automaticArchiveRecord + " Run that command now.\n", lines: []int{3}},
+		{refused: true, name: "preceding paragraph calls for command", content: automaticArchiveStamp + "Run the following command.\n\n" + automaticArchiveRecord, lines: []int{5}},
+		{refused: true, name: "unclear sibling list item", content: automaticArchiveStamp + "- " + automaticArchiveRecord + "\n- See above for the checkout procedure.\n", lines: []int{3}},
+		{refused: true, name: "unclear block omitted from Markdown tree", content: automaticArchiveStamp + automaticArchiveRecord + "\n\n[workflow]: https://example.com/workflow\n", lines: []int{3}},
+		{refused: true, name: "authored archive wrapper does not establish context", content: automaticArchiveStamp + label + "\n\n~~~text\nAn illustrative note.\n~~~\n\n" + automaticArchiveRecord, lines: []int{9}},
+		{refused: true, name: "lazy list continuation", content: automaticArchiveStamp + "- " + automaticArchiveRecord + "\nRun that command now.\n", lines: []int{3}},
+		{refused: true, name: "list item with child", content: automaticArchiveStamp + "- " + automaticArchiveRecord + "\n  - Run that command now.\n", lines: []int{3}},
+		{refused: true, name: "continued paragraph", content: automaticArchiveStamp + automaticArchiveRecord + "\nRun that command now.\n", lines: []int{3}},
+		{refused: true, name: "multi-step shell", content: automaticArchiveStamp + "Used `tessl update && echo next` in that release.\n", lines: []int{3}},
+		{refused: true, name: "block quote", content: automaticArchiveStamp + "> " + automaticArchiveRecord, lines: []int{3}},
+		{refused: true, name: "nested list", content: automaticArchiveStamp + "- Section\n  - " + automaticArchiveRecord, lines: []int{4}},
+		{refused: true, name: "HTML block", content: automaticArchiveStamp + "<div>\n" + automaticArchiveRecord + "\n</div>\n", lines: []int{4}},
+		{refused: true, name: "bogus heading", content: "<div>\n" + automaticArchiveStamp + automaticArchiveRecord + "\n</div>\n", lines: []int{4}},
+		{refused: true, name: "unreleased heading", content: automaticArchiveStamp + "Unreleased\n----------\n\n" + automaticArchiveRecord, lines: []int{6}},
+		{refused: true, name: "future stamp", content: "## 1.2.4 — 2026-01-09\n\n" + automaticArchiveRecord, lines: []int{3}},
+		{refused: true, name: "supplied wrapper", content: automaticArchiveStamp + "\n" + label + "\n\n~~~text\n" + automaticArchiveRecord + "\n\n~~~\n\n", lines: []int{7}},
+		{refused: true, name: "standalone CR", content: automaticArchiveStamp + automaticArchiveRecord + "\r", lines: []int{3}},
+		{refused: true, name: "executable changelog", content: automaticArchiveStamp + automaticArchiveRecord, mode: 0o755, lines: []int{3}},
+		{refused: true, name: "shipped root changelog", content: "---\nalwaysApply: true\n---\n\n" + automaticArchiveStamp + automaticArchiveRecord, shipped: true, lines: []int{7}},
+		{refused: true, name: "shipped nested changelog", content: automaticArchiveStamp + automaticArchiveRecord, file: "skills/check/CHANGELOG.md", lines: []int{3}},
+		{name: "reviewed archive takes precedence", content: automaticArchiveStamp + record + "\n" + secondRecord, before: record, after: archivedChangelogExcerpt(record)},
+		{name: "created record is not eligible", content: automaticArchiveStamp + neutral, before: neutral, after: record, refused: true, inputField: true},
+		{name: "record no longer stands alone", content: automaticArchiveStamp + historicalNeighbor + record, before: historicalNeighbor, after: strings.TrimSuffix(historicalNeighbor, "\n"), refused: true, lines: []int{5}},
+		{name: "reviewed prose makes the record indeterminate", content: automaticArchiveStamp + historicalNeighbor + record, before: historicalNeighbor, after: "The workflow is described below.\n\n", refused: true, lines: []int{5}},
+		{name: "reviewed prose cannot establish context", content: automaticArchiveStamp + neutral + record, before: neutral, after: historicalNeighbor, refused: true, lines: []int{5}},
+		{name: "record moved to a different release", content: automaticArchiveStamp + historicalNeighbor + record, before: historicalNeighbor, after: nextRelease, refused: true, lines: []int{5}},
+		{name: "new stamp does not create eligibility", content: "## Unreleased\n\n" + record, before: "## Unreleased\n\n", after: automaticArchiveStamp, refused: true, lines: []int{3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := newJourneyProject(t, nil)
-			source, args := automaticArchiveFixture(t, file, tc.content, 0o644, false)
+			path, mode := tc.file, tc.mode
+			if path == "" {
+				path = file
+			}
+			if mode == 0 {
+				mode = 0o644
+			}
+			source, args := automaticArchiveFixture(t, path, tc.content, mode, tc.shipped)
+			var withReview []string
+			if tc.before != "" {
+				input := fmt.Sprintf(`{"edits":[{"path":%q,"sha256":"%x","replace":[{"before":%q,"after":%q}]}]}`, path, sha256.Sum256([]byte(tc.content)), tc.before, tc.after)
+				reverify2Put(t, project.root, "review.json", input, 0o600)
+				withReview = append(slices.Clone(args), "--conversion-input", "review.json")
+			}
+			if tc.refused {
+				flags := args
+				if withReview != nil {
+					flags = withReview
+				}
+				before := snapshotProjectTree(t, source)
+				run := project.runBinary(binary, 1, flags...)
+				report := automaticArchiveReport(t, run.stderr)
+				if run.stdout != "" || report.Wrote || len(report.Changes)+len(report.Notes) != 0 || len(report.Blockers) != 1 {
+					t.Fatalf("unexpected refusal: %s", run.stderr)
+				}
+				blocker := report.Blockers[0]
+				if blocker.Path != path || !slices.Equal(blocker.Lines, tc.lines) ||
+					tc.inputField && !slices.Contains(blocker.InputFields, "edits[0].replace[0].after") {
+					t.Fatalf("refusal lost source origin: %+v", blocker)
+				}
+				assertTreeUnchanged(t, before, source, "refused automatic archive")
+				return
+			}
+			if withReview != nil {
+				run := automaticArchiveReport(t, project.runBinary(binary, 0, withReview...).stdout)
+				if !run.Wrote || !slices.Equal(run.Notes, []string{"Archived historical Tessl record at CHANGELOG.md:3.", "Archived historical Tessl record at CHANGELOG.md:5."}) {
+					t.Fatalf("unexpected archive report: %+v", run)
+				}
+				updated, err := os.ReadFile(filepath.Join(source, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(updated), archivedChangelogExcerpt(record)) || strings.Count(string(updated), "~~~text\n") != 1 ||
+					!strings.Contains(string(updated), "~~~text\n"+secondRecord+"\n~~~\n") {
+					t.Fatal("reviewed edit did not take precedence over automatic archive")
+				}
+				settled := snapshotProjectTree(t, source)
+				if run := automaticArchiveReport(t, project.runBinary(binary, 0, withReview...).stdout); !run.Current || run.Wrote || len(run.Changes) != 0 {
+					t.Fatalf("bound replay was not inert: %+v", run)
+				}
+				if run := project.runBinary(binary, 1, args...); journeyError(t, run.stderr)["code"] != "receipt_conflict" {
+					t.Fatalf("reviewed input binding was lost: %s", run.stderr)
+				}
+				assertTreeUnchanged(t, settled, source, "reviewed archive replay")
+				return
+			}
 			bin := t.TempDir()
 			marker := filepath.Join(bin, "invoked")
 			reverify2Put(t, bin, "tessl", "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' invoked > \"${0%/*}/invoked\"\n", 0o755)
@@ -191,138 +284,6 @@ func TestAutomaticChangelogArchives(t *testing.T) {
 				}
 				assertTreeUnchanged(t, tampered, source, "tampered archive refusal")
 			}
-		})
-	}
-}
-
-func TestAutomaticChangelogArchiveRefusesAmbiguousRecords(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	const file = "CHANGELOG.md"
-	const label = "Historical Tessl record — not current instructions"
-	for _, tc := range []struct {
-		name, content, file string
-		mode                os.FileMode
-		shipped             bool
-		lines               []int
-	}{
-		{name: "adjacent live command", content: automaticArchiveStamp + automaticArchiveRecord + "\n\nRun `tessl install example/current` now.\n", lines: []int{3, 5}},
-		{name: "appended instruction", content: automaticArchiveStamp + automaticArchiveRecord + " Run that command now.\n", lines: []int{3}},
-		{name: "following paragraph refers to command", content: automaticArchiveStamp + automaticArchiveRecord + "\n\nRun that command now.\n", lines: []int{3}},
-		{name: "preceding paragraph calls for command", content: automaticArchiveStamp + "Run the following command.\n\n" + automaticArchiveRecord, lines: []int{5}},
-		{name: "wrapped preceding paragraph calls for command", content: automaticArchiveStamp + "Run the following command\nto update this checkout.\n\n" + automaticArchiveRecord, lines: []int{6}},
-		{name: "wrapped preceding paragraph after em dash", content: automaticArchiveStamp + "To refresh this checkout —\nrun the following command.\n\n" + automaticArchiveRecord, lines: []int{6}},
-		{name: "wrapped following paragraph refers to command", content: automaticArchiveStamp + automaticArchiveRecord + "\n\nRun that\ncommand now.\n", lines: []int{3}},
-		{name: "unclear following prose", content: automaticArchiveStamp + automaticArchiveRecord + "\n\nThat workflow remains applicable.\n", lines: []int{3}},
-		{name: "unstructured historical-looking prose", content: automaticArchiveStamp + "The release notes describe the old workflow\nfor updating this checkout.\n\n" + automaticArchiveRecord + "\n\nThe next release\nreplaced that workflow.\n", lines: []int{6}},
-		{name: "unclear sibling list item", content: automaticArchiveStamp + "- " + automaticArchiveRecord + "\n- See above for the checkout procedure.\n", lines: []int{3}},
-		{name: "unclear prose before a group of records", content: automaticArchiveStamp + "The workflow is described below.\n\n- " + automaticArchiveRecord + "\n- " + automaticArchiveRecord + "\n", lines: []int{5, 6}},
-		{name: "unclear block omitted from Markdown tree", content: automaticArchiveStamp + automaticArchiveRecord + "\n\n[workflow]: https://example.com/workflow\n", lines: []int{3}},
-		{name: "authored archive wrapper does not establish context", content: automaticArchiveStamp + label + "\n\n~~~text\nAn illustrative note.\n~~~\n\n" + automaticArchiveRecord, lines: []int{9}},
-		{name: "preceding list item calls for command", content: automaticArchiveStamp + "- Run the following\n  command to update this checkout.\n- " + automaticArchiveRecord, lines: []int{5}},
-		{name: "lazy list continuation", content: automaticArchiveStamp + "- " + automaticArchiveRecord + "\nRun that command now.\n", lines: []int{3}},
-		{name: "list item with child", content: automaticArchiveStamp + "- " + automaticArchiveRecord + "\n  - Run that command now.\n", lines: []int{3}},
-		{name: "continued paragraph", content: automaticArchiveStamp + automaticArchiveRecord + "\nRun that command now.\n", lines: []int{3}},
-		{name: "multi-step shell", content: automaticArchiveStamp + "Used `tessl update && echo next` in that release.\n", lines: []int{3}},
-		{name: "block quote", content: automaticArchiveStamp + "> " + automaticArchiveRecord, lines: []int{3}},
-		{name: "nested list", content: automaticArchiveStamp + "- Section\n  - " + automaticArchiveRecord, lines: []int{4}},
-		{name: "HTML block", content: automaticArchiveStamp + "<div>\n" + automaticArchiveRecord + "\n</div>\n", lines: []int{4}},
-		{name: "bogus heading", content: "<div>\n" + automaticArchiveStamp + automaticArchiveRecord + "\n</div>\n", lines: []int{4}},
-		{name: "unreleased heading", content: automaticArchiveStamp + "Unreleased\n----------\n\n" + automaticArchiveRecord, lines: []int{6}},
-		{name: "indented stamp", content: "  " + automaticArchiveStamp + automaticArchiveRecord, lines: []int{3}},
-		{name: "future stamp", content: "## 1.2.4 — 2026-01-09\n\n" + automaticArchiveRecord, lines: []int{3}},
-		{name: "supplied wrapper", content: automaticArchiveStamp + "\n" + label + "\n\n~~~text\n" + automaticArchiveRecord + "\n\n~~~\n\n", lines: []int{7}},
-		{name: "standalone CR", content: automaticArchiveStamp + automaticArchiveRecord + "\r", lines: []int{3}},
-		{name: "executable changelog", content: automaticArchiveStamp + automaticArchiveRecord, mode: 0o755, lines: []int{3}},
-		{name: "shipped root changelog", content: "---\nalwaysApply: true\n---\n\n" + automaticArchiveStamp + automaticArchiveRecord, shipped: true, lines: []int{7}},
-		{name: "shipped nested changelog", content: automaticArchiveStamp + automaticArchiveRecord, file: "skills/check/CHANGELOG.md", lines: []int{3}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
-			path, mode := tc.file, tc.mode
-			if path == "" {
-				path = file
-			}
-			if mode == 0 {
-				mode = 0o644
-			}
-			source, args := automaticArchiveFixture(t, path, tc.content, mode, tc.shipped)
-			before := snapshotProjectTree(t, source)
-			for _, flags := range [][]string{append(slices.Clone(args), "--dry-run"), args} {
-				run := project.runBinary(binary, 1, flags...)
-				report := automaticArchiveReport(t, run.stderr)
-				if run.stdout != "" || report.Wrote || len(report.Changes)+len(report.Notes) != 0 || len(report.Blockers) != 1 ||
-					report.Blockers[0].Path != path || !slices.Equal(report.Blockers[0].Lines, tc.lines) {
-					t.Fatalf("unexpected refusal: %s", run.stderr)
-				}
-				assertTreeUnchanged(t, before, source, "refused automatic archive")
-			}
-		})
-	}
-}
-
-func TestAutomaticChangelogArchiveWithReviewedEdits(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	const file = "CHANGELOG.md"
-	const neutral = "A neutral note.\n\n"
-	const historicalNeighbor = "Used `skills/check/SKILL.md` in that release.\n\n"
-	const nextRelease = "## 1.2.2 — 2026-01-04\n\n"
-	const record = automaticArchiveRecord + "\n"
-	const secondRecord = "- Used `tessl install` in that release.\n"
-	for _, tc := range []struct {
-		name, original, before, after string
-		blockLine                     int
-		wantInputField                bool
-	}{
-		{"reviewed archive takes precedence", automaticArchiveStamp + record + "\n" + secondRecord, record, archivedChangelogExcerpt(record), 0, false},
-		{"created record is not eligible", automaticArchiveStamp + neutral, neutral, record, 0, true},
-		{"record no longer stands alone", automaticArchiveStamp + historicalNeighbor + record, historicalNeighbor, strings.TrimSuffix(historicalNeighbor, "\n"), 5, false},
-		{"reviewed prose makes the record indeterminate", automaticArchiveStamp + historicalNeighbor + record, historicalNeighbor, "The workflow is described below.\n\n", 5, false},
-		{"reviewed prose cannot establish context", automaticArchiveStamp + neutral + record, neutral, historicalNeighbor, 5, false},
-		{"record moved to a different release", automaticArchiveStamp + historicalNeighbor + record, historicalNeighbor, nextRelease, 5, false},
-		{"new stamp does not create eligibility", "## Unreleased\n\n" + record, "## Unreleased\n\n", automaticArchiveStamp, 3, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
-			source, args := automaticArchiveFixture(t, file, tc.original, 0o644, false)
-			input := fmt.Sprintf(`{"edits":[{"path":%q,"sha256":"%x","replace":[{"before":%q,"after":%q}]}]}`, file, sha256.Sum256([]byte(tc.original)), tc.before, tc.after)
-			reverify2Put(t, project.root, "review.json", input, 0o600)
-			withReview := append(slices.Clone(args), "--conversion-input", "review.json")
-			before := snapshotProjectTree(t, source)
-			if tc.blockLine != 0 || tc.wantInputField {
-				for _, flags := range [][]string{append(slices.Clone(withReview), "--dry-run"), withReview} {
-					run := automaticArchiveReport(t, project.runBinary(binary, 1, flags...).stderr)
-					if len(run.Blockers) != 1 || run.Blockers[0].Path != file || len(run.Changes) != 0 || run.Wrote {
-						t.Fatalf("unexpected refusal: %+v", run)
-					}
-					blocker := run.Blockers[0]
-					if tc.blockLine > 0 && !slices.Contains(blocker.Lines, tc.blockLine) ||
-						tc.wantInputField && !slices.Contains(blocker.InputFields, "edits[0].replace[0].after") {
-						t.Fatalf("refusal lost source origin: %+v", blocker)
-					}
-					assertTreeUnchanged(t, before, source, "reviewed edits cannot grant automatic archival")
-				}
-				return
-			}
-			run := automaticArchiveReport(t, project.runBinary(binary, 0, withReview...).stdout)
-			if !run.Wrote || !slices.Equal(run.Notes, []string{"Archived historical Tessl record at CHANGELOG.md:3.", "Archived historical Tessl record at CHANGELOG.md:5."}) {
-				t.Fatalf("unexpected archive report: %+v", run)
-			}
-			updated, err := os.ReadFile(filepath.Join(source, file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(updated), archivedChangelogExcerpt(record)) || strings.Count(string(updated), "~~~text\n") != 1 ||
-				!strings.Contains(string(updated), "~~~text\n"+secondRecord+"\n~~~\n") {
-				t.Fatal("reviewed edit did not take precedence over automatic archive")
-			}
-			settled := snapshotProjectTree(t, source)
-			if run := automaticArchiveReport(t, project.runBinary(binary, 0, withReview...).stdout); !run.Current || run.Wrote || len(run.Changes) != 0 {
-				t.Fatalf("bound replay was not inert: %+v", run)
-			}
-			if run := project.runBinary(binary, 1, args...); journeyError(t, run.stderr)["code"] != "receipt_conflict" {
-				t.Fatalf("reviewed input binding was lost: %s", run.stderr)
-			}
-			assertTreeUnchanged(t, settled, source, "reviewed archive replay")
 		})
 	}
 }

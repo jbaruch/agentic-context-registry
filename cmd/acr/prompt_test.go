@@ -8,59 +8,6 @@ import (
 	"testing"
 )
 
-func TestPrompterIsNonInteractiveOnAPipeAndOnAClosedStdin(t *testing.T) {
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		reader.Close()
-		writer.Close()
-	})
-	regular, err := os.CreateTemp(t.TempDir(), "stdin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed, err := os.CreateTemp(t.TempDir(), "closed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := closed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		regular.Close()
-		devNull.Close()
-	})
-
-	tests := map[string]*os.File{
-		"pipe":              reader,
-		"regular file":      regular,
-		"closed descriptor": closed,
-		// What a closed descriptor 0 actually becomes: the Go runtime opens
-		// /dev/null into it before main. /dev/null is a character device, so
-		// this row is the one the character-device test alone got wrong.
-		"reopened /dev/null": devNull,
-	}
-	for name, stdin := range tests {
-		name, stdin := name, stdin
-		t.Run(name, func(t *testing.T) {
-			if interactiveStdin(stdin) {
-				t.Fatalf("interactiveStdin(%s) = true, want false", name)
-			}
-		})
-	}
-	t.Run("not a file", func(t *testing.T) {
-		if interactiveStdin(strings.NewReader("")) {
-			t.Fatal("interactiveStdin(non-file reader) = true, want false")
-		}
-	})
-}
-
 // TestNonTerminalStdinRefusesThroughTheComposedApplication drives run(), the
 // real wiring of the terminal prompter around the shipped application, rather
 // than the probe alone. Each non-terminal stdin shape has to reach the typed

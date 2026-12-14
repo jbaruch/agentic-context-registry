@@ -305,6 +305,35 @@ func TestSkillsSHCLI(t *testing.T) {
 	if err != nil || state.Project.SchemaVersion != 10 || state.Lock.SchemaVersion != 8 || state.Lock.Realization["schemaVersion"] != 4 {
 		t.Fatalf("grades after last removal: %v/%v/%v, %v", state.Project.SchemaVersion, state.Lock.SchemaVersion, state.Lock.Realization["schemaVersion"], err)
 	}
+
+	t.Run("reconcile a missing lock row", func(t *testing.T) {
+		f.lookups, f.reads = 0, nil
+		missingRoot := t.TempDir()
+		root := missingRoot
+		run := func(exit int, args ...string) string { return ffaRun(t, f, root, exit, args...) }
+		state := dependency.State{Project: dependency.Project{SchemaVersion: 11, Agents: []string{"codex"}, Freshness: "outdated", Dependencies: []dependency.Declaration{{Source: skillSource, Requested: "latest"}}}, Lock: dependency.Lockfile{SchemaVersion: 2}}
+		if err := dependency.WriteState(root, state); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotProjectTree(t, root)
+		notice := run(0, "freshness", "run", "--policy", "outdated")
+		if !strings.Contains(notice, "not locked -> "+f.tip) || strings.Contains(notice, "--hold") || len(f.reads) != 0 {
+			t.Fatalf("missing lock notice %q, reads %v", notice, f.reads)
+		}
+		if msg := run(2, "install", skillSource+"@"+f.tip); !strings.Contains(msg, "--pin") {
+			t.Fatal(msg)
+		}
+		assertTreeUnchanged(t, before, root, "missing lock inspection")
+		f.lookups = 0
+		run(0, "install", "--lock-only")
+		if f.lookups != 1 || !slices.Equal(f.reads, []string{"advocate@" + f.tip}) {
+			t.Fatalf("bare install calls = %d %v", f.lookups, f.reads)
+		}
+		f.lookups, f.reads = 0, nil
+		if msg := run(0, "outdated"); !strings.Contains(msg, "are current") || f.lookups != 1 || len(f.reads) != 0 {
+			t.Fatalf("unchanged tip %q, calls %d %v", msg, f.lookups, f.reads)
+		}
+	})
 }
 
 func TestSkillsSHFreshnessTransaction(t *testing.T) {
@@ -368,60 +397,60 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 			}
 		})
 	}
-}
 
-func TestSkillsSHFreshnessUnmanagedDestination(t *testing.T) {
-	const parent = ".codex/skills/acr____skills-sh__acme__demo__advocate__advocate"
-	const target = parent + "/SKILL.md"
-	for _, tc := range []struct {
-		name, path string
-		directory  bool
-	}{
-		{"reserved skill", target, false},
-		{"directory at skill", target, true},
-		{"file at parent", parent, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("ACR_STATE_HOME", t.TempDir())
-			f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("a", 40)}
-			run := func(exit int, args ...string) string { t.Helper(); return ffaRun(t, f, root, exit, args...) }
-			run(0, "install", skillSource, "--agent", "codex", "--freshness", "install", "--non-interactive", "--lock-only")
-			if tc.directory {
-				if err := os.MkdirAll(filepath.Join(root, tc.path), 0750); err != nil {
-					t.Fatal(err)
+	t.Run("unmanaged destinations before realization", func(t *testing.T) {
+		const parent = ".codex/skills/acr____skills-sh__acme__demo__advocate__advocate"
+		const target = parent + "/SKILL.md"
+		for _, tc := range []struct {
+			name, path string
+			directory  bool
+		}{
+			{"reserved skill", target, false},
+			{"directory at skill", target, true},
+			{"file at parent", parent, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				t.Setenv("ACR_STATE_HOME", t.TempDir())
+				f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("a", 40)}
+				run := func(exit int, args ...string) string { t.Helper(); return ffaRun(t, f, root, exit, args...) }
+				run(0, "install", skillSource, "--agent", "codex", "--freshness", "install", "--non-interactive", "--lock-only")
+				if tc.directory {
+					if err := os.MkdirAll(filepath.Join(root, tc.path), 0750); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					writeDocsFile(t, root, tc.path, []byte("user skill\n"), 0640)
 				}
-			} else {
-				writeDocsFile(t, root, tc.path, []byte("user skill\n"), 0640)
-			}
-			before := snapshotProjectTree(t, root)
-			f.tip = strings.Repeat("b", 40)
+				before := snapshotProjectTree(t, root)
+				f.tip = strings.Repeat("b", 40)
 
-			if tc.path == target && !tc.directory {
-				// The selected skill has an exact reserved destination. Without
-				// a ledger, a stale regular file there is recoverable.
-				run(0, "freshness", "run", "--policy", "install", "--json")
-				ffaAssertFile(t, root, target, "---\nname: advocate\ndescription: Selected skill fixture\n---\n"+f.tip+"\n", 0644)
-				run(0, "check")
-				return
-			}
-			output := run(4, "freshness", "run", "--policy", "install", "--json")
-			command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
-			for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
-				if !strings.Contains(output, want) {
-					t.Fatalf("freshness omitted %q: %s", want, output)
+				if tc.path == target && !tc.directory {
+					// The selected skill has an exact reserved destination. Without
+					// a ledger, a stale regular file there is recoverable.
+					run(0, "freshness", "run", "--policy", "install", "--json")
+					ffaAssertFile(t, root, target, "---\nname: advocate\ndescription: Selected skill fixture\n---\n"+f.tip+"\n", 0644)
+					run(0, "check")
+					return
 				}
-			}
-			if strings.Contains(output, "acr install") {
-				t.Fatalf("freshness recommended advancing the lock: %s", output)
-			}
-			assertTreeUnchanged(t, before, root, "freshness conflict")
-			if out := run(4, "realize", "--dry-run"); !strings.Contains(out, tc.path) {
-				t.Fatalf("dry-run omitted conflicting target: %s", out)
-			}
-			assertTreeUnchanged(t, before, root, command)
-		})
-	}
+				output := run(4, "freshness", "run", "--policy", "install", "--json")
+				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
+				for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
+					if !strings.Contains(output, want) {
+						t.Fatalf("freshness omitted %q: %s", want, output)
+					}
+				}
+				if strings.Contains(output, "acr install") {
+					t.Fatalf("freshness recommended advancing the lock: %s", output)
+				}
+				assertTreeUnchanged(t, before, root, "freshness conflict")
+				if out := run(4, "realize", "--dry-run"); !strings.Contains(out, tc.path) {
+					t.Fatalf("dry-run omitted conflicting target: %s", out)
+				}
+				assertTreeUnchanged(t, before, root, command)
+			})
+		}
+	})
 }
 
 func TestSkillsSHNumericIdentityRefusesUninstall(t *testing.T) {
@@ -541,33 +570,4 @@ func TestSkillsSHFreshnessWithLocalRefresh(t *testing.T) {
 	before := snapshotProjectTree(t, root)
 	run(1, "freshness", "run", "--policy", "install")
 	assertTreeUnchanged(t, before, root, "unauthorized local refresh")
-}
-
-func TestSkillsSHMissingLockAndBareInstall(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	f := &skillFixture{Remote: dependencytest.NewRemote(), t: t, tip: strings.Repeat("d", 40)}
-	run := func(exit int, args ...string) string { t.Helper(); return ffaRun(t, f, root, exit, args...) }
-	state := dependency.State{Project: dependency.Project{SchemaVersion: 11, Agents: []string{"codex"}, Freshness: "outdated", Dependencies: []dependency.Declaration{{Source: skillSource, Requested: "latest"}}}, Lock: dependency.Lockfile{SchemaVersion: 2}}
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotProjectTree(t, root)
-	notice := run(0, "freshness", "run", "--policy", "outdated")
-	if !strings.Contains(notice, "not locked -> "+f.tip) || strings.Contains(notice, "--hold") || len(f.reads) != 0 {
-		t.Fatalf("missing lock notice %q, reads %v", notice, f.reads)
-	}
-	if msg := run(2, "install", skillSource+"@"+f.tip); !strings.Contains(msg, "--pin") {
-		t.Fatal(msg)
-	}
-	assertTreeUnchanged(t, before, root, "missing lock inspection")
-	f.lookups = 0
-	run(0, "install", "--lock-only")
-	if f.lookups != 1 || !slices.Equal(f.reads, []string{"advocate@" + f.tip}) {
-		t.Fatalf("bare install calls = %d %v", f.lookups, f.reads)
-	}
-	f.lookups, f.reads = 0, nil
-	if msg := run(0, "outdated"); !strings.Contains(msg, "are current") || f.lookups != 1 || len(f.reads) != 0 {
-		t.Fatalf("unchanged tip %q, calls %d %v", msg, f.lookups, f.reads)
-	}
 }

@@ -281,7 +281,7 @@ The following manual identity/version steps apply only to default dual-distribut
 5. Set `version` to the new release version. Conversion rewrites `version` from the Tessl manifest, so a republication always regenerates the version already published; leaving it puts the previous tag back in the manifest, and `git tag` then fails with `tag 'v<version>' already exists`. Every republication reaches this step.
 6. Commit, tag and `acr publish`.
 
-`cmd/acr/producer_rename_test.go` runs both branches through the production commands against a local fake remote. `TestRenamedProducerPublishRoundtrip` covers the renamed branch, including the `invalid_source` refusal in step 2. `TestSameNameRepublishRoundtrip` publishes an old version first, then republishes over it: the earlier tag and release survive, the new version installs, and the commands the realized skills and rules instruct an agent to run all execute.
+`TestRenamedProducerPublishRoundtrip` in `cmd/acr/producer_rename_test.go` runs both branches through the production commands against a local fake remote. The renamed publication subtest covers the `invalid_source` refusal in step 2. The same-name republication subtest publishes an old version first, then republishes over it. It verifies that the earlier tag and release survive, the new version installs, and the commands in the realized skills and rules execute.
 
 The converter still emits `schemaVersion: 1`. Consumers on an ACR release older than `source.tesslIdentity` reject that field as unknown. Ship the CLI release before the package.
 

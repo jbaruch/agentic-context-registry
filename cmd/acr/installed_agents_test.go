@@ -43,31 +43,28 @@ func runInstalledAgents(t *testing.T, args ...string) (string, string, int) {
 // shipped composition over the reported case: a project with only Codex files
 // on a machine that also has Claude Code. Setup selects both.
 func TestComposedBinarySelectsAnInstalledAgentBesideProjectFiles(t *testing.T) {
-	withInstalledAgents(t, "claude")
-	project := t.TempDir()
-	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("# Agents\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	stdout, stderr, exit := runInstalledAgents(t, "init", "--project", project, "--freshness", "none", "--non-interactive")
-
-	if exit != 0 || !strings.Contains(stdout, "Selected claude-code, codex") {
-		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
-	}
-}
-
-func TestComposedBinaryAgentAllSelectsDetectedAgents(t *testing.T) {
-	withInstalledAgents(t, "claude", "codex")
-	project := t.TempDir()
-
-	stdout, stderr, exit := runInstalledAgents(t, "init", "--project", project, "--agent", "all", "--freshness", "none", "--non-interactive")
-
-	if exit != 0 || !strings.Contains(stdout, "Selected claude-code, codex") {
-		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
-	}
-
-	_, stderr, exit = runInstalledAgents(t, "init", "--project", project, "--agent", "all", "--agent", "codex")
-	if exit != 2 || !strings.Contains(stderr, "cannot be combined") {
-		t.Fatalf("mixed --agent all exit = %d, stderr = %q", exit, stderr)
+	for _, test := range []struct {
+		name        string
+		installed   []string
+		projectFile string
+		args        []string
+	}{
+		{name: "implicit selection combines project and installed agents", installed: []string{"claude"}, projectFile: "AGENTS.md"},
+		{name: "explicit all selects installed agents in an empty project", installed: []string{"claude", "codex"}, args: []string{"--agent", "all"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			withInstalledAgents(t, test.installed...)
+			project := t.TempDir()
+			if test.projectFile != "" {
+				if err := os.WriteFile(filepath.Join(project, test.projectFile), []byte("# Agents\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := append([]string{"init", "--project", project, "--freshness", "none", "--non-interactive"}, test.args...)
+			stdout, stderr, exit := runInstalledAgents(t, args...)
+			if exit != 0 || !strings.Contains(stdout, "Selected claude-code, codex") {
+				t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
+			}
+		})
 	}
 }

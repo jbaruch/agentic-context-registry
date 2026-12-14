@@ -192,80 +192,67 @@ func TestCanaryHookIsLocalOnly(t *testing.T) {
 	t.Parallel()
 
 	hook := canaryHookPath(t)
-	home := t.TempDir()
-	sandbox := t.TempDir()
-	witness := filepath.Join(t.TempDir(), "invoked.log")
-	shims := canaryShimPath(t, witness)
-
-	// A log path carrying a space: an unquoted expansion would split it and
-	// neither half would end up holding the marker.
-	log := filepath.Join(sandbox, "evidence directory", "session start.log")
-
-	// The hook is executed directly rather than through an interpreter, so its
-	// shebang and its executable bit are part of what passes here.
-	stderr, exit := runCanaryHookIsolated(t, hook, sandbox, log, home, shims)
-	if exit != 0 || stderr != "" {
-		t.Fatalf("the canary hook exited %d with stderr %q", exit, stderr)
-	}
-	if lines := canaryMarkerLines(t, log); lines != 1 {
-		t.Fatalf("a log path containing a space holds %d marker lines, want 1", lines)
-	}
-	if _, err := os.Stat(witness); err == nil {
-		t.Errorf("the canary hook ran %s", strings.TrimSpace(readFileForTest(t, witness)))
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-
-	// The log and its parent are the only paths the hook created. Anything
-	// else it wrote — beside the working directory, into the home it was
-	// given — shows up here as an extra entry.
-	want := []string{"evidence directory", "evidence directory/session start.log"}
-	if got := canaryTree(t, sandbox); !slices.Equal(got, want) {
-		t.Errorf("the canary hook left %v in its working directory, want %v", got, want)
-	}
-	if got := canaryTree(t, home); len(got) != 0 {
-		t.Errorf("the canary hook wrote %v into the home directory it was given", got)
-	}
-
-	// Each dispatch appends, so a second session is a greater count rather
-	// than a rewrite.
-	if _, exit := runCanaryHookIsolated(t, hook, sandbox, log, home, shims); exit != 0 {
-		t.Fatalf("the second dispatch exited %d", exit)
-	}
-	if lines := canaryMarkerLines(t, log); lines != 2 {
-		t.Fatalf("a second dispatch left %d marker lines, want 2", lines)
-	}
-}
-
-// TestCanaryHookReportsALogItCannotWrite holds the hook to failing visibly. An
-// agent session must survive a hook that cannot write, and an operator must not
-// read that session as a dispatch that happened.
-func TestCanaryHookReportsALogItCannotWrite(t *testing.T) {
-	t.Parallel()
-
-	hook := canaryHookPath(t)
-	home := t.TempDir()
-	sandbox := t.TempDir()
-	witness := filepath.Join(t.TempDir(), "invoked.log")
-	shims := canaryShimPath(t, witness)
-
-	// The log's parent is a regular file, so the directory it needs cannot be
-	// created.
-	occupied := filepath.Join(sandbox, "occupied")
-	if err := os.WriteFile(occupied, []byte("not a directory\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	log := filepath.Join(occupied, "session-start.log")
-
-	stderr, exit := runCanaryHookIsolated(t, hook, sandbox, log, home, shims)
-	if exit != 0 {
-		t.Errorf("the canary hook exited %d, want an exit that leaves the agent session running", exit)
-	}
-	if !strings.Contains(stderr, canaryHookMarker) {
-		t.Errorf("the canary hook failed silently: stderr %q", stderr)
-	}
-	if got := canaryTree(t, sandbox); !slices.Equal(got, []string{"occupied"}) {
-		t.Errorf("the canary hook left %v behind after a log it could not write", got)
+	for _, test := range []struct {
+		name     string
+		log      string
+		wantTree []string
+		runs     int
+		blocked  bool
+	}{
+		{name: "absolute path with spaces", log: "evidence directory/session start.log", runs: 2},
+		{name: "default path", wantTree: []string{".acr-canary", ".acr-canary/session-start.log"}, runs: 1},
+		{name: "unwritable parent", log: "occupied/session-start.log", wantTree: []string{"occupied"}, runs: 1, blocked: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, sandbox := t.TempDir(), t.TempDir()
+			witness := filepath.Join(t.TempDir(), "invoked.log")
+			shims := canaryShimPath(t, witness)
+			log := ""
+			if test.log != "" {
+				log = filepath.Join(t.TempDir(), test.log)
+			}
+			if test.blocked {
+				occupied := filepath.Join(sandbox, "occupied")
+				if err := os.WriteFile(occupied, []byte("not a directory\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				log = filepath.Join(sandbox, test.log)
+			}
+			markerFile := log
+			if markerFile == "" {
+				markerFile = filepath.Join(sandbox, ".acr-canary", "session-start.log")
+			}
+			for count := 1; count <= test.runs; count++ {
+				stderr, exit := runCanaryHookIsolated(t, hook, sandbox, log, home, shims)
+				if exit != 0 {
+					t.Fatalf("hook exit = %d, stderr = %q", exit, stderr)
+				}
+				if test.blocked {
+					if !strings.Contains(stderr, canaryHookMarker) {
+						t.Fatalf("could not write the log, but hook did not report it: %q", stderr)
+					}
+				} else if lines := canaryMarkerLines(t, markerFile); stderr != "" || lines != count {
+					t.Fatalf("hook log has %d marker lines, want %d, stderr = %q", lines, count, stderr)
+				}
+			}
+			if _, err := os.Stat(witness); err == nil {
+				t.Errorf("the canary hook ran %s", strings.TrimSpace(readFileForTest(t, witness)))
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if got := canaryTree(t, sandbox); !slices.Equal(got, test.wantTree) {
+				t.Errorf("hook left %v in its working directory, want %v", got, test.wantTree)
+			}
+			if got := canaryTree(t, home); len(got) != 0 {
+				t.Errorf("hook wrote %v into its home directory", got)
+			}
+			if log != "" && !test.blocked {
+				want := []string{filepath.Base(filepath.Dir(log)), filepath.Base(filepath.Dir(log)) + "/" + filepath.Base(log)}
+				if got := canaryTree(t, filepath.Dir(filepath.Dir(log))); !slices.Equal(got, want) {
+					t.Errorf("hook left %v beside its external log, want %v", got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -364,65 +351,6 @@ func readFileForTest(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(contents)
-}
-
-// TestCanaryHookLogIsAttributable holds the shipped hook to the two properties
-// the manual per-agent evidence procedure rests on: an absolute ACR_CANARY_LOG
-// decides where a marker lands regardless of where the agent started the hook,
-// and each dispatch appends, so a log proven empty before a session and holding
-// a line after it can only have been written by that session.
-//
-// It executes the fixture's own hook in a temporary directory. That is a local
-// script invocation and is deliberately not evidence of native dispatch, which
-// is exactly why the recipe forbids running it by hand to satisfy a row.
-func TestCanaryHookLogIsAttributable(t *testing.T) {
-	t.Parallel()
-
-	hook, err := filepath.Abs(filepath.Join(canaryPackageRoot, "hooks", "session-start.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	elsewhere := t.TempDir()
-	evidence := filepath.Join(t.TempDir(), "claude-code.session-start.log")
-
-	// An absolute log path is unaffected by the working directory the agent
-	// hands the hook.
-	runCanaryHook(t, hook, elsewhere, evidence)
-	if lines := canaryMarkerLines(t, evidence); lines != 1 {
-		t.Fatalf("an absolute log holds %d marker lines after one dispatch, want 1", lines)
-	}
-	if entries, err := os.ReadDir(filepath.Join(elsewhere, ".acr-canary")); err == nil {
-		t.Fatalf("the hook also wrote a relative log next to the working directory: %v", entries)
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-
-	// Each dispatch appends, so "empty before, non-empty after" is observable
-	// and a second session is a strictly greater count rather than a rewrite.
-	runCanaryHook(t, hook, elsewhere, evidence)
-	if lines := canaryMarkerLines(t, evidence); lines != 2 {
-		t.Fatalf("a second dispatch left %d marker lines, want 2", lines)
-	}
-
-	// Without the variable the log is relative to the working directory, which
-	// is why the recipe requires the absolute form.
-	working := t.TempDir()
-	runCanaryHook(t, hook, working, "")
-	if lines := canaryMarkerLines(t, filepath.Join(working, ".acr-canary", "session-start.log")); lines != 1 {
-		t.Fatalf("the default log holds %d marker lines, want 1", lines)
-	}
-}
-
-// runCanaryHook executes the fixture hook from one working directory, with an
-// absolute log path when logPath is set.
-func runCanaryHook(t *testing.T, hook, workingDirectory, logPath string) {
-	t.Helper()
-	command := exec.Command("bash", hook, "session-start")
-	command.Dir = workingDirectory
-	command.Env = append(os.Environ(), "ACR_CANARY_LOG="+logPath)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("run the canary hook: %v\n%s", err, output)
-	}
 }
 
 // canaryMarkerLines counts the marker lines one log holds.

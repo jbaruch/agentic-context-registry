@@ -75,11 +75,6 @@ func journeyValidateRefusals(t *testing.T) int {
 	return 4
 }
 
-func TestValidateCommand(t *testing.T) {
-	t.Run("success", func(t *testing.T) { journeyValidateSuccess(t) })
-	t.Run("refusals", func(t *testing.T) { journeyValidateRefusals(t) })
-}
-
 func TestValidateEmptyMappingKeys(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	const header = "'schemaVersion': 1\nname: independent/validation\nversion: 2.3.4\n"

@@ -108,7 +108,7 @@ func TestFleetCallerConvertsAndPublishesEndToEnd(t *testing.T) {
 
 	// The translated job's inputs drive the release script, as the workflow does.
 	shimDir := t.TempDir()
-	shim := "#!/bin/sh\nexec '" + os.Args[0] + "' '-test.run=^TestJourneyComposedSubprocessEntry$' -- \"$@\"\n"
+	shim := "#!/bin/sh\nexec '" + os.Args[0] + "' -- \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(shimDir, "acr"), []byte(shim), 0o755); err != nil {
 		t.Fatal(err)
 	}

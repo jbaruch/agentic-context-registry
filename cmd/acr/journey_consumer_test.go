@@ -225,6 +225,14 @@ func journeyInstallReconcile(t *testing.T) int {
 	project.run(0, "install", "--non-interactive")
 	project.assertUnchanged(settled, "a reconcile with no remote change")
 
+	// Reinstalling the same explicit pin with --lock-only needs no remote reads.
+	github.ResetRequests()
+	pinned := project.runSubprocess(0, "install", beta.source+"@"+beta.tag, "--lock-only", "--json")
+	if pinned.stderr != "" || journeyResult(t, pinned.stdout)["changed"] != false || len(github.Requests()) != 0 {
+		t.Fatalf("current pin: stdout=%q stderr=%q requests=%v", pinned.stdout, pinned.stderr, github.Requests())
+	}
+	project.assertUnchanged(settled, "an exact pin already locked")
+
 	// The publisher moves latest forward.
 	github.SeedRelease(alphaV2.fullName, alphaV2.tag, alphaV2.commit, alphaV2.archive)
 	github.ResetRequests()
@@ -255,7 +263,16 @@ func journeyInstallReconcile(t *testing.T) int {
 		alphaV2.body(t, "skills/advocate/references/guide.md"), 0o644)
 	assertProjectFile(t, project, nativeHookExecutable(".claude", beta.fullName, "session-start", "session-start.sh"),
 		beta.body(t, "hooks/session-start.sh"), 0o755)
-	return changed + 1
+	empty := newJourneyProject(t, nil)
+	before := empty.snapshot()
+	run := empty.runBinary(journeyBuiltBinary(t), 0, "install", "--dry-run", "--json")
+	result := journeyResult(t, run.stdout)
+	rows, isArray := result["dependencies"].([]any)
+	if _, changedIsBool := result["changed"].(bool); run.stderr != "" || !changedIsBool || !isArray || len(rows) != 0 {
+		t.Fatalf("empty reconcile: result=%#v stderr=%q", result, run.stderr)
+	}
+	empty.assertUnchanged(before, "empty reconcile preview")
+	return changed + 2
 }
 
 func journeyInstallRefusals(t *testing.T) int {
@@ -372,8 +389,9 @@ func journeyRealizeRefusals(t *testing.T) int {
 	project := newJourneyProject(t, nil)
 	before := project.snapshot()
 
-	uninitialized := project.run(1, "realize")
-	if !strings.Contains(uninitialized.stderr, "agent") {
+	uninitialized := project.run(1, "realize", "--json")
+	diagnostic := journeyError(t, uninitialized.stderr)
+	if uninitialized.stdout != "" || diagnostic["code"] != "realization_failed" || !strings.Contains(diagnostic["message"].(string), "no agent adapters selected") {
 		t.Fatalf("realize without a selection = %q, want adapter guidance", uninitialized.stderr)
 	}
 	unknown := project.run(1, "realize", "--agent", "emacs")
