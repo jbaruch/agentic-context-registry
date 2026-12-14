@@ -1,190 +1,98 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ACR — Agentic Context Registry</title>
-<meta name="description" content="Share versioned rules, skills and hooks across AI coding agents. See how one package update reaches Claude Code, Codex and Cursor.">
-<style>
-* { box-sizing: border-box }
-:root { --ink:#17231e; --paper:#f7f6ef; --lime:#c2fa71; --mono:ui-monospace,Menlo,Consolas,monospace }
-body { margin:0; background:var(--paper); color:var(--ink); font:17px/1.55 system-ui,sans-serif }
-main,header,footer { width:min(1180px,90%); margin:auto }
-header,nav,footer,.bar,.controls { display:flex; align-items:center; justify-content:space-between; gap:18px }
-header { padding:23px 0; border-bottom:1px solid #bcc5b9 }
-a { color:inherit; text-underline-offset:4px }
-nav a { text-decoration:none; font-size:15px; font-weight:600 }
-a:hover { text-decoration:underline }
-strong.logo { font:bold 26px var(--mono); letter-spacing:-1px }
-.logo b { display:inline-block; background:var(--ink); color:var(--lime); padding:5px 9px; border-radius:7px }
-.hero { display:grid; grid-template-columns: 0.94fr 1.06fr; align-items:center; gap:5%; padding:clamp(45px,7vw,108px) 0 }
-small,.label { font:600 12px/1.5 var(--mono); letter-spacing:.08em; text-transform:uppercase }
-.label { color:#43664b }
-h1,h2,h3,p { margin:0 }
-h1 { font-size:clamp(46px,5.1vw,73px); line-height:1.02; letter-spacing:-.05em; margin:22px 0 }
-em { color:#287047; font-style:normal }
-.intro p { max-width:44ch; color:#415248; font-size:19px }
-.cta { display:inline-block; background:var(--ink); color:white; font-weight:650; padding:14px 22px; margin-top:28px; border-radius:8px }
-.cta span { color:var(--lime); margin-left:18px }
-figure { margin:0; background:var(--ink); color:#fff; padding:clamp(16px,2.3vw,34px); border-radius:18px; box-shadow:0 12px 0 #d6e9c3 }
-.bar { color:#c1cebf; padding-bottom:18px }
-button { cursor:pointer; background:none; color:inherit; font:inherit; border:1px solid #738978; border-radius:6px; padding:8px 12px }
-button:hover { background:#35483e }
-.controls { gap:6px; font:13px var(--mono) }
-[hidden] { display:none }
-code { font-family:var(--mono) }
-.change { font: bold clamp(18px,2vw,26px) var(--mono); letter-spacing:-.05em }
-.change span { color:var(--lime) }
-table { width:100%; border-collapse:collapse; margin:24px 0 15px; table-layout:fixed }
-th,td { border-bottom:1px solid #41554a; padding:16px 0; font-size:15px }
-th { text-align:left; font-weight:600 }
-th:first-child { width:38% }
-thead th,td { text-align:center }
-tbody code { display:block; color:#c1cebf; font-size:12px; font-weight:400; overflow-wrap:anywhere }
-td { font:14px var(--mono); position:relative }
-td:last-child,thead th:last-child { background:#253c30; color:var(--lime) }
-td.stale { color:#ffb092 }
-td span { display:block; font-size:11px; margin-top:5px }
-.note { color:#c1cebf; font-size:13px; margin-bottom:20px }
-figcaption { font-size:15px; line-height:1.55 }
-figcaption code { color:var(--lime) }
-@keyframes distribute {
-  0% { opacity:0; transform:translateY(-10px) }
-  60% { background:#476742 }
-  100% { opacity:1; transform:translateY(0) }
-}
-@keyframes scan {
-  from { transform:scaleX(0) }
-  to { transform:scaleX(1) }
-}
-@media (prefers-reduced-motion:no-preference) {
-  .playing td { animation:distribute .65s both }
-  .playing td.stale { animation-delay:1s }
-  .playing td:last-child { animation-delay:2.8s }
-  .playing tr:nth-child(2) td:last-child { animation-delay:3.35s }
-  .playing tr:nth-child(3) td:last-child { animation-delay:3.9s }
-  .playing.paused td, .playing.paused .track { animation-play-state:paused }
-  .playing .track { animation:scan 4.55s linear both; transform-origin:left }
-}
-.track { height:2px; background:var(--lime); margin-top:22px }
-section { border-top:1px solid #bcc5b9; padding:52px 0 }
-h2 { font-size:clamp(32px,4vw,50px); letter-spacing:-.055em; line-height:1.1; margin-bottom:28px }
-.steps { display:grid; grid-template-columns:repeat(3,1fr); gap:34px }
-h3 { font-size:21px; letter-spacing:-.03em; margin:8px 0 }
-.steps p,footer { color:#435349 }
-pre { background:#e6ecdf; padding:18px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; border-radius:8px; user-select:all }
-footer { padding:25px 0; border-top:1px solid #bcc5b9; font-size:14px; flex-wrap:wrap }
-@media(max-width:960px) {
-  .hero,.steps { grid-template-columns:1fr; gap:36px }
-  .hero { max-width:660px; margin:auto }
-  h1 { font-size:clamp(44px,8.5vw,64px) }
-}
-@media(max-width:550px) {
-  figure { margin:0 -2vw; padding:16px 12px }
-  th,td { font-size:clamp(11px,3.2vw,14px) }
-  tbody code { font-size:10px }
-  th:first-child { width:34% }
-  .bar,nav { gap:9px }
-  .bar small { font-size:10px }
-  button { padding:9px }
-  pre { font-size:13px }
-}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080c19">
+  <title>Agentic Context Registry · A package manager for coding agents</title>
+  <meta name="description" content="Ship rules, skills, scripts and hooks together. See how ACR updates Claude Code, Codex and Cursor while preserving your local instructions.">
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<header>
-  <strong class="logo"><b>›_</b> acr</strong>
-  <nav><a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md">Docs</a>
-    <a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a></nav>
-</header>
-<main>
-  <div class="hero">
-    <div class="intro">
-      <div class="label">Agentic Context Registry · Pre-alpha</div>
-      <h1>You changed the test command. <em>Did all your agents get the memo?</em></h1>
-      <p>ACR is a package manager for AI coding instructions. Publish your team’s rules, skills and hooks once. Each project can install them in the files its agents already read.</p>
-      <a class="cta" href="#try">Try ACR <span>↓</span></a>
-    </div>
-    <figure>
-      <div class="bar">
-        <small>Example / test rule</small>
-        <div class="controls" hidden>
-          <button id="pause" type="button">Pause</button>
-          <button id="replay" type="button">Replay</button>
-        </div>
+  <main>
+  <div class="sky">
+    <header class="wrap">
+      <a class="brand" href="#home" aria-label="ACR home">
+        <svg width="38" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M2 26 20 16 38 26 20 36Z" fill="#877cff"/>
+          <path d="M2 19 20 9 38 19 20 29Z" fill="#7ea5ff"/>
+          <path d="M2 12 20 2 38 12 20 22Z" fill="#81f3d9"/>
+        </svg>acr
+      </a>
+      <nav><a href="#package">How it works</a><a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a></nav>
+    </header>
+    <div id="home" class="wrap">
+      <div class="pitch">
+        <div class="eyebrow">Agentic Context Registry</div>
+        <h1>Fix it once.<br>Ship it to <em>every agent.</em></h1>
+        <p>ACR is a package manager for coding agents. Your team can install a fix you made locally with one command.</p>
+        <ul>
+          <li><b>Ship the whole workflow.</b> Version a skill, its rules, helper scripts and hooks together.</li>
+          <li><b>Choose your agent.</b> Get native files and keep your project notes.</li>
+          <li><b>Control updates.</b> Pin a version, spot drift and roll back a bad release.</li>
+        </ul>
+        <div id="cta"><a href="#try">Try ACR ↓</a></div>
       </div>
-      <div class="change">npm test → <span>pnpm test</span></div>
-      <table aria-label="Test instructions after a manual edit versus a package update">
-        <thead><tr><th scope="col">Agent</th><th scope="col">Without ACR</th><th scope="col">With ACR</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Claude Code<code>CLAUDE.md</code></th>
-            <td>pnpm test<span>edited</span></td><td>pnpm test<span>✓ updated</span></td></tr>
-          <tr><th scope="row">Codex<code>AGENTS.md</code></th>
-            <td class="stale">npm test<span>stale</span></td><td>pnpm test<span>✓ updated</span></td></tr>
-          <tr><th scope="row">Cursor<code>.cursor/rules/*.mdc</code></th>
-            <td class="stale">npm test<span>stale</span></td><td>pnpm test<span>✓ updated</span></td></tr>
-        </tbody>
-      </table>
-      <p class="note">Your note in AGENTS.md stays put — “Use port 4200 locally.”</p>
-      <figcaption>Edit CLAUDE.md by hand and two agents still see the old command. Release the rule in your team package and run <code>acr update</code> in a project following <code>latest</code> to update all three.</figcaption>
-      <div class="track"></div>
-    </figure>
+      <div id="demo">
+        <h2>One rule, three files</h2>
+        <p>Without ACR, editing CLAUDE.md leaves AGENTS.md and Cursor’s rules unchanged. With ACR, release your shared rule and run <code>acr update</code> in a project following <code>latest</code>. All three get <code>pnpm test</code>. Your own notes stay in place.</p>
+      </div>
+    </div>
   </div>
-  <section>
-    <h2>What happens in your repo?</h2>
-    <div class="steps">
-      <div><small>01 / acr install</small><h3>Share the setup</h3><p>Commit <code>agents.yaml</code> with your choice of agents and packages. Teammates run <code>acr install</code> after cloning. Pin a version when you want everyone on the same release.</p></div>
-      <div><small>02 / acr check</small><h3>Spot local changes</h3><p>See whether files on disk match what ACR would generate from the lock. Run <code>acr realize</code> to apply the locked version again.</p></div>
-      <div><small>03 / acr uninstall</small><h3>Keep your own notes</h3><p>ACR removes the package’s files and marked blocks. The instructions you wrote around those blocks stay in place.</p></div>
+  <section id="package" class="wrap">
+    <div class="eyebrow">Inside a context plugin</div>
+    <h2>A docs ticket just triggered a code change.</h2>
+    <div class="case">
+      <div>
+        <blockquote>“The README still says npm test. Can you fix it?”</blockquote>
+        <p>The agent edits the test runner. You fix the skill on your laptop. Tomorrow a teammate hits the same bug with an older copy.</p>
+        <p>Release the fix with the checks it needs. Each project can pull them together with <code>acr update</code>.</p>
+        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/examples/complete/agent-plugin.yaml">See a complete manifest ↗</a>
+      </div>
+      <div id="story">
+        <dl>
+          <div><dt>Skill</dt><dd><b>Choose the right task.</b> Describe when to take the docs path. Include the style guide beside SKILL.md.</dd></div>
+          <div><dt>Rule</dt><dd><b>Keep policy in scope.</b> Apply your writing conventions to Markdown files with a path pattern.</dd></div>
+          <div><dt>Script</dt><dd><b>Make repeatable work predictable.</b> Read the test command from the project with a helper script.</dd></div>
+          <div><dt>Hook</dt><dd><b>Catch mistakes early.</b> Run a check before a tool edits source files during a docs-only task.</dd></div>
+        </dl>
+      </div>
     </div>
   </section>
-  <section id="try">
-    <h2>Try it in a fresh directory</h2>
-    <p>Install the CLI with Homebrew or follow the <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md">installation guide</a>.</p>
-    <pre><code>brew install jbaruch/agentic-context-registry/acr</code></pre>
-    <p>Install <a href="https://github.com/jbaruch/ffa-acr-dogfood/tree/v0.9.39">ACR’s sample package</a> for all three agents. It includes rules, skills and hooks. We’ll add a local note first so you can see what survives.</p>
-    <pre><code>mkdir acr-demo &amp;&amp; cd acr-demo &amp;&amp;
-  echo 'Use port 4200 locally.' &gt; AGENTS.md &amp;&amp;
-  acr install github:jbaruch/ffa-acr-dogfood@v0.9.39 \
-    --agent claude-code --agent codex --agent cursor \
-    --freshness none --non-interactive</code></pre>
-    <p>Look for the same “Advocate Boundaries” rule in three places. Your note is still at the top of <code>AGENTS.md</code>.</p>
-    <pre><code>grep -H 'Advocate Boundaries' CLAUDE.md AGENTS.md .cursor/rules/*.mdc
-acr check</code></pre>
-    <p>Remove the package and read your file again. Only your note remains in it.</p>
-    <pre><code>acr uninstall github:jbaruch/ffa-acr-dogfood
-cat AGENTS.md</code></pre>
+  <section class="wrap lifecycle">
+    <div class="eyebrow">From one laptop to the whole team</div>
+    <h2>Give instructions a release cycle.</h2>
+    <div class="steps">
+      <article><span>01 / Author</span><h3>Test the fix</h3>
+        <p>Run <code>acr lint</code> to catch malformed skills. Get feedback with <code>acr review --runner claude</code>. Replay the ticket yourself to check that the agent only changes the README.</p></article>
+      <article><span>02 / Publish</span><h3>Share a release</h3>
+        <p>Run <code>acr validate</code> before publishing a GitHub Release. Your team can use a private repo. No separate registry account required.</p></article>
+      <article><span>03 / Install</span><h3>Onboard in one command</h3>
+        <p>Commit <code>agents.yaml</code>. After cloning, teammates run <code>acr install</code> to set up the selected agents. ACR keeps handwritten notes outside its marked blocks.</p></article>
+      <article><span>04 / Maintain</span><h3>Control the rollout</h3>
+        <p>Pin a release or follow <code>latest</code>. Check for local drift with <code>acr check</code>. If a new release breaks your workflow, roll back with <code>--hold</code> and resume when a fix ships.</p></article>
+    </div>
+    <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Explore GitHub, npm, skills.sh and Tessl sources ↗</a>
   </section>
-</main>
-<footer>Agentic Context Registry <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Publish your own package ↗</a></footer>
-<script>
-const demo = document.querySelector('figure');
-const controls = demo.querySelector('.controls');
-const pause = document.querySelector('#pause');
-const motion = matchMedia('(prefers-reduced-motion: no-preference)');
-function play() {
-  demo.classList.remove('playing', 'paused');
-  controls.hidden = !motion.matches;
-  pause.hidden = false;
-  pause.textContent = 'Pause';
-  if (motion.matches) {
-    // Flush the previous animation before restarting it on replay.
-    void demo.offsetWidth;
-    demo.classList.add('playing');
-  }
-}
-pause.onclick = () => {
-  pause.textContent = demo.classList.toggle('paused') ? 'Resume' : 'Pause';
-};
-demo.querySelector('.track').onanimationend = () => { pause.hidden = true; };
-document.querySelector('#replay').onclick = play;
-motion.addEventListener('change', play);
-new IntersectionObserver(([entry], observer) => {
-  if (entry.isIntersecting) {
-    observer.disconnect();
-    play();
-  }
-}, {threshold: 0.5}).observe(demo);
-</script>
+  <section id="try" class="wrap">
+    <div class="eyebrow">Try ACR · Pre-alpha</div>
+    <h2>Install the skill behind this page.</h2>
+    <p>This site uses <a href="https://github.com/bilalgursen/liquid-glass">Liquid Glass UI</a>. Give three agents its design skill and reference files in a fresh directory. The skill teaches agents how to use the components. Your app installs the UI separately.</p>
+    <h3>Get the CLI</h3>
+    <pre><code>brew install jbaruch/agentic-context-registry/acr</code></pre>
+    <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md">Other installation methods ↗</a>
+    <h3>Install the skill and check the files</h3>
+    <pre><code>mkdir acr-demo &amp;&amp; cd acr-demo &amp;&amp;
+  acr install 'skills-sh:bilalgursen/liquid-glass#liquid-glass@ce60ac1563d41a28db965233eeb793e6608b7774' \
+    --agent claude-code --agent codex --agent cursor \
+    --freshness none --non-interactive &amp;&amp;
+  acr check</code></pre>
+    <p>Look for <code>SKILL.md</code> under <code>.claude/skills/</code>, <code>.codex/skills/</code> and <code>.cursor/skills/</code>. The lock records the commit and content hash.</p>
+    <h3>Remove it again</h3>
+    <pre><code>acr uninstall 'skills-sh:bilalgursen/liquid-glass#liquid-glass'</code></pre>
+  </section>
+  </main>
+  <footer class="wrap">Agentic Context Registry <a href="./liquid-glass-license.txt">Liquid Glass UI · MIT</a></footer>
+  <script type="module" src="./main.jsx"></script>
 </body>
 </html>
