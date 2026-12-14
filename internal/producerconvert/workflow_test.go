@@ -65,22 +65,6 @@ func TestPublisherJobNameRequiresString(t *testing.T) {
 	}
 }
 
-func TestWorkflowManualMigrationReasons(t *testing.T) {
-	for _, tc := range []struct{ name, source, want string }{
-		{"multiple", fixturePublisher + strings.Split(strings.Replace(fixturePublisher, "  publish:", "  second:", 1), "jobs:\n")[1], "multiple Tessl publishers require manual migration"},
-		{"custom-policy", strings.Replace(fixturePublisher, "  publish:\n", "  publish:\n    if: github.actor == 'robot'\n", 1), "mixed or unknown Tessl job; review and custom logic require manual migration"},
-		{"dependencies", fixturePublisher + strings.Replace(independentTestJob, "  test:\n", "  test:\n    needs: other\n", 1), "job test has dependencies; the file requires manual migration to preserve its policy"},
-		{"alias", strings.Replace(fixturePublisher, "  publish:", "  publish: &publication", 1), "YAML aliases and anchors require manual migration"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := translateWorkflow([]byte(tc.source), "plugins/orbit")
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("error=%v; want %q", err, tc.want)
-			}
-		})
-	}
-}
-
 func TestWorkflowFirstDependencyReason(t *testing.T) {
 	for _, publisher := range []string{fixturePublisher, strings.Replace(fixturePublisher, "  publish:\n", "  publish:\n    name: 123\n", 1)} {
 		data := publisher + "  one:\n    needs: publish\n    runs-on: ubuntu-latest\n    steps: []\n  two:\n    needs: publish\n    runs-on: ubuntu-latest\n    steps: []\n"

@@ -1,8 +1,6 @@
 package tesslplugin
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -131,48 +129,6 @@ func alphaPlugin(hooks bool) map[string]any {
 		}
 	}
 	return value
-}
-
-func hashTree(t *testing.T, root string) map[string]string {
-	t.Helper()
-	result := map[string]string{}
-	err := filepath.WalkDir(root, func(filename string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(root, filename)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(filename)
-			if err != nil {
-				return err
-			}
-			result[rel] = "link→" + filepath.ToSlash(target)
-			return nil
-		}
-		if entry.IsDir() {
-			result[rel] = "dir"
-			return nil
-		}
-		content, err := os.ReadFile(filename)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(content)
-		result[rel] = hex.EncodeToString(sum[:])
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return result
 }
 
 func chmodTree(t *testing.T, root string, dirMode, fileMode os.FileMode) {

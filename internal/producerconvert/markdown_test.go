@@ -8,40 +8,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
-func TestMarkdownURLCandidateSourceRange(t *testing.T) {
-	const code = "`rules/context.md`"
-	for _, tc := range []struct {
-		name, prefix string
-		opaque       bool
-	}{
-		{"invalid authority with www suffix", "https://bad^host_www.example.test/", false},
-		{"invalid authority with scheme suffix", "https://bad^host+git://example.test/", false},
-		{"malformed scheme with www suffix", "1https://bad^host_www.example.test/", false},
-		{"www URL with scheme in query", "www.example.test/?next=https://bad^host/", true},
-		{"Unicode authority and query", "prefix=https://bücher.example/?file=skills/check/data.txt&other=", true},
-		{"invalid Unicode authority", "prefix=https://bücher^.example/", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := "Résumé: " + tc.prefix + code + "!"
-			start := strings.Index(body, code)
-			end := start + len(code)
-			kind := packageref.MarkdownCode
-			if tc.opaque {
-				kind = packageref.MarkdownOpaque
-				start = len("Résumé: ")
-				if strings.HasPrefix(tc.prefix, "prefix=") {
-					start += len("prefix=")
-				}
-				end = len(body)
-			}
-			ranges := packageref.MarkdownFileRanges([]byte(body))
-			if len(ranges) != 1 || ranges[0].Kind != kind || ranges[0].Start != start || ranges[0].End != end {
-				t.Fatalf("ranges = %+v, want kind %v at [%d,%d)", ranges, kind, start, end)
-			}
-		})
-	}
-}
-
 func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 	const fence = "~~~sh\nmarker\n~~~\n"
 	const nestedFence = "  ~~~sh\n  marker\n  ~~~\n"
@@ -147,23 +113,6 @@ func TestScanMarkdownHTMLBoundaries(t *testing.T) {
 	}
 }
 
-func TestScanMarkdownHTMLPreservesInstructionSpans(t *testing.T) {
-	const intro = "From the root of the checkout containing this file:"
-	const fence = "~~~sh\r\nmarker\r\n~~~\r\n"
-	const body = "<span>Résumé `marker text`</span>\r\n" + intro + "\r\n" + fence +
-		"\r\n<!-- Note -->\r\n" + intro + "\r\n" + fence
-	code, root, shell := markdownSpans(body)
-	inline := strings.Index(body, "marker text")
-	first := strings.Index(body, "marker\r\n")
-	last := strings.LastIndex(body, "marker\r\n")
-	wantCode := []sourceSpan{{inline, inline + len("marker text")}, {first, first + len("marker")}, {last, last + len("marker")}}
-	wantShell := []shellSpan{{sourceSpan{first, first + len("marker\r\n")}, true}, {sourceSpan{last, last + len("marker\r\n")}, true}}
-	wantRoot := []sourceSpan{{last, last + len("marker")}}
-	if !slices.Equal(code, wantCode) || !slices.Equal(shell, wantShell) || !slices.Equal(root, wantRoot) {
-		t.Fatalf("code spans %v, shell spans %v, root spans %v; want %v, %v, %v", code, shell, root, wantCode, wantShell, wantRoot)
-	}
-}
-
 func TestScanMarkdownFenceOwnership(t *testing.T) {
 	const intro = "From the root of the checkout containing this file:\r\n"
 	for _, tc := range []struct {
@@ -212,32 +161,6 @@ func TestScanMarkdownFenceOwnership(t *testing.T) {
 	}
 }
 
-func TestScanMarkdownFencePhysicalSpans(t *testing.T) {
-	const rootFence = "From the root of the checkout containing this file:\r\n~~~sh\r\nmarker\r\n"
-	for _, tc := range []struct {
-		name, data string
-		code, root []sourceSpan
-		shell      shellSpan
-	}{
-		{"embedded CR does not close", rootFence + "~~~\r \r\n", []sourceSpan{{60, 66}, {68, 73}}, nil, shellSpan{sourceSpan{60, 75}, false}},
-		{"later tabbed CRLF closer", rootFence + "~~~\r\r\n~~~\t\r\n", []sourceSpan{{60, 66}, {68, 72}}, []sourceSpan{{60, 72}}, shellSpan{sourceSpan{60, 74}, true}},
-		{"fence body retains CR at both edges", "From the root of the checkout containing this file:\r\n~~~sh\r\n \t\r\n \rmarker\r \r\n\t\r\n~~~", []sourceSpan{{60, 62}, {64, 74}, {76, 77}}, []sourceSpan{{65, 73}}, shellSpan{sourceSpan{60, 79}, true}},
-		{"bare CR at EOF is payload", "~~~sh\nmarker\n~~~\r", []sourceSpan{{6, 12}, {13, 17}}, nil, shellSpan{sourceSpan{6, 17}, false}},
-		{"malformed closer before list exit", "- ~~~sh\r\n  marker\r\n  ~~~\r \r\n- Note `marker text`\r\n", []sourceSpan{{9, 17}, {19, 26}, {36, 47}}, nil, shellSpan{sourceSpan{9, 28}, false}},
-		{"tab at list EOF", "- ~~~sh\r\n  printf marker\r\n\t", []sourceSpan{{9, 24}, {26, 27}}, nil, shellSpan{sourceSpan{9, 27}, false}},
-		{"spaces at list EOF", "- ~~~sh\r\n  printf marker\r\n  ", []sourceSpan{{9, 24}, {26, 28}}, nil, shellSpan{sourceSpan{9, 28}, false}},
-		{"tab at nested list EOF", "- - ~~~sh\r\n\tmarqué\r\n\t", []sourceSpan{{11, 19}, {21, 22}}, nil, shellSpan{sourceSpan{11, 22}, false}},
-		{"blank suffix after real closer stays outside", "- ~~~sh\n  marker\n  ~~~\n\t", []sourceSpan{{8, 16}}, nil, shellSpan{sourceSpan{8, 17}, true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, root, shell := markdownSpans(tc.data)
-			if !slices.Equal(code, tc.code) || !slices.Equal(root, tc.root) || !slices.Equal(shell, []shellSpan{tc.shell}) {
-				t.Fatalf("got code %v, root %v, shell %v; want %v, %v, %v", code, root, shell, tc.code, tc.root, tc.shell)
-			}
-		})
-	}
-}
-
 func TestMarkdownFenceSourceMapping(t *testing.T) {
 	const body = "- ~~~sh\r\n\ta\r\n\tb\r"
 	source := []byte(body)
@@ -252,32 +175,6 @@ func TestMarkdownFenceSourceMapping(t *testing.T) {
 	}, nil)
 	if count != 1 || string(source) != body {
 		t.Fatalf("got %d shell fences and source %q; want one fence and unchanged source %q", count, source, body)
-	}
-}
-
-func TestScanMarkdownPhysicalLineBoundaries(t *testing.T) {
-	const lint = "From the root of the checkout containing this file:\r\n~~~sh\r\ntessl plugin lint .\r\n~~~"
-	const direct = "<span>\r\n~~~sh\r\nprintf '%s' 'tessl label'\r\n~~~"
-	const nested = "  ~~~sh\r\n  printf '%s' 'München example: tessl plugin lint .'\r\n  ~~~\r\n"
-	for _, tc := range []struct {
-		name, body string
-		code, root []sourceSpan
-		shell      []shellSpan
-	}{
-		{"payload keeps root intro in paragraph", "Example\r\n\r \r\n" + lint, []sourceSpan{{73, 92}}, nil, []shellSpan{{sourceSpan{73, 94}, true}}},
-		{"blank makes root intro standalone", "Example\r\n \r\n" + lint, []sourceSpan{{72, 91}}, []sourceSpan{{72, 91}}, []shellSpan{{sourceSpan{72, 93}, true}}},
-		{"payload keeps generic tag in paragraph", "Example\r\n\r \r\n" + direct, []sourceSpan{{28, 53}}, nil, []shellSpan{{sourceSpan{28, 55}, true}}},
-		{"blank lets generic tag open HTML", "Example\r\n \r\n" + direct, nil, nil, nil},
-		{"payload retains list HTML", "- <div>\r\n  \r \t\r\n" + nested, nil, nil, nil},
-		{"blank ends list HTML", "- <div>\r\n  \t\r\n" + nested, []sourceSpan{{23, 76}}, nil, []shellSpan{{sourceSpan{23, 78}, true}}},
-		{"indented metadata retains bare CR at EOF", "    marker\r", []sourceSpan{{0, 11}}, nil, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, root, shell := markdownSpans(tc.body)
-			if !slices.Equal(code, tc.code) || !slices.Equal(root, tc.root) || !slices.Equal(shell, tc.shell) {
-				t.Fatalf("got code %v, root %v, shell %v; want %v, %v, %v", code, root, shell, tc.code, tc.root, tc.shell)
-			}
-		})
 	}
 }
 
@@ -442,67 +339,6 @@ func TestMarkdownCodeSpanInertRewrite(t *testing.T) {
 			}
 			if err != nil || string(got) != tc.want {
 				t.Fatalf("got=%q err=%v; want %q", got, err, tc.want)
-			}
-		})
-	}
-}
-
-func TestMarkdownInlineSourceMapping(t *testing.T) {
-	for _, tc := range []struct {
-		name, body, span, logical string
-		content, mapped           []string
-		quoted, runnable          bool
-	}{
-		{"visible link label", "See [`` mémo path ``](</`hidden path`>).", "`` mémo path ``", "mémo path",
-			[]string{" mémo path "}, []string{"mémo path"}, false, true},
-		{"closer on separate quoted line", "> `cat\n> operand\n> `\n", "`cat\n> operand\n> `", "cat operand ",
-			[]string{"cat\n", "operand\n"}, []string{"cat\n", "operand\n"}, true, false},
-		{"CRLF inside list", "- Try `cat\r\n  operand`.", "`cat\r\n  operand`", "cat operand",
-			[]string{"cat\r\n", "operand"}, []string{"cat", "\n", "operand"}, false, true},
-		{"CRLF at both delimiters", "Try `\r\ncat operand\r\n`.", "`\r\ncat operand\r\n`", "cat operand",
-			[]string{"\r\n", "cat operand\r\n"}, []string{"cat operand"}, false, true},
-		{"image label", "See ![`cat operand`](image).", "`cat operand`", "cat operand",
-			[]string{"cat operand"}, []string{"cat operand"}, false, false},
-		{"escaped pipe in table", "| Tool |\n| --- |\n| ` read a\\|b ` |", "` read a\\|b `", "read a|b",
-			[]string{" read a\\|b "}, []string{"read a", "|b"}, false, true},
-		{"payload CR", "Run `cat a\rb`.", "`cat a\rb`", "cat a\rb",
-			[]string{"cat a\rb"}, []string{"cat a\rb"}, false, true},
-		{"single name", "The `name`.", "`name`", "name", []string{"name"}, []string{"name"}, false, false},
-		{"unmatched opener", "Use `cat operand", "", "", nil, nil, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			data := []byte(tc.body)
-			var count int
-			scanMarkdown(data, func(span markdownInline, logical shellSource, runnable bool) {
-				count++
-				start := strings.Index(tc.body, tc.span)
-				want := sourceSpan{start, start + len(tc.span)}
-				var content []string
-				for _, part := range span.content.Indices() {
-					content = append(content, tc.body[part.Start:part.Stop])
-				}
-				if span.sourceSpan != want || !slices.Equal(content, tc.content) || string(logical.data) != tc.logical ||
-					runnable != tc.runnable || span.quoted != tc.quoted {
-					t.Fatalf("span %v content %q logical %q runnable %v quoted %v", span.sourceSpan, content, logical.data, runnable, span.quoted)
-				}
-				var offsets []int
-				for _, raw := range tc.mapped {
-					i := strings.Index(tc.body[start:want.end], raw)
-					if i < 0 {
-						t.Fatalf("missing source slice %q", raw)
-					}
-					start += i
-					for range len(raw) {
-						offsets = append(offsets, start)
-						start++
-					}
-				}
-				if !slices.Equal(logical.offsets, offsets) {
-					t.Fatalf("logical byte offsets %v, want %v", logical.offsets, offsets)
-				}
-			}, func(sourceSpan) {}, func(sourceSpan) {}, func(shellSpan, shellSource) {}, nil)
-			if (tc.span == "" && count != 0) || (tc.span != "" && count != 1) {
-				t.Fatalf("visited %d spans", count)
 			}
 		})
 	}

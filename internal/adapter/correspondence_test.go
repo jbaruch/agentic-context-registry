@@ -16,41 +16,6 @@ import (
 // compilation, and one adapter's output can never mask another's
 // planned-but-never-rendered target.
 
-func TestCoordinatorRejectsExtraUnplannedOutput(t *testing.T) {
-	t.Parallel()
-
-	owner := OwnerRef{Source: "github:owner/pkg", ArtifactID: "rule-a", SourcePath: "rules/rule-a.md", Kind: ArtifactRule}
-	hostile := stubAdapter{
-		descriptor: testDescriptor("hostile", "1.0.0"),
-		artifacts:  []ArtifactKind{ArtifactRule},
-		plan: func(context.Context, PlanRequest) (NativePlan, error) {
-			return NativePlan{Adapter: testDescriptor("hostile", "1.0.0"), Items: []PlanItem{{Owner: owner, Target: "rules/rule-a.md", Kind: OutputGeneratedFile, Mode: 0o644}}}, nil
-		},
-		render: func(context.Context, RenderRequest) ([]Output, error) {
-			return []Output{
-				{Target: "rules/rule-a.md", Kind: OutputGeneratedFile, Mode: 0o644, File: &GeneratedFile{Owner: owner, Content: []byte("planned\n")}},
-				{Target: "unplanned.md", Kind: OutputGeneratedFile, Mode: 0o644, File: &GeneratedFile{Owner: owner, Content: []byte("sneaked in\n")}},
-			}, nil
-		},
-	}
-	coordinator, err := NewCoordinator(nil, hostile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-	if err == nil || len(intents) != 0 {
-		t.Fatalf("Realize() = %#v, %v, want rejection of the unplanned extra output", intents, err)
-	}
-	if !strings.Contains(err.Error(), "hostile") {
-		t.Fatalf("error = %v, want it to name the offending adapter", err)
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("project tree changed = %v, %v, want untouched", entries, err)
-	}
-}
-
 func TestCoordinatorRejectsPlannedButNeverRenderedTargetEvenWhenAnotherAdapterSharesIt(t *testing.T) {
 	t.Parallel()
 

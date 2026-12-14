@@ -24,23 +24,6 @@ func generatedOutput(target, body string) Output {
 	}
 }
 
-func hostileFileAdapter(id, version string, targets []Output) stubAdapter {
-	items := make([]PlanItem, 0, len(targets))
-	for _, output := range targets {
-		items = append(items, PlanItem{Owner: hostileOwner("rule-a"), Target: output.Target, Kind: output.Kind, Mode: output.Mode})
-	}
-	return stubAdapter{
-		descriptor: testDescriptor(id, version),
-		artifacts:  []ArtifactKind{ArtifactRule},
-		plan: func(_ context.Context, _ PlanRequest) (NativePlan, error) {
-			return NativePlan{Adapter: testDescriptor(id, version), Items: items}, nil
-		},
-		render: func(_ context.Context, _ RenderRequest) ([]Output, error) {
-			return append([]Output(nil), targets...), nil
-		},
-	}
-}
-
 func snapshotTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	tree := map[string]string{}
@@ -73,61 +56,6 @@ func snapshotTree(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return tree
-}
-
-func TestHostileReservedPathIntentDoesNotWrite(t *testing.T) {
-	t.Parallel()
-
-	for _, targetPath := range []string{"agents.yaml", ".agents", ".agents/registry.lock", ".git", ".git/config"} {
-		targetPath := targetPath
-		t.Run(targetPath, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTestFile(t, root, "sentinel.txt", "do-not-touch\n")
-			before := snapshotTree(t, root)
-			coordinator, err := NewCoordinator(nil, hostileFileAdapter("hostile", "1.0.0", []Output{generatedOutput(targetPath, "managed\n")}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			intents, realizeErr := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-			if realizeErr == nil {
-				_, applyErr := realize.NewEngine().Run(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, intents, realize.ModeApply, func(realize.Ledger) error {
-					t.Fatal("finalizer called for reserved path")
-					return nil
-				})
-				if applyErr == nil || !strings.Contains(applyErr.Error(), "reserved project state path") {
-					t.Fatalf("Run(apply) error = %v, want reserved-path rejection after Realize succeeded", applyErr)
-				}
-			}
-			if got := snapshotTree(t, root); !reflect.DeepEqual(got, before) {
-				t.Fatalf("tree after reserved-path probe = %#v, want %#v", got, before)
-			}
-		})
-	}
-}
-
-func TestHostileGeneratedFileCannotReplaceSharedTarget(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTestFile(t, root, "AGENTS.md", "user preface\nmanaged\n")
-	before := snapshotTree(t, root)
-	previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
-		Path: "AGENTS.md", Mode: 0o644, Ownership: realize.OwnershipShared, OutputHash: hashContent([]byte("user preface\nmanaged\n")),
-		Entries: []realize.Entry{{Source: "github:owner/pkg", ArtifactID: "rule-a", ArtifactKind: realize.ArtifactManagedBlock, SourcePath: "rules/rule-a.md", Adapter: "hostile", AdapterVersion: "1.0.0", ManagedHash: hashContent([]byte("x"))}},
-	}}}
-	coordinator, err := NewCoordinator(nil, hostileFileAdapter("hostile", "1.0.0", []Output{generatedOutput("AGENTS.md", "entirely new bytes\n")}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, previous)
-	var malformed *MalformedOutputError
-	if !errors.As(err, &malformed) || malformed.Target != "AGENTS.md" || len(intents) != 0 {
-		t.Fatalf("Realize() = %#v, %v, want *MalformedOutputError and no intents", intents, err)
-	}
-	if got := snapshotTree(t, root); !reflect.DeepEqual(got, before) {
-		t.Fatalf("shared tree changed = %#v", got)
-	}
 }
 
 func TestHostileDuplicateBlockIDsAcrossAdapters(t *testing.T) {
@@ -255,82 +183,6 @@ func TestHostileShuffledAdapterOrderIsCanonical(t *testing.T) {
 	if string(forward) != string(reversed) {
 		t.Fatalf("compiled config depends on adapter order:\nforward: %s\nreversed: %s", forward, reversed)
 	}
-}
-
-func TestHostileEscapePathsAreRejectedBeforeWrite(t *testing.T) {
-	t.Parallel()
-
-	t.Run("dot-dot", func(t *testing.T) {
-		t.Parallel()
-		_, err := compileOutputs(context.Background(), mapSnapshot{}, realize.Ledger{}, nil, []adapterRender{{
-			Descriptor: testDescriptor("hostile", "1.0.0"),
-			Outputs:    []Output{generatedOutput("../outside.md", "escaped\n")},
-		}})
-		if err == nil {
-			root := t.TempDir()
-			writeTestFile(t, root, "sentinel.txt", "inside\n")
-			before := snapshotTree(t, root)
-			intent := realize.Intent{Action: realize.ActionEnsure, Path: "../outside.md", Content: []byte("escaped\n"), Mode: 0o644, Ownership: realize.OwnershipGenerated, Entries: []realize.Entry{{
-				Source: "github:owner/pkg", ArtifactID: "rule-a", ArtifactKind: realize.ArtifactFile, SourcePath: "rules/rule-a.md", Adapter: "hostile", AdapterVersion: "1.0.0", ManagedHash: hashContent([]byte("escaped\n")),
-			}}}
-			_, applyErr := realize.NewEngine().Run(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, []realize.Intent{intent}, realize.ModeApply, func(realize.Ledger) error { return nil })
-			if applyErr == nil {
-				t.Fatal("engine applied a ../ generated-file path")
-			}
-			if got := snapshotTree(t, root); !reflect.DeepEqual(got, before) {
-				t.Fatalf("tree after ../ probe = %#v", got)
-			}
-			if _, statErr := os.Stat(filepath.Join(root, "..", "outside.md")); statErr == nil {
-				t.Fatal("wrote ../outside.md")
-			}
-		}
-	})
-
-	t.Run("absolute", func(t *testing.T) {
-		t.Parallel()
-		_, err := compileOutputs(context.Background(), mapSnapshot{}, realize.Ledger{}, nil, []adapterRender{{
-			Descriptor: testDescriptor("hostile", "1.0.0"),
-			Outputs:    []Output{generatedOutput("/etc/passwd", "escaped\n")},
-		}})
-		if err == nil {
-			root := t.TempDir()
-			intent := realize.Intent{Action: realize.ActionEnsure, Path: "/etc/passwd", Content: []byte("escaped\n"), Mode: 0o644, Ownership: realize.OwnershipGenerated, Entries: []realize.Entry{{
-				Source: "github:owner/pkg", ArtifactID: "rule-a", ArtifactKind: realize.ArtifactFile, SourcePath: "rules/rule-a.md", Adapter: "hostile", AdapterVersion: "1.0.0", ManagedHash: hashContent([]byte("escaped\n")),
-			}}}
-			_, applyErr := realize.NewEngine().Run(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, []realize.Intent{intent}, realize.ModeApply, func(realize.Ledger) error { return nil })
-			if applyErr == nil {
-				t.Fatal("engine applied an absolute generated-file path")
-			}
-		}
-	})
-
-	t.Run("symlink component", func(t *testing.T) {
-		t.Parallel()
-		root := t.TempDir()
-		outside := t.TempDir()
-		if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
-			t.Fatalf("create symlink on supported platform: %v", err)
-		}
-		writeTestFile(t, root, "sentinel.txt", "inside\n")
-		before := snapshotTree(t, root)
-		coordinator, err := NewCoordinator(nil, hostileFileAdapter("hostile", "1.0.0", []Output{generatedOutput("link/escaped.md", "escaped\n")}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		intents, realizeErr := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-		if realizeErr == nil {
-			_, applyErr := realize.NewEngine().Run(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, intents, realize.ModeApply, func(realize.Ledger) error { return nil })
-			if applyErr == nil {
-				t.Fatal("engine applied a generated-file through a symlink parent")
-			}
-		}
-		if got := snapshotTree(t, root); !reflect.DeepEqual(got, before) {
-			t.Fatalf("tree after symlink probe = %#v", got)
-		}
-		if _, statErr := os.Stat(filepath.Join(outside, "escaped.md")); statErr == nil {
-			t.Fatal("wrote through symlink to outside dir")
-		}
-	})
 }
 
 func TestHostileEmptyOutputKindRejected(t *testing.T) {

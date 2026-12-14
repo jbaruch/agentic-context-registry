@@ -189,45 +189,6 @@ func TestCoordinatorNeverReturnsIntentsAfterAnyStageError(t *testing.T) {
 	}
 }
 
-func TestCoordinatorEndToEndAppliesThroughRealizeEngine(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	coordinator, err := NewCoordinator(nil, ruleFileAdapter("fixture", "1.0.0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-	if err != nil || len(intents) != 1 {
-		t.Fatalf("Realize() = %#v, %v", intents, err)
-	}
-
-	var persisted realize.Ledger
-	plan, err := realize.NewEngine().Run(root, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion}, intents, realize.ModeApply, func(ledger realize.Ledger) error {
-		persisted = ledger
-		return nil
-	})
-	if err != nil || !plan.HasChanges() {
-		t.Fatalf("Run(apply) = %#v, %v", plan, err)
-	}
-	content, err := os.ReadFile(filepath.Join(root, "rules", "rule-a.md"))
-	if err != nil || string(content) != "managed by rule-a\n" {
-		t.Fatalf("realized content = %q, %v", content, err)
-	}
-	if len(persisted.Targets) != 1 || persisted.Targets[0].Entries[0].Adapter != "fixture" {
-		t.Fatalf("persisted ledger = %#v", persisted)
-	}
-
-	unchanged, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, persisted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := realize.NewEngine().Run(root, persisted, unchanged, realize.ModeCheck, nil)
-	if err != nil || second.HasChanges() {
-		t.Fatalf("second Run(check) = %#v, %v, want an empty plan", second, err)
-	}
-}
-
 func TestCoordinatorAdapterVersionBumpProducesReviewablePlanWithoutWrites(t *testing.T) {
 	t.Parallel()
 

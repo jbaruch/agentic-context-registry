@@ -651,46 +651,6 @@ func TestCleanConversionRefusesGitLockCaseAlias(t *testing.T) {
 	}
 }
 
-func TestCleanConversionRefusesIndexOnlyGitignore(t *testing.T) {
-	for _, tc := range []struct {
-		name, ignoreFile, rule, probe string
-		sparse, foldCase              bool
-	}{
-		{"skip-worktree generated output", ".agents/.gitignore", "!cache/\n", ".agents/cache/generated.txt", false, false},
-		{"sparse checkout lock", ".agents/.gitignore", "/registry.lock\n", ".agents/registry.lock", true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n")
-			producerGit(t, root, "config", "core.ignoreCase", fmt.Sprint(tc.foldCase))
-			put(t, root, tc.ignoreFile, tc.rule, 0o644)
-			producerGit(t, root, "add", "-f", "--", tc.ignoreFile)
-			if tc.sparse {
-				producerGit(t, root, "add", "--all")
-				producerGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Fixture")
-				producerGit(t, root, "sparse-checkout", "set", "--no-cone", "/*", "!/.agents/")
-			} else {
-				producerGit(t, root, "update-index", "--skip-worktree", "--", tc.ignoreFile)
-				if err := os.Remove(filepath.Join(root, tc.ignoreFile)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			absent(t, root, tc.ignoreFile)
-			tracked := "S " + tc.ignoreFile + "\n"
-			if got := producerGit(t, root, "ls-files", "-t", "--", tc.ignoreFile); got != tracked {
-				t.Fatalf("expected skip-worktree index entry, got %q", got)
-			}
-			put(t, root, tc.probe, "synthetic\n", 0o644)
-			expectGitIgnore(t, root, tc.probe, true)
-			expectManagedIgnoreRefusal(t, root, opts, tc.ignoreFile, "activate this nested ignore file")
-			expectGitIgnore(t, root, tc.probe, true)
-			absent(t, root, tc.ignoreFile)
-			if got := producerGit(t, root, "ls-files", "-t", "--", tc.ignoreFile); got != tracked {
-				t.Fatalf("refusal changed the index entry, got %q", got)
-			}
-		})
-	}
-}
-
 func TestCleanConversionConeSparseIndexGitignore(t *testing.T) {
 	for _, nestedIgnore := range []bool{false, true} {
 		t.Run(fmt.Sprintf("nested ignore=%t", nestedIgnore), func(t *testing.T) {

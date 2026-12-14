@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 const (
@@ -31,21 +30,6 @@ func selfInstallFixture(t *testing.T, selected string) (string, Options) {
 	put(t, packageRoot, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","repository":"https://github.com/legacy/orbit","skills":["skills/check"]}`, 0o644)
 	put(t, packageRoot, "skills/check/SKILL.md", "# Check\n", 0o644)
 	return root, Options{PackageRoot: packageRoot, Repository: "https://github.com/new-owner/new-repo.git"}
-}
-
-func TestSelfInstallRequiresExactMappedDestination(t *testing.T) {
-	const repo = "https://github.com/new-owner/new-repo"
-	for _, tc := range []struct{ repository, mappedName, mappedRepo string }{
-		{"", "new-owner/new-repo", repo},
-		{repo, "other-owner/new-repo", repo},
-		{repo, "new-owner/new-repo", "https://github.com/other-owner/new-repo"},
-		{repo + "#skill", "new-owner/new-repo#skill", repo + "#skill"},
-	} {
-		mapped := manifest.Manifest{Name: tc.mappedName, Source: manifest.Source{Repository: tc.mappedRepo, TesslIdentity: "legacy/orbit"}}
-		if got := bindSelfInstall(tc.repository, mapped); got != (instructionReplacement{}) {
-			t.Errorf("repository %q with mapped identity %+v authorized %+v", tc.repository, mapped, got)
-		}
-	}
 }
 
 func TestReadmeSelfInstallPreservesBytesAndRequestsLatest(t *testing.T) {

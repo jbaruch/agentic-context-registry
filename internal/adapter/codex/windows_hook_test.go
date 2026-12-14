@@ -21,72 +21,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func TestWindowsPowerShellHookFixture(t *testing.T) {
-	fixture := filepath.Join("testdata", "windows-hook")
-	pkg, err := manifest.Load(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pkg.SchemaVersion != 2 || !slices.Equal(pkg.OS, []string{"windows"}) || len(pkg.Artifacts.Hooks) != 1 {
-		t.Fatalf("unexpected Windows fixture manifest: %+v", pkg)
-	}
-	hook := pkg.Artifacts.Hooks[0]
-	if hook.Event != manifest.HookPreToolUse || filepath.Ext(hook.Path) != ".ps1" ||
-		!slices.Equal(hook.Args, []string{"two words", "~/literal", "#literal", "$env:TEMP"}) {
-		t.Fatalf("unexpected Windows fixture hook: %+v", hook)
-	}
-	if runtime.GOOS != "windows" {
-		t.Log("fixture manifest validated")
-		t.Skip("direct PowerShell control requires native Windows")
-	}
-	script, err := os.ReadFile(filepath.Join(fixture, hook.Path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	project := filepath.Join(t.TempDir(), "project with spaces")
-	target := filepath.Join(project, filepath.FromSlash(hook.Path))
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, script, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "agents.yaml"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// This is the direct interpreter control, not a Codex or ACR launch.
-	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	for _, test := range []struct {
-		input, output string
-		code          int
-	}{
-		{"allow-fixture", "{}", 0},
-		{"deny-fixture", "windows fixture denied this call", 2},
-	} {
-		t.Run(test.input, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			args := append([]string{"-NoProfile", "-NonInteractive", "-File", target}, hook.Args...)
-			cmd := exec.CommandContext(ctx, powershell, args...)
-			cmd.Dir = project
-			cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project)
-			cmd.Stdin = strings.NewReader(`{"hook_event_name":"PreToolUse","tool_input":{"command":"` + test.input + `"}}`)
-			out, err := cmd.Output()
-			if test.code == 0 {
-				if err != nil || strings.TrimSpace(string(out)) != test.output {
-					t.Fatalf("control output %q, error %+v", out, err)
-				}
-				return
-			}
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != test.code ||
-				strings.TrimSpace(string(exit.Stderr)) != test.output || len(out) > 0 {
-				t.Fatalf("deny output %q, error %+v", out, err)
-			}
-		})
-	}
-}
-
 func TestWindowsCodexPreToolUse(t *testing.T) {
 	fixture := filepath.Join("testdata", "windows-hook")
 	value, err := manifest.Load(fixture)
@@ -302,6 +236,72 @@ func TestWindowsHookAdmissionUsesNativeComponentPolicy(t *testing.T) {
 			if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "Windows hook target") ||
 				!strings.Contains(err.Error(), "rename the hook file") {
 				t.Fatalf("expected actionable Windows target error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestWindowsPowerShellHookFixture(t *testing.T) {
+	fixture := filepath.Join("testdata", "windows-hook")
+	pkg, err := manifest.Load(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.SchemaVersion != 2 || !slices.Equal(pkg.OS, []string{"windows"}) || len(pkg.Artifacts.Hooks) != 1 {
+		t.Fatalf("unexpected Windows fixture manifest: %+v", pkg)
+	}
+	hook := pkg.Artifacts.Hooks[0]
+	if hook.Event != manifest.HookPreToolUse || filepath.Ext(hook.Path) != ".ps1" ||
+		!slices.Equal(hook.Args, []string{"two words", "~/literal", "#literal", "$env:TEMP"}) {
+		t.Fatalf("unexpected Windows fixture hook: %+v", hook)
+	}
+	if runtime.GOOS != "windows" {
+		t.Log("fixture manifest validated")
+		t.Skip("direct PowerShell control requires native Windows")
+	}
+	script, err := os.ReadFile(filepath.Join(fixture, hook.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(t.TempDir(), "project with spaces")
+	target := filepath.Join(project, filepath.FromSlash(hook.Path))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, script, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "agents.yaml"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// This is the direct interpreter control, not a Codex or ACR launch.
+	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	for _, test := range []struct {
+		input, output string
+		code          int
+	}{
+		{"allow-fixture", "{}", 0},
+		{"deny-fixture", "windows fixture denied this call", 2},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			args := append([]string{"-NoProfile", "-NonInteractive", "-File", target}, hook.Args...)
+			cmd := exec.CommandContext(ctx, powershell, args...)
+			cmd.Dir = project
+			cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project)
+			cmd.Stdin = strings.NewReader(`{"hook_event_name":"PreToolUse","tool_input":{"command":"` + test.input + `"}}`)
+			out, err := cmd.Output()
+			if test.code == 0 {
+				if err != nil || strings.TrimSpace(string(out)) != test.output {
+					t.Fatalf("control output %q, error %+v", out, err)
+				}
+				return
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != test.code ||
+				strings.TrimSpace(string(exit.Stderr)) != test.output || len(out) > 0 {
+				t.Fatalf("deny output %q, error %+v", out, err)
 			}
 		})
 	}

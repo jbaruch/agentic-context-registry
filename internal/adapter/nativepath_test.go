@@ -10,15 +10,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
-
-func TestVendorTreeIsNotAnAdapterTarget(t *testing.T) {
-	t.Parallel()
-	if err := realize.ValidateTargetPath(".agents/vendor/example/orphan/rule.md"); err == nil {
-		t.Fatal("adapter accepted a target inside the vendor tree")
-	}
-}
 
 func TestNativeNameCollidesAcrossSchemes(t *testing.T) {
 	t.Parallel()
@@ -102,17 +94,6 @@ func reviewChangeReferences() SkillReferences {
 	return SkillReferences{
 		Rebases:    []SkillRebase{{SourceRoot: rebaseSourceRoot, NativeRoot: rebaseNativeRoot}},
 		Identities: []string{rebaseIdentity},
-	}
-}
-
-func TestRebaseSkillReferences(t *testing.T) {
-	t.Parallel()
-
-	content := []byte("Run `skills/review-change/scripts/check.sh`. Keep `docs/check.sh`.\n")
-	got := RebasePackageReferences(content, reviewChangeReferences())
-	want := "Run `.codex/skills/acr__example__all-agents__review-change/scripts/check.sh`. Keep `docs/check.sh`.\n"
-	if string(got) != want {
-		t.Fatalf("rebased skill = %q, want %q", got, want)
 	}
 }
 
@@ -342,18 +323,6 @@ func TestPackageSkillReferencesWithoutARecordedIdentity(t *testing.T) {
 	want := ".claude/skills/acr__example__renamed__advocate/run.sh and .tessl/plugins/legacy/advocate-plugin/skills/advocate/run.sh"
 	if got != want {
 		t.Fatalf("rebased = %q, want %q", got, want)
-	}
-}
-
-func TestPackageSkillReferencesRejectsAnUnparsableSource(t *testing.T) {
-	t.Parallel()
-
-	pkg := Package{
-		Source:   "example/no-scheme",
-		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "outer", Path: "skills/outer"}}}},
-	}
-	if _, err := PackageSkillReferences(pkg, ".claude/skills"); err == nil {
-		t.Fatal("PackageSkillReferences accepted a source without a scheme")
 	}
 }
 

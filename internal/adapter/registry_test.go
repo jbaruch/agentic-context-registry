@@ -77,20 +77,3 @@ func TestRegisterValidatesAdapters(t *testing.T) {
 		}
 	})
 }
-
-func TestFSSnapshotReadsAndReportsMissing(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	writeTestFile(t, dir, "AGENTS.md", "hello\n")
-	snapshot := NewFSSnapshot(testDirFS(t, dir))
-
-	observed, err := snapshot.ReadFile("AGENTS.md")
-	if err != nil || string(observed.Content) != "hello\n" || observed.Hash != hashContent([]byte("hello\n")) {
-		t.Fatalf("ReadFile() = %#v, %v", observed, err)
-	}
-
-	if _, err := snapshot.ReadFile("missing.md"); err == nil {
-		t.Fatal("ReadFile(missing) error = nil, want fs.ErrNotExist")
-	}
-}

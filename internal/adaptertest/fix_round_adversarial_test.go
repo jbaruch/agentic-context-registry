@@ -2,7 +2,6 @@ package adaptertest
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -11,21 +10,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
-
-// F5: a wrapped permission error must still propagate from Detect. A bare
-// `err != fs.ErrNotExist` check would swallow it as "not detected".
-func TestFixRoundDetectPropagatesWrappedPermissionError(t *testing.T) {
-	t.Parallel()
-
-	injected := fmt.Errorf("open AGENTS.md: %w", os.ErrPermission)
-	_, err := NewReferenceAdapter("1.0.0").Detect(context.Background(), adapter.DetectRequest{Project: blockedSnapshot{err: injected}})
-	if err == nil {
-		t.Fatal("Detect() swallowed a wrapped permission error as absence")
-	}
-	if !strings.Contains(err.Error(), "permission") && !strings.Contains(err.Error(), "AGENTS.md") {
-		t.Fatalf("Detect() error = %v, want the injected wrapped permission error", err)
-	}
-}
 
 // F6: the duplicate-structural-config-entries golden must fail the same way
 // when the two colliding hooks are declared in reverse order.

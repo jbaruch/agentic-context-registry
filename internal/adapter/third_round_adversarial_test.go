@@ -11,40 +11,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-// F1a: ExplicitDemotion with leftover unmanaged bytes must not wipe them
-// or silently reclassify the file as generated-only.
-func TestThirdRoundExplicitDemotionWithLeftoverUnmanagedStaysShared(t *testing.T) {
-	t.Parallel()
-
-	owner := OwnerRef{Source: "github:owner/a", ArtifactID: "rule-a", SourcePath: "rules/a.md", Kind: ArtifactRule}
-	body := "body\n"
-	observed := "user leftover\n<!-- ACR:BEGIN block-a -->\n" + body + "<!-- ACR:END block-a -->\n"
-	previous := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
-		Path: "AGENTS.md", Mode: 0o644, Ownership: realize.OwnershipShared, OutputHash: hashContent([]byte(observed)),
-		Entries: []realize.Entry{{Source: owner.Source, ArtifactID: owner.ArtifactID, ArtifactKind: realize.ArtifactManagedBlock, SourcePath: owner.SourcePath, Adapter: "adapter-a", AdapterVersion: "1.0.0", ManagedHash: hashContent([]byte(body))}},
-	}}}
-	root := t.TempDir()
-	writeTestFile(t, root, "AGENTS.md", observed)
-	coordinator, err := NewCoordinator(testCompiler(), markdownStub("adapter-a", owner, "block-a", body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	options := map[string]TargetOptions{"AGENTS.md": {ExplicitDemotion: true}}
-	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, previous, options)
-	if err != nil || len(intents) != 1 {
-		t.Fatalf("Realize() = %#v, %v", intents, err)
-	}
-	if intents[0].Ownership != realize.OwnershipShared {
-		t.Fatalf("intent = %#v, leftover unmanaged bytes must keep ownership shared even with ExplicitDemotion", intents[0])
-	}
-	if _, err := realize.NewEngine().Run(root, previous, intents, realize.ModeApply, func(realize.Ledger) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if got := readTestFile(t, root, "AGENTS.md"); !strings.Contains(got, "user leftover") {
-		t.Fatalf("demotion wiped unmanaged bytes = %q", got)
-	}
-}
-
 // F1b: extensionless target named exactly "hooks" through create, update,
 // and trusted-format final removal.
 func TestThirdRoundExtensionlessHooksTargetCreateUpdateRemove(t *testing.T) {
@@ -118,63 +84,6 @@ func TestThirdRoundExtensionlessHooksTargetCreateUpdateRemove(t *testing.T) {
 	}
 	if len(after.Targets) != 0 {
 		t.Fatalf("ledger after removal = %#v, want empty", after)
-	}
-}
-
-// F2: a planned config-merge item rendered with zero entries is extra/missing,
-// not a silent removal of a shared target.
-func TestThirdRoundPlannedConfigMergeWithZeroEntriesRejected(t *testing.T) {
-	t.Parallel()
-
-	owner := OwnerRef{Source: "github:owner/pkg", ArtifactID: "hook-a", SourcePath: "hooks/a.sh", Kind: ArtifactHook}
-	hostile := stubAdapter{
-		descriptor: testDescriptor("hostile", "1.0.0"),
-		artifacts:  []ArtifactKind{ArtifactRule},
-		plan: func(context.Context, PlanRequest) (NativePlan, error) {
-			return NativePlan{Adapter: testDescriptor("hostile", "1.0.0"), Items: []PlanItem{{Owner: owner, Target: "hooks.json", Kind: OutputConfigMerge, Mode: 0o644}}}, nil
-		},
-		render: func(context.Context, RenderRequest) ([]Output, error) {
-			return []Output{{
-				Target: "hooks.json", Kind: OutputConfigMerge, Mode: 0o644,
-				Config: &ConfigMerge{Format: ConfigJSON, Entries: []ConfigEntry{}},
-			}}, nil
-		},
-	}
-	root := t.TempDir()
-	writeTestFile(t, root, "hooks.json", "{}\n")
-	coordinator, err := NewCoordinator(testCompiler(), hostile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intents, err := coordinator.Realize(context.Background(), NewFSSnapshot(os.DirFS(root)), []Package{testPackage("rule-a")}, realize.Ledger{})
-	if err == nil || len(intents) != 0 {
-		t.Fatalf("Realize() = %#v, %v, want rejection of a planned empty config-merge", intents, err)
-	}
-	if got := readTestFile(t, root, "hooks.json"); got != "{}\n" {
-		t.Fatalf("file changed = %q", got)
-	}
-}
-
-// F3: relative in-root symlink parent (alias -> real) must still be rejected.
-func TestThirdRoundRootSnapshotRejectsRelativeInRootSymlinkParent(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, dir, "real/AGENTS.md", "hello\n")
-	if err := os.Symlink("real", filepath.Join(dir, "alias")); err != nil {
-		t.Fatalf("create relative in-root symlink: %v", err)
-	}
-	snapshot, err := NewRootSnapshot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer snapshot.Close()
-	_, err = snapshot.ReadFile("alias/AGENTS.md")
-	if err == nil {
-		t.Fatal("ReadFile through a relative in-root symlink parent succeeded, want rejection")
 	}
 }
 

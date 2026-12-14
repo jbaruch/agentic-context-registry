@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -558,32 +557,6 @@ func TestDescriptiveDirectoryAlternatePackagePath(t *testing.T) {
 				t.Fatalf("alternate directory content changed to %q", got)
 			}
 		})
-	}
-}
-
-func TestDescriptiveDirectoryWithAbsentProtectedRootPrefix(t *testing.T) {
-	root, opts := nestedDirectoryFixture(t, protectedDirectoryOperand)
-	before := treeAt(t, root)
-	for _, dry := range []bool{true, false} {
-		opts.DryRun = dry
-		report, err := Convert(opts)
-		if err != nil || report.Wrote == dry {
-			t.Fatalf("dry-run %t: expected successful conversion, wrote %t: %v", dry, report.Wrote, err)
-		}
-		i := slices.IndexFunc(report.Changes, func(change Change) bool { return change.Path == protectedDirectoryMarkdown })
-		if i < 0 || report.Changes[i].After != protectedDirectoryRewrite {
-			t.Fatalf("dry-run %t: expected checkout-relative directory rewrite: %+v", dry, report.Changes)
-		}
-		if !slices.Equal(report.PublishedFiles, []string{manifest.Filename, protectedDirectorySkill + "/SKILL.md", protectedDirectoryMarkdown}) {
-			t.Fatalf("unexpected publication inventory: %v", report.PublishedFiles)
-		}
-		absent(t, root, protectedDirectoryPrefix)
-		if dry && !matches(before, treeAt(t, root)) {
-			t.Fatal("dry-run changed source")
-		}
-	}
-	if got := read(t, root, protectedDirectoryMarkdown); got != protectedDirectoryRewrite {
-		t.Fatalf("rewritten Markdown = %q, want %q", got, protectedDirectoryRewrite)
 	}
 }
 

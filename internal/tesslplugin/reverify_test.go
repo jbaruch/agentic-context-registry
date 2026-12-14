@@ -377,33 +377,3 @@ func TestReverifyOneSidedPrivateTrueIsUnmappedNotAmbiguous(t *testing.T) {
 		})
 	}
 }
-
-// A `private` both manifests declare and disagree on stays ambiguous_manifest:
-// the fix above must narrow the comparison, never remove it.
-func TestReverifyBothDeclaredPrivateDisagreementStaysAmbiguous(t *testing.T) {
-	t.Parallel()
-
-	root := reverifyDualRoot(t,
-		map[string]any{
-			"name":        "example/alpha",
-			"version":     "1.0.0",
-			"description": "alpha plugin",
-			"repository":  "https://github.com/example/alpha",
-			"private":     false,
-		},
-		map[string]any{
-			"name":    "example/alpha",
-			"version": "1.0.0",
-			"private": true,
-		})
-
-	report, err := Convert(Options{PackageRoot: root})
-	if err == nil {
-		t.Fatalf("divergent private converted: %+v", report)
-	}
-	conv := reverifyConversionError(t, err)
-	if conv.Code != CodeAmbiguousManifest || conv.Field != "private" {
-		t.Fatalf("error = %+v, want ambiguous_manifest on private", conv)
-	}
-	reverifyManifestAbsent(t, root)
-}

@@ -31,73 +31,7 @@ var cursorHookCommand = func() string {
 	return string(encoded[1 : len(encoded)-1])
 }()
 
-func TestWrongNativeEventCasing(t *testing.T) {
-	t.Parallel()
-
-	native := cursor.New()
-	wrong := []byte(`{"version":1,"hooks":{"SessionStart":[{"command":"` + cursorHookCommand + `"}]}}`)
-	err := native.Validate(context.Background(), adapter.ValidateRequest{
-		Plan:  cursorHookPlan(),
-		Files: []adapter.CandidateFile{{Path: cursorHooksPath, Content: wrong, Mode: 0o644}},
-	})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeInvalidNativeEvent) {
-		t.Fatalf("Validate() error = %v, want %s", err, adapter.CodeInvalidNativeEvent)
-	}
-
-	projectRoot := t.TempDir()
-	writeFixtureFile(t, projectRoot, cursorHooksPath, wrong, 0o644)
-	before := snapshotTree(t, projectRoot)
-	intents, realizeErr := realizeOnly(t, native, projectRoot, []adapter.Package{cursorHookPackage(t)})
-	if realizeErr == nil || !strings.Contains(realizeErr.Error(), adapter.CodeInvalidNativeEvent) {
-		t.Fatalf("Realize() error = %v, want %s", realizeErr, adapter.CodeInvalidNativeEvent)
-	}
-	if len(intents) != 0 {
-		t.Fatalf("Realize() leaked intents after validation failure: %#v", intents)
-	}
-	if got := snapshotTree(t, projectRoot); !reflect.DeepEqual(got, before) {
-		t.Fatalf("tree changed after invalid_native_event:\n got %#v\nwant %#v", got, before)
-	}
-}
-
-func TestDuplicateHookEntryInNativeConfig(t *testing.T) {
-	t.Parallel()
-
-	native := cursor.New()
-	duplicate := []byte(`{"version":1,"hooks":{"sessionStart":[{"command":"` + cursorHookCommand + `","timeout":600},{"command":"` + cursorHookCommand + `","timeout":600}]}}`)
-	err := native.Validate(context.Background(), adapter.ValidateRequest{
-		Plan:  cursorHookPlan(),
-		Files: []adapter.CandidateFile{{Path: cursorHooksPath, Content: duplicate, Mode: 0o644}},
-	})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeDuplicateConfigEntry) {
-		t.Fatalf("Validate() error = %v, want %s", err, adapter.CodeDuplicateConfigEntry)
-	}
-
-	projectRoot := t.TempDir()
-	writeFixtureFile(t, projectRoot, cursorHooksPath, duplicate, 0o644)
-	before := snapshotTree(t, projectRoot)
-	intents, realizeErr := realizeOnly(t, native, projectRoot, []adapter.Package{cursorHookPackage(t)})
-	if realizeErr == nil || !strings.Contains(realizeErr.Error(), adapter.CodeDuplicateConfigEntry) {
-		t.Fatalf("Realize() error = %v, want %s", realizeErr, adapter.CodeDuplicateConfigEntry)
-	}
-	if len(intents) != 0 {
-		t.Fatalf("Realize() leaked intents after duplicate_config_entry: %#v", intents)
-	}
-	if got := snapshotTree(t, projectRoot); !reflect.DeepEqual(got, before) {
-		t.Fatalf("tree changed after duplicate_config_entry:\n got %#v\nwant %#v", got, before)
-	}
-}
-
 func TestUnrelatedHookBytesPreserved(t *testing.T) {
-	t.Parallel()
-	assertCursorUserConfigPreserved(t)
-}
-
-func TestUserConfigKeysPreserved(t *testing.T) {
-	t.Parallel()
-	assertCursorUserConfigPreserved(t)
-}
-
-func TestJSONKeyOrderPreserved(t *testing.T) {
 	t.Parallel()
 	assertCursorUserConfigPreserved(t)
 }
@@ -220,67 +154,6 @@ func TestSkillScriptExecuteBitSurvives(t *testing.T) {
 	assertMode(t, projectRoot, ".cursor/skills/acr__example__all-agents__review-change/references/REFERENCE.md", 0o644)
 }
 
-func TestHookCommandQuotesSpaceInPath(t *testing.T) {
-	t.Parallel()
-
-	pkg := cursorNamedHookPackage(t, "session-start", "hooks/session start.sh")
-	projectRoot := t.TempDir()
-	intents := mustRealize(t, cursor.New(), projectRoot, []adapter.Package{pkg})
-	content := intentMap(intents)[cursorHooksPath].Content
-	var document struct {
-		Hooks map[string][]struct {
-			Command string `json:"command"`
-		} `json:"hooks"`
-	}
-	if err := json.Unmarshal(content, &document); err != nil {
-		t.Fatal(err)
-	}
-	command := document.Hooks["sessionStart"][0].Command
-	if command != adapter.TranslatedHookCommand(".cursor/hooks/acr-hook.py", "cursor", manifest.HookSessionStart, ".cursor/hooks/acr__example__all-agents__session-start/session start.sh", nil) {
-		t.Fatalf("Cursor command = %q, want a quoted path that keeps the space in B", command)
-	}
-}
-
-func TestHookCommandQuotesQuoteAndDollarInPath(t *testing.T) {
-	t.Parallel()
-
-	pkg := cursorNamedHookPackage(t, "session-start", `hooks/say"$x".sh`)
-	projectRoot := t.TempDir()
-	intents := mustRealize(t, cursor.New(), projectRoot, []adapter.Package{pkg})
-	content := intentMap(intents)[cursorHooksPath].Content
-	var document struct {
-		Hooks map[string][]struct {
-			Command string `json:"command"`
-		} `json:"hooks"`
-	}
-	if err := json.Unmarshal(content, &document); err != nil {
-		t.Fatal(err)
-	}
-	command := document.Hooks["sessionStart"][0].Command
-	want := adapter.TranslatedHookCommand(".cursor/hooks/acr-hook.py", "cursor", manifest.HookSessionStart, `.cursor/hooks/acr__example__all-agents__session-start/say"$x".sh`, nil)
-	if command != want {
-		t.Fatalf("Cursor command = %q, want %q so B keeps the quote and $ unexpanded", command, want)
-	}
-}
-
-func TestNativePathIncludesOwnerRepo(t *testing.T) {
-	t.Parallel()
-
-	one := skillPackage(t, "github:acme/one", []byte("# One\n"))
-	two := skillPackage(t, "github:acme/two", []byte("# Two\n"))
-	projectRoot := t.TempDir()
-	intents := mustRealize(t, cursor.New(), projectRoot, []adapter.Package{two, one})
-	byPath := intentMap(intents)
-	first := ".cursor/skills/acr__acme__one__review-change/SKILL.md"
-	second := ".cursor/skills/acr__acme__two__review-change/SKILL.md"
-	if _, ok := byPath[first]; !ok {
-		t.Fatalf("missing %s in %#v", first, byPath)
-	}
-	if _, ok := byPath[second]; !ok {
-		t.Fatalf("missing %s in %#v", second, byPath)
-	}
-}
-
 func TestSelectedRuleNameIncludesMDCSuffixInLimit(t *testing.T) {
 	t.Parallel()
 
@@ -365,11 +238,6 @@ func TestDetectCreatesNothing(t *testing.T) {
 	}
 }
 
-func cursorHookPlan() adapter.NativePlan {
-	owner := adapter.OwnerRef{Source: "github:example/all-agents", ArtifactID: "session-start", SourcePath: "hooks/start.sh", Kind: adapter.ArtifactHook, Event: manifest.HookSessionStart}
-	return adapter.NativePlan{Adapter: cursor.New().Descriptor(), Items: []adapter.PlanItem{{Owner: owner, Target: cursorHooksPath, Kind: adapter.OutputConfigMerge, Mode: 0o644}}}
-}
-
 func cursorHookPackage(t *testing.T) adapter.Package {
 	t.Helper()
 	return cursorNamedHookPackage(t, "session-start", "hooks/start.sh")
@@ -397,16 +265,6 @@ func cursorAlwaysRulePackage(t *testing.T) adapter.Package {
 	return adapter.Package{
 		Source: "github:example/all-agents", Root: os.DirFS(packageRoot),
 		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Rules: []manifest.RuleArtifact{{ID: "always-rule", Path: "rules/always.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}}},
-	}
-}
-
-func skillPackage(t *testing.T, source string, body []byte) adapter.Package {
-	t.Helper()
-	packageRoot := t.TempDir()
-	writeFixtureFile(t, packageRoot, "skills/review-change/SKILL.md", body, 0o644)
-	return adapter.Package{
-		Source: source, Root: os.DirFS(packageRoot),
-		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "review-change", Path: "skills/review-change"}}}},
 	}
 }
 

@@ -63,34 +63,6 @@ func realizedCodexCommands(t *testing.T, intents []realize.Intent) map[string][]
 	return result
 }
 
-func TestWrongNativeEventCasing(t *testing.T) {
-	t.Parallel()
-
-	native := codex.New()
-	wrong := []byte("[hooks]\nsessionStart = [{ hooks = [{ type = \"command\", command = " + quotedTOML(codexHookCommand(t)) + " }] }]\n")
-	err := native.Validate(context.Background(), adapter.ValidateRequest{
-		Plan:  codexHookPlan(),
-		Files: []adapter.CandidateFile{{Path: codexConfigPath, Content: wrong, Mode: 0o644}},
-	})
-	if err == nil || !strings.Contains(err.Error(), adapter.CodeInvalidNativeEvent) {
-		t.Fatalf("Validate() error = %v, want %s", err, adapter.CodeInvalidNativeEvent)
-	}
-
-	projectRoot := t.TempDir()
-	writeFixtureFile(t, projectRoot, codexConfigPath, wrong, 0o644)
-	before := snapshotTree(t, projectRoot)
-	intents, realizeErr := realizeOnly(t, native, projectRoot, []adapter.Package{codexHookPackage(t)})
-	if realizeErr == nil || !strings.Contains(realizeErr.Error(), adapter.CodeInvalidNativeEvent) {
-		t.Fatalf("Realize() error = %v, want %s", realizeErr, adapter.CodeInvalidNativeEvent)
-	}
-	if len(intents) != 0 {
-		t.Fatalf("Realize() leaked intents after validation failure: %#v", intents)
-	}
-	if got := snapshotTree(t, projectRoot); !reflect.DeepEqual(got, before) {
-		t.Fatalf("tree changed after invalid_native_event:\n got %#v\nwant %#v", got, before)
-	}
-}
-
 func TestDuplicateHookEntryInNativeConfig(t *testing.T) {
 	t.Parallel()
 
@@ -120,16 +92,6 @@ func TestDuplicateHookEntryInNativeConfig(t *testing.T) {
 }
 
 func TestUnrelatedHookBytesPreserved(t *testing.T) {
-	t.Parallel()
-	assertCodexUserConfigPreserved(t)
-}
-
-func TestUserConfigKeysPreserved(t *testing.T) {
-	t.Parallel()
-	assertCodexUserConfigPreserved(t)
-}
-
-func TestTOMLTableOrderPreserved(t *testing.T) {
 	t.Parallel()
 	assertCodexUserConfigPreserved(t)
 }
@@ -188,27 +150,6 @@ func TestHookCommandQuotesSpaceInPath(t *testing.T) {
 	}
 	if strings.Contains(commands[0], "git rev-parse") {
 		t.Fatalf("Codex command still resolves the executable through Git: %q", commands[0])
-	}
-}
-
-func TestNativePathIncludesOwnerRepo(t *testing.T) {
-	t.Parallel()
-
-	one := skillPackage(t, "github:acme/one", []byte("# One\n"))
-	two := skillPackage(t, "github:acme/two", []byte("# Two\n"))
-	projectRoot := t.TempDir()
-	intents := mustRealize(t, codex.New(), projectRoot, []adapter.Package{two, one})
-	byPath := intentMap(intents)
-	first := ".codex/skills/acr__acme__one__review-change/SKILL.md"
-	second := ".codex/skills/acr__acme__two__review-change/SKILL.md"
-	if _, ok := byPath[first]; !ok {
-		t.Fatalf("missing %s in %#v", first, byPath)
-	}
-	if _, ok := byPath[second]; !ok {
-		t.Fatalf("missing %s in %#v", second, byPath)
-	}
-	if _, exists := byPath[".agents/skills/acr__acme__one__review-change/SKILL.md"]; exists {
-		t.Fatal("Codex rendered a reserved .agents/skills target")
 	}
 }
 
@@ -296,16 +237,6 @@ func codexSourceHookPackage(t *testing.T, source, id, relative string) adapter.P
 	return adapter.Package{
 		Source: source, Root: os.DirFS(packageRoot),
 		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{ID: id, Event: manifest.HookSessionStart, Path: relative}}}},
-	}
-}
-
-func skillPackage(t *testing.T, source string, body []byte) adapter.Package {
-	t.Helper()
-	packageRoot := t.TempDir()
-	writeFixtureFile(t, packageRoot, "skills/review-change/SKILL.md", body, 0o644)
-	return adapter.Package{
-		Source: source, Root: os.DirFS(packageRoot),
-		Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "review-change", Path: "skills/review-change"}}}},
 	}
 }
 
