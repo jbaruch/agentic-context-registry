@@ -253,7 +253,7 @@ An `acr` predating holds refuses a version 2 file with an `unsupported schemaVer
 
 The same rule applies to vendor state: a `vendor:` declaration or lock under schema version 1 or 2 is refused, and a version above the supported range for either file tells the operator to upgrade ACR rather than downgrade a correct file. It applies to `sharedSkills` too: a project declaring the shared skill surface under version 1, 2 or 3 is refused, so an ACR predating the surface reports a loud `unsupported schemaVersion` rather than reading the file as understood and silently dropping the declaration.
 
-`acr init` requires at least project version 6 when it adds Antigravity, and at least version 7 when it adds Grok, whether the project is new or already configured. If `agents.yaml` already lists `antigravity` under a version from 1 through 5, ACR requires version 6 or higher in that file. If it lists `grok` under a version from 1 through 6, ACR requires version 7 or higher. Project version 13 adds `copilot`. Adding one of these adapters leaves the lockfile version unchanged.
+`acr init` requires at least project version 6 when it adds Antigravity, and at least version 7 when it adds Grok, whether the project is new or already configured. If `agents.yaml` already lists `antigravity` under a version from 1 through 5, ACR requires version 6 or higher in that file. If it lists `grok` under a version from 1 through 6, ACR requires version 7 or higher. `copilot` requires project version 13, and ACR refuses `copilot` under versions 1 through 12. Adding any of antigravity, grok or copilot leaves the lockfile version unchanged.
 
 ```yaml
 schemaVersion: 4
