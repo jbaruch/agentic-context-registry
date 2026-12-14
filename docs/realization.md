@@ -47,6 +47,8 @@ The planner's own `preserves()` check is vacuously true for an empty `PreservedC
 
 Generated-only output that gains unmanaged content must move through an explicit `promote` plan. The adapter binds its merge to the exact observed file hash, confirms that managed content is intact, and supplies unmanaged byte fragments that the rendered result must preserve. Shared ownership is sticky: a plan cannot move back to generated-only without `ExplicitDemotion`.
 
+`acr realize` recreates a missing generated-only Markdown file such as `AGENTS.md` from the current package contributions. If the file exists, ACR still verifies the ledger-owned markers and their content.
+
 ### Adopting output after a lost ledger
 
 A checkout can lose its ledger while its generated files stay on disk. The usual cause is a pull that removes a tracked `.agents/registry.lock` after the project stops committing it. `acr install` then writes a lock with no ledger. Run `acr install`, then `acr realize`.

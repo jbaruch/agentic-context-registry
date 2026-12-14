@@ -14,6 +14,12 @@ import (
 
 func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedCompilation, error) {
 	target := request.Target
+	// An absent generated-only file has no bytes to preserve. The planner
+	// still has the ledger and will create the target from current insertions.
+	if target.Observed == nil && target.Previous != nil && target.Previous.Ownership == realize.OwnershipGenerated &&
+		len(request.Desired) > 0 && len(target.Retained) == 0 {
+		target.Previous = nil
+	}
 	content := []byte(nil)
 	if target.Observed != nil {
 		content = target.Observed.Content
