@@ -16,18 +16,18 @@ test('compare plugin distribution and replay the example', async ({ page }) => {
   await expect(page).toHaveURL(/#try$/)
 })
 
-test('the ticket walkthrough reaches a README-only fix and replays', async ({ page }) => {
+test('release policies update eligible projects and preserve pins', async ({ page }) => {
   await page.goto('/')
   const story = page.locator('#story')
   await story.scrollIntoViewIfNeeded()
-  for (const expected of ['test-runner.js', 'Read the test command', 'team/tickets', '1 file changed']) {
+  for (const expected of ['author’s laptop', 'Web picks up', 'Mobile gets', 'API stays']) {
     await expect(story.getByText(expected, { exact: false }).last()).toBeVisible()
     await story.locator('.progress').evaluate(el => {
       for (const animation of el.getAnimations()) animation.finish()
     })
   }
   await story.getByRole('button', { name: 'Replay' }).click()
-  await expect(story.getByText(/test-runner.js/)).toBeVisible()
+  await expect(story.getByText('Waiting')).toHaveCount(3)
 })
 
 test('mobile visitors can step through both examples with reduced motion', async ({ page }) => {
@@ -37,8 +37,13 @@ test('mobile visitors can step through both examples with reduced motion', async
   await page.getByRole('radio', { name: 'With ACR', exact: true }).click()
   await expect(page.getByText('4 skills', { exact: true })).toHaveCount(3)
   await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Result' }).click()
-  await expect(page.getByText(/1 file changed/)).toBeVisible()
+  await page.getByRole('button', { name: 'Pin' }).click()
+  const projects = page.locator('.rollout > div')
+  await expect(projects.nth(0)).toContainText('v1.3.0')
+  await expect(projects.nth(1)).toContainText('Review available')
+  await expect(projects.nth(1)).toContainText('v1.2.0')
+  await expect(projects.nth(2)).toContainText('Pinned')
+  await expect(projects.nth(2)).toContainText('v1.2.0')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
@@ -46,7 +51,19 @@ test('the comparison and installation instructions survive without scripts', asy
   const page = await browser.newPage({ javaScriptEnabled: false })
   await page.goto('/')
   await expect(page.locator('#demo')).toContainText('acr update')
-  await expect(page.locator('#story')).toContainText('Hook')
+  await expect(page.locator('#story')).toContainText('Outdated')
   await expect(page.locator('#try')).toContainText('acr uninstall')
   await page.close()
+})
+
+test('visitors can distinguish shipped checks from upcoming features', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: 'Follow the catalog project' })).toHaveAttribute(
+    'href', 'https://github.com/jbaruch/agentic-context-registry/issues/430')
+  const quality = page.locator('#quality')
+  await expect(quality.getByRole('row', { name: /Lint/ })).toContainText('acr lint')
+  await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner claude')
+  await expect(quality.getByRole('row', { name: /Evals/ })).toContainText('Coming soon')
+  await page.getByText('How can my team review every update?').click()
+  await expect(page.getByText(/Package hooks remain active/)).toBeVisible()
 })

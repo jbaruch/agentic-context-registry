@@ -85,8 +85,7 @@ code { font-family: ui-monospace, monospace; font-size: .91em; color: #e2e9ff; o
 section, footer { border-top: 1px solid var(--edge); padding: 72px 0 }
 h2 { font-size: clamp(36px, 4vw, 58px); line-height: 1.08; letter-spacing: -.055em; margin: 14px 0 36px }
 .case, .steps { display: grid; gap: 7%; grid-template-columns: 1fr 1fr }
-blockquote { font-size: clamp(23px, 2.4vw, 34px); line-height: 1.25; color: #b8caff; letter-spacing: -.035em }
-.case p, article p { margin-top: 16px }
+.case p + p, article p { margin-top: 16px }
 dl > div { display: grid; grid-template-columns: 5em 1fr; padding: 16px 0; border-bottom: 1px solid var(--edge) }
 dl > div:first-child { padding-top: 0 }
 dt { color: var(--mint); font-size: 15px }
@@ -119,7 +118,7 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
 @media (max-width: 570px) {
   .steps { grid-template-columns: 1fr }
   nav { gap: 15px; font-size: 14px }
-  nav a:first-child { display: none }
+  nav a:nth-child(-n+3) { display: none }
   #demo { margin-inline: -2vw; padding: 18px 12px; border-radius: 24px }
   .files { padding-left: 17px }
   .files:before { left: 2px }
@@ -147,10 +146,6 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
 .frame { display: flex; flex-direction: column; min-height: 296px }
 .frame p { font-size: 16px; margin: 10px 0 20px }
 .frame h3 { margin-top: 20px }
-.snippet { margin-top: auto; background: #070e20; border-radius: 12px; padding: 14px; min-height: 130px }
-.snippet code { display: block; white-space: pre-wrap; font-size: 14px; line-height: 1.8 }
-.snippet code:last-child { color: var(--mint) }
-#story:has(button:first-child[aria-pressed=true]) code:last-child { color: #ffbc9f }
 @media (prefers-reduced-motion: no-preference) {
   .frame { animation: arrive .42s both }
   .flow.finished .frame { animation: none }
@@ -158,7 +153,6 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
 }
 @media (max-width: 570px) {
   #story { padding: 16px }
-  .snippet code { font-size: 12px }
   .frame { min-height: 370px }
 }
 @media (max-width: 570px) {
@@ -180,4 +174,49 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
 @media (max-width: 570px) {
   #cta { gap: 12px }
   #cta .author { font-size: 14px }
+}
+.lead { font-size: clamp(17px, 1.5vw, 20px); max-width: 76ch; margin: -10px 0 36px }
+.roadmap { background: linear-gradient(100deg, #182450, #0d1c2d); border: 1px solid #8dadff4a; padding: 24px; border-radius: 18px; margin-top: 34px }
+.roadmap b, .quality b { color: var(--mint) }
+.roadmap p { margin: 8px 0 }
+.roadmap a, .note a, .status a { text-decoration: underline; text-underline-offset: 4px }
+.roadmap a:hover, .note a:hover, .status a:hover { color: var(--mint) }
+.rollout { margin-top: auto; padding-top: 10px }
+.rollout > div { display: grid; grid-template-columns: 1fr 1.6fr auto; gap: 6px; align-items: center; padding: 12px; border-top: 1px solid var(--edge); font-size: 15px }
+.rollout span { color: var(--muted) }
+.rollout .active { background: #70f8d514; border-radius: 10px }
+.rollout .active span { color: var(--mint) }
+.note, .status { color: var(--muted); margin-block: 24px; font-size: 16px }
+.status { font-size: 14px }
+details { padding: 18px 0; border-top: 1px solid var(--edge) }
+.audiences + details, #try details { margin-top: 30px }
+summary { font-size: 18px; font-weight: 600; cursor: pointer }
+summary::marker { color: var(--mint) }
+details p { max-width: 85ch; margin-top: 12px }
+table { width: 100%; border-collapse: collapse; text-align: left; color: var(--muted) }
+th, td { padding: 17px 14px; border-bottom: 1px solid var(--edge) }
+th { color: #f6f8ff; font-weight: 600 }
+thead { background: #141e38 }
+thead th { color: var(--mint); font-size: 15px }
+.quality td:last-child { width: 26% }
+.example { display: block; color: var(--mint); margin-top: 18px; font-size: 14px }
+@media (max-width: 740px) {
+  nav { gap: 12px }
+  nav a:first-child { display: none }
+  table { font-size: 14px }
+  th, td { padding: 12px 5px }
+  thead th { font-size: 14px }
+  .quality td:last-child { width: 28% }
+}
+@media (max-width: 530px) {
+  #support table { font-size: clamp(12px, 3.6vw, 14px); width: 100% }
+  #support th, #support td { padding: 12px 3px }
+  #support thead th { font-size: 12px }
+  #support th[scope=row] { white-space: normal }
+  .quality tbody tr { display: grid; grid-template-columns: 1fr 2fr; border-top: 1px solid var(--edge); padding: 16px 0 }
+  .quality td, .quality th { padding: 4px; border: 0; font-size: 16px }
+  .quality td:last-child { grid-area: 1 / 2; text-align: right; width: auto }
+  .quality td:first-of-type { grid-column: 1 / -1 }
+  .quality thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
+  .rollout > div { padding: 10px 4px; font-size: 14px }
 }

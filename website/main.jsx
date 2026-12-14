@@ -90,24 +90,20 @@ createRoot(document.querySelector('#cta')).render(<>
 
 const scenes = [
   {
-    label: 'Ticket', title: 'The skill takes the wrong path',
-    text: '“Fix a ticket” matches both docs and code. The agent starts changing how tests run.',
-    lines: ['#42  Update the README', '├─ docs    README.md', '└─ code    test-runner.js   ✕'],
+    label: 'Release', title: 'A fix leaves the author’s laptop',
+    text: 'The maintainer releases v1.3.0. Three projects have v1.2.0. Watch what happens at the next eligible session in each project.',
   },
   {
-    label: 'Fix', title: 'Put each job in the right place',
-    text: 'You narrow the skill description. A script reads the current command, a rule sets the docs style and a hook checks the edit scope.',
-    lines: ['skill    Route docs tickets', 'script   Read the test command', 'rule     Apply Markdown style', 'hook     Check files before edits'],
+    label: 'Auto', title: 'Web picks up the fix',
+    text: 'Web follows latest. At session start ACR finds the release and applies it. If the hook changes, ACR tells the developer to restart the agent.',
   },
   {
-    label: 'Ship', title: 'Release all four together',
-    text: 'Replay the ticket to verify the fix. List all four parts in agent-plugin.yaml and publish a GitHub Release. Projects following latest can now pull it.',
-    lines: ['team/tickets    v1.3.0', '├─ skill + script', '└─ rule + hook', '$ acr update'],
+    label: 'Review', title: 'Mobile gets a notice',
+    text: 'The mobile team sees the new version and can review it before running acr update. Their current files stay in place.',
   },
   {
-    label: 'Result', title: 'Same ticket, another laptop',
-    text: 'Your teammate reruns the task with the updated plugin. This time the agent changes one line of documentation. The test runner stays untouched.',
-    lines: ['README.md', '− Run npm test', '+ Run pnpm test', '✓ 1 file changed'],
+    label: 'Pin', title: 'API stays on its approved version',
+    text: 'The API team pinned v1.2.0. Even an automatic refresh leaves it there. The team changes its pin when it approves a newer release.',
   },
 ]
 
@@ -129,8 +125,14 @@ function Story() {
       <div className="frame">
         <h3>{scene.title}</h3>
         <p>{scene.text}</p>
-        <div className="snippet">
-          {scene.lines.map(line => <code key={line}>{line}</code>)}
+        <div className="rollout">
+          {['Web', 'Mobile', 'API'].map((team, i) =>
+            <div key={team} className={step === i + 1 ? 'active' : ''}>
+              <b>{team}</b>
+              <span>{step > i ? ['Updated', 'Review available', 'Pinned'][i] : 'Waiting'}</span>
+              <code>{step > 0 && i === 0 ? 'v1.3.0' : 'v1.2.0'}</code>
+            </div>
+          )}
         </div>
       </div>
     </div>

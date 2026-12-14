@@ -19,17 +19,17 @@
           <path d="M2 12 20 2 38 12 20 22Z" fill="#81f3d9"/>
         </svg>acr
       </a>
-      <nav><a href="#share">Use cases</a><a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Feedback</a><a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a></nav>
+      <nav><a href="#share">Use cases</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Feedback</a><a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a></nav>
     </header>
     <div id="home" class="wrap">
       <div class="pitch">
-        <div class="eyebrow">Agentic Context Registry</div>
+        <div class="eyebrow">Agentic Context Registry · Pre-alpha</div>
         <h1>Works on my agent. <em>Now it works on yours.</em></h1>
         <p>Package, version and share skills, rules, scripts and hooks across coding agents.</p>
         <code class="install-line">acr install jbaruch/agentic-unifi</code>
         <ul>
           <li><b>Open source.</b> Publish a plugin on GitHub. Give your users one command to install it.</li>
-          <li><b>Enterprise.</b> Share internal plugins through private GitHub repos. Each team controls its upgrades.</li>
+          <li><b>Enterprise.</b> Publish to a private GitHub repo. Teams can follow releases automatically or pin a reviewed version.</li>
         </ul>
         <div id="cta"><a href="#try">Install a plugin ↓</a></div>
       </div>
@@ -41,7 +41,8 @@
   </div>
   <section id="share" class="wrap">
     <div class="eyebrow">Public and private distribution</div>
-    <h2>Who are you sharing with?</h2>
+    <h2>Your GitHub repo is the registry.</h2>
+    <p class="lead">ACR is a package manager for coding agent plugins. It installs releases directly from GitHub. You keep your release process and access controls. We don’t run a separate package store, so there’s no hosting fee from ACR to pass on to users.</p>
     <div class="audiences">
       <article>
         <span>Open source · Public GitHub repo</span>
@@ -60,49 +61,134 @@
         <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Manage versions and access ↗</a>
       </article>
     </div>
+    <details>
+      <summary>How do I publish a plugin?</summary>
+      <p>List the skills, rules, scripts and hooks in <code>agent-plugin.yaml</code>. Run <code>acr validate</code>, commit your changes and tag the matching version. Run <code>acr publish</code> from the clean tagged checkout. Share <code>acr install owner/repo</code> with users.</p>
+      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/publishing.md">Publishing requirements</a>
+    </details>
+    <aside class="roadmap">
+      <b>Coming soon · Public plugin catalog</b>
+      <p>Search public GitHub plugins by name, author or capability. Today you can install directly from a repository you trust.</p>
+      <a href="https://github.com/jbaruch/agentic-context-registry/issues/430">Follow the catalog project</a>
+    </aside>
   </section>
   <section id="package" class="wrap">
-    <div class="eyebrow">Inside a context plugin</div>
-    <h2>A docs ticket just triggered a code change.</h2>
+    <div class="eyebrow">Automatic updates</div>
+    <h2>You fixed a hook. Who updates every copy?</h2>
     <div class="case">
       <div>
-        <blockquote>“The README still says npm test. Can you fix it?”</blockquote>
-        <p>The agent edits the test runner. You fix the skill on your laptop. Tomorrow a teammate hits the same bug with an older copy.</p>
-        <p>Release the fix with the checks it needs. Each project can pull them together with <code>acr update</code>.</p>
-        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/examples/complete/agent-plugin.yaml">See a complete manifest ↗</a>
+        <p>Three teams installed your review plugin. A hook now flags generated files by mistake. You fix it once, tag the new version and run <code>acr publish</code>.</p>
+        <p>Each project chooses what happens next in <code>agents.yaml</code>. With the default <code>freshness: install</code>, projects following the latest GitHub release can update at session start.</p>
+        <p>On supported agents, remote checks run at most once per project and policy every 24 hours. For an urgent fix, run <code>acr update</code> in a project following latest. Pinned versions stay put.</p>
+        <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/cli.md#session-start-freshness">How session updates work</a>
       </div>
       <div id="story">
         <dl>
-          <div><dt>Skill</dt><dd><b>Choose the right task.</b> Describe when to take the docs path. Include the style guide beside SKILL.md.</dd></div>
-          <div><dt>Rule</dt><dd><b>Keep policy in scope.</b> Apply your writing conventions to Markdown files with a path pattern.</dd></div>
-          <div><dt>Script</dt><dd><b>Make repeatable work predictable.</b> Read the test command from the project with a helper script.</dd></div>
-          <div><dt>Hook</dt><dd><b>Catch mistakes early.</b> Run a check before a tool edits source files during a docs-only task.</dd></div>
+          <div><dt>Install</dt><dd>Apply eligible releases at session start.</dd></div>
+          <div><dt>Outdated</dt><dd>Notify the team and let it review the update.</dd></div>
+          <div><dt>None</dt><dd>Disable automatic checks. An explicit pin stays fixed under every policy.</dd></div>
         </dl>
       </div>
     </div>
   </section>
-  <section class="wrap lifecycle">
-    <div class="eyebrow">From one laptop to the whole team</div>
-    <h2>How to ship your own plugin.</h2>
-    <div class="steps">
-      <article><span>01 / Author</span><h3>Test the fix</h3>
-        <p>Run <code>acr lint</code> to catch malformed skills. Get feedback with <code>acr review --runner claude</code>. Replay the ticket yourself to check that the agent only changes the README.</p></article>
-      <article><span>02 / Publish</span><h3>Share a release</h3>
-        <p>Check the manifest with <code>acr validate</code>. Tag the matching version, then run <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/publishing.md"><code>acr publish</code></a> from the clean, tagged checkout.</p></article>
-      <article><span>03 / Install</span><h3>Onboard in one command</h3>
-        <p>Commit <code>agents.yaml</code>. After cloning, teammates run <code>acr install</code> to set up the selected agents. ACR keeps handwritten notes outside its marked blocks.</p></article>
-      <article><span>04 / Maintain</span><h3>Control the rollout</h3>
-        <p>Pin a release or follow <code>latest</code>. Check for local drift with <code>acr check</code>. If a new release breaks your workflow, roll back with <code>--hold</code> and resume when a fix ships.</p></article>
+  <section class="wrap" id="trust">
+    <div class="eyebrow">Trust model</div>
+    <h2>Know whose code you run.</h2>
+    <p class="lead">A skill can tell an agent to run a script. A hook can run when a session starts or a tool is used. ACR doesn’t sandbox that code. Review the publisher and the files before you install.</p>
+    <div class="audiences">
+      <article>
+        <span>Before the first install</span>
+        <h3>Inspect the source</h3>
+        <p>Check the release, scripts and hooks. Pin a full commit SHA to select the revision you reviewed. Use <code>--lock-only</code> to record the resolution without writing agent files.</p>
+        <p>For private repos, ACR uses a GitHub token, the GitHub CLI or your Git credential helper. Credentials stay out of the project lock.</p>
+      </article>
+      <article>
+        <span>On repeat installs</span>
+        <h3>Verify the contents</h3>
+        <p>With a manual copy, you have to track the source yourself. ACR records the exact GitHub commit and SHA-256 content hash in <code>.agents/registry.lock</code>. <code>acr realize</code> refuses a hash mismatch.</p>
+        <p>The hash identifies the locked contents. It cannot establish the author’s identity or prove the code is safe. ACR doesn’t require signed plugins.</p>
+      </article>
     </div>
-    <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Explore GitHub, npm, skills.sh and Tessl sources ↗</a>
+    <details>
+      <summary>How can my team review every update?</summary>
+      <p>Choose <code>freshness: outdated</code> for notices or <code>none</code> to disable ACR’s update hook. Package hooks remain active. Commit <code>agents.yaml</code>, <code>.agents/.gitignore</code> and the reviewed lock. Review changes in a pull request. Under default automatic updates, the lock normally stays local unless you enable tracked output.</p>
+      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#committing-the-lockfile">Lockfile policies</a>
+    </details>
+    <details>
+      <summary>What happens to my own rules and settings?</summary>
+      <p>ACR manages marked blocks and specific configuration entries. It preserves your surrounding instructions. Check for local drift with <code>acr check</code>. If an upgrade breaks a project, <code>--hold</code> lets you roll back a dependency following latest.</p>
+      <p>You still decide which rules take priority if two plugins disagree and how much context to load.</p>
+      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/safety.md">File ownership and removal</a>
+    </details>
+    <details>
+      <summary>How do I verify the CLI itself?</summary>
+      <p>CLI releases include checksums, a Sigstore signature for the checksum manifest and GitHub build provenance. These checks cover the CLI distribution.</p>
+      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md#verify-the-download">Verify a download</a>
+    </details>
+  </section>
+  <section class="wrap" id="support">
+    <div class="eyebrow">Agent support · macOS and Linux</div>
+    <h2>What reaches each agent?</h2>
+    <table>
+      <thead><tr><th scope="col">Agent</th><th scope="col">Rules</th><th scope="col">Skills</th><th scope="col">Scripts</th><th scope="col">Hooks</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Claude Code</th><td>.md</td><td>Yes</td><td>Yes</td><td>6</td></tr>
+        <tr><th scope="row">Codex</th><td>.md</td><td>Yes</td><td>Yes</td><td>6</td></tr>
+        <tr><th scope="row">Cursor</th><td>.mdc</td><td>Yes</td><td>Yes</td><td>6</td></tr>
+        <tr><th scope="row">Grok</th><td>.md</td><td>Yes</td><td>No</td><td>5</td></tr>
+        <tr><th scope="row">Antigravity</th><td>Shared</td><td>Shared</td><td>Shared</td><td>4</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Hook counts refer to supported plugin events. Scripts here are standalone package scripts. GitHub Copilot CLI support is <a href="https://github.com/jbaruch/agentic-context-registry/issues/429">proposed</a>.</p>
+    <details>
+      <summary>Where do the agents differ?</summary>
+      <p>Claude Code and Codex read Markdown blocks with path patterns. Cursor uses native rule metadata. Grok skips Stop and automatic freshness checks. Its package hooks need a trusted Git checkout and cannot be paired with Claude Code or Cursor hooks.</p>
+      <p>Antigravity requires shared skills, a companion agent for standalone scripts and a root AGENTS.md from Codex or Claude Code for rules. It skips SessionEnd and UserPromptSubmit. Test important hooks in each target agent.</p>
+      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md">Native files and event mappings</a>
+    </details>
+  </section>
+  <section class="wrap" id="sources">
+    <div class="eyebrow">Choosing a package manager</div>
+    <h2>Already using npm or skills.sh?</h2>
+    <p class="lead">Keep the skills you already use. ACR lets you manage them alongside complete GitHub plugins in one project manifest.</p>
+    <div class="audiences">
+      <article><span>npm</span><h3>Reuse skills from a package</h3>
+        <p>npm manages package dependencies, <a href="https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/">integrity locks</a> and <a href="https://docs.npmjs.com/cli/v11/commands/npm-audit/">signature checks</a>. ACR can extract skills from a public scoped npm package, verify the archive and install them for your agents without running npm lifecycle scripts.</p>
+        <code class="example">acr install npm:scope/package@1.2.3</code></article>
+      <article><span>skills.sh</span><h3>Bring a skill into your project</h3>
+        <p>Use <a href="https://skills.sh/docs">skills.sh</a> for discovery and security audits. Its <a href="https://github.com/vercel-labs/skills">CLI</a> supports skill locks and hashes. ACR can select a skill and its support files directly from a public GitHub repository and lock the commit alongside your other dependencies.</p>
+        <code class="example">acr install 'skills-sh:owner/repo#skill'</code></article>
+    </div>
+    <p class="note">For a single release combining skills with native rules, standalone scripts and registered hooks, publish an <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">ACR plugin on GitHub</a>.</p>
+  </section>
+  <section class="wrap" id="quality">
+    <div class="eyebrow">Skill quality</div>
+    <h2>Will the skill actually help?</h2>
+    <table class="quality">
+      <thead><tr><th scope="col">Check</th><th scope="col">What it tells you</th><th scope="col">Availability</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Lint</th><td>Is the skill well formed? Offline checks cover frontmatter, declared script paths and local links.</td><td><code>acr lint</code></td></tr>
+        <tr><th scope="row">Review</th><td>Are the instructions clear? An optional model review scores the skill text against a rubric. Scores can vary and do not block publication.</td><td><code>acr review --runner claude</code></td></tr>
+        <tr><th scope="row">Evals</th><td>Does the skill improve outcomes? Compare the same task with and without the skill against explicit success criteria.</td><td><b>Coming soon</b></td></tr>
+      </tbody>
+    </table>
+    <p class="note">Review sends the selected skill text to Claude through your signed-in CLI. It runs in restricted mode with tools and MCP disabled. Review the input before sharing it. A writing score cannot certify safety or task performance.</p>
+    <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/cli.md#skill-quality">Lint and review details</a>
   </section>
   <section id="try" class="wrap">
     <div class="eyebrow">Try ACR · Pre-alpha</div>
     <h2>Try Agentic UniFi.</h2>
-    <p>Install a real plugin in an empty folder and inspect the files. You don’t need a UniFi console for this demo. Connecting the plugin to a network is a separate step that requires privileged access.</p>
-    <h3>Get the CLI</h3>
+    <p>Inspect the <a href="https://github.com/jbaruch/agentic-unifi">source</a> and install the plugin in an empty directory. Installation gives your agents skills and helper files. It grants no network credentials. Connecting to UniFi is a separate step that needs Network admin API access and root SSH on the console.</p>
+    <h3>Get the CLI on macOS or Linux</h3>
     <pre><code>brew install jbaruch/agentic-context-registry/acr</code></pre>
     <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md">Other installation methods ↗</a>
+    <details>
+      <summary>Windows x64 · Experimental</summary>
+      <p>With Scoop installed, use PowerShell. Native Windows currently supports a limited set of Codex project operations on local NTFS. For WSL, use the Linux build.</p>
+      <pre><code>scoop bucket add acr https://github.com/jbaruch/scoop-acr
+scoop install acr/acr</code></pre>
+      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/install.md#windows-installation">Windows requirements and ZIP</a>
+    </details>
     <h3>Install the plugin</h3>
     <pre><code>mkdir acr-demo &amp;&amp; cd acr-demo &amp;&amp;
   acr install jbaruch/agentic-unifi &amp;&amp;
@@ -111,6 +197,7 @@
     <h3>Remove the plugin</h3>
     <pre><code>acr uninstall jbaruch/agentic-unifi</code></pre>
   </section>
+  <aside class="wrap status">Maintained by <a href="https://github.com/jbaruch">Baruch Sadogursky</a>. ACR is pre-alpha. <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/compatibility.md">Version 1.0 is coming soon</a>. Interfaces may change before then.</aside>
   </main>
   <footer class="wrap"><a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Share feedback on GitHub ↗</a> <a href="./liquid-glass-license.txt">Liquid Glass UI · MIT</a></footer>
   <script type="module" src="./main.jsx"></script>
