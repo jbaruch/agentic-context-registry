@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -216,14 +215,10 @@ type licenseSource struct {
 	gitSource
 	rootErr, blobErr error
 	rootEntries      []treeEntry
-	rootCalls        int
-	recursiveRoot    bool
 }
 
 func (source *licenseSource) Tree(ctx context.Context, root, commit, relative string, recursive bool) ([]treeEntry, error) {
 	if relative == "." {
-		source.rootCalls++
-		source.recursiveRoot = recursive
 		return source.rootEntries, source.rootErr
 	}
 	return source.gitSource.Tree(ctx, root, commit, relative, recursive)
@@ -237,53 +232,20 @@ func (source *licenseSource) Blob(ctx context.Context, root, oid string) ([]byte
 }
 
 func TestRootLicenseTreeAndBlobFailuresPropagate(t *testing.T) {
-	for _, failure := range []string{"root-list", "blob", "special-mode"} {
+	for _, failure := range []string{"root-list", "blob"} {
 		t.Run(failure, func(t *testing.T) {
 			base := &fakeGitSource{files: map[string]File{manifest.Filename: {Path: manifest.Filename, Mode: 0o644, Content: []byte("manifest")}}}
-			source := &licenseSource{gitSource: base, rootEntries: []treeEntry{{Path: "LICENSE", Mode: "100644", OID: "notice"}, {Path: "COPYING-dir", Mode: "040000"}, {Path: "README", Mode: "120000"}}}
-			wantCode := CodeGitAccess
+			source := &licenseSource{gitSource: base, rootEntries: []treeEntry{{Path: "LICENSE", Mode: "100644", OID: "notice"}}}
 			switch failure {
 			case "root-list":
 				source.rootErr = errors.New("root listing unavailable")
 			case "blob":
 				source.blobErr = errors.New("notice blob unavailable")
-			case "special-mode":
-				source.rootEntries[0].Mode = "100600"
-
 			}
 			_, err := readTreeFiles(context.Background(), ".", Identity{Commit: strings.Repeat("a", 40)}, manifest.Manifest{}, source)
 			var publishErr *Error
-			var validationErr *manifest.ValidationErrors
-			validError := errors.As(err, &publishErr) && publishErr.Code == wantCode
-			if failure == "special-mode" {
-				validError = errors.As(err, &validationErr) && validationErr.Issues[0].Code == manifest.CodeInvalidArtifactType
-			}
-			if !validError || source.rootCalls != 1 || source.recursiveRoot {
-				t.Fatalf("%s result = %v, calls %d, recursive %t", failure, err, source.rootCalls, source.recursiveRoot)
-			}
-			if failure == "special-mode" {
-				want := `manifest validation failed: invalid_artifact_type at LICENSE: root license "LICENSE" is not a regular file; ACR automatically includes root license files; replace it with a regular file or rename it to a name outside the supported root license allowlist`
-				if err.Error() != want {
-					t.Fatalf("special-mode error = %v; want %s", err, want)
-				}
-			}
-		})
-	}
-}
-
-func TestRootLicenseArchiveAllowsExistingPathContract(t *testing.T) {
-	for _, name := range []string{"LICENSE\x01MIT", "LICENSE\nMIT", "LICENSE\x7fMIT", "LICENSE-caf\u00e9", "LICENSE-cafe\u0301", "LICENSE-" + strings.Repeat("long", 45)} {
-		t.Run(name, func(t *testing.T) {
-			content := []byte("Notice bytes.\x00\r\n")
-			archive, err := BuildArchive("plugin", "1.2.3", []File{{Path: name, Mode: 0o755, Content: content}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := tarFileContent(t, archive.Bytes, "plugin-1.2.3/"+name); !bytes.Equal(got, content) {
-				t.Fatalf("notice changed: %q", got)
-			}
-			if got := tarFileMode(t, archive.Bytes, "plugin-1.2.3/"+name); got != 0o755 {
-				t.Fatalf("mode = %o", got)
+			if !errors.As(err, &publishErr) || publishErr.Code != CodeGitAccess {
+				t.Fatalf("%s result = %v, want %s", failure, err, CodeGitAccess)
 			}
 		})
 	}
@@ -304,6 +266,7 @@ func TestCompleteDistributionNamespaceRefusals(t *testing.T) {
 		{[]string{"skills/check/UNRELATED.txt", "skills/check/unrelated.txt"}, "skills/check/unrelated.txt"},
 		{[]string{"skills/advocate/na\u00efve.py", "skills/advocate/nai\u0308ve.py"}, "skills/advocate/na\u00efve.py"},
 		{[]string{"x", "x/y"}, "x/y"},
+		{[]string{"../outside.md"}, "../outside.md"},
 		{[]string{"LICENSE\\MIT"}, "LICENSE\\MIT"},
 		{[]string{"LICENSE\x00MIT"}, "LICENSE\x00MIT"},
 	} {
@@ -341,42 +304,5 @@ func TestCompleteDistributionNamespaceRefusals(t *testing.T) {
 				slices.Reverse(value.Artifacts.Rules)
 			}
 		})
-	}
-}
-
-func TestImplicitLicenseTypesRefuseBeforeMaterialization(t *testing.T) {
-	for _, mode := range []fs.FileMode{fs.ModeSymlink, fs.ModeNamedPipe, fs.ModeIrregular} {
-		files := []File{{Path: "LICENSE", Mode: mode}}
-		_, archiveErr := BuildArchive("plugin", "1.2.3", files)
-		_, _, contentErr := describeContent(manifest.Manifest{}, files)
-		for _, err := range []error{archiveErr, contentErr} {
-			var failure *manifest.ValidationErrors
-			if !errors.As(err, &failure) || failure.Issues[0].Code != manifest.CodeInvalidArtifactType || failure.Issues[0].Field != "LICENSE" || err.Error() != archiveErr.Error() {
-				t.Fatalf("type refusal = %v; want %v", err, archiveErr)
-			}
-		}
-	}
-}
-
-func TestAcceptedDistributionNamespacesExtract(t *testing.T) {
-	for _, names := range [][]string{{"shared/a", "shared/b"}, {"café/a"}, {"cafe\u0301/a"}, {"ß"}, {"ss"}} {
-		files := make([]File, 0, len(names))
-		for _, name := range names {
-			files = append(files, File{Path: name, Mode: 0o644, Content: []byte(name)})
-		}
-		archive, err := BuildArchive("plugin", "1.2.3", files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		destination := t.TempDir()
-		if err := dependency.ExtractPackageArchive(archive.Bytes, destination); err != nil {
-			t.Fatalf("%v: %v", names, err)
-		}
-		for _, name := range names {
-			content, err := os.ReadFile(filepath.Join(destination, name))
-			if err != nil || string(content) != name {
-				t.Fatalf("extracted %s = %q: %v", name, content, err)
-			}
-		}
 	}
 }

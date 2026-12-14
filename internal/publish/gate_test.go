@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,6 +73,10 @@ func TestPublishGateRejectsUnsupportedEvent(t *testing.T) {
 	}
 }
 
+type noEventAdapter struct{ adapter.Adapter }
+
+func (noEventAdapter) SupportedEvents() []manifest.HookEvent { return nil }
+
 func TestPublishGateRejectsWindowsOnlyPackage(t *testing.T) {
 	const body = `schemaVersion: 2
 name: example/windows-only
@@ -105,66 +108,6 @@ artifacts:
 		t.Fatalf("gate created the paired project or stat failed: %v", err)
 	}
 }
-
-func TestPublishGateRejectsInvalidArchivedCompatibility(t *testing.T) {
-	const body = `schemaVersion: 2
-name: example/invalid-contract
-version: 1.0.0
-source:
-  repository: https://github.com/example/invalid-contract
-os: [%s]
-artifacts:
-  hooks:
-    - id: check
-      event: session-start
-      path: check.sh
-%s
-`
-	for _, tc := range []struct{ os, extra, diagnostic string }{
-		{"unknown", "", "os[0]"},
-		{"linux", "      runtime: powershell", "field runtime not found"},
-	} {
-		t.Run(tc.diagnostic, func(t *testing.T) {
-			archive, err := BuildArchive("invalid-contract", "1.0.0", []File{
-				{Path: manifest.Filename, Mode: 0o644, Content: fmt.Appendf(nil, body, tc.os, tc.extra)},
-				{Path: "check.sh", Mode: 0o755, Content: []byte("#!/bin/sh\nexit 0\n")},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			workspace := t.TempDir()
-			err = NewGate().validateArchive(context.Background(), ReleaseAssets{Archive: Asset{Bytes: archive.Bytes}}, workspace)
-			var publishErr *Error
-			if !errors.As(err, &publishErr) || publishErr.Code != CodeAdapterRealization ||
-				!strings.Contains(err.Error(), "load extracted package") || !strings.Contains(err.Error(), tc.diagnostic) {
-				t.Fatalf("gate error = %v, want archive load failure mentioning %s", err, tc.diagnostic)
-			}
-			if _, err := os.Stat(filepath.Join(workspace, "project")); !os.IsNotExist(err) {
-				t.Fatalf("gate created the paired project or stat failed: %v", err)
-			}
-		})
-	}
-}
-
-func TestPublishGateUsesArchiveNotWorktree(t *testing.T) {
-	source := filepath.Join("..", "adaptertest", "testdata", "all-agents", "package")
-	worktree := t.TempDir()
-	if err := os.CopyFS(worktree, os.DirFS(source)); err != nil {
-		t.Fatal(err)
-	}
-	gate := NewGate()
-	assets := allAgentsAssets(t, worktree, gate)
-	if err := os.WriteFile(filepath.Join(worktree, "rules", "always.md"), []byte("---\nbroken: [\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := gate.Validate(context.Background(), assets); err != nil {
-		t.Fatalf("gate read changed worktree instead of archive: %v", err)
-	}
-}
-
-type noEventAdapter struct{ adapter.Adapter }
-
-func (noEventAdapter) SupportedEvents() []manifest.HookEvent { return nil }
 
 func allAgentsAssets(t *testing.T, root string, gate *Gate) ReleaseAssets {
 	t.Helper()

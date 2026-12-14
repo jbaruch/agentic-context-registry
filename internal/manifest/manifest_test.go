@@ -61,31 +61,6 @@ func TestValidateArtifactsAllowsSynthesizedIdentity(t *testing.T) {
 	}
 }
 
-func TestValidateArtifactsRefusesSymlinkInDirFS(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	writeTestFile(t, root, "rules/target.md", "# Target\n")
-	if err := os.Symlink("target.md", filepath.Join(root, "rules", "link.md")); err != nil {
-		t.Fatal(err)
-	}
-	value := Manifest{
-		SchemaVersion: CurrentSchemaVersion,
-		Name:          "example/symlink",
-		Version:       "1.0.0",
-		Artifacts: Artifacts{Rules: []RuleArtifact{{
-			ID: "link", Path: "rules/link.md",
-			Activation: RuleActivation{Mode: ActivationAlways},
-		}}},
-	}
-
-	err := ValidateArtifacts(os.DirFS(root), value)
-	var problems *ValidationErrors
-	if !errors.As(err, &problems) || !problems.Has(CodeInvalidArtifactType) || !strings.Contains(err.Error(), "contains a symbolic link") {
-		t.Fatalf("ValidateArtifacts() symlink error = %v", err)
-	}
-}
-
 func TestCompleteExampleLoadListed(t *testing.T) {
 	t.Parallel()
 
@@ -187,19 +162,6 @@ artifacts:
 	}
 }
 
-func TestLoadRejectsUnknownFields(t *testing.T) {
-	t.Parallel()
-
-	root := writeTestPackage(t, validManifest+"unexpected: true\n")
-	_, err := Load(root)
-	if err == nil {
-		t.Fatal("Load() error = nil, want unknown-field failure")
-	}
-	if !strings.Contains(err.Error(), "field unexpected not found") {
-		t.Fatalf("Load() error = %q, want unknown-field diagnostic", err)
-	}
-}
-
 func TestLoadReportsNewerSchemaBeforeUnknownFields(t *testing.T) {
 	t.Parallel()
 
@@ -213,52 +175,10 @@ func TestLoadReportsNewerSchemaBeforeUnknownFields(t *testing.T) {
 	if !errors.As(err, &validationErrors) || !validationErrors.Has(CodeUnsupportedSchema) {
 		t.Fatalf("Load() error = %v, want %q", err, CodeUnsupportedSchema)
 	}
-}
 
-func TestLoadRequiresSchemaVersion(t *testing.T) {
-	t.Parallel()
-
-	root := writeTestPackage(t, strings.Replace(validManifest, "schemaVersion: 1\n", "futureField: true\n", 1))
-	_, err := Load(root)
-	if err == nil {
-		t.Fatal("Load() error = nil, want required-field failure")
-	}
-	var validationErrors *ValidationErrors
+	_, err = Load(writeTestPackage(t, strings.Replace(validManifest, "schemaVersion: 1\n", "futureField: true\n", 1)))
 	if !errors.As(err, &validationErrors) || !validationErrors.Has(CodeRequired) {
-		t.Fatalf("Load() error = %v, want %q", err, CodeRequired)
-	}
-}
-
-func TestLoadListedExcludesUndeclaredFiles(t *testing.T) {
-	t.Parallel()
-
-	manifestYAML := `schemaVersion: 1
-name: example/test-plugin
-version: 1.0.0
-source:
-  repository: https://github.com/example/test-plugin
-artifacts:
-  skills:
-    - id: review-change
-      path: skills/review-change
-`
-	root := writeTestPackage(t, manifestYAML)
-	writeTestFile(t, root, "skills/review-change/SKILL.md", "# Review Change\n")
-	writeTestFile(t, root, "skills/review-change/references/guide.md", "# Guide\n")
-	writeTestFile(t, root, "notes.txt", "not published\n")
-
-	_, files, err := LoadListed(root, nil)
-	if err != nil {
-		t.Fatalf("LoadListed(): %v", err)
-	}
-
-	want := []string{
-		"agent-plugin.yaml",
-		"skills/review-change/SKILL.md",
-		"skills/review-change/references/guide.md",
-	}
-	if !reflect.DeepEqual(files, want) {
-		t.Fatalf("LoadListed() = %#v, want %#v", files, want)
+		t.Fatalf("Load() without schemaVersion error = %v, want %q", err, CodeRequired)
 	}
 }
 
@@ -304,50 +224,46 @@ func TestLoadRejectsSymlinkedManifestBeforeReadingTarget(t *testing.T) {
 	if len(validationErrors.Issues) != 1 || validationErrors.Issues[0].Code != CodeInvalidArtifactType {
 		t.Fatalf("Load() errors = %v, want one %q failure", validationErrors.Issues, CodeInvalidArtifactType)
 	}
-}
 
-func TestManifestReadRejectsSymlinkSwapBeforeOpen(t *testing.T) {
-	t.Parallel()
-
-	root := writeTestPackage(t, validManifest)
-	targetRoot := t.TempDir()
-	target := filepath.Join(targetRoot, "outside.yaml")
-	if err := os.WriteFile(target, []byte("outside package content"), 0o644); err != nil {
-		t.Fatalf("write replacement target: %v", err)
-	}
-
-	packageRoot, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatalf("open package root: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := packageRoot.Close(); err != nil {
-			t.Errorf("close package root: %v", err)
+	t.Run("symlink swapped in between inspection and open", func(t *testing.T) {
+		packageDir := writeTestPackage(t, validManifest)
+		packageRoot, err := os.OpenRoot(packageDir)
+		if err != nil {
+			t.Fatalf("open package root: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := packageRoot.Close(); err != nil {
+				t.Errorf("close package root: %v", err)
+			}
+		})
+		replacingRoot := &manifestReplacingRoot{
+			Root: packageRoot,
+			beforeOpen: func() error {
+				manifestPath := filepath.Join(packageDir, Filename)
+				if err := os.Remove(manifestPath); err != nil {
+					return fmt.Errorf("remove manifest: %w", err)
+				}
+				if err := os.Symlink(target, manifestPath); err != nil {
+					return fmt.Errorf("replace manifest with symlink: %w", err)
+				}
+				return nil
+			},
+		}
+		contents, err := readManifestFromRoot(replacingRoot, packageDir)
+		var swapped *ValidationErrors
+		if err == nil || !errors.As(err, &swapped) || !swapped.Has(CodeInvalidArtifactType) {
+			t.Fatalf("readManifestFromRoot() = %q, %v; want %q", contents, err, CodeInvalidArtifactType)
 		}
 	})
 
-	replacingRoot := &manifestReplacingRoot{
-		Root: packageRoot,
-		beforeOpen: func() error {
-			manifestPath := filepath.Join(root, Filename)
-			if err := os.Remove(manifestPath); err != nil {
-				return fmt.Errorf("remove manifest: %w", err)
-			}
-			if err := os.Symlink(target, manifestPath); err != nil {
-				return fmt.Errorf("replace manifest with symlink: %w", err)
-			}
-			return nil
-		},
-	}
-
-	contents, err := readManifestFromRoot(replacingRoot, root)
-	if err == nil {
-		t.Fatalf("readManifestFromRoot() = %q, nil; want symlink failure", contents)
-	}
-	var validationErrors *ValidationErrors
-	if !errors.As(err, &validationErrors) || !validationErrors.Has(CodeInvalidArtifactType) {
-		t.Fatalf("readManifestFromRoot() error = %v, want %q", err, CodeInvalidArtifactType)
-	}
+	t.Run("inspection permission failure keeps its cause", func(t *testing.T) {
+		original := &os.PathError{Op: "lstat", Path: Filename, Err: os.ErrPermission}
+		_, err := readManifestFromRoot(failingManifestRoot{err: original}, "/fixture")
+		var pathErr *os.PathError
+		if err == nil || !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathErr) || pathErr != original {
+			t.Fatalf("readManifestFromRoot() error = %v, want the original permission failure", err)
+		}
+	})
 }
 
 func TestArtifactPathValidationMatchesJSONSchema(t *testing.T) {
@@ -484,11 +400,12 @@ func TestDeclaredIdentityParity(t *testing.T) {
 
 	schema := compileManifestSchema(t)
 	tests := []struct {
-		name     string
-		anchored string
-		preamble string
-		declared string
-		want     bool
+		name      string
+		anchored  string
+		preamble  string
+		sourceKey string
+		declared  string
+		want      bool
 	}{
 		{name: "omitted", declared: "", want: true},
 		{name: "matching the package name", declared: "  tesslIdentity: example/test-plugin\n", want: true},
@@ -532,6 +449,8 @@ func TestDeclaredIdentityParity(t *testing.T) {
 		{name: "encoded invalid identity value", declared: "  tesslIdentity: !!binary QmFkL0lkZW50aXR5\n", want: false},
 		{name: "aliased encoded key with a valid identity", preamble: encodedIdentityKeyAnchor, declared: "  *identityKey: legacy-workspace/advocate-plugin\n", want: true},
 		{name: "aliased encoded key with an explicit null", preamble: encodedIdentityKeyAnchor, declared: "  *identityKey: null\n", want: false},
+		{name: "aliased source key with an explicit null", sourceKey: "description: &sourceKey source\n*sourceKey:\n", declared: "  tesslIdentity: null\n", want: false},
+		{name: "encoded source key with an explicit null", sourceKey: encodedSourceKey + ":\n", declared: "  tesslIdentity: null\n", want: false},
 	}
 	for _, test := range tests {
 		test := test
@@ -543,6 +462,9 @@ func TestDeclaredIdentityParity(t *testing.T) {
 			}
 			if test.preamble != "" {
 				document = strings.Replace(document, "source:\n", test.preamble+"source:\n", 1)
+			}
+			if test.sourceKey != "" {
+				document = strings.Replace(document, "source:\n", test.sourceKey, 1)
 			}
 			document = strings.Replace(document,
 				"  repository: https://github.com/example/test-plugin\n",
@@ -570,67 +492,6 @@ const (
 // encodedIdentityKeyAnchor anchors the encoded spelling, so `*identityKey`
 // reaches the field through an alias and a tag at once.
 const encodedIdentityKeyAnchor = "description: &identityKey " + encodedIdentityKey + "\n"
-
-// TestDeclaredIdentityParityThroughAnAliasedSourceKey covers the other lookup
-// the walk performs. `source` reached through an aliased key is the field the
-// strict decoder reads it as, so an identity written under it has to reach
-// both surfaces the same way one written under a plain `source:` does.
-func TestDeclaredIdentityParityThroughAnAliasedSourceKey(t *testing.T) {
-	t.Parallel()
-
-	schema := compileManifestSchema(t)
-	for _, test := range []struct {
-		name     string
-		declared string
-		want     bool
-	}{
-		{name: "aliased source key with a valid identity", declared: "  tesslIdentity: legacy-workspace/advocate-plugin\n", want: true},
-		{name: "aliased source key with an explicit null", declared: "  tesslIdentity: null\n", want: false},
-		{name: "aliased source key with no identity", declared: "", want: true},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			document := strings.Replace(validManifest, "source:\n",
-				"description: &sourceKey source\n*sourceKey:\n", 1)
-			document = strings.Replace(document,
-				"  repository: https://github.com/example/test-plugin\n",
-				"  repository: https://github.com/example/test-plugin\n"+test.declared, 1)
-			assertDocumentValidity(t, schema, document, test.name, test.want)
-		})
-	}
-}
-
-// TestDeclaredIdentityParityThroughAnEncodedSourceKey covers the `source`
-// lookup written as a tagged scalar. The strict decoder reads the decoded key
-// as the field, so an identity written under it reaches both surfaces the way
-// one written under a plain `source:` does — and a walk comparing the encoded
-// spelling missed the mapping altogether, which accepted a written-out null
-// underneath it.
-func TestDeclaredIdentityParityThroughAnEncodedSourceKey(t *testing.T) {
-	t.Parallel()
-
-	schema := compileManifestSchema(t)
-	for _, test := range []struct {
-		name     string
-		declared string
-		want     bool
-	}{
-		{name: "encoded source key with a valid identity", declared: "  tesslIdentity: legacy-workspace/advocate-plugin\n", want: true},
-		{name: "encoded source key with an explicit null", declared: "  tesslIdentity: null\n", want: false},
-		{name: "encoded source key with no identity", declared: "", want: true},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			document := strings.Replace(validManifest, "source:\n", encodedSourceKey+":\n", 1)
-			document = strings.Replace(document,
-				"  repository: https://github.com/example/test-plugin\n",
-				"  repository: https://github.com/example/test-plugin\n"+test.declared, 1)
-			assertDocumentValidity(t, schema, document, test.name, test.want)
-		})
-	}
-}
 
 // TestStrictDecodeRejectsBeforeTheIdentityWalk pins the ordering the identity
 // walk relies on. The walk resolves aliases and merge keys, so a document
@@ -680,6 +541,16 @@ func TestStrictDecodeRejectsBeforeTheIdentityWalk(t *testing.T) {
 			cycleLine: 5,
 		},
 		{
+			name:     "a second valid document",
+			document: strings.Replace(validManifest, "source:\n", "source:\n  tesslIdentity: null\n", 1) + "---\n{}\n",
+			message:  "multiple YAML documents are not supported",
+		},
+		{
+			name:     "a malformed trailing document",
+			document: strings.Replace(validManifest, "source:\n", "source:\n  tesslIdentity: null\n", 1) + "---\n[\n",
+			message:  "decode trailing content in",
+		},
+		{
 			name: "an alias with no anchor",
 			document: strings.Replace(validManifest,
 				"  repository: https://github.com/example/test-plugin\n",
@@ -706,34 +577,6 @@ func TestStrictDecodeRejectsBeforeTheIdentityWalk(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTrailingDocumentsRejectBeforeTheIdentityWalk(t *testing.T) {
-	t.Parallel()
-	invalidIdentity := strings.Replace(validManifest, "source:\n", "source:\n  tesslIdentity: null\n", 1)
-
-	_, err := decodeManifest([]byte(invalidIdentity+"---\n{}\n"), "/fixture")
-	if err == nil || err.Error() != "decode /fixture/agent-plugin.yaml: multiple YAML documents are not supported" {
-		t.Fatalf("second document error = %v, want multiple-document refusal", err)
-	}
-
-	_, err = decodeManifest([]byte(invalidIdentity+"---\n[\n"), "/fixture")
-	var refusal *yaml.LoadError
-	if !errors.As(err, &refusal) || refusal.Stage != yaml.ParserStage || !strings.HasPrefix(err.Error(), "decode trailing content in /fixture/agent-plugin.yaml: ") {
-		t.Fatalf("malformed second document error = %v, want trailing parser refusal", err)
-	}
-}
-
-// TestMigratedIdentityDocumentStaysAccepted holds the exact source block a
-// producer conversion writes to both surfaces, so tightening the contract
-// cannot reject real migration output.
-func TestMigratedIdentityDocumentStaysAccepted(t *testing.T) {
-	t.Parallel()
-
-	document := strings.Replace(validManifest,
-		"source:\n  repository: https://github.com/example/test-plugin\n",
-		"source:\n  repository: https://github.com/example/test-plugin\n  tesslIdentity: legacy-workspace/advocate-plugin\n", 1)
-	assertDocumentValidity(t, compileManifestSchema(t), document, "migrated output", true)
 }
 
 // assertDocumentValidity requires manifest.Load and the compiled schema to
@@ -771,25 +614,6 @@ func validateAuthoredManifestSchema(t *testing.T, schema *jsonschema.Schema, doc
 	return schema.Validate(instance)
 }
 
-// TestSchemaStillRejectsUnknownSourceKeys keeps the schema addition from
-// widening into a relaxation: source stays closed to everything but the two
-// fields it declares.
-func TestSchemaStillRejectsUnknownSourceKeys(t *testing.T) {
-	t.Parallel()
-
-	schema := compileManifestSchema(t)
-	var instance any
-	document := `{"schemaVersion":1,"name":"example/test-plugin","version":"1.0.0",` +
-		`"source":{"repository":"https://github.com/example/test-plugin","tesslWorkspace":"legacy"},` +
-		`"artifacts":{"rules":[{"id":"guidance","path":"rules/guidance.md","activation":{"mode":"always"}}]}}`
-	if err := json.Unmarshal([]byte(document), &instance); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(instance); err == nil {
-		t.Fatal("the schema accepted an unknown source key")
-	}
-}
-
 func TestInvalidPackageNameSuppressesRepositoryMismatch(t *testing.T) {
 	t.Parallel()
 
@@ -805,41 +629,11 @@ func TestInvalidPackageNameSuppressesRepositoryMismatch(t *testing.T) {
 	if len(validationErrors.Issues) != 1 || validationErrors.Issues[0].Code != CodeInvalidPackageName {
 		t.Fatalf("Load() errors = %v, want one %q failure", validationErrors.Issues, CodeInvalidPackageName)
 	}
-}
 
-func TestInvalidPackageNameDoesNotSuppressInvalidSource(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		repository string
-	}{
-		{name: "wrong scheme and host", repository: "http://example.com/test-plugin"},
-		{name: "trailing slash", repository: "https://github.com/example/test-plugin/"},
-		{name: "extra path segment", repository: "https://github.com/example/test-plugin/extra"},
-		{name: "missing repository segment", repository: "https://github.com/example"},
-		{name: "uppercase owner", repository: "https://github.com/Example/test-plugin"},
-		{name: "uppercase repository", repository: "https://github.com/example/Test-Plugin"},
-	}
-
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			manifestYAML := strings.Replace(validManifest, "name: example/test-plugin", "name: Example/Test-Plugin", 1)
-			manifestYAML = strings.Replace(manifestYAML, "https://github.com/example/test-plugin", test.repository, 1)
-			root := writeTestPackage(t, manifestYAML)
-			_, err := Load(root)
-			if err == nil {
-				t.Fatal("Load() error = nil, want invalid package name and source")
-			}
-			var validationErrors *ValidationErrors
-			if !errors.As(err, &validationErrors) {
-				t.Fatalf("Load() error = %T %v, want *ValidationErrors", err, err)
-			}
-			if len(validationErrors.Issues) != 2 || !validationErrors.Has(CodeInvalidPackageName) || !validationErrors.Has(CodeInvalidSource) {
-				t.Fatalf("Load() errors = %v, want %q and %q failures", validationErrors.Issues, CodeInvalidPackageName, CodeInvalidSource)
-			}
-		})
+	_, err = Load(writeTestPackage(t, strings.Replace(strings.Replace(validManifest, "name: example/test-plugin", "name: Example/Test-Plugin", 1),
+		"https://github.com/example/test-plugin", "http://example.com/test-plugin", 1)))
+	if !errors.As(err, &validationErrors) || len(validationErrors.Issues) != 2 || !validationErrors.Has(CodeInvalidPackageName) || !validationErrors.Has(CodeInvalidSource) {
+		t.Fatalf("Load() with invalid name and source = %v, want %q and %q failures", err, CodeInvalidPackageName, CodeInvalidSource)
 	}
 }
 

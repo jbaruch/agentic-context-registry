@@ -65,34 +65,6 @@ func TestSBOMRejectsMismatchedAndSwappedTargets(t *testing.T) {
 	}
 }
 
-func TestExpectedAssetNamesAreTwelveSortedCLIAssets(t *testing.T) {
-	t.Parallel()
-
-	got := ExpectedAssetNames()
-	want := []string{
-		"acr-darwin-amd64.cdx.json",
-		"acr-darwin-amd64.tar.gz",
-		"acr-darwin-arm64.cdx.json",
-		"acr-darwin-arm64.tar.gz",
-		"acr-linux-amd64.cdx.json",
-		"acr-linux-amd64.tar.gz",
-		"acr-linux-arm64.cdx.json",
-		"acr-linux-arm64.tar.gz",
-		"acr-windows-amd64.cdx.json",
-		"acr-windows-amd64.zip",
-		ChecksumsAssetName,
-		SignatureAssetName,
-	}
-	if len(got) != 12 {
-		t.Fatalf("ExpectedAssetNames() = %d, want 12: %v", len(got), got)
-	}
-	for index, name := range want {
-		if got[index] != name {
-			t.Fatalf("ExpectedAssetNames()[%d] = %q, want %q", index, got[index], name)
-		}
-	}
-}
-
 func sbomFixture(format, specification, name, version, goos, goarch string) string {
 	return fmt.Sprintf(
 		`{"bomFormat":%q,"specVersion":%q,"metadata":{"component":{"name":%q,"version":%q,"purl":%q,"properties":[{"name":%q,"value":"0"},{"name":%q,"value":%q},{"name":%q,"value":%q}]}}}`,

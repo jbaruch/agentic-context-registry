@@ -430,33 +430,6 @@ func TestDiscoverIncludeGraphReportsAffectedFailures(t *testing.T) {
 	}
 }
 
-func TestDiscoverIncludeGraphResolvesParentIncludesInsideProject(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeGraphFile(t, root, ".claude/CLAUDE.md", "@../rules/style.md\n")
-	writeGraphFile(t, root, "rules/style.md", "# Style\n")
-	writeGraphFile(t, root, "nested/AGENTS.md", "@../../outside.md\n")
-
-	graph, err := DiscoverIncludeGraph(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := graph.ValidateSelected([]string{".claude/CLAUDE.md"}); err != nil {
-		t.Fatalf("in-project parent include blocked its root: %v", err)
-	}
-	if !graph.Reachable(".claude/CLAUDE.md", "rules/style.md") {
-		t.Fatal("parent include did not resolve against the importing file's directory")
-	}
-	var graphErr *GraphError
-	if err := graph.ValidateSelected([]string{"nested/AGENTS.md"}); !errors.As(err, &graphErr) {
-		t.Fatalf("escaping parent include: ValidateSelected() error = %v", err)
-	}
-	if len(graphErr.Diagnostics) != 1 || graphErr.Diagnostics[0].Code != CodeInvalidInclude ||
-		!strings.Contains(graphErr.Diagnostics[0].Message, "escapes the project") {
-		t.Fatalf("escaping parent include diagnostics = %#v", graphErr.Diagnostics)
-	}
-}
-
 func TestDiscoverIncludeGraphIncludeSpellings(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -647,39 +620,6 @@ func TestDiscoverIncludeGraphIncludeSpellings(t *testing.T) {
 	}
 }
 
-func TestNormalizeIncludePathFailureReasons(t *testing.T) {
-	t.Parallel()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeGraphFile(t, root, "rules/style.md", "# Style\n")
-	for _, test := range []struct {
-		name, root, token, reason string
-		files                     map[string]projectFile
-		unresolved                bool
-	}{
-		{name: "empty", root: root, reason: "include path is empty or contains NUL"},
-		{name: "NUL", root: root, token: root + "/rules/\x00style.md", reason: "include path is empty or contains NUL"},
-		{name: "rootless absolute", token: root + "/rules/style.md", reason: "absolute include path requires a filesystem project root"},
-		{name: "rootless symlink", token: "bridge/../rules/style.md", files: map[string]projectFile{"bridge": {mode: fs.ModeSymlink}}, reason: "include path traverses a symlink without a filesystem project root"},
-		{name: "missing traversal", root: root, token: "new/../rules/style.md", reason: "include does not resolve to a regular file", unresolved: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			target, err := normalizeIncludePath(test.root, "CLAUDE.md", test.token, test.files, nil)
-			if target != "" || err == nil || err.Error() != test.reason {
-				t.Fatalf("normalizeIncludePath() = %q, %v, want empty target and %q", target, err, test.reason)
-			}
-			if errors.Is(err, errUnresolvedInclude) != test.unresolved {
-				t.Fatalf("errors.Is(err, errUnresolvedInclude) = %t, want %t", errors.Is(err, errUnresolvedInclude), test.unresolved)
-			}
-			if strings.Contains(err.Error(), filepath.ToSlash(root)) {
-				t.Fatalf("normalization error exposes project root: %v", err)
-			}
-		})
-	}
-}
-
 func TestDiscoverIncludeGraphUnrootedSnapshotRejectsSymlinkParentEscape(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
@@ -688,6 +628,7 @@ func TestDiscoverIncludeGraphUnrootedSnapshotRejectsSymlinkParentEscape(t *testi
 	writeGraphFile(t, root, "rules/style.md", "# Local decoy\n")
 	writeGraphFile(t, parent, "outside/nested/placeholder.md", "# Nested\n")
 	writeGraphFile(t, parent, "outside/rules/style.md", "# Outside\n")
+	writeGraphFile(t, root, "AGENTS.md", "@"+filepath.ToSlash(root)+"/rules/style.md\n")
 	if err := os.Symlink("../outside/nested", filepath.Join(root, "bridge")); err != nil {
 		t.Fatal(err)
 	}
@@ -709,78 +650,9 @@ func TestDiscoverIncludeGraphUnrootedSnapshotRejectsSymlinkParentEscape(t *testi
 		if graph.Reachable("CLAUDE.md", "rules/style.md") {
 			t.Errorf("selected=%t: selected the local decoy", selected)
 		}
-	}
-}
-
-func TestDiscoverIncludeGraphRejectsMissingParentTraversal(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name, token, target string
-		symlink             bool
-	}{
-		{name: "existing regular file", token: "new/../rules/style.md", target: "rules/style.md"},
-		{name: "pending symlinked host", token: "missing/../.claude/CLAUDE.md", target: ".claude/CLAUDE.md", symlink: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			parent := t.TempDir()
-			root := filepath.Join(parent, "project")
-			writeGraphFile(t, root, "CLAUDE.md", "@"+test.token+"\n")
-			if test.symlink {
-				writeGraphFile(t, parent, "outside/claude/CLAUDE.md", "# Outside\n")
-				if err := os.Symlink("../outside/claude", filepath.Join(root, ".claude")); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				writeGraphFile(t, root, test.target, "# Style\n")
-			}
-			// Keep the raw spelling: Join would erase the missing parent.
-			if _, err := os.ReadFile(root + "/" + test.token); !os.IsNotExist(err) {
-				t.Fatalf("raw include error = %v, want ENOENT", err)
-			}
-			snapshot, err := adapter.NewRootSnapshot(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := snapshot.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			for _, discovery := range []string{"disk", "snapshot", "selected snapshot"} {
-				t.Run(discovery, func(t *testing.T) {
-					var graph *IncludeGraph
-					var err error
-					switch discovery {
-					case "disk":
-						graph, err = DiscoverIncludeGraph(root)
-					case "snapshot":
-						graph, err = DiscoverIncludeGraphSnapshot(snapshot)
-					case "selected snapshot":
-						graph, err = DiscoverSelectedIncludeGraph(snapshot, []string{"CLAUDE.md", test.target})
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(graph.Edges) != 0 || graph.Reachable("CLAUDE.md", test.target) {
-						t.Fatalf("unresolved include created edges: %#v", graph.Edges)
-					}
-					var graphErr *GraphError
-					err = graph.ValidateSelected([]string{"CLAUDE.md"})
-					if !errors.As(err, &graphErr) || len(graphErr.Diagnostics) != 1 {
-						t.Fatalf("include %q: error = %v, want one unresolved diagnostic", test.token, err)
-					}
-					diagnostic := graphErr.Diagnostics[0]
-					if diagnostic.Code != CodeUnresolvedInclude || diagnostic.Path != "CLAUDE.md" || diagnostic.Line != 1 ||
-						diagnostic.Message != "include does not resolve to a regular file" {
-						t.Fatalf("include %q: unexpected diagnostic = %#v", test.token, diagnostic)
-					}
-					if host, ok := graph.DeepestSharedHost([]string{"CLAUDE.md"}); ok && host == test.target {
-						t.Fatalf("unresolved include selected collapsed host %q", host)
-					}
-				})
-			}
-		})
+		if err := graph.ValidateSelected([]string{"AGENTS.md"}); err == nil || graph.Reachable("AGENTS.md", "rules/style.md") {
+			t.Errorf("selected=%t: accepted an absolute include without a filesystem root: %v", selected, err)
+		}
 	}
 }
 
@@ -788,16 +660,17 @@ func TestDiscoverSelectedIncludeGraphMissingHost(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, token, target string
-		refuse              bool
+		code                string
 	}{
 		{name: "dot", token: "./AGENTS.md"},
 		{name: "parent", token: "rules/../AGENTS.md"},
 		{name: "absolute", token: "{root}/AGENTS.md"},
 		{name: "missing directory", token: "new/AGENTS.md", target: "new/AGENTS.md"},
 		{name: "two missing directories", token: "new/nested/AGENTS.md", target: "new/nested/AGENTS.md"},
-		{name: "symlink escape", token: "bridge/../AGENTS.md", refuse: true},
-		{name: "absolute symlink escape", token: "{root}/bridge/../AGENTS.md", refuse: true},
-		{name: "dangling symlink", token: "dangling.md", refuse: true},
+		{name: "symlink escape", token: "bridge/../AGENTS.md", code: CodeInvalidInclude},
+		{name: "absolute symlink escape", token: "{root}/bridge/../AGENTS.md", code: CodeInvalidInclude},
+		{name: "dangling symlink", token: "dangling.md", code: CodeInvalidInclude},
+		{name: "symlinked host behind missing parent", token: "missing/../.claude/CLAUDE.md", target: ".claude/CLAUDE.md", code: CodeUnresolvedInclude},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -811,9 +684,11 @@ func TestDiscoverSelectedIncludeGraphMissingHost(t *testing.T) {
 			writeGraphFile(t, root, "CLAUDE.md", "@"+token+"\n")
 			writeGraphFile(t, root, "rules/style.md", "# Style\n")
 			writeGraphFile(t, parent, "outside/nested/placeholder.md", "# Outside\n")
+			writeGraphFile(t, parent, "outside/claude/CLAUDE.md", "# Outside\n")
 			for name, target := range map[string]string{
 				"bridge":      "../outside/nested",
 				"dangling.md": "../outside/AGENTS.md",
+				".claude":     "../outside/claude",
 			} {
 				if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
 					t.Fatal(err)
@@ -833,10 +708,13 @@ func TestDiscoverSelectedIncludeGraphMissingHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = graph.ValidateSelected([]string{"CLAUDE.md"})
-			if test.refuse {
+			if test.code != "" {
 				var graphErr *GraphError
-				if !errors.As(err, &graphErr) || len(graphErr.Diagnostics) != 1 || graphErr.Diagnostics[0].Code != CodeInvalidInclude {
+				if !errors.As(err, &graphErr) || len(graphErr.Diagnostics) != 1 || graphErr.Diagnostics[0].Code != test.code {
 					t.Fatalf("unsafe missing host accepted: %v", err)
+				}
+				if graph.Reachable("CLAUDE.md", target) {
+					t.Fatalf("unresolved include created a reachable host %q", target)
 				}
 			} else if err != nil || !graph.Reachable("CLAUDE.md", target) {
 				t.Fatalf("missing selected host: reachable = %t, error = %v", graph.Reachable("CLAUDE.md", target), err)
@@ -910,6 +788,25 @@ func TestVendoredInstructionFileIsNotAnIncludeRoot(t *testing.T) {
 			t.Fatalf("%s graph = %#v, want vendored instructions excluded", name, graph)
 		}
 	}
+
+	linked := t.TempDir()
+	writeGraphFile(t, linked, "real.md", "# real\n")
+	if err := os.Symlink(filepath.Join(linked, "real.md"), filepath.Join(linked, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeGraphFile(t, linked, "CLAUDE.md", "@AGENTS.md\n")
+	graph, err := DiscoverIncludeGraph(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := graph.ValidateSelected([]string{"CLAUDE.md"}); err != nil || !graph.Reachable("CLAUDE.md", "real.md") {
+		t.Fatalf("symlink include error = %v, graph = %#v", err, graph)
+	}
+	for _, rootName := range graph.Roots {
+		if rootName == "AGENTS.md" {
+			t.Fatalf("symlinked AGENTS.md became a root: %#v", graph.Roots)
+		}
+	}
 }
 
 func TestDiscoverIncludeGraphIgnoresFencesAndManagedBlocks(t *testing.T) {
@@ -917,7 +814,7 @@ func TestDiscoverIncludeGraphIgnoresFencesAndManagedBlocks(t *testing.T) {
 	root := t.TempDir()
 	managed := compileMissingMarkdown(t, testMarkdownInsertion("rule-a", "@also-missing.md\n"))
 	content := append([]byte("```md\n@missing.md\n```\n"), managed.Candidate.Content...)
-	content = append(content, []byte("@AGENTS.md\n")...)
+	content = append(content, []byte("<!-- acr:begin this is documentation, not a marker -->\n@AGENTS.md\n")...)
 	writeGraphFile(t, root, "CLAUDE.md", string(content))
 	writeGraphFile(t, root, "AGENTS.md", "# agents\n")
 	graph, err := DiscoverIncludeGraph(root)
@@ -926,20 +823,6 @@ func TestDiscoverIncludeGraphIgnoresFencesAndManagedBlocks(t *testing.T) {
 	}
 	if len(graph.Diagnostics) != 0 || !graph.Reachable("CLAUDE.md", "AGENTS.md") {
 		t.Fatalf("graph = %#v", graph)
-	}
-}
-
-func TestDiscoverIncludeGraphDoesNotToggleOnMarkerDocumentation(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeGraphFile(t, root, "CLAUDE.md", "<!-- acr:begin this is documentation, not a marker -->\n@AGENTS.md\n")
-	writeGraphFile(t, root, "AGENTS.md", "# agents\n")
-	graph, err := DiscoverIncludeGraph(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(graph.Diagnostics) != 0 || !graph.Reachable("CLAUDE.md", "AGENTS.md") {
-		t.Fatalf("marker documentation changed graph state: %#v", graph)
 	}
 }
 

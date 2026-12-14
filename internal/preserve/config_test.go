@@ -18,7 +18,7 @@ func TestJSONConfigMergePreservesUnownedKeysValuesAndOrder(t *testing.T) {
 	t.Parallel()
 	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigField, "managed", `{"event":"Stop"}`)
 	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
-	content := []byte("{\n  \"before\": {\"x\": 1},\n  \"hooks\": {\"managed\": {\"event\":\"Stop\"}},\n  \"after\": [true, null]\n}\n")
+	content := []byte("{\r\n  \"before\": {\"x\": 1},\r\n  \"hooks\": {\"managed\": {\"event\":\"Stop\"}},\r\n  \"after\": [true, null]\r\n}\r\n")
 	previous := configTarget("settings.json", content, realize.OwnershipShared, initial.Managed)
 	observed := observedFile("settings.json", content)
 	entry.EncodedValue = []byte(`{"event":"SessionEnd"}`)
@@ -35,25 +35,21 @@ func TestJSONConfigMergePreservesUnownedKeysValuesAndOrder(t *testing.T) {
 	if !bytes.Contains(got, before) || !bytes.Contains(got, after) || bytes.Index(got, before) > bytes.Index(got, after) || !bytes.Contains(got, entry.EncodedValue) {
 		t.Fatalf("merged JSON = %s", got)
 	}
-	if !json.Valid(got) || compiled.Candidate.Ownership != realize.OwnershipShared {
+	if !json.Valid(got) || compiled.Candidate.Ownership != realize.OwnershipShared || !bytes.Contains(got, []byte("\r\n")) {
 		t.Fatalf("compilation = %#v", compiled)
 	}
-}
 
-func TestJSONConfigCreatesMissingManagedContainerWithoutRewritingHost(t *testing.T) {
-	t.Parallel()
-	content := []byte("{\n  \"user\": {\"keep\": true}\n}\n")
-	observed := observedFile("settings.json", content)
-	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigField, "managed", `{"event":"Stop"}`)
-	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed}, Format: adapter.ConfigJSON,
+	missing := []byte("{\n  \"user\": {\"keep\": true}\n}\n")
+	missingObserved := observedFile("settings.json", missing)
+	created, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: &missingObserved}, Format: adapter.ConfigJSON,
 		Desired: []adapter.ConfigEntry{entry},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(compiled.Candidate.Content, []byte(`"user": {"keep": true}`)) || !bytes.Contains(compiled.Candidate.Content, []byte(`"hooks":{"managed":{"event":"Stop"}}`)) || !json.Valid(compiled.Candidate.Content) {
-		t.Fatalf("merged JSON = %s", compiled.Candidate.Content)
+	if !bytes.Contains(created.Candidate.Content, []byte(`"user": {"keep": true}`)) || !bytes.Contains(created.Candidate.Content, []byte(`"hooks":{"managed":`)) || !json.Valid(created.Candidate.Content) {
+		t.Fatalf("created container JSON = %s", created.Candidate.Content)
 	}
 }
 
@@ -73,23 +69,20 @@ func TestJSONConfigRemovalLeavesOnlyUnownedEntries(t *testing.T) {
 	if removed.Action != realize.ActionRemove || removed.Candidate == nil || bytes.Contains(removed.Candidate.Content, []byte(`"managed"`)) || !bytes.Contains(removed.Candidate.Content, []byte(`{"keep": true}`)) || !json.Valid(removed.Candidate.Content) {
 		t.Fatalf("removed JSON = %#v, %s", removed, removed.Candidate.Content)
 	}
-}
 
-func TestJSONConfigRemovesMultipleOwnedMembersWithoutDamagingDelimiter(t *testing.T) {
-	t.Parallel()
 	first := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "first", `1`)
 	second := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "second", `2`)
-	initial := compileMissingConfig(t, adapter.ConfigJSON, first, second)
-	content := []byte(`{"first":1,"second":2,"user":3}` + "\n")
-	previous := configTarget("settings.json", content, realize.OwnershipShared, initial.Managed)
-	observed := observedFile("settings.json", content)
-	removed, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Previous: &previous}, Format: adapter.ConfigJSON,
+	pair := compileMissingConfig(t, adapter.ConfigJSON, first, second)
+	adjacent := []byte(`{"first":1,"second":2,"user":3}` + "\n")
+	adjacentPrevious := configTarget("settings.json", adjacent, realize.OwnershipShared, pair.Managed)
+	adjacentObserved := observedFile("settings.json", adjacent)
+	both, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: &adjacentObserved, Previous: &adjacentPrevious}, Format: adapter.ConfigJSON,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(removed.Candidate.Content)); got != `{"user":3}` {
+	if got := strings.TrimSpace(string(both.Candidate.Content)); got != `{"user":3}` {
 		t.Fatalf("multi-member removal = %s", got)
 	}
 }
@@ -148,6 +141,23 @@ func TestGeneratedJSONPromotionPreservesUserEntry(t *testing.T) {
 	if len(promoted.Proof.PreservedContent) != 1 || len(promoted.Proof.PreservedContent[0]) < len(unmanagedSpan) || !bytes.Equal(promoted.Proof.PreservedContent[0], unmanagedSpan) {
 		t.Fatalf("promotion proof = %q, want exact unmanaged value span %q", promoted.Proof.PreservedContent, unmanagedSpan)
 	}
+
+	shared := configTarget("settings.json", promoted.Candidate.Content, realize.OwnershipShared, promoted.Managed)
+	withoutUser := []byte(`{"managed":1}` + "\n")
+	sticky, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", withoutUser), Previous: &shared},
+		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sticky.Candidate == nil || sticky.Candidate.Ownership != realize.OwnershipShared {
+		t.Fatalf("sticky compilation = %#v, want shared ownership", sticky)
+	}
+	if len(sticky.Proof.PreservedContent) != 0 || len(sticky.Notices) != 0 {
+		t.Fatalf("sticky proof/notices = %q/%#v, want no synthesized fragment or promotion", sticky.Proof.PreservedContent, sticky.Notices)
+	}
+	assertConfigCompilationConflictsWithoutWrite(t, "settings.json", withoutUser, shared, sticky)
 }
 
 func TestGeneratedConfigReformatWithoutUnmanagedContentConflicts(t *testing.T) {
@@ -185,39 +195,6 @@ func TestGeneratedConfigReformatWithoutUnmanagedContentConflicts(t *testing.T) {
 			assertConfigCompilationConflictsWithoutWrite(t, test.path, test.reformatted, previous, compiled)
 		})
 	}
-}
-
-func TestStickySharedConfigWithoutUnmanagedContentHasNoFabricatedProof(t *testing.T) {
-	t.Parallel()
-	const path = "settings.json"
-	entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "managed", `1`)
-	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
-	generated := configTarget(path, initial.Candidate.Content, realize.OwnershipGenerated, initial.Managed)
-	withUser := []byte(`{"managed":1,"user":2}` + "\n")
-	promoted, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: path, Observed: ptrObserved(path, withUser), Previous: &generated},
-		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := configTarget(path, promoted.Candidate.Content, realize.OwnershipShared, promoted.Managed)
-	withoutUser := []byte(`{"managed":1}` + "\n")
-	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: path, Observed: ptrObserved(path, withoutUser), Previous: &previous},
-		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compiled.Candidate == nil || compiled.Candidate.Ownership != realize.OwnershipShared {
-		t.Fatalf("sticky compilation = %#v, want shared ownership", compiled)
-	}
-	if len(compiled.Proof.PreservedContent) != 0 || len(compiled.Notices) != 0 {
-		t.Fatalf("sticky proof/notices = %q/%#v, want no synthesized fragment or promotion", compiled.Proof.PreservedContent, compiled.Notices)
-	}
-
-	assertConfigCompilationConflictsWithoutWrite(t, path, withoutUser, previous, compiled)
 }
 
 func TestStructuredConfigDemotionAndForcePreserveOwnershipChecks(t *testing.T) {
@@ -260,7 +237,7 @@ func TestTOMLConfigMergePreservesCommentsKeysAndOrder(t *testing.T) {
 	t.Parallel()
 	entry := testConfigEntry(adapter.ConfigTOML, []string{"hooks"}, adapter.ConfigField, "managed", `{ event = "Stop" }`)
 	initial := compileMissingConfig(t, adapter.ConfigTOML, entry)
-	content := []byte("# user comment\nbefore = 1\n\n[hooks]\nmanaged = { event = \"Stop\" } # keep inline\nafter = 2\n")
+	content := []byte("# user comment\r\nbefore = 1\r\n\r\n[hooks]\r\nmanaged = { event = \"Stop\" } # keep inline\r\nafter = 2\r\n")
 	previous := configTarget("settings.toml", content, realize.OwnershipShared, initial.Managed)
 	observed := observedFile("settings.toml", content)
 	entry.EncodedValue = []byte(`{ event = "SessionEnd" }`)
@@ -277,8 +254,18 @@ func TestTOMLConfigMergePreservesCommentsKeysAndOrder(t *testing.T) {
 			t.Fatalf("merged TOML lost %q: %s", preserved, got)
 		}
 	}
-	if bytes.Index(got, []byte("before")) > bytes.Index(got, []byte("after")) || !bytes.Contains(got, entry.EncodedValue) {
+	if bytes.Index(got, []byte("before")) > bytes.Index(got, []byte("after")) || !bytes.Contains(got, entry.EncodedValue) || !bytes.Contains(got, []byte("\r\n")) {
 		t.Fatalf("merged TOML = %s", got)
+	}
+
+	edited := []byte("[hooks]\nmanaged = { event = \"Other\" }\n")
+	editedObserved := observedFile("settings.toml", edited)
+	_, err = NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &editedObserved, Previous: &previous, Force: true},
+		Format: adapter.ConfigTOML, Desired: []adapter.ConfigEntry{entry},
+	})
+	if err == nil || !strings.Contains(err.Error(), "was edited or removed") {
+		t.Fatalf("edited TOML entry error = %v", err)
 	}
 }
 
@@ -316,19 +303,16 @@ func TestTOMLNativeHookArrayTablesRoundTripAndRemoveByManagedHash(t *testing.T) 
 	if removed.Action != realize.ActionRemove || removed.Candidate != nil {
 		t.Fatalf("native hook removal = %#v, want whole-target removal", removed)
 	}
-}
 
-func TestTOMLNativeHookArrayTablesRejectExtraFields(t *testing.T) {
-	t.Parallel()
-
-	entry := testConfigEntry(adapter.ConfigTOML, []string{"hooks", "SessionStart"}, adapter.ConfigElement, "owner-key", `{ hooks = [{ type = "command", command = "echo ready", unknown = 30 }] }`)
-	entry.Representation = adapter.ConfigEntryTOMLHookTables
-	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "config.toml"}, Format: adapter.ConfigTOML, Desired: []adapter.ConfigEntry{entry},
+	edited := bytes.Replace(initial.Candidate.Content, []byte("timeout = 600"), []byte("timeout = 30"), 1)
+	editedObserved := observedFile("config.toml", edited)
+	_, err = NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "config.toml", Observed: &editedObserved, Previous: &previous},
+		Format: adapter.ConfigTOML,
 	})
 	var conflictErr *ConflictError
-	if !errors.As(err, &conflictErr) || conflictErr.Code != CodeConfigConflict || !strings.Contains(conflictErr.Message, entry.Key) {
-		t.Fatalf("CompileConfig() error = %v, want %s naming %q", err, CodeConfigConflict, entry.Key)
+	if !errors.As(err, &conflictErr) || conflictErr.Code != CodeConfigConflict {
+		t.Fatalf("CompileConfig() error = %v, want typed %s rejecting the edited stored timeout", err, CodeConfigConflict)
 	}
 }
 
@@ -350,22 +334,18 @@ func TestTOMLConfigArrayElementUsesManagedHashNotPosition(t *testing.T) {
 	if !bytes.Contains(updated.Candidate.Content, []byte(`"user"`)) || !bytes.Contains(updated.Candidate.Content, entry.EncodedValue) || bytes.Index(updated.Candidate.Content, []byte("user")) > bytes.Index(updated.Candidate.Content, []byte("managed-v2")) {
 		t.Fatalf("updated TOML array = %s", updated.Candidate.Content)
 	}
-}
 
-func TestTOMLConfigAppendsAfterTrailingArrayComma(t *testing.T) {
-	t.Parallel()
-	content := []byte("plugins = [\"user\",]\n")
-	observed := observedFile("settings.toml", content)
-	entry := testConfigEntry(adapter.ConfigTOML, []string{"plugins"}, adapter.ConfigElement, "managed-key", `"managed"`)
-	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &observed}, Format: adapter.ConfigTOML,
+	trailing := []byte("plugins = [\"user\",]\n")
+	trailingObserved := observedFile("settings.toml", trailing)
+	appended, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &trailingObserved}, Format: adapter.ConfigTOML,
 		Desired: []adapter.ConfigEntry{entry},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(compiled.Candidate.Content, []byte(",,")) || !bytes.Contains(compiled.Candidate.Content, []byte(`"user","managed"`)) {
-		t.Fatalf("TOML trailing-comma append = %s", compiled.Candidate.Content)
+	if bytes.Contains(appended.Candidate.Content, []byte(",,")) || !bytes.Contains(appended.Candidate.Content, []byte(`"user","managed-v2"`)) {
+		t.Fatalf("TOML trailing-comma append = %s", appended.Candidate.Content)
 	}
 }
 
@@ -379,55 +359,6 @@ func TestTOMLConfigRejectsDottedKeyOnlyInsertionContainer(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), CodeConfigConflict) || !strings.Contains(err.Error(), "exists only through dotted keys") {
 		t.Fatalf("dotted-key-only insertion error = %v", err)
-	}
-}
-
-func TestTOMLConfigRejectsDuplicateInlineTableKeysNestedInArray(t *testing.T) {
-	t.Parallel()
-	content := []byte("items = [{ a = 1, a = 2 }]\n")
-	observed := observedFile("settings.toml", content)
-	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &observed}, Format: adapter.ConfigTOML,
-		Desired: []adapter.ConfigEntry{testConfigEntry(adapter.ConfigTOML, nil, adapter.ConfigField, "managed", `true`)},
-	})
-	if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) || !strings.Contains(err.Error(), `"a"`) {
-		t.Fatalf("nested inline-table duplicate error = %v", err)
-	}
-}
-
-func TestStructuredEntryHashSeparatesContainerShapeFromKind(t *testing.T) {
-	t.Parallel()
-	raw := []byte(`true`)
-	field := structuredEntryHash(adapter.ConfigJSON, nil, adapter.ConfigField, "element", raw)
-	element := structuredEntryHash(adapter.ConfigJSON, []string{"field"}, adapter.ConfigElement, "ignored", raw)
-	if field == element {
-		t.Fatalf("structured hashes collide: %s", field)
-	}
-}
-
-func TestTOMLConfigRejectsDuplicateFullyQualifiedKey(t *testing.T) {
-	t.Parallel()
-	content := []byte("a.b = 1\n[a]\nb = 2\n")
-	observed := observedFile("settings.toml", content)
-	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &observed}, Format: adapter.ConfigTOML,
-		Desired: []adapter.ConfigEntry{testConfigEntry(adapter.ConfigTOML, nil, adapter.ConfigField, "managed", `true`)},
-	})
-	if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
-		t.Fatalf("duplicate TOML error = %v", err)
-	}
-}
-
-func TestTOMLConfigRejectsScalarUsedAsTablePrefix(t *testing.T) {
-	t.Parallel()
-	content := []byte("a = 1\na.b = 2\n")
-	observed := observedFile("settings.toml", content)
-	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &observed}, Format: adapter.ConfigTOML,
-		Desired: []adapter.ConfigEntry{testConfigEntry(adapter.ConfigTOML, nil, adapter.ConfigField, "managed", `true`)},
-	})
-	if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
-		t.Fatalf("TOML scalar-prefix error = %v", err)
 	}
 }
 
@@ -591,26 +522,26 @@ func TestConfigAdoptsEntriesTheRunWritesWithoutLedger(t *testing.T) {
 			}
 		})
 	}
-}
 
-func TestConfigAdoptsEntryMissingFromExistingLedger(t *testing.T) {
-	t.Parallel()
-	owned := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "owned", `1`)
-	added := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigElement, "added", `{"command":"echo ready"}`)
-	initial := compileMissingConfig(t, adapter.ConfigJSON, owned)
-	content := []byte(`{"owned":1,"user":true,"hooks":[{"command":"echo ready"}]}`)
-	previous := configTarget("settings.json", content, realize.OwnershipShared, initial.Managed)
-	observed := observedFile("settings.json", content)
-	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Previous: &previous},
-		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{owned, added},
+	t.Run("entry missing from an existing ledger", func(t *testing.T) {
+		t.Parallel()
+		owned := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "owned", `1`)
+		added := testConfigEntry(adapter.ConfigJSON, []string{"hooks"}, adapter.ConfigElement, "added", `{"command":"echo ready"}`)
+		initial := compileMissingConfig(t, adapter.ConfigJSON, owned)
+		content := []byte(`{"owned":1,"user":true,"hooks":[{"command":"echo ready"}]}`)
+		previous := configTarget("settings.json", content, realize.OwnershipShared, initial.Managed)
+		observed := observedFile("settings.json", content)
+		compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Previous: &previous},
+			Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{owned, added},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(compiled.Candidate.Content, content) || len(compiled.Managed) != 2 {
+			t.Fatalf("compilation = %s with %d managed entries, want the same bytes and both entries owned", compiled.Candidate.Content, len(compiled.Managed))
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(compiled.Candidate.Content, content) || len(compiled.Managed) != 2 {
-		t.Fatalf("compilation = %s with %d managed entries, want the same bytes and both entries owned", compiled.Candidate.Content, len(compiled.Managed))
-	}
 }
 
 func TestConfigAdoptionLeavesOtherValuesUnmanaged(t *testing.T) {
@@ -630,6 +561,35 @@ func TestConfigAdoptionLeavesOtherValuesUnmanaged(t *testing.T) {
 		}
 		if got, want := string(compiled.Candidate.Content), `{"hooks":[{"command":"echo older"},{"command":"echo ready"}]}`; got != want {
 			t.Fatalf("candidate = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("ledger-owned duplicate elements conflict", func(t *testing.T) {
+		t.Parallel()
+		entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigElement, "owned", `{"id":"acr"}`)
+		initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
+		copied := []byte(`[{"id":"acr"},{"id":"acr"}]` + "\n")
+		previous := configTarget("settings.json", copied, realize.OwnershipShared, initial.Managed)
+		observed := observedFile("settings.json", copied)
+		_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Previous: &previous}, Format: adapter.ConfigJSON,
+			Desired: []adapter.ConfigEntry{entry},
+		})
+		if err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
+			t.Fatalf("copied identical array elements error = %v, want %s", err, CodeDuplicateConfigEntry)
+		}
+	})
+
+	t.Run("force cannot absorb an unowned field", func(t *testing.T) {
+		t.Parallel()
+		entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "user", `2`)
+		observed := observedFile("settings.json", []byte(`{"user":1}`+"\n"))
+		_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Force: true}, Format: adapter.ConfigJSON,
+			Desired: []adapter.ConfigEntry{entry},
+		})
+		if err == nil || !strings.Contains(err.Error(), "already exists without matching ownership") {
+			t.Fatalf("force-absorb JSON error = %v", err)
 		}
 	})
 

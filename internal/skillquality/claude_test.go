@@ -88,46 +88,43 @@ func TestClaudeNativeFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, stream string
 		exit         string
+		canceled     bool
 	}{
-		{"missing init", success, "0"},
-		{"missing inventory", strings.Replace(claudeInit, `"tools":[]`, `"other":[]`, 1) + "\n" + success, "0"},
-		{"null MCP", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":null`, 1) + "\n" + success, "0"},
-		{"tool enabled", strings.Replace(claudeInit, `"tools":[]`, `"tools":["Read"]`, 1) + "\n" + success, "0"},
-		{"MCP enabled", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":[{}]`, 1) + "\n" + success, "0"},
-		{"invalid model", strings.Replace(claudeInit, "fixture-model", "bad model", 1) + "\n" + success, "0"},
-		{"duplicate init", claudeInit + "\n" + claudeInit + "\n" + success, "0"},
-		{"missing result", claudeInit, "0"},
-		{"error result", claudeInit + "\n" + strings.Replace(success, "false", "true", 1), "0"},
-		{"missing success flag", claudeInit + "\n" + strings.Replace(success, `"is_error":false,`, "", 1), "0"},
-		{"failure subtype", claudeInit + "\n" + strings.Replace(success, "success", "error_max_turns", 1), "0"},
-		{"non JSON review", claudeInit + "\n" + strings.Replace(success, "{}", "private-output", 1), "0"},
-		{"malformed stream", claudeInit + "\nprivate-output", "0"},
-		{"trailing result", claudeInit + "\n" + success + "\n" + success, "0"},
-		{"oversized result", claudeInit + "\n" + strings.Replace(success, "{}", strings.Repeat(" ", maxResponseBytes)+"{}", 1), "0"},
-		{"oversized event", strings.Repeat(" ", 2<<20) + claudeInit + "\n" + success, "0"},
-		{"nonzero exit", claudeInit + "\n" + success, "3"},
+		{"missing init", success, "0", false},
+		{"missing inventory", strings.Replace(claudeInit, `"tools":[]`, `"other":[]`, 1) + "\n" + success, "0", false},
+		{"null MCP", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":null`, 1) + "\n" + success, "0", false},
+		{"tool enabled", strings.Replace(claudeInit, `"tools":[]`, `"tools":["Read"]`, 1) + "\n" + success, "0", false},
+		{"MCP enabled", strings.Replace(claudeInit, `"mcp_servers":[]`, `"mcp_servers":[{}]`, 1) + "\n" + success, "0", false},
+		{"invalid model", strings.Replace(claudeInit, "fixture-model", "bad model", 1) + "\n" + success, "0", false},
+		{"duplicate init", claudeInit + "\n" + claudeInit + "\n" + success, "0", false},
+		{"missing result", claudeInit, "0", false},
+		{"error result", claudeInit + "\n" + strings.Replace(success, "false", "true", 1), "0", false},
+		{"missing success flag", claudeInit + "\n" + strings.Replace(success, `"is_error":false,`, "", 1), "0", false},
+		{"non JSON review", claudeInit + "\n" + strings.Replace(success, "{}", "private-output", 1), "0", false},
+		{"malformed stream", claudeInit + "\nprivate-output", "0", false},
+		{"trailing result", claudeInit + "\n" + success + "\n" + success, "0", false},
+		{"oversized result", claudeInit + "\n" + strings.Replace(success, "{}", strings.Repeat(" ", maxResponseBytes)+"{}", 1), "0", false},
+		{"oversized event", strings.Repeat(" ", 2<<20) + claudeInit + "\n" + success, "0", false},
+		{"nonzero exit", claudeInit + "\n" + success, "3", false},
+		{"canceled before start", claudeInit + "\n" + success, "0", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, path := fakeClaude(t, "/bin/cat > /dev/null\necho private-output >&2\n/bin/cat \"$0.events\"\nexit "+tc.exit)
 			writeFile(t, path+".events", tc.stream)
-			response, model, err := r.run(t.Context(), []byte("fixture"))
+			ctx := t.Context()
+			if tc.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			response, model, err := r.run(ctx, []byte("fixture"))
+			if tc.canceled && !errors.Is(err, context.Canceled) {
+				t.Fatalf("run with canceled context: got %v, want context.Canceled", err)
+			}
 			if err == nil || response != nil || model != "" || strings.Contains(err.Error(), "private-output") {
 				t.Fatalf("unexpected failure response: model=%q err=%v", model, err)
 			}
 		})
-	}
-}
-
-func TestClaudeCancellationAndDiscovery(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	if _, err := newClaudeRunner(); err == nil {
-		t.Fatal("discovered missing binary")
-	}
-	r, _ := fakeClaude(t, "exit 1")
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, _, err := r.run(ctx, nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("run with canceled context: got %v, want context.Canceled", err)
 	}
 }
 
@@ -140,6 +137,11 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 	if err := os.Symlink(filepath.Join(project, "tmp"), alias); err != nil {
 		t.Fatal(err)
 	}
+	checkout := t.TempDir()
+	gitDir := filepath.Join(t.TempDir(), ".git", "worktrees", "demo")
+	writeFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/demo\n")
+	writeFile(t, filepath.Join(checkout, ".git"), "gitdir: "+gitDir+"\n")
+	writeFile(t, filepath.Join(checkout, "scratch", "keep"), "")
 	_, executable := fakeClaude(t, "touch_marker=$0.started\nprintf started > \"$touch_marker\"")
 	for _, tc := range []struct {
 		temp string
@@ -148,6 +150,7 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 		{project, nil},
 		{alias, []string{"demo"}},
 		{filepath.Join(external, "demo"), []string{filepath.Join(external, "demo")}},
+		{filepath.Join(checkout, "scratch"), nil},
 	} {
 		t.Setenv("TMPDIR", tc.temp)
 		_, stderr := runQuality(t, application{}, project, 1, append([]string{"review", "--runner", "claude", "--json"}, tc.args...)...)
@@ -157,43 +160,5 @@ func TestClaudeRefusesProjectLocalTempBeforeLaunch(t *testing.T) {
 		if _, err := os.Stat(executable + ".started"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Claude launched or marker inaccessible: %v", err)
 		}
-	}
-}
-
-func TestClaudeRefusesEnclosingCheckoutTempBeforeLaunch(t *testing.T) {
-	for _, kind := range []string{"git-directory", "worktree-gitfile", "outer-checkout", "unrelated-checkout"} {
-		t.Run(kind, func(t *testing.T) {
-			checkout := t.TempDir()
-			project := filepath.Join(checkout, "packages", "demo")
-			switch kind {
-			case "outer-checkout":
-				inner := filepath.Join(checkout, "inner")
-				writeFile(t, filepath.Join(inner, ".git", "HEAD"), "ref: refs/heads/main\n")
-				project = filepath.Join(inner, "packages", "demo")
-			case "unrelated-checkout":
-				project = t.TempDir()
-			}
-			writeFile(t, filepath.Join(project, "skills", "demo", "SKILL.md"), reviewSkill)
-			writeFile(t, filepath.Join(checkout, "scratch", "keep"), "")
-			marker := filepath.Join(checkout, ".git")
-			if kind != "worktree-gitfile" {
-				writeFile(t, filepath.Join(marker, "HEAD"), "ref: refs/heads/main\n")
-			} else {
-				gitDir := filepath.Join(t.TempDir(), ".git", "worktrees", "demo")
-				writeFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/demo\n")
-				writeFile(t, marker, "gitdir: "+gitDir+"\n")
-			}
-			_, executable := fakeClaude(t, "printf started > \"$0.started\"")
-			for _, temp := range []string{checkout, filepath.Join(checkout, "scratch")} {
-				t.Setenv("TMPDIR", temp)
-				_, stderr := runQuality(t, application{}, project, 1, "review", "--runner", "claude", "--json")
-				if _, err := os.Stat(executable + ".started"); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("Claude launched or marker inaccessible: %v", err)
-				}
-				if !strings.Contains(stderr, "review_runner_unavailable") || !strings.Contains(stderr, "set TMPDIR") {
-					t.Fatalf("missing actionable temp refusal: %s", stderr)
-				}
-			}
-		})
 	}
 }

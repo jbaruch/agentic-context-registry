@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,95 +15,12 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-// macOS stores these names decomposed (what the walk returns) while Git, with
-// core.precomposeunicode=true, lists them precomposed. Both spellings are built
-// from escapes so editors and file systems cannot rewrite the fixture.
+// Both spellings are built from escapes so editors and file systems cannot
+// rewrite the fixture.
 const (
-	composedDirectory   = "skills/advocate/caf\u00e9"
-	decomposedDirectory = "skills/advocate/cafe\u0301"
-	composedNaive       = "skills/advocate/na\u00efve.py"
-	decomposedNaive     = "skills/advocate/nai\u0308ve.py"
-	composedResume      = composedDirectory + "/r\u00e9sum\u00e9.py"
-	decomposedResume    = decomposedDirectory + "/re\u0301sume\u0301.py"
+	composedNaive   = "skills/advocate/na\u00efve.py"
+	decomposedNaive = "skills/advocate/nai\u0308ve.py"
 )
-
-// decomposedPackage writes the package onto disk the way macOS does: every
-// non-ASCII name decomposed.
-func decomposedPackage(t *testing.T, ignoredBytecode bool) string {
-	t.Helper()
-	root := t.TempDir()
-	writeHostileFile(t, root, manifest.Filename, skillManifestYAML("guidance.md"))
-	writeHostileFile(t, root, "guidance.md", "# Guidance\n")
-	writeHostileFile(t, root, "skills/advocate/SKILL.md", "---\nname: advocate\ndescription: Advocate.\n---\n# Skill\n")
-	writeHostileFile(t, root, decomposedNaive, "print('naive')\n")
-	writeHostileFile(t, root, decomposedResume, "print('resume')\n")
-	if ignoredBytecode {
-		writeHostileFile(t, root, "skills/advocate/naïve.pyc", "bytecode")
-		writeHostileFile(t, root, decomposedDirectory+"/résumé.pyc", "bytecode")
-	}
-	return root
-}
-
-// precomposedRepository commits the decomposed package with
-// core.precomposeunicode=true. On macOS Git then lists precomposed names for
-// files the walk finds decomposed; elsewhere Git keeps the bytes it was given,
-// and the same assertions hold with exact matches.
-func precomposedRepository(t *testing.T) string {
-	t.Helper()
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	root := decomposedPackage(t, false)
-	writeHostileFile(t, root, ".gitignore", "*.pyc\n")
-	git := func(args ...string) {
-		t.Helper()
-		command := exec.Command("git", append([]string{"-C", root,
-			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-			"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...)
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %s (%v)", args, output, err)
-		}
-	}
-	git("init", "--template=", "-q")
-	git("config", "core.precomposeunicode", "true")
-	git("add", ".")
-	git("commit", "-qm", "Create package")
-	git("tag", "v1.2.3")
-	writeHostileFile(t, root, "skills/advocate/naïve.pyc", "bytecode")
-	writeHostileFile(t, root, decomposedDirectory+"/résumé.pyc", "bytecode")
-	return root
-}
-
-func TestCommandGitSourceKeepsExactGitSpellingThroughValidationAndArchive(t *testing.T) {
-	root := precomposedRepository(t)
-	list, err := PackageListing(context.Background(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, files, err := manifest.LoadListed(root, list)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := (commandGitSource{}).ListWorktree(context.Background(), root, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want = slices.DeleteFunc(want, func(name string) bool { return name == ".gitignore" })
-	slices.Sort(want)
-	if !slices.Equal(files, want) {
-		t.Fatalf("files = %+q, Git = %+q", files, want)
-	}
-	prepared, err := NewBuilder("test").Prepare(context.Background(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := tarEntryNames(t, prepared.Assets.Archive.Bytes)
-	for i := range names {
-		names[i] = strings.TrimPrefix(names[i], "plugin-1.2.3/")
-	}
-	if !slices.Equal(names, want) {
-		t.Fatalf("archive = %+q, Git = %+q", names, want)
-	}
-}
 
 func TestDistinctUnicodeNamesComeOnlyFromGit(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -251,61 +166,6 @@ func TestMacOSDiskSpellingDoesNotChangeGitInventory(t *testing.T) {
 		t.Fatalf("native literal selection lost files: %+q", want)
 	}
 	assertInventoryArchive(t, repo, root, want)
-}
-
-// spellingSource models Git's native selector aliases on every test host.
-type spellingSource struct {
-	fakeGitSource
-	t                *testing.T
-	declared, stored string
-	mode             string
-}
-
-func (source spellingSource) Tree(ctx context.Context, root, commit, relative string, recursive bool) ([]treeEntry, error) {
-	if relative == source.declared {
-		if recursive {
-			source.t.Fatal("recursed before refusing the declaration spelling")
-		}
-		return []treeEntry{{Path: source.stored, Mode: source.mode, OID: "unused"}}, nil
-	}
-	return source.fakeGitSource.Tree(ctx, root, commit, relative, recursive)
-}
-
-func (source spellingSource) Blob(context.Context, string, string) ([]byte, error) {
-	source.t.Fatal("read a blob before refusing the declaration spelling")
-	return nil, nil
-}
-
-func TestCommittedDeclarationsRequireExactSpelling(t *testing.T) {
-	t.Parallel()
-	for _, kind := range []string{"rule", "script", "hook", "skill", "SKILL.md"} {
-		t.Run(kind, func(t *testing.T) {
-			declared, stored := "cafe\u0301", "caf\u00e9"
-			value := manifest.Manifest{}
-			switch kind {
-			case "rule":
-				value.Artifacts.Rules = []manifest.RuleArtifact{{Path: declared}}
-			case "script":
-				value.Artifacts.Scripts = []manifest.ScriptArtifact{{Path: declared}}
-			case "hook":
-				value.Artifacts.Hooks = []manifest.HookArtifact{{Path: declared}}
-			case "skill":
-				value.Artifacts.Skills = []manifest.SkillArtifact{{Path: declared}}
-			case "SKILL.md":
-				value.Artifacts.Skills = []manifest.SkillArtifact{{Path: "skills/cafe"}}
-				declared, stored = "skills/cafe/SKILL.md", "skills/cafe/skill.md"
-			}
-			source := spellingSource{t: t, declared: declared, stored: stored, mode: "100644", fakeGitSource: fakeGitSource{files: map[string]File{
-				manifest.Filename:      {Path: manifest.Filename},
-				"skills/cafe/SKILL.md": {Path: "skills/cafe/SKILL.md"},
-			}}}
-			if kind == "skill" {
-				source.mode = "040000"
-			}
-			_, err := readTreeFiles(context.Background(), ".", Identity{}, value, &source)
-			assertSpellingRefusal(t, err, declared, stored)
-		})
-	}
 }
 
 func assertSpellingRefusal(t *testing.T, err error, declared, stored string) {

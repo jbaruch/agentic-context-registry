@@ -123,92 +123,70 @@ func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
 	t.Parallel()
 
 	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{
-		"agents":    {Values: []string{"codex"}},
+		"agents":    {Values: []string{"claude-code", "codex"}},
 		"freshness": {Values: []string{"outdated"}},
 	}}
-	detected := &detectorCounter{detected: []string{"codex"}}
 	root := t.TempDir()
 
-	stdout, stderr, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, detected), "init", "--project", root)
+	// Project evidence (codex) and installed evidence (claude) are both offered.
+	stdout, stderr, exitCode := runSetupCLI(t, installedApplication(nil, prompter, []string{"codex"}, "claude"), "init", "--project", root)
 
-	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "Selected codex") {
+	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "Selected") {
 		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
 	question, asked := prompter.question("agents")
 	if !asked {
 		t.Fatal("init did not ask the agent question")
 	}
-	if !reflect.DeepEqual(selectedOptions(question), []string{"codex"}) {
-		t.Fatalf("pre-selected agents = %#v, want the detected set", selectedOptions(question))
+	if want := []string{"claude-code", "codex"}; !reflect.DeepEqual(selectedOptions(question), want) {
+		t.Fatalf("pre-selected agents = %#v, want %#v", selectedOptions(question), want)
 	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
 		t.Fatalf("written agents = %#v", got)
 	}
-}
 
-func TestInitPreselectsStoredAgentsOverDetection(t *testing.T) {
-	t.Parallel()
+	// A configured project keeps its stored selection, which detection may miss,
+	// and offers a detected but unstored agent unselected.
+	prompter = &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: []string{"codex"}}}}
+	root = storedProject(t)
 
-	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: []string{"codex"}}}}
-	detected := &detectorCounter{detected: []string{"claude-code", "codex"}}
-	root := storedProject(t)
-
-	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, detected), "init", "--project", root)
+	_, stderr, exitCode = runSetupCLI(t, setupApplicationFor(nil, prompter, &detectorCounter{detected: []string{"claude-code"}}), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("init exit = %d, stderr = %q", exitCode, stderr)
+		t.Fatalf("configured init exit = %d, stderr = %q", exitCode, stderr)
 	}
-	question, _ := prompter.question("agents")
+	question, _ = prompter.question("agents")
 	if !reflect.DeepEqual(selectedOptions(question), []string{"codex"}) {
 		t.Fatalf("pre-selected agents = %#v, want the stored selection", selectedOptions(question))
 	}
-}
-
-func TestInitOffersDetectedButUnstoredAgentsUnselected(t *testing.T) {
-	t.Parallel()
-
-	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: []string{"codex"}}}}
-	detected := &detectorCounter{detected: []string{"claude-code", "codex"}}
-
-	_, _, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, detected), "init", "--project", storedProject(t))
-
-	if exitCode != cli.ExitSuccess {
-		t.Fatalf("init exit = %d", exitCode)
-	}
-	question, _ := prompter.question("agents")
+	offered := false
 	for _, option := range question.Options {
 		if option.Value != "claude-code" {
 			continue
 		}
-		if option.Selected {
-			t.Fatal("a detected but unstored agent was pre-selected")
+		offered = true
+		if option.Selected || !strings.Contains(option.Label, "detected") {
+			t.Fatalf("detected but unstored option = %#v, want it unselected and marked detected", option)
 		}
-		if !strings.Contains(option.Label, "detected") {
-			t.Fatalf("detected candidate label = %q, want it marked as detected", option.Label)
-		}
-		return
 	}
-	t.Fatalf("claude-code was not offered as a candidate: %#v", question.Options)
-}
-
-func TestInitKeepsStoredAgentsThatDetectionMisses(t *testing.T) {
-	t.Parallel()
-
-	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: []string{"codex"}}}}
-	detected := &detectorCounter{}
-	root := storedProject(t)
-
-	_, _, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, detected), "init", "--project", root)
-
-	if exitCode != cli.ExitSuccess {
-		t.Fatalf("init exit = %d", exitCode)
-	}
-	question, _ := prompter.question("agents")
-	if !reflect.DeepEqual(selectedOptions(question), []string{"codex"}) {
-		t.Fatalf("pre-selected agents = %#v, want the stored selection detection missed", selectedOptions(question))
+	if !offered {
+		t.Fatalf("claude-code was not offered as a candidate: %#v", question.Options)
 	}
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
 		t.Fatalf("written agents = %#v", got)
+	}
+
+	// Without a prompt a fresh project takes the detected set.
+	prompter = &recordingPrompter{interactive: true}
+	root = t.TempDir()
+
+	_, stderr, exitCode = runSetupCLI(t, installedApplication(nil, prompter, []string{"codex"}, "claude"), "init", "--project", root, "--non-interactive")
+
+	if exitCode != cli.ExitSuccess || stderr != "" || len(prompter.asked) != 0 {
+		t.Fatalf("non-interactive init exit = %d, stderr = %q, questions = %d", exitCode, stderr, len(prompter.asked))
+	}
+	if project := loadedProject(t, root); !reflect.DeepEqual(project.Agents, []string{"claude-code", "codex"}) || project.Freshness != "install" {
+		t.Fatalf("written project = %#v", project)
 	}
 }
 
@@ -230,54 +208,6 @@ func TestInitAgentFlagSkipsDetectionAndPrompt(t *testing.T) {
 	}
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"cursor"}) {
 		t.Fatalf("written agents = %#v, want the flag to replace the stored selection", got)
-	}
-}
-
-func TestInitNonInteractiveTakesDetectedSetOnAFreshProject(t *testing.T) {
-	t.Parallel()
-
-	prompter := &recordingPrompter{interactive: true}
-	detected := &detectorCounter{detected: []string{"codex"}}
-	root := t.TempDir()
-
-	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, detected), "init", "--project", root, "--non-interactive")
-
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("init exit = %d, stderr = %q", exitCode, stderr)
-	}
-	if len(prompter.asked) != 0 {
-		t.Fatalf("--non-interactive asked %d question(s)", len(prompter.asked))
-	}
-	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || project.Freshness != "install" {
-		t.Fatalf("written project = %#v", project)
-	}
-}
-
-// TestInitNonInteractiveKeepsTheStoredSelection drives a detector that fails
-// whenever it is called. A configured project that cannot prompt has nothing
-// for detection to contribute, so a detector reachable here would let a
-// malformed detected agent file fail an init that only echoes what is stored.
-func TestInitNonInteractiveKeepsTheStoredSelection(t *testing.T) {
-	t.Parallel()
-
-	prompter := &recordingPrompter{interactive: true}
-	root := storedProject(t)
-	detector := &failingDetector{}
-	application := NewApplication(nil, prompter, setup.Host{})
-	application.detect = detector.detect
-
-	stdout, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root, "--non-interactive")
-
-	if exitCode != cli.ExitSuccess || !strings.Contains(stdout, "already selects codex") {
-		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
-	}
-	if detector.calls != 0 || len(prompter.asked) != 0 {
-		t.Fatalf("non-interactive init on a configured project ran detection %d time(s) and asked %d question(s)",
-			detector.calls, len(prompter.asked))
-	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
-		t.Fatalf("stored agents = %#v, want detection to contribute nothing", got)
 	}
 }
 
@@ -309,7 +239,6 @@ func TestInitFreshnessPromptDefaultsToInstall(t *testing.T) {
 		args  []string
 	}{
 		"empty answers":   {input: "\n\n"},
-		"first option":    {input: "\n1\n"},
 		"non-interactive": {input: "", args: []string{"--non-interactive"}},
 	}
 	for name, test := range tests {
@@ -344,8 +273,6 @@ func TestInitCancelsWhenInputEndsMidQuestion(t *testing.T) {
 
 	tests := map[string]string{
 		"end of input on the agent question":       "",
-		"end of input on the freshness question":   "codex\n",
-		"partial agent line without a newline":     "codex",
 		"partial freshness line without a newline": "codex\ninstall",
 	}
 	for name, input := range tests {
@@ -491,6 +418,21 @@ func TestFirstInstallWithoutAgentsYamlRunsInitQuestions(t *testing.T) {
 	if len(inner.calls) != 1 {
 		t.Fatalf("inner application called %d time(s), want 1", len(inner.calls))
 	}
+
+	// An agents.yaml that exists with an empty selection is not asked again.
+	prompter = &recordingPrompter{interactive: true}
+	inner = &scriptedApplication{outcomes: []scriptedOutcome{{result: cli.Result{Message: "installed"}}}}
+	root = configuredProject(t, "schemaVersion: 2\nagents: []\n")
+
+	_, stderr, exitCode = runSetupCLI(t, setupApplicationFor(inner, prompter, &detectorCounter{detected: []string{"codex"}}),
+		"install", "github:owner/plugin", "--project", root)
+
+	if exitCode != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("install exit = %d, stderr = %q", exitCode, stderr)
+	}
+	if len(prompter.asked) != 0 {
+		t.Fatalf("an existing agents.yaml with an empty selection was re-asked: %#v", prompter.asked)
+	}
 }
 
 func TestFirstInstallRefusesJournalOwnedSetupState(t *testing.T) {
@@ -563,24 +505,6 @@ func TestSetupWriteRefusesLiveProjectClaim(t *testing.T) {
 	}
 }
 
-func TestFirstInstallDoesNotRepromptWhenAgentsListIsEmpty(t *testing.T) {
-	t.Parallel()
-
-	prompter := &recordingPrompter{interactive: true}
-	inner := &scriptedApplication{outcomes: []scriptedOutcome{{result: cli.Result{Message: "installed"}}}}
-	root := configuredProject(t, "schemaVersion: 2\nagents: []\n")
-
-	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(inner, prompter, &detectorCounter{detected: []string{"codex"}}),
-		"install", "github:owner/plugin", "--project", root)
-
-	if exitCode != cli.ExitSuccess || stderr != "" {
-		t.Fatalf("install exit = %d, stderr = %q", exitCode, stderr)
-	}
-	if len(prompter.asked) != 0 {
-		t.Fatalf("an existing agents.yaml with an empty selection was re-asked: %#v", prompter.asked)
-	}
-}
-
 // TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions covers a successful init
 // and a successful first install, both under --json. Each would have asked a
 // question in text mode, so the run proves the split rather than a path that
@@ -593,7 +517,6 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 		args        []string
 		wantCommand string
 	}{
-		"init":          {args: []string{"init"}, wantCommand: "init"},
 		"first install": {args: []string{"install", "github:owner/plugin"}, wantCommand: "install"},
 	}
 	for name, test := range tests {

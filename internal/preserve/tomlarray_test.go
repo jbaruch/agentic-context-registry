@@ -39,6 +39,9 @@ func TestTOMLPreservesValidForeignArrayTablesAndTablesAfterNativeHooks(t *testin
 			"[hooks.state.\"a\"]\nenabled = true\ntrusted_hash = \"sha256:1\"\n\n[hooks.state.\"b\"]\nenabled = true\ntrusted_hash = \"sha256:2\"\n\n" +
 			"[[tessl.native.\"jbaruch/coding-policy\"]]\nevent = \"Stop\"\n[[tessl.native.\"jbaruch/coding-policy\".hookEntry.hooks]]\ncommand = \"a\"\n\n" +
 			"[[tessl.native.\"jbaruch/coding-policy\"]]\nevent = \"SessionEnd\"\n[[tessl.native.\"jbaruch/coding-policy\".hookEntry.hooks]]\ncommand = \"b\"\n",
+		"user-hook-with-timeout":                  "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"user-command\"\ntimeout = 30\n",
+		"empty-last-handler-before-foreign-table": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\n[[hooks.Stop.hooks]]\n[tools]\nweb_search = true\n",
+		"bare-group-header-before-foreign-table":  "[[hooks.Stop]]\n[tools]\nweb_search = true\n",
 		// A4: hook-group body with a multiline array-of-arrays; continuation lines
 		// start with '[', which the old line-based scanner mistook for a table header.
 		"hook-group-multiline-array-of-arrays": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\npairs = [\n  [1, 2],\n  [3, 4],\n]\n",
@@ -62,77 +65,6 @@ func TestTOMLPreservesValidForeignArrayTablesAndTablesAfterNativeHooks(t *testin
 	}
 }
 
-// TestTOMLNativeHookGroupEmptyFinalHandlerSpan is the regression test for the
-// parser span bug in PR #303: go-toml ArrayTable nodes have no Raw range, so
-// an empty final [[hooks.E.hooks]] entry set current.end to offset 0 (the
-// Raw.Offset default), shrinking an otherwise valid group span and exposing its
-// key/value pairs to the outer parser as unmasked duplicate table headers.
-//
-// The fixture has a populated handler (with key/value pairs), an empty final
-// handler (no body), and a following unrelated [tools] table.  The test checks
-// exact group-span bytes, compilation round-trip, and malformed-input refusal.
-func TestTOMLNativeHookGroupEmptyFinalHandlerSpan(t *testing.T) {
-	t.Parallel()
-
-	// A populated [[hooks.Stop.hooks]] followed by an empty [[hooks.Stop.hooks]]
-	// and an unrelated [tools] table.  The group span must cover all four lines
-	// of the two nested sub-tables (through the end of the empty header line)
-	// but must not absorb [tools].
-	content := "[[hooks.Stop]]\n" +
-		"[[hooks.Stop.hooks]]\n" +
-		"type = \"command\"\n" +
-		"command = \"x\"\n" +
-		"[[hooks.Stop.hooks]]\n" +
-		"[tools]\n" +
-		"web_search = true\n"
-
-	// Exact byte check: the group must contain both nested sub-table headers and
-	// the populated handler's body, and must end before [tools].
-	groups, err := scanNativeTOMLHookGroups("config.toml", []byte(content))
-	if err != nil {
-		t.Fatalf("scanNativeTOMLHookGroups error: %v", err)
-	}
-	if len(groups) != 1 {
-		t.Fatalf("got %d groups, want 1", len(groups))
-	}
-	group := groups[0]
-	span := string(content[group.start:group.end])
-	for _, want := range []string{"[[hooks.Stop]]", "[[hooks.Stop.hooks]]", "type = \"command\"", "command = \"x\""} {
-		if !bytes.Contains([]byte(span), []byte(want)) {
-			t.Errorf("group span missing %q; span =\n%q", want, span)
-		}
-	}
-	if bytes.Contains([]byte(span), []byte("[tools]")) {
-		t.Errorf("group span must not include [tools]; span =\n%q", span)
-	}
-
-	// Full compilation: foreign [tools] table must be preserved beside the managed hook.
-	compiled, err := compileObservedTOML([]byte(content))
-	if err != nil {
-		t.Fatalf("valid TOML with empty final handler refused: %v", err)
-	}
-	got := compiled.Candidate.Content
-	for _, want := range []string{"web_search = true", "command = \"echo ready\""} {
-		if !bytes.Contains(got, []byte(want)) {
-			t.Errorf("compiled output missing %q:\n%s", want, got)
-		}
-	}
-
-	// Malformed-input refusal: invalid TOML must be rejected.
-	if _, err := scanNativeTOMLHookGroups("config.toml", []byte("[[hooks.Stop\n")); err == nil {
-		t.Fatal("scanNativeTOMLHookGroups accepted invalid TOML")
-	}
-}
-
-// TestTOMLNativeHookGroupTrailingCommentPreservedOnRemoval is the regression
-// for the PR #303 policy blocker: when a native hook group ends with an empty
-// [[hooks.E.hooks]] header that carries a trailing operator comment, the group
-// span must stop at the closing ]] (tomlHeaderTokenEnd convention) so the
-// comment survives a removal edit that covers only [group.start, group.end).
-//
-// Both LF and CRLF documents are exercised.  Removal is verified at the
-// primitive edit level: scanNativeTOMLHookGroups + applyConfigEdits, the same
-// path apply() uses when it emits configEdit{start: group.start, end: group.end}.
 func TestTOMLNativeHookGroupTrailingCommentPreservedOnRemoval(t *testing.T) {
 	t.Parallel()
 
@@ -202,13 +134,16 @@ func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		"key-twice-in-one-element":     "[[t]]\nx = 1\nx = 2\n",
-		"plain-table-twice":            "[t]\nk = 1\n[t]\nj = 1\n",
-		"table-then-array":             "[t]\nk = 1\n[[t]]\nk = 2\n",
-		"array-then-table":             "[[t]]\nk = 1\n[t]\nk = 2\n",
-		"key-shadows-array":            "[[t.p]]\nx = 1\n[t]\np = 1\n",
-		"array-shadows-key":            "[t]\np = 1\n[[t.p]]\nx = 1\n",
-		"subtable-twice-in-an-element": "[[t]]\n[t.sub]\ny = 1\n[t.sub]\ny = 2\n",
+		"nested-inline-table-duplicate-key": "items = [{ a = 1, a = 2 }]\n",
+		"qualified-key-twice-by-syntax":     "a.b = 1\n[a]\nb = 2\n",
+		"scalar-used-as-table-prefix":       "a = 1\na.b = 2\n",
+		"key-twice-in-one-element":          "[[t]]\nx = 1\nx = 2\n",
+		"plain-table-twice":                 "[t]\nk = 1\n[t]\nj = 1\n",
+		"table-then-array":                  "[t]\nk = 1\n[[t]]\nk = 2\n",
+		"array-then-table":                  "[[t]]\nk = 1\n[t]\nk = 2\n",
+		"key-shadows-array":                 "[[t.p]]\nx = 1\n[t]\np = 1\n",
+		"array-shadows-key":                 "[t]\np = 1\n[[t.p]]\nx = 1\n",
+		"subtable-twice-in-an-element":      "[[t]]\n[t.sub]\ny = 1\n[t.sub]\ny = 2\n",
 		"table-twice-after-native-hook-group": "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\n\n" +
 			"[a]\nk = 1\n[a]\nj = 2\n",
 		// A4: duplicate detection must still fire after a hook group whose body
@@ -221,45 +156,6 @@ func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 			t.Parallel()
 			if _, err := compileObservedTOML([]byte(content)); err == nil || !strings.Contains(err.Error(), CodeDuplicateConfigEntry) {
 				t.Fatalf("duplicate TOML error = %v", err)
-			}
-		})
-	}
-}
-
-// TestTOMLNativeHookGroupBareHeaderAccepted is a compilation/preservation regression
-// for the behaviour that was present before PR #303 (3f8849a): a bare [[hooks.E]]
-// entry with no nested [[hooks.E.hooks]] sub-table is valid TOML and must be
-// accepted.  The former line-based scanner accepted it; the parser scanner must too.
-func TestTOMLNativeHookGroupBareHeaderAccepted(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		content   string
-		preserved string
-	}{
-		// A bare [[hooks.Stop]] with no body must compile; the managed hook is added.
-		"bare-hook-header-only": {
-			content:   "[[hooks.Stop]]\n",
-			preserved: "[[hooks.Stop]]",
-		},
-		// Bare header followed by an unrelated foreign table: foreign content preserved.
-		"bare-hook-header-then-foreign": {
-			content:   "[[hooks.Stop]]\n[tools]\nweb_search = true\n",
-			preserved: "web_search = true",
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			compiled, err := compileObservedTOML([]byte(tc.content))
-			if err != nil {
-				t.Fatalf("valid native hook group refused: %v", err)
-			}
-			if !bytes.Contains(compiled.Candidate.Content, []byte(tc.preserved)) {
-				t.Fatalf("preserved fragment %q missing from output:\n%s", tc.preserved, compiled.Candidate.Content)
-			}
-			if !bytes.Contains(compiled.Candidate.Content, []byte("command = \"echo ready\"")) {
-				t.Fatalf("managed hook missing from output:\n%s", compiled.Candidate.Content)
 			}
 		})
 	}

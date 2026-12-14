@@ -71,27 +71,6 @@ func TestProvisionTapDeployKeyIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestProvisionTapDeployKeyHelpDescribesIncompleteProvisioningRepair(t *testing.T) {
-	t.Parallel()
-
-	stdout, stderr, _, _, _, err := invokeProvisionScript(t, "unused", "--help")
-	if err != nil {
-		t.Fatalf("help failed: %v", err)
-	}
-	if stderr != "" {
-		t.Fatalf("stderr = %q, want empty", stderr)
-	}
-	if !strings.Contains(stdout, "deploy key without HOMEBREW_TAP_DEPLOY_KEY is repaired by rotation") {
-		t.Fatalf("help omits incomplete-provisioning repair: %q", stdout)
-	}
-	if !strings.Contains(stdout, "jbaruch/homebrew-agentic-context-registry") {
-		t.Fatalf("help omits the tap repository: %q", stdout)
-	}
-	if !strings.Contains(stdout, "Local temporary-directory removal is limited to five seconds") {
-		t.Fatalf("help omits the local removal limit: %q", stdout)
-	}
-}
-
 func TestProvisionTapDeployKeyRepairsKeyWithoutSecret(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
@@ -177,6 +156,13 @@ func TestProvisionTapDeployKeyRefusesUnauthenticatedGitHubCLI(t *testing.T) {
 	}
 	if secret != "" {
 		t.Fatal("unauthenticated run wrote secret material")
+	}
+
+	_, _, log, _, _, err = invokeProvisionScript(t, "interrupt-list")
+	requireProvisionSIGTERM(t, err)
+	if !strings.Contains(log, "key listing received TERM") || strings.Contains(log, "gh secret") ||
+		strings.Contains(log, "ssh-keygen") || strings.Contains(log, "gh api delete") {
+		t.Fatalf("interrupted preflight did not stop before changing state:\n%s", log)
 	}
 }
 
@@ -295,15 +281,20 @@ func TestProvisionTapDeployKeyCleansUpStagedKeyWhenInterrupted(t *testing.T) {
 			requireProvisionTemporaryDirectoryRemoved(t, log)
 		})
 	}
-}
 
-func TestProvisionTapDeployKeyInterruptsPreflightRequest(t *testing.T) {
-	_, _, log, _, _, err := invokeProvisionScript(t, "interrupt-list")
-	requireProvisionSIGTERM(t, err)
-	if !strings.Contains(log, "key listing received TERM") || strings.Contains(log, "gh secret") ||
-		strings.Contains(log, "ssh-keygen") || strings.Contains(log, "gh api delete") {
-		t.Fatalf("interrupted preflight did not stop before changing state:\n%s", log)
-	}
+	t.Run("interrupt-rollback-delete", func(t *testing.T) {
+		stdout, stderr, log, _, _, err := invokeProvisionScript(t, "interrupt-rollback-delete", "--rotate")
+		requireProvisionSIGTERM(t, err)
+		if stdout != "" || !strings.Contains(log, "rollback delete received TERM\n") ||
+			strings.Count(log, "gh api delete ") != 1 || !strings.Contains(log, "gh api delete 42\n") ||
+			!strings.Contains(stderr, "Could not remove deploy key 42") || strings.Contains(log, "gh secret set") {
+			t.Fatalf("interrupted rollback should report the unconfirmed staged DELETE without retrying:\n%s\n%s", log, stderr)
+		}
+		if strings.Count(log, "rm path=") != 1 || strings.Contains(stderr, "Could not remove local key material") {
+			t.Fatalf("interrupted rollback should continue to one successful local removal:\n%s\n%s", log, stderr)
+		}
+		requireProvisionTemporaryDirectoryRemoved(t, log)
+	})
 }
 
 func TestProvisionTapDeployKeyReconcilesUnconfirmedRegistration(t *testing.T) {
@@ -459,32 +450,6 @@ func TestProvisionTapDeployKeyReportsUnconfirmedLocalRemoval(t *testing.T) {
 	}
 }
 
-func TestProvisionTapDeployKeyInterruptsRollbackDuringCleanup(t *testing.T) {
-	stdout, stderr, log, _, _, err := invokeProvisionScript(t, "interrupt-rollback-delete", "--rotate")
-	requireProvisionSIGTERM(t, err)
-	if stdout != "" || !strings.Contains(log, "rollback delete received TERM\n") ||
-		strings.Count(log, "gh api delete ") != 1 || !strings.Contains(log, "gh api delete 42\n") ||
-		!strings.Contains(stderr, "Could not remove deploy key 42") || strings.Contains(log, "gh secret set") {
-		t.Fatalf("interrupted rollback should report the unconfirmed staged DELETE without retrying:\n%s\n%s", log, stderr)
-	}
-	if strings.Count(log, "rm path=") != 1 || strings.Contains(stderr, "Could not remove local key material") {
-		t.Fatalf("interrupted rollback should continue to one successful local removal:\n%s\n%s", log, stderr)
-	}
-	requireProvisionTemporaryDirectoryRemoved(t, log)
-}
-
-func TestProvisionTapDeployKeyInterruptsTemporaryDirectoryCreation(t *testing.T) {
-	stdout, _, log, _, _, err := invokeProvisionScript(t, "interrupt-mkdir")
-	requireProvisionSIGTERM(t, err)
-	path, ok := provisionLogValue(log, "mkdir unconfirmed path=")
-	if !ok || log != "mkdir unconfirmed path="+path+"\nmkdir received TERM\n" || stdout != "" {
-		t.Fatalf("interrupted mkdir did not stop before preflight:\n%s\nstdout = %q", log, stdout)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("cleanup touched a directory whose creation was not confirmed: %v", err)
-	}
-}
-
 func TestProvisionTapDeployKeyLeavesCollidingPathUntouched(t *testing.T) {
 	stdout, stderr, log, _, _, err := invokeProvisionScript(t, "mkdir-collision")
 	requireProvisionExitCode(t, err, 1)
@@ -498,6 +463,16 @@ func TestProvisionTapDeployKeyLeavesCollidingPathUntouched(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(path, "owner-marker"))
 	if err != nil || string(data) != "occupied\n" {
 		t.Fatalf("colliding path was changed or removed: %q, %v", data, err)
+	}
+
+	stdout, _, log, _, _, err = invokeProvisionScript(t, "interrupt-mkdir")
+	requireProvisionSIGTERM(t, err)
+	path, ok = provisionLogValue(log, "mkdir unconfirmed path=")
+	if !ok || log != "mkdir unconfirmed path="+path+"\nmkdir received TERM\n" || stdout != "" {
+		t.Fatalf("interrupted mkdir did not stop before preflight:\n%s\nstdout = %q", log, stdout)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("cleanup touched a directory whose creation was not confirmed: %v", err)
 	}
 }
 

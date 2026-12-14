@@ -43,11 +43,11 @@ func TestIsolateHidesInstalledAgentsAndKeepsOtherTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := setup.Installed(setup.LocalHost()); len(got) != 0 {
-		t.Fatalf("installed agents after isolation = %v, want none", got)
-	}
 	if os.Getenv("HOME") == home {
 		t.Fatal("HOME still names the fixture home holding .codex")
+	}
+	if got := setup.Installed(setup.LocalHost()); len(got) != 0 {
+		t.Fatalf("installed agents after isolation = %v, want none", got)
 	}
 	if _, err := exec.LookPath("acr-isolation-tool"); err != nil {
 		t.Fatalf("a tool beside the agent CLI no longer resolves: %v", err)
@@ -150,7 +150,10 @@ func TestIsolateMachineLeavesWindowsAlone(t *testing.T) {
 		}
 	}
 	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("PATH", path)
+	t.Setenv(isolatedMarker, "")
 
 	cleanup, err := IsolateMachine()
 	if err != nil {
@@ -161,5 +164,8 @@ func TestIsolateMachineLeavesWindowsAlone(t *testing.T) {
 	}
 	if got := os.Getenv("PATH"); got != path {
 		t.Fatalf("PATH = %q, want it unchanged", got)
+	}
+	if got := os.Getenv("HOME"); got != home {
+		t.Fatalf("HOME = %q, want %q unchanged", got, home)
 	}
 }

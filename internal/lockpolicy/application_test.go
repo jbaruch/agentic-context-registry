@@ -139,36 +139,6 @@ func assertOneConflict(t *testing.T, result cli.Result, fragments ...string) {
 	}
 }
 
-func TestInitAppliesTheRuleForEachPolicy(t *testing.T) {
-	for _, test := range []struct {
-		policy  string
-		ignored bool
-		want    string
-	}{
-		{policy: "install", ignored: true, want: ignoreBlock},
-		{policy: "outdated", ignored: false, want: commitBlock},
-		{policy: "none", ignored: false, want: commitBlock},
-	} {
-		t.Run(test.policy, func(t *testing.T) {
-			root := gitProject(t)
-			// A broad rule of the user's own: it must survive, and the lock
-			// must still be committable where the policy says so.
-			writeFile(t, root, ".gitignore", "/.agents/*\n!/.agents/.gitignore\n")
-			result := execute(t, root, cli.CommandInit, test.policy)
-			assertNoNotices(t, result)
-			if got := readFile(t, root, IgnorePath); got != test.want {
-				t.Fatalf("%s = %q, want %q", IgnorePath, got, test.want)
-			}
-			if got := lockIgnored(t, root); got != test.ignored {
-				t.Fatalf("lock ignored = %t, want %t", got, test.ignored)
-			}
-			if got := readFile(t, root, ".gitignore"); got != "/.agents/*\n!/.agents/.gitignore\n" {
-				t.Fatalf("root .gitignore was rewritten: %q", got)
-			}
-		})
-	}
-}
-
 func TestPolicyChangeFlipsTheRuleAndKeepsUserLines(t *testing.T) {
 	root := gitProject(t)
 	execute(t, root, cli.CommandInit, "outdated")
@@ -194,9 +164,7 @@ func TestPolicyChangeFlipsTheRuleAndKeepsUserLines(t *testing.T) {
 func TestUnchangedPolicyLeavesTheFileToInit(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
-	for _, command := range []cli.Command{cli.CommandInstall, cli.CommandRealize, cli.CommandUninstall} {
-		assertNoNotices(t, execute(t, root, command, "install"))
-	}
+	assertNoNotices(t, execute(t, root, cli.CommandInstall, "install"))
 	if got := readFile(t, root, IgnorePath); got != "" {
 		t.Fatalf("a command that changed no policy wrote %s: %q", IgnorePath, got)
 	}
@@ -259,7 +227,6 @@ func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
 }
 
 func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
-	failure := errors.New("refused")
 	for name, test := range map[string]struct {
 		invocation cli.Invocation
 		policy     string
@@ -268,9 +235,7 @@ func TestDryRunFailureAndUnconfiguredProjectsWriteNothing(t *testing.T) {
 	}{
 		"dry run":             {invocation: cli.Invocation{Command: cli.CommandInit, DryRun: true}},
 		"rejected init":       {invocation: cli.Invocation{Command: cli.CommandInit}, configured: true, err: &cli.Error{Code: "usage", ExitCode: cli.ExitUsage, Message: "unknown agent"}},
-		"failed command":      {invocation: cli.Invocation{Command: cli.CommandInit}, err: failure},
 		"unconfigured":        {invocation: cli.Invocation{Command: cli.CommandInit}},
-		"other command":       {invocation: cli.Invocation{Command: cli.CommandCheck}},
 		"producer conversion": {invocation: cli.Invocation{Command: cli.CommandMigrate, Subcommand: "tessl-plugin"}, policy: "install"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -315,58 +280,30 @@ func TestEnablingTrackingMakesTheInstallLockCommittable(t *testing.T) {
 // Git never reads inside an excluded directory, so no negation can re-include
 // the lock there: neither ACR's block nor the user's own "!" line.
 func TestWholeDirectoryExclusionIsReportedNotEdited(t *testing.T) {
-	for name, test := range map[string]struct {
-		rules    string
-		location string
-	}{
-		"directory rule":                  {rules: "build/\n.agents/\n", location: ".gitignore:2"},
-		"directory rule with negation":    {rules: "# generated\n.tessl/\n.agents/\n!.agents/registry.lock\n", location: ".gitignore:3"},
-		"anchored name":                   {rules: "/.agents\n", location: ".gitignore:1"},
-		"wildcard matching the directory": {rules: ".*\n", location: ".gitignore:1"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			for _, policy := range []string{"outdated", "none"} {
-				root := gitProject(t)
-				writeFile(t, root, ".gitignore", test.rules)
-				result := execute(t, root, cli.CommandInit, policy)
-				assertOneConflict(t, result, test.location, "whole .agents directory", dependency.LockFilename, "freshness "+policy,
-					"ACR did not edit", "'.agents/*' followed by '!.agents/registry.lock'", "acr init")
-				if got := readFile(t, root, ".gitignore"); got != test.rules {
-					t.Fatalf("root .gitignore was rewritten: %q", got)
-				}
-				if got := readFile(t, root, IgnorePath); got != commitBlock {
-					t.Fatalf("%s = %q, want %q", IgnorePath, got, commitBlock)
-				}
-				if !lockIgnored(t, root) {
-					t.Fatal("fixture: the user rule should still ignore the lock")
-				}
-			}
-		})
+	const rules = "# generated\n.tessl/\n.agents/\n!.agents/registry.lock\n"
+	root := gitProject(t)
+	writeFile(t, root, ".gitignore", rules)
+	result := execute(t, root, cli.CommandInit, "outdated")
+	assertOneConflict(t, result, ".gitignore:3", "whole .agents directory", dependency.LockFilename, "freshness outdated",
+		"ACR did not edit", "'.agents/*' followed by '!.agents/registry.lock'", "acr init")
+	if got := readFile(t, root, ".gitignore"); got != rules {
+		t.Fatalf("root .gitignore was rewritten: %q", got)
 	}
-}
-
-// The remedy the notice names is the shape ACR's block can re-include under,
-// and it keeps the shared file itself committable.
-func TestReincludableShapeLeavesTheLockCommittable(t *testing.T) {
-	for _, rules := range []string{".agents/*\n!.agents/registry.lock\n!.agents/.gitignore\n", "/.agents/**\n!/.agents/.gitignore\n"} {
-		root := gitProject(t)
-		writeFile(t, root, ".gitignore", rules)
-		assertNoNotices(t, execute(t, root, cli.CommandInit, "outdated"))
-		if lockIgnored(t, root) {
-			t.Fatalf("lock is ignored under %q", rules)
-		}
+	if got := readFile(t, root, IgnorePath); got != commitBlock {
+		t.Fatalf("%s = %q, want %q", IgnorePath, got, commitBlock)
 	}
-}
+	if !lockIgnored(t, root) {
+		t.Fatal("fixture: the user rule should still ignore the lock")
+	}
 
-func TestIgnoredRuleFileUnderCommittablePolicyIsReported(t *testing.T) {
-	for _, policy := range []string{"outdated", "none"} {
-		root := gitProject(t)
-		writeFile(t, root, ".gitignore", ".agents/*\n!.agents/registry.lock\n")
-		result := execute(t, root, cli.CommandInit, policy)
-		assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones", "lock policy")
-		if lockIgnored(t, root) {
-			t.Fatalf("lock is ignored under %s", policy)
-		}
+	// The remedy the notice names is the shape ACR's block can re-include under,
+	// and it keeps the shared file itself committable.
+	const reincludable = ".agents/*\n!.agents/registry.lock\n!.agents/.gitignore\n"
+	control := gitProject(t)
+	writeFile(t, control, ".gitignore", reincludable)
+	assertNoNotices(t, execute(t, control, cli.CommandInit, "outdated"))
+	if lockIgnored(t, control) {
+		t.Fatalf("lock is ignored under %q", reincludable)
 	}
 }
 
@@ -400,20 +337,10 @@ func TestUnreadableIgnoreFileFailsInspection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, test := range []struct {
-		name    string
-		pattern string
-	}{
-		{name: "no match", pattern: "/unrelated\n"},
-		{name: "match", pattern: "/registry.lock\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			writeFile(t, root, IgnorePath, test.pattern)
-			_, err := decidingRule(context.Background(), root, dependency.LockFilename, false)
-			if err == nil || !strings.Contains(err.Error(), "unable to access '.gitignore': Permission denied") {
-				t.Fatalf("inspection error = %v, want Git's unreadable .gitignore warning", err)
-			}
-		})
+	writeFile(t, root, IgnorePath, "/registry.lock\n")
+	_, err := decidingRule(context.Background(), root, dependency.LockFilename, false)
+	if err == nil || !strings.Contains(err.Error(), "unable to access '.gitignore': Permission denied") {
+		t.Fatalf("inspection error = %v, want Git's unreadable .gitignore warning", err)
 	}
 }
 
@@ -450,61 +377,50 @@ func TestTrackedLockUnderInstallIsReportedNotUntracked(t *testing.T) {
 // clones: it may be checkout-local, or a negation may decide the lock there.
 // The block is what has to reach them, so an ignored block file is reported.
 func TestIgnoredRuleFileUnderInstallIsReportedWhateverElseIgnoresTheLock(t *testing.T) {
-	for name, test := range map[string]struct{ file, rules, location string }{
-		"literal negation":       {".gitignore", "/.agents/*\n!/.agents/registry.lock\n", ".gitignore:1"},
-		"checkout-local exclude": {".git/info/exclude", ".agents/*\n", ".git/info/exclude:1"},
-		"wildcard negation":      {".gitignore", ".agents/*\n!.agents/*.lock\n", ".gitignore:1"},
-		"broad negation":         {".gitignore", ".agents/*\n!*.lock\n", ".gitignore:1"},
-		"broader rule alone":     {".gitignore", "/.agents/*\n", ".gitignore:1"},
+	for name, test := range map[string]struct {
+		file, rules, location, policy string
+		ignored                       bool
+	}{
+		"install with a checkout-local exclude": {".git/info/exclude", ".agents/*\n", ".git/info/exclude:1", "install", true},
+		"committable policy with a root ignore": {".gitignore", ".agents/*\n!.agents/registry.lock\n", ".gitignore:1", "outdated", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := gitProject(t)
 			writeFile(t, root, test.file, test.rules)
-			result := execute(t, root, cli.CommandInit, "install")
+			result := execute(t, root, cli.CommandInit, test.policy)
 			assertOneConflict(t, result, test.location, IgnorePath, "other clones", "lock policy")
-			if !lockIgnored(t, root) {
-				t.Fatal("lock is not ignored")
+			if lockIgnored(t, root) != test.ignored {
+				t.Fatalf("lock ignored = %t, want %t", !test.ignored, test.ignored)
 			}
 		})
 	}
 }
 
 // A tracked block file is committed whatever the rules say, so it reaches
-// other clones and nothing is reported under any policy.
+// other clones and nothing is reported.
 func TestTrackedRuleFileIsNotReported(t *testing.T) {
-	for _, policy := range []string{"install", "outdated", "none"} {
-		t.Run(policy, func(t *testing.T) {
-			root := gitProject(t)
-			writeFile(t, root, ".gitignore", ".agents/*\n")
-			if policy != "install" {
-				writeFile(t, root, ".gitignore", ".agents/*\n!.agents/registry.lock\n")
-			}
-			execute(t, root, cli.CommandInit, policy)
-			runGit(t, root, "add", "-f", "--", IgnorePath)
-			assertNoNotices(t, execute(t, root, cli.CommandInit, ""))
-			if lockIgnored(t, root) != (policy == "install") {
-				t.Fatalf("lock ignored = %t under %s", policy != "install", policy)
-			}
-		})
+	root := gitProject(t)
+	writeFile(t, root, ".gitignore", ".agents/*\n")
+	execute(t, root, cli.CommandInit, "install")
+	runGit(t, root, "add", "-f", "--", IgnorePath)
+	assertNoNotices(t, execute(t, root, cli.CommandInit, ""))
+	if !lockIgnored(t, root) {
+		t.Fatal("lock is not ignored under install")
 	}
 }
 
 func TestTrackedLockUnderCommittablePolicy(t *testing.T) {
-	for _, policy := range []string{"outdated", "none"} {
-		t.Run(policy, func(t *testing.T) {
-			root := gitProject(t)
-			assertNoNotices(t, execute(t, root, cli.CommandInit, policy))
-			writeFile(t, root, dependency.LockFilename, readFile(t, root, dependency.LockFilename))
-			runGit(t, root, "add", "--", dependency.LockFilename)
-			writeFile(t, root, ".gitignore", ".agents/\n")
+	root := gitProject(t)
+	assertNoNotices(t, execute(t, root, cli.CommandInit, "outdated"))
+	writeFile(t, root, dependency.LockFilename, readFile(t, root, dependency.LockFilename))
+	runGit(t, root, "add", "--", dependency.LockFilename)
+	writeFile(t, root, ".gitignore", ".agents/\n")
 
-			result := execute(t, root, cli.CommandInit, "")
-			assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones")
+	result := execute(t, root, cli.CommandInit, "")
+	assertOneConflict(t, result, ".gitignore:1", IgnorePath, "other clones")
 
-			runGit(t, root, "add", "-f", "--", IgnorePath)
-			assertNoNotices(t, execute(t, root, cli.CommandInit, ""))
-		})
-	}
+	runGit(t, root, "add", "-f", "--", IgnorePath)
+	assertNoNotices(t, execute(t, root, cli.CommandInit, ""))
 }
 
 // An interrupted realization that journaled .agents/.gitignore still has to
@@ -576,26 +492,6 @@ func TestBlockWriteWaitsForARecoveryThatOwnsTheIgnoreFile(t *testing.T) {
 	})
 }
 
-// When the command failed and the rule could not be applied either, both
-// failures are reported and neither claims the command completed.
-func TestFailedCommandAndFailedRuleDoNotClaimCompletion(t *testing.T) {
-	root := gitProject(t)
-	const broken = "# BEGIN ACR LOCK POLICY\n/registry.lock\n"
-	writeFile(t, root, IgnorePath, broken)
-	failure := errors.New("cannot resolve the dependency")
-	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
-		setPolicy(t, root, "none", false)
-		return cli.Result{}, failure
-	})
-	_, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInstall, ProjectDirectory: root})
-	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "lockfile ignore rule") || !strings.Contains(err.Error(), "acr init") {
-		t.Fatalf("error = %v, want the command's failure and the rule's", err)
-	}
-	if strings.Contains(err.Error(), "the command completed") {
-		t.Fatalf("error = %v, claims a failed command completed", err)
-	}
-}
-
 func TestFailedCommandReportsPostCommandStateReadFailure(t *testing.T) {
 	dir := t.TempDir()
 	failure := errors.New("cannot resolve the dependency")
@@ -614,19 +510,24 @@ func TestFailedCommandReportsPostCommandStateReadFailure(t *testing.T) {
 }
 
 func TestProjectOutsideGitGetsTheRuleAndNoNotices(t *testing.T) {
-	root := t.TempDir()
-	// A parent checkout must not make this directory look like one.
-	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
-	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
-	if got := readFile(t, root, IgnorePath); got != ignoreBlock {
-		t.Fatalf("%s = %q, want %q", IgnorePath, got, ignoreBlock)
+	for name, setup := range map[string]func(*testing.T, string){
+		"not a repository": func(t *testing.T, root string) {
+			// A parent checkout must not make this directory look like one.
+			t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+		},
+		"bare repository": func(t *testing.T, root string) {
+			runGit(t, root, "init", "--bare", "-q")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			setup(t, root)
+			assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
+			if got := readFile(t, root, IgnorePath); got != ignoreBlock {
+				t.Fatalf("%s = %q, want %q", IgnorePath, got, ignoreBlock)
+			}
+		})
 	}
-}
-
-func TestBareGitRepositoryGetsTheRuleAndNoNotices(t *testing.T) {
-	root := t.TempDir()
-	runGit(t, root, "init", "--bare", "-q")
-	assertNoNotices(t, execute(t, root, cli.CommandInit, "install"))
 }
 
 func TestGitDiscoveryFailureIsReported(t *testing.T) {

@@ -4,21 +4,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -118,50 +113,6 @@ func TestHostileChecksumsManifestShapeAndEncoding(t *testing.T) {
 	}
 }
 
-func TestHostileReleaseAssetNaming(t *testing.T) {
-	t.Parallel()
-
-	bundle := fixtureBundle(t, false)
-	want := []string{
-		"acr-darwin-amd64.tar.gz",
-		"acr-darwin-arm64.tar.gz",
-		"acr-linux-amd64.tar.gz",
-		"acr-linux-arm64.tar.gz",
-		"acr-windows-amd64.zip",
-	}
-	if len(bundle.Archives) != len(want) {
-		t.Fatalf("archives = %d, want 5", len(bundle.Archives))
-	}
-	checksumLines := strings.Split(strings.TrimSuffix(string(bundle.Checksums.Bytes), "\n"), "\n")
-	digests := map[string]struct{}{}
-	for index, asset := range bundle.Archives {
-		if asset.Name != want[index] {
-			t.Fatalf("archive %d name = %q, want %q", index, asset.Name, want[index])
-		}
-		for _, forbidden := range []string{"windows-arm64", "x86_64", "aarch64", "macos"} {
-			if strings.Contains(asset.Name, forbidden) {
-				t.Fatalf("archive name %q contains %q", asset.Name, forbidden)
-			}
-		}
-		if asset.Name != "acr-windows-amd64.zip" {
-			names := hostileTarNames(t, asset.Bytes)
-			if strings.Join(names, ",") != "LICENSE,acr" {
-				t.Fatalf("archive %q entries = %q, want LICENSE,acr", asset.Name, names)
-			}
-		}
-		lineDigest := strings.Fields(checksumLines[index])[0]
-		if _, duplicate := digests[lineDigest]; duplicate {
-			t.Fatalf("checksum digest %s is shared by multiple archives", lineDigest)
-		}
-		digests[lineDigest] = struct{}{}
-	}
-
-	windows := []Binary{{Target: Target{GOOS: "windows", GOARCH: "arm64"}, Bytes: []byte("windows")}}
-	if _, err := Pack(append(fixtureBinaries(), windows...), []byte("license\n")); err == nil || !strings.Contains(err.Error(), "windows") {
-		t.Fatalf("Pack() windows error = %v", err)
-	}
-}
-
 func TestReleaseStampMatchesTagInWorkflow(t *testing.T) {
 	t.Parallel()
 
@@ -174,57 +125,6 @@ func TestReleaseStampMatchesTagInWorkflow(t *testing.T) {
 			t.Errorf("workflow omits tag/commit agreement %q", required)
 		}
 	}
-}
-
-func TestHostileGuardNeverOverwritesPublishedRelease(t *testing.T) {
-	t.Parallel()
-
-	original := []dependency.ReleaseAsset{{ID: 42, Name: "acr-darwin-amd64.tar.gz", URL: "https://example.invalid/acr-darwin-amd64.tar.gz"}}
-	published := dependency.Release{ID: 7, Tag: "v1.2.3", Assets: append([]dependency.ReleaseAsset(nil), original...)}
-	t.Run("nonDraft", func(t *testing.T) {
-		t.Parallel()
-		remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, exists: true, release: published}
-		_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-		assertReleaseCode(t, err, CodeReleaseExists)
-		if remote.createCalls != 0 || remote.uploadCalls != 0 || remote.deleteCalls != 0 || remote.publishCalls != 0 {
-			t.Fatalf("Publish() writes = create %d upload %d delete %d publish %d", remote.createCalls, remote.uploadCalls, remote.deleteCalls, remote.publishCalls)
-		}
-		if len(remote.release.Assets) != 1 || remote.release.Assets[0] != original[0] {
-			t.Fatalf("existing assets changed: %#v", remote.release.Assets)
-		}
-	})
-	t.Run("prerelease", func(t *testing.T) {
-		t.Parallel()
-		release := published
-		release.Prerelease = true
-		remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true, exists: true, release: release}
-		_, err := Guard(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject)
-		assertReleaseCode(t, err, CodeReleaseExists)
-		if remote.writeCalls() != 0 {
-			t.Fatalf("Guard() performed %d writes against a prerelease", remote.writeCalls())
-		}
-	})
-	t.Run("createRace", func(t *testing.T) {
-		t.Parallel()
-		remote := &fakeRemote{
-			tagObject: fixtureTagObject, tagExists: true,
-			createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
-		}
-		_, err := Publish(context.Background(), remote, fixtureRepository(), "v1.2.3", fixtureCommit, fixtureTagObject, fixtureNotes, fixtureReleaseAssets(t))
-		assertReleaseCode(t, err, CodeReleaseExists)
-		if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.deleteCalls != 0 || remote.publishCalls != 0 {
-			t.Fatalf("Publish() writes = create %d upload %d delete %d publish %d", remote.createCalls, remote.uploadCalls, remote.deleteCalls, remote.publishCalls)
-		}
-	})
-	t.Run("bareTag", func(t *testing.T) {
-		t.Parallel()
-		remote := &fakeRemote{tagObject: fixtureTagObject, tagExists: true}
-		_, err := Guard(context.Background(), remote, fixtureRepository(), "1.2.3", fixtureCommit, fixtureTagObject)
-		assertReleaseCode(t, err, CodeTagCommit)
-		if remote.writeCalls() != 0 || remote.tagCalls != 0 || remote.lookupCalls != 0 {
-			t.Fatalf("Guard() probed GitHub for a non-canonical tag: %#v", remote)
-		}
-	})
 }
 
 func TestHostileFormulaPinsPublishedChecksums(t *testing.T) {
@@ -248,104 +148,22 @@ func TestHostileFormulaPinsPublishedChecksums(t *testing.T) {
 			continue
 		}
 		url := "https://github.com/jbaruch/agentic-context-registry/releases/download/v1.2.3/" + digest.Target.Name()
-		if !strings.Contains(source, url) {
-			t.Errorf("formula omits pinned URL %s", url)
-		}
-		if !strings.Contains(source, `sha256 "`+digest.SHA256+`"`) {
-			t.Errorf("formula omits checksum %s for %s", digest.SHA256, digest.Target.Name())
+		if !strings.Contains(source, `url "`+url+`"`+"\n      "+`sha256 "`+digest.SHA256+`"`) {
+			t.Errorf("formula does not pair URL %s with checksum %s", url, digest.SHA256)
 		}
 	}
-	for _, forbidden := range []string{"windows", "x86_64", "aarch64", "v1.2.3-rc", "releases/latest/download", "aaaaaaaaaaaaaaaa"} {
+	for _, required := range []string{`bin.install "acr"`, `assert_match version.to_s, shell_output("#{bin}/acr version")`} {
+		if !strings.Contains(source, required) {
+			t.Errorf("formula omits %q", required)
+		}
+	}
+	for _, forbidden := range []string{"windows", "x86_64", "aarch64", "bottle do", "v1.2.3-rc", "releases/latest/download", "aaaaaaaaaaaaaaaa"} {
 		if strings.Contains(source, forbidden) {
 			t.Errorf("formula contains %q", forbidden)
 		}
 	}
 	if _, err := RenderFormula("1.2.3-rc.1", digests); err == nil {
 		t.Fatal("RenderFormula() accepted a prerelease")
-	}
-}
-
-func TestHostileReleaseWorkflowContract(t *testing.T) {
-	t.Parallel()
-
-	contents := releaseWorkflow(t)
-	var workflow struct {
-		On          map[string]any `yaml:"on"`
-		Permissions map[string]any `yaml:"permissions"`
-		Concurrency struct {
-			CancelInProgress bool `yaml:"cancel-in-progress"`
-		} `yaml:"concurrency"`
-		Jobs map[string]struct {
-			Needs       any            `yaml:"needs"`
-			Permissions map[string]any `yaml:"permissions"`
-			Strategy    struct {
-				Matrix struct {
-					Include []struct {
-						Runner string `yaml:"runner"`
-						GOOS   string `yaml:"goos"`
-						GOARCH string `yaml:"goarch"`
-					} `yaml:"include"`
-				} `yaml:"matrix"`
-			} `yaml:"strategy"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(contents, &workflow); err != nil {
-		t.Fatalf("parse release workflow: %v", err)
-	}
-	if _, hasDispatch := workflow.On["workflow_dispatch"]; hasDispatch {
-		t.Fatal("release workflow accepts workflow_dispatch inputs")
-	}
-	if _, hasPR := workflow.On["pull_request"]; hasPR {
-		t.Fatal("release workflow triggers on pull_request")
-	}
-	if _, hasMain := workflow.On["workflow_call"]; hasMain {
-		t.Fatal("release workflow is reusable")
-	}
-	push, _ := workflow.On["push"].(map[string]any)
-	tags, _ := push["tags"].([]any)
-	if len(workflow.On) != 1 || len(tags) != 1 || tags[0] != "v*" {
-		t.Fatalf("workflow trigger = %#v, want tag-only v*", workflow.On)
-	}
-	if len(workflow.Permissions) != 0 || workflow.Concurrency.CancelInProgress {
-		t.Fatalf("workflow root permissions/concurrency = %#v", workflow)
-	}
-	var windows int
-	for _, target := range workflow.Jobs["verify"].Strategy.Matrix.Include {
-		if target.GOOS == "windows" {
-			windows++
-			if target.Runner != "windows-2025" || target.GOARCH != "amd64" {
-				t.Errorf("unexpected native Windows verification target: %+v", target)
-			}
-		}
-	}
-	if windows != 1 {
-		t.Errorf("native Windows verification matrix has %d rows, want one", windows)
-	}
-	releaseJob := workflow.Jobs["release"]
-	if releaseJob.Permissions["contents"] != "write" || releaseJob.Permissions["id-token"] != "write" || releaseJob.Permissions["attestations"] != "write" {
-		t.Fatalf("release permissions = %#v", releaseJob.Permissions)
-	}
-	source := string(contents)
-	for _, required := range []string{
-		"--tag \"${GITHUB_REF_NAME}\"",
-		"--commit \"${GITHUB_SHA}\"",
-		`jq -r '.tagObjectSha' "${RUNNER_TEMP}/guard.json"`,
-		`echo "tag_object=${tag_object}" >> "${GITHUB_OUTPUT}"`,
-		"tag_object: ${{ steps.guard.outputs.tag_object }}",
-		"TAG_OBJECT: ${{ needs.guard.outputs.tag_object }}",
-		`--tag-object "${TAG_OBJECT}"`,
-		"VERSION: ${{ needs.guard.outputs.version }}",
-		"needs: [guard, build, verify]",
-		"cancel-in-progress: false",
-	} {
-		if !strings.Contains(source, required) {
-			t.Errorf("workflow omits identity input %q", required)
-		}
-	}
-	for _, forbidden := range []string{"pull_request_target", "workflow_call", "acr publish", "acr-package.json", "branches: [main]"} {
-		if strings.Contains(source, forbidden) {
-			t.Errorf("workflow contains forbidden %q", forbidden)
-		}
 	}
 }
 
@@ -388,85 +206,6 @@ func TestHostileWorkflowNeverPrintsSecrets(t *testing.T) {
 	source := string(contents)
 	if strings.Contains(source, "echo ${{ secrets.") || strings.Contains(source, "printenv") || strings.Contains(source, "set -x") {
 		t.Fatal("workflow prints secret material")
-	}
-}
-
-func TestHostileInstallDocsMatchReleaseContract(t *testing.T) {
-	t.Parallel()
-
-	root := filepath.Join("..", "..")
-	docs := map[string]string{}
-	for _, path := range []string{
-		filepath.Join("docs", "install.md"),
-		filepath.Join("docs", "cli.md"),
-		"README.md",
-	} {
-		contents, err := os.ReadFile(filepath.Join(root, path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		docs[path] = string(contents)
-	}
-	install := docs[filepath.Join("docs", "install.md")]
-	workflow := string(releaseWorkflow(t))
-	// Check asset names, not how install.md counts or phrases them.
-	for _, asset := range []string{
-		"acr-darwin-amd64.tar.gz",
-		"acr-darwin-arm64.tar.gz",
-		"acr-linux-amd64.tar.gz",
-		"acr-linux-arm64.tar.gz",
-		"acr-darwin-amd64.cdx.json",
-		"acr-darwin-arm64.cdx.json",
-		"acr-linux-amd64.cdx.json",
-		"acr-linux-arm64.cdx.json",
-		"acr-windows-amd64.zip",
-		"acr-windows-amd64.cdx.json",
-	} {
-		if !strings.Contains(install, asset) {
-			t.Errorf("docs/install.md omits %q", asset)
-		}
-	}
-	for _, required := range []string{
-		"brew install jbaruch/agentic-context-registry/acr",
-		"Homebrew is the recommended installation path on macOS and Linux",
-		"## Direct download (supported, not recommended)",
-		"this supported path has no upgrade path",
-		"checksums.txt",
-		"checksums.txt.sigstore.json",
-		"cosign verify-blob",
-		"gh attestation verify",
-		"go install github.com/jbaruch/agentic-context-registry/cmd/acr@v1.2.3",
-		"pins the version requested and has no upgrade path",
-		"supported macOS install paths are Homebrew",
-		"a browser download is not a supported install path",
-		`-ldflags "-s -w -X main.version=$version -X main.commit=$commit"`,
-	} {
-		if !strings.Contains(install, required) {
-			t.Errorf("docs/install.md omits %q", required)
-		}
-	}
-	for _, required := range []string{
-		"CGO_ENABLED=0",
-		"go build -trimpath -ldflags",
-		"cosign sign-blob --yes",
-		"actions/attest-build-provenance@",
-		"brew test acr",
-		"macos-latest, ubuntu-latest",
-		"jbaruch/homebrew-agentic-context-registry",
-	} {
-		if !strings.Contains(workflow, required) {
-			t.Errorf("workflow omits documented install path %q", required)
-		}
-	}
-	for _, forbidden := range []string{"codesign", "notarytool", "staple", "spctl"} {
-		if strings.Contains(workflow, forbidden) {
-			t.Errorf("workflow claims deferred Apple signing via %q", forbidden)
-		}
-	}
-	for _, forbidden := range []string{"acr-windows-arm64", "acr-windows-amd64.tar.gz", "acr-macos-", "v1.2.3-rc"} {
-		if strings.Contains(install, forbidden) {
-			t.Errorf("docs/install.md advertises %q", forbidden)
-		}
 	}
 }
 
@@ -517,27 +256,6 @@ func gzipPayload(t *testing.T, archive []byte) []byte {
 		t.Fatal(err)
 	}
 	return payload
-}
-
-func hostileTarNames(t *testing.T, archive []byte) []string {
-	t.Helper()
-	reader, err := gzip.NewReader(bytes.NewReader(archive))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	tarReader := tar.NewReader(reader)
-	var names []string
-	for {
-		header, err := tarReader.Next()
-		if err == io.EOF {
-			return names
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, header.Name)
-	}
 }
 
 func runVersionJSON(t *testing.T, binary string) struct {

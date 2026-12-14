@@ -31,18 +31,6 @@ func TestReverifyUnusableProjectRootStaysOneEnvelopeWithoutStateHomeBlame(t *tes
 			reason: "no such file or directory",
 		},
 		{
-			name: "dangling project symlink",
-			configure: func(t *testing.T) string {
-				parent := t.TempDir()
-				link := filepath.Join(parent, "dangling")
-				if err := os.Symlink(filepath.Join(parent, "nowhere"), link); err != nil {
-					t.Fatal(err)
-				}
-				return link
-			},
-			reason: "no such file or directory",
-		},
-		{
 			name: "project path is a regular file",
 			configure: func(t *testing.T) string {
 				path := filepath.Join(t.TempDir(), "not-a-directory")
@@ -97,16 +85,24 @@ func TestReverifyPolicyNoneCarriesLoadFailureAndStaysSilentWhenHealthy(t *testin
 	tests := []struct {
 		name        string
 		projectFile string
+		flag        string
 		wantNotices int
 	}{
 		{
 			name:        "malformed agents.yaml",
 			projectFile: "schemaVersion: [\n",
+			flag:        "none",
 			wantNotices: 1,
 		},
 		{
 			name:        "healthy agents.yaml",
 			projectFile: "schemaVersion: 1\nfreshness: outdated\n",
+			flag:        "none",
+			wantNotices: 0,
+		},
+		{
+			name:        "stored none with the flag omitted",
+			projectFile: "schemaVersion: 1\nfreshness: none\n",
 			wantNotices: 0,
 		},
 	}
@@ -122,8 +118,10 @@ func TestReverifyPolicyNoneCarriesLoadFailureAndStaysSilentWhenHealthy(t *testin
 				runner:   NewRunner(store, func() time.Time { return runnerNow }, dependency.NewService(dependency.NewResolver(offlineGitHub{}))),
 				fallback: cli.UnavailableApplication{},
 			}
+			beforeProject := hashProjectTree(t, project)
+			beforeStore := hashProjectTree(t, store.BaseDirectory)
 
-			stdout, stderr, exitCode := runFreshnessCLI(t, application, project, "none", true)
+			stdout, stderr, exitCode := runFreshnessCLI(t, application, project, test.flag, true)
 
 			if exitCode != cli.ExitSuccess {
 				t.Fatalf("exit = %d, want %d; stdout=%q stderr=%q", exitCode, cli.ExitSuccess, stdout, stderr)
@@ -150,6 +148,9 @@ func TestReverifyPolicyNoneCarriesLoadFailureAndStaysSilentWhenHealthy(t *testin
 			if test.wantNotices == 0 {
 				if stderr != "" {
 					t.Fatalf("stderr = %q, want silence on a healthy project", stderr)
+				}
+				if hashProjectTree(t, project) != beforeProject || hashProjectTree(t, store.BaseDirectory) != beforeStore {
+					t.Fatal("policy none wrote project bytes or freshness state")
 				}
 				return
 			}

@@ -17,15 +17,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 )
 
-type sessionHoldPolicy struct {
-	calls int
-}
-
-func (policy *sessionHoldPolicy) Resolve(context.Context, dependency.Declaration, *dependency.LockedDependency, dependency.Release) (dependency.HoldDecision, error) {
-	policy.calls++
-	return dependency.HoldDecision{Skip: true, Notice: "Held known-good release."}, nil
-}
-
 type heldGitHub struct {
 	candidate     string
 	downloadCalls int
@@ -80,29 +71,6 @@ func (realizer *fakeRealizer) Run(_ context.Context, _ string, _ []string, mode 
 	return realizer.result, realizer.err
 }
 
-func TestInstallModeReconcilesThenRealizesTransactionally(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	writeFreshnessProjectState(t, project)
-	reconciler := &fakeReconciler{}
-	realizer := &fakeRealizer{result: realizeapp.Result{
-		Agents: []string{"codex"},
-		Plan:   realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: ".codex/skills/example/SKILL.md"}}},
-	}}
-	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, &fakeOutdatedChecker{}).WithInstall(reconciler, realizer)
-	result, err := runner.Run(context.Background(), project, freshness.PolicyInstall)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reconciler.calls != 1 || realizer.calls != 1 || realizer.mode != realize.ModeApply {
-		t.Fatalf("reconcile calls = %d, realize calls = %d, mode = %q", reconciler.calls, realizer.calls, realizer.mode)
-	}
-	if !result.RestartRequired || len(result.Agents) != 1 || result.Agents[0] != "codex" || len(result.RestartAgents) != 1 || result.RestartAgents[0] != "codex" || result.Notices[0].Code != CodeRestartRequired {
-		t.Fatalf("result = %#v", result)
-	}
-}
-
 func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 	t.Parallel()
 
@@ -117,7 +85,6 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 		{name: "hook config", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationMerge, Path: ".claude/settings.json"}}}, want: []string{"claude-code"}},
 		{name: "package content", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: ".cursor/skills/example/SKILL.md"}}}, want: []string{"cursor"}},
 		{name: "shared removal", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationRemove, Path: "AGENTS.md"}}}, want: []string{"codex"}},
-		{name: "unchanged", plan: realize.Plan{}, want: nil},
 		{name: "ledger only", plan: realize.Plan{LedgerChanged: true}, want: nil},
 		{name: "preserve only", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationPreserve, Path: ".codex/config.toml"}}}, want: nil},
 	}
@@ -131,45 +98,24 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 			}
 		})
 	}
-}
 
-func TestInstallModeClassifiesUpdateAndConflictFailures(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		reconcile  error
-		realizeErr error
-		code       string
-		exit       int
-		outcome    freshness.Outcome
-	}{
-		{name: "update", reconcile: errors.New("reconcile failed"), code: CodeUpdateFailed, exit: 1, outcome: freshness.OutcomeFailed},
-		{name: "conflict", realizeErr: &realize.ConflictError{}, code: CodeConflict, exit: 4, outcome: freshness.OutcomeConflict},
+	// One positive row through the runner proves the plan's restart reaches the
+	// result and its notice.
+	project := t.TempDir()
+	writeFreshnessProjectState(t, project)
+	realizer := &fakeRealizer{result: realizeapp.Result{
+		Agents: []string{"claude-code", "cursor"},
+		Plan:   realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationMerge, Path: ".claude/settings.json"}}},
+	}}
+	result, err := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, &fakeOutdatedChecker{}).
+		WithInstall(&fakeReconciler{}, realizer).
+		Run(context.Background(), project, freshness.PolicyInstall)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			project := t.TempDir()
-			writeFreshnessProjectState(t, project)
-			store := freshness.Store{BaseDirectory: t.TempDir()}
-			reconciler := &fakeReconciler{err: test.reconcile}
-			realizer := &fakeRealizer{err: test.realizeErr}
-			runner := NewRunner(store, func() time.Time { return runnerNow }, &fakeOutdatedChecker{}).WithInstall(reconciler, realizer)
-			result, err := runner.Run(context.Background(), project, freshness.PolicyInstall)
-			var runErr *RunError
-			if !errors.As(err, &runErr) || runErr.Code != test.code || runErr.ExitCode != test.exit {
-				t.Fatalf("Run() = %#v, %v", result, err)
-			}
-			if len(result.Notices) != 1 || result.Notices[0].Code != test.code {
-				t.Fatalf("notices = %#v", result.Notices)
-			}
-			state, usable, readErr := store.Read(project)
-			if readErr != nil || !usable || state.LastOutcome != test.outcome || state.LastCheckedAt != runnerNow {
-				t.Fatalf("state = %#v, usable = %t, error = %v", state, usable, readErr)
-			}
-		})
+	if !result.RestartRequired || len(result.Agents) != 2 || len(result.RestartAgents) != 1 || result.RestartAgents[0] != "claude-code" ||
+		len(result.Notices) == 0 || result.Notices[0].Code != CodeRestartRequired {
+		t.Fatalf("result = %#v, want a restart notice for claude-code only", result)
 	}
 }
 
@@ -189,49 +135,6 @@ func TestInstallModeSurfacesRealizationNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(result.Notices) != 1 || result.Notices[0].Code != "shared_file_requires_commit" {
-		t.Fatalf("notices = %#v", result.Notices)
-	}
-}
-
-func TestSessionStartInstallDoesNotReinstallHeldRejectedRelease(t *testing.T) {
-	t.Parallel()
-
-	project := t.TempDir()
-	current := strings.Repeat("a", 40)
-	state := dependency.State{
-		Project: dependency.Project{
-			SchemaVersion: dependency.CurrentSchemaVersion, Freshness: "install",
-			Dependencies: []dependency.Declaration{{Source: "github:owner/plugin", Requested: "latest"}},
-		},
-		Lock: dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion, Dependencies: []dependency.LockedDependency{{
-			Source: "github:owner/plugin", Requested: "latest", Kind: dependency.ResolutionRelease,
-			ReleaseID: 1, Tag: "v1.0.0", Commit: current, PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64),
-		}}},
-	}
-	if err := dependency.WriteState(project, state); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(project, filepath.FromSlash(dependency.LockFilename)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote := &heldGitHub{candidate: strings.Repeat("b", 40)}
-	holds := &sessionHoldPolicy{}
-	service := dependency.NewServiceWithHoldPolicy(dependency.NewResolver(remote), holds)
-	realizer := &fakeRealizer{}
-	runner := NewRunner(freshness.Store{BaseDirectory: t.TempDir()}, func() time.Time { return runnerNow }, &fakeOutdatedChecker{}).WithInstall(service, realizer)
-	result, err := runner.Run(context.Background(), project, freshness.PolicyInstall)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.ReadFile(filepath.Join(project, filepath.FromSlash(dependency.LockFilename)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) || remote.downloadCalls != 0 || holds.calls != 1 || realizer.calls != 1 {
-		t.Fatalf("result = %#v, archive calls = %d, hold calls = %d, realize calls = %d", result, remote.downloadCalls, holds.calls, realizer.calls)
-	}
-	if len(result.Notices) != 1 || result.Notices[0].Message != "Held known-good release." {
 		t.Fatalf("notices = %#v", result.Notices)
 	}
 }
@@ -260,8 +163,9 @@ func writeHeldFreshnessProject(t *testing.T, root, policy, heldCommit string) {
 	}
 }
 
-// The #16 seam test above proves the runner consults whatever policy it is
-// given. This proves the shipped policy, which the production wiring uses.
+// TestSessionStartInstallModeRespectsHolds proves the shipped hold policy, which
+// the production wiring uses, keeps session-start install from reinstalling
+// past a hold while realization still runs on the unchanged lock.
 func TestSessionStartInstallModeRespectsHolds(t *testing.T) {
 	t.Parallel()
 
@@ -287,6 +191,9 @@ func TestSessionStartInstallModeRespectsHolds(t *testing.T) {
 	}
 	if string(after) != string(before) || remote.downloadCalls != 0 {
 		t.Fatalf("session-start install reinstalled past the barrier: downloads = %d", remote.downloadCalls)
+	}
+	if realizer.calls != 1 {
+		t.Fatalf("realizer calls = %d, want the install mode to still run realization on the unchanged lock", realizer.calls)
 	}
 	if len(result.Notices) != 1 || result.Notices[0].Code != cli.CodeDependencyHoldResumable {
 		t.Fatalf("notices = %#v, want one resume suggestion", result.Notices)

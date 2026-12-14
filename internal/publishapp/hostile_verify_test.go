@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,68 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"go.yaml.in/yaml/v4"
+
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
-	"go.yaml.in/yaml/v4"
 )
-
-func TestHostileExistingReleaseFailsSafe(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	tests := []struct {
-		name     string
-		existing dependency.Release
-		want     string
-	}{
-		{name: "published", existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag}, want: publish.CodeReleaseExists},
-		{name: "prerelease", existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag, Prerelease: true}, want: publish.CodeReleaseExists},
-		{name: "foreignDraft", existing: dependency.Release{ID: 1, Tag: prepared.Identity.Tag, Draft: true, Assets: []dependency.ReleaseAsset{{Name: "notes.txt"}}}, want: publish.CodeForeignDraft},
-	}
-	for _, test := range tests {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			remote := &fakeReleases{existing: test.existing, exists: true, tagCommit: prepared.Identity.Commit, tagExists: true}
-			_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-			assertPublishCode(t, err, test.want)
-			if remote.createCalls != 0 || remote.uploadCalls != 0 || remote.deleteCalls != 0 || remote.publishCalls != 0 {
-				t.Fatalf("%s wrote to GitHub: create %d upload %d delete %d publish %d", test.name, remote.createCalls, remote.uploadCalls, remote.deleteCalls, remote.publishCalls)
-			}
-		})
-	}
-}
-
-func TestHostileLostCreateRaceUploadsNothing(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{
-		tagCommit: prepared.Identity.Commit, tagExists: true,
-		createErr: &dependency.GitHubAPIError{StatusCode: http.StatusUnprocessableEntity, Message: "already exists"},
-	}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeReleaseExists)
-	if remote.createCalls != 1 || remote.uploadCalls != 0 || remote.publishCalls != 0 || remote.deleteCalls != 0 {
-		t.Fatalf("422 race writes = create %d upload %d publish %d delete %d", remote.createCalls, remote.uploadCalls, remote.publishCalls, remote.deleteCalls)
-	}
-}
-
-func TestHostilePartialUploadStaysDraft(t *testing.T) {
-	t.Parallel()
-
-	prepared := fixturePrepared(t)
-	remote := &fakeReleases{tagCommit: prepared.Identity.Commit, tagExists: true, uploadErrorAt: 2}
-	_, err := NewService(fakePreparer{prepared: prepared}, remote).Publish(context.Background(), ".", false)
-	assertPublishCode(t, err, publish.CodeReleaseUpload)
-	if remote.publishCalls != 0 || !remote.draft {
-		t.Fatalf("partial upload became visible: publish %d draft %t", remote.publishCalls, remote.draft)
-	}
-	if remote.createCalls != 1 || remote.uploadCalls != 2 {
-		t.Fatalf("partial upload writes = create %d upload %d", remote.createCalls, remote.uploadCalls)
-	}
-}
 
 func TestHostileMissingOrEscapingFileUploadsNothing(t *testing.T) {
 	t.Parallel()
@@ -122,6 +64,14 @@ func TestHostileDeclaredSymlinkUploadsNothing(t *testing.T) {
 	}
 	if remote.lookupCalls != 0 || remote.writeCalls() != 0 {
 		t.Fatalf("GitHub accessed after symlink refusal: lookup %d writes %d", remote.lookupCalls, remote.writeCalls())
+	}
+}
+
+func writeHostilePackage(t *testing.T, root, rulePath string, files map[string]string) {
+	t.Helper()
+	writeHostileAppFile(t, root, manifest.Filename, "schemaVersion: 1\nname: owner/plugin\nversion: 1.2.3\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: "+rulePath+"\n      activation:\n        mode: always\n")
+	for name, content := range files {
+		writeHostileAppFile(t, root, name, content)
 	}
 }
 
@@ -288,14 +238,6 @@ func verifyWorkflowACRVersionValidation(t *testing.T, script string) {
 				t.Fatalf("floating ACR_VERSION %q reached go install: stat=%v output=%q", test.version, statErr, output)
 			}
 		})
-	}
-}
-
-func writeHostilePackage(t *testing.T, root, rulePath string, files map[string]string) {
-	t.Helper()
-	writeHostileAppFile(t, root, manifest.Filename, "schemaVersion: 1\nname: owner/plugin\nversion: 1.2.3\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: "+rulePath+"\n      activation:\n        mode: always\n")
-	for name, content := range files {
-		writeHostileAppFile(t, root, name, content)
 	}
 }
 

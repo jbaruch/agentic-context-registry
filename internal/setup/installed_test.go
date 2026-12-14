@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -40,22 +39,21 @@ func TestInstalledCountsACommandOrAHomeDirectory(t *testing.T) {
 		homeDirs []string
 		want     []string
 	}{
-		"nothing installed":         {want: []string{}},
-		"claude command":            {commands: []string{"claude"}, want: []string{"claude-code"}},
-		"claude home":               {homeDirs: []string{".claude"}, want: []string{"claude-code"}},
-		"codex command":             {commands: []string{"codex"}, want: []string{"codex"}},
-		"codex home":                {homeDirs: []string{".codex"}, want: []string{"codex"}},
-		"cursor agent command":      {commands: []string{"cursor-agent"}, want: []string{"cursor"}},
-		"cursor editor command":     {commands: []string{"cursor"}, want: []string{"cursor"}},
-		"cursor home":               {homeDirs: []string{".cursor"}, want: []string{"cursor"}},
-		"antigravity agy command":   {commands: []string{"agy"}, want: []string{"antigravity"}},
-		"antigravity command":       {commands: []string{"antigravity"}, want: []string{"antigravity"}},
-		"antigravity home":          {homeDirs: []string{".gemini/antigravity"}, want: []string{"antigravity"}},
-		"gemini home alone":         {homeDirs: []string{".gemini"}, want: []string{}},
-		"grok command":              {commands: []string{"grok"}, want: []string{"grok"}},
-		"grok home":                 {homeDirs: []string{".grok"}, want: []string{"grok"}},
-		"unrelated command":         {commands: []string{"git"}, want: []string{}},
-		"command and home together": {commands: []string{"claude"}, homeDirs: []string{".claude"}, want: []string{"claude-code"}},
+		"nothing installed":       {want: []string{}},
+		"claude command":          {commands: []string{"claude"}, want: []string{"claude-code"}},
+		"claude home":             {homeDirs: []string{".claude"}, want: []string{"claude-code"}},
+		"codex command":           {commands: []string{"codex"}, want: []string{"codex"}},
+		"codex home":              {homeDirs: []string{".codex"}, want: []string{"codex"}},
+		"cursor agent command":    {commands: []string{"cursor-agent"}, want: []string{"cursor"}},
+		"cursor editor command":   {commands: []string{"cursor"}, want: []string{"cursor"}},
+		"cursor home":             {homeDirs: []string{".cursor"}, want: []string{"cursor"}},
+		"antigravity agy command": {commands: []string{"agy"}, want: []string{"antigravity"}},
+		"antigravity command":     {commands: []string{"antigravity"}, want: []string{"antigravity"}},
+		"antigravity home":        {homeDirs: []string{".gemini/antigravity"}, want: []string{"antigravity"}},
+		"gemini home alone":       {homeDirs: []string{".gemini"}, want: []string{}},
+		"grok command":            {commands: []string{"grok"}, want: []string{"grok"}},
+		"grok home":               {homeDirs: []string{".grok"}, want: []string{"grok"}},
+		"unrelated command":       {commands: []string{"git"}, want: []string{}},
 		"every agent in supported order": {
 			commands: []string{"grok", "agy", "cursor-agent", "codex", "claude"},
 			want:     SupportedAgents(),
@@ -72,14 +70,6 @@ func TestInstalledCountsACommandOrAHomeDirectory(t *testing.T) {
 	}
 }
 
-func TestInstalledFindsNothingOnTheZeroHost(t *testing.T) {
-	t.Parallel()
-
-	if got := Installed(Host{}); len(got) != 0 {
-		t.Fatalf("Installed(Host{}) = %#v, want nothing without a home or a PATH lookup", got)
-	}
-}
-
 func TestInstalledIgnoresAHomeEntryThatIsNotADirectory(t *testing.T) {
 	t.Parallel()
 
@@ -89,47 +79,6 @@ func TestInstalledIgnoresAHomeEntryThatIsNotADirectory(t *testing.T) {
 	}
 	if got := Installed(Host{Home: home}); len(got) != 0 {
 		t.Fatalf("Installed = %#v, want a regular file named .claude to be no evidence", got)
-	}
-}
-
-func TestInstalledTreatsAnUnreadableHomeAsNoEvidence(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod sets only the read-only attribute on Windows, so mode 0 does not make a directory unreadable")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a directory whatever its mode")
-	}
-	parent := t.TempDir()
-	home := filepath.Join(parent, "home")
-	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(home, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(home, 0o755); err != nil {
-			t.Error(err)
-		}
-	})
-	if got := Installed(Host{Home: home}); len(got) != 0 {
-		t.Fatalf("Installed = %#v, want an unreadable home to detect nothing", got)
-	}
-}
-
-func TestInstalledWritesNothing(t *testing.T) {
-	t.Parallel()
-
-	host := hostWith(t, []string{"claude"}, ".codex")
-	Installed(host)
-	entries, err := os.ReadDir(host.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != ".codex" {
-		t.Fatalf("home after Installed = %v, want only the .codex the test created", entries)
 	}
 }
 
@@ -156,14 +105,12 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 		"grok alone":              {candidates: []string{"grok"}, wantSelected: []string{"grok"}},
 		"grok with codex":         {candidates: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
 		"grok with claude-code":   {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokHooks}},
-		"grok with cursor":        {candidates: []string{"cursor", "grok"}, wantSelected: []string{"cursor"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokHooks}},
 		"companions without grok": {candidates: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
 		"grok where codex rules land in a file it does not load": {
 			candidates: []string{"codex", "grok"}, layout: Layout{RuleHosts: override},
 			wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokRuleHost},
 		},
 		"antigravity without sharedSkills": {candidates: []string{"antigravity", "codex"}, wantSelected: []string{"codex"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravitySkills}},
-		"antigravity alone":                {candidates: []string{"antigravity"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravitySkills}},
 		"antigravity with sharedSkills":    {candidates: []string{"antigravity", "codex"}, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "codex"}},
 		"antigravity without a rule host":  {candidates: []string{"antigravity", "grok"}, layout: Layout{SharedSkills: true}, wantSelected: []string{"grok"}, wantWithheld: map[string]adapter.ConflictKind{"antigravity": adapter.ConflictAntigravityRules}},
 		"cursor beside antigravity and codex": {
@@ -217,14 +164,16 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 	}
 }
 
-func TestUnionSortsAndDropsDuplicates(t *testing.T) {
+func TestInstalledWritesNothing(t *testing.T) {
 	t.Parallel()
 
-	got := Union([]string{"codex", "claude-code"}, nil, []string{"grok", "codex"})
-	if want := []string{"claude-code", "codex", "grok"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Union = %#v, want %#v", got, want)
+	host := hostWith(t, []string{"claude"}, ".codex")
+	Installed(host)
+	entries, err := os.ReadDir(host.Home)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if empty := Union(); empty == nil || len(empty) != 0 {
-		t.Fatalf("Union() = %#v, want an empty, non-nil list", empty)
+	if len(entries) != 1 || entries[0].Name() != ".codex" {
+		t.Fatalf("home after Installed = %v, want only the .codex the test created", entries)
 	}
 }

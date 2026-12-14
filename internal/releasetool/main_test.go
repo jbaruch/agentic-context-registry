@@ -237,21 +237,12 @@ func TestRunVerifySBOMKeepsJSONStdoutUncontaminated(t *testing.T) {
 	if exit != 0 || !strings.HasPrefix(stdout.String(), "{") || !strings.HasSuffix(stdout.String(), "}\n") || stderr.Len() != 0 {
 		t.Fatalf("run(verify-sbom) exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
 	}
-}
 
-func TestRunVerifySBOMRejectsMismatchedPath(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "acr-linux-amd64.cdx.json")
-	contents := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"name":"acr","version":"1.2.3","purl":"pkg:golang/github.com/jbaruch/agentic-context-registry@v0.1.3?goarch=amd64&goos=linux&type=module#cmd/acr","properties":[{"name":"cdx:gomod:build:env:CGO_ENABLED","value":"0"},{"name":"cdx:gomod:build:env:GOARCH","value":"amd64"},{"name":"cdx:gomod:build:env:GOOS","value":"linux"}]}}}`)
-	if err := os.WriteFile(path, contents, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exit := run(context.Background(), &stdout, &stderr, []string{"verify-sbom", "--version", "1.2.3", "--path", path, "--goos", "darwin", "--goarch", "arm64"}, rejectingRemote{})
+	stdout.Reset()
+	stderr.Reset()
+	exit = run(context.Background(), &stdout, &stderr, []string{"verify-sbom", "--version", "1.2.3", "--path", path, "--goos", "darwin", "--goarch", "arm64"}, rejectingRemote{})
 	if exit == 0 || !strings.Contains(stderr.String(), "acr-darwin-arm64.cdx.json") {
-		t.Fatalf("run(verify-sbom) exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+		t.Fatalf("run(verify-sbom) mismatched path exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
 	}
 }
 

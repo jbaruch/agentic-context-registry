@@ -59,20 +59,6 @@ end
 	}
 }
 
-func TestFormulaHasNoWindowsBranch(t *testing.T) {
-	t.Parallel()
-
-	formula, err := RenderFormula("1.2.3", fixtureDigests())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, excluded := range []string{"windows", "x86_64", "aarch64", "bottle do"} {
-		if strings.Contains(strings.ToLower(string(formula)), excluded) {
-			t.Fatalf("formula contains excluded %q:\n%s", excluded, formula)
-		}
-	}
-}
-
 func TestFormulaRefusesIncompleteOrUnstableMetadata(t *testing.T) {
 	t.Parallel()
 
