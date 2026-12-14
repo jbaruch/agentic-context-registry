@@ -79,7 +79,7 @@ function Demo() {
       <p>{packaged ? 'Each selected agent gets the same four skills, helper scripts and reference files.' : 'Your teammate copied the instructions. Where are the scripts they call? Who copies the next fix?'}</p>
       {progress}
     </div>
-    <div className="local">Next release · Run acr update to refresh unpinned plugins.</div>
+    <div className="local">This example uses three of the <a href="#support">five supported agents</a>.</div>
   </>
 }
 
@@ -97,15 +97,15 @@ const scenes = [
   },
   {
     label: 'Auto', title: 'Web picks up the fix',
-    text: 'Web follows latest. At session start ACR finds the release and applies it. If the hook changes, ACR tells the developer to restart the agent.',
+    text: 'Web follows latest with the default install policy. ACR applies the release at session start and asks the developer to restart the agent if a hook changes.',
   },
   {
     label: 'Review', title: 'Mobile gets a notice',
-    text: 'The mobile team sees the new version and can review it before running acr update. Their current files stay in place.',
+    text: 'Mobile uses the outdated policy. The team gets a notice and can review the release before updating. Its current files stay in place.',
   },
   {
     label: 'Pin', title: 'API stays on its approved version',
-    text: 'The API team pinned v1.2.0. Even an automatic refresh leaves it there. The team changes its pin when it approves a newer release.',
+    text: 'The API team pinned the full commit SHA behind v1.2.0. The project stays on that commit until the team changes the pin.',
   },
 ]
 
@@ -235,13 +235,19 @@ const company = [
     label: 'Inspect', actor: 1, action: 'checking for new releases',
     command: 'acr outdated',
     outcome: 'v1.2.0 installed · v1.3.0 available',
-    caption: 'Serge checks for updates. His files stay on v1.2.0 while the team reviews the new hook on GitHub.',
+    caption: 'Serge checks for a new release. His project still uses v1.2.0.',
   },
   {
-    label: 'Update', actor: 1, action: 'updating the approved plugin',
-    command: 'acr update acme/review-policy',
+    label: 'Lock', actor: 1, action: 'locking the new release for review',
+    command: 'acr update acme/review-policy --lock-only',
+    outcome: 'v1.3.0 locked · v1.2.0 still active',
+    caption: 'Serge updates the lock on a branch. He reviews the hook at the exact commit in the lock before applying it.',
+  },
+  {
+    label: 'Apply', actor: 1, action: 'applying the reviewed commit',
+    command: 'acr realize',
     outcome: 'Review rules and hook updated to v1.3.0.',
-    caption: 'After approval, Serge updates this dependency, commits the lock and restarts the agent to load the new hook.',
+    caption: 'Serge opens a pull request with the generated files and lock. CI checks them with acr verify. Teammates restart the agent after pulling the fix.',
   },
 ]
 
@@ -261,7 +267,9 @@ function Walkthrough({ id, names, roles, steps, privateRepo }) {
       <TeamScene names={names} active={scene.actor} privateRepo={privateRepo} action={scene.action} local={scene.local}/>
       <div className="terminal">
         <div className="who">{names[scene.actor]} · {roles[scene.actor]}</div>
-        <code style={{ '--letters': scene.command.length }}>{scene.command}</code>
+        <code style={{ '--letters': scene.command.length }}>{scene.command.split(' ').map((word, index) =>
+          <React.Fragment key={index}>{index > 0 && ' '}<span>{word}</span></React.Fragment>
+        )}</code>
         <div className="response">{scene.outcome}</div>
       </div>
       {progress}

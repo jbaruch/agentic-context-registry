@@ -37,7 +37,7 @@
   grid-template-columns: 2fr 3fr;
   gap: 6%;
   align-items: center;
-  padding: 40px 0;
+  padding: 28px 0;
   border-top: 1px solid var(--edge);
   scroll-margin-top: 86px;
   grid-area: 1 / 1;
@@ -146,7 +146,8 @@
   .movie .flow p { font-size: 15px; padding: 14px; min-height: 140px }
   .movie .terminal { padding: 14px; font-size: 14px }
   .movie .response { min-height: 3.2em; font-size: 13px }
-  .movie code { font-size: clamp(11.5px, 3.55vw, 16px) }
+  .movie code { font-size: clamp(12px, 3.55vw, 16px) }
+  #enterprise-scene code { min-height: 3.2em }
   .movie .chapters button { font-size: 13px }
   .team-stories article { padding: 14px 0 30px }
 }

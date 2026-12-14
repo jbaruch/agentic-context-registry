@@ -39,7 +39,8 @@ test('mobile visitors can step through both examples with reduced motion', async
   await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0)
   for (const [id, label, command] of [
     ['oss', 'Install', 'acr install jbaruch/agentic-unifi'],
-    ['enterprise', 'Update', 'acr update acme/review-policy'],
+    ['enterprise', 'Lock', 'acr update acme/review-policy --lock-only'],
+    ['enterprise', 'Apply', 'acr realize'],
   ]) {
     await page.getByRole('tab', { name: id === 'oss' ? 'Open Source' : 'Enterprise' }).click()
     const film = page.locator('#' + id + '-scene')
@@ -62,7 +63,7 @@ test('the comparison and installation instructions survive without scripts', asy
   const page = await browser.newPage({ javaScriptEnabled: false })
   await page.goto('/')
   await expect(page.locator('#demo')).toContainText('acr update')
-  await expect(page.locator('#story')).toContainText('Outdated')
+  await expect(page.locator('#package')).toContainText('outdated')
   await expect(page.locator('#try')).toContainText('acr uninstall')
   await expect(page.locator('#enterprise')).toBeHidden()
   await page.locator('#team-tabs a[href="#enterprise"]').click()
@@ -73,14 +74,84 @@ test('the comparison and installation instructions survive without scripts', asy
 
 test('visitors can distinguish shipped checks from upcoming features', async ({ page }) => {
   await page.goto('/')
+  await page.getByText('How do people find a plugin?').click()
   await expect(page.getByRole('link', { name: 'Follow the catalog project' })).toHaveAttribute(
     'href', 'https://github.com/jbaruch/agentic-context-registry/issues/430')
   const quality = page.locator('#quality')
   await expect(quality.getByRole('row', { name: /Lint/ })).toContainText('acr lint')
   await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner claude')
   await expect(quality.getByRole('row', { name: /Evals/ })).toContainText('Coming soon')
+  await expect(quality.getByRole('row', { name: /Evals/ }).getByRole('link')).toHaveAttribute('href', /issues\/431$/)
   await page.getByText('How can my team review every update?').click()
   await expect(page.getByText(/Package hooks remain active/)).toBeVisible()
+})
+
+test('the first install explains trust and links to all three update policies', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 })
+  await page.goto('/')
+  const warning = page.locator('.pitch').getByText(/sandbox/)
+  await expect(warning).toBeInViewport()
+  await expect(warning).toContainText(/by default/i)
+  await warning.getByRole('link', { name: /update/ }).click()
+  await expect(page).toHaveURL(/#trust$/)
+  const policies = page.locator('#package dl')
+  await expect(policies).toContainText(/install.*default/i)
+  await expect(policies).toContainText('outdated')
+  await expect(policies).toContainText('none')
+  await expect(page.locator('#try pre').filter({ hasText: 'acr install' })).toContainText(
+    /jbaruch\/agentic-unifi@[a-f0-9]{40}\s+--freshness none/)
+})
+
+test('the support matrix exposes non-fatal hook skips and their CI signal', async ({ page }) => {
+  await page.goto('/#support')
+  const support = page.locator('#support')
+  const notice = support.locator('p').filter({ hasText: /exit (code )?0/ })
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText('adapter_hook_skipped')
+  await expect(notice).toContainText('result.notices')
+  await expect(support.getByRole('row', { name: /Grok/ })).toContainText('5/6')
+  await expect(support.getByRole('row', { name: /Antigravity/ })).toContainText('4/6')
+  await expect(support.getByText(/Grok skips Stop/)).toBeVisible()
+  await expect(support.getByText(/Antigravity skips SessionEnd and UserPromptSubmit/)).toBeVisible()
+})
+
+test('the format comparison separates the proposed skill importer from MCP support', async ({ page }) => {
+  await page.goto('/#agent-plugins')
+  const formats = page.locator('#agent-plugins')
+  await expect(formats.getByRole('link', { name: 'Agent Plugins v1' })).toHaveAttribute(
+    'href', 'https://agent-plugins.org/specification')
+  await expect(formats).toContainText('pre-tool-use')
+  const proposal = formats.getByRole('link', { name: /planned/i })
+  await expect(proposal).toHaveAttribute('href', /issues\/433$/)
+  await expect(proposal.locator('..')).toContainText('mcp.json')
+  await expect(formats.getByRole('link', { name: '§11.3' })).toHaveAttribute(
+    'href', 'https://agent-plugins.org/specification#113-unsupported-components-and-failures')
+})
+
+test('the same hook example distinguishes APM packages from ACR plugins', async ({ page }) => {
+  await page.goto('/#apm')
+  const apm = page.locator('#apm')
+  await expect(apm.getByRole('link', { name: 'Microsoft APM' })).toHaveAttribute(
+    'href', 'https://github.com/microsoft/apm')
+  await expect(apm).toContainText('apm.yml')
+  await expect(apm).toContainText('.apm/hooks/')
+  await expect(page.locator('#agent-plugins')).toContainText('agent-plugin.yaml')
+  await page.getByRole('link', { name: 'translates its reply' }).click()
+  const example = page.locator('details').filter({ has: page.locator('#hook-example') })
+  await expect(example.getByText(/We packaged/)).toBeVisible()
+  await expect(example).toContainText('hookSpecificOutput.permissionDecision')
+  await expect(example).toContainText('"permission": "deny"')
+  await expect(example).toContainText('APM 0.40.3')
+  await expect(example).toContainText('ACR 0.17.0')
+})
+
+test('enterprise example links to least-privilege access for the plugin repo', async ({ page }) => {
+  await page.goto('/#enterprise')
+  await page.getByRole('link', { name: /Private repository access/ }).click()
+  const access = page.locator('#ci-access')
+  await expect(access).toBeVisible()
+  await expect(access).toContainText('GH_TOKEN')
+  await expect(access).toContainText('Contents read-only')
 })
 
 for (const [area, steps] of [
@@ -92,7 +163,8 @@ for (const [area, steps] of [
   ['enterprise', [
     ['Nora', 'acr publish', 'Private release'],
     ['Serge', 'acr outdated', 'v1.2.0 installed'],
-    ['Serge', 'acr update acme/review-policy', 'updated to v1.3.0'],
+    ['Serge', 'acr update acme/review-policy --lock-only', 'v1.2.0 still active'],
+    ['Serge', 'acr realize', 'updated to v1.3.0'],
   ]],
 ]) {
   test(area + ' walkthrough keeps the person, command and result together', async ({ page }) => {

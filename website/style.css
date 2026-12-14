@@ -25,9 +25,9 @@ nav a:hover, .more:hover, footer a:hover { color: var(--mint); text-decoration: 
     radial-gradient(ellipse 34% 50% at 63% 58%, #503ca68c, transparent),
     linear-gradient(#0e162d, #080c19);
 }
-#home { display: grid; grid-template-columns: 1fr 1fr; gap: 7%; align-items: center; padding: 38px 0 74px }
-.eyebrow, .caption, article span, .local, dt { font: 600 12px/1.5 ui-monospace, monospace }
-.eyebrow, .caption, article span { text-transform: uppercase; letter-spacing: .1em; color: var(--mint) }
+#home { display: grid; grid-template-columns: 1fr 1fr; gap: 7%; align-items: center; padding: 26px 0 56px }
+.eyebrow, .caption, .case-heading span, .formats span, .local, dt { font: 600 12px/1.5 ui-monospace, monospace }
+.eyebrow, .caption, .case-heading span { text-transform: uppercase; letter-spacing: .1em; color: var(--mint) }
 h1, h2, h3 { font-weight: 650; text-wrap: balance }
 h1 { margin: 20px 0 28px; font-size: clamp(42px, 4.55vw, 63px); letter-spacing: -.049em; line-height: 1.02 }
 em { display: block; font-style: normal; color: var(--mint); background: linear-gradient(115deg, #8fffe2, #89bcff 68%, #bfa7ff); background-clip: text; -webkit-text-fill-color: transparent }
@@ -35,7 +35,10 @@ p, dd { color: var(--muted) }
 .install-line { display: block; margin-top: 18px; color: var(--mint); user-select: all; font-size: clamp(13px, 1.35vw, 17px) }
 .install-line::before { content: '$ '; color: var(--muted); user-select: none }
 .pitch p { font-size: clamp(17px, 1.42vw, 20px); max-width: 43ch; margin-top: 14px }
+.pitch .install-note { font-size: 15px; max-width: 58ch; margin-top: 10px }
+.install-note a, .local a, .source-plan a, .quality a { color: var(--mint); text-decoration: underline; text-underline-offset: 3px }
 code { font-family: ui-monospace, monospace; font-size: .91em; color: #e2e9ff; overflow-wrap: anywhere }
+code span { white-space: nowrap }
 #cta { gap: 18px; margin-top: 28px }
 
 #cta .author { font-size: 15px; font-weight: 550 }
@@ -82,43 +85,42 @@ code { font-family: ui-monospace, monospace; font-size: .91em; color: #e2e9ff; o
 @media (prefers-reduced-motion: reduce) {
   .transport > button, .progress { display: none }
 }
-section, footer { border-top: 1px solid var(--edge); padding: 72px 0 }
-h2 { font-size: clamp(36px, 4vw, 58px); line-height: 1.08; letter-spacing: -.055em; margin: 14px 0 36px }
-.case, .steps { display: grid; gap: 7%; grid-template-columns: 1fr 1fr }
+section, footer { border-top: 1px solid var(--edge); padding: 50px 0 }
+h2 { font-size: clamp(36px, 4vw, 58px); line-height: 1.08; letter-spacing: -.055em; margin: 12px 0 26px }
+.case { display: grid; align-items: center; gap: 7%; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 30px }
 .case p + p, article p { margin-top: 16px }
-dl > div { display: grid; grid-template-columns: 5em 1fr; padding: 16px 0; border-bottom: 1px solid var(--edge) }
+.case .more { margin-top: 0 }
+dl { margin-top: 18px }
+dl > div { display: grid; grid-template-columns: 5.5em 1fr; padding: 13px 0; border-bottom: 1px solid var(--edge) }
 dl > div:first-child { padding-top: 0 }
 dt { color: var(--mint); font-size: 15px }
 dd b { color: white; font-weight: 550 }
 .more, #try p a { color: var(--mint); text-underline-offset: 4px }
 .more { display: inline-block; margin-top: 22px }
 #try p a { text-decoration: underline }
-.steps { gap: 32px; grid-template-columns: repeat(4, 1fr) }
-article span { color: #adbbff }
+.case-heading span, .formats span { color: #adbbff }
 h3 { font-size: 22px; letter-spacing: -.035em; margin-top: 8px }
-#try { max-width: 900px }
-#try h3 { margin-top: 30px }
+#try { max-width: 950px }
+#try h3 { margin-top: 22px }
 pre { margin-top: 12px; border-radius: 14px; padding: 20px; background: #131c33; border: 1px solid var(--edge); white-space: pre-wrap; user-select: all }
 pre code { color: var(--mint); font-size: 15px }
 pre + p { margin-top: 14px }
 footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap; gap: 10px }
 @media (max-width: 1000px) {
   #home { gap: 4% }
-  .steps { grid-template-columns: 1fr 1fr }
   .file { padding: 0 12px }
   .file span { font-size: 13px }
 }
 @media (max-width: 850px) {
-  #home, .case { grid-template-columns: 1fr; gap: 40px }
+  #home, .case { grid-template-columns: minmax(0, 1fr); gap: 28px }
   #home { max-width: 590px; padding: 40px 0 60px }
   .pitch p { max-width: 100% }
   h1 { font-size: clamp(35px, 10.3vw, 63px) }
-  section { padding: 46px 0 }
+  section { padding: 36px 0 }
 }
 @media (max-width: 570px) {
-  .steps { grid-template-columns: 1fr }
   nav { gap: 15px; font-size: 14px }
-  nav a:nth-child(-n+3) { display: none }
+  nav a:not([href="#trust"]):not([href="#agent-plugins"]):not(:last-child) { display: none }
   #demo { margin-inline: -2vw; padding: 18px 12px; border-radius: 24px }
   .files { padding-left: 17px }
   .files:before { left: 2px }
@@ -164,37 +166,49 @@ footer { padding: 28px 0; font-size: 14px; color: var(--muted); flex-wrap: wrap;
 }
 .audiences { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7% }
 .audiences h3 { font-size: clamp(24px, 2.3vw, 32px) }
-.audiences article:first-child span { color: var(--mint) }
-.audiences pre { margin: 20px 0 }
-.audiences p a, .steps a, .author:hover { text-decoration: underline; text-underline-offset: 4px }
+.hook-example { margin-block: 18px }
+details p b { color: #f6f8ff }
+.hook-example h3 { font-size: 19px }
+.hook-example pre { user-select: text }
+.formats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4% }
+.formats article { border-top: 1px solid var(--edge); padding-top: 18px; scroll-margin-top: 18px }
+.formats span { font-size: 15px }
+.formats h3 { margin-top: 2px; font-size: 26px }
+.formats h3 a::after { content: " ↗" / ""; font-size: .72em; color: var(--muted) }
+.formats p { margin-top: 8px }
+.formats p a, details a, .author:hover, .formats h3 a:hover { text-decoration: underline; text-underline-offset: 4px }
+.source-plan, .hook-note { background: #111c34; padding: 18px 22px; border-radius: 14px; font-size: 16px }
+.source-plan { margin: 26px 0 20px }
+.source-plan a:first-child { display: block; width: fit-content; margin-bottom: 6px; font-weight: 600 }
+.hook-note { margin-bottom: 16px; background: #211c2a }
+.hook-note b { color: #ffc6ac }
 #cta { flex-wrap: wrap }
 @media (max-width: 850px) {
-  .audiences { grid-template-columns: minmax(0, 1fr); gap: 36px }
+  .audiences, .formats { grid-template-columns: minmax(0, 1fr); gap: 20px }
+  .formats article { padding-top: 12px }
+  .formats p { margin-top: 4px }
 }
 @media (max-width: 570px) {
   #cta { gap: 12px }
   #cta .author { font-size: 14px }
 }
-.lead { font-size: clamp(17px, 1.5vw, 20px); max-width: 76ch; margin: -10px 0 36px }
-.roadmap { background: linear-gradient(100deg, #182450, #0d1c2d); border: 1px solid #8dadff4a; padding: 24px; border-radius: 18px; margin-top: 34px }
-.roadmap b, .quality b { color: var(--mint) }
-.roadmap p { margin: 8px 0 }
-.roadmap a, .note a, .status a { text-decoration: underline; text-underline-offset: 4px }
-.roadmap a:hover, .note a:hover, .status a:hover { color: var(--mint) }
+.lead { font-size: clamp(17px, 1.5vw, 20px); max-width: 76ch; margin: -6px 0 26px }
+.note a, .status a { text-decoration: underline; text-underline-offset: 4px }
+details a:hover, .formats a:hover, .note a:hover, .status a:hover { color: var(--mint) }
 .rollout { margin-top: auto; padding-top: 10px }
 .rollout > div { display: grid; grid-template-columns: 1fr 1.6fr auto; gap: 6px; align-items: center; padding: 12px; border-top: 1px solid var(--edge); font-size: 15px }
 .rollout span { color: var(--muted) }
 .rollout .active { background: #70f8d514; border-radius: 10px }
 .rollout .active span { color: var(--mint) }
-.note, .status { color: var(--muted); margin-block: 24px; font-size: 16px }
+.note, .status { color: var(--muted); margin-block: 18px; font-size: 16px }
 .status { font-size: 14px }
-details { padding: 18px 0; border-top: 1px solid var(--edge) }
-.audiences + details, #try details { margin-top: 30px }
+details { padding: 14px 0; border-top: 1px solid var(--edge) }
+#try details { margin-top: 20px }
 summary { font-size: 18px; font-weight: 600; cursor: pointer }
 summary::marker { color: var(--mint) }
 details p { max-width: 85ch; margin-top: 12px }
 table { width: 100%; border-collapse: collapse; text-align: left; color: var(--muted) }
-th, td { padding: 17px 14px; border-bottom: 1px solid var(--edge) }
+th, td { padding: 14px; border-bottom: 1px solid var(--edge) }
 th { color: #f6f8ff; font-weight: 600 }
 thead { background: #141e38 }
 thead th { color: var(--mint); font-size: 15px }
@@ -209,8 +223,8 @@ thead th { color: var(--mint); font-size: 15px }
   .quality td:last-child { width: 28% }
 }
 @media (max-width: 530px) {
-  #support table { font-size: clamp(12px, 3.6vw, 14px); width: 100% }
-  #support th, #support td { padding: 12px 3px }
+  #support table { font-size: clamp(12px, 3.6vw, 14px) }
+  #support th, #support td { padding: 10px 3px }
   #support thead th { font-size: 12px }
   #support th[scope=row] { white-space: normal }
   .quality tbody tr { display: grid; grid-template-columns: 1fr 2fr; border-top: 1px solid var(--edge); padding: 16px 0 }
