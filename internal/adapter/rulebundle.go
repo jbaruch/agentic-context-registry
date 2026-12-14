@@ -320,6 +320,12 @@ func CopilotInstructionHost(path string) bool {
 	return slices.Contains(copilotInstructionNames, path)
 }
 
+// CopilotInstructionHosts lists the instruction files Copilot loads in this
+// project, resolving CLAUDE.md aliases to the files they point at.
+func CopilotInstructionHosts(project Snapshot) ([]string, error) {
+	return instructionFiles(project, copilotInstructionNames)
+}
+
 var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}
 
 // instructionFiles resolves the existing instruction paths through aliases.

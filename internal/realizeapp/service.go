@@ -375,6 +375,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	retainedAgents, retainedShared := retainedOutputs(carried)
 	projectAgents := slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 	visible := adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
+	produced := adapter.Selection{Agents: slices.Concat(agentIDs, retainedAgents), SharedSkills: state.Project.SharedSkills && ownsShared || retainedShared}
 
 	// A shared-only ledger can be reconciled by the coordinator alone.
 	if len(agentIDs) == 0 {
@@ -526,7 +527,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseGrokOverlap(visible, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
-		if err := refuseCopilotOverlap(visible, agentIDs, packages, carried, appliedCarried); err != nil {
+		if err := refuseCopilotOverlap(visible, produced, agentIDs, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
 		for i, candidate := range adapters {
@@ -604,7 +605,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if slices.Contains(projectAgents, "copilot") {
-		if err := refuseRetainedCopilotRules(intents, carried); err != nil {
+		if err := refuseRetainedCopilotRules(snapshot, intents, carried); err != nil {
 			return Result{}, err
 		}
 	}
@@ -988,9 +989,14 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 
 // Refuse relocated rule blocks when the chosen host's former producer is
 // outside the subset, so its still-visible block would survive.
-func refuseRetainedCopilotRules(intents []realize.Intent, carried realize.Ledger) error {
+func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Intent, carried realize.Ledger) error {
+	aliased, err := adapter.CopilotInstructionHosts(project)
+	if err != nil {
+		return err
+	}
+	visible := func(path string) bool { return adapter.CopilotInstructionHost(path) || slices.Contains(aliased, path) }
 	for _, target := range carried.Targets {
-		if !adapter.CopilotInstructionHost(target.Path) {
+		if !visible(target.Path) {
 			continue
 		}
 		for _, kept := range target.Entries {
@@ -998,7 +1004,7 @@ func refuseRetainedCopilotRules(intents []realize.Intent, carried realize.Ledger
 				continue
 			}
 			for _, intent := range intents {
-				if intent.Action != realize.ActionEnsure || !adapter.CopilotInstructionHost(intent.Path) {
+				if intent.Action != realize.ActionEnsure || !visible(intent.Path) {
 					continue
 				}
 				for _, entry := range intent.Entries {
@@ -1013,20 +1019,22 @@ func refuseRetainedCopilotRules(intents []realize.Intent, carried realize.Ledger
 }
 
 // refuseCopilotOverlap protects against mismatched hook ownership and duplicate skill trees.
-func refuseCopilotOverlap(visible adapter.Selection, selected []string, packages []adapter.Package, retained ...realize.Ledger) error {
+func refuseCopilotOverlap(visible, produced adapter.Selection, selected []string, packages []adapter.Package, retained ...realize.Ledger) error {
 	if !slices.Contains(visible.Agents, "copilot") {
 		return nil
 	}
 	var skills []adapter.UnsupportedCombination
-	claudeWritesHooks := slices.Contains(selected, "claude-code") && slices.ContainsFunc(packages, func(pkg adapter.Package) bool {
-		return len(pkg.Manifest.Artifacts.Hooks) != 0
-	})
+	hasHooks := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 })
+	claudeWritesHooks := slices.Contains(selected, "claude-code") && hasHooks
 	for _, pkg := range packages {
 		for _, skill := range pkg.Manifest.Artifacts.Skills {
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "copilot", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
 	visible.Skills = len(skills) != 0
+	if trees := visible.CopilotSkillTrees(); slices.Contains(selected, "copilot") && visible.Skills && len(trees) != 0 && !slices.Contains(produced.CopilotSkillTrees(), trees[0]) {
+		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent copilot would link package skills in %s, which this selection neither realizes nor retains; add the agent that writes it or run without --agent", trees[0])}
+	}
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
 			if target.Path == copilot.HooksConfig && claudeWritesHooks {
@@ -1034,15 +1042,6 @@ func refuseCopilotOverlap(visible adapter.Selection, selected []string, packages
 					if entry.Adapter == "copilot" && entry.ArtifactKind == realize.ArtifactStructuredEntry {
 						return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: "this --agent selection keeps Copilot package hooks and would add Claude Code hooks that Copilot also loads. Add --agent copilot or run without --agent"}
 					}
-				}
-			}
-			if target.Path != ".claude/settings.json" {
-				continue
-			}
-			for _, entry := range target.Entries {
-				if entry.Adapter == "claude-code" && entry.ArtifactKind == realize.ArtifactStructuredEntry && !adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
-					combination := adapter.UnsupportedCombination{AdapterID: "copilot", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
-					return fmt.Errorf("%w. The --agent selection retains Claude Code package hook %q, which Copilot also loads. Include both adapters to share hooks, or run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID)
 				}
 			}
 		}

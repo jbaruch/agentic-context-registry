@@ -124,35 +124,6 @@ func TestClaudeSubsetRefusesRetainedCopilotHooks(t *testing.T) {
 	assertCopilotAbsent(t, root, copilot.HooksConfig)
 }
 
-func TestCopilotRefusesRetainedClaudeHook(t *testing.T) {
-	root, pkg, state, value := realizationFixture(t)
-	writeFixture(t, filepath.Join(pkg, "hooks", "start.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/start.sh"}}
-	state.Project.Agents = []string{"claude-code"}
-	state.Project.Freshness = "none"
-	if err := dependency.WriteState(root, state); err != nil {
-		t.Fatal(err)
-	}
-	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
-	realizeGrokSubset(t, app, root)
-
-	live, err := dependency.LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	live.Project.Agents = []string{"copilot"}
-	if err := dependency.WriteState(root, live); err != nil {
-		t.Fatal(err)
-	}
-	value.Artifacts.Hooks = nil
-	app = &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
-	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "codex", "--json")
-	if code != cli.ExitConflict || !strings.Contains(stderr, "retains Claude Code package hook") {
-		t.Fatalf("realize exit %d: %s", code, stderr)
-	}
-	assertCopilotAbsent(t, root, "AGENTS.md", copilot.HooksConfig)
-}
-
 func TestCopilotSubsetRequiresHostProducer(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"codex", "copilot"}, false)
 	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "copilot")
@@ -163,19 +134,47 @@ func TestCopilotSubsetRequiresHostProducer(t *testing.T) {
 }
 
 func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
-	root, app := grokSkillFixture(t, []string{"copilot"}, false)
-	if _, stderr, code := runCLI(t, app, "realize", "--project", root); code != cli.ExitSuccess {
-		t.Fatal(stderr)
+	for _, test := range []struct {
+		name          string
+		rules, skills bool
+		absent        string
+	}{
+		{"rules only", true, false, "CLAUDE.md"},
+		{"skills only", false, true, ".claude/skills"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, app := copilotRetainedFixture(t, test.rules, test.skills)
+			if _, stderr, code := runCLI(t, app, "realize", "--project", root); code != cli.ExitSuccess {
+				t.Fatal(stderr)
+			}
+			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code")
+			if code != cli.ExitUsage || !strings.Contains(stderr, "claude-code would add a second copy") {
+				t.Fatalf("realize exit %d: %s", code, stderr)
+			}
+			assertCopilotAbsent(t, root, test.absent)
+			if _, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code", "--agent", "copilot"); code != cli.ExitSuccess {
+				t.Fatal(stderr)
+			}
+		})
 	}
-	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code")
-	if code != cli.ExitUsage || !strings.Contains(stderr, "claude-code would add a second copy") {
-		t.Fatalf("realize exit %d: %s", code, stderr)
+}
+
+func copilotRetainedFixture(t *testing.T, rules, skills bool) (string, *Application) {
+	t.Helper()
+	root, pkg, state, value := realizationFixture(t)
+	if !rules {
+		value.Artifacts.Rules = nil
 	}
-	assertCopilotAbsent(t, root, "CLAUDE.md", ".claude/skills")
-	if _, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code", "--agent", "copilot"); code != cli.ExitSuccess {
-		t.Fatal(stderr)
+	if skills {
+		writeFixture(t, filepath.Join(pkg, "skills", "guide", "SKILL.md"), []byte("---\nname: guide\ndescription: Guide\n---\n"), 0o644)
+		value.Artifacts.Skills = []manifest.SkillArtifact{{ID: "guide", Path: "skills/guide"}}
 	}
-	assertCopilotAbsent(t, root, "AGENTS.md", ".github/skills/acr__example__all-agents__guide/SKILL.md")
+	state.Project.Agents = []string{"copilot"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	return root, &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
 }
 
 func TestCopilotRefusesRelocatedRetainedRule(t *testing.T) {
@@ -205,6 +204,14 @@ func TestCopilotRetiresHooksAndKeepsUserVersion(t *testing.T) {
 	const userConfig = `{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"echo hello"}]}}`
 	writeFixture(t, filepath.Join(root, copilot.HooksConfig), []byte(userConfig), 0o644)
 	realizeGrokSubset(t, app, root)
+	var installed struct{ Hooks map[string][]json.RawMessage }
+	if err := json.Unmarshal(readProjectFile(t, root, copilot.HooksConfig), &installed); err != nil {
+		t.Fatal(err)
+	}
+	if len(installed.Hooks["preToolUse"]) != 1 || len(installed.Hooks["sessionStart"]) != 2 {
+		t.Fatalf("Copilot did not install its managed handlers beside the user's: %+v", installed)
+	}
+	readProjectFile(t, root, ".github/hooks/acr-hook.py")
 	state, err := dependency.LoadState(root)
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +257,7 @@ func TestCopilotNativeHooks(t *testing.T) {
 		Hooks   map[string][]struct {
 			Type       string
 			Bash       string
+			Cwd        string
 			TimeoutSec int
 		}
 	}
@@ -257,7 +265,7 @@ func TestCopilotNativeHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, event := range []string{"sessionStart", "sessionEnd", "userPromptSubmitted", "preToolUse", "postToolUse", "agentStop"} {
-		if commands := config.Hooks[event]; config.Version != 1 || len(commands) != 1 || commands[0].Type != "command" || commands[0].TimeoutSec != 30 {
+		if commands := config.Hooks[event]; config.Version != 1 || len(commands) != 1 || commands[0].Type != "command" || commands[0].Cwd != "." || commands[0].TimeoutSec != 30 {
 			t.Fatalf("unexpected config for %s: %+v", event, config)
 		}
 	}
@@ -307,16 +315,27 @@ func TestCopilotNativeHooks(t *testing.T) {
 }
 
 func TestCopilotSkipsHooksOutsideGitRoot(t *testing.T) {
-	root, app := copilotHookFixture(t, []string{"copilot"})
-	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitSuccess || !strings.Contains(stderr, "ACR writes no Copilot hook") {
-		t.Fatalf("realize exit %d: %s", code, stderr)
+	for _, test := range []struct {
+		name   string
+		layout func(t *testing.T, root string)
+	}{
+		{"no Git repository", func(*testing.T, string) {}},
+		{"nested in a repository", func(t *testing.T, root string) { initRepository(t, filepath.Dir(root)) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, app := copilotHookFixture(t, []string{"copilot"})
+			test.layout(t, root)
+			stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
+			if code != cli.ExitSuccess || !strings.Contains(stderr, "ACR writes no Copilot hook") {
+				t.Fatalf("realize exit %d: %s", code, stderr)
+			}
+			notices := grokNotices(t, stdout)
+			if len(notices) != 6 || notices[0].Code != adapter.CodeHookSkipped {
+				t.Fatalf("hook notices = %+v", notices)
+			}
+			assertCopilotAbsent(t, root, copilot.HooksConfig)
+		})
 	}
-	notices := grokNotices(t, stdout)
-	if len(notices) != 6 || notices[0].Code != adapter.CodeHookSkipped {
-		t.Fatalf("hook notices = %+v", notices)
-	}
-	assertCopilotAbsent(t, root, copilot.HooksConfig)
 }
 
 func copilotHookFixture(t *testing.T, agents []string) (string, *Application) {
@@ -350,5 +369,48 @@ func assertCopilotAbsent(t *testing.T, root string, paths ...string) {
 		if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be absent, stat error = %v", path, err)
 		}
+	}
+}
+
+func TestCopilotRefusesRelocatedRuleBesideAliasedHost(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, false)
+	writeFixture(t, filepath.Join(root, "guide.md"), []byte("Existing notes.\n"), 0o644)
+	if err := os.Symlink("guide.md", filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	realizeGrokSubset(t, app, root)
+	guide := readProjectFile(t, root, "guide.md")
+	if strings.Count(string(guide), "# Guidance") != 1 {
+		t.Fatalf("package rules did not reach the aliased host: %s", guide)
+	}
+	writeFixture(t, filepath.Join(root, "guide.md"), append([]byte("@AGENTS.md\n"), guide...), 0o644)
+
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "codex")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "keeps package rules in guide.md") {
+		t.Fatalf("realize exit %d: %s", code, stderr)
+	}
+	assertCopilotAbsent(t, root, "AGENTS.md")
+}
+
+func TestCopilotSubsetRefusesMissingSharedSkillTree(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"copilot", "cursor"}, true)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "copilot")
+	if code != cli.ExitUsage || !strings.Contains(stderr, ".agents/skills") {
+		t.Fatalf("realize exit %d: %s", code, stderr)
+	}
+	assertCopilotAbsent(t, root, "AGENTS.md", ".agents/skills", ".github/skills")
+}
+
+func TestCopilotKeepsSingleClaudeHookBindingAcrossCodexSubset(t *testing.T) {
+	root, app := copilotHookFixture(t, []string{"claude-code", "codex", "copilot"})
+	initRepository(t, root)
+	realizeGrokSubset(t, app, root)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "codex", "--json")
+	if code != cli.ExitSuccess {
+		t.Fatalf("realize exit %d: %s", code, stderr)
+	}
+	assertCopilotAbsent(t, root, copilot.HooksConfig)
+	if !strings.Contains(string(readProjectFile(t, root, ".claude/settings.json")), "literal $arg") {
+		t.Fatal("the retained Claude hook binding was lost")
 	}
 }
