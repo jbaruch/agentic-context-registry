@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -29,27 +30,28 @@ const (
 )
 
 type verifiedPackage struct {
-	Version     string
-	ContentHash string
+	Version          string
+	ContentHash      string
+	ManifestFilename string
 }
 
-func verifyPackageArchive(contents []byte, repository Repository, plugin string) (verifiedPackage, error) {
+func verifyPackageArchive(ctx context.Context, contents []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (verifiedPackage, error) {
 	// Keep the canonical bare source unquoted in verification diagnostics.
 	source := repository.String()
 	if plugin != "" {
 		source = cli.DiagnosticToken(source + "#" + plugin)
 	}
-	pkg, hash, cleanup, err := materializePackageArchive(contents, repository, plugin, source, "verification")
+	pkg, hash, cleanup, err := materializePackageArchive(ctx, contents, repository, plugin, source, "verification", locked, warnings)
 	if err != nil {
 		return verifiedPackage{}, err
 	}
 	if err := cleanup(); err != nil {
 		return verifiedPackage{}, err
 	}
-	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash}, nil
+	return verifiedPackage{Version: pkg.Manifest.Version, ContentHash: hash, ManifestFilename: pkg.manifestFilename}, nil
 }
 
-func materializePackageArchive(contents []byte, repository Repository, plugin, diagnosticSource, purpose string) (_ MaterializedPackage, _ string, _ func() error, err error) {
+func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("create package %s directory: %w; verify temporary storage is writable and retry", purpose, diagnostic.OpaqueError(err))
@@ -69,18 +71,47 @@ func materializePackageArchive(contents []byte, repository Repository, plugin, d
 	if err := extractPackageArchive(contents, root, SchemeGitHub, selectedRoot, modes); err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
-	value, err := manifest.Load(root)
+	var value manifest.Manifest
+	var files, notices []string
+	manifestFilename := manifest.Filename
+	_, hasNative := modes[manifest.Filename]
+	_, hasSpec := modes[manifest.AgentPluginsFilename]
+	if plugin == "" && !hasNative && hasSpec {
+		manifestFilename = manifest.AgentPluginsFilename
+		_, hasMCP := modes[manifest.AgentPluginsMCPFilename]
+		fallbackVersion := strings.TrimPrefix(locked.Tag, "v")
+		if locked.Kind == ResolutionCommit {
+			fallbackVersion = "0.0.0+" + locked.Commit
+		}
+		value, files, notices, err = manifest.LoadAgentPlugins(os.DirFS(root), repository.FullName(), fallbackVersion, hasMCP)
+	} else {
+		value, err = manifest.Load(root)
+	}
 	if err != nil {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", diagnosticSource, manifest.ConsumerError(err))
 	}
 	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
 		return MaterializedPackage{}, "", nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource)
 	}
-	hash, err := hashPackageFiles(root, value, modes)
+	var hash string
+	if files == nil {
+		hash, err = hashPackageFiles(root, value, modes)
+	} else {
+		hash, err = hashFileInventoryWithModes(root, files, modes)
+	}
 	if err != nil {
 		return MaterializedPackage{}, "", nil, err
 	}
-	return MaterializedPackage{Root: root, Manifest: value}, hash, remove, nil
+	for _, notice := range notices {
+		message := diagnosticSource + ": " + notice
+		if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeAgentPluginWarning, Message: message}) || warnings == nil {
+			continue
+		}
+		if _, err := fmt.Fprintf(warnings, "warning: %s\n", message); err != nil {
+			return MaterializedPackage{}, "", nil, fmt.Errorf("write plugin.json warning: %w", diagnostic.OpaqueError(err))
+		}
+	}
+	return MaterializedPackage{Root: root, Manifest: value, manifestFilename: manifestFilename}, hash, remove, nil
 }
 
 // ExtractPackageArchive extracts a single-root GitHub-compatible package
@@ -237,6 +268,13 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 			if err := nativepath.Validate(relative, "package archive"); err != nil {
 				return fmt.Errorf("downloaded archive contains unsafe Windows path %s; rename the package entry and republish", cli.DiagnosticToken(relative))
 			}
+		}
+		// Retain presence of special root manifest entries even when they
+		// cannot be staged. In particular, a link must not hide mcp.json.
+		top, _, nested := strings.Cut(relative, "/")
+		if archiveModes != nil && (!regular || nested) && (top == manifest.Filename ||
+			top == manifest.AgentPluginsFilename || top == manifest.AgentPluginsMCPFilename) {
+			archiveModes[top] = os.ModeIrregular
 		}
 		target := filepath.Join(destination, filepath.FromSlash(relative))
 		switch header.Typeflag {
