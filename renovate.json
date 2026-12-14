@@ -1,8 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
-  "enabledManagers": ["gomod", "github-actions", "pip_requirements"],
-  "includePaths": ["go.mod", "go.sum", ".github/workflows/**", "requirements-dev.txt"],
+  "enabledManagers": ["gomod", "github-actions", "pip_requirements", "npm"],
+  "includePaths": ["go.mod", "go.sum", ".github/workflows/**", "requirements-dev.txt", "website/package.json", "website/package-lock.json"],
   "semanticCommits": "enabled",
   "semanticCommitScope": "deps",
   "automerge": false,
