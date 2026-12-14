@@ -136,16 +136,21 @@ func TestLintJSONAndRefusals(t *testing.T) {
 		return runner.Run(context.Background(), append(args, "--json", "--project", project))
 	}
 	for _, tc := range []struct {
-		args []string
-		exit int
-		code string
+		args    []string
+		exit    int
+		code    string
+		message string
 	}{
-		{[]string{"lint", "missing"}, 1, "skill_read_failed"},
-		{[]string{"lint", "demo", "--root", "missing"}, 1, "skill_root_failed"},
-		{[]string{"lint", "demo", "--root", t.TempDir()}, 2, "usage"},
+		{[]string{"lint", "missing"}, 1, "skill_read_failed", ""},
+		{[]string{"lint", "demo", "--root", "missing"}, 1, "skill_root_failed", ""},
+		{[]string{"lint", "demo", "--root", t.TempDir()}, 2, "usage", ""},
+		{[]string{"lint", "demo", "--max-lines", "0"}, 2, "usage", "--max-lines must be a positive integer"},
+		{[]string{"lint", "demo", "--runner", "claude"}, 2, "usage", "--runner is not supported by lint"},
+		{[]string{"review", "demo", "--runner", "/bin/sh"}, 2, "usage", "unsupported review runner"},
+		{[]string{"review", "demo", "--runner", "claude", "--root", "."}, 2, "usage", "--root is not supported by review"},
 	} {
 		if exit := run(tc.args...); exit != tc.exit || stdout.Len() != 0 ||
-			!strings.Contains(stderr.String(), `"code":"`+tc.code+`"`) {
+			!strings.Contains(stderr.String(), `"code":"`+tc.code+`"`) || !strings.Contains(stderr.String(), tc.message) {
 			t.Fatalf("%v: %d: %q / %q", tc.args, exit, &stdout, &stderr)
 		}
 	}

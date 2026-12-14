@@ -1,6 +1,7 @@
 package publishapp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +12,68 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
+
+func TestHostileMissingOrEscapingFileUploadsNothing(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		rulePath string
+		files    map[string]string
+		want     manifest.ErrorCode
+	}{
+		{name: "missing", rulePath: "rules/missing.md", want: manifest.CodePathNotFound},
+		{name: "escaping", rulePath: "../outside.md", files: map[string]string{"rules/guidance.md": "# Guidance\n"}, want: manifest.CodeInvalidPath},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeHostilePackage(t, root, test.rulePath, test.files)
+			remote := &fakeReleases{}
+			_, err := NewService(publish.NewBuilder("test"), remote).Publish(context.Background(), root, false)
+			var validation *manifest.ValidationErrors
+			if !errors.As(err, &validation) || !validation.Has(test.want) {
+				t.Fatalf("Publish() error = %#v, want %s", err, test.want)
+			}
+			if remote.lookupCalls != 0 || remote.writeCalls() != 0 {
+				t.Fatalf("GitHub accessed after %s refusal: lookup %d writes %d", test.name, remote.lookupCalls, remote.writeCalls())
+			}
+		})
+	}
+}
+
+func TestHostileDeclaredSymlinkUploadsNothing(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeHostilePackage(t, root, "rules/link.md", map[string]string{"rules/target.md": "# Target\n"})
+	if err := os.Symlink("target.md", filepath.Join(root, "rules", "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	remote := &fakeReleases{}
+	_, err := NewService(publish.NewBuilder("test"), remote).Publish(context.Background(), root, false)
+	var validation *manifest.ValidationErrors
+	if !errors.As(err, &validation) || !validation.Has(manifest.CodeInvalidArtifactType) {
+		t.Fatalf("Publish() error = %#v, want %s", err, manifest.CodeInvalidArtifactType)
+	}
+	if remote.lookupCalls != 0 || remote.writeCalls() != 0 {
+		t.Fatalf("GitHub accessed after symlink refusal: lookup %d writes %d", remote.lookupCalls, remote.writeCalls())
+	}
+}
+
+func writeHostilePackage(t *testing.T, root, rulePath string, files map[string]string) {
+	t.Helper()
+	writeHostileAppFile(t, root, manifest.Filename, "schemaVersion: 1\nname: owner/plugin\nversion: 1.2.3\nsource:\n  repository: https://github.com/owner/plugin\nartifacts:\n  rules:\n    - id: guidance\n      path: "+rulePath+"\n      activation:\n        mode: always\n")
+	for name, content := range files {
+		writeHostileAppFile(t, root, name, content)
+	}
+}
 
 func TestHostileWorkflowContractAgainstDesignNote(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling

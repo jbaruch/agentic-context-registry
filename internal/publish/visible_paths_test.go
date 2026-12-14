@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -115,4 +116,14 @@ func TestWorktreeTellsNoGitViewFromGitFailures(t *testing.T) {
 			t.Fatalf("packageListing() error = %v, want %s rather than an unfiltered walk", filterErr, CodeGitAccess)
 		}
 	})
+}
+
+func TestWorktreeOwnershipRefusalDoesNotEnableFallback(t *testing.T) {
+	repo, _ := packageRepository(t, false)
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	_, err := PackageListing(context.Background(), repo)
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != CodeGitAccess || !strings.Contains(err.Error(), "dubious ownership") {
+		t.Fatalf("ownership refusal = %v", err)
+	}
 }

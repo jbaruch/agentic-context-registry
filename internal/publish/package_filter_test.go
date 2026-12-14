@@ -437,6 +437,19 @@ func TestPublicationIgnoresReplacementObjects(t *testing.T) {
 	}
 }
 
+func TestMalformedGitRecordsAreOperationalFailures(t *testing.T) {
+	for _, output := range [][]byte{[]byte("unterminated"), []byte{0}} {
+		if _, err := nulPaths(output); err == nil {
+			t.Fatalf("accepted malformed records %q", output)
+		}
+	}
+	for _, fields := range [][]string{{"100644", "tree", strings.Repeat("a", 40)}, {"100644", "blob", "not-an-oid"}, {"999999", "blob", strings.Repeat("a", 40)}} {
+		if validTreeRecord(fields) {
+			t.Fatalf("accepted malformed metadata %v", fields)
+		}
+	}
+}
+
 func TestLiteralControlNamesReachInventoryAndCommittedArchive(t *testing.T) {
 	repo, root := packageRepository(t, false)
 	for _, name := range []string{"tab\tname", "line\nname"} {

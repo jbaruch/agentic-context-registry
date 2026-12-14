@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/antigravity"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -60,6 +62,20 @@ func TestPublishGateRealizesAllAdapters(t *testing.T) {
 		t.Fatalf("acr-package.json Antigravity descriptor = %#v, want %#v", metadata.Adapters[0], native)
 	}
 }
+
+func TestPublishGateRejectsUnsupportedEvent(t *testing.T) {
+	gate := newGate(noEventAdapter{Adapter: claudecode.New()})
+	assets := allAgentsAssets(t, filepath.Join("..", "adaptertest", "testdata", "all-agents", "package"), gate)
+	err := gate.Validate(context.Background(), assets)
+	var publishErr *Error
+	if !errors.As(err, &publishErr) || publishErr.Code != CodeAdapterRealization || !strings.Contains(err.Error(), "claude-code") {
+		t.Fatalf("gate error = %#v", err)
+	}
+}
+
+type noEventAdapter struct{ adapter.Adapter }
+
+func (noEventAdapter) SupportedEvents() []manifest.HookEvent { return nil }
 
 func TestPublishGateRejectsWindowsOnlyPackage(t *testing.T) {
 	const body = `schemaVersion: 2

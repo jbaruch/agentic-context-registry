@@ -83,6 +83,7 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 		want []string
 	}{
 		{name: "hook config", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationMerge, Path: ".claude/settings.json"}}}, want: []string{"claude-code"}},
+		{name: "package content", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: ".cursor/skills/example/SKILL.md"}}}, want: []string{"cursor"}},
 		{name: "shared removal", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationRemove, Path: "AGENTS.md"}}}, want: []string{"codex"}},
 		{name: "ledger only", plan: realize.Plan{LedgerChanged: true}, want: nil},
 		{name: "preserve only", plan: realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationPreserve, Path: ".codex/config.toml"}}}, want: nil},

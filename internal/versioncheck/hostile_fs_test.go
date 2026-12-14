@@ -279,6 +279,26 @@ func directoryReplacements() []directoryReplacement {
 			}
 			return os.WriteFile(filepath.Join(path, cacheName), []byte(newerCacheRecord), 0o600)
 		}},
+		{kind: "symlink inside the store", plant: func(store Store, path string) error {
+			foreign := filepath.Join(store.BaseDirectory, "foreign")
+			if err := os.Mkdir(foreign, 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(foreign, cacheName), []byte(newerCacheRecord), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink("foreign", path)
+		}},
+		{kind: "symlink escaping the store", plant: func(store Store, path string) error {
+			outside := filepath.Join(filepath.Dir(store.BaseDirectory), "outside")
+			if err := os.Mkdir(outside, 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(outside, cacheName), []byte(newerCacheRecord), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(outside, path)
+		}},
 	}
 }
 
@@ -304,7 +324,7 @@ func replaceDirectoryOnce(store Store, replacement directoryReplacement) (func()
 // TestDirectoryReplacedBetweenInspectionAndOpenIsRefusedWithoutBlocking is
 // the replacement-race control the earlier static fixtures could not reach:
 // the version directory is verified as a directory, then swapped for a named
-// pipe, a file, another directory or a symlink before it is opened. A pipe
+// pipe, another directory or a symlink before it is opened. A pipe
 // used to block that open until a writer appeared — before the command's
 // first byte on the startup path, after its output on the post-command path.
 // Now every replacement is refused without blocking, on both paths, nothing
@@ -318,7 +338,8 @@ func TestDirectoryReplacedBetweenInspectionAndOpenIsRefusedWithoutBlocking(t *te
 			replacement := replacement
 			t.Run(phase+"/"+replacement.kind, func(t *testing.T) {
 				t.Parallel()
-				store := Store{BaseDirectory: t.TempDir()}
+				parent := t.TempDir()
+				store := Store{BaseDirectory: filepath.Join(parent, "state")}
 				if err := store.WriteCache(fixedNow.Add(-2*Window), "v0.1.5"); err != nil {
 					t.Fatal(err)
 				}
@@ -360,9 +381,21 @@ func TestDirectoryReplacedBetweenInspectionAndOpenIsRefusedWithoutBlocking(t *te
 				if names := directoryNames(t, movedDirectory(store)); len(names) != 1 {
 					t.Fatalf("the moved original directory gained entries: %v", names)
 				}
-				if info, err := os.Lstat(store.directory()); err == nil && info.IsDir() {
-					if names := directoryNames(t, store.directory()); len(names) > 1 {
-						t.Fatalf("entries were written into the planted directory: %v", names)
+				for _, planted := range []string{store.directory(), filepath.Join(store.BaseDirectory, "foreign"), filepath.Join(parent, "outside")} {
+					info, err := os.Lstat(planted)
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if info.IsDir() {
+						if got := readBytes(t, filepath.Join(planted, cacheName)); string(got) != newerCacheRecord {
+							t.Fatalf("the planted directory %s changed: %q", planted, got)
+						}
+						if names := directoryNames(t, planted); len(names) != 1 {
+							t.Fatalf("entries were written into the planted directory %s: %v", planted, names)
+						}
 					}
 				}
 			})

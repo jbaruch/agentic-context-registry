@@ -169,6 +169,20 @@ func TestDowngradePromptSkippedUnderJSONAndNonInteractive(t *testing.T) {
 	}
 }
 
+func TestPromptRefusesInsteadOfBlockingOnEOF(t *testing.T) {
+	t.Parallel()
+
+	inner, _, _, err := runDowngrade(t, "", installInvocation(heldProject(t)), scriptedOutcome{err: downgradeRequired()})
+
+	var commandErr *cli.Error
+	if !errors.As(err, &commandErr) || commandErr.Code != "downgrade_cancelled" || commandErr.ExitCode != cli.ExitUsage {
+		t.Fatalf("Execute() error = %v, want a cancelled rollback", err)
+	}
+	if len(inner.calls) != 1 {
+		t.Fatalf("cancelled rollback re-invoked the inner application: %#v", inner.calls)
+	}
+}
+
 func TestDowngradePromptCancelWritesNothing(t *testing.T) {
 	t.Parallel()
 
