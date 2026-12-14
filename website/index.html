@@ -123,6 +123,7 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
       <summary>How can my team review every update?</summary>
       <p>Use <code>--freshness outdated</code> for notices or <code>none</code> to turn them off. Package hooks remain active. A manual <code>acr install</code> can still refresh <code>latest</code>. Use <code>--lock-only</code> to resolve an update first, inspect its exact commit, then run <code>acr realize</code> to apply it.</p>
       <p>Publishers can’t force an urgent fix into every project. A team following <code>latest</code> can run <code>acr update</code> immediately. A team using a commit pin must change the pin.</p>
+      <p>If an update breaks your project, <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/cli.md#rollback-holds">roll back</a> with <code>acr install owner/repo@VERSION --hold</code>. Use <code>acr resume owner/repo</code> when you’re ready to follow <code>latest</code> again.</p>
       <p>For a new project with <code>acr init --track</code>, commit the reviewed agent files, <code>agents.yaml</code>, <code>.agents/.gitignore</code> and <code>.agents/registry.lock</code> together. Run <code>acr verify</code> offline in CI to compare those files with the lock.</p>
       <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/realization.md#tracked-realization">Tracking files in Git ↗</a>
     </details>
