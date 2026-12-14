@@ -12,6 +12,7 @@ func TestRebasePythonReferences(t *testing.T) {
 		"    \"\"\"See skills/alpha/ as a later string.\"\"\"\n"
 	refs := SkillReferences{Rebases: []SkillRebase{{SourceRoot: "skills/alpha", NativeRoot: ".codex/skills/installed"}}}
 	for _, tc := range []struct{ path, want string }{
+		{"skills/alpha/", ".codex/skills/installed/"},
 		{"skills/alpha/ skills/alpha/", "skills/alpha/ skills/alpha/"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
