@@ -2,9 +2,37 @@ import React from 'react'
 
 const people = {
   Maya: { skin: '#b96946', hair: '#291934', shirt: '#ff9c67', trim: '#b94457', curls: true },
-  Vik: { skin: '#ffbc8e', hair: '#492346', shirt: '#81eee1', trim: '#27829b', glasses: true },
+  Vik: { skin: '#ffb78c', hair: '#582b22', shirt: '#16182a', trim: '#080d1a', Portrait: Vik },
   Nora: { skin: '#e99a73', hair: '#14243d', shirt: '#b6a0ff', trim: '#6851bf', bun: true, glasses: true },
   Serge: { skin: '#ffbd99', hair: '#824831', shirt: '#4d76a1', trim: '#233f6a', Portrait: Serge },
+}
+
+function Vik({ skin, hair }) {
+  return <>
+    <path fill={skin} d="M78 92Q77 59 118 59Q148 58 151 82L152 102L148 123Q145 141 136 145Q130 148 119 145L96 131L85 114Z"/>
+    <path fill="#e98862" d="M80 90L100 67L110 73L101 91L101 115Q105 135 129 146L119 145L96 131L85 114Z"/>
+    <path fill="#a46043" d="M76 107Q66 75 84 61Q103 48 127 63L102 75L97 103L88 118L81 115Z"/>
+    <path fill="#793d2b" d="M73 93Q70 65 94 58L117 66L102 72L94 93L94 84L88 90L88 85Q79 87 73 93Z"/>
+    <path fill={hair} d="M77 77Q79 61 92 55C100 41 116 45 132 45C151 45 161 58 149 75Q135 82 108 69Q93 62 77 77Z"/>
+    <path fill="#a6522b" d="M90 60Q101 44 127 48Q109 49 107 64Q99 59 90 60ZM111 66Q113 48 139 49Q121 54 126 71ZM132 73Q126 57 147 54Q137 60 142 72Z"/>
+    <path fill="#e9a061" d="M98 58Q107 49 118 49Q109 52 105 59ZM116 64Q119 55 130 53Q122 58 121 66ZM135 69Q133 62 142 57Q136 62 138 69Z"/>
+    <ellipse cx="88" cy="106" rx="8" ry="10" fill={skin}/>
+    <path d="M84 105q4-8 8 1l-3 2" stroke="#be5b45" fill="none" strokeWidth="2.5" strokeLinecap="round"/>
+    <path className="vik-brow" fill={hair} d="M108 94Q116 86 130 93L130 96Q118 92 108 94Z"/>
+    <path fill={hair} d="M140 94Q148 89 151 94L151 95L140 97Z"/>
+    <g className="blink">
+      <path fill="#fff3df" d="M112 101Q122 95 131 102Q123 110 112 101ZM140 102Q146 97 151 101Q147 109 140 102Z"/>
+      <g className="vik-gaze">
+        <circle cx="125" cy="102" r="3.6" fill="#3d2823"/>
+        <circle cx="146.5" cy="102" r="2.9" fill="#3d2823"/>
+        <circle cx="126" cy="100.7" r="1.2" fill="white"/>
+        <circle cx="147" cy="101" r="1" fill="white"/>
+      </g>
+    </g>
+    <path fill="#e78a62" d="M136 97Q137 105 143 112Q145 116 133 117L129 114L138 113Z"/>
+    <path d="M119 125Q127 128 140 125" fill="none" stroke="#904433" strokeWidth="2.5" strokeLinecap="round"/>
+    <path fill="#e69066" d="M126 132L136 132Q131 136 126 132Z"/>
+  </>
 }
 
 function Serge({ skin, hair }) {
@@ -57,6 +85,8 @@ function Head({ hair, skin, shirt, trim, bun, curls, glasses }) {
 
 function Developer({ name, right, active }) {
   const { skin, hair, shirt, trim, bun, Portrait = Head } = people[name]
+  const isVik = name === 'Vik'
+  const arm = isVik ? skin : shirt
   return <g transform={right ? 'translate(640 0) scale(-1 1)' : undefined}>
     <g className={active ? 'working' : 'waiting'}>
       <path fill="#141d3a" stroke="#566394" strokeWidth="3" d="M68 264 49 164Q47 151 61 150H92L127 256Z" />
@@ -69,14 +99,31 @@ function Developer({ name, right, active }) {
       <g className="actor-head">
         <Portrait {...people[name]} />
       </g>
-      <path d="M136 177 156 213 184 222" fill="none" stroke={trim} strokeWidth="19" strokeLinecap="round"/>
+      {isVik ? <>
+        <path d="M147 197 156 213 184 222" fill="none" stroke="#e58d66" strokeWidth="18" strokeLinecap="round"/>
+        <path d="M139 202L126 182Q121 162 145 171L157 193Z" fill={trim}/>
+        <path d="M140 202 157 193" stroke={shirt} strokeWidth="5"/>
+        <g transform="translate(149 182) scale(-.86 .86)" stroke="#f0f6ff" strokeWidth="2" fill={shirt}>
+          <path d="M4-9V9M15-5L4 0L15 5" fill="none"/>
+          <circle cx="4" r="3.7"/>
+          <circle cx="4" cy="-10" r="2.6"/>
+          <circle cx="4" cy="10" r="2.6"/>
+          <circle cx="15" cy="-5.5" r="2.6"/>
+          <circle cx="15" cy="5.5" r="2.6"/>
+          <text x="19" y="3" textLength="16" lengthAdjust="spacingAndGlyphs" fontSize="8" fontWeight="700" stroke="none" fill="#f0f6ff">kafka</text>
+        </g>
+      </> : <path d="M136 177 156 213 184 222" fill="none" stroke={trim} strokeWidth="19" strokeLinecap="round"/>}
       <g className="far-hand">
         <path d="M170 219q21-7 27 9h-30" fill={skin}/>
       </g>
       <g className="near-arm">
-        <path d="M100 180 110 218" stroke={shirt} strokeWidth="27" fill="none" strokeLinecap="round"/>
+        <path d="M100 180 110 218" stroke={arm} strokeWidth="27" fill="none" strokeLinecap="round"/>
+        {isVik && <g>
+          <path d="M89 204L84 184C78 160 109 155 115 176L120 196Z" fill={shirt}/>
+          <path d="M88 200L118 192M86 181Q86 165 101 166" stroke="#39425a" strokeWidth="2.5" fill="none" strokeLinecap="round"/>
+        </g>}
         <g className="forearm">
-          <path d="M110 218 150 225" stroke={shirt} strokeWidth="27" strokeLinecap="round"/>
+          <path d="M110 218 150 225" stroke={arm} strokeWidth="27" strokeLinecap="round"/>
           <path className="fingers" d="M153 219q17-5 26 2l8 8h-34" fill={skin}/>
           <g className="thumb" transform="rotate(68 152 224)">
             <path d="M148 218h9l7-7q3-4 2-11q5-2 6 5l-1 9h9q5 0 4 5l-3 10q-1 4-7 4l-25-2Z" fill={skin}/>
@@ -122,14 +169,14 @@ function Office({ privateRepo }) {
     <path d="M14 115Q55 49 121 115L180 155H14Z" fill="#344b79"/>
     <path d="M14 126 14 92 50 118 120 93 145 126" fill="#193a59"/>
     <path d="M14 129H154M14 16V130M154 16V130" stroke="#16203a" strokeWidth="8" fill="none"/>
-    <path d="M477 81H626" stroke="#111e3b" strokeWidth="7"/>
+    <path d="M422 81H626" stroke="#111e3b" strokeWidth="7"/>
     <g transform="translate(576 80)">
       <path d="M20-14Q-16-48 3-43Q19-39 20-14M21-14Q20-69 30-56Q42-47 21-14M22-14Q39-51 48-37Q52-25 22-14" fill="#69d6ba"/>
       <path d="M6-23H39L35 0H10Z" fill="#ef986c"/>
     </g>
-    <path d="M488 78V38H501V78" fill="#f2887e"/>
-    <path d="M503 78V31H514V78" fill="#85b7ff"/>
-    <path d="M517 78V42H526V78" fill="#ffda93"/>
+    <path d="M429 78V38H442V78" fill="#f2887e"/>
+    <path d="M444 78V31H455V78" fill="#85b7ff"/>
+    <path d="M458 78V42H467V78" fill="#ffda93"/>
   </>
 }
 

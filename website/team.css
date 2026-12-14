@@ -88,6 +88,15 @@
   50% { transform: translateY(1px) }
 }
 @keyframes blink { 0%, 41%, 48%, 100% { transform: scaleY(1) } 44% { transform: scaleY(.08) } }
+@keyframes glance {
+  0%, 100% { transform: translate(0, 0) }
+  10%, 48% { transform: translate(.6px, .7px) }
+  55%, 84% { transform: translate(-2px, 0) }
+}
+@keyframes raise-brow {
+  0%, 54%, 88%, 100% { transform: translateY(0) }
+  62%, 76% { transform: translateY(-3px) }
+}
 @keyframes steam { from { transform: translateY(5px); opacity: .75 } to { transform: translateY(-10px); opacity: 0 } }
 @keyframes carry {
   0% { offset-distance: 0%; opacity: 0 }
@@ -110,6 +119,8 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .movie .flow:not(.finished) .working .actor-head { transform-origin: 105px 143px; animation: tilt 6s ease-in-out both }
+  .movie .flow:not(.finished) .working .vik-gaze { animation: glance 6s ease-in-out both }
+  .movie .flow:not(.finished) .working .vik-brow { animation: raise-brow 6s ease-in-out both }
   .movie .flow:not(.finished) .working .near-arm { transform-origin: 104px 184px; animation: type-near .27s .25s 8 ease-in-out }
   .movie .flow:not(.finished) .working .far-hand { animation: type-far .27s .25s 8 ease-in-out }
   .movie .flow:not(.finished) .working .forearm { transform-origin: 110px 218px; animation: approve 2.4s 3.4s both }
