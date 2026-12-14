@@ -135,6 +135,7 @@ func TestCleanProducerPythonDocstringDirectory(t *testing.T) {
 		{"ambiguous indentation", header + " \t" + doc + "\n", 2, ".", pythonCommentFile, "owned reference"},
 		{"explicit continuation", header + "    \\\n    " + doc + "\n", 3, ".", pythonCommentFile, "owned reference"},
 		{"escaped literal", header + "    \"\"\"See skills/alpha for the schema.\\n\"\"\"\n", 2, ".", pythonCommentFile, "owned reference"},
+		{"tab expansion", header + "    \"\"\"See skills/alpha for the schema.\t\"\"\"\n", 2, ".", pythonCommentFile, "owned reference"},
 		{"punctuated", header + "    \"\"\"See (skills/alpha); read the schema.\"\"\"\n", 2, ".", pythonCommentFile, "owned reference"},
 		{"literal boundary", header + "    \"\"\"skills/alpha\"\"\"\n", 2, ".", pythonCommentFile, "owned reference"},
 		{"subdirectory", header + "    \"\"\"See skills/alpha/bin for the script.\"\"\"\n", 2, ".", pythonCommentFile, "owned reference"},

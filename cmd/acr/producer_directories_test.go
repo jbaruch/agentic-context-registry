@@ -280,6 +280,7 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			{"foreign-fixture-with-spaces", fixture, `mount = '/tmp/example checkout/.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
 			{"foreign-fixture-hex-escape", fixture, `mount = '\x2etessl/plugins/foreign/orbit'`, "escaped Tessl fixture mount", 1},
 			{"foreign-fixture-after-unsupported-escape", fixture, "note = '\\N{LATIN SMALL LETTER A}'\r\n# comment\r\n" + `mount = '\x2etessl/plugins/foreign/orbit'`, "escaped Tessl fixture mount", 3},
+			{"foreign-fixture-unicode-and-octal-escapes", fixture, `mount = "\u002etessl\057plu\U00000067ins/foreign/orbit"`, "escaped Tessl fixture mount", 1},
 			{"owned-fixture-escaped-directory", fixture, `mount = '\x2etessl/plugins/legacy/orbit/skills/alpha'`, "escaped Tessl fixture mount", 1},
 			{"ambiguous-fixture-text", fixture, `note = 'Previously described /.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
 			{"owned-fixture-repeated-separator", fixture, `mount = '` + directoryMount + `//skills/alpha'`, "not a supported static path", 1},

@@ -696,6 +696,18 @@ func TestCLITesslLatestMigration(t *testing.T) {
 	})
 }
 
+func TestCLITesslUpdateRequiresExactPin(t *testing.T) {
+	registry := newTesslJourneyRegistry(t)
+	project := newJourneyProject(t, nil)
+	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: install\ndependencies:\n  - source: tessl:acme/demo\n    requested: 1.2.3\n", 0o644)
+	before := project.snapshot()
+
+	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(got, tesslFixturePin+" has no content pin") || len(registry.calls) != 0 {
+		t.Fatalf("expected exact pin refusal before registry access: %s, %v", got, registry.calls)
+	}
+	project.assertUnchanged(before, "missing exact Tessl pin on update")
+}
+
 func TestCLITesslMixedPins(t *testing.T) {
 	registry := newTesslJourneyRegistry(t)
 	registry.pages[""] = tesslStablePage("1.2.3")
