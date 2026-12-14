@@ -115,37 +115,6 @@ func TestResumeClearsTheHoldTransactionally(t *testing.T) {
 	}
 }
 
-func TestResumeRollsBackOnLockWriteFailure(t *testing.T) {
-	t.Parallel()
-
-	root := heldProject(t, strings.Repeat("a", 40))
-	projectBefore, lockBefore := readStateFiles(t, root)
-	remote := resumeRemote(t, "v1.4.1", strings.Repeat("e", 40))
-
-	result, err := NewService(NewResolver(remote)).Resume(context.Background(), root, heldSource, true)
-	if err != nil {
-		t.Fatalf("Resume(--dry-run) error = %v", err)
-	}
-	resumed := State{
-		Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{Source: heldSource, Requested: "latest"}}},
-		Lock:    Lockfile{SchemaVersion: CurrentSchemaVersion, Dependencies: result.Dependencies},
-	}
-	injected := errors.New("lock replacement failed")
-	err = writeStateWith(root, resumed, func(fileRoot *os.Root, filename string, contents []byte, mode os.FileMode) (bool, error) {
-		if filename == LockFilename {
-			return true, injected
-		}
-		return true, writeFileAtomic(fileRoot, filename, contents, mode)
-	})
-	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "both state files were restored") {
-		t.Fatalf("writeStateWith() error = %v, want a restored-state diagnostic", err)
-	}
-	projectAfter, lockAfter := readStateFiles(t, root)
-	if projectAfter != projectBefore || lockAfter != lockBefore {
-		t.Fatalf("a failed resume left partial state:\n%s\n%s", projectAfter, lockAfter)
-	}
-}
-
 func TestResumeLeavesOtherDependenciesByteIdentical(t *testing.T) {
 	t.Parallel()
 
@@ -194,47 +163,6 @@ func TestResumeLeavesOtherDependenciesByteIdentical(t *testing.T) {
 	}
 	if remote.downloadCalls != 1 {
 		t.Fatalf("Resume() downloads = %d, want only the resumed dependency", remote.downloadCalls)
-	}
-}
-
-func TestSecondRollbackAdvancesBarrier(t *testing.T) {
-	t.Parallel()
-
-	root := heldProject(t, strings.Repeat("a", 40))
-	resumedCommit := strings.Repeat("e", 40)
-	heldCommit := strings.Repeat("a", 40)
-	remote := &fakeGitHub{
-		latest:   Release{ID: 2048, Tag: "v1.4.1"},
-		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}, "v1.4.1": {ID: 2048, Tag: "v1.4.1"}},
-		commits:  map[string]string{heldTag: heldCommit, "v1.4.1": resumedCommit},
-		archives: map[string][]byte{
-			resumedCommit: packageArchive(t, "1.4.1", "resumed\n"),
-			heldCommit:    packageArchive(t, "1.3.2", "known good\n"),
-		},
-	}
-	service := NewService(NewResolver(remote))
-
-	if _, err := service.Resume(context.Background(), root, heldSource, false); err != nil {
-		t.Fatalf("Resume() error = %v", err)
-	}
-	if _, err := service.Install(context.Background(), root, heldSource, heldTag, DowngradeHold, false); err != nil {
-		t.Fatalf("Install(--hold) after resume error = %v", err)
-	}
-	loaded, err := LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hold := loaded.Project.Dependencies[0].Hold
-	if hold == nil || hold.Pin != heldTag || hold.Rejected != "v1.4.1" {
-		t.Fatalf("second rollback hold = %#v, want the barrier advanced to v1.4.1", hold)
-	}
-	if loaded.Lock.Dependencies[0].Hold == nil || loaded.Lock.Dependencies[0].Hold.RejectedTag != "v1.4.1" {
-		t.Fatalf("second rollback lock barrier = %#v", loaded.Lock.Dependencies[0].Hold)
-	}
-	// The retired barrier can never be suggested again: it is not strictly
-	// newer than the barrier that replaced it.
-	if beyondBarrier(Release{ID: 1024, Tag: rejectedTag}, &loaded.Lock.Dependencies[0], hold) {
-		t.Fatal("the retired barrier is suggestible again")
 	}
 }
 

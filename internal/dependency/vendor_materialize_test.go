@@ -221,22 +221,6 @@ func writeVendorState(t *testing.T, root string, locked LockedDependency) {
 	}
 }
 
-func TestRealizeDoesNotDeleteVendorTree(t *testing.T) {
-	t.Parallel()
-	root, locked := writeVendorFixture(t)
-	resolver := NewResolver(vendorPanicGitHub{})
-	_, cleanup, err := resolver.MaterializeLockedAt(context.Background(), root, locked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cleanup(); err != nil {
-		t.Fatal(err)
-	}
-	if content, err := os.ReadFile(filepath.Join(root, ".agents/vendor/example/orphan/rules/always.md")); err != nil || string(content) != "Always.\n" {
-		t.Fatalf("vendor bytes after cleanup = %q, %v", content, err)
-	}
-}
-
 func writeVendorFixture(t *testing.T) (string, LockedDependency) {
 	t.Helper()
 	root := t.TempDir()

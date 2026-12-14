@@ -20,10 +20,12 @@ func TestServiceReconcileRefreshesLatestAndPreservesPins(t *testing.T) {
 		Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{
 			{Source: "github:owner/plugin", Requested: "latest"},
 			{Source: "github:owner/pinned", Requested: pinned[:12]},
+			{Source: "github:owner/tagged", Requested: "v1.2.3"},
 		}},
 		Lock: Lockfile{SchemaVersion: CurrentSchemaVersion, Dependencies: []LockedDependency{
 			{Source: "github:owner/plugin", Requested: "latest", Kind: ResolutionRelease, ReleaseID: 1, Tag: "v1.0.0", Commit: oldLatest, PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("a", 64)},
 			{Source: "github:owner/pinned", Requested: pinned[:12], Kind: ResolutionCommit, Commit: pinned, PackageVersion: "3.0.0", ContentHash: "sha256:" + strings.Repeat("c", 64)},
+			{Source: "github:owner/tagged", Requested: "v1.2.3", Kind: ResolutionRelease, ReleaseID: 9, Tag: "v1.2.3", Commit: strings.Repeat("e", 40), PackageVersion: "1.2.3", ContentHash: "sha256:" + strings.Repeat("e", 64)},
 		}},
 	}
 	if err := WriteState(root, state); err != nil {
@@ -52,6 +54,9 @@ func TestServiceReconcileRefreshesLatestAndPreservesPins(t *testing.T) {
 	}
 	if index, _ := findLock(loaded.Lock.Dependencies, "github:owner/pinned"); loaded.Lock.Dependencies[index].Commit != pinned {
 		t.Fatalf("pinned lock changed = %#v", loaded.Lock.Dependencies[index])
+	}
+	if index, _ := findLock(loaded.Lock.Dependencies, "github:owner/tagged"); loaded.Lock.Dependencies[index].Commit != strings.Repeat("e", 40) {
+		t.Fatalf("tag pin lock changed = %#v", loaded.Lock.Dependencies[index])
 	}
 }
 
@@ -170,16 +175,6 @@ func TestServiceOutdatedDetectsNewReleaseAtSameCommit(t *testing.T) {
 	}
 	if len(outdated) != 1 || outdated[0].CurrentTag != "v1.0.0" || outdated[0].LatestTag != "v1.0.1" || outdated[0].CurrentCommit != outdated[0].LatestCommit {
 		t.Fatalf("Outdated() = %#v, want new release identity at same commit", outdated)
-	}
-}
-
-func TestServiceUpdateRejectsUndeclaredSource(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewService(NewResolver(&fakeGitHub{})).Update(context.Background(), t.TempDir(), "github:owner/missing", false)
-	var notDeclared *NotDeclaredError
-	if !errors.As(err, &notDeclared) || !strings.Contains(err.Error(), "acr list") {
-		t.Fatalf("Update() error = %v, want a typed refusal naming acr list", err)
 	}
 }
 

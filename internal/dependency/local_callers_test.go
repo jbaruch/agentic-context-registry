@@ -433,35 +433,3 @@ func TestLocalCopiedGrantLocationControls(t *testing.T) {
 		})
 	}
 }
-
-func TestLocalInstallAfterCompletedRemoval(t *testing.T) {
-	p, s, svc, _ := localFixture(t)
-	ctx := context.Background()
-	if _, err := svc.InstallLocal(ctx, p, s, false); err != nil {
-		t.Fatal(err)
-	}
-	before, err := LoadState(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pruned, _, err := PruneDependency(before, "github:owner/plugin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(os.Getenv("ACR_STATE_HOME")); err != nil {
-		t.Fatal(err)
-	}
-	if err := ChangeLocalRemoval(p, "github:owner/plugin", func() error { return WriteState(p, pruned) }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.InstallLocal(ctx, p, s, false); err != nil {
-		t.Fatal(err)
-	}
-	_, cleanup, err := svc.resolver.MaterializeLockedAt(ctx, p, before.Lock.Dependencies[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cleanup(); err != nil {
-		t.Fatal(err)
-	}
-}

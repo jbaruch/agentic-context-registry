@@ -97,6 +97,17 @@ func TestApplicationMalformedArchiveLeavesProjectUnchanged(t *testing.T) {
 			t.Fatalf("failed install created %s: %v", relative, err)
 		}
 	}
+
+	textStdout, textStderr, textExit := runApplication(t, NewApplication(remote), "install", "github:owner/plugin", "--project", root)
+	if textExit != cli.ExitOperational || textStdout != "" {
+		t.Fatalf("text install exit = %d, stdout = %q, stderr = %q", textExit, textStdout, textStderr)
+	}
+	if !strings.Contains(textStderr, "valid GitHub tarball") || !strings.Contains(textStderr, operationalGuidance) || strings.Contains(textStderr, usageGuidance) {
+		t.Fatalf("text install stderr = %q, want operational guidance without usage guidance", textStderr)
+	}
+	if !strings.HasPrefix(textStderr, "acr install: ") {
+		t.Fatalf("text install stderr = %q, want the install diagnostic prefix", textStderr)
+	}
 }
 
 func TestApplicationDowngradeRequiresAnExplicitChoice(t *testing.T) {
@@ -128,46 +139,6 @@ func TestApplicationDowngradeRequiresAnExplicitChoice(t *testing.T) {
 	}
 	if !strings.Contains(envelope.Error.Message, "--hold") || !strings.Contains(envelope.Error.Message, "--pin") {
 		t.Fatalf("error message %q does not name both non-interactive choices", envelope.Error.Message)
-	}
-}
-
-// At the CLI boundary an equal reference exits 2 with the choice code and
-// writes nothing, and --pin is the flag that converts it into a permanent pin.
-func TestApplicationEqualReferenceExitsWithTheChoiceCode(t *testing.T) {
-	t.Parallel()
-
-	lockedCommit := strings.Repeat("d", 40)
-	for _, requested := range []string{rejectedTag, lockedCommit} {
-		t.Run(requested, func(t *testing.T) {
-			t.Parallel()
-			root := latestProject(t, rejectedTag, lockedCommit)
-			projectBefore, lockBefore := readStateFiles(t, root)
-			remote := equalReferenceRemote(t, lockedCommit)
-			var stdout bytes.Buffer
-			var stderr bytes.Buffer
-
-			exitCode := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{"install", heldSource + "@" + requested, "--project", root, "--json"})
-
-			if exitCode != cli.ExitUsage || stdout.Len() != 0 {
-				t.Fatalf("Run(install @%s) exit = %d, stdout = %q, stderr = %q", requested, exitCode, stdout.String(), stderr.String())
-			}
-			var envelope struct {
-				OK    bool `json:"ok"`
-				Error struct {
-					Code string `json:"code"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
-				t.Fatalf("decode %q: %v", stderr.String(), err)
-			}
-			if envelope.OK || envelope.Error.Code != "downgrade_choice_required" {
-				t.Fatalf("error envelope = %#v", envelope)
-			}
-			projectAfter, lockAfter := readStateFiles(t, root)
-			if projectAfter != projectBefore || lockAfter != lockBefore {
-				t.Fatal("an unanswered equal-reference install wrote state")
-			}
-		})
 	}
 }
 

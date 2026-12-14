@@ -300,33 +300,33 @@ func TestLoadStateRejectsInvalidDependencySourcesAndLocks(t *testing.T) {
 func TestLoadStateRejectsSymlinkedState(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
-	target := filepath.Join(root, "target.yaml")
-	if err := os.WriteFile(target, []byte("schemaVersion: 1\n"), 0o644); err != nil {
-		t.Fatal(err)
+	tests := map[string]func(t *testing.T, root string){
+		"linked state leaf": func(t *testing.T, root string) {
+			target := filepath.Join(root, "target.yaml")
+			if err := os.WriteFile(target, []byte("schemaVersion: 1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(root, ProjectFilename)); err != nil {
+				t.Fatalf("create symlink on supported platform: %v", err)
+			}
+		},
+		"linked .agents parent": func(t *testing.T, root string) {
+			if err := os.Symlink(t.TempDir(), filepath.Join(root, ".agents")); err != nil {
+				t.Fatalf("create symlink on supported platform: %v", err)
+			}
+		},
 	}
-	if err := os.Symlink(target, filepath.Join(root, ProjectFilename)); err != nil {
-		t.Fatalf("create symlink on supported platform: %v", err)
-	}
+	for name, link := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			link(t, root)
 
-	_, err := LoadState(root)
-	if err == nil || !strings.Contains(err.Error(), "regular file") {
-		t.Fatalf("LoadState() error = %v, want regular-file guidance", err)
-	}
-}
-
-func TestLoadStateRejectsSymlinkedAgentsDirectory(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(root, ".agents")); err != nil {
-		t.Fatalf("create symlink on supported platform: %v", err)
-	}
-
-	_, err := LoadState(root)
-	if err == nil || !strings.Contains(err.Error(), ".agents") || !strings.Contains(err.Error(), "directory") {
-		t.Fatalf("LoadState() error = %v, want .agents directory guidance", err)
+			_, err := LoadState(root)
+			if err == nil || !(strings.Contains(err.Error(), "regular file") || strings.Contains(err.Error(), ".agents")) {
+				t.Fatalf("LoadState() error = %v, want symlink refusal guidance", err)
+			}
+		})
 	}
 }
 

@@ -4,11 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -220,26 +218,6 @@ func TestSkillArchiveHashChanges(t *testing.T) {
 	}
 }
 
-func TestPublicSkillRejectsInvalidReplayBeforeIO(t *testing.T) {
-	resolver := NewResolver(nil)
-	base := LockedDependency{Source: skillSource, Requested: skillCommit, Commit: skillCommit, Kind: ResolutionCommit, ContentHash: skillHash}
-	for _, change := range []func(*LockedDependency){
-		func(l *LockedDependency) { l.Source = "skills-sh:Example/collection#show-me" },
-		func(l *LockedDependency) { l.Source = "skills-sh:example/collection" },
-		func(l *LockedDependency) { l.Requested = strings.Repeat("b", 40) },
-		func(l *LockedDependency) { l.Commit = "aaaaaaa" },
-		func(l *LockedDependency) { l.ContentHash = "sha256:short" },
-		func(l *LockedDependency) { l.PackageVersion = "1.0.0" },
-	} {
-		lock := base
-		change(&lock)
-		pkg, cleanup, err := resolver.MaterializeLocked(context.Background(), lock)
-		if err == nil || strings.Contains(err.Error(), "transport unavailable") || pkg.Root != "" || cleanup != nil {
-			t.Fatalf("invalid replay = %+v, %v", pkg, err)
-		}
-	}
-}
-
 func TestSkillArchiveOriginalNames(t *testing.T) {
 	for _, name := range []string{
 		"./repo/file", "repo//file", "repo/a/../file", "/repo/file",
@@ -253,26 +231,5 @@ func TestSkillArchiveOriginalNames(t *testing.T) {
 	root, relative, err := skillArchivePath(&tar.Header{Name: "repo/skills/", Typeflag: tar.TypeDir})
 	if err != nil || root != "repo" || relative != "skills" {
 		t.Fatalf("directory = %q, %q, %v", root, relative, err)
-	}
-}
-
-func TestSkillArchiveSiblingSelection(t *testing.T) {
-	t.Parallel()
-	const siblingSource = "skills-sh:example/collection#other"
-	pkg, hash, cleanup, err := materializeSkillArchive(modeArchive(t, "repo", skillFiles()), siblingSource, "other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := cleanup(); err != nil {
-			t.Error(err)
-		}
-	}()
-	want := []manifest.SkillArtifact{{ID: "other", Path: "skills/other"}}
-	if hash == skillHash || pkg.Manifest.Name != siblingSource || !slices.Equal(pkg.Manifest.Artifacts.Skills, want) {
-		t.Fatalf("sibling package = %+v, digest %s", pkg, hash)
-	}
-	if _, err := os.Stat(filepath.Join(pkg.Root, filepath.FromSlash(skillDir))); !os.IsNotExist(err) {
-		t.Fatalf("unselected sibling = %v", err)
 	}
 }

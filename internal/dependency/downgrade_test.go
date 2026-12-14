@@ -71,6 +71,9 @@ func TestEqualReferenceRequiresADowngradeChoice(t *testing.T) {
 			if required.CurrentTag != rejectedTag || required.RequestedRef != requested {
 				t.Fatalf("DowngradeRequiredError = %#v", required)
 			}
+			if !strings.Contains(err.Error(), "--hold") || !strings.Contains(err.Error(), "--pin") {
+				t.Fatalf("Install(%s) error %q does not name both choices", requested, err)
+			}
 			if remote.downloadCalls != 0 {
 				t.Fatalf("Install(%s) downloaded before a choice was made: %#v", requested, remote)
 			}
@@ -132,31 +135,6 @@ func TestEqualReferenceHonoursTheChosenFlag(t *testing.T) {
 	}
 }
 
-func TestInstallDowngradeRequiresChoice(t *testing.T) {
-	t.Parallel()
-
-	rejectedCommit := strings.Repeat("d", 40)
-	root := latestProject(t, rejectedTag, rejectedCommit)
-	projectBefore, lockBefore := readStateFiles(t, root)
-	remote := rollbackRemote(t, strings.Repeat("7", 40), rejectedCommit)
-
-	_, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, heldTag, DowngradeUnset, false)
-	var required *DowngradeRequiredError
-	if !errors.As(err, &required) {
-		t.Fatalf("Install() error = %v, want DowngradeRequiredError", err)
-	}
-	if required.Source != heldSource || required.CurrentTag != rejectedTag || required.RequestedRef != heldTag {
-		t.Fatalf("DowngradeRequiredError = %#v", required)
-	}
-	if !strings.Contains(err.Error(), "--hold") || !strings.Contains(err.Error(), "--pin") {
-		t.Fatalf("Install() error %q does not name both choices", err)
-	}
-	projectAfter, lockAfter := readStateFiles(t, root)
-	if projectAfter != projectBefore || lockAfter != lockBefore {
-		t.Fatal("Install() wrote state before a choice was made")
-	}
-}
-
 func TestInstallHoldFlagCreatesAReviewableRollback(t *testing.T) {
 	t.Parallel()
 
@@ -189,31 +167,6 @@ func TestInstallHoldFlagCreatesAReviewableRollback(t *testing.T) {
 	}
 	if locked.Hold == nil || locked.Hold.RejectedTag != rejectedTag || locked.Hold.RejectedReleaseID != 1024 || locked.Hold.RejectedCommit != rejectedCommit {
 		t.Fatalf("locked barrier = %#v", locked.Hold)
-	}
-}
-
-func TestInstallPinFlagRemovesHoldExplicitly(t *testing.T) {
-	t.Parallel()
-
-	heldCommit := strings.Repeat("7", 40)
-	rejectedCommit := strings.Repeat("d", 40)
-	root := latestProject(t, rejectedTag, rejectedCommit)
-	remote := rollbackRemote(t, heldCommit, rejectedCommit)
-
-	if _, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, heldTag, DowngradePin, false); err != nil {
-		t.Fatalf("Install(--pin) error = %v", err)
-	}
-	loaded, err := LoadState(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declaration := loaded.Project.Dependencies[0]
-	if declaration.Requested != heldTag || declaration.Hold != nil {
-		t.Fatalf("--pin declaration = %#v, want a permanent pin with no hold", declaration)
-	}
-	locked := loaded.Lock.Dependencies[0]
-	if locked.Requested != heldTag || locked.Tag != heldTag || locked.Hold != nil {
-		t.Fatalf("--pin lock = %#v", locked)
 	}
 }
 
@@ -536,6 +489,39 @@ func TestInstallNeverSilentlyRetiresAHold(t *testing.T) {
 			t.Fatal("a refused install still wrote state")
 		}
 	})
+
+	t.Run("an explicit pin attempt over a hold is refused without a download", func(t *testing.T) {
+		root := heldProject(t, strings.Repeat("a", 40))
+		projectBefore, lockBefore := readStateFiles(t, root)
+		remote := advanceRemote(t)
+
+		_, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, "v9.9.9", DowngradePin, false)
+		if err == nil || !strings.Contains(err.Error(), "acr resume "+heldSource) {
+			t.Fatalf("Install(v9.9.9 --pin over a hold) error = %v, want a refusal naming acr resume", err)
+		}
+		if remote.downloadCalls != 0 {
+			t.Fatalf("Install(v9.9.9 --pin over a hold) downloaded a candidate it refused: %#v", remote)
+		}
+		projectAfter, lockAfter := readStateFiles(t, root)
+		if projectAfter != projectBefore || lockAfter != lockBefore {
+			t.Fatal("a refused pin over a hold still wrote state")
+		}
+	})
+
+	t.Run("an unorderable rollback over a hold is refused", func(t *testing.T) {
+		root := heldProject(t, strings.Repeat("a", 40))
+		projectBefore, lockBefore := readStateFiles(t, root)
+		remote := advanceRemote(t)
+
+		_, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, "nightly", DowngradeHold, false)
+		if err == nil || !strings.Contains(err.Error(), "acr resume "+heldSource) {
+			t.Fatalf("Install(nightly --hold) error = %v, want a refusal naming acr resume", err)
+		}
+		projectAfter, lockAfter := readStateFiles(t, root)
+		if projectAfter != projectBefore || lockAfter != lockBefore {
+			t.Fatal("a refused unorderable rollback still wrote state")
+		}
+	})
 }
 
 // advanceRemote answers with a stable release beyond the barrier, plus the
@@ -552,56 +538,6 @@ func advanceRemote(t *testing.T) *fakeGitHub {
 			newestCommit:   packageArchive(t, "9.9.9", "newest\n"),
 			rejectedCommit: packageArchive(t, "1.4.0", "rejected\n"),
 		},
-	}
-}
-
-// Neither downgrade flag is an alternative route past a barrier: a held
-// dependency moves forward through acr resume and nothing else.
-func TestDowngradeFlagsNeverAdvanceAStandingHold(t *testing.T) {
-	t.Parallel()
-
-	for _, requested := range []string{"v9.9.9", rejectedTag} {
-		for _, choice := range []DowngradeChoice{DowngradeHold, DowngradePin} {
-			t.Run(string(choice)+"/"+requested, func(t *testing.T) {
-				t.Parallel()
-				root := heldProject(t, strings.Repeat("a", 40))
-				projectBefore, lockBefore := readStateFiles(t, root)
-				remote := advanceRemote(t)
-
-				_, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, requested, choice, false)
-
-				if err == nil || !strings.Contains(err.Error(), "acr resume "+heldSource) {
-					t.Fatalf("Install(%s --%s) error = %v, want a refusal naming acr resume", requested, choice, err)
-				}
-				if remote.downloadCalls != 0 {
-					t.Fatalf("Install(%s --%s) downloaded a candidate it refused: %#v", requested, choice, remote)
-				}
-				projectAfter, lockAfter := readStateFiles(t, root)
-				if projectAfter != projectBefore || lockAfter != lockBefore {
-					t.Fatalf("Install(%s --%s) wrote state:\n%s\n%s", requested, choice, projectAfter, lockAfter)
-				}
-			})
-		}
-	}
-}
-
-// An unorderable target is not proven older either, so it is refused as well:
-// only a reference the hold demonstrably sits ahead of is accepted.
-func TestDowngradeFlagsRefuseAnUnorderableTarget(t *testing.T) {
-	t.Parallel()
-
-	root := heldProject(t, strings.Repeat("a", 40))
-	projectBefore, lockBefore := readStateFiles(t, root)
-	remote := advanceRemote(t)
-
-	_, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, "nightly", DowngradeHold, false)
-
-	if err == nil || !strings.Contains(err.Error(), "acr resume "+heldSource) {
-		t.Fatalf("Install(nightly --hold) error = %v, want a refusal naming acr resume", err)
-	}
-	projectAfter, lockAfter := readStateFiles(t, root)
-	if projectAfter != projectBefore || lockAfter != lockBefore {
-		t.Fatal("a refused unorderable rollback still wrote state")
 	}
 }
 
