@@ -10,9 +10,9 @@ After 1.0, a breaking change to any of these needs a major release:
 - Exit codes, with their meanings in the [CLI exit-code table](cli.md#exit-codes) and the [troubleshooting](troubleshooting.md) lookup.
 - Refusal and notice codes (`RefusalCodes` and `NoticeCodes` in `internal/cli/codes.go`). Adding a code is minor. Renaming or removing one is major.
 - `--json` output: field names, types and meaning. Success output goes to stdout, and so does the result envelope of `acr freshness run --json` even when `ok` is false (exit 4 on a preservation conflict). Error envelopes and diagnostics go to stderr. `command` is optional, and `error.message` wording is not covered.
-- File formats: `agents.yaml`, `.agents/registry.lock` and `agent-plugin.yaml`, with their [schemas](../schemas/) and the [package manifest contract](package-manifest.md).
+- File formats: `agents.yaml`, `.agents/registry.lock` and `agent-plugin.yaml`, with their [schemas](../schemas/) and the [package manifest contract](package-manifest.md), plus `.agents/.gitignore`'s `# BEGIN ACR LOCK POLICY` / `# END ACR LOCK POLICY` block (`/registry.lock` under `install` freshness with tracking disabled, `!/registry.lock` otherwise; see [dependencies](dependencies.md#committing-the-lockfile)) and the `acr-package.json` release metadata asset (`metadataVersion: 1`, which readers keep accepting for 1.x).
 
-Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md).
+Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md). Within 1.x, ACR commits to two narrow native-output surfaces: the `acr__<owner>__<repo>__<id>` generated-name prefix for skills, hooks and scripts, and the `### Rule: <name>` heading per rule inside the managed block of `AGENTS.md` and `CLAUDE.md`.
 
 Not covered:
 
