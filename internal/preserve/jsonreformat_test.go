@@ -45,6 +45,44 @@ func reindentWith(t *testing.T, content []byte, indent string) []byte {
 	return append(pretty.Bytes(), '\n')
 }
 
+// Cursor writes .cursor/hooks.json with Go's json.Marshal, which escapes <, > and
+// & as \u003c, \u003e and \u0026. Another tool that rewrote the same entry with
+// literal characters changed no value, so ACR must still own it and restore its
+// rendering; a changed value must still conflict.
+func TestSharedJSONEntryRewrittenWithLiteralHTMLCharactersStaysOwned(t *testing.T) {
+	t.Parallel()
+	entry := testConfigEntry(adapter.ConfigJSON, []string{"hooks", "SessionStart"}, adapter.ConfigElement, "session-start",
+		`{"hooks":[{"type":"command","command":"a \u0026\u0026 b \u003c c \u003e d"}]}`)
+	host := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"tessl hook run session-start"}]}]},"tessl":{"managed":true}}` + "\n")
+	initial, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", host)},
+		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
+	})
+	if err != nil || !bytes.Contains(initial.Candidate.Content, []byte(`\u0026\u0026 b \u003c c \u003e d`)) {
+		t.Fatalf("initial compilation = %s, %v; want the Go-escaped entry", initial.Candidate.Content, err)
+	}
+	literal := []byte(strings.NewReplacer(`\u0026`, `&`, `\u003c`, `<`, `\u003e`, `>`).Replace(string(initial.Candidate.Content)))
+	previous := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", literal), Previous: &previous},
+		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
+	})
+	if err != nil {
+		t.Fatalf("realize after another tool wrote <>& literally = %v; want the entry still owned", err)
+	}
+	if !bytes.Equal(compiled.Candidate.Content, initial.Candidate.Content) || len(compiled.Managed) != 1 {
+		t.Fatalf("realize = %s managed %#v; want ACR's rendering restored and one managed entry", compiled.Candidate.Content, compiled.Managed)
+	}
+	edited := bytes.Replace(literal, []byte(`b < c`), []byte(`x < c`), 1)
+	previous = configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	if _, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", edited), Previous: &previous},
+		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
+	}); err == nil {
+		t.Fatal("an edited command behind literal characters was accepted as owned; want a conflict")
+	}
+}
+
 // Observed (#171): Tessl re-indented .claude/settings.json after ACR realized
 // it, so ACR's unchanged hook entry no longer matched its ledger hash byte for
 // byte and every later realize refused.
