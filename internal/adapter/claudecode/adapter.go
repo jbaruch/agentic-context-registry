@@ -40,10 +40,8 @@ func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter
 	if project, ok := request.Project.(adapter.EntrySnapshot); ok {
 		const localSettings = ".claude/settings.local.json"
 		exists, err := project.EntryExists(localSettings)
-		if err != nil {
-			return adapter.Detection{}, fmt.Errorf("inspect detection evidence %q: %w", localSettings, err)
-		}
-		if exists {
+		// An unreadable optional marker falls back to pre-#415 detection without reading or writing the marker.
+		if err == nil && exists {
 			evidence = append(evidence, localSettings)
 			sort.Strings(evidence)
 		}
