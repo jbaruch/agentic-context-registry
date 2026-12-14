@@ -414,3 +414,44 @@ func TestCopilotKeepsSingleClaudeHookBindingAcrossCodexSubset(t *testing.T) {
 		t.Fatal("the retained Claude hook binding was lost")
 	}
 }
+
+func TestCopilotSubsetRequiresEachRetainedSkill(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"copilot", "cursor"}, true)
+	realizeGrokSubset(t, app, root)
+	realizeGrokSubset(t, app, root, "--agent", "copilot")
+	before := readProjectFile(t, root, "AGENTS.md")
+
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded := &state.Lock.Dependencies[0]
+	upgraded.ReleaseID++
+	upgraded.Tag, upgraded.PackageVersion = "v1.1.0", "1.1.0"
+	upgraded.Commit = strings.Repeat("b", 40)
+	upgraded.ContentHash = "sha256:" + strings.Repeat("1", 64)
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	loader := app.service.loader.(fixtureLoader)
+	loader.manifest.Artifacts.Skills = append(loader.manifest.Artifacts.Skills, manifest.SkillArtifact{ID: "extra", Path: "skills/extra"})
+	writeFixture(t, filepath.Join(loader.root, "skills", "extra", "SKILL.md"), []byte("---\nname: extra\ndescription: Extra\n---\n"), 0o644)
+	writeFixture(t, filepath.Join(loader.root, "rules", "guidance.md"), []byte("# Guidance\n\nSee skills/extra/SKILL.md\n"), 0o644)
+	app.service = NewService(loader)
+
+	const extra = ".agents/skills/acr__example__all-agents__extra/SKILL.md"
+	assertCopilotAbsent(t, root, extra)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "copilot")
+	if code != cli.ExitUsage || !strings.Contains(stderr, extra) {
+		t.Fatalf("realize exit %d: %s", code, stderr)
+	}
+	if got := readProjectFile(t, root, "AGENTS.md"); string(got) != string(before) {
+		t.Fatalf("refused realization changed AGENTS.md: %s", got)
+	}
+	assertCopilotAbsent(t, root, extra)
+	realizeGrokSubset(t, app, root)
+	readProjectFile(t, root, extra)
+	if got := readProjectFile(t, root, "AGENTS.md"); !strings.Contains(string(got), extra) {
+		t.Fatalf("full realization omitted the new skill link: %s", got)
+	}
+}
