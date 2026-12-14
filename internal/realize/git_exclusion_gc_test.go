@@ -15,7 +15,7 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 	for _, scenario := range []string{
 		"remove", "reuse", "prunable", "pending fence", "sibling branch", "registration reappears",
 		"foreign repository", "unknown repository", "unverified slot", "marker mismatch", "pending journal",
-		"invalid owner identity", "pattern outside scope", "invalid commondir", "missing backlink",
+		"invalid owner identity", "malformed owner prefix", "pattern outside scope", "invalid commondir", "missing backlink",
 		"same common override", "different common override",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -46,15 +46,21 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 			if err := os.Chtimes(filepath.Join(slot, "commondir"), oldStamp, oldStamp); err != nil {
 				t.Fatal(err)
 			}
-			worktreeProject, stalePattern := worktree, "/stale.md"
+			worktreeProject, staleTarget, stalePattern := worktree, "stale.md", "/stale.md"
 			if scenario == "pattern outside scope" {
 				worktreeProject = filepath.Join(worktree, "nested")
 				stalePattern = "/nested/stale.md"
+			}
+			if scenario == "malformed owner prefix" {
+				worktreeProject = filepath.Join(worktree, "sub")
+				staleTarget, stalePattern = "file", "/sub/file"
+			}
+			if worktreeProject != worktree {
 				if err := os.Mkdir(worktreeProject, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
-			for _, fixture := range []struct{ root, target string }{{worktreeProject, "stale.md"}, {live, "live.md"}} {
+			for _, fixture := range []struct{ root, target string }{{worktreeProject, staleTarget}, {live, "live.md"}} {
 				if _, err := apply(fixture.root, fixture.target, empty); err != nil {
 					t.Fatal(err)
 				}
@@ -186,6 +192,19 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				malformed := strings.NewReplacer(string(begin), string(newBegin), string(end), string(newEnd), line, replacement).Replace(before)
 				writeFile(t, repo, gitExcludePath, malformed)
 				git("worktree", "remove", "--force", worktree)
+			case "malformed owner prefix":
+				line := gcTestOwnerLine(t, before, stalePattern)
+				id, scope, ok := strings.Cut(string(gcTestDecodeOwner(t, line)), "\x00")
+				repository, nested := strings.CutPrefix(scope, "sub/\x00")
+				if !ok || !nested {
+					t.Fatalf("expected a nested project owner record: %q", line)
+				}
+				begin, end := ownedExcludeMarkers(id, "sub/")
+				newBegin, newEnd := ownedExcludeMarkers(id, "sub")
+				replacement := worktreeOwnerComment + base64.RawStdEncoding.EncodeToString([]byte(id+"\x00sub\x00"+repository))
+				before = strings.NewReplacer(string(begin), string(newBegin), string(end), string(newEnd), line, replacement).Replace(before)
+				writeFile(t, repo, gitExcludePath, before)
+				git("worktree", "remove", "--force", worktree)
 			case "pattern outside scope":
 				modified := strings.Replace(before, stalePattern+"\n", "/outside.md\n", 1)
 				writeFile(t, repo, gitExcludePath, modified)
@@ -260,8 +279,11 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := readFile(t, repo, gitExcludePath)
+			if scenario == "malformed owner prefix" && !strings.HasPrefix(got, before) {
+				t.Fatalf("collection changed the malformed owner's block: %q", got)
+			}
 			keepStale := scenario == "marker mismatch" || scenario == "unknown repository" || scenario == "unverified slot" ||
-				scenario == "invalid owner identity" || scenario == "pattern outside scope" ||
+				scenario == "invalid owner identity" || scenario == "malformed owner prefix" || scenario == "pattern outside scope" ||
 				scenario == "invalid commondir" || scenario == "missing backlink"
 			if strings.Contains(got, stalePattern+"\n") != keepStale ||
 				strings.Contains(got, "/live.md\n") != (scenario != "marker mismatch") ||

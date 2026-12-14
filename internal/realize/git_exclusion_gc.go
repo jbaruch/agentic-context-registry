@@ -119,7 +119,8 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 		id, scope, ok := strings.Cut(string(owner), "\x00")
 		prefix, ownerRepo, scoped := strings.Cut(scope, "\x00")
 		registration, linked := linkedRegistrationName(id)
-		if !ok || !scoped || !linked || ownerRepo != repository || id == state.layout.worktreeID {
+		if !ok || !scoped || !linked || ownerRepo != repository || id == state.layout.worktreeID ||
+			!validGitProjectPrefix(prefix) {
 			continue
 		}
 		begin, end := ownedExcludeMarkers(id, prefix)

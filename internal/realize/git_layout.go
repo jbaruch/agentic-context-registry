@@ -286,11 +286,8 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
 	}
 	worktree, prefix := paths[0], paths[1]
-	if prefix != "" {
-		subdir, ok := strings.CutSuffix(prefix, "/")
-		if !ok || !filepath.IsLocal(subdir) || filepath.ToSlash(filepath.Clean(subdir)) != subdir || subdir == "." {
-			return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
-		}
+	if !validGitProjectPrefix(prefix) {
+		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
 	}
 	gitDirectory := filepath.Join(worktree, prefix)
 	reported, err := namedTransactionStat(gitDirectory)
@@ -513,6 +510,15 @@ func (layout *gitLayout) directory(path string, component gitComponent) (gitFenc
 	}
 	layout.anchors = append(layout.anchors, gitAnchor{path, component, info})
 	return identity, info, nil
+}
+
+func validGitProjectPrefix(prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	subdir, ok := strings.CutSuffix(prefix, "/")
+	return ok && !strings.ContainsAny(subdir, "\x00\r\n") && filepath.IsLocal(subdir) &&
+		filepath.ToSlash(filepath.Clean(subdir)) == subdir && subdir != "."
 }
 
 func gitWorktreeIdentity(private string, linked bool, info os.FileInfo) (string, error) {
