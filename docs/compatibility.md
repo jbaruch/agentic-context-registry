@@ -11,8 +11,13 @@ After 1.0, a breaking change to any of these needs a major release:
 - Refusal and notice codes (`RefusalCodes` and `NoticeCodes` in `internal/cli/codes.go`). Adding a code is minor. Renaming or removing one is major.
 - `--json` output: field names, types and meaning. Success output goes to stdout, and so does the result envelope of `acr freshness run --json` even when `ok` is false (exit 4 on a preservation conflict). Error envelopes and diagnostics go to stderr. `command` is optional, and `error.message` wording is not covered.
 - File formats: `agents.yaml`, `.agents/registry.lock` and `agent-plugin.yaml`, with their [schemas](../schemas/) and the [package manifest contract](package-manifest.md).
+- The lock-policy block ACR writes in `.agents/.gitignore`, with its exact lines in [dependencies](dependencies.md#committing-the-lockfile).
+- The `acr-package.json` release metadata asset, `metadataVersion: 1`, which readers keep accepting for 1.x.
 
-Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md).
+Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md). Within 1.x, ACR commits to two narrow native-output surfaces:
+
+- The generated name `acr__<owner>__<repo>__<id>` for skills, hooks, scripts and Cursor rule files (`.mdc`) from an ordinary GitHub package (`github:owner/repo`, no `#plugin` selector). Selected plugins, npm, skills.sh and Tessl sources use other name forms, and their names can be shortened to a digest form.
+- The `### Rule: <id>` heading for each rule in the managed Markdown rule bundle, where `<id>` is the manifest rule ID.
 
 Not covered:
 
