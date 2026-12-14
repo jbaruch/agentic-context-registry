@@ -511,6 +511,26 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 	}
 }
 
+func TestRealizeRecreatesDeletedGeneratedMarkdown(t *testing.T) {
+	t.Parallel()
+
+	const name = "AGENTS.md"
+	project, _, app := hookCheckout(t)
+	requireRealizedAndCurrent(t, app, project)
+	requireLedgerOwnership(t, project, name, realize.OwnershipGenerated)
+	target := filepath.Join(project, name)
+	before := readFile(t, target)
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+
+	requireRealizedAndCurrent(t, app, project)
+	if got := readFile(t, target); !bytes.Equal(got, before) {
+		t.Fatalf("recreated %s = %q, want %q", name, got, before)
+	}
+	requireLedgerOwnership(t, project, name, realize.OwnershipGenerated)
+}
+
 func TestApplicationDryRunAndConflictExitContracts(t *testing.T) {
 	t.Parallel()
 
