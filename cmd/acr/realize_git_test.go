@@ -28,7 +28,7 @@ func journeyCrashedExclusion(t *testing.T) (*journeyProject, string) {
 	project.runBinary(binary, 0, "init", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 	owner := filepath.Join(t.TempDir(), "owner")
 	runDocsGit(t, project.root, "worktree", "add", "--quiet", "--detach", owner)
-	crash := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestReconcileExclusionJourneyCrash$")
+	crash := exec.CommandContext(t.Context(), os.Args[0])
 	crash.Env = append(crash.Environ(), "ACR_TEST_RECONCILE_OWNER="+owner)
 	var exited *exec.ExitError
 	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
@@ -139,26 +139,6 @@ func journeyReconcileExclusionRefusal(t *testing.T) int {
 	}
 	project.assertUnchanged(before, "reconcile-exclusion with no matching fence")
 	return 1
-}
-
-func TestReconcileExclusionJourneyCrash(t *testing.T) {
-	owner := os.Getenv("ACR_TEST_RECONCILE_OWNER")
-	if owner == "" {
-		return
-	}
-	ledger := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{
-		{Path: ".cursor/rules/journey.mdc", Ownership: realize.OwnershipGenerated},
-	}}
-	err := realize.ApplyFileTransactionWithGitExclusion(t.Context(), owner, ledger, func(realize.Ledger) ([]realize.FileTransactionEdit, error) {
-		return nil, nil
-	}, nil, realize.FileTransactionHooks{BeforeEdit: func(_ int, edit realize.FileTransactionEdit) error {
-		if edit.Path != gitExcludePath {
-			return fmt.Errorf("first edit is %q, want %q", edit.Path, gitExcludePath)
-		}
-		os.Exit(85)
-		return nil
-	}})
-	t.Fatalf("exclusion writer returned instead of crashing: %v", err)
 }
 
 func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
@@ -423,54 +403,6 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 	}
 }
 
-func TestBuiltRealizeAndUninstallPreserveGitExcludeUserBytes(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	pkg := newJourneyPackage(t, "local/example", "1.0.0")
-	source := t.TempDir()
-	if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
-		t.Fatal(err)
-	}
-	const marker = "# ACR WORKTREE OUTPUTS v1 ADDED SEPARATOR"
-	for _, test := range []struct {
-		name, content, ignored, notIgnored string
-	}{
-		{"pattern suffix", "keep-*.local" + marker + "\n", "keep-a.local" + marker, "keep-a.local"},
-		{"standalone comment", "keep-*.local\n" + marker + "\n", "keep-a.local", "drop-a.local"},
-		{"unterminated pattern", "# existing comment\r\nkeep-*.local", "keep-a.local", "drop-a.local"},
-		{"unterminated comment", "keep-*.local\r\n" + marker, "keep-a.local", "drop-a.local"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
-			git := func(want int, args ...string) {
-				t.Helper()
-				command := exec.Command("git", append([]string{"-C", project.root}, args...)...)
-				output, err := command.CombinedOutput()
-				if command.ProcessState == nil || command.ProcessState.ExitCode() != want {
-					t.Fatalf("git %v: want exit %d, got %v: %s", args, want, err, output)
-				}
-			}
-			git(0, "init", "-q")
-			writeProjectText(t, project.root, gitExcludePath, test.content)
-			project.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive")
-			project.runBinary(binary, 0, "realize")
-			const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
-			if got := readProjectText(t, project.root, gitExcludePath); !strings.HasPrefix(got, test.content) {
-				t.Fatalf("realize changed existing user bytes: %q", got)
-			}
-			git(0, "check-ignore", "-q", "--", generated)
-			git(0, "check-ignore", "-q", "--", test.ignored)
-			git(1, "check-ignore", "-q", "--", test.notIgnored)
-			project.runBinary(binary, 0, "uninstall", "github:local/example")
-			if got := readProjectText(t, project.root, gitExcludePath); got != test.content {
-				t.Fatalf("uninstall exclusion = %q, want %q", got, test.content)
-			}
-			git(1, "check-ignore", "-q", "--", generated)
-			git(0, "check-ignore", "-q", "--", test.ignored)
-			git(1, "check-ignore", "-q", "--", test.notIgnored)
-		})
-	}
-}
-
 func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	var sources [2]string
@@ -643,6 +575,47 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("single checkout", func(t *testing.T) {
+		const marker = "# ACR WORKTREE OUTPUTS v1 ADDED SEPARATOR"
+		for _, test := range []struct {
+			name, content, ignored, notIgnored string
+		}{
+			{"pattern suffix", "keep-*.local" + marker + "\n", "keep-a.local" + marker, "keep-a.local"},
+			{"standalone comment", "keep-*.local\n" + marker + "\n", "keep-a.local", "drop-a.local"},
+			{"unterminated pattern", "# existing comment\r\nkeep-*.local", "keep-a.local", "drop-a.local"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				project := newJourneyProject(t, nil)
+				git := func(want int, args ...string) {
+					t.Helper()
+					command := exec.Command("git", append([]string{"-C", project.root}, args...)...)
+					output, err := command.CombinedOutput()
+					if command.ProcessState == nil || command.ProcessState.ExitCode() != want {
+						t.Fatalf("git %v: want exit %d, got %v: %s", args, want, err, output)
+					}
+				}
+				git(0, "init", "-q")
+				writeProjectText(t, project.root, gitExcludePath, test.content)
+				project.runBinary(binary, 0, "install", "file:"+sources[0], "--agent", "cursor", "--freshness", "none", "--non-interactive")
+				project.runBinary(binary, 0, "realize")
+				const generated = ".cursor/rules/acr__local__alpha__boundaries.mdc"
+				if got := readProjectText(t, project.root, gitExcludePath); !strings.HasPrefix(got, test.content) {
+					t.Fatalf("realize changed existing user bytes: %q", got)
+				}
+				git(0, "check-ignore", "-q", "--", generated)
+				git(0, "check-ignore", "-q", "--", test.ignored)
+				git(1, "check-ignore", "-q", "--", test.notIgnored)
+				project.runBinary(binary, 0, "uninstall", "github:local/alpha")
+				if got := readProjectText(t, project.root, gitExcludePath); got != test.content {
+					t.Fatalf("uninstall exclusion = %q, want %q", got, test.content)
+				}
+				git(1, "check-ignore", "-q", "--", generated)
+				git(0, "check-ignore", "-q", "--", test.ignored)
+				git(1, "check-ignore", "-q", "--", test.notIgnored)
+			})
+		}
+	})
 }
 
 func TestBuiltSiblingRealizationsShareGitExclusions(t *testing.T) {

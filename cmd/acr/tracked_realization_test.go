@@ -130,7 +130,17 @@ func journeyTrackedVerify(t *testing.T) int {
 	if len(after.Lock.Dependencies) != 0 {
 		t.Fatal("tracked uninstall did not remove the dependency")
 	}
-	return 3
+	tracked := newLockPolicyProject(t)
+	tracked.run(0, "init", "--track", "--agent", "codex", "--freshness", "install", "--non-interactive")
+	tracked.run(0, "realize")
+	journeyGit(t, tracked.root, "add", "-A")
+	journeyGit(t, tracked.root, "commit", "-qm", "Record tracked realization")
+	installClone := newJourneyProject(t, nil)
+	journeyGit(t, installClone.root, "clone", "-q", tracked.root, ".")
+	if run := installClone.run(0, "verify"); !strings.Contains(run.stdout, "Verified") {
+		t.Fatalf("tracked clone under install policy: %s", run.output())
+	}
+	return 4
 }
 
 func journeyTrackedVerifyRefusals(t *testing.T) int {

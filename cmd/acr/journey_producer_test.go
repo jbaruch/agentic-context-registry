@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -260,134 +262,125 @@ func journeyPublishRefusals(t *testing.T) int {
 }
 
 func TestPublishCaseOnlyDeclarationRecovery(t *testing.T) {
-	const name = "example/case-spelling"
-	const declared = "Guidance.md"
 	const stored = "guidance.md"
-	pkg := newJourneyPackageFrom(t, name, "1.2.3", []journeyFile{
-		{path: "agent-plugin.yaml", body: "schemaVersion: 1\nname: " + name + "\nversion: 1.2.3\n" +
-			"source:\n  repository: https://github.com/" + name + "\n" +
-			"artifacts:\n  rules:\n    - id: guidance\n      path: " + declared + "\n      activation:\n        mode: always\n"},
-		{path: stored, body: "# Guidance\n"},
-	})
-	repository, _ := journeyPublisher(t, pkg)
-	if _, err := os.Stat(filepath.Join(repository, declared)); os.IsNotExist(err) {
-		t.Skip("requires a case-insensitive worktree filesystem")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	journeyGit(t, repository, "config", "core.ignorecase", "true")
-	reverify2Put(t, repository, ".gitignore", "/"+declared+"\n", 0o644)
-	journeyGit(t, repository, "add", "--", ".gitignore")
-	journeyGit(t, repository, "commit", "-qm", "Ignore the declared spelling")
-	journeyGit(t, repository, "tag", "-f", pkg.tag)
-	commit := journeyGit(t, repository, "rev-parse", pkg.tag)
-	blob := journeyGit(t, repository, "rev-parse", pkg.tag+":"+stored)
-	if ignored := journeyGit(t, repository, "check-ignore", "--", declared); ignored != declared {
-		t.Fatalf("git check-ignore = %q, want %q", ignored, declared)
-	}
-	if entries := journeyGit(t, repository, "--literal-pathspecs", "ls-tree", pkg.tag, "--", declared); entries != "" {
-		t.Fatalf("tag resolved the case-only declaration: %q", entries)
-	}
-	if status := journeyGit(t, repository, "status", "--porcelain"); status != "" {
-		t.Fatalf("case-only fixture is dirty: %q", status)
-	}
-	github := newJourneyGitHub(t)
-	producer := newJourneyProject(t, github)
-	before := snapshotProjectTree(t, repository)
-	producer.runOnPath(repository, 0, "validate", "--json")
+	for _, test := range []struct {
+		name, declared string
+		caseOnly       bool
+		want           []string
+	}{
+		{name: "example/case-spelling", declared: "Guidance.md", caseOnly: true,
+			want: []string{`tag "v1.2.3" does not contain "Guidance.md"`, "exact committed path spelling", "correct the declaration in agent-plugin.yaml", "commit and retag"}},
+		{name: "example/ignored-guidance", declared: stored,
+			want: []string{`Git ignores "guidance.md"`, "stop declaring it", "intentionally change the ignore rule"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			name, declared := test.name, test.declared
 
-	plain := producer.runOnPath(repository, 1, "publish")
-	structured := producer.runOnPath(repository, 1, "publish", "--json")
-	failure := journeyError(t, structured.stderr)
-	message, _ := failure["message"].(string)
-	if failure["code"] != "unpublishable_path" || !strings.Contains(plain.stderr, message) {
-		t.Fatalf("case-only refusal differs between text and JSON: %q and %q", plain.stderr, structured.stderr)
-	}
-	for _, want := range []string{`tag "v1.2.3" does not contain "Guidance.md"`, "exact committed path spelling", "correct the declaration in agent-plugin.yaml", "commit and retag"} {
-		if !strings.Contains(message, want) {
-			t.Errorf("case-only refusal %q lacks %q", message, want)
-		}
-	}
-	if correction, ignored := strings.Index(message, "correct the declaration"), strings.Index(message, `Git ignores "Guidance.md"`); correction < 0 || ignored <= correction {
-		t.Errorf("case-only refusal must explain the spelling correction before the ignore match: %q", message)
-	}
-	if plain.stdout != "" || structured.stdout != "" || len(github.Requests()) != 0 {
-		t.Fatalf("refused publish produced output or reached GitHub: %q, %q, %v", plain.stdout, structured.stdout, github.Requests())
-	}
-	if tagged := journeyGit(t, repository, "rev-parse", pkg.tag); tagged != commit {
-		t.Fatalf("refused publish moved %s from %s to %s", pkg.tag, commit, tagged)
-	}
-	assertTreeUnchanged(t, before, repository, "case-only publish refusal")
-
-	corrected := strings.Replace(pkg.body(t, "agent-plugin.yaml"), "path: "+declared, "path: "+stored, 1)
-	reverify2Put(t, repository, "agent-plugin.yaml", corrected, 0o644)
-	journeyGit(t, repository, "add", "--", "agent-plugin.yaml")
-	journeyGit(t, repository, "commit", "-qm", "Correct the declared path spelling")
-	journeyGit(t, repository, "tag", "-f", pkg.tag)
-	fixed := journeyGit(t, repository, "rev-parse", pkg.tag)
-	if changed := journeyGit(t, repository, "diff", "--name-only", commit, fixed); changed != "agent-plugin.yaml" {
-		t.Fatalf("manifest correction changed %q, want only agent-plugin.yaml", changed)
-	}
-	if got := journeyGit(t, repository, "rev-parse", pkg.tag+":"+stored); got != blob {
-		t.Fatalf("retagged blob = %q, want original blob %q", got, blob)
-	}
-	github.PublishSource(name, pkg.tag, fixed, journeyGitSourceArchive(t, repository, pkg.tag, fixed))
-	published := producer.runOnPath(repository, 0, "publish", "--json")
-	if result := journeyResult(t, published.stdout); result["commit"] != fixed {
-		t.Fatalf("publish result = %#v, want corrected commit %s", result, fixed)
-	}
-	releases := github.Repository(name).Releases
-	if len(releases) != 1 || releases[0].Draft {
-		t.Fatalf("releases = %#v, want one published release", releases)
-	}
-	for _, asset := range releases[0].Assets {
-		if strings.HasSuffix(asset.Name, ".tar.gz") {
-			root := t.TempDir()
-			if err := dependency.ExtractPackageArchive(asset.Bytes, root); err != nil {
-				t.Fatal(err)
+			pkg := newJourneyPackageFrom(t, name, "1.2.3", []journeyFile{
+				{path: "agent-plugin.yaml", body: "schemaVersion: 1\nname: " + name + "\nversion: 1.2.3\n" +
+					"source:\n  repository: https://github.com/" + name + "\n" +
+					"artifacts:\n  rules:\n    - id: guidance\n      path: " + declared + "\n      activation:\n        mode: always\n"},
+				{path: ".gitignore", body: "/" + declared + "\n"},
+			})
+			repository, _ := journeyPublisher(t, pkg)
+			if test.caseOnly {
+				journeyGit(t, repository, "config", "core.ignorecase", "true")
+				reverify2Put(t, repository, stored, "# Guidance\n", 0o644)
+				if _, err := os.Stat(filepath.Join(repository, declared)); os.IsNotExist(err) {
+					t.Skip("requires a case-insensitive worktree filesystem")
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				journeyGit(t, repository, "add", "-f", "--", stored)
+				journeyGit(t, repository, "commit", "-qm", "Track the alternate spelling")
+				journeyGit(t, repository, "tag", "-f", pkg.tag)
+			} else {
+				reverify2Put(t, repository, stored, "# Guidance\n", 0o644)
 			}
-			assertFileBody(t, root, stored, pkg.body(t, stored))
-			assertFileBody(t, root, "agent-plugin.yaml", corrected)
-			return
-		}
-	}
-	t.Fatal("corrected release has no package archive")
-}
 
-func TestPublishIgnoredDeclarationRecovery(t *testing.T) {
-	const name = "example/ignored-guidance"
-	const path = "guidance.md"
-	pkg := newJourneyPackageFrom(t, name, "1.2.3", []journeyFile{
-		{path: "agent-plugin.yaml", body: "schemaVersion: 1\nname: " + name + "\nversion: 1.2.3\n" +
-			"source:\n  repository: https://github.com/" + name + "\n" +
-			"artifacts:\n  rules:\n    - id: guidance\n      path: " + path + "\n      activation:\n        mode: always\n"},
-		{path: ".gitignore", body: "/" + path + "\n"},
-	})
-	repository, _ := journeyPublisher(t, pkg)
-	reverify2Put(t, repository, path, "# Guidance\n", 0o644)
-	github := newJourneyGitHub(t)
-	producer := newJourneyProject(t, github)
-	producer.runOnPath(repository, 0, "validate", "--json")
-	refused := producer.runOnPath(repository, 1, "publish", "--json")
-	failure := journeyError(t, refused.stderr)
-	message, _ := failure["message"].(string)
-	if failure["code"] != "unpublishable_path" || !strings.Contains(message, `Git ignores "guidance.md"`) ||
-		!strings.Contains(message, "stop declaring it") || !strings.Contains(message, "intentionally change the ignore rule") {
-		t.Fatalf("ignored file refusal = %s", refused.stderr)
-	}
-	if len(github.Requests()) != 0 {
-		t.Fatalf("refused publish reached GitHub: %v", github.Requests())
-	}
+			commit := journeyGit(t, repository, "rev-parse", pkg.tag)
 
-	reverify2Put(t, repository, ".gitignore", "# Guidance is part of the package.\n", 0o644)
-	journeyGit(t, repository, "add", "--", ".gitignore", path)
-	journeyGit(t, repository, "commit", "-qm", "Track the declared guidance")
-	journeyGit(t, repository, "tag", "-f", pkg.tag)
-	fixed := journeyGit(t, repository, "rev-parse", pkg.tag)
-	github.PublishSource(name, pkg.tag, fixed, journeyGitSourceArchive(t, repository, pkg.tag, fixed))
-	published := producer.runOnPath(repository, 0, "publish", "--json")
-	if result := journeyResult(t, published.stdout); result["commit"] != fixed {
-		t.Fatalf("publish result = %#v, want corrected commit %s", result, fixed)
+			if ignored := journeyGit(t, repository, "check-ignore", "--", declared); ignored != declared {
+				t.Fatalf("git check-ignore = %q, want %q", ignored, declared)
+			}
+			if entries := journeyGit(t, repository, "--literal-pathspecs", "ls-tree", pkg.tag, "--", declared); entries != "" {
+				t.Fatalf("tag resolved the case-only declaration: %q", entries)
+			}
+			if status := journeyGit(t, repository, "status", "--porcelain"); status != "" {
+				t.Fatalf("case-only fixture is dirty: %q", status)
+			}
+			github := newJourneyGitHub(t)
+			producer := newJourneyProject(t, github)
+			before := snapshotProjectTree(t, repository)
+			producer.runOnPath(repository, 0, "validate", "--json")
+
+			plain := producer.runOnPath(repository, 1, "publish")
+			structured := producer.runOnPath(repository, 1, "publish", "--json")
+			failure := journeyError(t, structured.stderr)
+			message, _ := failure["message"].(string)
+			if failure["code"] != "unpublishable_path" || !strings.Contains(plain.stderr, message) {
+				t.Fatalf("case-only refusal differs between text and JSON: %q and %q", plain.stderr, structured.stderr)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(message, want) {
+					t.Errorf("case-only refusal %q lacks %q", message, want)
+				}
+			}
+			if correction, ignored := strings.Index(message, "correct the declaration"), strings.Index(message, `Git ignores "Guidance.md"`); test.caseOnly && (correction < 0 || ignored <= correction) {
+				t.Errorf("case-only refusal must explain the spelling correction before the ignore match: %q", message)
+			}
+			if plain.stdout != "" || structured.stdout != "" || len(github.Requests()) != 0 {
+				t.Fatalf("refused publish produced output or reached GitHub: %q, %q, %v", plain.stdout, structured.stdout, github.Requests())
+			}
+			if tagged := journeyGit(t, repository, "rev-parse", pkg.tag); tagged != commit {
+				t.Fatalf("refused publish moved %s from %s to %s", pkg.tag, commit, tagged)
+			}
+			assertTreeUnchanged(t, before, repository, "case-only publish refusal")
+
+			corrected := pkg.body(t, "agent-plugin.yaml")
+			if test.caseOnly {
+				corrected = strings.Replace(corrected, "path: "+declared, "path: "+stored, 1)
+				reverify2Put(t, repository, "agent-plugin.yaml", corrected, 0o644)
+				journeyGit(t, repository, "add", "--", "agent-plugin.yaml")
+			} else {
+				journeyGit(t, repository, "add", "-f", "--", stored)
+			}
+			journeyGit(t, repository, "commit", "-qm", "Correct the published inventory")
+			journeyGit(t, repository, "tag", "-f", pkg.tag)
+			fixed := journeyGit(t, repository, "rev-parse", pkg.tag)
+			wantChanged := stored
+			if test.caseOnly {
+				wantChanged = "agent-plugin.yaml"
+				if old, new := journeyGit(t, repository, "rev-parse", pkg.tag+":"+stored), journeyGit(t, repository, "rev-parse", commit+":"+stored); old != new {
+					t.Fatalf("manifest correction changed the tagged blob: %s vs %s", old, new)
+				}
+			}
+			if changed := journeyGit(t, repository, "diff", "--name-only", commit, fixed); changed != wantChanged {
+				t.Fatalf("repair changed %q, want only %q", changed, wantChanged)
+			}
+
+			github.PublishSource(name, pkg.tag, fixed, journeyGitSourceArchive(t, repository, pkg.tag, fixed))
+			published := producer.runOnPath(repository, 0, "publish", "--json")
+			if result := journeyResult(t, published.stdout); result["commit"] != fixed {
+				t.Fatalf("publish result = %#v, want corrected commit %s", result, fixed)
+			}
+			releases := github.Repository(name).Releases
+			if len(releases) != 1 || releases[0].Draft {
+				t.Fatalf("releases = %#v, want one published release", releases)
+			}
+			for _, asset := range releases[0].Assets {
+				if strings.HasSuffix(asset.Name, ".tar.gz") {
+					root := t.TempDir()
+					if err := dependency.ExtractPackageArchive(asset.Bytes, root); err != nil {
+						t.Fatal(err)
+					}
+					assertFileBody(t, root, stored, "# Guidance\n")
+					assertFileBody(t, root, "agent-plugin.yaml", corrected)
+					return
+				}
+			}
+			t.Fatal("corrected release has no package archive")
+		})
 	}
 }
 
@@ -424,6 +417,34 @@ func journeyMigrateProducerSuccess(t *testing.T) int {
 		t.Fatalf("acr migrate tessl-plugin --dry-run = %q, want the artifacts it found", dry.stdout)
 	}
 	assertTreeUnchanged(t, before, root, "acr migrate tessl-plugin --dry-run")
+
+	// With repository evidence in the standalone plugin, preview needs no override.
+	standalone := t.TempDir()
+	reverify2Put(t, standalone, ".tessl-plugin/plugin.json",
+		`{"name":"example/beta","version":"2.0.0","description":"Standalone preview","repository":"https://github.com/example/beta","rules":["rules/always.md"],"skills":["skills/review"]}`+"\n", 0o644)
+	reverify2Put(t, standalone, "rules/always.md", "---\nalwaysApply: true\n---\n# Always\n", 0o644)
+	reverify2Put(t, standalone, "skills/review/SKILL.md", "# Review\n", 0o644)
+	standaloneBefore := snapshotProjectTree(t, standalone)
+	preview := producer.runBinary(journeyBuiltBinary(t), 0, "migrate", "tessl-plugin", standalone, "--dry-run", "--json")
+	standaloneResult := journeyResult(t, preview.stdout)
+	ignored, isArray := standaloneResult["ignored"].([]any)
+	if preview.stderr != "" || standaloneResult["reportVersion"] != float64(1) || standaloneResult["dryRun"] != true ||
+		standaloneResult["wrote"] != false || standaloneResult["sourceManifest"] != "plugin.json" ||
+		standaloneResult["package"] != "example/beta" || standaloneResult["version"] != "2.0.0" || !isArray || len(ignored) != 0 {
+		t.Fatalf("standalone preview = %#v, stderr=%q", standaloneResult, preview.stderr)
+	}
+	artifacts, _ := standaloneResult["artifacts"].([]any)
+	kinds := map[string]string{}
+	for _, item := range artifacts {
+		artifact := item.(map[string]any)
+		id, _ := artifact["id"].(string)
+		kind, _ := artifact["kind"].(string)
+		kinds[id] = kind
+	}
+	if len(artifacts) != 2 || kinds["always"] != "rule" || kinds["review"] != "skill" {
+		t.Fatalf("standalone preview artifacts = %#v", artifacts)
+	}
+	assertTreeUnchanged(t, standaloneBefore, standalone, "standalone conversion preview")
 
 	producer.runOnPath(root, 0, "migrate", "tessl-plugin", "--repository", "https://github.com/example/converted")
 	converted, err := os.ReadFile(root + "/agent-plugin.yaml")
@@ -537,9 +558,23 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 	github := newJourneyGitHub(t)
 	alpha := newJourneySmallPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	unrelated := newJourneySmallPackage(t, "other/unrelated", "1.0.0")
+	github.SeedRelease(unrelated.fullName, unrelated.tag, unrelated.commit, unrelated.archive)
 
 	project := newJourneyProject(t, github)
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", unrelated.source+"@"+unrelated.tag, "--non-interactive")
+	project.run(0, "realize")
+	installed := loadJourneyState(t, project)
+	declared := journeyDeclaration(t, installed, unrelated.source)
+	locked := journeyLock(t, installed, unrelated.source)
+	hostMode := journeyFileMode(t, project, "AGENTS.md")
 	journeyTesslConsumer(t, project, alpha)
+	const second = "example/second-orphan"
+	reverify2Put(t, project.root, "tessl.json", `{"dependencies":{"example/alpha":{"version":"1.0.0"},"example/orphan":{"version":"1.0.0"},"example/second-orphan":{"version":"1.0.0"}}}`+"\n", 0o644)
+	reverify2Put(t, project.root, ".tessl/plugins/"+second+"/.tessl-plugin/plugin.json",
+		`{"name":"example/second-orphan","version":"1.0.0","rules":["rules/always.md"]}`+"\n", 0o644)
+	reverify2Put(t, project.root, ".tessl/plugins/"+second+"/rules/always.md", "# Second orphan\n", 0o644)
 	verify8GitCommit(t, project.root)
 	before := project.snapshot()
 
@@ -550,8 +585,8 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 		t.Fatalf("acr migrate tessl --dry-run = %#v, want a rehearsal", report)
 	}
 	mappings, ok := report["mappings"].([]any)
-	if !ok || len(mappings) != 2 {
-		t.Fatalf("acr migrate tessl --dry-run mappings = %#v, want both installed packages", report["mappings"])
+	if !ok || len(mappings) != 3 {
+		t.Fatalf("acr migrate tessl --dry-run mappings = %#v, want all three installed packages", report["mappings"])
 	}
 	origins := map[string]string{}
 	for _, entry := range mappings {
@@ -561,7 +596,7 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 		}
 		origins[mapping["from"].(string)], _ = mapping["source"].(string)
 	}
-	if origins["example/alpha"] != alpha.source || origins["example/orphan"] != "vendor:example/orphan" {
+	if origins["example/alpha"] != alpha.source || origins["example/orphan"] != "vendor:example/orphan" || origins[second] != "vendor:"+second {
 		t.Fatalf("mappings = %#v, want alpha mapped upstream and orphan vendored", origins)
 	}
 	// The rehearsal classifies what each side owns; an equivalent mapping
@@ -576,16 +611,16 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 	if diffs, _ := report["effectiveDiffs"].([]any); len(diffs) != 0 {
 		t.Fatalf("the mapped package is not equivalent: %#v", diffs)
 	}
-	if vendored, _ := report["vendored"].([]any); len(vendored) != 1 {
-		t.Fatalf("acr migrate tessl --dry-run vendored = %#v, want the unmapped package", report["vendored"])
+	if vendored, _ := report["vendored"].([]any); len(vendored) != 2 {
+		t.Fatalf("acr migrate tessl --dry-run vendored = %#v, want both unmapped packages", report["vendored"])
 	}
 	project.assertUnchanged(before, "acr migrate tessl --dry-run")
 
 	project.run(0, "migrate", "tessl", "--map", "example/alpha="+alpha.source+"@"+alpha.tag,
 		"--vendor-unmapped", "--non-interactive")
 	state := loadJourneyState(t, project)
-	if len(state.Lock.Dependencies) != 2 {
-		t.Fatalf("migration locked %#v, want the mapped and the vendored package", state.Lock.Dependencies)
+	if len(state.Lock.Dependencies) != 4 {
+		t.Fatalf("migration locked %#v, want the retained dependency, the mapping and two vendored siblings", state.Lock.Dependencies)
 	}
 	sources := map[string]string{}
 	for _, locked := range state.Lock.Dependencies {
@@ -594,9 +629,17 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 	if sources[alpha.source] != alpha.commit {
 		t.Fatalf("the mapped package locked %#v, want the immutable %s", sources, alpha.commit)
 	}
-	if _, vendored := sources["vendor:example/orphan"]; !vendored {
-		t.Fatalf("the unmapped package was not vendored: %#v", sources)
+	for _, source := range []string{"vendor:example/orphan", "vendor:" + second} {
+		if _, vendored := sources[source]; !vendored {
+			t.Fatalf("%s was not vendored: %#v", source, sources)
+		}
 	}
+	if lock := readProjectText(t, project.root, dependency.LockFilename); !strings.HasPrefix(lock, "schemaVersion: 3\n") || strings.Contains(lock, "realizationHash:") {
+		t.Fatal("ordinary vendor migration did not keep a version 3 lock without a digest")
+	}
+	migrated := project.snapshot()
+	project.run(0, "migrate", "tessl", "--map", "example/alpha="+alpha.source+"@"+alpha.tag, "--vendor-unmapped", "--non-interactive")
+	project.assertUnchanged(migrated, "a repeated migration")
 	assertProjectFile(t, project, ".agents/vendor/example/orphan/rules/always.md", "# Tessl orphan rule\n", 0o644)
 	// Tessl's own tree and the operator's file are untouched by coexistence.
 	assertProjectFile(t, project, ".tessl/plugins/example/alpha/rules/sibling.md", alpha.body(t, "rules/sibling.md"), 0o644)
@@ -612,20 +655,38 @@ func journeyMigrateConsumerSuccess(t *testing.T) int {
 	// Finalization needs the migration committed, then removes only Tessl.
 	verify8GitCommit(t, project.root)
 	finalize := []string{"migrate", "tessl", "--map", "example/alpha=" + alpha.source + "@" + alpha.tag, "--vendor-unmapped", "--finalize", "--non-interactive"}
+	preFinalize := project.snapshot()
 	finalizeDry := project.run(0, append(append([]string(nil), finalize...), "--dry-run", "--json")...)
 	removals := journeyResult(t, finalizeDry.stdout)
-	if removals["wrote"] != false {
+	if planned, _ := removals["removed"].([]any); removals["wrote"] != false || len(planned) == 0 {
 		t.Fatalf("acr migrate tessl --finalize --dry-run = %#v", removals)
 	}
-	project.run(0, finalize...)
+	project.assertUnchanged(preFinalize, "a finalize preview")
+	finalizedRun := project.run(0, append(slices.Clone(finalize), "--json")...)
+	if result := journeyResult(t, finalizedRun.stdout); result["mode"] != "finalized" || result["wrote"] != true {
+		t.Fatalf("finalization result = %#v", result)
+	}
 	assertProjectAbsent(t, project, ".tessl/plugins/example/alpha/rules/sibling.md")
 	assertProjectAbsent(t, project, "tessl.json")
 	assertProjectFile(t, project, ".agents/vendor/example/orphan/rules/always.md", "# Tessl orphan rule\n", 0o644)
 	assertProjectFile(t, project, "notes.md", "# Operator notes\n", 0o644)
 	project.run(0, "check")
 
+	assertProjectAbsent(t, project, ".tessl")
+	assertProjectFile(t, project, ".agents/vendor/"+second+"/rules/always.md", "# Second orphan\n", 0o644)
+	finalized := loadJourneyState(t, project)
+	if !reflect.DeepEqual(journeyDeclaration(t, finalized, unrelated.source), declared) ||
+		!reflect.DeepEqual(journeyLock(t, finalized, unrelated.source), locked) {
+		t.Fatalf("finalization changed the unrelated dependency: %+v", finalized)
+	}
+	assertProjectFile(t, project, nativeHookExecutable(".codex", unrelated.fullName, "session-start", "session-start.sh"),
+		unrelated.body(t, "hooks/session-start.sh"), 0o755)
+	assertRetainedRule(t, project, "finalization", unrelated.body(t, "rules/sibling.md"), hostMode)
+
 	settled := project.snapshot()
-	project.run(0, finalize...)
+	if result := journeyResult(t, project.run(0, append(slices.Clone(finalize), "--json")...).stdout); result["wrote"] != false {
+		t.Fatalf("second finalization wrote state: %#v", result)
+	}
 	project.assertUnchanged(settled, "a repeated finalization")
 	return len(state.Lock.Dependencies) + 1
 }
@@ -638,7 +699,17 @@ func journeyMigrateConsumerRefusals(t *testing.T) int {
 	verify8GitCommit(t, project.root)
 	before := project.snapshot()
 
-	unmapped := project.run(1, "migrate", "tessl", "--non-interactive", "--json")
+	empty := newJourneyProject(t, nil)
+	emptyBefore := empty.snapshot()
+	preview := empty.runBinary(journeyBuiltBinary(t), 0, "migrate", "tessl", "--dry-run", "--json")
+	result := journeyResult(t, preview.stdout)
+	if preview.stderr != "" || result["schemaVersion"] != float64(3) || result["dryRun"] != true ||
+		result["wrote"] != false || result["finalizationReady"] != false {
+		t.Fatalf("empty migration preview: result=%#v stderr=%q", result, preview.stderr)
+	}
+	empty.assertUnchanged(emptyBefore, "empty migration preview")
+
+	unmapped := project.run(1, "migrate", "tessl", "--dry-run", "--non-interactive", "--json")
 	if journeyError(t, unmapped.stderr)["code"] != "unmapped_package" {
 		t.Fatalf("migration without a mapping = %q, want unmapped_package", unmapped.stderr)
 	}

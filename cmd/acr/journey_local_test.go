@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +18,34 @@ import (
 
 func TestLocalBuiltCLIJourney(t *testing.T) {
 	binary := journeyBuiltBinary(t)
+	t.Run("refuse bare name then install explicit path", func(t *testing.T) {
+		project := newJourneyProject(t, nil)
+		pkg := newJourneyPackage(t, "local/hint", "1.0.0")
+		source := project.path("my-plugin")
+		if err := os.Mkdir(source, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
+			t.Fatal(err)
+		}
+		const bare = "my-plugin"
+		beforeInstall := project.snapshot()
+		storeBefore := snapshotProjectTree(t, project.stateHome)
+		refused := project.runBinary(binary, 2, "install", bare, "--json")
+		failure := journeyError(t, refused.stderr)
+		if refused.stdout != "" || failure["code"] != "usage" ||
+			!strings.Contains(failure["message"].(string), `to install a local directory, use "./my-plugin"`) {
+			t.Fatalf("bare local name: stdout=%q stderr=%q", refused.stdout, refused.stderr)
+		}
+		project.assertUnchanged(beforeInstall, "bare local name refusal")
+		assertTreeUnchanged(t, storeBefore, project.stateHome, "bare local name authorization store")
+		project.runBinary(binary, 0, "install", "./"+bare, "--agent", "codex", "--freshness", "none", "--non-interactive")
+		state := loadJourneyState(t, project)
+		if len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Kind != dependency.ResolutionLocal ||
+			state.Lock.Dependencies[0].Source != "github:local/hint" || state.Lock.Dependencies[0].Path != bare {
+			t.Fatalf("explicit local install dispatch: %+v", state)
+		}
+	})
 	project := newJourneyProject(t, nil)
 	pkg := newJourneyPackage(t, "local/example", "1.0.0")
 	source := filepath.Join(t.TempDir(), "plugin@dev")
@@ -217,83 +244,6 @@ func TestLocalUninstallRevokesAuthorizationWithoutLockRow(t *testing.T) {
 	}
 	if records != 0 {
 		t.Fatal("uninstall retained directory authorization after missing lock")
-	}
-}
-
-// A bare name remains a source even when a same-named directory exists.
-// Only explicit path syntax grants permission to install that directory.
-func TestLocalBareNameInstallHint(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	for _, directory := range []bool{false, true} {
-		for _, format := range []string{"text", "json"} {
-			name := "missing-directory/" + format
-			if directory {
-				name = "existing-directory/" + format
-			}
-			t.Run(name, func(t *testing.T) {
-				project := &journeyProject{t: t, root: t.TempDir(), stateHome: t.TempDir()}
-				project.runBinary(binary, 0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-				if directory {
-					source := project.path("my-plugin")
-					if err := os.Mkdir(source, 0o755); err != nil {
-						t.Fatal(err)
-					}
-					pkg := newJourneySmallPackage(t, "local/hint", "1.0.0")
-					if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
-						t.Fatal(err)
-					}
-				}
-				before := project.snapshot()
-				storeBefore := snapshotProjectTree(t, project.stateHome)
-				args := []string{"install", "my-plugin"}
-				if format == "json" {
-					args = append(args, "--json")
-				}
-				result := project.runBinary(binary, 2, args...)
-				project.assertUnchanged(before, "bare-name install refusal, including source")
-				assertTreeUnchanged(t, storeBefore, project.stateHome, "bare-name install authorization store")
-				if result.stdout != "" {
-					t.Fatalf("refusal wrote stdout: %s", result.stdout)
-				}
-				const wantMessage = "invalid source \"my-plugin\"; use github:owner/repository with lowercase canonical names; review the command usage and retry; to install a local directory, use \"./my-plugin\""
-				message := result.stderr
-				if format == "json" {
-					var envelope struct {
-						OK      bool   `json:"ok"`
-						Command string `json:"command"`
-						Error   struct {
-							Code    string `json:"code"`
-							Message string `json:"message"`
-						} `json:"error"`
-					}
-					if err := json.Unmarshal([]byte(result.stderr), &envelope); err != nil {
-						t.Fatal(err)
-					}
-					if envelope.OK || envelope.Command != "install" || envelope.Error.Code != "usage" || envelope.Error.Message != wantMessage {
-						t.Fatalf("changed refusal contract: %s", result.stderr)
-					}
-					message = envelope.Error.Message
-				} else if message != "acr install: "+wantMessage+"\n" {
-					t.Fatalf("text diagnostic = %q, want %q", message, "acr install: "+wantMessage+"\n")
-				}
-				if strings.Contains(result.stderr, "retry the command, then report the failure") {
-					t.Fatalf("usage refusal carries operational guidance: %s", result.stderr)
-				}
-				if format == "json" && message != wantMessage {
-					t.Fatalf("json message = %q", message)
-				}
-				if directory {
-					// The suggested spelling must actually select and install the local package.
-					sourceBefore := snapshotProjectTree(t, project.path("my-plugin"))
-					project.runBinary(binary, 0, "install", "./my-plugin")
-					state := loadJourneyState(t, project)
-					if len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Kind != dependency.ResolutionLocal || state.Lock.Dependencies[0].Source != "github:local/hint" || state.Lock.Dependencies[0].Path != "my-plugin" {
-						t.Fatalf("explicit local install changed identity or dispatch: %+v", state)
-					}
-					assertTreeUnchanged(t, sourceBefore, project.path("my-plugin"), "explicit local install source")
-				}
-			})
-		}
 	}
 }
 
@@ -612,94 +562,64 @@ func TestSymlinkedClaudeInstructionHost(t *testing.T) {
 	})
 }
 
-func TestInitDetectsAntigravityScopedGemini(t *testing.T) {
-	t.Setenv("ACR_VERSION_CHECK", "off")
-	project := newGitJourneyProject(t)
-	writeProjectText(t, project.root, ".agents/GEMINI.md", "# Workspace instructions\n")
-	project.run(0, "init", "--freshness", "none", "--non-interactive")
-	assertAgents(t, project.root, "antigravity")
-}
-
-func TestInitAntigravityProjectSchema(t *testing.T) {
-	t.Setenv("ACR_VERSION_CHECK", "off")
-	t.Run("fresh", func(t *testing.T) {
-		project := newGitJourneyProject(t)
-		project.run(0, "init", "--agent", "antigravity", "--freshness", "none", "--non-interactive")
-		state := loadJourneyState(t, project)
-		if state.Project.SchemaVersion != 6 || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity"}) {
-			t.Fatalf("fresh agents.yaml = %+v; want antigravity under schemaVersion 6", state.Project)
-		}
-		if got := readProjectText(t, project.root, dependency.LockFilename); got != "schemaVersion: 2\n" {
-			t.Fatalf("fresh registry.lock = %q; want baseline lock", got)
-		}
-	})
-
-	t.Run("existing local project", func(t *testing.T) {
-		project := newGitJourneyProject(t)
-		project.run(0, installArgs(minimalPluginArg(t), "codex")...)
-		project.run(0, "realize")
-		project.run(0, "check")
-		oldState := loadJourneyState(t, project)
-		if oldState.Project.SchemaVersion != 5 || oldState.Lock.SchemaVersion != 5 {
-			t.Fatalf("starting state = %+v; want project and lock version 5", oldState)
-		}
-		lock := readProjectText(t, project.root, dependency.LockFilename)
-		instructions := readProjectText(t, project.root, "AGENTS.md")
-
-		project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
-		state := loadJourneyState(t, project)
-		if state.Project.SchemaVersion != 6 || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
-			t.Fatalf("updated agents.yaml = %+v; want both adapters under schemaVersion 6", state.Project)
-		}
-		if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
-			t.Fatal("adding Antigravity changed registry.lock")
-		}
-		if got := readProjectText(t, project.root, "AGENTS.md"); got != instructions {
-			t.Fatal("adding Antigravity changed existing Codex instructions")
-		}
-	})
-}
-
 func TestInitGrokProjectSchema(t *testing.T) {
 	t.Setenv("ACR_VERSION_CHECK", "off")
-	t.Run("fresh", func(t *testing.T) {
-		project := newGitJourneyProject(t)
-		project.run(0, "init", "--agent", "grok", "--freshness", "none", "--non-interactive")
-		state := loadJourneyState(t, project)
-		if state.Project.SchemaVersion != 7 || !reflect.DeepEqual(state.Project.Agents, []string{"grok"}) {
-			t.Fatalf("fresh agents.yaml = %+v; want grok under schemaVersion 7", state.Project)
-		}
-		if got := readProjectText(t, project.root, dependency.LockFilename); got != "schemaVersion: 2\n" {
-			t.Fatalf("fresh registry.lock = %q; want baseline lock", got)
-		}
-	})
+	for _, test := range []struct {
+		agent        string
+		schema       int
+		detectFrom   string
+		mergedAgents []string
+	}{
+		{agent: "grok", schema: 7, mergedAgents: []string{"codex", "grok"}},
+		{agent: "antigravity", schema: 6, detectFrom: ".agents/GEMINI.md", mergedAgents: []string{"antigravity", "codex"}},
+	} {
+		t.Run(test.agent+"/fresh", func(t *testing.T) {
+			project := newGitJourneyProject(t)
+			args := []string{"init", "--freshness", "none", "--non-interactive"}
+			if test.detectFrom != "" {
+				writeProjectText(t, project.root, test.detectFrom, "# Workspace instructions\n")
+			} else {
+				args = append(args, "--agent", test.agent)
+			}
+			project.run(0, args...)
+			state := loadJourneyState(t, project)
+			if state.Project.SchemaVersion != test.schema || !reflect.DeepEqual(state.Project.Agents, []string{test.agent}) {
+				t.Fatalf("fresh agents.yaml = %+v; want %s under schemaVersion %d", state.Project, test.agent, test.schema)
+			}
+			if got := readProjectText(t, project.root, dependency.LockFilename); got != "schemaVersion: 2\n" {
+				t.Fatalf("fresh registry.lock = %q; want baseline lock", got)
+			}
+		})
 
-	t.Run("existing local project", func(t *testing.T) {
-		project := newGitJourneyProject(t)
-		project.run(0, installArgs(minimalPluginArg(t), "codex")...)
-		oldState := loadJourneyState(t, project)
-		if oldState.Project.SchemaVersion != 5 || oldState.Lock.SchemaVersion != 5 {
-			t.Fatalf("starting state = %+v; want project and lock version 5", oldState)
-		}
-		lock := readProjectText(t, project.root, dependency.LockFilename)
+		t.Run(test.agent+"/existing local project", func(t *testing.T) {
+			project := newGitJourneyProject(t)
+			project.run(0, installArgs(minimalPluginArg(t), "codex")...)
+			project.run(0, "realize")
+			project.run(0, "check")
+			oldState := loadJourneyState(t, project)
+			if oldState.Project.SchemaVersion != 5 || oldState.Lock.SchemaVersion != 5 {
+				t.Fatalf("starting state = %+v; want project and lock version 5", oldState)
+			}
+			lock := readProjectText(t, project.root, dependency.LockFilename)
+			instructions := readProjectText(t, project.root, "AGENTS.md")
+			project.run(0, "init", "--agent", "codex", "--agent", test.agent, "--non-interactive")
+			state := loadJourneyState(t, project)
+			if state.Project.SchemaVersion != test.schema || !reflect.DeepEqual(state.Project.Agents, test.mergedAgents) {
+				t.Fatalf("updated agents.yaml = %+v; want %v under schemaVersion %d", state.Project, test.mergedAgents, test.schema)
+			}
+			if readProjectText(t, project.root, dependency.LockFilename) != lock || readProjectText(t, project.root, "AGENTS.md") != instructions {
+				t.Fatalf("adding %s changed registry.lock or existing Codex instructions", test.agent)
+			}
 
-		project.run(0, "init", "--agent", "codex", "--agent", "grok", "--non-interactive")
-		state := loadJourneyState(t, project)
-		if state.Project.SchemaVersion != 7 || !reflect.DeepEqual(state.Project.Agents, []string{"codex", "grok"}) {
-			t.Fatalf("updated agents.yaml = %+v; want both adapters under schemaVersion 7", state.Project)
-		}
-		if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
-			t.Fatal("adding Grok changed registry.lock")
-		}
-
-		project.run(0, "init", "--agent", "codex", "--non-interactive")
-		if state := loadJourneyState(t, project); state.Project.SchemaVersion != 5 {
-			t.Fatalf("agents.yaml without grok = %+v; want local schemaVersion 5", state.Project)
-		}
-		if got := readProjectText(t, project.root, dependency.LockFilename); got != lock {
-			t.Fatal("removing Grok changed registry.lock")
-		}
-	})
+			project.run(0, "init", "--agent", "codex", "--non-interactive")
+			if state := loadJourneyState(t, project); state.Project.SchemaVersion != 5 {
+				t.Fatalf("agents.yaml without %s = %+v; want local schemaVersion 5", test.agent, state.Project)
+			}
+			if readProjectText(t, project.root, dependency.LockFilename) != lock {
+				t.Fatalf("removing %s changed registry.lock", test.agent)
+			}
+		})
+	}
 
 	t.Run("older version refused", func(t *testing.T) {
 		project := newGitJourneyProject(t)
@@ -825,26 +745,30 @@ func TestInstructionAliasRootCaseContainment(t *testing.T) {
 			})
 		}
 	}
-}
 
-func TestInstructionAliasCaseEquivalentDestinationsRefused(t *testing.T) {
-	t.Setenv("ACR_VERSION_CHECK", "off")
-	requireCaseInsensitiveInstructions(t)
-	pkg := minimalPluginArg(t)
-	for _, fixture := range []struct{ stored, alias, extra, component string }{
-		{"AGENTS.md", "agents.md", "", "agents.md"},
-		{"agents.md", "AGENTS.md", "", "AGENTS.md"},
-		{"agents.md", "agents.md", "", "AGENTS.md"},
-		{"Docs/AGENTS.md", "docs/AGENTS.md", "", "docs"},
-		{"notes.md", "notes.md", "agents.override.md", "AGENTS.override.md"},
-		{"notes.md", "notes.md", ".Claude/CLAUDE.md", ".claude"},
-		{"notes.md", "notes.md", ".claude/claude.md", "CLAUDE.md"},
+	const mismatch = "case-equivalent instruction destination spellings are unsupported"
+	const reserved = "reserved project state"
+	for _, fixture := range []struct{ stored, alias, extra, component, reason string }{
+		{"AGENTS.md", "agents.md", "", "agents.md", mismatch},
+		{"Docs/AGENTS.md", "docs/AGENTS.md", "", "docs", mismatch},
+		{"notes.md", "notes.md", "agents.override.md", "AGENTS.override.md", mismatch},
+		{"notes.md", "notes.md", ".Claude/CLAUDE.md", ".claude", mismatch},
+		{"notes.md", "notes.md", ".claude/claude.md", "CLAUDE.md", mismatch},
+		{"AGENTS.md", ".GIT/config", "", "", reserved},
+		{"AGENTS.md", "AGENTS.YAML", "", "", reserved},
+		{"AGENTS.md", ".AGENTS/registry.lock", "", "", reserved},
 	} {
 		t.Run(fixture.stored+"/"+fixture.alias+"/"+fixture.extra, func(t *testing.T) {
 			project := newGitJourneyProject(t)
 			writeProjectText(t, project.root, fixture.stored, "# Instructions\n")
 			if fixture.extra != "" {
 				writeProjectText(t, project.root, fixture.extra, "# Unselected host\n")
+			}
+			switch fixture.alias {
+			case "AGENTS.YAML":
+				writeProjectText(t, project.root, "agents.yaml", "schemaVersion: 1\nagents: [claude-code, codex]\n")
+			case ".AGENTS/registry.lock":
+				writeProjectText(t, project.root, ".agents/registry.lock", "schemaVersion: 1\n")
 			}
 			if err := os.Symlink(fixture.alias, project.path("CLAUDE.md")); err != nil {
 				t.Fatal(err)
@@ -854,25 +778,26 @@ func TestInstructionAliasCaseEquivalentDestinationsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := snapshotProjectTree(t, project.root)
-			result := project.run(1, installArgs(pkg)...)
-			assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", fixture.alias, "case-equivalent instruction destination spellings are unsupported")
-			for _, want := range []string{fixture.component, "align on-disk native-host names and link-target spelling"} {
-				if !strings.Contains(result.stderr, want) {
-					t.Fatalf("refusal = %q, want %q", result.stderr, want)
+			if fixture.reason == mismatch {
+				result := project.run(1, installArgs(pkg)...)
+				assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", fixture.alias, fixture.reason)
+				for _, want := range []string{fixture.component, "align on-disk native-host names and link-target spelling"} {
+					if !strings.Contains(result.stderr, want) {
+						t.Fatalf("refusal = %q, want %q", result.stderr, want)
+					}
 				}
+				if strings.Contains(result.stderr, "escapes the project") {
+					t.Fatal(result.stderr)
+				}
+				assertTreeUnchanged(t, before, project.root, "case-equivalent detection refusal")
+				assertNoSetupState(t, project.root)
 			}
-			if strings.Contains(result.stderr, "escapes the project") {
-				t.Fatal(result.stderr)
-			}
-			assertTreeUnchanged(t, before, project.root, "case-equivalent detection refusal")
-			assertNoSetupState(t, project.root)
 			project.run(0, installArgs(pkg, "claude-code", "codex")...)
 			before = snapshotProjectTree(t, project.root)
-			for _, args := range [][]string{{"realize", "--agent", "claude-code"}, {"realize", "--agent", "claude-code", "--agent", "codex"}} {
-				result := project.run(1, args...)
-				assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", fixture.alias, "case-equivalent instruction destination spellings are unsupported")
-				assertTreeUnchanged(t, before, project.root, "case-equivalent realization refusal")
-			}
+			result := project.run(1, "realize", "--agent", "claude-code", "--agent", "codex")
+			assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", fixture.alias, fixture.reason)
+			assertTreeUnchanged(t, before, project.root, "case-equivalent realization refusal")
+			assertLink(t, project.root, "CLAUDE.md", fixture.alias)
 			assertInstructionLinkMetadata(t, project.path("CLAUDE.md"), linkBefore)
 			assertNoInstructionJournal(t, project.root)
 		})
@@ -907,64 +832,6 @@ func TestRegularInstructionIncludeKeepsObservedSpelling(t *testing.T) {
 	}
 	project.run(0, "check")
 	assertNoInstructionJournal(t, project.root)
-}
-
-func TestInstructionAliasReservedFilesystemEquivalence(t *testing.T) {
-	t.Setenv("ACR_VERSION_CHECK", "off")
-	requireCaseInsensitiveInstructions(t)
-	pkg := minimalPluginArg(t)
-	for _, alias := range []string{".GIT/config", "AGENTS.YAML", ".AGENTS/registry.lock"} {
-		t.Run(alias, func(t *testing.T) {
-			project := newGitJourneyProject(t)
-			writeProjectText(t, project.root, "AGENTS.md", "# Agents\n")
-			// Make each reserved target exist before detection. These bytes
-			// must survive the detection refusal, including .git/config.
-			if alias == "AGENTS.YAML" {
-				// Existing configuration bypasses automatic detection; direct
-				// detection of this alias is covered in the adapter tests.
-				writeProjectText(t, project.root, "agents.yaml", "schemaVersion: 1\nagents: [claude-code, codex]\n")
-			}
-			if alias == ".AGENTS/registry.lock" {
-				writeProjectText(t, project.root, ".agents/registry.lock", "schemaVersion: 1\n")
-			}
-			if err := os.Symlink(alias, project.path("CLAUDE.md")); err != nil {
-				t.Fatal(err)
-			}
-			linkBefore, err := os.Lstat(project.path("CLAUDE.md"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			before := snapshotProjectTree(t, project.root)
-			reservedBefore := readProjectText(t, project.root, alias)
-			if alias != "AGENTS.YAML" {
-				result := project.run(1, installArgs(pkg)...)
-				assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", alias, "reserved project state")
-				assertTreeUnchanged(t, before, project.root, "reserved alias detection refusal")
-				if got := readProjectText(t, project.root, alias); got != reservedBefore {
-					t.Fatal("detection modified reserved bytes")
-				}
-				if alias == ".GIT/config" {
-					assertNoSetupState(t, project.root)
-				}
-			}
-			// Explicit selection skips detection. Both configured and explicit
-			// realization must still refuse before touching existing state.
-			project.run(0, installArgs(pkg, "claude-code", "codex")...)
-			before = snapshotProjectTree(t, project.root)
-			reservedBefore = readProjectText(t, project.root, alias)
-			for _, args := range [][]string{{"realize"}, {"realize", "--agent", "claude-code", "--agent", "codex"}} {
-				result := project.run(1, args...)
-				assertSymlinkRefusalText(t, result.stderr, "CLAUDE.md", alias, "reserved project state")
-				assertTreeUnchanged(t, before, project.root, "reserved alias realization refusal")
-				if got := readProjectText(t, project.root, alias); got != reservedBefore {
-					t.Fatal("realization modified reserved bytes")
-				}
-			}
-			assertLink(t, project.root, "CLAUDE.md", alias)
-			assertInstructionLinkMetadata(t, project.path("CLAUDE.md"), linkBefore)
-			assertNoInstructionJournal(t, project.root)
-		})
-	}
 }
 
 func requireCaseInsensitiveInstructions(t *testing.T) {

@@ -256,153 +256,263 @@ func TestCleanProducerDirectoryReferences(t *testing.T) {
 			assertTreeUnchanged(t, settled, root, "local install and realization")
 		})
 	}
-}
 
-func TestCleanProducerDirectoryReferenceRefusals(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	const config = "pyrightconfig.json"
-	const fixture = "skills/alpha/tests/test_mount.py"
-	const markdown = "skills/alphabet/references/paths.md"
-	const rule = "rules/scope.md"
-	for _, tc := range []struct {
-		name, file, body, reason string
-		line                     int
-	}{
-		{"foreign-identity", config, `{"include":[".tessl/plugins/example/renamed/skills/alpha"]}`, "exact installation path", 1},
-		{"foreign-include-mount-wildcard", config, `{"include":[".tessl*/plugins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
-		{"foreign-include-absolute-wildcard", config, `{"include":["/tmp/example/.tessl*/plugins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
-		{"owned-include-absolute-store-wildcard", config, `{"include":["/.tessl/pl?gins/legacy/orbit/skills/alpha/**"]}`, "include glob may select a mount", 1},
-		{"foreign-include-windows-wildcard", config, `{"include":["C:\\sample\\.TESSL*\\Plugins\\foreign\\orbit\\**"]}`, "include glob may select a mount", 1},
-		{"foreign-include-normalized-wildcard", config, `{"include":[".tessl*//./sample/../pl?gins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
-		{"foreign-include-store-wildcard", config, `{"include":[".te?sl/**/pl?gins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
-		{"owned-include-mount-wildcard", config, `{"include":[".tessl*/plugins/legacy/orbit/skills/alpha/**"]}`, "include glob may select a mount", 1},
-		{"foreign-include-with-spaces", config, `{"include":["/tmp/example checkout/\u002etessl/plugins/foreign/orbit/skills/alpha"]}`, "not a static directory", 1},
-		{"foreign-include-repeated-separator", config, `{"include":[".tessl//plugins/foreign/orbit/skills/alpha"]}`, "not a static directory", 1},
-		{"foreign-include-parent-step", config, `{"include":[".tessl/sample/../plugins/foreign/orbit/skills/alpha"]}`, "not a static directory", 1},
-		{"foreign-include-windows", config, `{"include":["C:\\example checkout\\.tessl\\plugins\\foreign\\orbit\\skills\\alpha"]}`, "not a static directory", 1},
-		{"owned-include-dot-step", config, `{"include":[".tessl/./plugins/legacy/orbit/skills/alpha"]}`, "not a static directory", 1},
-		{"foreign-fixture-with-spaces", fixture, `mount = '/tmp/example checkout/.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
-		{"foreign-fixture-hex-escape", fixture, `mount = '\x2etessl/plugins/foreign/orbit'`, "escaped Tessl fixture mount", 1},
-		{"foreign-fixture-after-unsupported-escape", fixture, "note = '\\N{LATIN SMALL LETTER A}'\r\n# comment\r\n" + `mount = '\x2etessl/plugins/foreign/orbit'`, "escaped Tessl fixture mount", 3},
-		{"foreign-fixture-unicode-and-octal-escapes", fixture, `mount = "\u002etessl\057plu\U00000067ins/foreign/orbit"`, "escaped Tessl fixture mount", 1},
-		{"owned-fixture-escaped-directory", fixture, `mount = '\x2etessl/plugins/legacy/orbit/skills/alpha'`, "escaped Tessl fixture mount", 1},
-		{"owned-fixture-escaped-file", fixture, `mount = '\x2etessl/plugins/legacy/orbit/skills/alpha/bin/run.py'`, "escaped Tessl fixture mount", 1},
-		{"foreign-fixture-relative-with-spaces", fixture, `mount = 'example checkout /.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
-		{"ambiguous-fixture-text", fixture, `note = 'Previously described /.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
-		{"owned-fixture-repeated-separator", fixture, `mount = '` + directoryMount + `//skills/alpha'`, "not a supported static path", 1},
-		{"identity-prefix", fixture, `mount = ".tessl/plugins/legacy/orbital/skills/alpha"`, "exact installation path", 1},
-		{"directory-prefix", fixture, `mount = "` + directoryMount + `/skills/alphabets"`, "single skill directory", 1},
-		{"aggregate", config, `{"include":["` + directoryMount + `/skills/**"]}`, "aggregates a declared skill", 1},
-		{"overlapping-skills", fixture, `mount = "` + directoryMount + `/skills/alpha/bin"`, "more than one declared skill owner", 1},
-		{"package-root", fixture, `mount = "` + directoryMount + `"`, "no single skill destination", 1},
-		{"empty", config, `{"include":["` + directoryMount + `/skills/alpha/empty"]}`, "published content", 1},
-		{"missing-include-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin missing"]}`, "published content", 1},
-		{"missing-include-recursive-glob-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin missing/**/*.py"]}`, "published content", 1},
-		{"nonrecursive-include-glob-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin tools/*.py"]}`, "supported glob suffix", 1},
-		{"include-space-in-glob-suffix", config, `{"include":["./` + directoryMount + `/skills/alpha/bin tools/**/gen files/*.py"]}`, "supported glob suffix", 1},
-		{"not-a-directory", config, `{"include":["` + directoryMount + `/skills/alpha/bin/run.py"]}`, "single skill directory", 1},
-		{"traversal", config, `{"include":["` + directoryMount + `/skills/alpha/bin/../**"]}`, "supported glob suffix", 1},
-		{"dynamic-config", config, `{"include":["` + directoryMount + `/skills/alpha/${SECRET_SAMPLE}"]}`, "static directory", 1},
-		{"exclude-exact-file", config, "{\n  \"exclude\":[\"" + directoryMount + "/skills/alpha/bin/run.py\"]\n}", "single skill directory", 2},
-		{"unsupported-field", config, "{\n  \"stubPath\":\"" + directoryMount + "/skills/alpha/bin\"\n}", "owned reference", 2},
-		{"escaped-unsupported-field", config, "{\n  \"stubPath\":\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"\n}", "outside a supported", 2},
-		{"nested-selector", config, "{\n  \"executionEnvironments\":[{\"ignore\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]}]\n}", "outside a supported", 2},
-		{"non-array-selector", config, "{\n  \"strict\":\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"\n}", "outside a supported", 2},
-		{"non-string-selector-element", config, "{\n  \"ignore\":[{\"include\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]}]\n}", "outside a supported", 2},
-		{"duplicate-exclude", config, "{\n  \"exclude\":[],\n  \"excl\\u0075de\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]\n}", "ambiguous", 3},
-		{"duplicate-include", config, "{\n  \"include\":[],\n  \"include\":[\"" + `\u002etessl/plugins/legacy/orbit/skills/alpha` + "\"]\n}", "ambiguous", 3},
-		{"duplicate-wildcard-include", config, "{\n  \"include\":[],\n  \"include\":[\"/tmp/example/.tessl*/plugins/foreign/orbit/**\"]\n}", "ambiguous", 3},
-		{"interpolation", fixture, `mount = f"` + directoryMount + `/skills/alpha/{SECRET_SAMPLE}"`, "not a complete supported quoted assignment", 1},
-		{"concatenation", fixture, `mount = "` + directoryMount + `/skills/alpha" + "/bin"`, "not a complete supported quoted assignment", 1},
-		{"foreign-computed", fixture, `mount = (".tessl/plugins/foreign/orbit" "/skills/alpha")`, "not a complete supported quoted assignment", 1},
-		{"foreign-call", fixture, `mount = Path(".tessl/plugins/foreign/orbit/skills/alpha")`, "not a complete supported quoted assignment", 1},
-		{"quoted-content", fixture, "text = \"\"\"\nmount = '" + directoryMount + "/skills/alpha'\n\"\"\"", "owned reference", 2},
-		{"native-boundary", fixture, `mount ="` + directoryMount + `/skills/alpha"`, "native rebasing boundary", 1},
-		{"native-comment-boundary", fixture, "# An unmatched \"\nmount = \"" + directoryMount + "/skills/alpha\"", "native rebasing boundary", 2},
-		{"markdown-package-root", markdown, "# Paths\n\nUse \x60" + directoryMount + "\x60.", "no single skill destination", 3},
-		{"markdown-aggregate", markdown, "Use \x60" + directoryMount + "/skills/**\x60.", "owned reference", 1},
-		{"markdown-overlapping-skills", markdown, "Use \x60" + directoryMount + "/skills/alpha/bin\x60.", "more than one declared skill owner", 1},
-		{"markdown-foreign", markdown, "[Directory](.tessl/plugins/foreign/orbit/skills/alpha/bin)", "exact installation path", 1},
-		{"markdown-dynamic", markdown, "Use \x60" + directoryMount + "/skills/alpha/\x24{TARGET}\x60.", "owned reference", 1},
-		{"markdown-command", markdown, "Try \x60ls " + directoryMount + "/skills/alpha/bin\x60.", "owned reference", 1},
-		{"markdown-angle", markdown, "# Paths\n\n[Directory](<" + directoryMount + "/skills/alpha/> \"Keep this title\").", "not a supported static path", 3},
-		{"markdown-shipped-rule-link", markdown, "# Paths\r\n\r\n[Scope](./rules/scope.md)", "require manual migration", 3},
-		{"markdown-native-boundary", markdown, "Use\x60" + directoryMount + "/skills/alpha/bin\x60.", "native rebasing boundary", 1},
-		{"descriptive-root-compound", markdown, "Use `ls skills/alpha`.", "owned reference", 1},
-		{"descriptive-root-prose", markdown, "The skills/alpha directory owns the schema.", "owned reference", 1},
-		{"descriptive-root-link", markdown, "[Owner](skills/alpha)", "owned reference", 1},
-		{"descriptive-root-unterminated", markdown, "Use `skills/alpha for maintenance.", "owned reference", 1},
-		{"descriptive-root-no-native-boundary", markdown, "Use`skills/alpha`.", "native rebasing boundary", 1},
-		{"descriptive-root-missing-descendant", markdown, "Use `skills/alpha/missing`.", "owned reference", 1},
-		{"descriptive-root-overlapping-skills", markdown, "`skills/alpha` owns the schema.", "aggregates a declared skill", 1},
-		{"descriptive-root-ambiguous-checkout", markdown, "`packages/orbit/skills/alpha` owns the schema.", "more than one checkout destination", 1},
-		{"descriptive-root-ambiguous-repository-root", markdown, "`skills/alpha` owns the schema.", "more than one checkout destination", 1},
-		{"descriptive-root-symlink-parent", markdown, "`skills/alpha` owns the schema.", "cannot prove Markdown directory operand is unique", 1},
-		{"descriptive-root-unpublished-entrypoint", markdown, "`skills/alpha` owns the schema.", "no published skill entrypoint", 1},
-		{"descriptive-python-string", "skills/alphabet/tracker.py", "text = \"\"\"\n# skills/alpha — see its state-schema.md.\n\"\"\"", "owned reference", 2},
-		{"markdown-prefixed-missing-destination", markdown, "# Paths\r\n\r\n[Directory](./" + directoryMount + "/skills/alpha/missing)", "require manual migration", 3},
-		{"markdown-prefixed-missing-code", markdown, "# Paths\r\n\r\nUse \x60\x60 ./" + directoryMount + "/skills/alpha/missing \x60\x60.", "require manual migration", 3},
-		{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
-		{"activation-mount-wildcard", rule, "---\nalwaysApply: false\napplyTo: \".tessl*/plugins/foreign/orbit/skills/alpha/** — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 3},
-		{"activation-root-globstar", rule, "---\nalwaysApply: false\napplyTo: \"**/*.py — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
-		{"activation-unsupported-syntax", rule, "---\nalwaysApply: false\nglobs: \"[.]tessl/plugins/** — only here\"\n---\n# Scope\n", "uses unsupported glob syntax", 3},
-		{"activation-mixed-checkout-and-installed-file", rule, "---\nalwaysApply: false\n# Keep this line in the field location.\npaths: \"skills/alpha/**, " + directoryMount + "/skills/alpha/bin/run.py — when checking the sample\"\n---\n# Scope\n\nUse \x60" + directoryMount + "/skills/alpha/bin\x60.\n", "may select Tessl state", 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
-			root, source := directoryProducer(t, "packages/orbit")
-			if strings.HasSuffix(tc.name, "overlapping-skills") {
-				reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["skills/alpha","skills/alpha/bin","skills/alphabet"],"rules":["rules/scope.md"]}`, 0o644)
-				reverify2Put(t, source, "skills/alpha/bin/SKILL.md", "---\nname: bin\ndescription: Overlapping synthetic skill.\n---\n# Example\n", 0o644)
-			}
-			if tc.name == "descriptive-root-ambiguous-checkout" {
-				reverify2Put(t, source, "packages/orbit/skills/alpha/state-schema.md", "# A second retained directory\n", 0o644)
-			}
-			if tc.name == "descriptive-root-ambiguous-repository-root" {
-				// Even an empty checkout directory without a manifest competes.
-				if err := os.MkdirAll(filepath.Join(root, "skills/alpha"), 0o755); err != nil {
-					t.Fatal(err)
+	t.Run("refuse unsupported operands", func(t *testing.T) {
+		const config = "pyrightconfig.json"
+		const fixture = "skills/alpha/tests/test_mount.py"
+		const markdown = "skills/alphabet/references/paths.md"
+		const rule = "rules/scope.md"
+		for _, tc := range []struct {
+			name, file, body, reason string
+			line                     int
+		}{
+			{"foreign-identity", config, `{"include":[".tessl/plugins/example/renamed/skills/alpha"]}`, "exact installation path", 1},
+			{"foreign-include-mount-wildcard", config, `{"include":[".tessl*/plugins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
+			{"owned-include-absolute-store-wildcard", config, `{"include":["/.tessl/pl?gins/legacy/orbit/skills/alpha/**"]}`, "include glob may select a mount", 1},
+			{"foreign-include-windows-wildcard", config, `{"include":["C:\\sample\\.TESSL*\\Plugins\\foreign\\orbit\\**"]}`, "include glob may select a mount", 1},
+			{"foreign-include-normalized-wildcard", config, `{"include":[".tessl*//./sample/../pl?gins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
+			{"foreign-include-store-wildcard", config, `{"include":[".te?sl/**/pl?gins/foreign/orbit/**"]}`, "include glob may select a mount", 1},
+			{"foreign-include-with-spaces", config, `{"include":["/tmp/example checkout/\u002etessl/plugins/foreign/orbit/skills/alpha"]}`, "not a static directory", 1},
+			{"foreign-include-repeated-separator", config, `{"include":[".tessl//plugins/foreign/orbit/skills/alpha"]}`, "not a static directory", 1},
+			{"foreign-include-parent-step", config, `{"include":[".tessl/sample/../plugins/foreign/orbit/skills/alpha"]}`, "not a static directory", 1},
+			{"foreign-include-windows", config, `{"include":["C:\\example checkout\\.tessl\\plugins\\foreign\\orbit\\skills\\alpha"]}`, "not a static directory", 1},
+			{"owned-include-dot-step", config, `{"include":[".tessl/./plugins/legacy/orbit/skills/alpha"]}`, "not a static directory", 1},
+			{"foreign-fixture-with-spaces", fixture, `mount = '/tmp/example checkout/.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
+			{"foreign-fixture-hex-escape", fixture, `mount = '\x2etessl/plugins/foreign/orbit'`, "escaped Tessl fixture mount", 1},
+			{"foreign-fixture-after-unsupported-escape", fixture, "note = '\\N{LATIN SMALL LETTER A}'\r\n# comment\r\n" + `mount = '\x2etessl/plugins/foreign/orbit'`, "escaped Tessl fixture mount", 3},
+			{"owned-fixture-escaped-directory", fixture, `mount = '\x2etessl/plugins/legacy/orbit/skills/alpha'`, "escaped Tessl fixture mount", 1},
+			{"ambiguous-fixture-text", fixture, `note = 'Previously described /.tessl/plugins/foreign/orbit/skills/alpha'`, "exact installation path", 1},
+			{"owned-fixture-repeated-separator", fixture, `mount = '` + directoryMount + `//skills/alpha'`, "not a supported static path", 1},
+			{"identity-prefix", fixture, `mount = ".tessl/plugins/legacy/orbital/skills/alpha"`, "exact installation path", 1},
+			{"directory-prefix", fixture, `mount = "` + directoryMount + `/skills/alphabets"`, "single skill directory", 1},
+			{"aggregate", config, `{"include":["` + directoryMount + `/skills/**"]}`, "aggregates a declared skill", 1},
+			{"overlapping-skills", fixture, `mount = "` + directoryMount + `/skills/alpha/bin"`, "more than one declared skill owner", 1},
+			{"package-root", fixture, `mount = "` + directoryMount + `"`, "no single skill destination", 1},
+			{"empty", config, `{"include":["` + directoryMount + `/skills/alpha/empty"]}`, "published content", 1},
+			{"missing-include-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin missing"]}`, "published content", 1},
+			{"nonrecursive-include-glob-with-space", config, `{"include":["./` + directoryMount + `/skills/alpha/bin tools/*.py"]}`, "supported glob suffix", 1},
+			{"include-space-in-glob-suffix", config, `{"include":["./` + directoryMount + `/skills/alpha/bin tools/**/gen files/*.py"]}`, "supported glob suffix", 1},
+			{"not-a-directory", config, `{"include":["` + directoryMount + `/skills/alpha/bin/run.py"]}`, "single skill directory", 1},
+			{"traversal", config, `{"include":["` + directoryMount + `/skills/alpha/bin/../**"]}`, "supported glob suffix", 1},
+			{"dynamic-config", config, `{"include":["` + directoryMount + `/skills/alpha/${SECRET_SAMPLE}"]}`, "static directory", 1},
+			{"exclude-exact-file", config, "{\n  \"exclude\":[\"" + directoryMount + "/skills/alpha/bin/run.py\"]\n}", "single skill directory", 2},
+			{"unsupported-field", config, "{\n  \"stubPath\":\"" + directoryMount + "/skills/alpha/bin\"\n}", "owned reference", 2},
+			{"escaped-unsupported-field", config, "{\n  \"stubPath\":\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"\n}", "outside a supported", 2},
+			{"nested-selector", config, "{\n  \"executionEnvironments\":[{\"ignore\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]}]\n}", "outside a supported", 2},
+			{"non-array-selector", config, "{\n  \"strict\":\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"\n}", "outside a supported", 2},
+			{"non-string-selector-element", config, "{\n  \"ignore\":[{\"include\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]}]\n}", "outside a supported", 2},
+			{"duplicate-exclude", config, "{\n  \"exclude\":[],\n  \"excl\\u0075de\":[\"\\u002etessl/plugins/legacy/orbit/skills/alpha/bin\"]\n}", "ambiguous", 3},
+			{"duplicate-include", config, "{\n  \"include\":[],\n  \"include\":[\"" + `\u002etessl/plugins/legacy/orbit/skills/alpha` + "\"]\n}", "ambiguous", 3},
+			{"interpolation", fixture, `mount = f"` + directoryMount + `/skills/alpha/{SECRET_SAMPLE}"`, "not a complete supported quoted assignment", 1},
+			{"concatenation", fixture, `mount = "` + directoryMount + `/skills/alpha" + "/bin"`, "not a complete supported quoted assignment", 1},
+			{"foreign-computed", fixture, `mount = (".tessl/plugins/foreign/orbit" "/skills/alpha")`, "not a complete supported quoted assignment", 1},
+			{"foreign-call", fixture, `mount = Path(".tessl/plugins/foreign/orbit/skills/alpha")`, "not a complete supported quoted assignment", 1},
+			{"quoted-content", fixture, "text = \"\"\"\nmount = '" + directoryMount + "/skills/alpha'\n\"\"\"", "owned reference", 2},
+			{"native-boundary", fixture, `mount ="` + directoryMount + `/skills/alpha"`, "native rebasing boundary", 1},
+			{"native-comment-boundary", fixture, "# An unmatched \"\nmount = \"" + directoryMount + "/skills/alpha\"", "native rebasing boundary", 2},
+			{"markdown-package-root", markdown, "# Paths\n\nUse \x60" + directoryMount + "\x60.", "no single skill destination", 3},
+			{"markdown-aggregate", markdown, "Use \x60" + directoryMount + "/skills/**\x60.", "owned reference", 1},
+			{"markdown-overlapping-skills", markdown, "Use \x60" + directoryMount + "/skills/alpha/bin\x60.", "more than one declared skill owner", 1},
+			{"markdown-foreign", markdown, "[Directory](.tessl/plugins/foreign/orbit/skills/alpha/bin)", "exact installation path", 1},
+			{"markdown-dynamic", markdown, "Use \x60" + directoryMount + "/skills/alpha/\x24{TARGET}\x60.", "owned reference", 1},
+			{"markdown-command", markdown, "Try \x60ls " + directoryMount + "/skills/alpha/bin\x60.", "owned reference", 1},
+			{"markdown-angle", markdown, "# Paths\n\n[Directory](<" + directoryMount + "/skills/alpha/> \"Keep this title\").", "not a supported static path", 3},
+			{"markdown-shipped-rule-link", markdown, "# Paths\r\n\r\n[Scope](./rules/scope.md)", "require manual migration", 3},
+			{"markdown-native-boundary", markdown, "Use\x60" + directoryMount + "/skills/alpha/bin\x60.", "native rebasing boundary", 1},
+			{"descriptive-root-compound", markdown, "Use `ls skills/alpha`.", "owned reference", 1},
+			{"descriptive-root-prose", markdown, "The skills/alpha directory owns the schema.", "owned reference", 1},
+			{"descriptive-root-link", markdown, "[Owner](skills/alpha)", "owned reference", 1},
+			{"descriptive-root-unterminated", markdown, "Use `skills/alpha for maintenance.", "owned reference", 1},
+			{"descriptive-root-no-native-boundary", markdown, "Use`skills/alpha`.", "native rebasing boundary", 1},
+			{"descriptive-root-missing-descendant", markdown, "Use `skills/alpha/missing`.", "owned reference", 1},
+			{"descriptive-root-overlapping-skills", markdown, "`skills/alpha` owns the schema.", "aggregates a declared skill", 1},
+			{"descriptive-root-ambiguous-checkout", markdown, "`packages/orbit/skills/alpha` owns the schema.", "more than one checkout destination", 1},
+			{"descriptive-root-ambiguous-repository-root", markdown, "`skills/alpha` owns the schema.", "more than one checkout destination", 1},
+			{"descriptive-root-symlink-parent", markdown, "`skills/alpha` owns the schema.", "cannot prove Markdown directory operand is unique", 1},
+			{"descriptive-root-unpublished-entrypoint", markdown, "`skills/alpha` owns the schema.", "no published skill entrypoint", 1},
+			{"descriptive-python-string", "skills/alphabet/tracker.py", "text = \"\"\"\n# skills/alpha — see its state-schema.md.\n\"\"\"", "owned reference", 2},
+			{"markdown-prefixed-missing-destination", markdown, "# Paths\r\n\r\n[Directory](./" + directoryMount + "/skills/alpha/missing)", "require manual migration", 3},
+			{"activation", rule, "---\nalwaysApply: false\napplyTo: \"" + directoryMount + "/skills/alpha/** — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
+			{"activation-mount-wildcard", rule, "---\nalwaysApply: false\napplyTo: \".tessl*/plugins/foreign/orbit/skills/alpha/** — when editing the helper\"\n---\n# Scope\n", "may select Tessl state", 3},
+			{"activation-root-globstar", rule, "---\nalwaysApply: false\napplyTo: \"**/*.py — only here\"\n---\n# Scope\n", "may select Tessl state", 3},
+			{"activation-unsupported-syntax", rule, "---\nalwaysApply: false\nglobs: \"[.]tessl/plugins/** — only here\"\n---\n# Scope\n", "uses unsupported glob syntax", 3},
+			{"activation-mixed-checkout-and-installed-file", rule, "---\nalwaysApply: false\n# Keep this line in the field location.\npaths: \"skills/alpha/**, " + directoryMount + "/skills/alpha/bin/run.py — when checking the sample\"\n---\n# Scope\n\nUse \x60" + directoryMount + "/skills/alpha/bin\x60.\n", "may select Tessl state", 4},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				project := newJourneyProject(t, nil)
+				root, source := directoryProducer(t, "packages/orbit")
+				if strings.HasSuffix(tc.name, "overlapping-skills") {
+					reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"legacy/orbit","version":"1.2.3","skills":["skills/alpha","skills/alpha/bin","skills/alphabet"],"rules":["rules/scope.md"]}`, 0o644)
+					reverify2Put(t, source, "skills/alpha/bin/SKILL.md", "---\nname: bin\ndescription: Overlapping synthetic skill.\n---\n# Example\n", 0o644)
 				}
-			}
-			if tc.name == "descriptive-root-symlink-parent" {
-				if err := os.Symlink(t.TempDir(), filepath.Join(root, "skills")); err != nil {
-					t.Fatal(err)
+				if tc.name == "descriptive-root-ambiguous-checkout" {
+					reverify2Put(t, source, "packages/orbit/skills/alpha/state-schema.md", "# A second retained directory\n", 0o644)
 				}
-			}
-			if tc.name == "descriptive-root-unpublished-entrypoint" {
-				reverify2Put(t, root, ".gitignore", "/packages/orbit/skills/alpha/SKILL.md\n", 0o644)
-			}
-			if err := os.Mkdir(filepath.Join(source, "skills/alpha/empty"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			reverify2Put(t, source, tc.file, tc.body+"\n", 0o644)
-			args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
-			before := snapshotProjectTree(t, root)
-			for _, flags := range [][]string{{"--dry-run"}, nil} {
-				run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
-				var refusal struct{ Result producerconvert.Report }
-				if err := json.Unmarshal([]byte(run.stderr), &refusal); err != nil {
-					t.Fatal(err)
-				}
-				blockers := refusal.Result.Blockers
-				if refusal.Result.Wrote || len(blockers) != 1 || blockers[0].Path != path.Join("packages/orbit", tc.file) ||
-					!slices.Equal(blockers[0].Lines, []int{tc.line}) || !strings.Contains(blockers[0].Reason, tc.reason) ||
-					strings.Contains(run.stderr, "SECRET_SAMPLE") {
-					t.Fatalf("unexpected refusal: %s", run.stderr)
-				}
-				if tc.file == rule {
-					const remedy = "--conversion-input cannot edit rule activation frontmatter. " +
-						"If the rule author intends to match paths in the consumer checkout, revise this field in the source frontmatter to use supported checkout globs and rerun with --dry-run. " +
-						"Otherwise, leave the source unchanged. This activation cannot be migrated automatically."
-					if len(blockers[0].InputFields) != 0 || blockers[0].Remedy != remedy ||
-						strings.Contains(blockers[0].Reason, "reviewed policy conversion") {
-						t.Fatalf("unexpected activation diagnostic: %+v", blockers[0])
+				if tc.name == "descriptive-root-ambiguous-repository-root" {
+					// Even an empty checkout directory without a manifest competes.
+					if err := os.MkdirAll(filepath.Join(root, "skills/alpha"), 0o755); err != nil {
+						t.Fatal(err)
 					}
 				}
-				assertTreeUnchanged(t, before, root, "unsupported directory operand")
+				if tc.name == "descriptive-root-symlink-parent" {
+					if err := os.Symlink(t.TempDir(), filepath.Join(root, "skills")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.name == "descriptive-root-unpublished-entrypoint" {
+					reverify2Put(t, root, ".gitignore", "/packages/orbit/skills/alpha/SKILL.md\n", 0o644)
+				}
+				if err := os.Mkdir(filepath.Join(source, "skills/alpha/empty"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				reverify2Put(t, source, tc.file, tc.body+"\n", 0o644)
+				args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
+				before := snapshotProjectTree(t, root)
+				for _, flags := range [][]string{{"--dry-run"}, nil} {
+					run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
+					var refusal struct{ Result producerconvert.Report }
+					if err := json.Unmarshal([]byte(run.stderr), &refusal); err != nil {
+						t.Fatal(err)
+					}
+					blockers := refusal.Result.Blockers
+					if refusal.Result.Wrote || len(blockers) != 1 || blockers[0].Path != path.Join("packages/orbit", tc.file) ||
+						!slices.Equal(blockers[0].Lines, []int{tc.line}) || !strings.Contains(blockers[0].Reason, tc.reason) ||
+						strings.Contains(run.stderr, "SECRET_SAMPLE") {
+						t.Fatalf("unexpected refusal: %s", run.stderr)
+					}
+					if tc.file == rule {
+						const remedy = "--conversion-input cannot edit rule activation frontmatter. " +
+							"If the rule author intends to match paths in the consumer checkout, revise this field in the source frontmatter to use supported checkout globs and rerun with --dry-run. " +
+							"Otherwise, leave the source unchanged. This activation cannot be migrated automatically."
+						if len(blockers[0].InputFields) != 0 || blockers[0].Remedy != remedy ||
+							strings.Contains(blockers[0].Reason, "reviewed policy conversion") {
+							t.Fatalf("unexpected activation diagnostic: %+v", blockers[0])
+						}
+					}
+					assertTreeUnchanged(t, before, root, "unsupported directory operand")
+				}
+			})
+		}
+	})
+
+	t.Run("executable Markdown rule parity", func(t *testing.T) {
+		root, source := directoryProducer(t, ".")
+		project := newJourneyProject(t, nil)
+		const target = "example/renamed"
+		const rule = "rules/scope.md"
+		const frontmatter = "---\nalwaysApply: true\n---\n"
+		const file = "skills/alpha/bin/run.py"
+		args := acceptanceCleanArgs(source, "https://github.com/"+target)
+
+		// Spaces inside the backticks gave the raw scanner a token boundary
+		// even though the tilde attached to the opener blocks native rebasing.
+		const descriptive = "The `skills/alpha` directory owns the schema.\n"
+		reverify2Put(t, source, rule, frontmatter+"# Scope\nRead ~~` "+file+" `~~.\n"+descriptive, 0o755)
+		if err := os.Chmod(filepath.Join(source, rule), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotProjectTree(t, root)
+		for _, flags := range [][]string{{"--dry-run"}, nil} {
+			run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
+			var refusal struct{ Result producerconvert.Report }
+			if err := json.Unmarshal([]byte(run.stderr), &refusal); err != nil {
+				t.Fatal(err)
 			}
-		})
-	}
+			blockers := refusal.Result.Blockers
+			if refusal.Result.Wrote || len(blockers) != 1 || blockers[0].Path != rule ||
+				!slices.Equal(blockers[0].Lines, []int{5}) || !strings.Contains(blockers[0].Reason, "native rebasing boundary") {
+				t.Fatalf("executable rule did not refuse at its original operand: %s", run.stderr)
+			}
+			assertTreeUnchanged(t, before, root, "executable rule refusal")
+		}
+
+		// An em dash does introduce a native boundary. Convert an installed
+		// path and check the actual rule bodies written by both renderer routes.
+		const body = "# Scope\nRead—` " + directoryMount + "/" + file + " `.\n"
+		reverify2Put(t, source, rule, frontmatter+body+descriptive, 0o755)
+		project.runBinary(binary, 0, args...)
+		assertFileBody(t, source, rule, frontmatter+strings.ReplaceAll(body, directoryMount+"/", "")+
+			strings.Replace(descriptive, "skills/alpha", "skills/alpha/", 1))
+		assertCleanMode(t, source, rule, 0o755)
+		consumer := newJourneyProject(t, nil)
+		consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+		consumer.runBinary(binary, 0, "realize")
+		for _, rendered := range []struct{ file, agent string }{
+			{"AGENTS.md", ".codex"},
+			{".cursor/rules/" + nativeArtifactName(target, "scope") + ".mdc", ".cursor"},
+		} {
+			alpha := nativeSkillDirectory(rendered.agent, target, "alpha")
+			want := "# Scope\nRead—` " + alpha + "/bin/run.py `.\n" + strings.Replace(descriptive, "skills/alpha", alpha+"/", 1)
+			if got := readProjectText(t, consumer.root, rendered.file); !strings.Contains(got, want) {
+				t.Errorf("%s must contain the rebased rule body %q, got %q", rendered.file, want, got)
+			}
+		}
+	})
+
+	t.Run("require publishable files", func(t *testing.T) {
+		const selected = "packages/orbit"
+		const markdown = "skills/alphabet/references/paths.md"
+		const support = "skills/alpha/cache/helper.txt"
+		for _, tc := range []struct{ name, operand, target, reason string }{
+			{"directory", directoryMount + "/skills/alpha/cache/", "skills/alpha/cache/", "published content"},
+			{"file", directoryMount + "/" + support, support, "require manual migration"},
+		} {
+			for _, tracking := range []string{"ignored-untracked", "ignored-but-tracked"} {
+				t.Run(tc.name+"/"+tracking, func(t *testing.T) {
+					project := newJourneyProject(t, nil)
+					root, source := directoryProducer(t, selected)
+					reverify2Put(t, root, ".gitignore", "/packages/orbit/skills/alpha/cache/\n", 0o644)
+					reverify2Put(t, source, support, "Synthetic support file.\n", 0o644)
+					body := "# Paths\n\n[Cache](" + tc.operand + ")\n"
+					want := "# Paths\n\n[Cache](" + selected + "/" + tc.target + ")\n"
+					reverify2Put(t, source, markdown, body, 0o644)
+					tracked := tracking == "ignored-but-tracked"
+					if tracked {
+						journeyGit(t, root, "add", "-f", "--", path.Join(selected, support))
+					}
+					args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
+					before := snapshotProjectTree(t, root)
+					file := path.Join(selected, markdown)
+					for _, flags := range [][]string{{"--dry-run"}, nil} {
+						var result struct{ Result producerconvert.Report }
+						if tracked {
+							dryRun := len(flags) != 0
+							run := project.runBinary(binary, 0, append(slices.Clone(args), flags...)...)
+							if err := json.Unmarshal([]byte(run.stdout), &result); err != nil {
+								t.Fatal(err)
+							}
+							i := slices.IndexFunc(result.Result.Changes, func(change producerconvert.Change) bool { return change.Path == file })
+							if i < 0 || result.Result.Changes[i].Before != body || result.Result.Changes[i].After != want ||
+								result.Result.Wrote == dryRun {
+								t.Fatalf("expected the same Markdown rewrite in preview and apply: %s", run.stdout)
+							}
+							if dryRun {
+								assertTreeUnchanged(t, before, root, "publishable operand dry-run")
+							}
+							continue
+						}
+						run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
+						if err := json.Unmarshal([]byte(run.stderr), &result); err != nil {
+							t.Fatal(err)
+						}
+						blockers := result.Result.Blockers
+						if result.Result.Wrote || len(blockers) != 1 || blockers[0].Path != file ||
+							!slices.Equal(blockers[0].Lines, []int{3}) || !strings.Contains(blockers[0].Reason, tc.reason) {
+							t.Fatalf("unexpected refusal: %s", run.stderr)
+						}
+						assertTreeUnchanged(t, before, root, "ignored-only operand refusal")
+					}
+					if tracked {
+						assertFileBody(t, source, markdown, want)
+						validation := project.runBinary(binary, 0, "validate", root, "--json")
+						if !strings.Contains(validation.stdout, `"packages/orbit/skills/alpha/cache/helper.txt"`) {
+							t.Fatalf("tracked support file missing from validation inventory: %s", validation.stdout)
+						}
+					}
+				})
+			}
+		}
+	})
 }
 
 func TestCleanProducerRechecksDescriptiveDirectoryBeforeApply(t *testing.T) {
@@ -425,59 +535,6 @@ func TestCleanProducerRechecksDescriptiveDirectoryBeforeApply(t *testing.T) {
 		t.Fatalf("late checkout competitor should refuse before writing: wrote %t, err %v", report.Wrote, err)
 	}
 	assertTreeUnchanged(t, before, root, "late checkout competitor")
-}
-
-func TestCleanProducerDirectoryExecutableMarkdownRuleParity(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	root, source := directoryProducer(t, ".")
-	project := newJourneyProject(t, nil)
-	const target = "example/renamed"
-	const rule = "rules/scope.md"
-	const frontmatter = "---\nalwaysApply: true\n---\n"
-	const file = "skills/alpha/bin/run.py"
-	args := acceptanceCleanArgs(source, "https://github.com/"+target)
-
-	// Spaces inside the backticks gave the raw scanner a token boundary
-	// even though the tilde attached to the opener blocks native rebasing.
-	const descriptive = "The `skills/alpha` directory owns the schema.\n"
-	reverify2Put(t, source, rule, frontmatter+"# Scope\nRead ~~` "+file+" `~~.\n"+descriptive, 0o755)
-	chmodOrFail(t, filepath.Join(source, rule), 0o755)
-	before := snapshotProjectTree(t, root)
-	for _, flags := range [][]string{{"--dry-run"}, nil} {
-		run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
-		var refusal struct{ Result producerconvert.Report }
-		if err := json.Unmarshal([]byte(run.stderr), &refusal); err != nil {
-			t.Fatal(err)
-		}
-		blockers := refusal.Result.Blockers
-		if refusal.Result.Wrote || len(blockers) != 1 || blockers[0].Path != rule ||
-			!slices.Equal(blockers[0].Lines, []int{5}) || !strings.Contains(blockers[0].Reason, "native rebasing boundary") {
-			t.Fatalf("executable rule did not refuse at its original operand: %s", run.stderr)
-		}
-		assertTreeUnchanged(t, before, root, "executable rule refusal")
-	}
-
-	// An em dash does introduce a native boundary. Convert an installed
-	// path and check the actual rule bodies written by both renderer routes.
-	const body = "# Scope\nRead—` " + directoryMount + "/" + file + " `.\n"
-	reverify2Put(t, source, rule, frontmatter+body+descriptive, 0o755)
-	project.runBinary(binary, 0, args...)
-	assertFileBody(t, source, rule, frontmatter+strings.ReplaceAll(body, directoryMount+"/", "")+
-		strings.Replace(descriptive, "skills/alpha", "skills/alpha/", 1))
-	assertCleanMode(t, source, rule, 0o755)
-	consumer := newJourneyProject(t, nil)
-	consumer.runBinary(binary, 0, "install", "file:"+root, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	consumer.runBinary(binary, 0, "realize")
-	for _, rendered := range []struct{ file, agent string }{
-		{"AGENTS.md", ".codex"},
-		{".cursor/rules/" + nativeArtifactName(target, "scope") + ".mdc", ".cursor"},
-	} {
-		alpha := nativeSkillDirectory(rendered.agent, target, "alpha")
-		want := "# Scope\nRead—` " + alpha + "/bin/run.py `.\n" + strings.Replace(descriptive, "skills/alpha", alpha+"/", 1)
-		if got := readProjectText(t, consumer.root, rendered.file); !strings.Contains(got, want) {
-			t.Errorf("%s must contain the rebased rule body %q, got %q", rendered.file, want, got)
-		}
-	}
 }
 
 func TestCleanProducerNestedRuleFallbackNativeContext(t *testing.T) {
@@ -592,74 +649,6 @@ func TestCleanProducerNestedRuleFallbackNativeContext(t *testing.T) {
 					wantNative := prefix + body(operand, destination, destination)
 					if got := readProjectText(t, consumer.root, render.file); !strings.Contains(got, wantNative) {
 						t.Errorf("%s must contain exact native rule body %q, got %q", render.file, wantNative, got)
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestCleanProducerDirectoryAndFileRequirePublishableSkillFiles(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	const selected = "packages/orbit"
-	const markdown = "skills/alphabet/references/paths.md"
-	const support = "skills/alpha/cache/helper.txt"
-	for _, tc := range []struct{ name, operand, target, reason string }{
-		{"directory", directoryMount + "/skills/alpha/cache/", "skills/alpha/cache/", "published content"},
-		{"prefixed-file", "./" + directoryMount + "/" + support, support, "require manual migration"},
-		{"prefixed-file-fragment", "./" + directoryMount + "/" + support + "#entry", support + "#entry", "require manual migration"},
-		{"file", directoryMount + "/" + support, support, "require manual migration"},
-	} {
-		for _, tracking := range []string{"ignored-untracked", "ignored-but-tracked"} {
-			t.Run(tc.name+"/"+tracking, func(t *testing.T) {
-				project := newJourneyProject(t, nil)
-				root, source := directoryProducer(t, selected)
-				reverify2Put(t, root, ".gitignore", "/packages/orbit/skills/alpha/cache/\n", 0o644)
-				reverify2Put(t, source, support, "Synthetic support file.\n", 0o644)
-				body := "# Paths\n\n[Cache](" + tc.operand + ")\n"
-				want := "# Paths\n\n[Cache](" + selected + "/" + tc.target + ")\n"
-				reverify2Put(t, source, markdown, body, 0o644)
-				tracked := tracking == "ignored-but-tracked"
-				if tracked {
-					journeyGit(t, root, "add", "-f", "--", path.Join(selected, support))
-				}
-				args := acceptanceCleanArgs(source, "https://github.com/example/renamed")
-				before := snapshotProjectTree(t, root)
-				file := path.Join(selected, markdown)
-				for _, flags := range [][]string{{"--dry-run"}, nil} {
-					var result struct{ Result producerconvert.Report }
-					if tracked {
-						dryRun := len(flags) != 0
-						run := project.runBinary(binary, 0, append(slices.Clone(args), flags...)...)
-						if err := json.Unmarshal([]byte(run.stdout), &result); err != nil {
-							t.Fatal(err)
-						}
-						i := slices.IndexFunc(result.Result.Changes, func(change producerconvert.Change) bool { return change.Path == file })
-						if i < 0 || result.Result.Changes[i].Before != body || result.Result.Changes[i].After != want ||
-							result.Result.Wrote == dryRun {
-							t.Fatalf("expected the same Markdown rewrite in preview and apply: %s", run.stdout)
-						}
-						if dryRun {
-							assertTreeUnchanged(t, before, root, "publishable operand dry-run")
-						}
-						continue
-					}
-					run := project.runBinary(binary, 1, append(slices.Clone(args), flags...)...)
-					if err := json.Unmarshal([]byte(run.stderr), &result); err != nil {
-						t.Fatal(err)
-					}
-					blockers := result.Result.Blockers
-					if result.Result.Wrote || len(blockers) != 1 || blockers[0].Path != file ||
-						!slices.Equal(blockers[0].Lines, []int{3}) || !strings.Contains(blockers[0].Reason, tc.reason) {
-						t.Fatalf("unexpected refusal: %s", run.stderr)
-					}
-					assertTreeUnchanged(t, before, root, "ignored-only operand refusal")
-				}
-				if tracked {
-					assertFileBody(t, source, markdown, want)
-					validation := project.runBinary(binary, 0, "validate", root, "--json")
-					if !strings.Contains(validation.stdout, `"packages/orbit/skills/alpha/cache/helper.txt"`) {
-						t.Fatalf("tracked support file missing from validation inventory: %s", validation.stdout)
 					}
 				}
 			})

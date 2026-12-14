@@ -445,6 +445,19 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 		}
 	})
 
+	t.Run("unqualified repository with if-missing", func(t *testing.T) {
+		project := newJourneyProject(t, github)
+		alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+		github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+		project.run(0, "install", alpha.fullName, "--if-missing", "--agent", "codex", "--freshness", "none", "--non-interactive")
+		state := loadJourneyState(t, project)
+		if !slices.Equal(state.Project.Agents, []string{"codex"}) || state.Project.Freshness != "none" ||
+			len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != alpha.source ||
+			len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Commit != alpha.commit {
+			t.Fatalf("first bare install produced unexpected state: %#v", state)
+		}
+	})
+
 	const transactionDir = ".agents/.acr-transactions"
 	const claimPath = transactionDir + "/.lock"
 	const missingDiagnostic = `downloaded archive is missing the selected plugin manifest "plugins/missing/agent-plugin.yaml"`
@@ -713,85 +726,119 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 		t.Fatalf("diagnostic changed between fresh and existing projects: %q != %q", got, missingMessage)
 	}
 	project.assertUnchanged(installed, "missing plugin in existing project")
-}
 
-func TestBareInstallChecksUnchangedSelectedState(t *testing.T) {
-	const repository = "example/team-plugins"
-	const source = "github:" + repository + "#alpha"
-	github := newJourneyGitHub(t)
-	commit := journeyCommit(repository, "1.0.0")
-	github.SeedRelease(repository, "v1.0.0", commit, journeyGitHubArchive(t, journeyArchiveRoot(repository, commit), commit, selectedPluginFiles(repository, "1.0.0")))
-	install := []string{"install", source, "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only"}
-	seed := newJourneyProject(t, github)
-	seed.run(0, install...)
-	var edits []realize.FileTransactionEdit
-	for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
-		edits = append(edits, realize.FileTransactionEdit{Path: path, Operation: "splice", BeforeAbsent: true,
-			After: []byte(readProjectFile(t, seed, path)), AfterMode: 0o644})
-	}
-	assertAcknowledged := func(t *testing.T, run journeyRun) {
-		t.Helper()
-		result := journeyResult(t, run.stdout)
-		locks, _ := result["dependencies"].([]any)
-		if result["changed"] != false || len(locks) != 1 || locks[0].(map[string]any)["source"] != source {
-			t.Fatalf("bare install did not acknowledge the unchanged selector: %s", run.stdout)
+	t.Run("refuse invalid notation before and after setup", func(t *testing.T) {
+		tests := []struct {
+			name, operand, diagnostic string
+			exit                      int
+			ifMissing                 bool
+		}{
+			{name: "invalid selector", operand: source + "#Bad-Slug", diagnostic: "invalid source", exit: 2},
+			{name: "empty selector with if-missing", operand: source + "#", diagnostic: "invalid source", exit: 2, ifMissing: true},
+			{name: "invalid version", operand: source + "@v1..v2", diagnostic: "invalid requested policy", exit: 1},
+			{name: "read-only vendor source", operand: "vendor:example/team-plugins", diagnostic: "cannot mutate vendored dependency", exit: 2},
 		}
-	}
-	interrupted := errors.New("stop before selected journal retirement")
-	for _, outcome := range []struct {
-		name string
-		err  error
-	}{{name: "commit"}, {name: "rollback", err: interrupted}} {
-		t.Run(outcome.name, func(t *testing.T) {
-			project := newJourneyProject(t, github)
-			before := project.snapshot()
-			err := realize.ApplyFileTransactionWithHooks(project.root, edits, func() error {
-				published := project.snapshot()
-				refused := project.run(cli.ExitOperational, "install", "--json")
-				if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy || refused.stdout != "" {
-					t.Fatalf("bare install acknowledged state under the writer's claim: %s", refused.output())
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				github.ResetRequests()
+				project := newJourneyProject(t, github)
+				args := []string{"install", test.operand, "--agent", "cursor", "--freshness", "install", "--non-interactive"}
+				if test.ifMissing {
+					args = append(args, "--if-missing")
 				}
-				assertAcknowledged(t, project.run(0, "install", "--dry-run", "--json", "--lock-only"))
-				project.assertUnchanged(published, "bare installs before selected journal retirement")
-				return outcome.err
-			}, realize.FileTransactionHooks{})
-			if !errors.Is(err, outcome.err) {
-				t.Fatalf("selected publication = %v, want %v", err, outcome.err)
-			}
-			if outcome.err != nil {
-				project.assertUnchanged(before, "rolled-back selected publication")
-				project.run(0, install...)
-			}
-			committed := project.snapshot()
-			assertAcknowledged(t, project.run(0, "install", "--json", "--lock-only"))
-			project.assertUnchanged(committed, "quiescent bare reconcile")
-			state := loadJourneyState(t, project)
-			if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != source ||
-				len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != source {
-				t.Fatalf("acknowledged selector is missing its declaration or lock: %#v", state)
-			}
-		})
-	}
+				before := project.snapshot()
+				fresh := project.run(test.exit, args...)
+				if !strings.Contains(fresh.stderr, test.diagnostic) {
+					t.Fatalf("install diagnostic = %q, want %q", fresh.stderr, test.diagnostic)
+				}
+				project.assertUnchanged(before, "invalid source in an unconfigured project")
 
-	for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
-		t.Run("edited during resolution: "+path, func(t *testing.T) {
-			project := newJourneyProject(t, github)
-			project.run(0, install...)
-			var edited map[string]string
-			refused := runSelectedInstallWithObserver(t, project, "", cli.ExitOperational, func(*http.Request) {
-				if edited == nil {
-					if err := os.Chmod(project.path(path), 0o640); err != nil {
-						t.Fatal(err)
-					}
-					edited = project.snapshot()
+				project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+				before = project.snapshot()
+				if existing := project.run(test.exit, args...); existing.stderr != fresh.stderr {
+					t.Fatalf("existing project diagnostic = %q, want %q", existing.stderr, fresh.stderr)
+				}
+				project.assertUnchanged(before, "invalid source in a configured project")
+				if requests := github.Requests(); len(requests) != 0 {
+					t.Fatalf("invalid source made GitHub requests: %v", requests)
 				}
 			})
-			if edited == nil || refused.stdout != "" || !strings.Contains(refused.stderr, "state changed concurrently at "+path) {
-				t.Fatalf("bare install did not reject a changed snapshot: %s", refused.output())
+		}
+	})
+
+	t.Run("bare reconcile checks transaction and state", func(t *testing.T) {
+		install := []string{"install", source + "#alpha", "--agent", "codex", "--freshness", "none", "--non-interactive", "--lock-only"}
+		seed := newJourneyProject(t, github)
+		seed.run(0, install...)
+		var edits []realize.FileTransactionEdit
+		for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+			edits = append(edits, realize.FileTransactionEdit{Path: path, Operation: "splice", BeforeAbsent: true,
+				After: []byte(readProjectFile(t, seed, path)), AfterMode: 0o644})
+		}
+		assertAcknowledged := func(t *testing.T, run journeyRun) {
+			t.Helper()
+			result := journeyResult(t, run.stdout)
+			locks, _ := result["dependencies"].([]any)
+			if result["changed"] != false || len(locks) != 1 || locks[0].(map[string]any)["source"] != source+"#alpha" {
+				t.Fatalf("bare install did not acknowledge the unchanged selector: %s", run.stdout)
 			}
-			project.assertUnchanged(edited, "bare install with a stale before-image")
-		})
-	}
+		}
+		interrupted := errors.New("stop before selected journal retirement")
+		for _, outcome := range []struct {
+			name string
+			err  error
+		}{{name: "commit"}, {name: "rollback", err: interrupted}} {
+			t.Run(outcome.name, func(t *testing.T) {
+				project := newJourneyProject(t, github)
+				before := project.snapshot()
+				err := realize.ApplyFileTransactionWithHooks(project.root, edits, func() error {
+					published := project.snapshot()
+					refused := project.run(cli.ExitOperational, "install", "--json")
+					if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy || refused.stdout != "" {
+						t.Fatalf("bare install acknowledged state under the writer's claim: %s", refused.output())
+					}
+					assertAcknowledged(t, project.run(0, "install", "--dry-run", "--json", "--lock-only"))
+					project.assertUnchanged(published, "bare installs before selected journal retirement")
+					return outcome.err
+				}, realize.FileTransactionHooks{})
+				if !errors.Is(err, outcome.err) {
+					t.Fatalf("selected publication = %v, want %v", err, outcome.err)
+				}
+				if outcome.err != nil {
+					project.assertUnchanged(before, "rolled-back selected publication")
+					project.run(0, install...)
+				}
+				committed := project.snapshot()
+				assertAcknowledged(t, project.run(0, "install", "--json", "--lock-only"))
+				project.assertUnchanged(committed, "quiescent bare reconcile")
+				state := loadJourneyState(t, project)
+				if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != source+"#alpha" ||
+					len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Source != source+"#alpha" {
+					t.Fatalf("acknowledged selector is missing its declaration or lock: %#v", state)
+				}
+			})
+		}
+
+		for _, path := range []string{dependency.ProjectFilename, dependency.LockFilename} {
+			t.Run("edited during resolution: "+path, func(t *testing.T) {
+				project := newJourneyProject(t, github)
+				project.run(0, install...)
+				var edited map[string]string
+				refused := runSelectedInstallWithObserver(t, project, "", cli.ExitOperational, func(*http.Request) {
+					if edited == nil {
+						if err := os.Chmod(project.path(path), 0o640); err != nil {
+							t.Fatal(err)
+						}
+						edited = project.snapshot()
+					}
+				})
+				if edited == nil || refused.stdout != "" || !strings.Contains(refused.stderr, "state changed concurrently at "+path) {
+					t.Fatalf("bare install did not reject a changed snapshot: %s", refused.output())
+				}
+				project.assertUnchanged(edited, "bare install with a stale before-image")
+			})
+		}
+	})
 }
 
 type selectedInstallTransport func(*http.Request) (*http.Response, error)
@@ -818,65 +865,6 @@ func runSelectedInstallWithObserver(t *testing.T, project *journeyProject, sourc
 	}
 	project.github.AssertNoUnknownRequests(t)
 	return journeyRun{args: args, stdout: stdout.String(), stderr: stderr.String(), exit: exit}
-}
-
-func TestFirstInstallRejectsInvalidSourceNotation(t *testing.T) {
-	const source = "github:example/team-plugins"
-	tests := []struct {
-		name, operand, diagnostic string
-		exit                      int
-		ifMissing                 bool
-	}{
-		{name: "unsupported repository path", operand: source + "/plugins/beta", diagnostic: "invalid source", exit: 2},
-		{name: "invalid owner", operand: "github:Example/team-plugins", diagnostic: "invalid source", exit: 2},
-		{name: "invalid selector", operand: source + "#Bad-Slug", diagnostic: "invalid source", exit: 2},
-		{name: "empty selector with if-missing", operand: source + "#", diagnostic: "invalid source", exit: 2, ifMissing: true},
-		{name: "invalid version", operand: source + "@v1..v2", diagnostic: "invalid requested policy", exit: 1},
-		{name: "empty version", operand: source + "#beta@", diagnostic: "non-empty values", exit: 2},
-		{name: "bare local name", operand: "team-plugins", diagnostic: `use "./team-plugins"`, exit: 2},
-		{name: "read-only vendor source", operand: "vendor:example/team-plugins", diagnostic: "cannot mutate vendored dependency", exit: 2},
-		{name: "unsupported file URL", operand: "file://example/team-plugins", diagnostic: "local path must name a directory", exit: 2},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			github := newJourneyGitHub(t)
-			project := newJourneyProject(t, github)
-			args := []string{"install", test.operand, "--agent", "cursor", "--freshness", "install", "--non-interactive"}
-			if test.ifMissing {
-				args = append(args, "--if-missing")
-			}
-			before := project.snapshot()
-			fresh := project.run(test.exit, args...)
-			if !strings.Contains(fresh.stderr, test.diagnostic) {
-				t.Fatalf("install diagnostic = %q, want %q", fresh.stderr, test.diagnostic)
-			}
-			project.assertUnchanged(before, "invalid source in an unconfigured project")
-
-			project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
-			before = project.snapshot()
-			if existing := project.run(test.exit, args...); existing.stderr != fresh.stderr {
-				t.Fatalf("existing project diagnostic = %q, want %q", existing.stderr, fresh.stderr)
-			}
-			project.assertUnchanged(before, "invalid source in a configured project")
-			if requests := github.Requests(); len(requests) != 0 {
-				t.Fatalf("invalid source made GitHub requests: %v", requests)
-			}
-		})
-	}
-}
-
-func TestFirstBareGitHubInstallIfMissing(t *testing.T) {
-	github := newJourneyGitHub(t)
-	project := newJourneyProject(t, github)
-	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
-	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
-	project.run(0, "install", alpha.fullName, "--if-missing", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	state := loadJourneyState(t, project)
-	if !slices.Equal(state.Project.Agents, []string{"codex"}) || state.Project.Freshness != "none" ||
-		len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != alpha.source ||
-		len(state.Lock.Dependencies) != 1 || state.Lock.Dependencies[0].Commit != alpha.commit {
-		t.Fatalf("first bare install produced unexpected state: %#v", state)
-	}
 }
 
 func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {

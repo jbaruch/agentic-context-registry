@@ -29,7 +29,7 @@ func TestCLIGitHubOfflineRetry(t *testing.T) {
 
 	// Route the default acr executable through the composed CLI for recovery.
 	bin := t.TempDir()
-	reverify2Put(t, bin, "acr", "#!/bin/sh\nexec "+adapter.SingleQuote(os.Args[0])+" -test.run=^TestJourneyComposedSubprocessEntry$ -- \"$@\"\n", 0o755)
+	reverify2Put(t, bin, "acr", "#!/bin/sh\nexec "+adapter.SingleQuote(os.Args[0])+" -- \"$@\"\n", 0o755)
 	t.Setenv("ACR_BIN", "")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv(journeySubprocessEndpoint, github.Endpoint())
@@ -165,7 +165,12 @@ func journeyListSuccess(t *testing.T) int {
 	if !strings.Contains(strings.ToLower(emptyRun.stdout), "no dependencies") {
 		t.Fatalf("acr list on an empty project = %q", emptyRun.stdout)
 	}
-	return len(rows)
+	emptyJSON := empty.run(0, "list", "--json")
+	dependencies, ok := journeyResult(t, emptyJSON.stdout)["dependencies"].([]any)
+	if !ok || len(dependencies) != 0 || emptyJSON.stderr != "" {
+		t.Fatalf("list on an empty project: stdout=%q stderr=%q", emptyJSON.stdout, emptyJSON.stderr)
+	}
+	return len(rows) + 1
 }
 
 func journeyListRefusals(t *testing.T) int {
@@ -237,7 +242,14 @@ func journeyOutdatedSuccess(t *testing.T) int {
 	if strings.TrimSpace(pinnedRun.stdout) != "No dependencies track 'latest'; every declaration is pinned or vendored." {
 		t.Fatalf("acr outdated on an all-pinned project = %q", pinnedRun.stdout)
 	}
-	return len(rows) + 1
+	empty := newJourneyProject(t, github)
+	emptyBefore := empty.snapshot()
+	nothing := empty.run(0, "outdated")
+	if strings.TrimSpace(nothing.stdout) != "No dependencies declared; nothing to check." {
+		t.Fatalf("outdated on an empty project: %s", nothing.output())
+	}
+	empty.assertUnchanged(emptyBefore, "outdated on an empty project")
+	return len(rows) + 2
 }
 
 func journeyOutdatedRefusals(t *testing.T) int {

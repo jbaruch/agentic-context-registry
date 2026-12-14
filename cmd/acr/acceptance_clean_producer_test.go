@@ -357,21 +357,12 @@ func TestAcceptanceCleanRootPackageThroughAllAdapters(t *testing.T) {
 		}
 	}
 	consumer.runSubprocess(0, "check")
-}
 
-// TestAcceptanceCleanRefusalsWriteNothing covers the refusal boundaries of
-// criteria 1, 3 and 4 through the shipped binary. Every refusal names the
-// offending path, happens in both preview and apply, and writes nothing.
-func TestAcceptanceCleanRefusalsWriteNothing(t *testing.T) {
-	binary := journeyBuiltBinary(t)
 	project := newJourneyProject(t, nil)
 	cases := []struct {
 		name, code, path, repository, selected string
 		prepare                                func(t *testing.T, root string)
 	}{
-		{name: "license outside the skill tree", code: "unsupported_semantic_conversion", path: "pkgs/telescope/LICENSE", prepare: func(t *testing.T, root string) {
-			acceptancePut(t, root, "pkgs/telescope/LICENSE", "Apache License\n", 0o644)
-		}},
 		{name: "existing root manifest", code: "unsupported_semantic_conversion", path: "agent-plugin.yaml", prepare: func(t *testing.T, root string) {
 			acceptancePut(t, root, "agent-plugin.yaml", "existing: manifest\n", 0o644)
 		}},

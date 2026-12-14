@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshnessapp"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/setuptest"
 )
 
@@ -186,7 +188,7 @@ func (project *journeyProject) runOnPath(root string, want int, args ...string) 
 func (project *journeyProject) runSubprocess(want int, args ...string) journeyRun {
 	project.t.Helper()
 	full := append(append([]string(nil), args...), "--project", project.root)
-	command := exec.Command(os.Args[0], append([]string{"-test.run=^TestJourneyComposedSubprocessEntry$", "--"}, full...)...)
+	command := exec.Command(os.Args[0], append([]string{"--"}, full...)...)
 	command.Env = append(os.Environ(), journeySubprocessEndpoint+"="+project.github.Endpoint())
 	command.Stdin = strings.NewReader("")
 	var stdout, stderr bytes.Buffer
@@ -252,25 +254,6 @@ func (project *journeyProject) path(relative string) string {
 	return filepath.Join(project.root, filepath.FromSlash(relative))
 }
 
-// TestJourneyComposedSubprocessEntry is the composed-subprocess lane's entry
-// point rather than a test of its own. Without the fixture endpoint in the
-// environment it is inert, so an ordinary suite run never executes it.
-func TestJourneyComposedSubprocessEntry(t *testing.T) {
-	endpoint := os.Getenv(journeySubprocessEndpoint)
-	if endpoint == "" {
-		t.Skip("composed-subprocess entry point, driven by the journey harness")
-	}
-	args := os.Args[1:]
-	for index, argument := range os.Args {
-		if argument == "--" {
-			args = os.Args[index+1:]
-			break
-		}
-	}
-	client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: &journeyTransport{endpoint: endpoint}}))
-	os.Exit(runWith(client, os.Stdin, os.Stdout, os.Stderr, args))
-}
-
 var journeyBinaryOnce struct {
 	sync.Once
 	directory string
@@ -288,6 +271,26 @@ func TestMain(m *testing.M) {
 	restoreMachine, err := setuptest.IsolateMachine()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "isolate the test machine: %v\n", err)
+		os.Exit(1)
+	}
+	if endpoint := os.Getenv(journeySubprocessEndpoint); endpoint != "" && len(os.Args) > 1 && os.Args[1] == "--" {
+		client := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: &journeyTransport{endpoint: endpoint}}))
+		os.Exit(runWith(client, os.Stdin, os.Stdout, os.Stderr, os.Args[2:]))
+	}
+	if owner := os.Getenv("ACR_TEST_RECONCILE_OWNER"); owner != "" {
+		ledger := realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{
+			{Path: ".cursor/rules/journey.mdc", Ownership: realize.OwnershipGenerated},
+		}}
+		err := realize.ApplyFileTransactionWithGitExclusion(context.Background(), owner, ledger, func(realize.Ledger) ([]realize.FileTransactionEdit, error) {
+			return nil, nil
+		}, nil, realize.FileTransactionHooks{BeforeEdit: func(_ int, edit realize.FileTransactionEdit) error {
+			if edit.Path != gitExcludePath {
+				return fmt.Errorf("first edit is %q, want %q", edit.Path, gitExcludePath)
+			}
+			os.Exit(85)
+			return nil
+		}})
+		fmt.Fprintf(os.Stderr, "exclusion writer returned instead of crashing: %v\n", err)
 		os.Exit(1)
 	}
 	code := m.Run()

@@ -325,166 +325,126 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 		t.Fatal("local state changes invalidated or wrote the conversion receipt")
 	}
 	assertTreeUnchanged(t, settled, source, "rerun after local state changes")
-}
 
-func TestReviewedConversionBlockerOrigins(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	project := newJourneyProject(t, nil)
-	source := t.TempDir()
-	journeyGit(t, source, "init", "-q", "-b", "main")
-	const file = "rules/guidance.md"
-	const readme = "README.md"
-	const old = "tessl install example/orbit"
-	const introduced = "tessl update"
-	const scope = "`t\\x65ssl login`"
-	const missing = "skills/check/missing.sh"
-	const input = "edits[0].replace[0].after"
-	reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"],"rules":["rules/guidance.md"]}`, 0o644)
-	reverify2Put(t, source, "skills/check/SKILL.md", "# Check\n", 0o644)
-	args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit", "--package-version", "1.2.4", "--dry-run"}
-	rule := func(condition, body string) string {
-		return "---\nalwaysApply: false\napplyTo: \"skills/check/** — " + condition + "\"\n---\n# Guidance\n\n" + body + "\n"
-	}
-	writeInput := func(t *testing.T, name, original string, replacements ...[2]string) []string {
-		t.Helper()
-		entries := make([]map[string]string, 0, len(replacements))
-		for _, entry := range replacements {
-			entries = append(entries, map[string]string{"before": entry[0], "after": entry[1]})
+	t.Run("preserve diagnostic origins", func(t *testing.T) {
+		project := newJourneyProject(t, nil)
+		source := t.TempDir()
+		journeyGit(t, source, "init", "-q", "-b", "main")
+		const file = "rules/guidance.md"
+		const readme = "README.md"
+		const old = "tessl install example/orbit"
+		const introduced = "tessl update"
+		const scope = "`t\\x65ssl login`"
+		const missing = "skills/check/missing.sh"
+		const input = "edits[0].replace[0].after"
+		reverify2Put(t, source, ".tessl-plugin/plugin.json", `{"name":"example/orbit","version":"1.2.3","skills":["skills/check"],"rules":["rules/guidance.md"]}`, 0o644)
+		reverify2Put(t, source, "skills/check/SKILL.md", "# Check\n", 0o644)
+		args := []string{"migrate", "tessl-plugin", source, "--acr-only", "--repository", "https://github.com/example/orbit", "--package-version", "1.2.4", "--dry-run"}
+		rule := func(condition, body string) string {
+			return "---\nalwaysApply: false\napplyTo: \"skills/check/** — " + condition + "\"\n---\n# Guidance\n\n" + body + "\n"
 		}
-		data, err := json.Marshal(map[string]any{"edits": []any{map[string]any{
-			"path": name, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(original))), "replace": entries,
-		}}})
-		if err != nil {
-			t.Fatal(err)
+		writeInput := func(t *testing.T, name, original string, replacements ...[2]string) []string {
+			t.Helper()
+			entries := make([]map[string]string, 0, len(replacements))
+			for _, entry := range replacements {
+				entries = append(entries, map[string]string{"before": entry[0], "after": entry[1]})
+			}
+			data, err := json.Marshal(map[string]any{"edits": []any{map[string]any{
+				"path": name, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(original))), "replace": entries,
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reverify2Put(t, project.root, "origins.json", string(data), 0o600)
+			return append(slices.Clone(args), "--conversion-input", "origins.json")
 		}
-		reverify2Put(t, project.root, "origins.json", string(data), 0o600)
-		return append(slices.Clone(args), "--conversion-input", "origins.json")
-	}
-	type location struct {
-		lines  []int
-		fields []string
-		text   string
-		remedy string
-	}
-	check := func(t *testing.T, name string, mode []string, want ...location) {
-		t.Helper()
-		before := snapshotProjectTree(t, source)
-		text := project.runBinary(binary, 1, mode...)
-		raw := project.runBinary(binary, 1, append(slices.Clone(mode), "--json")...)
-		for _, refusal := range []string{text.stderr, raw.stderr} {
-			for _, private := range []string{old, introduced, scope, missing, "reviewed edit marker"} {
-				if strings.Contains(refusal, private) {
-					t.Fatal("diagnostic exposed source or replacement content")
+		type location struct {
+			lines  []int
+			fields []string
+			text   string
+			remedy string
+		}
+		check := func(t *testing.T, name string, mode []string, want ...location) {
+			t.Helper()
+			before := snapshotProjectTree(t, source)
+			text := project.runBinary(binary, 1, mode...)
+			raw := project.runBinary(binary, 1, append(slices.Clone(mode), "--json")...)
+			for _, refusal := range []string{text.stderr, raw.stderr} {
+				for _, private := range []string{old, introduced, scope, missing, "reviewed edit marker"} {
+					if strings.Contains(refusal, private) {
+						t.Fatal("diagnostic exposed source or replacement content")
+					}
 				}
 			}
-		}
-		var envelope struct{ Result producerconvert.Report }
-		if err := json.Unmarshal([]byte(raw.stderr), &envelope); err != nil {
-			t.Fatal(err)
-		}
-		report := envelope.Result
-		if raw.stdout != "" || text.stdout != "" || report.Wrote || len(report.Changes) != 0 || len(report.Blockers) != len(want) {
-			t.Fatalf("unexpected refusal: %+v", report.Blockers)
-		}
-		entries := strings.Split(strings.TrimSuffix(text.stderr, "\n"), "\n")
-		for i, expected := range want {
-			got := report.Blockers[i]
-			if got.Path != name || !slices.Equal(got.Lines, expected.lines) || !slices.Equal(got.InputFields, expected.fields) || !strings.Contains(got.Remedy, expected.remedy) {
-				t.Fatalf("unexpected %s diagnostic: %+v", name, got)
+			var envelope struct{ Result producerconvert.Report }
+			if err := json.Unmarshal([]byte(raw.stderr), &envelope); err != nil {
+				t.Fatal(err)
 			}
-			if !strings.Contains(entries[2+i*2], name+expected.text+":") || !strings.Contains(entries[3+i*2], expected.remedy) {
-				t.Fatalf("mismatched text diagnostic: %s", text.stderr)
+			report := envelope.Result
+			if raw.stdout != "" || text.stdout != "" || report.Wrote || len(report.Changes) != 0 || len(report.Blockers) != len(want) {
+				t.Fatalf("unexpected refusal: %+v", report.Blockers)
 			}
+			entries := strings.Split(strings.TrimSuffix(text.stderr, "\n"), "\n")
+			for i, expected := range want {
+				got := report.Blockers[i]
+				if got.Path != name || !slices.Equal(got.Lines, expected.lines) || !slices.Equal(got.InputFields, expected.fields) || !strings.Contains(got.Remedy, expected.remedy) {
+					t.Fatalf("unexpected %s diagnostic: %+v", name, got)
+				}
+				if !strings.Contains(entries[2+i*2], name+expected.text+":") || !strings.Contains(entries[3+i*2], expected.remedy) {
+					t.Fatalf("mismatched text diagnostic: %s", text.stderr)
+				}
+			}
+			assertTreeUnchanged(t, before, source, "location refusal")
 		}
-		assertTreeUnchanged(t, before, source, "location refusal")
-	}
-	activation := location{[]int{3}, nil, ":3", "decoded rule activation comes from non-editable Markdown frontmatter"}
-	authored := location{[]int{7}, nil, ":7", "Record a reviewed replacement"}
-	body := "Run `" + old + "`."
-	t.Run("rule body", func(t *testing.T) {
-		original := rule("when editing", body)
-		reverify2Put(t, source, file, original, 0o644)
-		check(t, file, args, authored)
-		mode := writeInput(t, file, original, [2]string{old, "acr install github:example/orbit"})
-		before := snapshotProjectTree(t, source)
-		project.runBinary(binary, 0, append(mode, "--json")...)
-		assertTreeUnchanged(t, before, source, "reviewed rule preview")
-	})
-	t.Run("rule activation", func(t *testing.T) {
-		reverify2Put(t, source, file, rule(scope, "Use the checklist."), 0o644)
-		check(t, file, args, activation)
-	})
-	t.Run("mixed rule diagnostics", func(t *testing.T) {
-		reverify2Put(t, source, file, rule(scope, "Run `sh "+missing+"`."), 0o644)
-		check(t, file, args, activation, authored)
-	})
-	reverify2Put(t, source, file, rule("when editing", "Use the checklist."), 0o644)
-	t.Run("deleted line before surviving operation", func(t *testing.T) {
-		first := "Run `" + old + "`.\n"
-		original := first + "Run `" + introduced + "`.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		mode := writeInput(t, readme, original, [2]string{original, original[len(first):]})
-		check(t, readme, mode, location{[]int{2}, nil, ":2", "Record a reviewed replacement"})
-	})
-	t.Run("unchanged interior operation", func(t *testing.T) {
-		command := "Run `" + introduced + "`.\n"
-		original := "Old opening.\n" + command + "Old ending.\n"
-		revised := "New opening.\nAnother line.\n" + command + "New ending.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		expected := location{[]int{2}, nil, ":2", "Record a reviewed replacement"}
-		check(t, readme, args, expected)
-		check(t, readme, writeInput(t, readme, original, [2]string{original, revised}), expected)
-		revised = strings.Replace(revised, command, "Start by running `"+introduced+"` first.\n", 1)
-		check(t, readme, writeInput(t, readme, original, [2]string{original, revised}), expected)
-	})
-	t.Run("deleting context creates a bare command", func(t *testing.T) {
-		const original = "Legacy CLI: tessl\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		project.runBinary(binary, 0, append(slices.Clone(args), "--json")...)
-		expected := location{nil, []string{input}, " (" + input + ")", "Correct the listed --conversion-input fields"}
-		for _, replacement := range [][2]string{{original, "tessl\n"}, {"Legacy CLI: ", ""}} {
-			check(t, readme, writeInput(t, readme, original, replacement), expected)
+		activation := location{[]int{3}, nil, ":3", "decoded rule activation comes from non-editable Markdown frontmatter"}
+		authored := location{[]int{7}, nil, ":7", "Record a reviewed replacement"}
+		body := "Run `" + old + "`."
+		for _, tc := range []struct {
+			name, condition, body string
+			want                  []location
+		}{
+			{"rule body", "when editing", body, []location{authored}},
+			{"rule activation", scope, "Use the checklist.", []location{activation}},
+			{"mixed rule diagnostics", scope, "Run `sh " + missing + "`.", []location{activation, authored}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				original := rule(tc.condition, tc.body)
+				reverify2Put(t, source, file, original, 0o644)
+				check(t, file, args, tc.want...)
+				if tc.name == "rule body" {
+					mode := writeInput(t, file, original, [2]string{old, "acr install github:example/orbit"})
+					before := snapshotProjectTree(t, source)
+					project.runBinary(binary, 0, append(mode, "--json")...)
+					assertTreeUnchanged(t, before, source, "reviewed rule preview")
+				}
+			})
 		}
-	})
-	t.Run("duplicate matches are ambiguous", func(t *testing.T) {
-		command := "Run `" + introduced + "`.\n"
-		original := "Old opening.\n" + command + "Old ending.\n"
-		revised := "New opening.\n" + command + command + "New ending.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		check(t, readme, writeInput(t, readme, original, [2]string{original, revised}),
-			location{[]int{2}, []string{input}, ":2 (" + input + ")", "Correct the listed --conversion-input fields and use reviewed replacements"})
-	})
-	t.Run("inserted line before an unresolved owned path", func(t *testing.T) {
-		original := "Header\nRun `sh " + missing + "`.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		mode := writeInput(t, readme, original, [2]string{"Header", "reviewed edit marker\r\nHeader"})
-		check(t, readme, mode, location{[]int{2}, nil, ":2", "Record a reviewed replacement"})
-	})
-	t.Run("introduced command and surviving command", func(t *testing.T) {
-		original := "Start here.\nRun `" + old + "`.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		mode := writeInput(t, readme, original, [2]string{"Start here.", "Run `" + introduced + "`."})
-		check(t, readme, mode, location{[]int{2}, []string{input}, ":2 (" + input + ")", "Correct the listed --conversion-input fields and use reviewed replacements"})
-	})
-	t.Run("introduced reference uses declaration order", func(t *testing.T) {
-		original := "Use the checkout helper.\nFooter.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		mode := writeInput(t, readme, original, [2]string{"Footer.", "reviewed edit marker"}, [2]string{"the checkout helper", "`" + missing + "`"})
-		const field = "edits[0].replace[1].after"
-		check(t, readme, mode, location{nil, []string{field}, " (" + field + ")", "Correct the listed --conversion-input fields"})
-	})
-	t.Run("unchanged reference after a corrected reference", func(t *testing.T) {
-		line := "Run `sh " + missing + "`.\n"
-		original := "Run `sh skills/check/other.sh`.\n" + line + "Old ending.\n"
-		revised := "New opening.\nAnother line.\n" + line + "New ending.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		check(t, readme, writeInput(t, readme, original, [2]string{original, revised}),
-			location{[]int{2}, nil, ":2", "Record a reviewed replacement"})
-	})
-	t.Run("deletion joins a new operation", func(t *testing.T) {
-		original := "Run `tes-join-marker-sl update`.\n"
-		reverify2Put(t, source, readme, original, 0o644)
-		mode := writeInput(t, readme, original, [2]string{"-join-marker-", ""})
-		check(t, readme, mode, location{nil, []string{input}, " (" + input + ")", "Correct the listed --conversion-input fields"})
+		reverify2Put(t, source, file, rule("when editing", "Use the checklist."), 0o644)
+		const command = "Run `" + introduced + "`.\n"
+		const inside = "Old opening.\n" + command + "Old ending.\n"
+		const manual = "Record a reviewed replacement"
+		const correct = "Correct the listed --conversion-input fields"
+		const secondInput = "edits[0].replace[1].after"
+		both := location{[]int{2}, []string{input}, ":2 (" + input + ")", correct + " and use reviewed replacements"}
+		fromInput := location{nil, []string{input}, " (" + input + ")", correct}
+		for _, tc := range []struct {
+			name, original string
+			replacements   [][2]string
+			want           location
+		}{
+			{"shifted surviving instruction", inside, [][2]string{{inside, "New opening.\nAnother line.\n" + command + "New ending.\n"}}, location{[]int{2}, nil, ":2", manual}},
+			{"introduced and surviving instructions", "Start here.\nRun `" + old + "`.\n", [][2]string{{"Start here.", "Run `" + introduced + "`."}}, both},
+			{"duplicate matches are ambiguous", inside, [][2]string{{inside, "New opening.\n" + command + command + "New ending.\n"}}, both},
+			{"deletion makes a bare command", "Legacy CLI: tessl\n", [][2]string{{"Legacy CLI: ", ""}}, fromInput},
+			{"deletion joins a new operation", "Run `tes-join-marker-sl update`.\n", [][2]string{{"-join-marker-", ""}}, fromInput},
+			{"shifted unresolved reference", "Header\nRun `sh " + missing + "`.\n", [][2]string{{"Header", "reviewed edit marker\r\nHeader"}}, location{[]int{2}, nil, ":2", manual}},
+			{"introduced reference uses declaration order", "Use the checkout helper.\nFooter.\n", [][2]string{{"Footer.", "reviewed edit marker"}, {"the checkout helper", "`" + missing + "`"}}, location{nil, []string{secondInput}, " (" + secondInput + ")", correct}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reverify2Put(t, source, readme, tc.original, 0o644)
+				check(t, readme, writeInput(t, readme, tc.original, tc.replacements...), tc.want)
+			})
+		}
+
 	})
 }

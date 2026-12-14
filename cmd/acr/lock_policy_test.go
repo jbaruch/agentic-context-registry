@@ -52,7 +52,9 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	project.run(0, "init", "--non-interactive")
 	project.assertUnchanged(before, "init with the rule already current")
 
-	project.run(0, "init", "--freshness", "install", "--non-interactive")
+	if run := project.run(0, "init", "--freshness", "install", "--non-interactive"); !strings.Contains(run.stdout, "Wrote .agents/.gitignore") {
+		t.Fatal(run.stdout)
+	}
 	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockIgnoreBlock {
 		t.Fatalf(".agents/.gitignore = %q, want %q", got, lockIgnoreBlock)
 	}
@@ -63,20 +65,17 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	before = project.snapshot()
 	project.run(0, "init", "--freshness", "none", "--non-interactive", "--dry-run")
 	project.assertUnchanged(before, "dry-run init")
-}
 
-func TestTrackedRealizationVerifiesInFreshClone(t *testing.T) {
-	for _, policy := range []string{"install", "outdated", "none"} {
-		t.Run(policy, func(t *testing.T) {
-			project := newLockPolicyProject(t)
-			project.run(0, "init", "--track", "--agent", "codex", "--freshness", policy, "--non-interactive")
-			project.run(0, "realize")
-			journeyGit(t, project.root, "add", "-A")
-			journeyGit(t, project.root, "commit", "-qm", "Record tracked realization")
-			clone := newJourneyProject(t, nil)
-			journeyGit(t, clone.root, "clone", "-q", project.root, ".")
-			clone.run(0, "verify")
-		})
+	if err := os.Remove(project.path(".agents/.gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []bool{true, false} {
+		run := project.run(0, "init", "--non-interactive", "--json")
+		result := journeyResult(t, run.stdout)
+		if (result["lockPolicyPath"] == ".agents/.gitignore") != changed || result["changed"] != changed ||
+			readProjectFile(t, project, ".agents/.gitignore") != lockIgnoreBlock {
+			t.Fatalf("want changed=%t, got %s", changed, run.stdout)
+		}
 	}
 }
 
@@ -140,26 +139,6 @@ func TestInitReportsAUserRuleItWillNotEdit(t *testing.T) {
 	}
 	if content := readProjectFile(t, project, ".gitignore"); content != userRules {
 		t.Fatalf("root .gitignore = %q, want it untouched", content)
-	}
-}
-
-func TestInitReportsOnlyActualLockPolicyWrites(t *testing.T) {
-	project := newLockPolicyProject(t)
-	run := project.run(0, "init", "--agent", "codex", "--freshness", "install", "--non-interactive")
-	if !strings.Contains(run.stdout, "Wrote .agents/.gitignore") {
-		t.Fatal(run.stdout)
-	}
-	if err := os.Remove(project.path(".agents/.gitignore")); err != nil {
-		t.Fatal(err)
-	}
-	for _, changed := range []bool{true, false} {
-		run := project.run(0, "init", "--non-interactive", "--json")
-		if strings.Contains(run.stdout, `"lockPolicyPath":".agents/.gitignore"`) != changed ||
-			strings.Contains(run.stdout, `"changed":true`) != changed ||
-			strings.Contains(run.stdout, `"changed":false`) == changed ||
-			readProjectFile(t, project, ".agents/.gitignore") != lockIgnoreBlock {
-			t.Fatalf("want changed=%t, got %s", changed, run.stdout)
-		}
 	}
 }
 

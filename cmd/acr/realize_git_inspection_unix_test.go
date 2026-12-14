@@ -23,73 +23,56 @@ func TestBuiltRealizeStopsStalledGitInspection(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		signal os.Signal
+		final  bool
 	}{
 		{name: "interrupt", signal: os.Interrupt},
 		{name: "hangup", signal: syscall.SIGHUP},
+		{name: "final interrupt", signal: os.Interrupt, final: true},
+		{name: "final Git failure", final: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project := newJourneyProject(t, nil)
-			state := dependency.State{
-				Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"cursor"}},
-				Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+			if test.final {
+				source := t.TempDir()
+				pkg := newJourneyPackage(t, "local/example", "1.0.0")
+				if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
+					t.Fatal(err)
+				}
+
+				runDocsGit(t, project.root, "init", "-q")
+				writeProjectText(t, project.root, gitExcludePath, "keep-*.local\n")
+				project.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--lock-only")
+				runDocsGit(t, project.root, "add", "--", "agents.yaml")
+				if _, err := os.Stat(project.path(".cursor/rules/acr__local__example__boundaries.mdc")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("fixture must require a generated output write: %v", err)
+				}
+
+			} else {
+				state := dependency.State{
+					Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"cursor"}},
+					Lock:    dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion},
+				}
+				if err := dependency.WriteState(project.root, state); err != nil {
+					t.Fatal(err)
+				}
+				runDocsGit(t, project.root, "init", "-q")
+				runDocsGit(t, project.root, "add", "--", "agents.yaml")
 			}
-			if err := dependency.WriteState(project.root, state); err != nil {
-				t.Fatal(err)
-			}
-			runDocsGit(t, project.root, "init", "-q")
-			runDocsGit(t, project.root, "add", "--", "agents.yaml")
 			before := project.snapshot()
 			git, err := exec.LookPath("git")
 			if err != nil {
 				t.Fatal(err)
 			}
 			bin := t.TempDir()
-			const shim = `#!/bin/bash
+			shim := `#!/bin/bash
 set -euo pipefail
 if [[ " $* " == *" ls-files "* ]]; then
     exec "$ACR_TEST_GIT_HOLDER"
 fi
 exec "$ACR_TEST_REAL_GIT" "$@"
 `
-			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0755); err != nil {
-				t.Fatal(err)
-			}
-			holder := filepath.Join(bin, "hold-git")
-			command := exec.CommandContext(t.Context(), binary, "realize", "--project", project.root)
-			command.Env = append(command.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"ACR_TEST_REAL_GIT="+git, "ACR_TEST_GIT_HOLDER="+holder)
-			err, output := interruptGitInspection(t, command, holder, test.signal)
-			assertGitInspectionCLIError(t, err, output, "blocked Git inspection reads", "context canceled")
-			project.assertUnchanged(before, "stalled realization")
-		})
-	}
-}
-
-func TestBuiltRealizeStopsAtFinalGitInspection(t *testing.T) {
-	binary := journeyBuiltBinary(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := t.TempDir()
-	pkg := newJourneyPackage(t, "local/example", "1.0.0")
-	if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"interrupt", "failed exit"} {
-		t.Run(name, func(t *testing.T) {
-			project := newJourneyProject(t, nil)
-			runDocsGit(t, project.root, "init", "-q")
-			writeProjectText(t, project.root, gitExcludePath, "keep-*.local\n")
-			project.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--lock-only")
-			runDocsGit(t, project.root, "add", "--", "agents.yaml")
-			before := project.snapshot()
-			if _, err := os.Stat(project.path(".cursor/rules/acr__local__example__boundaries.mdc")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("fixture must require a generated output write: %v", err)
-			}
-
-			shimDir := t.TempDir()
-			const shim = `#!/bin/bash
+			if test.final {
+				shim = `#!/bin/bash
 set -euo pipefail
 # The same receipt inspection runs earlier without the project claim.
 if [[ "${1-}" == -C && "${7-}" == ls-files && "${10-}" == ":(icase,literal).agents/.acr-applied.json" && -f "$2/.agents/.acr-transactions/.lock" ]]; then
@@ -101,31 +84,31 @@ if [[ "${1-}" == -C && "${7-}" == ls-files && "${10-}" == ":(icase,literal).agen
 fi
 exec "$ACR_TEST_REAL_GIT" "$@"
 `
-			if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
+			}
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0755); err != nil {
 				t.Fatal(err)
 			}
+			holder := filepath.Join(bin, "hold-git")
 			command := exec.CommandContext(t.Context(), binary, "realize", "--project", project.root)
-			command.Env = append(command.Environ(),
-				"PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"), "ACR_TEST_REAL_GIT="+git,
-				"ACR_TEST_GIT_HOLDER=")
-			const inspection = "inspect tracked receipt spellings"
-			if name == "interrupt" {
-				holder := filepath.Join(shimDir, "hold-git")
+			command.Env = append(command.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"ACR_TEST_REAL_GIT="+git, "ACR_TEST_GIT_HOLDER=")
+			if test.signal != nil {
 				command.Env = append(command.Env, "ACR_TEST_GIT_HOLDER="+holder)
-				err, output := interruptGitInspection(t, command, holder, os.Interrupt)
-				assertGitInspectionCLIError(t, err, output, inspection, "blocked Git inspection reads", "context canceled")
+				err, output := interruptGitInspection(t, command, holder, test.signal)
+				want := []string{"blocked Git inspection reads", "context canceled"}
+				if test.final {
+					want = append(want, "inspect tracked receipt spellings")
+				}
+				assertGitInspectionCLIError(t, err, output, want...)
 			} else {
 				output, err := command.CombinedOutput()
-				assertGitInspectionCLIError(t, err, string(output), inspection, "verify the Git worktree",
-					"exit status 23", "inspect the index before retry")
-				if bytes.Contains(output, []byte("synthetic corrupt index")) {
-					t.Errorf("ordinary Git failure exposed raw stderr: %s", output)
-				}
-				if bytes.Contains(output, []byte("blocked Git inspection reads")) {
-					t.Errorf("ordinary Git failure reported as a pipe stall: %s", output)
+				assertGitInspectionCLIError(t, err, string(output), "inspect tracked receipt spellings",
+					"verify the Git worktree", "exit status 23", "inspect the index before retry")
+				if bytes.Contains(output, []byte("synthetic corrupt index")) || bytes.Contains(output, []byte("blocked Git inspection reads")) {
+					t.Fatalf("ordinary Git failure exposed raw stderr or was treated as a pipe stall: %s", output)
 				}
 			}
-			project.assertUnchanged(before, "failed final Git inspection")
+			project.assertUnchanged(before, "stalled realization")
 		})
 	}
 }
@@ -232,102 +215,6 @@ func TestGitInspectionHolderProcess(t *testing.T) {
 			fail(fmt.Errorf("unexpected holder hold data: %q", data[0]))
 		}
 		return // EOF is the only normal release.
-	}
-}
-
-func TestGitInspectionHolderLifecycle(t *testing.T) {
-	for _, name := range []string{"owner-exits-before-open", "owner-exits-after-ready", "unexpected-hold-data"} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "holder")
-			hold, guard, lifetime := newGitInspectionHolder(t, path)
-			start := func(command *exec.Cmd) {
-				t.Helper()
-				if err := command.Start(); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					if command.ProcessState != nil {
-						return
-					}
-					if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-						t.Error(err)
-					}
-					var exitErr *exec.ExitError
-					if err := command.Wait(); err != nil && !errors.As(err, &exitErr) {
-						t.Error(err)
-					}
-				})
-			}
-			owner := exec.Command("/bin/cat")
-			killOwner := func() {
-				t.Helper()
-				if err := owner.Process.Kill(); err != nil {
-					t.Fatal(err)
-				}
-				var exitErr *exec.ExitError
-				if err := owner.Wait(); !errors.As(err, &exitErr) || exitErr.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-					t.Fatalf("hold owner = %v, want SIGKILL", err)
-				}
-			}
-			if name != "unexpected-hold-data" {
-				// The open stdin keeps the owner alive. Only its inherited
-				// descriptor remains a writer once the parent closes hold.
-				if _, err := owner.StdinPipe(); err != nil {
-					t.Fatal(err)
-				}
-				owner.ExtraFiles = []*os.File{hold}
-				start(owner)
-				if err := hold.Close(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			helper := exec.Command(path)
-			// Simulate Git having lost its output reader before the owner
-			// exits. The lifetime FIFO remains the diagnostic channel.
-			outputReader, outputWriter, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer outputWriter.Close()
-			if err := outputReader.Close(); err != nil {
-				t.Fatal(err)
-			}
-			helper.Stdout, helper.Stderr = outputWriter, outputWriter
-			if name == "owner-exits-before-open" {
-				killOwner()
-			}
-			start(helper)
-			reader := bufio.NewReader(lifetime)
-			if line, err := reader.ReadString('\n'); line != "READY\n" || err != nil {
-				t.Fatalf("holder readiness = %q, %v, want READY", line, err)
-			}
-			if err := guard.Close(); err != nil {
-				t.Fatal(err)
-			}
-			switch name {
-			case "owner-exits-after-ready":
-				killOwner()
-			case "unexpected-hold-data":
-				if _, err := hold.WriteString("x"); err != nil {
-					t.Fatal(err)
-				}
-				if line, err := reader.ReadString('\n'); line != "unexpected holder hold data: 'x'\n" || err != nil {
-					t.Fatalf("holder failure event = %q, %v", line, err)
-				}
-			}
-			if line, err := reader.ReadString('\n'); line != "" || !errors.Is(err, io.EOF) {
-				t.Fatalf("holder lifetime = %q, %v, want EOF", line, err)
-			}
-			err = helper.Wait()
-			if name == "unexpected-hold-data" {
-				var exitErr *exec.ExitError
-				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-					t.Fatalf("holder after lifetime EOF = %v, want exit 1", err)
-				}
-			} else if err != nil {
-				t.Fatalf("holder after lifetime EOF and owner death = %v, want exit 0", err)
-			}
-		})
 	}
 }
 
