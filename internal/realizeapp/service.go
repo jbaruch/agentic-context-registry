@@ -1037,8 +1037,10 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 		}
 	}
 	visible.Skills = len(skills) != 0
+	var retainedSharedSkills bool
 	for _, ledger := range retained {
 		for _, target := range ledger.Targets {
+			retainedSharedSkills = retainedSharedSkills || target.Owner == realize.OwnerCoordinator
 			if target.Path == copilot.HooksConfig && claudeWritesHooks {
 				for _, entry := range target.Entries {
 					if entry.Adapter == "copilot" && entry.ArtifactKind == realize.ArtifactStructuredEntry {
@@ -1052,8 +1054,8 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 		return fmt.Errorf("%w. Copilot loads %s. Keep only one of claude-code and sharedSkills beside copilot", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.CopilotSkillTrees(), " and "))
 	}
 	// The coordinator refreshes shared skills only when all configured agents
-	// are selected. A retained skill entry cannot prove its support files are current.
-	if visible.Skills && visible.SharedSkills && !ownsShared {
+	// are selected, including when the last shared skill needs to be removed.
+	if !ownsShared && (retainedSharedSkills || visible.Skills && visible.SharedSkills) {
 		return refuseWithoutHostAgents(selected, configured, "copilot", "Copilot", configured)
 	}
 	return nil

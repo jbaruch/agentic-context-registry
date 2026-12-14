@@ -456,6 +456,52 @@ func TestCopilotSubsetRequiresSharedSkillRefresh(t *testing.T) {
 	}
 }
 
+func TestCopilotSubsetRequiresProducerAfterFinalSkillRemoval(t *testing.T) {
+	for _, test := range []struct {
+		producer string
+		shared   bool
+		tree     string
+	}{
+		{"cursor", true, ".agents/skills"},
+		{"claude-code", false, ".claude/skills"},
+	} {
+		t.Run(test.producer, func(t *testing.T) {
+			root, app := grokSkillFixture(t, []string{"copilot", test.producer}, test.shared)
+			skill := test.tree + "/acr__example__all-agents__guide/SKILL.md"
+			realizeGrokSubset(t, app, root)
+			before := string(readProjectFile(t, root, skill))
+
+			state, err := dependency.LoadState(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			upgraded := &state.Lock.Dependencies[0]
+			upgraded.ReleaseID++
+			upgraded.Tag, upgraded.PackageVersion = "v1.1.0", "1.1.0"
+			upgraded.Commit = strings.Repeat("b", 40)
+			upgraded.ContentHash = "sha256:" + strings.Repeat("1", 64)
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			loader := app.service.loader.(fixtureLoader)
+			loader.manifest.Artifacts.Skills = nil
+			writeFixture(t, filepath.Join(loader.root, "rules", "guidance.md"), []byte("# Guidance\n"), 0o644)
+			app.service.loader = loader
+
+			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "copilot")
+			if code != cli.ExitUsage || !strings.Contains(stderr, "--agent copilot also needs "+test.producer) {
+				t.Fatalf("Copilot-only realization exit %d, want usage naming %s: %s", code, test.producer, stderr)
+			}
+			if got := string(readProjectFile(t, root, skill)); got != before {
+				t.Fatalf("refused realization changed the retained skill to %q", got)
+			}
+
+			realizeGrokSubset(t, app, root, "--agent", "copilot", "--agent", test.producer)
+			assertCopilotAbsent(t, root, skill)
+		})
+	}
+}
+
 func TestCopilotSkillOnlyIgnoresInstructionSymlink(t *testing.T) {
 	root, app := copilotRetainedFixture(t, false, true)
 	writeFixture(t, filepath.Join(root, ".github", "notes.md"), []byte("Existing notes.\n"), 0o644)
