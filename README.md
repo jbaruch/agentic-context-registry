@@ -200,7 +200,7 @@ What lands on disk:
 Making a package:
 
 - [Author a plugin from an existing repository](docs/plugin-authoring.md): start here.
-- [Package manifest](docs/package-manifest.md): the `agent-plugin.yaml` format, with its [JSON Schema](schemas/agent-plugin.schema.json).
+- [Package manifest](docs/package-manifest.md): the `agent-plugin.yaml` format, with its [JSON Schema](schemas/agent-plugin.schema.json), and support for the [Agent Plugins specification](docs/package-manifest.md#agent-plugins-specification).
 - A [minimal](examples/minimal/agent-plugin.yaml) and a [complete](examples/complete/agent-plugin.yaml) example manifest.
 - [Publishing packages](docs/publishing.md): release assets and the reusable GitHub Actions workflow.
 
