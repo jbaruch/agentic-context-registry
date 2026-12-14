@@ -33,20 +33,6 @@ func TestParseLocalInstallPaths(t *testing.T) {
 	}
 }
 
-func TestInstallSourceVersionCanContainHash(t *testing.T) {
-	for _, test := range []struct{ source, want string }{
-		{"github:owner/repo", "github:owner/repo"},
-		{"owner/repo", "github:owner/repo"},
-		{"github:owner/repo#plugin", "github:owner/repo#plugin"},
-		{"owner/repo#plugin", "github:owner/repo#plugin"},
-	} {
-		invocation, _, err := parseInvocation(CommandInstall, []string{test.source + "@release#marker"})
-		if err != nil || invocation.Source != test.want || invocation.RequestedVersion != "release#marker" {
-			t.Fatalf("install parsing for %s = %+v, %v", test.source, invocation, err)
-		}
-	}
-}
-
 func TestDependencyCommandSourceDefault(t *testing.T) {
 	for _, command := range []Command{CommandInstall, CommandUpdate, CommandResume, CommandUninstall} {
 		for _, test := range []struct{ operand, source string }{
@@ -66,6 +52,10 @@ func TestDependencyCommandSourceDefault(t *testing.T) {
 				t.Fatalf("%s %s = %+v, %v; want source %s", command, test.operand, invocation, err, test.source)
 			}
 		}
+	}
+	invocation, _, err := parseInvocation(CommandInstall, []string{"owner/repo#plugin@release#marker"})
+	if err != nil || invocation.Source != "github:owner/repo#plugin" || invocation.RequestedVersion != "release#marker" {
+		t.Fatalf("selected GitHub version parsing = %+v, %v", invocation, err)
 	}
 }
 

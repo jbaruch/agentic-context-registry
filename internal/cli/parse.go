@@ -422,90 +422,21 @@ func (leaf Leaf) Args() []string {
 	return []string{leaf.Command, leaf.Subcommand}
 }
 
-// CommandSurface is the parser's dispatch registry expressed as data: every
-// command commandFor accepts, the subcommands each one requires, the display
-// order, and the meta commands the runner answers before the registry.
-//
-// Surface returns the shipped one and LeavesOf expands any surface, so a test
-// can register a command the way a future change would and watch the inventory
-// that results. Enumerating the registry rather than the display order is what
-// keeps a command from being dispatchable and invisible at the same time.
-type CommandSurface struct {
-	// Subcommands maps every dispatchable command to the subcommands it
-	// accepts. An empty list means the command is its own leaf.
-	Subcommands map[string][]string
-	// Order lists commands in display order. A dispatchable command missing
-	// from Order is still a leaf, sorted after the ordered ones.
-	Order []string
-	// Meta lists the commands the runner answers before the registry.
-	Meta []string
-}
-
-// Surface returns the shipped dispatch registry as data. The maps and slices
-// are copies, so a caller can mutate the result without touching the parser.
-func Surface() CommandSurface {
-	surface := CommandSurface{
-		Subcommands: make(map[string][]string, len(commandSpecs)),
-		Order:       make([]string, 0, len(commandSpecs)),
-		Meta:        make([]string, 0, len(metaCommandOrder)),
-	}
-	for command, spec := range commandSpecs {
-		surface.Subcommands[string(command)] = append([]string(nil), spec.subcommands...)
-	}
+// Leaves returns every executable leaf of the shipped command surface.
+func Leaves() []Leaf {
+	leaves := make([]Leaf, 0, len(commandSpecs)+len(metaCommandOrder))
 	for _, command := range dispatchableCommands() {
-		surface.Order = append(surface.Order, string(command))
-	}
-	for _, meta := range metaCommandOrder {
-		surface.Meta = append(surface.Meta, meta.name)
-	}
-	return surface
-}
-
-// LeavesOf expands one surface into its executable leaves: every dispatchable
-// command, expanded by the subcommands it accepts, followed by the meta
-// commands. A command the surface dispatches but never orders still becomes a
-// leaf, which is the case that used to escape the inventory entirely.
-func LeavesOf(surface CommandSurface) []Leaf {
-	leaves := make([]Leaf, 0, len(surface.Subcommands)+len(surface.Meta))
-	ordered := make(map[string]bool, len(surface.Order))
-	for _, command := range surface.Order {
-		subcommands, dispatchable := surface.Subcommands[command]
-		if !dispatchable || ordered[command] {
+		subcommands := commandSpecs[command].subcommands
+		if len(subcommands) == 0 {
+			leaves = append(leaves, Leaf{Command: string(command)})
 			continue
 		}
-		ordered[command] = true
-		leaves = append(leaves, expandLeaf(command, subcommands)...)
-	}
-	unordered := make([]string, 0, len(surface.Subcommands))
-	for command := range surface.Subcommands {
-		if !ordered[command] {
-			unordered = append(unordered, command)
+		for _, subcommand := range subcommands {
+			leaves = append(leaves, Leaf{Command: string(command), Subcommand: subcommand})
 		}
 	}
-	sort.Strings(unordered)
-	for _, command := range unordered {
-		leaves = append(leaves, expandLeaf(command, surface.Subcommands[command])...)
-	}
-	for _, meta := range surface.Meta {
-		leaves = append(leaves, Leaf{Command: meta})
-	}
-	return leaves
-}
-
-// Leaves returns every executable leaf of the shipped command surface. It is
-// the same data the parser dispatches on and help renders, so a command that
-// cannot be reached from this list cannot be reached from a shell either.
-func Leaves() []Leaf {
-	return LeavesOf(Surface())
-}
-
-func expandLeaf(command string, subcommands []string) []Leaf {
-	if len(subcommands) == 0 {
-		return []Leaf{{Command: command}}
-	}
-	leaves := make([]Leaf, 0, len(subcommands))
-	for _, subcommand := range subcommands {
-		leaves = append(leaves, Leaf{Command: command, Subcommand: subcommand})
+	for _, meta := range metaCommandOrder {
+		leaves = append(leaves, Leaf{Command: meta.name})
 	}
 	return leaves
 }

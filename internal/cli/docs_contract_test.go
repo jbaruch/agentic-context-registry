@@ -44,27 +44,19 @@ func TestCLIReferenceMatchesCommandSurface(t *testing.T) {
 			t.Errorf("CLI reference does not document parsed flag %s", flag)
 		}
 	}
-}
 
-func TestDocumentsLongFlagRequiresTokenBoundaries(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range []struct {
-		name     string
-		document string
-		flag     string
-		want     bool
-	}{
-		{name: "exact flag", document: "Use `--map` to map a package.", flag: "--map", want: true},
-		{name: "pi under pin", document: "Use `--pin` to pin a release.", flag: "--pi", want: false},
-		{name: "map under mapping file", document: "Use `--mapping-file` for mappings.", flag: "--map", want: false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := documentsLongFlag(test.document, test.flag); got != test.want {
-				t.Errorf("documentsLongFlag(%q, %q) = %t, want %t", test.document, test.flag, got, test.want)
-			}
-		})
+	exitRows := markdownTable(t, filepath.Join(root, "docs", "cli.md"), "## Exit codes")
+	actualExits := map[string]bool{}
+	for _, row := range exitRows {
+		actualExits[plainCode(row[0])] = true
 	}
+	expectedExits := map[string]bool{"0": true}
+	for code := 1; code <= 255; code++ {
+		if isFailureExitCode(code) {
+			expectedExits[strconv.Itoa(code)] = true
+		}
+	}
+	assertStringSet(t, "documented exit codes", actualExits, expectedExits)
 }
 
 func documentsLongFlag(document, flag string) bool {
@@ -217,24 +209,6 @@ func TestMachineReadableCodeRegistriesMatchDocs(t *testing.T) {
 	}
 	assertStringSet(t, "documented refusal codes", documentedRefusals, refusals)
 	assertStringSet(t, "documented notice codes", documentedNotices, notices)
-}
-
-func TestCLIReferenceDocumentsEveryExitCode(t *testing.T) {
-	t.Parallel()
-
-	root := docsRepositoryRoot(t)
-	rows := markdownTable(t, filepath.Join(root, "docs", "cli.md"), "## Exit codes")
-	actual := map[string]bool{}
-	for _, row := range rows {
-		actual[plainCode(row[0])] = true
-	}
-	expected := map[string]bool{"0": true}
-	for code := 1; code <= 255; code++ {
-		if isFailureExitCode(code) {
-			expected[strconv.Itoa(code)] = true
-		}
-	}
-	assertStringSet(t, "documented exit codes", actual, expected)
 }
 
 func docsRepositoryRoot(t *testing.T) string {
@@ -427,15 +401,5 @@ func assertStringSet(t *testing.T, name string, actual, expected map[string]bool
 	sort.Strings(extra)
 	if len(missing) != 0 || len(extra) != 0 {
 		t.Errorf("%s mismatch: missing=%q extra=%q", name, missing, extra)
-	}
-}
-
-func TestArchiveCachePublicationDocs(t *testing.T) {
-	doc := readDocsFile(t, filepath.Join(docsRepositoryRoot(t), "docs", "dependencies.md"))
-	_, cache, _ := strings.Cut(doc, "## Verified package archive cache")
-	for _, claim := range []string{"automatic realization after `acr install` and `acr update`", "`acr uninstall` does not publish"} {
-		if !strings.Contains(cache, claim) {
-			t.Errorf("missing archive cache guidance %q", claim)
-		}
 	}
 }

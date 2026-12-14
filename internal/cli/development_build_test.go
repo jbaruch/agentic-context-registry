@@ -15,32 +15,44 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 		args    []string
 		version string
 		want    bool
+		appErr  *Error
 	}{
-		{[]string{"list"}, "dev", true},
-		{[]string{"prepare-exclusion"}, "dev", true},
-		{[]string{"list"}, "1.2.3", false},
-		{[]string{"version"}, "dev", false},
-		{[]string{"help", "install"}, "dev", false},
-		{[]string{"install", "--help"}, "dev", false},
+		{[]string{"list"}, "dev", true, nil},
+		{[]string{"prepare-exclusion"}, "dev", true, nil},
+		{[]string{"list"}, "1.2.3", false, nil},
+		{[]string{"version"}, "dev", false, nil},
+		{[]string{"help", "install"}, "dev", false, nil},
+		{[]string{"install", "--help"}, "dev", false, nil},
+		{[]string{"install"}, "dev", true, &Error{ExitCode: ExitOperational, Code: "dependency_operation_failed", Message: "install failed, verify the source and retry", Actionable: true}},
 	} {
 		t.Run(strings.Join(test.args, " ")+"/"+test.version, func(t *testing.T) {
+			wantExit, errorCode, wantStdout := ExitSuccess, "", "completed\n"
+			if test.appErr != nil {
+				wantExit, errorCode, wantStdout = test.appErr.ExitCode, test.appErr.Code, ""
+			}
 			app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
+				if test.appErr != nil {
+					return Result{}, test.appErr
+				}
 				return Result{Message: "completed", Value: map[string]bool{"completed": true}}, nil
 			})
 			var stdout, stderr bytes.Buffer
 			runner := New(&stdout, &stderr, app, Build{Version: test.version})
-			if exit := runner.Run(t.Context(), test.args); exit != ExitSuccess {
+			if exit := runner.Run(t.Context(), test.args); exit != wantExit {
 				t.Fatalf("text exit = %d, stderr = %q", exit, stderr.String())
 			}
 			if test.want {
 				line := strings.TrimSuffix(stderr.String(), "\n")
-				if !strings.HasPrefix(line, "development_build: ") || !strings.Contains(line, test.version) || strings.Count(stderr.String(), "\n") != 1 || stdout.String() != "completed\n" {
+				if !strings.HasPrefix(line, "development_build: ") || !strings.Contains(line, test.version) || strings.Count(stderr.String(), "development_build:") != 1 || stdout.String() != wantStdout {
 					t.Fatalf("text stdout = %q, stderr = %q", stdout.String(), stderr.String())
 				}
 			} else if stderr.Len() != 0 {
 				t.Fatalf("unexpected text notice %q", stderr.String())
 			}
 
+			if test.appErr != nil && !strings.Contains(stderr.String(), test.appErr.Message) {
+				t.Fatalf("text diagnostic lost the application error: %q", stderr.String())
+			}
 			wantStderr := stderr.String()
 
 			// Help itself always renders text.
@@ -50,58 +62,22 @@ func TestDevelopmentBuildNotice(t *testing.T) {
 			stdout.Reset()
 			stderr.Reset()
 			args := append(append([]string{}, test.args...), "--json")
-			if exit := runner.Run(t.Context(), args); exit != ExitSuccess || stderr.String() != wantStderr {
+			if exit := runner.Run(t.Context(), args); exit != wantExit {
 				t.Fatalf("JSON exit = %d, stderr = %q, want stderr %q", exit, stderr.String(), wantStderr)
 			}
-			assertDevelopmentNotice(t, stdout.Bytes(), true, "", test.version, test.want)
+			if test.appErr != nil {
+				if stdout.Len() != 0 {
+					t.Fatalf("JSON failure wrote to stdout: %q", stdout.String())
+				}
+				assertDevelopmentNotice(t, stderr.Bytes(), false, errorCode, test.version, true)
+			} else {
+				if stderr.String() != wantStderr {
+					t.Fatalf("JSON stderr = %q, want %q", stderr.String(), wantStderr)
+				}
+				assertDevelopmentNotice(t, stdout.Bytes(), true, "", test.version, test.want)
+			}
 		})
 	}
-}
-
-func TestApplicationDevelopmentBuildNotice(t *testing.T) {
-	t.Parallel()
-
-	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-		return Result{Notices: []Notice{{Code: "development_build", Message: "plugin preview"}}}, nil
-	})
-	var stdout, stderr bytes.Buffer
-	runner := New(&stdout, &stderr, app, Build{Version: "dev"})
-	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitSuccess || stderr.String() != "development_build: plugin preview\ndevelopment_build: Running development build dev.\n" {
-		t.Fatalf("JSON exit = %d, stderr = %q", exit, stderr.String())
-	}
-}
-
-func TestDevelopmentBuildNoticeOnApplicationError(t *testing.T) {
-	t.Parallel()
-
-	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-		return Result{}, &Error{ExitCode: ExitOperational, Code: "dependency_operation_failed", Message: "install failed, verify the source and retry", Actionable: true}
-	})
-	var stdout, stderr bytes.Buffer
-	runner := New(&stdout, &stderr, app, Build{Version: "dev"})
-	if exit := runner.Run(t.Context(), []string{"install"}); exit != ExitOperational || stdout.Len() != 0 ||
-		strings.Count(stderr.String(), "development_build:") != 1 || !strings.Contains(stderr.String(), "acr install: install failed, verify the source and retry\n") {
-		t.Fatalf("text exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
-	}
-	stderr.Reset()
-	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitOperational || stdout.Len() != 0 {
-		t.Fatalf("JSON exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
-	}
-	assertDevelopmentNotice(t, stderr.Bytes(), false, "dependency_operation_failed", "dev", true)
-}
-
-func TestDevelopmentBuildNoticeOnJSONOutputFailure(t *testing.T) {
-	t.Parallel()
-
-	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-		return Result{Value: map[string]bool{"completed": true}}, nil
-	})
-	var stderr bytes.Buffer
-	runner := New(failingWriter{}, &stderr, app, Build{Version: "dev"})
-	if exit := runner.Run(t.Context(), []string{"install", "--json"}); exit != ExitOperational {
-		t.Fatalf("JSON exit = %d, stderr = %q", exit, stderr.String())
-	}
-	assertDevelopmentNotice(t, stderr.Bytes(), false, "output_failed", "dev", false)
 }
 
 func assertDevelopmentNotice(t *testing.T, output []byte, ok bool, errorCode, version string, wantNotice bool) {

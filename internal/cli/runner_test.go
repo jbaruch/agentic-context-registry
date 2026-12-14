@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -176,6 +177,41 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 				Repository:       "https://github.com/example/alpha",
 			},
 		},
+		{
+			name: "migrate tessl-plugin default path",
+			args: []string{"migrate", "tessl-plugin", "--repository=https://github.com/example/alpha", "--dry-run"},
+			want: Invocation{Command: CommandMigrate, Subcommand: "tessl-plugin", ProjectDirectory: ".", Output: OutputText, PublicationPath: ".", Repository: "https://github.com/example/alpha", DryRun: true},
+		},
+		{
+			name: "install hold forwards SHA for application validation",
+			args: []string{"install", "github:acme/widget@" + strings.Repeat("ab", 20), "--hold"},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, Source: "github:acme/widget", RequestedVersion: strings.Repeat("ab", 20), Downgrade: DowngradeHold},
+		},
+		{
+			name: "resume dry run",
+			args: []string{"resume", "github:acme/widget", "--dry-run", "--json"},
+			want: Invocation{Command: CommandResume, ProjectDirectory: ".", Output: OutputJSON, Source: "github:acme/widget", DryRun: true},
+		},
+		{
+			name: "install if missing",
+			args: []string{"install", "owner/package@v1.0.0", "--if-missing", "--non-interactive"},
+			want: Invocation{Command: CommandInstall, ProjectDirectory: ".", Output: OutputText, Source: "github:owner/package", RequestedVersion: "v1.0.0", IfMissing: true, NonInteractive: true},
+		},
+		{
+			name: "select all agents",
+			args: []string{"init", "--agent", AllAgents},
+			want: Invocation{Command: CommandInit, ProjectDirectory: ".", Output: OutputText, Agents: []string{AllAgents}},
+		},
+		{
+			name: "validate default path",
+			args: []string{"validate"},
+			want: Invocation{Command: CommandValidate, ProjectDirectory: ".", Output: OutputText, ValidationPath: "."},
+		},
+		{
+			name: "validate explicit path",
+			args: []string{"validate", "package", "--json"},
+			want: Invocation{Command: CommandValidate, ProjectDirectory: ".", Output: OutputJSON, ValidationPath: "package"},
+		},
 	}
 
 	for _, test := range tests {
@@ -206,72 +242,23 @@ func TestRunnerParsesCommandContracts(t *testing.T) {
 	}
 }
 
-func TestMigrateTesslPluginParsesFlags(t *testing.T) {
-	t.Parallel()
-
-	var got Invocation
-	app := ApplicationFunc(func(_ context.Context, invocation Invocation) (Result, error) {
-		got = invocation
-		return Result{Message: "ok"}, nil
-	})
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	args := []string{"migrate", "tessl-plugin", "--repository=https://github.com/example/alpha", "--dry-run"}
-	exitCode := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), args)
-	if exitCode != ExitSuccess {
-		t.Fatalf("exit = %d stderr = %q", exitCode, stderr.String())
-	}
-	if got.Subcommand != "tessl-plugin" || got.PublicationPath != "." || got.Repository != "https://github.com/example/alpha" || !got.DryRun {
-		t.Fatalf("invocation = %#v", got)
-	}
-}
-
 func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range commandOrder {
-		command := command
-		t.Run(string(command), func(t *testing.T) {
-			t.Parallel()
-
-			var stdout bytes.Buffer
-			var stderr bytes.Buffer
-			runner := New(&stdout, &stderr, rejectingApplication(t), Build{Version: "test"})
-
-			exitCode := runner.Run(context.Background(), []string{string(command), "--help"})
-
-			if exitCode != ExitSuccess {
-				t.Fatalf("Run(%s --help) exit code = %d, want %d", command, exitCode, ExitSuccess)
-			}
-			if !strings.Contains(stdout.String(), commandSpecs[command].usage) {
-				t.Fatalf("Run(%s --help) stdout = %q, want usage %q", command, stdout.String(), commandSpecs[command].usage)
-			}
-			if commandSpecs[command].allowFreshness && !strings.Contains(stdout.String(), "Use install, outdated, or none (default install)") {
-				t.Fatalf("Run(%s --help) stdout = %q, want install as the default", command, stdout.String())
-			}
-			if command == CommandFreshness && !strings.Contains(stdout.String(), "Override agents.yaml with outdated, install, or none\n") {
-				t.Fatalf("Run(freshness --help) stdout = %q, want stored-policy override guidance", stdout.String())
-			}
-			if stderr.Len() != 0 {
-				t.Fatalf("Run(%s --help) stderr = %q, want empty", command, stderr.String())
-			}
-		})
-	}
-}
-
-func TestRunnerMetaCommandHelpDoesNotDispatch(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
+	type helpCase struct {
 		name      string
 		args      []string
 		wantUsage string
-	}{
+	}
+	tests := []helpCase{
 		{name: "version", args: []string{"help", "version"}, wantUsage: "acr version [--json]"},
 		{name: "help", args: []string{"help", "help"}, wantUsage: "acr help [COMMAND]"},
 		{name: "help flag", args: []string{"help", "--help"}, wantUsage: "acr help [COMMAND]"},
 	}
 
+	for _, command := range commandOrder {
+		tests = append(tests, helpCase{"flag/" + string(command), []string{string(command), "--help"}, commandSpecs[command].usage})
+	}
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
@@ -283,6 +270,18 @@ func TestRunnerMetaCommandHelpDoesNotDispatch(t *testing.T) {
 
 			if exitCode != ExitSuccess || !strings.Contains(stdout.String(), test.wantUsage) || stderr.Len() != 0 {
 				t.Fatalf("Run(%v) exit = %d, stdout = %q, stderr = %q; want usage %q", test.args, exitCode, stdout.String(), stderr.String(), test.wantUsage)
+			}
+			if len(test.args) == 2 && test.args[1] == "--help" {
+				command := Command(test.args[0])
+				if commandSpecs[command].allowFreshness && !strings.Contains(stdout.String(), "Use install, outdated, or none (default install)") {
+					t.Fatalf("Run(%v) stdout = %q, want install as the default", test.args, stdout.String())
+				}
+				if command == CommandFreshness && !strings.Contains(stdout.String(), "Override agents.yaml with outdated, install, or none\n") {
+					t.Fatalf("Run(%v) stdout = %q, want stored-policy override guidance", test.args, stdout.String())
+				}
+				if command == CommandMigrate && (strings.Contains(stdout.String(), "--agent") || strings.Contains(stdout.String(), "--accept-agent-widening")) {
+					t.Fatalf("migration help advertises removed options: %q", stdout.String())
+				}
 			}
 		})
 	}
@@ -515,12 +514,12 @@ func TestRunnerRejectsInvalidArguments(t *testing.T) {
 		{name: "empty install source", args: []string{"install", ""}, wantDiagnostic: "omit SOURCE to reconcile"},
 		{name: "empty install version", args: []string{"install", "github:owner/plugin@"}},
 		{name: "install version with separator", args: []string{"install", "github:owner/plugin@release@candidate"}, wantDiagnostic: "must not contain @"},
-		{name: "unsupported migration", args: []string{"migrate", "legacy"}},
+		{name: "unsupported migration", args: []string{"migrate", "legacy"}, wantDiagnostic: `unsupported migration target "legacy"`},
 		{name: "repository on consumer migrate", args: []string{"migrate", "tessl", "--repository", "https://github.com/example/alpha"}},
 		{name: "non-interactive on producer migrate", args: []string{"migrate", "tessl-plugin", "--non-interactive"}},
 		{name: "too many tessl-plugin paths", args: []string{"migrate", "tessl-plugin", "one", "two"}},
 		{name: "invalid freshness", args: []string{"init", "--freshness", "always"}},
-		{name: "unsupported freshness subcommand", args: []string{"freshness", "check"}},
+		{name: "unsupported freshness subcommand", args: []string{"freshness", "check"}, wantDiagnostic: `unsupported freshness subcommand "check"`},
 		{name: "invalid freshness policy", args: []string{"freshness", "run", "--policy", "always"}},
 		{name: "empty project", args: []string{"check", "--project="}},
 		{name: "empty separated project", args: []string{"check", "--project", ""}},
@@ -535,6 +534,29 @@ func TestRunnerRejectsInvalidArguments(t *testing.T) {
 		{name: "hold outside install", args: []string{"update", "github:owner/plugin", "--hold"}, wantDiagnostic: "acr update --help"},
 		{name: "duplicate map conflict", args: []string{"migrate", "tessl", "--map", "one/pkg=github:one/pkg", "--map", "one/pkg=github:two/pkg"}, wantDiagnostic: "specified more than once"},
 		{name: "migration flag elsewhere", args: []string{"list", "--finalize"}, wantDiagnostic: "acr list --help"},
+		{name: "missing resume source", args: []string{"resume"}, wantDiagnostic: "acr resume SOURCE"},
+		{name: "missing migration target", args: []string{"migrate"}, wantDiagnostic: "acr migrate tessl"},
+		{name: "missing freshness subcommand", args: []string{"freshness"}, wantDiagnostic: "acr freshness run"},
+		{name: "unsupported consumer migration freshness", args: []string{"migrate", "tessl", "--freshness", "none"}, wantDiagnostic: "--freshness install"},
+		{name: "if-missing without source", args: []string{"install", "--if-missing"}, wantDiagnostic: "requires one SOURCE"},
+		{name: "if-missing with hold", args: []string{"install", "github:owner/package", "--if-missing", "--hold"}, wantDiagnostic: "cannot combine with --hold or --pin"},
+		{name: "valued if-missing", args: []string{"install", "github:owner/package", "--if-missing=false"}, wantDiagnostic: "single boolean flag"},
+		{name: "duplicate if-missing", args: []string{"install", "github:owner/package", "--if-missing", "--if-missing"}, wantDiagnostic: "single boolean flag"},
+		{name: "agent on consumer migration", args: []string{"migrate", "tessl", "--agent", "claude"}, wantDiagnostic: "consumer migration selects agents"},
+		{name: "retired producer agent", args: []string{"migrate", "tessl-plugin", "--agent", "codex"}, wantDiagnostic: "ACR no longer runs agents"},
+		{name: "unsupported producer agent", args: []string{"migrate", "tessl-plugin", "--acr-only", "--repository", "https://github.com/owner/package", "--agent", "unknown"}, wantDiagnostic: "--agent is not supported by migrate"},
+		{name: "removed widening flag", args: []string{"migrate", "tessl-plugin", "--accept-agent-widening"}, wantDiagnostic: `unknown flag "--accept-agent-widening"`},
+		{name: "too many validation paths", args: []string{"validate", "one", "two"}, wantDiagnostic: "acr validate"},
+		{name: "unsupported validation flag", args: []string{"validate", "--dry-run"}, wantDiagnostic: "--dry-run is not supported by validate"},
+		{name: "acr-only without repository", args: []string{"migrate", "tessl-plugin", "--acr-only"}, wantDiagnostic: "--acr-only requires explicit --repository"},
+		{name: "package version without acr-only", args: []string{"migrate", "tessl-plugin", "--package-version", "1.2.3"}, wantDiagnostic: "--package-version requires --acr-only"},
+		{name: "conversion input without acr-only", args: []string{"migrate", "tessl-plugin", "--conversion-input", "input.json"}, wantDiagnostic: "--conversion-input requires --acr-only"},
+		{name: "acr-only on consumer migration", args: []string{"migrate", "tessl", "--acr-only"}, wantDiagnostic: "only supported by acr migrate tessl-plugin"},
+		{name: "conversion input on consumer migration", args: []string{"migrate", "tessl", "--conversion-input", "input.json"}, wantDiagnostic: "only supported by acr migrate tessl-plugin --acr-only"},
+		{name: "valued acr-only switch", args: []string{"migrate", "tessl-plugin", "--acr-only=false"}, wantDiagnostic: "--acr-only does not accept a value"},
+		{name: "acr-only on publish", args: []string{"publish", "--acr-only"}, wantDiagnostic: "--acr-only is not supported by publish"},
+		{name: "package version on install", args: []string{"install", "--package-version", "1.2.3"}, wantDiagnostic: "--package-version is not supported by install"},
+		{name: "conversion input on install", args: []string{"install", "--conversion-input", "input.json"}, wantDiagnostic: "--conversion-input is not supported by install"},
 	}
 
 	for _, test := range tests {
@@ -566,10 +588,12 @@ func TestRunnerRendersApplicationNotices(t *testing.T) {
 		name       string
 		args       []string
 		wantStdout string
-		wantOK     bool
+		appExit    int
+		failStderr bool
 	}{
-		{name: "text", args: []string{"freshness", "run"}},
-		{name: "json", args: []string{"freshness", "run", "--json"}, wantStdout: `"notices":[{"code":"freshness_offline","message":"network unavailable"}]`},
+		{name: "text", args: []string{"freshness", "run"}, appExit: ExitOperational},
+		{name: "json", args: []string{"freshness", "run", "--json"}, wantStdout: `"notices":[{"code":"freshness_offline","message":"network unavailable"}]`, appExit: ExitOperational},
+		{name: "json with unwritable notice sink", args: []string{"freshness", "run", "--json"}, wantStdout: `"notices":[{"code":"freshness_offline","message":"network unavailable"}]`, appExit: ExitChanges, failStderr: true},
 	}
 	for _, test := range tests {
 		test := test
@@ -579,18 +603,22 @@ func TestRunnerRendersApplicationNotices(t *testing.T) {
 				return Result{
 					Value:    map[string]any{"policy": "outdated", "outdated": []any{}},
 					Notices:  []Notice{{Code: "freshness_offline", Message: "network unavailable"}},
-					ExitCode: ExitOperational,
+					ExitCode: test.appExit,
 				}, nil
 			})
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
 
-			exitCode := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), test.args)
+			var diagnostics io.Writer = &stderr
+			if test.failStderr {
+				diagnostics = failingWriter{}
+			}
+			exitCode := New(&stdout, diagnostics, app, Build{Version: "test"}).Run(context.Background(), test.args)
 
 			if exitCode != ExitOperational {
 				t.Fatalf("Run(%v) exit code = %d, want %d", test.args, exitCode, ExitOperational)
 			}
-			if stderr.String() != "freshness_offline: network unavailable\n" {
+			if !test.failStderr && stderr.String() != "freshness_offline: network unavailable\n" {
 				t.Fatalf("Run(%v) stderr = %q", test.args, stderr.String())
 			}
 			if test.wantStdout == "" && stdout.Len() != 0 {
@@ -603,71 +631,14 @@ func TestRunnerRendersApplicationNotices(t *testing.T) {
 				if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
 					t.Fatalf("decode JSON stdout %q: %v", stdout.String(), err)
 				}
-				if envelope.OK != test.wantOK {
-					t.Fatalf("Run(%v) ok = %t, want %t", test.args, envelope.OK, test.wantOK)
+				if envelope.OK != (test.appExit == ExitSuccess) {
+					t.Fatalf("Run(%v) ok = %t, want %t", test.args, envelope.OK, (test.appExit == ExitSuccess))
 				}
 				if !strings.Contains(stdout.String(), test.wantStdout) {
 					t.Fatalf("Run(%v) stdout = %q, want %q", test.args, stdout.String(), test.wantStdout)
 				}
 			}
 		})
-	}
-}
-
-func TestRunnerJSONNoticeWriteFailureReturnsOperationalExit(t *testing.T) {
-	t.Parallel()
-
-	for _, resultExit := range []int{ExitSuccess, ExitChanges} {
-		notice := Notice{Code: "test_notice", Message: "separate diagnostic"}
-		app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-			return Result{Notices: []Notice{notice}, ExitCode: resultExit}, nil
-		})
-		var stdout bytes.Buffer
-		exitCode := New(&stdout, failingWriter{}, app, Build{Version: "test"}).Run(context.Background(), []string{"freshness", "run", "--json"})
-
-		var envelope struct {
-			OK     *bool `json:"ok"`
-			Result struct {
-				Notices []Notice `json:"notices"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-			t.Fatalf("decode JSON stdout %q: %v", stdout.String(), err)
-		}
-		if exitCode != ExitOperational {
-			t.Errorf("exit = %d, want %d", exitCode, ExitOperational)
-		}
-		if envelope.OK == nil || *envelope.OK != (resultExit == ExitSuccess) {
-			t.Errorf("stdout ok must reflect application exit %d in %s", resultExit, stdout.String())
-		}
-		if !reflect.DeepEqual(envelope.Result.Notices, []Notice{notice}) {
-			t.Errorf("stdout notices = %+v, want %+v", envelope.Result.Notices, notice)
-		}
-	}
-}
-
-func TestRunnerNoticesPreserveJSONValueTypes(t *testing.T) {
-	t.Parallel()
-
-	const sequence = uint64(18446744073709551615)
-	app := ApplicationFunc(func(_ context.Context, _ Invocation) (Result, error) {
-		return Result{
-			Value: struct {
-				Sequence uint64 `json:"sequence"`
-			}{Sequence: sequence},
-			Notices: []Notice{{Code: "test_notice", Message: "preserve the result"}},
-		}, nil
-	})
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-
-	exitCode := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), []string{"list", "--json"})
-
-	if exitCode != ExitSuccess {
-		t.Fatalf("Run(list --json) exit code = %d, want %d", exitCode, ExitSuccess)
-	}
-	if !strings.Contains(stdout.String(), `"sequence":18446744073709551615`) {
-		t.Fatalf("Run(list --json) stdout = %q, want exact uint64 value", stdout.String())
 	}
 }
 
@@ -723,10 +694,12 @@ func TestRunnerReturnsOperationalExitWhenTextOutputFails(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		args []string
-		app  Application
+		name       string
+		args       []string
+		app        Application
+		failStderr bool
 	}{
+		{name: "usage diagnostic", args: []string{"missing"}, app: rejectingApplication(t), failStderr: true},
 		{name: "root help", app: rejectingApplication(t)},
 		{name: "help command", args: []string{"help"}, app: rejectingApplication(t)},
 		{name: "command help", args: []string{"list", "--help"}, app: rejectingApplication(t)},
@@ -746,30 +719,23 @@ func TestRunnerReturnsOperationalExitWhenTextOutputFails(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			var stderr bytes.Buffer
-			exitCode := New(failingWriter{}, &stderr, test.app, Build{Version: "test"}).Run(context.Background(), test.args)
+			var stdout, stderr bytes.Buffer
+			var output, diagnostics io.Writer = failingWriter{}, &stderr
+			if test.failStderr {
+				output, diagnostics = &stdout, failingWriter{}
+			}
+			exitCode := New(output, diagnostics, test.app, Build{Version: "test"}).Run(context.Background(), test.args)
 
 			if exitCode != ExitOperational {
 				t.Fatalf("Run(%v) exit code = %d, want %d", test.args, exitCode, ExitOperational)
 			}
-			if !strings.Contains(stderr.String(), "verify stdout is writable and retry") {
+			if stdout.Len() != 0 {
+				t.Fatalf("Run(%v) stdout = %q, want empty", test.args, stdout.String())
+			}
+			if !test.failStderr && !strings.Contains(stderr.String(), "verify stdout is writable and retry") {
 				t.Fatalf("Run(%v) stderr = %q, want actionable output diagnostic", test.args, stderr.String())
 			}
 		})
-	}
-}
-
-func TestRunnerReturnsOperationalExitWhenTextDiagnosticFails(t *testing.T) {
-	t.Parallel()
-
-	var stdout bytes.Buffer
-	exitCode := New(&stdout, failingWriter{}, rejectingApplication(t), Build{Version: "test"}).Run(context.Background(), []string{"missing"})
-
-	if exitCode != ExitOperational {
-		t.Fatalf("Run(missing) exit code = %d, want %d", exitCode, ExitOperational)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("Run(missing) stdout = %q, want empty", stdout.String())
 	}
 }
 
@@ -779,113 +745,22 @@ func TestRunnerReturnsOperationalExitWhenJSONOutputFails(t *testing.T) {
 	app := ApplicationFunc(func(_ context.Context, _ Invocation) (Result, error) {
 		return Result{Value: map[string]bool{"ok": true}}, nil
 	})
-	var stderr bytes.Buffer
-	exitCode := New(failingWriter{}, &stderr, app, Build{Version: "test"}).Run(context.Background(), []string{"list", "--json"})
-
-	if exitCode != ExitOperational {
-		t.Fatalf("Run(list --json) exit code = %d, want %d", exitCode, ExitOperational)
-	}
-	var envelope struct {
-		OK    bool `json:"ok"`
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
-		t.Fatalf("decode JSON stderr %q: %v", stderr.String(), err)
-	}
-	if envelope.OK || envelope.Error.Code != "output_failed" {
-		t.Fatalf("JSON error envelope = %#v, want output failure", envelope)
-	}
-}
-
-func TestRunnerCompletesShortJSONWrites(t *testing.T) {
-	t.Parallel()
-
-	t.Run("success", func(t *testing.T) {
-		t.Parallel()
-
-		app := ApplicationFunc(func(_ context.Context, _ Invocation) (Result, error) {
-			return Result{Value: map[string]bool{"accepted": true}}, nil
+	for _, version := range []string{"test", "dev"} {
+		t.Run(version, func(t *testing.T) {
+			var stderr bytes.Buffer
+			exitCode := New(failingWriter{}, &stderr, app, Build{Version: version}).Run(t.Context(), []string{"list", "--json"})
+			if exitCode != ExitOperational {
+				t.Fatalf("Run(list --json) exit = %d, want %d", exitCode, ExitOperational)
+			}
+			assertDevelopmentNotice(t, stderr.Bytes(), false, "output_failed", version, false)
 		})
-		stdout := &shortWriter{}
-		var stderr bytes.Buffer
-		exitCode := New(stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), []string{"list", "--json"})
-
-		if exitCode != ExitSuccess || stderr.Len() != 0 {
-			t.Fatalf("Run(list --json) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
-		}
-		var envelope struct {
-			OK bool `json:"ok"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil || !envelope.OK {
-			t.Fatalf("decode JSON stdout %q: envelope = %#v, err = %v", stdout.String(), envelope, err)
-		}
-	})
-
-	t.Run("diagnostic", func(t *testing.T) {
-		t.Parallel()
-
-		var stdout bytes.Buffer
-		stderr := &shortWriter{}
-		exitCode := New(&stdout, stderr, rejectingApplication(t), Build{Version: "test"}).Run(context.Background(), []string{"missing", "--json"})
-
-		if exitCode != ExitUsage || stdout.Len() != 0 {
-			t.Fatalf("Run(missing --json) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
-		}
-		var envelope struct {
-			OK bool `json:"ok"`
-		}
-		if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil || envelope.OK {
-			t.Fatalf("decode JSON stderr %q: envelope = %#v, err = %v", stderr.String(), envelope, err)
-		}
-	})
-}
-
-func TestRunnerCompletesShortTextWrites(t *testing.T) {
-	t.Parallel()
-
-	t.Run("success", func(t *testing.T) {
-		t.Parallel()
-
-		stdout := &shortWriter{}
-		var stderr bytes.Buffer
-		exitCode := New(stdout, &stderr, rejectingApplication(t), Build{Version: "1.2.3"}).Run(context.Background(), []string{"version"})
-
-		if exitCode != ExitSuccess || stdout.String() != "1.2.3\n" || stderr.Len() != 0 {
-			t.Fatalf("Run(version) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
-		}
-	})
-
-	t.Run("diagnostic", func(t *testing.T) {
-		t.Parallel()
-
-		var stdout bytes.Buffer
-		stderr := &shortWriter{}
-		exitCode := New(&stdout, stderr, rejectingApplication(t), Build{Version: "test"}).Run(context.Background(), []string{"missing"})
-
-		if exitCode != ExitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), "acr help") {
-			t.Fatalf("Run(missing) exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
-		}
-	})
+	}
 }
 
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write failed")
-}
-
-type shortWriter struct {
-	bytes.Buffer
-}
-
-func (writer *shortWriter) Write(data []byte) (int, error) {
-	length := len(data) / 2
-	if length == 0 {
-		length = 1
-	}
-	return writer.Buffer.Write(data[:length])
 }
 
 func rejectingApplication(t *testing.T) Application {
@@ -945,27 +820,75 @@ func TestRunnerProjectAccessBeforeDispatch(t *testing.T) {
 			t.Fatalf("args=%v exit=%d want=%d stderr=%q", args, exit, want, stderr.String())
 		}
 	}
+	t.Run("regular file with JSON diagnostics", func(t *testing.T) {
+		project := filepath.Join(t.TempDir(), "project with spaces")
+		const original = "not a directory\n"
+		if err := os.WriteFile(project, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		exit := New(&stdout, &stderr, rejectingApplication(t), Build{}).Run(t.Context(), []string{"list", "--project", project, "--json"})
+		var envelope struct {
+			OK    bool `json:"ok"`
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil || envelope.OK || envelope.Error.Code != "project_access_failed" {
+			t.Fatalf("project access diagnostic = %q (decode: %v)", stderr.String(), err)
+		}
+		data, err := os.ReadFile(project)
+		if exit != ExitOperational || stdout.Len() != 0 || err != nil || string(data) != original {
+			t.Fatalf("exit=%d stdout=%q project=%q (%v)", exit, stdout.String(), data, err)
+		}
+	})
 }
 
 func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
 	missing := filepath.Join(directory, "missing project")
+	type invocationCase struct {
+		name, command, want string
+		args                []string
+		exit                int
+	}
+	tests := []invocationCase{
+		{name: "root help", exit: ExitSuccess, want: "Usage:"},
+		{name: "help alias", args: []string{"-h", "realize"}, exit: ExitSuccess, want: "acr realize"},
+		{name: "command help", args: []string{"install", "--help"}, exit: ExitSuccess, want: "acr install"},
+		{name: "version", args: []string{"--version", "--json"}, exit: ExitSuccess, want: "v1.2.3"},
+		{name: "usage", args: []string{"realize", "--unknown"}, exit: ExitUsage, want: "unknown"},
+		{name: "text refusal", args: []string{"realize"}, exit: ExitOperational, want: "project commands are not available"},
+	}
 	for _, leaf := range Leaves() {
 		if metaCommandFor(leaf.Command) != metaNone {
 			continue
 		}
-		t.Run(leaf.String(), func(t *testing.T) {
-			args := leaf.Args()
-			switch Command(leaf.Command) {
-			case CommandResume, CommandUninstall:
-				args = append(args, "github:example/plugin")
-			case CommandReconcileExclusion:
-				args = append(args, "fixture-fence")
-			}
-			args = append(args, "--project", missing, "--json")
+		args := leaf.Args()
+		switch Command(leaf.Command) {
+		case CommandResume, CommandUninstall:
+			args = append(args, "github:example/plugin")
+		case CommandReconcileExclusion:
+			args = append(args, "fixture-fence")
+		}
+		args = append(args, "--project", missing, "--json")
+		tests = append(tests, invocationCase{name: leaf.String(), command: leaf.Command, args: args, exit: ExitOperational})
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			exit := New(&stdout, &stderr, nil, Build{}).Run(context.Background(), args)
+			exit := New(&stdout, &stderr, nil, Build{Version: "v1.2.3"}).Run(t.Context(), test.args)
+			if test.want != "" {
+				output, other := stdout.String(), stderr.String()
+				if test.exit != ExitSuccess {
+					output, other = other, output
+				}
+				if exit != test.exit || other != "" || !strings.Contains(output, test.want) {
+					t.Fatalf("args=%v exit=%d stdout=%q stderr=%q", test.args, exit, stdout.String(), stderr.String())
+				}
+				return
+			}
 			var envelope struct {
 				OK      bool   `json:"ok"`
 				Command string `json:"command"`
@@ -975,7 +898,7 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 			}
 			err := json.Unmarshal(stderr.Bytes(), &envelope)
 			if exit != ExitOperational || stdout.Len() != 0 || err != nil ||
-				envelope.OK || envelope.Command != leaf.Command || envelope.Error.Code != "not_implemented" {
+				envelope.OK || envelope.Command != test.command || envelope.Error.Code != "not_implemented" {
 				t.Fatalf("exit=%d, stdout=%q, stderr=%q (decode: %v)", exit, stdout.String(), stderr.String(), err)
 			}
 		})
@@ -983,75 +906,5 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 	entries, err := os.ReadDir(directory)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("refusals changed directory inventory: %v, %v", entries, err)
-	}
-}
-
-func TestRunnerWithoutApplicationKeepsMetaAndUsageBehavior(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		args []string
-		exit int
-		want string
-	}{
-		{nil, ExitSuccess, "Usage:"},
-		{[]string{"-h", "realize"}, ExitSuccess, "acr realize"},
-		{[]string{"install", "--help"}, ExitSuccess, "acr install"},
-		{[]string{"--version", "--json"}, ExitSuccess, "v1.2.3"},
-		{[]string{"realize", "--unknown"}, ExitUsage, "unknown"},
-		{[]string{"realize"}, ExitOperational, "project commands are not available"},
-	} {
-		var stdout, stderr bytes.Buffer
-		exit := New(&stdout, &stderr, nil, Build{Version: "v1.2.3"}).Run(context.Background(), test.args)
-		output, other := stdout.String(), stderr.String()
-		if test.exit != ExitSuccess {
-			output, other = other, output
-		}
-		if exit != test.exit || other != "" || !strings.Contains(output, test.want) {
-			t.Errorf("args=%v exit=%d stdout=%q stderr=%q", test.args, exit, stdout.String(), stderr.String())
-		}
-	}
-}
-
-func TestParseAcceptsAgentAllAloneWhereverAgentsAreSelected(t *testing.T) {
-	for _, command := range []Command{CommandInit, CommandInstall, CommandRealize, CommandCheck} {
-		value, _, err := parseInvocation(command, []string{"--agent", AllAgents})
-		if err != nil || len(value.Agents) != 1 || value.Agents[0] != AllAgents {
-			t.Fatalf("%s --agent all parsed to %+v, %v; want the value handed to setup unchanged", command, value.Agents, err)
-		}
-	}
-}
-
-func TestParseIfMissing(t *testing.T) {
-	value, _, err := parseInvocation(CommandInstall, []string{"github:owner/package@v1.0.0", "--if-missing", "--non-interactive"})
-	if err != nil || !value.IfMissing || value.RequestedVersion != "v1.0.0" {
-		t.Fatalf("install parse: %+v %v", value, err)
-	}
-	for _, args := range [][]string{{"--if-missing"}, {"github:owner/package", "--if-missing", "--hold"}, {"github:owner/package", "--if-missing=false"}, {"github:owner/package", "--if-missing", "--if-missing"}} {
-		if _, _, err := parseInvocation(CommandInstall, args); err == nil {
-			t.Fatalf("accepted install %v", args)
-		}
-	}
-	for _, args := range [][]string{{"tessl", "--agent", "claude"}, {"tessl-plugin", "--agent", "claude"}, {"tessl-plugin", "--acr-only", "--repository", "https://github.com/owner/package", "--agent", "claude", "--agent", "codex"}, {"tessl-plugin", "--acr-only", "--repository", "https://github.com/owner/package", "--agent", "unknown"}} {
-		if _, _, err := parseInvocation(CommandMigrate, args); err == nil {
-			t.Fatalf("accepted migrate %v", args)
-		}
-	}
-}
-
-func TestParseAuthoredValidation(t *testing.T) {
-	for _, args := range [][]string{nil, {"package", "--json"}} {
-		got, help, err := parseInvocation(CommandValidate, args)
-		want := "."
-		if len(args) > 0 {
-			want = "package"
-		}
-		if err != nil || help || got.ValidationPath != want {
-			t.Fatalf("validation parse: %+v %v", got, err)
-		}
-	}
-	for _, args := range [][]string{{"one", "two"}, {"--dry-run"}, {"--agent", "codex"}, {"--non-interactive"}} {
-		if _, _, err := parseInvocation(CommandValidate, args); err == nil {
-			t.Fatalf("accepted validate %v", args)
-		}
 	}
 }

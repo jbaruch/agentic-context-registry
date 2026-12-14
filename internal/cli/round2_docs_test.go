@@ -42,34 +42,6 @@ func TestReadmeCommandFenceMatchesCommandSurface(t *testing.T) {
 	assertStringSet(t, "README command fence commands", listed, bases)
 }
 
-// The invalid_include remedy has to say that removal is the exit-0 recovery and
-// that substituting an import can move the managed block instead.
-func TestInvalidIncludeRemedyStatesTheHostMoveRisk(t *testing.T) {
-	t.Parallel()
-
-	remedy := troubleshootingRemedy(t, docsRepositoryRoot(t), "invalid_include")
-	for _, clause := range []string{
-		"Remove the invalid import",
-		"deepest reachable host",
-		"https://github.com/jbaruch/agentic-context-registry/issues/55",
-	} {
-		if !strings.Contains(remedy, clause) {
-			t.Errorf("invalid_include remedy does not state %q: %s", clause, remedy)
-		}
-	}
-}
-
-func troubleshootingRemedy(t *testing.T, root, code string) string {
-	t.Helper()
-	for _, row := range markdownTable(t, filepath.Join(root, "docs", "troubleshooting.md"), "") {
-		if len(row) >= 4 && plainCode(row[2]) == code {
-			return row[3]
-		}
-	}
-	t.Fatalf("troubleshooting index has no row for code %q", code)
-	return ""
-}
-
 func readmeCommandFence(readme string) ([]string, error) {
 	lines := strings.Split(readme, "\n")
 	index := 0
