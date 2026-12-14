@@ -41,6 +41,7 @@ test('mobile visitors can step through both examples with reduced motion', async
     ['oss', 'Install', 'acr install jbaruch/agentic-unifi'],
     ['enterprise', 'Update', 'acr update acme/review-policy'],
   ]) {
+    await page.getByRole('tab', { name: id === 'oss' ? 'Open Source' : 'Enterprise' }).click()
     const film = page.locator('#' + id + '-scene')
     await film.getByRole('button', { name: label, exact: true }).click()
     await expect(film.locator('code')).toHaveText(command)
@@ -63,6 +64,10 @@ test('the comparison and installation instructions survive without scripts', asy
   await expect(page.locator('#demo')).toContainText('acr update')
   await expect(page.locator('#story')).toContainText('Outdated')
   await expect(page.locator('#try')).toContainText('acr uninstall')
+  await expect(page.locator('#enterprise')).toBeHidden()
+  await page.locator('#team-tabs a[href="#enterprise"]').click()
+  await expect(page.locator('#enterprise')).toBeVisible()
+  await expect(page.locator('#oss')).toBeHidden()
   await page.close()
 })
 
@@ -114,3 +119,32 @@ for (const [area, steps] of [
     await expect(film.getByRole('img')).toHaveAccessibleName(new RegExp('^' + steps[0][0]))
   })
 }
+
+test('audience tabs switch one panel at a time and pause the other animation', async ({ page }) => {
+  await page.goto('/#oss')
+  const oss = page.getByRole('tab', { name: 'Open Source' })
+  const company = page.getByRole('tab', { name: 'Enterprise' })
+  await expect(oss).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tabpanel')).toHaveCount(1)
+  await oss.press('ArrowRight')
+  await expect(company).toBeFocused()
+  await expect(page.getByRole('tabpanel', { name: 'Enterprise' })).toBeVisible()
+  await expect(page.locator('#oss')).toBeHidden()
+  await expect(page).toHaveURL(/#enterprise$/)
+  await expect(page.locator('#oss-scene .progress')).toHaveCSS('animation-play-state', 'paused')
+  await company.press('Home')
+  await expect(oss).toBeFocused()
+  await expect(page.locator('#enterprise')).toBeHidden()
+  await expect(page.locator('#enterprise-scene .progress')).toHaveCSS('animation-play-state', 'paused')
+  await page.locator('.pitch a[href="#enterprise"]').click()
+  await expect(company).toHaveAttribute('aria-selected', 'true')
+})
+
+test('shared scene links select the right audience on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 })
+  for (const id of ['enterprise', 'oss']) {
+    await page.goto('/#' + id + '-scene')
+    await expect(page.locator('#' + id + '-tab')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('#' + id + '-scene')).toBeInViewport({ ratio: 0.8 })
+  }
+})

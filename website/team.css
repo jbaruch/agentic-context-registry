@@ -1,3 +1,39 @@
+#team-tabs { margin-bottom: 18px }
+#team-tabs > [role=tablist], #team-tabs:has(> a) {
+  display: flex;
+  width: min(100%, 350px);
+  gap: 4px;
+  padding: 4px;
+  background: #192340;
+  border-radius: 999px;
+}
+#team-tabs button, #team-tabs a {
+  position: relative;
+  flex: 1;
+  border-radius: 999px;
+  cursor: pointer;
+  padding: 9px 4px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+}
+#team-tabs [aria-selected=true], #team-tabs button:hover { color: white }
+#team-tabs [data-glass-traveling] button { color: var(--muted) }
+#team-tabs :focus-visible { outline: 2px solid var(--mint); outline-offset: 3px }
+.team-stories { display: grid; grid-template-columns: minmax(0, 1fr) }
+/* Keep both scenes mounted so tab changes preserve playback position. */
+#team-tabs:has(#oss-tab[aria-selected=true]) + .team-stories #enterprise,
+#team-tabs:has(#enterprise-tab[aria-selected=true]) + .team-stories #oss {
+  visibility: hidden;
+  & .flow * { animation-play-state: paused !important }
+}
+@media (scripting: none) {
+  .team-stories:not(:has(#enterprise:target)) #enterprise,
+  .team-stories:has(#enterprise:target) #oss { display: none }
+  #share:has(#enterprise:target) a[href="#enterprise"],
+  #share:not(:has(#enterprise:target)) a[href="#oss"] { background: #4434cc; color: white }
+}
 .team-stories article {
   display: grid;
   grid-template-columns: 2fr 3fr;
@@ -5,7 +41,8 @@
   align-items: center;
   padding: 40px 0;
   border-top: 1px solid var(--edge);
-  scroll-margin-top: 24px;
+  scroll-margin-top: 86px;
+  grid-area: 1 / 1;
 }
 .team-stories .brief { min-width: 0 }
 .team-stories h3 { font-size: clamp(28px, 2.6vw, 38px); line-height: 1.15 }
@@ -90,7 +127,7 @@
 }
 @media (max-width: 940px) {
   .team-stories article { grid-template-columns: 1fr; gap: 24px }
-  .movie { width: min(100%, 680px); justify-self: center }
+  .movie { width: min(100%, 680px); justify-self: center; grid-row: 1 }
 }
 @media (max-width: 570px) {
   .movie .transport { padding: 8px; gap: 6px }
@@ -99,5 +136,5 @@
   .movie .response { min-height: 3.2em; font-size: 13px }
   .movie code { font-size: clamp(11.5px, 3.55vw, 16px) }
   .movie .chapters button { font-size: 13px }
-  .team-stories article { padding: 30px 0 }
+  .team-stories article { padding: 14px 0 30px }
 }

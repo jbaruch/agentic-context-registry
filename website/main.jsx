@@ -3,7 +3,7 @@ import { TeamScene } from './TeamScene.jsx'
 import './team.css'
 import { createRoot } from 'react-dom/client'
 import { ArrowDown, Check, CircleAlert, Pause, Play, RotateCcw } from 'lucide-react'
-import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
+import { GlassButton, GlassCard, GlassLens, GlassTabs } from '@/components/liquid-glass'
 
 const agents = [
   ['Claude Code', '.claude/skills/', 'Skill only'],
@@ -143,6 +143,67 @@ function Story() {
 
 createRoot(document.querySelector('#story')).render(<Story />)
 
+const audiences = [
+  { id: 'oss', label: 'Open Source' },
+  { id: 'enterprise', label: 'Enterprise' },
+]
+
+function audienceFromUrl() {
+  return audiences.find(({ id }) => location.hash === '#' + id || location.hash === '#' + id + '-scene')?.id
+}
+
+function AudienceTabs() {
+  const [active, setActive] = useState(() => audienceFromUrl() ?? 'oss')
+
+  useEffect(() => {
+    function followLink() {
+      const id = audienceFromUrl()
+      if (!id) return
+      setActive(id)
+      // Initial fragment navigation can precede the scene getting its height.
+      if (location.hash === '#' + id + '-scene') {
+        document.getElementById(id + '-scene').scrollIntoView()
+      }
+    }
+    followLink()
+    window.addEventListener('hashchange', followLink)
+    return () => window.removeEventListener('hashchange', followLink)
+  }, [])
+
+  function select(id) {
+    setActive(id)
+    history.replaceState(history.state, '', '#' + id)
+  }
+
+  function navigate(event) {
+    const other = active === 'oss' ? 'enterprise' : 'oss'
+    const next = { ArrowLeft: other, ArrowRight: other, Home: 'oss', End: 'enterprise' }[event.key]
+    if (!next) return
+    event.preventDefault()
+    select(next)
+    document.getElementById(next + '-tab').focus()
+  }
+
+  return <div role="tablist" aria-label="Distribution examples" data-glass-host=""
+    className="relative isolate" onKeyDown={navigate}>
+    <GlassLens value={active} />
+    {audiences.map(({ id, label }) =>
+      <button type="button" key={id} id={id + '-tab'} role="tab" aria-selected={active === id}
+        aria-controls={id} tabIndex={active === id ? 0 : -1} onClick={() => select(id)}>
+        {active === id && <span aria-hidden="true" data-glass-highlight=""
+          className="absolute inset-0 rounded-full bg-indigo-600 [[data-glass-moving]_&]:opacity-0" />}
+        <span className="relative z-20">{label}</span>
+      </button>
+    )}
+  </div>
+}
+
+for (const { id } of audiences) {
+  const panel = document.getElementById(id)
+  panel.setAttribute('role', 'tabpanel')
+  panel.setAttribute('aria-labelledby', id + '-tab')
+  panel.tabIndex = 0
+}
 const community = [
   {
     label: 'Publish', actor: 0, action: 'publishing a tagged release',
@@ -217,3 +278,4 @@ createRoot(document.querySelector('#oss-scene')).render(
 createRoot(document.querySelector('#enterprise-scene')).render(
   <Walkthrough id="enterprise-scene" steps={company} names={['Nora', 'Kai']} roles={['Platform engineer', 'Service owner']} privateRepo />
 )
+createRoot(document.getElementById('team-tabs')).render(<AudienceTabs />)

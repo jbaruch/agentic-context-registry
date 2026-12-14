@@ -43,10 +43,14 @@
     <div class="eyebrow">Public and private distribution</div>
     <h2>Your GitHub repo is the registry.</h2>
     <p class="lead">ACR is a package manager for coding agent plugins. It installs releases directly from GitHub. You keep your release process and access controls. We don’t run a separate package store, so there’s no hosting fee from ACR to pass on to users.</p>
+    <div id="team-tabs">
+      <a href="#oss">Open Source</a>
+      <a href="#enterprise">Enterprise</a>
+    </div>
     <div class="team-stories">
       <article id="oss">
         <div class="brief">
-        <span>Open source · Public GitHub repo</span>
+        <span>Public GitHub repo</span>
         <h3>One maintainer, three agents</h3>
         <p>Imagine Maya maintains <a href="https://github.com/jbaruch/agentic-unifi">Agentic UniFi</a>. Leo uses Claude Code, Codex and Cursor. He wants the same network skills in all three.</p>
         <pre><code>acr install jbaruch/agentic-unifi</code></pre>
@@ -57,7 +61,7 @@
       </article>
       <article id="enterprise">
         <div class="brief">
-        <span>Enterprise · Private GitHub example</span>
+        <span>Private GitHub example</span>
         <h3>Roll out an internal standard</h3>
         <p>Nora maintains a private review plugin. Kai’s team wants to test the new hook before adopting it. They use their existing GitHub access and review new releases together.</p>
         <pre><code>acr install acme/review-policy --freshness outdated</code></pre>
