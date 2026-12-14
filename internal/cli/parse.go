@@ -839,7 +839,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --non-interactive   Never prompt for input\n")
 	}
 	if spec.allowAgents {
-		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, or grok; repeat for multiple agents, or pass all alone for every detected agent\n")
+		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, grok, or copilot; repeat for multiple agents, or pass all alone for every detected agent\n")
 	}
 	if spec.command == CommandMigrate {
 		builder.WriteString("  --freshness install  Resolve migrated Tessl versions as latest (consumer only)\n")

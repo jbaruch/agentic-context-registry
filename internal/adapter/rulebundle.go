@@ -28,8 +28,8 @@ type instructionRoot struct {
 
 // buildRuleBundles plans package rule blocks for the selected adapters.
 // visible names every agent whose instruction files the project keeps:
-// configured, selected and retained. Grok loads all of their files, so when
-// grok is visible the hosts are planned across every visible Markdown adapter
+// configured, selected and retained. Grok and Copilot read their files, so when
+// either is visible the hosts are planned across every visible Markdown adapter
 // and refused there, while only selected adapters receive outputs. That keeps
 // an --agent subset from writing a copy the whole project would refuse.
 func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible []string, compiler SharedCompiler) (map[string]ruleBundleContributions, error) {
@@ -38,13 +38,13 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if slices.Contains(visible, "grok") {
+	if selected["grok"] || selected["copilot"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
 		planned = maps.Clone(selected)
 		for _, id := range visible {
 			planned[id] = true
 		}
 	}
-	if !planned["claude-code"] && !planned["codex"] && !planned["grok"] {
+	if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] {
 		return nil, nil
 	}
 	hasRules := false
@@ -112,22 +112,23 @@ type ruleHost struct {
 	path  string
 }
 
-// grokRuleHostError is a host plan Grok cannot load exactly once.
-type grokRuleHostError struct {
+// visibleRuleHostError identifies an instruction host a consumer cannot load exactly once.
+type visibleRuleHostError struct {
+	kind    ConflictKind
 	message string
 	agents  []string
 }
 
-func (err *grokRuleHostError) Error() string { return err.message }
+func (err *visibleRuleHostError) Error() string { return err.message }
 
-func grokRuleHostErrorf(roots []instructionRoot, format string, arguments ...any) error {
-	agents := []string{"grok"}
+func visibleRuleHostErrorf(agent string, kind ConflictKind, roots []instructionRoot, format string, arguments ...any) error {
+	agents := []string{agent}
 	for _, root := range roots {
 		if !slices.Contains(agents, root.adapterID) {
 			agents = append(agents, root.adapterID)
 		}
 	}
-	return &grokRuleHostError{message: fmt.Sprintf(format, arguments...), agents: agents}
+	return &visibleRuleHostError{kind: kind, message: fmt.Sprintf(format, arguments...), agents: agents}
 }
 
 // planRuleHosts decides where package rules land for the planned Markdown
@@ -160,7 +161,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	var grokFiles []string
 	if planned["grok"] {
 		var err error
-		if grokFiles, err = grokInstructionFiles(project); err != nil {
+		if grokFiles, err = instructionFiles(project, grokInstructionNames); err != nil {
 			return nil, err
 		}
 	}
@@ -170,6 +171,9 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			root = grokFiles[0]
 		}
 		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
+	}
+	if planned["copilot"] && len(roots) == 0 {
+		roots = append(roots, instructionRoot{adapterID: "copilot", path: "AGENTS.md"})
 	}
 	selectedRoots := make([]string, len(roots))
 	for index, root := range roots {
@@ -189,7 +193,17 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 
 	groups := groupInstructionRoots(roots, graph)
 	if planned["grok"] && len(groups) > 1 {
-		return nil, grokRuleHostErrorf(roots, "Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+		return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, roots, "Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+	}
+	if planned["copilot"] && len(groups) > 1 {
+		return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, roots, "Copilot loads the instruction files %q, so package rules realized into each would show twice in Copilot. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove copilot from agents.yaml, then run acr realize --dry-run", selectedRoots)
+	}
+	var copilotFiles []string
+	if planned["copilot"] {
+		copilotFiles, err = instructionFiles(project, copilotInstructionNames)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var hosts []ruleHost
 	for _, group := range groups {
@@ -202,12 +216,15 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
-		if ownerAdapter == "grok" {
+		if ownerAdapter == "grok" || ownerAdapter == "copilot" {
 			// Grok reads its root and not the files that root imports, so the
 			// block stays in the root and the user's imports stay as written.
 			host = group[0].path
 		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
-			return nil, grokRuleHostErrorf(group, "Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+			return nil, visibleRuleHostErrorf("grok", ConflictGrokRuleHost, group, "Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+		}
+		if planned["copilot"] && !slices.Contains(copilotFiles, host) && !CopilotInstructionHost(host) {
+			return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, group, "Copilot does not load %q, where package rules for %s are planned. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove copilot from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
 		}
 		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
 	}
@@ -289,24 +306,32 @@ func instructionHostOwner(group []instructionRoot, host string, graph Instructio
 		}
 	}
 	for _, root := range group {
-		if root.adapterID == "grok" {
-			return "grok"
+		if root.adapterID == "grok" || root.adapterID == "copilot" {
+			return root.adapterID
 		}
 	}
 	return "claude-code"
 }
 
+var copilotInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", ".github/copilot-instructions.md"}
+
+// CopilotInstructionHost reports whether Copilot reads this native path.
+func CopilotInstructionHost(path string) bool {
+	return slices.Contains(copilotInstructionNames, path)
+}
+
+// CopilotInstructionHosts lists the instruction files Copilot loads in this
+// project, resolving CLAUDE.md aliases to the files they point at.
+func CopilotInstructionHosts(project Snapshot) ([]string, error) {
+	return instructionFiles(project, copilotInstructionNames)
+}
+
 var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}
 
-// grokInstructionFiles lists the existing root instruction files Grok loads,
-// in the order Grok realizes into them, resolved through aliases. grok 1.0.92
-// inspect of a trusted project listed AGENTS.md, CLAUDE.md and
-// .claude/CLAUDE.md, and neither AGENTS.override.md nor a file they @import.
-// The first file is Grok's own root, so a project that already has several
-// instruction files does not gain a second copy of the rules.
-func grokInstructionFiles(project Snapshot) ([]string, error) {
+// instructionFiles resolves the existing instruction paths through aliases.
+func instructionFiles(project Snapshot, names []string) ([]string, error) {
 	var files []string
-	for _, candidate := range grokInstructionNames {
+	for _, candidate := range names {
 		observed, alias, err := readRuleInstructionRoot(project, candidate)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {

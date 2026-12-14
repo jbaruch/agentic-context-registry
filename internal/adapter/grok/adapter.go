@@ -3,13 +3,8 @@ package grok
 
 import (
 	"context"
-	"fmt"
-	"io/fs"
 	"maps"
-	"path"
 	"slices"
-	"sort"
-	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -72,7 +67,7 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	}
 	items := make([]adapter.PlanItem, 0, len(files))
 	for _, file := range files {
-		items = append(items, adapter.PlanItem{Owner: file.owner, Target: file.target, Kind: adapter.OutputGeneratedFile, Mode: file.mode})
+		items = append(items, adapter.PlanItem{Owner: file.Owner, Target: file.Target, Kind: adapter.OutputGeneratedFile, Mode: file.Mode})
 	}
 	plan := adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}
 	err = candidate.planHooks(&plan, request.Packages)
@@ -87,8 +82,8 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 	outputs := make([]adapter.Output, 0, len(files))
 	for _, file := range files {
 		outputs = append(outputs, adapter.Output{
-			Target: file.target, Mode: file.mode, Kind: adapter.OutputGeneratedFile,
-			File: &adapter.GeneratedFile{Owner: file.owner, Content: file.content},
+			Target: file.Target, Mode: file.Mode, Kind: adapter.OutputGeneratedFile,
+			File: &adapter.GeneratedFile{Owner: file.Owner, Content: file.Content},
 		})
 	}
 	hooks, err := candidate.renderHooks(request.Packages)
@@ -102,55 +97,9 @@ func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateReq
 	return candidate.validateHooks(request)
 }
 
-type skillFile struct {
-	owner   adapter.OwnerRef
-	target  string
-	mode    fs.FileMode
-	content []byte
-}
-
-// skillFiles is the one skill projection Plan and Render both emit.
-func (candidate Adapter) skillFiles(packages []adapter.Package) ([]skillFile, error) {
-	var files []skillFile
+func (candidate Adapter) skillFiles(packages []adapter.Package) ([]adapter.SkillFile, error) {
 	if candidate.Skills != SkillsRoot {
 		return nil, nil
 	}
-	for _, pkg := range sortedPackages(packages) {
-		references, err := adapter.PackageSkillReferences(pkg, SkillsRoot)
-		if err != nil {
-			return nil, err
-		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
-		for _, skill := range skills {
-			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
-			if err != nil {
-				return nil, err
-			}
-			tree, err := adapter.ReadPackageTree(pkg, skill.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
-			}
-			for _, file := range tree {
-				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
-				mode := fs.FileMode(0o644)
-				if file.Mode.Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				files = append(files, skillFile{
-					owner:   adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					target:  path.Join(SkillsRoot, name, relative),
-					mode:    mode,
-					content: adapter.RebasePackageFileReferences(file, references),
-				})
-			}
-		}
-	}
-	return files, nil
-}
-
-func sortedPackages(packages []adapter.Package) []adapter.Package {
-	result := append([]adapter.Package(nil), packages...)
-	sort.SliceStable(result, func(left, right int) bool { return result[left].Source < result[right].Source })
-	return result
+	return adapter.ProjectSkillFiles(packages, SkillsRoot)
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -23,9 +22,7 @@ import (
 // NUL separators distinguish empty arguments and embedded newlines.
 const hookProbe = "#!/bin/bash\nset -euo pipefail\nprintf 'ran\\0'\nfor argument in \"$@\"; do printf '%s\\0' \"$argument\"; done\n"
 
-// Exercise the generated settings with Claude's documented invocation contract,
-// including the exec-form switch on an explicitly empty args array (#103).
-func TestRealizedHookCommandRunsUnderAProjectPathWithSpaces(t *testing.T) {
+func TestRealizedShellHookPreservesLiteralArguments(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
 	for _, relative := range []string{
@@ -50,22 +47,18 @@ func TestRealizedHookCommandRunsUnderAProjectPathWithSpaces(t *testing.T) {
 					t.Fatalf("hook payload changed: %q", got)
 				}
 				command, gotArgs := sessionStartHook(t, readProjectFile(t, project, claudeSettingsPath))
-				if gotArgs == nil {
-					t.Fatal("missing or null args cannot select valid native exec form")
+				if gotArgs != nil {
+					t.Fatalf("shell hook contains an args member: %s", gotArgs)
 				}
-				if !slices.Equal(gotArgs, args) {
-					t.Fatalf("args = %#v, want %#v", gotArgs, args)
-				}
-				assertProbeRuns(t, project, command, gotArgs, args)
+				assertProbeRuns(t, t.TempDir(), project, command, args)
+				assertProbeRuns(t, project, "", command, args)
 			})
 		}
 	}
 }
 
-// The unquoted command emitted before 0.1.4 is already valid exec form when
-// it has arguments. Re-realization must retain one working handler and its
-// foreign settings while updating the older ledger version.
-func TestRealizeRetainsAnExistingUnquotedExecHook(t *testing.T) {
+// Re-realization replaces the owned exec-form entry and preserves foreign settings.
+func TestRealizeUpgradesAnExistingExecHook(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
 
@@ -94,10 +87,10 @@ func TestRealizeRetainsAnExistingUnquotedExecHook(t *testing.T) {
 		t.Fatalf("upgrade dropped foreign settings: %s", settings)
 	}
 	command, args := sessionStartHook(t, settings)
-	if want := `${CLAUDE_PROJECT_DIR}/` + realized; command != want {
-		t.Fatalf("upgraded command = %q, want %q", command, want)
+	if args != nil {
+		t.Fatalf("upgraded hook still has args: %s", args)
 	}
-	assertProbeRuns(t, project, command, args, []string{"--mode", "two words"})
+	assertProbeRuns(t, t.TempDir(), project, command, []string{"--mode", "two words"})
 }
 
 // seedOldMaterialization writes the settings file an older ACR would have
@@ -140,7 +133,7 @@ func seedOldMaterialization(t *testing.T, project, command string) realize.Ledge
 	for _, managed := range compilation.Managed {
 		entries = append(entries, realize.Entry{
 			Source: managed.Owner.Source, ArtifactID: managed.Owner.ArtifactID, ArtifactKind: managed.Kind,
-			SourcePath: managed.Owner.SourcePath, Adapter: "claude-code", AdapterVersion: "1.0.1", ManagedHash: managed.ManagedHash,
+			SourcePath: managed.Owner.SourcePath, Adapter: "claude-code", AdapterVersion: "1.0.5", ManagedHash: managed.ManagedHash,
 		})
 	}
 	return realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion, Targets: []realize.Target{{
@@ -177,13 +170,13 @@ func spacedProjectDir(t *testing.T) string {
 
 // sessionStartHook returns the single SessionStart command and its arguments
 // from a realized settings document.
-func sessionStartHook(t *testing.T, settings []byte) (string, []string) {
+func sessionStartHook(t *testing.T, settings []byte) (string, json.RawMessage) {
 	t.Helper()
 	var decoded struct {
 		Hooks map[string][]struct {
 			Hooks []struct {
-				Command string   `json:"command"`
-				Args    []string `json:"args"`
+				Command string          `json:"command"`
+				Args    json.RawMessage `json:"args"`
 			} `json:"hooks"`
 		} `json:"hooks"`
 	}
@@ -197,16 +190,12 @@ func sessionStartHook(t *testing.T, settings []byte) (string, []string) {
 	return groups[0].Hooks[0].Command, groups[0].Hooks[0].Args
 }
 
-// Claude substitutes known path placeholders as strings, then directly spawns
-// the command. No shell parses or appends exec-form arguments.
-func assertProbeRuns(t *testing.T, project, command string, args, wantArgs []string) {
+func assertProbeRuns(t *testing.T, directory, project, command string, wantArgs []string) {
 	t.Helper()
-	command = strings.ReplaceAll(command, "${CLAUDE_PROJECT_DIR}", project)
-	directory := t.TempDir()
 	var output bytes.Buffer
-	process := exec.Command(command, args...)
+	process := exec.Command("/bin/bash", "-c", command)
 	process.Dir = directory
-	process.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project)
+	process.Env = append(process.Environ(), "CLAUDE_PROJECT_DIR="+project)
 	process.Stdout, process.Stderr = &output, &output
 	if err := process.Run(); err != nil {
 		t.Fatalf("run %s: %v\n%s", command, err, output.String())
@@ -223,4 +212,17 @@ func assertProbeRuns(t *testing.T, project, command string, args, wantArgs []str
 func sha256Hash(content []byte) string {
 	digest := sha256.Sum256(content)
 	return "sha256:" + hex.EncodeToString(digest[:])
+}
+
+func TestRenderRejectsUnencodableHookArguments(t *testing.T) {
+	for name, arg := range map[string]string{"NUL": "a\x00b", "invalid UTF-8": "a\xffb"} {
+		t.Run(name, func(t *testing.T) {
+			pkg := hookProbePackage(t, "hooks/session-start.sh")
+			pkg.Manifest.Artifacts.Hooks[0].Args = []string{"ok", arg}
+			_, err := claudecode.New().Render(context.Background(), adapter.RenderRequest{Packages: []adapter.Package{pkg}})
+			if err == nil || !strings.Contains(err.Error(), "args[1] must be valid UTF-8 without NUL") {
+				t.Fatalf("Render error = %v", err)
+			}
+		})
+	}
 }

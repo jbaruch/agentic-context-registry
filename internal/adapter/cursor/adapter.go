@@ -3,7 +3,6 @@ package cursor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
-	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 const (
@@ -74,11 +72,11 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	}
 	if hookCount != 0 {
 		items = append(items, adapter.PlanItem{Owner: adapter.HookTranslatorOwner, Target: ".cursor/hooks/" + adapter.HookTranslatorBasename, Kind: adapter.OutputGeneratedFile, Mode: 0o755})
-		absent, err := cursorVersionAbsent(request.Project)
+		ownsVersion, err := adapter.OwnJSONHookVersion(request.Project, request.Previous, adapterID, hooksPath, versionOwner)
 		if err != nil {
 			return adapter.NativePlan{}, err
 		}
-		if absent || cursorVersionOwned(request.Previous) {
+		if ownsVersion {
 			items = append(items, adapter.PlanItem{Owner: versionOwner, Target: hooksPath, Kind: adapter.OutputConfigMerge, Mode: 0o644})
 		}
 	}
@@ -86,43 +84,6 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 		return adapter.PlanItemKey(items[left]) < adapter.PlanItemKey(items[right])
 	})
 	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
-}
-
-func cursorVersionOwned(previous realize.Ledger) bool {
-	for _, target := range previous.Targets {
-		if target.Path != hooksPath {
-			continue
-		}
-		for _, entry := range target.Entries {
-			if entry.Source == versionOwner.Source &&
-				entry.ArtifactID == versionOwner.ArtifactID &&
-				entry.SourcePath == versionOwner.SourcePath &&
-				entry.ArtifactKind == realize.ArtifactStructuredEntry &&
-				entry.Adapter == adapterID {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func cursorVersionAbsent(project adapter.Snapshot) (bool, error) {
-	file, err := project.ReadFile(hooksPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := adapter.ValidateUniqueJSONMembers(file.Content); err != nil {
-		return false, fmt.Errorf("%s: %w", hooksPath, err)
-	}
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(file.Content, &document); err != nil {
-		return false, adapter.NativeError(adapter.CodeInvalidNativeEvent, "decode %s: %v", hooksPath, err)
-	}
-	_, exists := document["version"]
-	return !exists, nil
 }
 
 func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {

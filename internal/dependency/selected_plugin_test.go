@@ -233,7 +233,7 @@ func TestSelectedSourceVersionFloors(t *testing.T) {
 
 	t.Run("future project or lock", func(t *testing.T) {
 		sample := state
-		sample.Project.SchemaVersion = TesslProjectSchemaVersion + 1
+		sample.Project.SchemaVersion = copilotSchemaVersion + 1
 		check(t, sample, ProjectFilename, fmt.Sprintf("unsupported agents.yaml schemaVersion %d; upgrade acr", sample.Project.SchemaVersion))
 		sample.Project.SchemaVersion, sample.Lock.SchemaVersion = 9, TesslLockSchemaVersion+1
 		check(t, sample, LockFilename, fmt.Sprintf("unsupported .agents/registry.lock schemaVersion %d; upgrade acr", sample.Lock.SchemaVersion))

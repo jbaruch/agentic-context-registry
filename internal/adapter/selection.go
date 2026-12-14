@@ -51,7 +51,9 @@ const (
 	ConflictGrokSkillTrees ConflictKind = "grok_skill_trees"
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
 	// or in two files it loads both of.
-	ConflictGrokRuleHost ConflictKind = "grok_rule_host"
+	ConflictGrokRuleHost      ConflictKind = "grok_rule_host"
+	ConflictCopilotSkillTrees ConflictKind = "copilot_skill_trees"
+	ConflictCopilotRuleHost   ConflictKind = "copilot_rule_host"
 )
 
 // AntigravityRuleFile is the only file Antigravity reads package rules from.
@@ -102,6 +104,18 @@ func (selection Selection) GrokSkillTrees() []string {
 	return trees
 }
 
+// CopilotSkillTrees lists the skill trees Copilot can reuse.
+func (selection Selection) CopilotSkillTrees() []string {
+	var trees []string
+	if selection.has("claude-code") {
+		trees = append(trees, ".claude/skills")
+	}
+	if selection.SharedSkills {
+		trees = append(trees, realize.SharedSurfaceRoot)
+	}
+	return trees
+}
+
 // AntigravityRuleProducers lists the selected agents whose instruction host
 // can carry package rules to Antigravity.
 func (selection Selection) AntigravityRuleProducers() []string {
@@ -134,6 +148,11 @@ func (selection Selection) Conflicts() []SelectionConflict {
 			conflicts = append(conflicts, SelectionConflict{Kind: ConflictGrokSkillTrees, Agents: append([]string{"grok"}, selection.GrokHookCompanions()...)})
 		}
 	}
+	if selection.has("copilot") && selection.has("claude-code") {
+		if selection.Skills && len(selection.CopilotSkillTrees()) > 1 {
+			conflicts = append(conflicts, SelectionConflict{Kind: ConflictCopilotSkillTrees, Agents: []string{"copilot", "claude-code"}})
+		}
+	}
 	return conflicts
 }
 
@@ -156,9 +175,9 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 		planned[agent] = true
 	}
 	hosts, err := planRuleHosts(project, planned, compiler)
-	var refused *grokRuleHostError
+	var refused *visibleRuleHostError
 	if errors.As(err, &refused) {
-		return []SelectionConflict{{Kind: ConflictGrokRuleHost, Agents: refused.agents}}, nil
+		return []SelectionConflict{{Kind: refused.kind, Agents: refused.agents}}, nil
 	}
 	if err != nil {
 		return nil, err

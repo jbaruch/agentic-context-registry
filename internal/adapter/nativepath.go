@@ -645,7 +645,7 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	case ArtifactSkill:
 		return id != "antigravity" && strings.HasPrefix(target, root+"/skills/"+name+"/")
 	case ArtifactScript:
-		return id != "antigravity" && id != "grok" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
+		return id != "antigravity" && id != "grok" && id != "copilot" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
 	case ArtifactHook:
 		return target == root+"/hooks/"+name+"/"+SourceBasename(owner.SourcePath)
 	}
@@ -660,6 +660,8 @@ func nativeRoot(id string) string {
 		return "." + id
 	case "antigravity":
 		return ".agent"
+	case "copilot":
+		return ".github"
 	}
 	return ""
 }

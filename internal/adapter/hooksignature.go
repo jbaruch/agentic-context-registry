@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// ClaudeHookProjectPrefix anchors a shell command to Claude's project directory
+// or to the shell's working directory when the host does not supply it.
+const ClaudeHookProjectPrefix = `"${CLAUDE_PROJECT_DIR:-$PWD}"/`
+
 // MatchesHookSignature recognizes the same adapter-rendered handler with
 // older package arguments or executable name. Require the entire native envelope, including
 // sibling fields and the translator wrapper, not a path in arbitrary text.
@@ -25,7 +29,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	target := directory + SourceBasename(entry.Owner.SourcePath)
 	want, old := string(current), string(observed)
 	if entry.AdapterID == "claude-code" {
-		// Claude uses exec form. Require a single handler and a literal argument vector.
+		// Require a single handler and a literal invocation in either supported form.
 		const prefix = `{"hooks":[{"type":"command","command":`
 		const suffix = `}]}`
 		if !strings.HasPrefix(old, prefix) || !strings.HasSuffix(old, suffix) {
@@ -39,6 +43,21 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		var command string
 		if json.Unmarshal([]byte(quoted), &command) != nil {
 			return false, nil
+		}
+		if words, ok := strings.CutPrefix(command, ClaudeHookProjectPrefix); ok {
+			word := claudeShellPath.FindString(words)
+			if word == "" {
+				return false, nil
+			}
+			oldTarget := strings.ReplaceAll(word[1:len(word)-1], `'"'"'`, "'")
+			leaf, ok := strings.CutPrefix(oldTarget, directory)
+			if !ok || !hookLeaf(leaf) {
+				return false, nil
+			}
+			if value[len(quoted):] != "" || !claudeShellArgs.MatchString(words[len(word):]) {
+				return false, fmt.Errorf("invalid Claude command handler shape for %q; remove the stale entry, then run 'acr realize'", command)
+			}
+			return true, nil
 		}
 		leaf, ok := strings.CutPrefix(command, "${CLAUDE_PROJECT_DIR}/"+directory)
 		if !ok || !hookLeaf(leaf) {
@@ -55,6 +74,8 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	key := `"command":`
 	if entry.AdapterID == "codex" {
 		key = "\ncommand = "
+	} else if entry.AdapterID == "copilot" {
+		key = `"bash":`
 	}
 	before, value, ok := strings.Cut(want, key)
 	if !ok || !strings.HasPrefix(old, before+key) {
@@ -78,8 +99,10 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		return false, nil
 	}
 	end := "\nacr_hook_status=$?\n"
-	if entry.AdapterID == "grok" {
+	if entry.AdapterID == "copilot" || entry.AdapterID == "grok" {
 		end = "; then acr_hook_status=0; else acr_hook_status=$?; fi\n"
+	}
+	if entry.AdapterID == "grok" {
 		command = strings.ReplaceAll(command, `'"'"'`, "'")
 		inner, ok := strings.CutPrefix(priorCommand, "/bin/bash -c '")
 		if !ok || !strings.HasSuffix(inner, "'") {
@@ -209,7 +232,12 @@ func stringArgs(raw []byte) []string {
 
 // ShellJoin emits plain words or single-quoted literals with escaped quotes.
 // Never accept additional shell commands, substitutions or redirections.
-const hookWord = "(?:[^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!#~][^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!]*|'[^']*'(?:\"'\"'[^']*')*)"
+const singleQuotedHookWord = `'[^']*'(?:"'"'[^']*')*`
+
+var claudeShellPath = regexp.MustCompile("^" + singleQuotedHookWord)
+var claudeShellArgs = regexp.MustCompile("^(?: " + singleQuotedHookWord + ")*$")
+
+const hookWord = "(?:[^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!#~][^ \\t\\r\\n'\"\\\\$`;&|<>()*?\\[\\]{}!]*|" + singleQuotedHookWord + ")"
 
 var literalWord = regexp.MustCompile("^" + hookWord)
 var literalHookArgs = regexp.MustCompile("^(?: " + hookWord + ")*$")

@@ -43,7 +43,7 @@ func (candidate Adapter) hooks(packages []adapter.Package) ([]hookProjection, er
 		return nil, nil
 	}
 	var result []hookProjection
-	for _, pkg := range sortedPackages(packages) {
+	for _, pkg := range adapter.SortedPackages(packages) {
 		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
 			if !SupportsHookEvent(hook.Event) || adapter.IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 				continue

@@ -20,7 +20,7 @@ const claudeSettingsPath = ".claude/settings.json"
 
 // claudeHookCommand is the command the adapter renders for the fixture
 // hook. strconv.Quote encodes the executable path as a JSON string.
-const claudeHookCommand = `${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__session-start/start.sh`
+const claudeHookCommand = `"${CLAUDE_PROJECT_DIR:-$PWD}"/'.claude/hooks/acr__example__all-agents__session-start/start.sh'`
 
 func TestUnrelatedHookBytesPreserved(t *testing.T) {
 	t.Parallel()

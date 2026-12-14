@@ -45,6 +45,7 @@ var installations = []installation{
 	{agent: "cursor", commands: []string{"cursor-agent", "cursor"}, homeDir: ".cursor"},
 	{agent: "antigravity", commands: []string{"agy", "antigravity"}, homeDir: filepath.Join(".gemini", "antigravity")},
 	{agent: "grok", commands: []string{"grok"}, homeDir: ".grok"},
+	{agent: "copilot", commands: []string{"copilot"}, homeDir: ".copilot"},
 }
 
 // Installed reports which supported agents the machine has, in SupportedAgents

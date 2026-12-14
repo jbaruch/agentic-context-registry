@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -35,7 +36,7 @@ func NewCoordinator(compiler SharedCompiler, adapters ...Adapter) (*Coordinator,
 
 // SeeAgents names the agents whose outputs the project keeps beyond the
 // coordinator's adapters: configured agents and agents an --agent subset
-// leaves in place. Grok loads their instruction files too, so rule hosts are
+// leaves in place. Grok and Copilot read their instruction files, so rule hosts are
 // planned and refused across them; only the coordinator's adapters write.
 func (coordinator *Coordinator) SeeAgents(agents []string) {
 	coordinator.visible = agents
@@ -94,10 +95,18 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 			return nil, nil, err
 		}
 	}
+	claudeHooks := slices.ContainsFunc(coordinator.adapters, func(candidate Adapter) bool {
+		return candidate.Descriptor().ID == "claude-code"
+	})
 	var skipped []Notice
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
 		switch {
+		case c.AdapterID == "copilot" && c.Kind == ArtifactHook:
+			if claudeHooks {
+				continue
+			}
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for Stop, for the built-in freshness advisory, or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):

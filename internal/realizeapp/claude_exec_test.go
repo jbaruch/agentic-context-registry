@@ -77,7 +77,7 @@ func (claude014Adapter) Validate(context.Context, adapter.ValidateRequest) error
 	return nil
 }
 
-func TestCLIUpgradesClaude014HooksToNativeExec(t *testing.T) {
+func TestCLIUpgradesClaude014HooksToShell(t *testing.T) {
 	// Go finishes sequential tests before releasing parallel tests, so no sibling
 	// can fork while an executable's write descriptor is open (Linux ETXTBSY).
 	base, packageRoot, state, value := realizationFixture(t)
@@ -171,14 +171,14 @@ func TestCLIUpgradesClaude014HooksToNativeExec(t *testing.T) {
 	callPath := filepath.Join(t.TempDir(), "argv")
 	writeFixture(t, fakeACR, []byte("#!/bin/bash\nset -euo pipefail\nprintf '%s\\0' \"$@\" >\"$ACR_TEST_CALL\"\nprintf 'freshness diagnostic\\n' >&2\nexit 4\n"), 0o755)
 	for index, hook := range hooks {
-		if hook.Args == nil {
-			t.Fatalf("hook %d did not select exec form", index)
+		if hook.Args != nil {
+			t.Fatalf("hook %d still has an args array", index)
 		}
 		directory := t.TempDir()
 		var stdout, stderr bytes.Buffer
-		process := exec.Command(strings.ReplaceAll(hook.Command, "${CLAUDE_PROJECT_DIR}", project), hook.Args...)
+		process := exec.Command("/bin/bash", "-c", hook.Command)
 		process.Dir = directory
-		process.Env = append(os.Environ(), "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath)
+		process.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "ACR_BIN="+fakeACR, "ACR_TEST_CALL="+callPath)
 		process.Stdout, process.Stderr = &stdout, &stderr
 		err := process.Run()
 		output := stdout.Bytes()
@@ -250,7 +250,7 @@ func ownedClaudeHooks(t *testing.T, settings []byte) []claudeExecHook {
 	var result []claudeExecHook
 	for _, group := range document.Hooks["SessionStart"] {
 		for _, hook := range group.Hooks {
-			if strings.Contains(hook.Command, "/.claude/hooks/acr__") {
+			if strings.Contains(hook.Command, ".claude/hooks/acr__") {
 				result = append(result, hook)
 			}
 		}
