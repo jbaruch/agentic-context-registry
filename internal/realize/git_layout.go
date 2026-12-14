@@ -15,11 +15,11 @@ import (
 // A layout binds the selected project, Git's discovery answers and the
 // filesystem objects that made those answers usable. It is never persisted.
 type gitLayout struct {
-	prefix, worktreeID    string
-	linked                bool
-	project, marker       gitAnchor
-	private, common, info gitFenceDirectory
-	anchors               []gitAnchor
+	prefix, worktreeID     string
+	linked, commonOverride bool
+	project, marker        gitAnchor
+	private, common, info  gitFenceDirectory
+	anchors                []gitAnchor
 }
 
 type gitAnchor struct {
@@ -94,7 +94,7 @@ func (layout gitLayout) verifyAnchors() error {
 func (layout gitLayout) matches(current gitLayout) bool {
 	if layout.project.path != current.project.path || !layout.project.matches(current.project.info) ||
 		layout.marker.path != current.marker.path || !layout.marker.matches(current.marker.info) ||
-		layout.prefix != current.prefix || layout.worktreeID != current.worktreeID ||
+		layout.prefix != current.prefix || layout.worktreeID != current.worktreeID || layout.commonOverride != current.commonOverride ||
 		layout.private != current.private || layout.common != current.common || layout.info != current.info || len(layout.anchors) != len(current.anchors) {
 		return false
 	}
@@ -326,6 +326,7 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 	if err != nil {
 		return gitLayout{}, err
 	}
+	layout.commonOverride = commonOverride
 	if !skipsGitExclusion(ctx) {
 		exclude := absolute(paths[4])
 		if filepath.ToSlash(filepath.Clean(paths[4])) != filepath.ToSlash(paths[4]) || filepath.Base(exclude) != gitExcludeName || filepath.Base(filepath.Dir(exclude)) != "info" {

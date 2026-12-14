@@ -18,8 +18,8 @@ func (layout gitLayout) exclusionRepositoryID() string {
 	return fmt.Sprintf("%d:%d", layout.common.Device, layout.common.Inode)
 }
 
-// Worktree names can be reused. Only an absent slot or a verified commondir
-// identity can distinguish a retired registration from a live owner.
+// Worktree names can be reused. A present slot must identify a registration
+// of this repository before its identity can serve as evidence of reuse.
 func (layout gitLayout) exclusionRegistration(name string) (id string, verified bool) {
 	common, err := namedTransactionLstat(layout.common.Path)
 	if err != nil || !layout.common.matches(common) {
@@ -35,15 +35,68 @@ func (layout gitLayout) exclusionRegistration(name string) (id string, verified 
 	if err != nil || !registration.IsDir() {
 		return "", errors.Is(err, os.ErrNotExist)
 	}
-	marker, err := namedTransactionLstat(filepath.Join(slot, "commondir"))
+	admin, err := os.OpenRoot(slot)
+	if err != nil {
+		return "", false
+	}
+	defer admin.Close()
+	held, err := rootTransactionInfo(admin, ".")
+	if err != nil || !sameTransactionFile(registration, held) {
+		return "", false
+	}
+	marker, err := rootTransactionInfo(admin, "commondir")
 	if err != nil {
 		return "", false
 	}
 	id, err = gitWorktreeIdentity(slot, true, marker)
-	return id, err == nil
+	if err != nil || !layout.registrationMetadataMatches(admin, slot, marker) {
+		return "", false
+	}
+	return id, true
+}
+
+func (layout gitLayout) registrationMetadataMatches(admin *os.Root, slot string, marker os.FileInfo) bool {
+	common, err := snapshotFileLimit(admin, "commondir", 64<<10)
+	if err != nil || !common.exists || common.generation != fileGenerationOf(marker) {
+		return false
+	}
+	name := strings.TrimSuffix(string(common.content), "\n")
+	if name == "" || strings.ContainsAny(name, "\x00\r\n") {
+		return false
+	}
+	if !filepath.IsAbs(name) {
+		name = slot + string(os.PathSeparator) + name
+	}
+	resolved, err := namedTransactionStat(name)
+	if err != nil || !layout.common.matches(resolved) {
+		return false
+	}
+	backlink, err := snapshotFileLimit(admin, "gitdir", 64<<10)
+	if err != nil || !backlink.exists {
+		return false
+	}
+	name = strings.TrimSuffix(string(backlink.content), "\n")
+	return name != "" && !strings.ContainsAny(name, "\x00\r\n")
+}
+
+func (layout gitLayout) exclusionCollectionAllowed() bool {
+	if layout.commonOverride {
+		return false
+	}
+	if !layout.linked {
+		return layout.private == layout.common
+	}
+	if filepath.Dir(layout.private.Path) != filepath.Join(layout.common.Path, "worktrees") {
+		return false
+	}
+	id, verified := layout.exclusionRegistration(filepath.Base(layout.private.Path))
+	return verified && id == layout.worktreeID
 }
 
 func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int) ([]byte, int) {
+	if !state.layout.exclusionCollectionAllowed() {
+		return content, separator
+	}
 	type removal struct {
 		start, end   int
 		registration string
@@ -66,7 +119,7 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 		id, scope, ok := strings.Cut(string(owner), "\x00")
 		prefix, ownerRepo, scoped := strings.Cut(scope, "\x00")
 		registration, linked := linkedRegistrationName(id)
-		if !ok || !scoped || !linked || ownerRepo != repository {
+		if !ok || !scoped || !linked || ownerRepo != repository || id == state.layout.worktreeID {
 			continue
 		}
 		begin, end := ownedExcludeMarkers(id, prefix)
@@ -94,6 +147,9 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			if err := prior(); err != nil {
 				return err
 			}
+		}
+		if !state.layout.exclusionCollectionAllowed() {
+			return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
 		}
 		for _, block := range removals {
 			current, verified := state.layout.exclusionRegistration(block.registration)

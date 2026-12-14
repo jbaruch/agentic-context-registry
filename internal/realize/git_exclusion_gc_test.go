@@ -15,7 +15,8 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 	for _, scenario := range []string{
 		"remove", "reuse", "prunable", "pending fence", "sibling branch", "registration reappears",
 		"foreign repository", "unknown repository", "unverified slot", "marker mismatch", "pending journal",
-		"invalid owner identity", "pattern outside scope",
+		"invalid owner identity", "pattern outside scope", "invalid commondir", "missing backlink",
+		"same common override", "different common override",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			const child = "ACR_TEST_WORKTREE_GC_FENCE_PROJECT"
@@ -60,6 +61,60 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 			}
 			before := readFile(t, repo, gitExcludePath)
 			switch scenario {
+			case "same common override", "different common override":
+				git("worktree", "remove", "--force", worktree)
+				caller := filepath.Join(live, "nested")
+				if err := os.Mkdir(caller, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "different common override" {
+					foreign := filepath.Join(parent, "foreign")
+					initGit(t, foreign)
+					gcTestGit(t, foreign, "-c", "user.name=ACR Test", "-c", "user.email=acr@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "seed")
+					caller = filepath.Join(parent, "caller")
+					gcTestGit(t, foreign, "worktree", "add", "-q", "--detach", caller)
+				}
+				t.Setenv("GIT_COMMON_DIR", filepath.Join(repo, ".git"))
+				project, err := os.OpenRoot(caller)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer project.Close()
+				state, err := inspectGit(t.Context(), project, gitIndexOperation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root, err := os.OpenRoot(state.layout.info.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				// A foreign linked registration cannot publish a transaction
+				// fence in the selected common directory. Exercise the rewrite
+				// directly, including insertion and collection in the same plan.
+				claim := gitExclusionClaim{root: root}
+				_, after, _, _, err := state.planExcludeRewrite(t.Context(), root, gitExcludeName, []string{"caller.md"}, &claim, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := string(after)
+				if !strings.Contains(got, "/"+state.layout.prefix+"caller.md\n") {
+					t.Errorf("generated output is missing its Git exclusion: %q", got)
+				}
+				if !strings.Contains(got, "/stale.md\n") || !strings.Contains(got, "/live.md\n") {
+					t.Errorf("common directory override collected existing exclusions: %q", got)
+				}
+				return
+			case "invalid commondir":
+				writeFile(t, slot, "commondir", "../../missing\n")
+			case "missing backlink":
+				// Simulate a changed identity with an incomplete registration.
+				if err := os.Chtimes(filepath.Join(slot, "commondir"), oldStamp.Add(time.Second), oldStamp.Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(slot, "gitdir")); err != nil {
+					t.Fatal(err)
+				}
 			case "remove":
 				git("worktree", "remove", "--force", worktree)
 			case "reuse", "unverified slot":
@@ -206,7 +261,8 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 			}
 			got := readFile(t, repo, gitExcludePath)
 			keepStale := scenario == "marker mismatch" || scenario == "unknown repository" || scenario == "unverified slot" ||
-				scenario == "invalid owner identity" || scenario == "pattern outside scope"
+				scenario == "invalid owner identity" || scenario == "pattern outside scope" ||
+				scenario == "invalid commondir" || scenario == "missing backlink"
 			if strings.Contains(got, stalePattern+"\n") != keepStale ||
 				strings.Contains(got, "/live.md\n") != (scenario != "marker mismatch") ||
 				!strings.Contains(got, "/main.md\n") || !strings.HasPrefix(got, "keep-*.local\n") {
