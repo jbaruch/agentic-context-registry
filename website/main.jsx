@@ -15,7 +15,18 @@ const modes = [
   { value: 'package', label: 'With ACR' },
 ]
 
-function usePlayback(selector, count, animateSelection = false) {
+/** @param {string} id */
+function element(id) {
+  const node = document.getElementById(id)
+  if (!node) throw new Error('Missing landing page element #' + id)
+  return node
+}
+
+/**
+ * @param {string} id
+ * @param {number} count
+ */
+function usePlayback(id, count, animateSelection = false) {
   const [visible, setVisible] = useState(false)
   const [step, setStep] = useState(0)
   const [playback, setPlayback] = useState('playing')
@@ -23,12 +34,13 @@ function usePlayback(selector, count, animateSelection = false) {
     const observer = new IntersectionObserver(([entry]) => {
       setVisible(entry.isIntersecting)
     }, { threshold: 0.45 })
-    observer.observe(document.querySelector(selector))
+    observer.observe(element(id))
     return () => observer.disconnect()
-  }, [selector])
+  }, [id])
 
   const paused = playback === 'paused'
   const finished = playback === 'finished'
+  /** @param {number} index */
   function choose(index) {
     setStep(index)
     setPlayback(animateSelection ? 'playing' : 'finished')
@@ -49,7 +61,7 @@ function usePlayback(selector, count, animateSelection = false) {
 }
 
 function Demo() {
-  const { step, choose, button, progress, state } = usePlayback('#demo', modes.length)
+  const { step, choose, button, progress, state } = usePlayback('demo', modes.length)
   const packaged = step === 1
   return <>
     <svg className="waves" viewBox="0 0 520 280" preserveAspectRatio="none" aria-hidden="true">
@@ -83,8 +95,8 @@ function Demo() {
   </>
 }
 
-createRoot(document.querySelector('#demo')).render(<Demo />)
-createRoot(document.querySelector('#cta')).render(<>
+createRoot(element('demo')).render(<Demo />)
+createRoot(element('cta')).render(<>
   <GlassButton asChild size="lg" material="tinted" className="bg-teal-200 text-slate-950"
     icon={<ArrowDown />}><a href="#try">Install a plugin</a></GlassButton>
   <a className="author" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Publish your own ↗</a>
@@ -110,7 +122,7 @@ const scenes = [
 ]
 
 function Story() {
-  const { step, choose, button, progress, state } = usePlayback('#story', scenes.length)
+  const { step, choose, button, progress, state } = usePlayback('story', scenes.length)
   const scene = scenes[step]
   return <>
     <div className="transport">
@@ -141,7 +153,7 @@ function Story() {
   </>
 }
 
-createRoot(document.querySelector('#story')).render(<Story />)
+createRoot(element('story')).render(<Story />)
 
 const audiences = [
   { id: 'oss', label: 'Open Source' },
@@ -161,25 +173,29 @@ function AudienceTabs() {
       if (!id) return
       setActive(id)
       // Initial fragment navigation can precede the scene getting its height.
-      document.getElementById(location.hash.slice(1)).scrollIntoView()
+      element(location.hash.slice(1)).scrollIntoView()
     }
     followLink()
     window.addEventListener('hashchange', followLink)
     return () => window.removeEventListener('hashchange', followLink)
   }, [])
 
+  /** @param {string} id */
   function select(id) {
     setActive(id)
     history.replaceState(history.state, '', '#' + id)
   }
 
+  /** @param {React.KeyboardEvent<HTMLDivElement>} event */
   function navigate(event) {
     const other = active === 'oss' ? 'enterprise' : 'oss'
-    const next = { ArrowLeft: other, ArrowRight: other, Home: 'oss', End: 'enterprise' }[event.key]
+    /** @type {Partial<Record<string, string>>} */
+    const destinations = { ArrowLeft: other, ArrowRight: other, Home: 'oss', End: 'enterprise' }
+    const next = destinations[event.key]
     if (!next) return
     event.preventDefault()
     select(next)
-    document.getElementById(next + '-tab').focus()
+    element(next + '-tab').focus()
   }
 
   return <div role="tablist" aria-label="Distribution examples" data-glass-host=""
@@ -197,7 +213,7 @@ function AudienceTabs() {
 }
 
 for (const { id } of audiences) {
-  const panel = document.getElementById(id)
+  const panel = element(id)
   panel.setAttribute('role', 'tabpanel')
   panel.setAttribute('aria-labelledby', id + '-tab')
   panel.tabIndex = 0
@@ -251,9 +267,15 @@ const company = [
   },
 ]
 
-function Walkthrough({ id, names, roles, steps, privateRepo }) {
-  const { step, choose, button, progress, state } = usePlayback('#' + id, steps.length, true)
+/**
+ * @param {{ id: string, names: import('./TeamScene.jsx').Pair, roles: [string, string],
+ *   steps: typeof community, privateRepo?: boolean }} props
+ */
+function Walkthrough({ id, names, roles, steps, privateRepo = false }) {
+  const { step, choose, button, progress, state } = usePlayback(id, steps.length, true)
   const scene = steps[step]
+  /** @type {React.CSSProperties & { '--letters': number }} */
+  const commandStyle = { '--letters': scene.command.length }
   return <>
     <div className="transport">
       <div className="chapters">
@@ -267,7 +289,7 @@ function Walkthrough({ id, names, roles, steps, privateRepo }) {
       <TeamScene names={names} active={scene.actor} privateRepo={privateRepo} action={scene.action} local={scene.local}/>
       <div className="terminal">
         <div className="who">{names[scene.actor]} · {roles[scene.actor]}</div>
-        <code style={{ '--letters': scene.command.length }}>{scene.command.split(' ').map((word, index) =>
+        <code style={commandStyle}>{scene.command.split(' ').map((word, index) =>
           <React.Fragment key={index}>{index > 0 && ' '}<span>{word}</span></React.Fragment>
         )}</code>
         <div className="response">{scene.outcome}</div>
@@ -278,10 +300,10 @@ function Walkthrough({ id, names, roles, steps, privateRepo }) {
   </>
 }
 
-createRoot(document.querySelector('#oss-scene')).render(
+createRoot(element('oss-scene')).render(
   <Walkthrough id="oss-scene" steps={community} names={['Maya', 'Vik']} roles={['Maintainer', 'Developer']} />
 )
-createRoot(document.querySelector('#enterprise-scene')).render(
+createRoot(element('enterprise-scene')).render(
   <Walkthrough id="enterprise-scene" steps={company} names={['Nora', 'Serge']} roles={['Platform engineer', 'Service owner']} privateRepo />
 )
-createRoot(document.getElementById('team-tabs')).render(<AudienceTabs />)
+createRoot(element('team-tabs')).render(<AudienceTabs />)

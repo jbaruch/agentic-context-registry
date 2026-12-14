@@ -1,5 +1,10 @@
 import React from 'react'
 
+/**
+ * @typedef {{ skin: string, hair: string }} Face
+ * @typedef {Face & { shirt: string, trim: string, curls?: boolean, glasses?: boolean, bun?: boolean }} Person
+ * @typedef {[keyof typeof people, keyof typeof people]} Pair
+ */
 const people = {
   Maya: { skin: '#b96946', hair: '#291934', shirt: '#ff9c67', trim: '#b94457', curls: true },
   Vik: { skin: '#ffb78c', hair: '#582b22', shirt: '#16182a', trim: '#080d1a', Portrait: Vik },
@@ -7,6 +12,7 @@ const people = {
   Serge: { skin: '#ffbd99', hair: '#824831', shirt: '#4d76a1', trim: '#233f6a', Portrait: Serge },
 }
 
+/** @param {Face} props */
 function Vik({ skin, hair }) {
   return <>
     <path fill={skin} d="M78 92Q77 59 118 59Q148 58 151 82L152 102L148 123Q145 141 136 145Q130 148 119 145L96 131L85 114Z"/>
@@ -35,6 +41,7 @@ function Vik({ skin, hair }) {
   </>
 }
 
+/** @param {Face} props */
 function Serge({ skin, hair }) {
   return <>
     <path fill="#542e29" d="M117 53C78 44 46 89 75 127L81 136L83 129L98 132L108 91L142 87Q144 54 117 53Z"/>
@@ -58,6 +65,7 @@ function Serge({ skin, hair }) {
   </>
 }
 
+/** @param {Person} props */
 function Head({ hair, skin, shirt, trim, bun, curls, glasses }) {
   return <>
     <ellipse cx="107" cy="100" rx="38" ry="40" fill={hair}/>
@@ -83,7 +91,9 @@ function Head({ hair, skin, shirt, trim, bun, curls, glasses }) {
   </>
 }
 
+/** @param {{ name: keyof typeof people, right: boolean, active: boolean }} props */
 function Developer({ name, right, active }) {
+  /** @type {Person & { Portrait?: typeof Head }} */
   const { skin, hair, shirt, trim, bun, Portrait = Head } = people[name]
   const isVik = name === 'Vik'
   const arm = isVik ? skin : shirt
@@ -152,6 +162,7 @@ function Developer({ name, right, active }) {
   </g>
 }
 
+/** @param {{ privateRepo: boolean }} props */
 function Office({ privateRepo }) {
   return privateRepo ? <>
     <rect x="14" y="20" width="612" height="177" rx="10" fill="#262c63"/>
@@ -180,6 +191,7 @@ function Office({ privateRepo }) {
   </>
 }
 
+/** @param {{ names: Pair, active: number, privateRepo: boolean, action: string, local?: boolean }} props */
 export function TeamScene({ names, active, privateRepo, action, local }) {
   const id = privateRepo ? 'studio' : 'home'
   return <svg className="people" viewBox="0 0 640 282" role="img"
@@ -210,7 +222,7 @@ export function TeamScene({ names, active, privateRepo, action, local }) {
       <circle className="parcel" r="9" fill="#8bffdf" stroke="#f3fffb" strokeWidth="2"/>
     </g>}
     {names.map((name,i) => <g key={name}>
-      <Developer name={name} right={i} active={active===i}/>
+      <Developer name={name} right={i === 1} active={active===i}/>
       <text x={i ? 503 : 137} y="271" fill={active===i ? '#90ffe0' : '#c9d5f8'}
         fontSize="19" fontWeight="650" textAnchor="middle">{name}</text>
     </g>)}

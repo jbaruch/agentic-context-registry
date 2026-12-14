@@ -169,7 +169,7 @@ for (const [area, steps] of [
     await expect(page.locator('#' + area + ' .brief')).toContainText(steps[1][0])
     const portrait = page.getByRole('img', { name: steps[1][0], exact: true })
     await expect(portrait).toBeVisible()
-    await expect.poll(() => portrait.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+    await expect.poll(() => portrait.evaluate(img => img instanceof HTMLImageElement && img.naturalWidth > 0)).toBe(true)
     await film.scrollIntoViewIfNeeded()
     await film.getByRole('button', { name: 'Pause' }).click()
     const animations = film.locator('.flow')
