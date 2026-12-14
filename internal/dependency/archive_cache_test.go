@@ -39,7 +39,7 @@ func (remote *cacheRemote) DownloadArchive(context.Context, Repository, string) 
 func TestLockedArchiveCacheRevalidatesAndRecovers(t *testing.T) {
 	repository := Repository{Owner: "owner", Name: "plugin"}
 	archive := packageArchive(t, "1.0.0", "# Expected guidance\n")
-	verified, err := verifyPackageArchive(archive, repository, "")
+	verified, err := verifyPackageArchive(archive, repository, "", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestArchiveCacheSeparatesSelectedPlugins(t *testing.T) {
 		files["plugins/"+selector+"/guidance.md"] = "selected guidance"
 	}
 	archive := testArchive(t, "owner-plugin", files)
-	verified, err := verifyPackageArchive(archive, repo, "alpha")
+	verified, err := verifyPackageArchive(archive, repo, "alpha", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestArchiveCacheSeparatesSelectedPlugins(t *testing.T) {
 func TestLockedArchiveCacheWarnsAndFallsBack(t *testing.T) {
 	repository := Repository{Owner: "owner", Name: "plugin"}
 	archive := packageArchive(t, "1.0.0", "# Expected guidance\n")
-	verified, err := verifyPackageArchive(archive, repository, "")
+	verified, err := verifyPackageArchive(archive, repository, "", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

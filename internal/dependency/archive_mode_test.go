@@ -74,11 +74,11 @@ func TestPackageIdentityIgnoresArchiveGroupWriteBits(t *testing.T) {
 		"scripts/report.sh": {"#!/bin/sh\necho report\n", 0o775},
 	}
 
-	normalized, err := verifyPackageArchive(modeArchive(t, "owner-plugin-abc1234", publisher), repository, "")
+	normalized, err := verifyPackageArchive(modeArchive(t, "owner-plugin-abc1234", publisher), repository, "", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatalf("verifyPackageArchive(publisher) error = %v", err)
 	}
-	served, err := verifyPackageArchive(modeArchive(t, "owner-plugin-abc1234", github), repository, "")
+	served, err := verifyPackageArchive(modeArchive(t, "owner-plugin-abc1234", github), repository, "", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatalf("verifyPackageArchive(github) error = %v", err)
 	}

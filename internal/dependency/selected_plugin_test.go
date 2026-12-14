@@ -44,7 +44,7 @@ func TestSelectedPluginReleaseMetadataAndLockedHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("root metadata hash must not reject the selected plugin: %v", err)
 	}
-	want, err := verifyPackageArchive(packageArchive(t, "1.0.0", "alpha\n"), Repository{Owner: "owner", Name: "plugin"}, "")
+	want, err := verifyPackageArchive(packageArchive(t, "1.0.0", "alpha\n"), Repository{Owner: "owner", Name: "plugin"}, "", LockedDependency{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
