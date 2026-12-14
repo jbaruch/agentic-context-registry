@@ -35,6 +35,19 @@ func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter
 	if err != nil {
 		return adapter.Detection{}, err
 	}
+	// Claude Code worktree setups symlink settings.local.json. Existence in any
+	// form is evidence; the file is never read, so its type cannot fail detection.
+	if project, ok := request.Project.(adapter.EntrySnapshot); ok {
+		const localSettings = ".claude/settings.local.json"
+		exists, err := project.EntryExists(localSettings)
+		if err != nil {
+			return adapter.Detection{}, fmt.Errorf("inspect detection evidence %q: %w", localSettings, err)
+		}
+		if exists {
+			evidence = append(evidence, localSettings)
+			sort.Strings(evidence)
+		}
+	}
 	return adapter.Detection{Detected: len(evidence) != 0, Evidence: evidence}, nil
 }
 

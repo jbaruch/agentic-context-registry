@@ -56,6 +56,7 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 		"codex only":                  {files: map[string]string{"AGENTS.md": "# Agents\n"}, want: []string{"codex"}},
 		"claude only":                 {files: map[string]string{"CLAUDE.md": "# Claude\n"}, want: []string{"claude-code"}},
 		"cursor rules":                {files: map[string]string{".cursor/rules/user.mdc": "---\n---\n"}, want: []string{"cursor"}},
+		"claude local settings":       {files: map[string]string{".claude/settings.local.json": "{}\n"}, want: []string{"claude-code"}},
 		"grok config":                 {files: map[string]string{".grok/config.toml": "model = \"grok\"\n"}, want: []string{"grok"}},
 		"grok rules are not a marker": {files: map[string]string{".grok/rules/always.md": "# rule\n"}},
 		"all five": {files: map[string]string{
@@ -86,6 +87,21 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 				t.Fatalf("Detect() changed the project tree:\n before %#v\n after  %#v", before, after)
 			}
 		})
+	}
+}
+
+func TestDetectAcceptsSymlinkedClaudeLocalSettings(t *testing.T) {
+	t.Parallel()
+
+	root := projectWith(t, map[string]string{"elsewhere.json": "{}\n"})
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../elsewhere.json", filepath.Join(root, ".claude", "settings.local.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got, want := detectIn(t, root), []string{"claude-code"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Detect(symlinked settings.local.json) = %#v, want %#v", got, want)
 	}
 }
 
