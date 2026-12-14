@@ -11,8 +11,8 @@
     "test": "playwright test"
   },
   "dependencies": {
-    "@ui-sdk/core": "0.1.0-beta.13",
-    "@ui-sdk/react": "0.1.0-beta.13",
+    "@ui-sdk/core": "0.1.0-beta.25",
+    "@ui-sdk/react": "0.1.0-beta.25",
     "liquid-glass": "https://codeload.github.com/bilalgursen/liquid-glass/tar.gz/ce60ac1563d41a28db965233eeb793e6608b7774",
     "lucide-react": "1.91.0",
     "react": "19.3.1",
