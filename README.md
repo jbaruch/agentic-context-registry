@@ -31,7 +31,7 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 
 | Agent (`--agent` name) | Version | Rules | Skills | Scripts | Hooks |
 | --- | --- | --- | --- | --- | --- |
-| `claude-code` | `1.0.5` | Yes | Yes | Yes | Yes |
+| `claude-code` | `1.0.6` | Yes | Yes | Yes | Yes |
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
 | `cursor` | `1.1.1` | Yes | Yes | Yes | Yes |
 | `grok` | `1.1.0` | Yes | Yes | No | Five events |

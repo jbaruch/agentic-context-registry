@@ -83,7 +83,8 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 				t.Fatalf("expected one native %s hook, got %#v", tc.event, matchers)
 			}
 			hook := matchers[0].Hooks[0]
-			cmd := exec.Command(strings.ReplaceAll(hook.Command, "${CLAUDE_PROJECT_DIR}", root), hook.Args...)
+			cmd := exec.Command("sh", "-c", hook.Command)
+			cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root)
 			cmd.Dir = root
 			out, err := cmd.CombinedOutput()
 			if err != nil || (tc.want == "" && len(out) != 0) || !strings.Contains(string(out), tc.want) {
@@ -96,8 +97,7 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 type claudeHookSettings struct {
 	Hooks map[string][]struct {
 		Hooks []struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
+			Command string `json:"command"`
 		} `json:"hooks"`
 	} `json:"hooks"`
 }
@@ -163,7 +163,6 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			var command string
-			var args []string
 			if id == "codex" {
 				content, err := os.ReadFile(filepath.Join(root, ".codex/config.toml"))
 				if err != nil {
@@ -210,21 +209,15 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				hook := document.Hooks["SessionStart"][0].Hooks[0]
-				command = strings.ReplaceAll(hook.Command, "${CLAUDE_PROJECT_DIR}", root)
-				args = hook.Args
+				command = hook.Command
 			}
-			var cmd *exec.Cmd
-			if id == "claude-code" {
-				cmd = exec.Command(command, args...)
-			} else {
-				cmd = exec.Command("sh", "-c", command)
-			}
+			cmd := exec.Command("sh", "-c", command)
 			cmd.Dir = root
 			if id == "antigravity" {
 				cmd.Dir = filepath.Join(root, tree)
 			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			cmd.Env = append(os.Environ(), "PWD="+root, "ACR_BIN="+fakeACR, "CURSOR_VERSION=test")
+			cmd.Env = append(os.Environ(), "PWD="+root, "CLAUDE_PROJECT_DIR="+root, "ACR_BIN="+fakeACR, "CURSOR_VERSION=test")
 			cmd.Stdin = strings.NewReader(`{"hook_event_name":"sessionStart","session_id":"s1","workspace_roots":["/p"]}`)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr

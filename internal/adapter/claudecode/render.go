@@ -72,9 +72,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".claude/hooks", name, adapter.SourceBasename(hook.Path))
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
-			// A present args array selects native exec form, even with no arguments.
-			// https://code.claude.com/docs/en/hooks#exec-form-and-shell-form
-			encoded, err := json.Marshal(claudeMatcherGroup{Hooks: []claudeCommandHook{{Type: "command", Command: claudeProjectCommand(target), Args: append([]string{}, hook.Args...)}}})
+			encoded, err := json.Marshal(claudeMatcherGroup{Hooks: []claudeCommandHook{{Type: "command", Command: claudeProjectCommand(target, hook.Args)}}})
 			if err != nil {
 				return nil, fmt.Errorf("encode hook %q: %w", hook.ID, err)
 			}
@@ -102,14 +100,19 @@ type claudeMatcherGroup struct {
 }
 
 type claudeCommandHook struct {
-	Type    string   `json:"type"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
+	Type    string `json:"type"`
+	Command string `json:"command"`
 }
 
-// claudeProjectCommand names the executable for Claude's exec form. Claude
-// substitutes the project placeholder as a string; shell quoting would become
-// literal filename bytes and prevent the direct spawn.
-func claudeProjectCommand(target string) string {
-	return "${CLAUDE_PROJECT_DIR}/" + target
+// Claude supplies its project directory. Copilot runs imported hooks from the
+// repository root, where the shell's working directory anchors the hook.
+func claudeProjectCommand(target string, args []string) string {
+	var command strings.Builder
+	command.WriteString(adapter.ClaudeHookProjectPrefix)
+	command.WriteString(adapter.SingleQuote(target))
+	for _, arg := range args {
+		command.WriteByte(' ')
+		command.WriteString(adapter.SingleQuote(arg))
+	}
+	return command.String()
 }

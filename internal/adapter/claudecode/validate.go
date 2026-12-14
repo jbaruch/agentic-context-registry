@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -42,12 +41,16 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 		if err != nil {
 			return err
 		}
-		want := claudeCommandHook{Type: "command", Command: claudeProjectCommand(strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"))}
-		want.Args = adapter.PlannedHookArgs(request, owner)
+		want := claudeCommandHook{Type: "command", Command: claudeProjectCommand(strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"), adapter.PlannedHookArgs(request, owner))}
 		matches := 0
 		for event, groups := range document.Hooks {
 			for _, rawGroup := range groups {
-				var group claudeMatcherGroup
+				var group struct {
+					Hooks []struct {
+						claudeCommandHook
+						Args json.RawMessage `json:"args"`
+					} `json:"hooks"`
+				}
 				if err := json.Unmarshal(rawGroup, &group); err != nil {
 					continue
 				}
@@ -59,7 +62,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 					if event != wantEvent {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q uses native event %q, want %q", owner.ArtifactID, event, wantEvent)
 					}
-					if hook.Type != "command" || hook.Args == nil || !slices.Equal(hook.Args, want.Args) {
+					if hook.Type != "command" || hook.Args != nil {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid Claude command handler shape", owner.ArtifactID)
 					}
 				}

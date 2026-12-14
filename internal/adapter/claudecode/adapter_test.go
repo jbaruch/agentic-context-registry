@@ -37,7 +37,7 @@ func TestClaudeCodeDescriptorDetectionAndNativeProjection(t *testing.T) {
 	writeFixtureFile(t, projectRoot, "CLAUDE.md", []byte("User instructions\n"), 0o644)
 	snapshot := adapter.NewFSSnapshot(os.DirFS(projectRoot))
 	native := claudecode.New()
-	if got := native.Descriptor(); got.ID != "claude-code" || got.Version != "1.0.5" || got.Boundary != adapter.CurrentBoundaryVersion {
+	if got := native.Descriptor(); got.ID != "claude-code" || got.Version != "1.0.6" || got.Boundary != adapter.CurrentBoundaryVersion {
 		t.Fatalf("Descriptor() = %#v", got)
 	}
 	detection, err := native.Detect(context.Background(), adapter.DetectRequest{Project: snapshot})
@@ -84,7 +84,7 @@ func TestClaudeCodeDescriptorDetectionAndNativeProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	hook := settings.Hooks["SessionStart"][0].Hooks[0]
-	if hook.Type != "command" || !strings.Contains(hook.Command, "${CLAUDE_PROJECT_DIR}/.claude/hooks/") || len(hook.Args) != 1 || hook.Args[0] != "--quiet" {
+	if hook.Type != "command" || hook.Command != claudeHookCommand+" '--quiet'" || hook.Args != nil {
 		t.Fatalf("Claude hook = %#v", hook)
 	}
 }
@@ -95,14 +95,14 @@ func TestClaudeCodeValidateRejectsWrongEventCaseAndDuplicateHandler(t *testing.T
 	native := claudecode.New()
 	owner := adapter.OwnerRef{Source: "github:example/all-agents", ArtifactID: "session-start", SourcePath: "hooks/start.sh", Kind: adapter.ArtifactHook, Event: manifest.HookSessionStart}
 	plan := adapter.NativePlan{Adapter: native.Descriptor(), Items: []adapter.PlanItem{{Owner: owner, Target: ".claude/settings.json", Kind: adapter.OutputConfigMerge, Mode: 0o644}}}
-	command := strconv.Quote(`${CLAUDE_PROJECT_DIR}/.claude/hooks/acr__example__all-agents__session-start/start.sh`)
+	command := strconv.Quote(claudeHookCommand)
 	for _, test := range []struct {
 		name    string
 		content string
 		want    string
 	}{
-		{name: "wrong case", content: `{"hooks":{"sessionStart":[{"hooks":[{"type":"command","command":` + command + `,"args":[]}]}]}}`, want: adapter.CodeInvalidNativeEvent},
-		{name: "duplicate", content: `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":` + command + `,"args":[]}]},{"hooks":[{"type":"command","command":` + command + `,"args":[]}]}]}}`, want: adapter.CodeDuplicateConfigEntry},
+		{name: "wrong case", content: `{"hooks":{"sessionStart":[{"hooks":[{"type":"command","command":` + command + `}]}]}}`, want: adapter.CodeInvalidNativeEvent},
+		{name: "duplicate", content: `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":` + command + `}]},{"hooks":[{"type":"command","command":` + command + `}]}]}}`, want: adapter.CodeDuplicateConfigEntry},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
@@ -137,15 +137,15 @@ func intentMap(intents []realize.Intent) map[string]realize.Intent {
 	return result
 }
 
-func TestClaudeCodeValidateRequiresExecForm(t *testing.T) {
+func TestClaudeCodeValidateRequiresShellForm(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		args  string
 		valid bool
 	}{
-		{name: "empty exec argv", args: `,"args":[]`, valid: true},
-		{name: "shell form", args: ""},
+		{name: "empty exec argv", args: `,"args":[]`},
+		{name: "shell form", args: "", valid: true},
 		{name: "null argv", args: `,"args":null`},
 		{name: "unexpected argument", args: `,"args":[""]`},
 	} {
