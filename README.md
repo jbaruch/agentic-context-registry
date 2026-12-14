@@ -15,7 +15,7 @@ See [Installing acr](docs/install.md) for verified direct downloads and `go inst
 
 ## Try it
 
-One command, in any project directory, writes the agent files as well as `agents.yaml` and the lock:
+One command, in any project directory. On success it writes the agent files as well as `agents.yaml` and the lock:
 
 ```text non-executable
 acr install OWNER/REPO
@@ -23,7 +23,7 @@ acr install OWNER/REPO
 
 `OWNER/REPO` is shorthand for `github:OWNER/REPO`, the canonical spelling ACR stores in `agents.yaml` and `.agents/registry.lock`. Both are accepted on the command line.
 
-The first `acr install` in a project with no `agents.yaml` detects your agents: first from the project's files, then from what is installed on this machine. On a terminal it asks you to confirm that choice, along with a session-start freshness policy. Without a terminal, or with `--non-interactive`, it asks nothing. `--agent` overrides the detected choice. The selection rules are in [Setup policy](docs/cli.md#setup-policy). Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
+The first `acr install SOURCE` in a project with no `agents.yaml` detects your agents: first from the project's files, then from what is installed on this machine. On a terminal it asks you to confirm that choice, along with a session-start freshness policy. Without a terminal, or with `--non-interactive`, it asks nothing. `--agent` overrides the detected choice. The selection rules are in [Setup policy](docs/cli.md#setup-policy). Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
 
 Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. The project's own test package, `jbaruch/ffa-acr-dogfood`, is one you can install right now.
 
