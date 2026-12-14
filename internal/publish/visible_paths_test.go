@@ -122,7 +122,7 @@ func TestWorktreeOwnershipRefusalDoesNotEnableFallback(t *testing.T) {
 	repo, _ := packageRepository(t, false)
 	// The refused path itself contains the not-a-repository text, so a
 	// substring match on Git's diagnostic would wrongly enable the fallback.
-	collision := filepath.Join(filepath.Dir(repo), "not a git repository")
+	collision := filepath.Join(filepath.Dir(repo), "fatal: not a git repository")
 	if err := os.Rename(repo, collision); err != nil {
 		t.Fatal(err)
 	}
