@@ -118,12 +118,12 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			continue
 		}
 		id, scope, ok := strings.Cut(string(owner), "\x00")
-		prefix, ownerRepo, scoped := strings.Cut(scope, "\x00")
+		prefix, _, scoped := strings.Cut(scope, "\x00")
 		registration, canonicalID, linked := parseLinkedWorktreeIdentity(id)
 		if prefix != "" {
 			prefix = strings.TrimSuffix(prefix, "/") + "/"
 		}
-		if !ok || !scoped || !linked || ownerRepo != repository || id == state.layout.worktreeID ||
+		if !ok || !scoped || !linked || id == state.layout.worktreeID ||
 			!validGitProjectPrefix(prefix) || encodeWorktreeOwner(canonicalID, prefix, repository) != stored {
 			continue
 		}
