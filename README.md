@@ -15,7 +15,7 @@ See [Installing acr](docs/install.md) for verified direct downloads and `go inst
 
 ## Try it
 
-One command, in any project directory:
+One command, in any project directory, writes the agent files as well as `agents.yaml` and the lock:
 
 ```text non-executable
 acr install OWNER/REPO
@@ -23,7 +23,7 @@ acr install OWNER/REPO
 
 `OWNER/REPO` is shorthand for `github:OWNER/REPO`, the canonical spelling ACR stores in `agents.yaml` and `.agents/registry.lock`. Both are accepted on the command line.
 
-The first `acr install` in a project with no `agents.yaml` selects the agents for you, without a question on a non-terminal or with `--non-interactive`. It pre-selects the agents whose files the project shows and the agents installed on this machine, leaves out any that would conflict, and then writes their files. In a terminal it asks you to confirm that selection, along with a session-start freshness policy. Pass `--agent` only to override that choice, or when detection finds no agent. Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
+The first `acr install` in a project with no `agents.yaml` detects your agents: first from the project's files, then from what is installed on this machine. On a terminal it asks you to confirm that choice, along with a session-start freshness policy. Without a terminal, or with `--non-interactive`, it asks nothing. `--agent` overrides the detected choice. The selection rules are in [Setup policy](docs/cli.md#setup-policy). Add `--lock-only` to stop after `agents.yaml` and the lock. [What a real run looks like](#what-a-real-run-looks-like) shows exactly what lands on disk.
 
 Any GitHub repository with an `agent-plugin.yaml` and a Release is a package. The project's own test package, `jbaruch/ffa-acr-dogfood`, is one you can install right now.
 
@@ -50,7 +50,7 @@ Grok supports `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, an
 
 ## CLI
 
-A command reference, not a sequence: `acr install` already writes the agent files, and `acr realize` only rebuilds them from an existing lock.
+A command reference, not a sequence.
 
 ```text non-executable
 acr init
@@ -79,7 +79,7 @@ Run `acr help COMMAND` for the options of any command.
 
 Set up and install:
 
-- `acr init` picks the agents to write for and the session-start freshness policy. On a terminal, the first `acr install` in a project with no `agents.yaml` asks the same questions.
+- `acr init` picks the agents to write for and the session-start freshness policy. On a terminal, the first `acr install SOURCE` in a project with no `agents.yaml` asks the same questions.
 - `acr install OWNER/REPO` adds a package. Add `@v1.2.3` or `@COMMIT` to pin it. Without a version it follows the latest release.
 - Private repositories work too. ACR reads `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`, then your Git credentials.
 - `acr install`, `acr update` and `acr uninstall` write the agent files after they change `agents.yaml` and the lock. `--lock-only` stops before that.
@@ -136,7 +136,7 @@ The run pins the version, the agents (`--agent`), and the freshness policy (`--f
 ```text non-executable
 $ acr install jbaruch/ffa-acr-dogfood@v0.9.39 --agent claude-code --agent codex --agent cursor --freshness none --non-interactive
 Dependency state updated in agents.yaml and .agents/registry.lock.
-Applied 56 realization change(s) for claude-code, codex, cursor.
+Applied 58 realization change(s) for claude-code, codex, cursor.
 ```
 
 After, trimmed to one line per kind of file:
@@ -158,7 +158,7 @@ Undo is one command:
 
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
-Removed github:jbaruch/ffa-acr-dogfood@v0.9.39; deleted 53 target(s) and spliced 1 shared target(s) for claude-code, codex, cursor.
+Removed github:jbaruch/ffa-acr-dogfood@v0.9.39; deleted 55 target(s) and spliced 1 shared target(s) for claude-code, codex, cursor.
 ```
 
 `CLAUDE.md` is back to your two lines, byte for byte.
@@ -221,7 +221,7 @@ gates](CONTRIBUTING.md#development-workflow) before opening a pull request.
 
 ## Contributor skills
 
-This repository is also an ACR package. [Install and realize its contributor
+This repository is also an ACR package. [Install its contributor
 skills locally](CONTRIBUTING.md#use-the-contributor-skills) in an ACR checkout.
 
 | Skill | Use it to |
