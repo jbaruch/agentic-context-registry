@@ -466,4 +466,10 @@ jobs:
       - name: Request the tagged module so pkg.go.dev indexes it
         env:
           TAG: ${{ github.ref_name }}
-        run: curl -fsS "https://proxy.golang.org/github.com/jbaruch/agentic-context-registry/@v/${TAG}.info"
+        run: |
+          set -euo pipefail
+          url="https://proxy.golang.org/github.com/jbaruch/agentic-context-registry/@v/${TAG}.info"
+          if ! curl -fsS "$url"; then
+            echo "proxy.golang.org did not return $url; the release itself is published. Check that the tag is public, then rerun this job so pkg.go.dev indexes ${TAG}." >&2
+            exit 1
+          fi
