@@ -456,3 +456,20 @@ jobs:
           git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C tap commit -m "Update acr to ${VERSION}"
           git -C tap push origin HEAD:main
+
+  goproxy:
+    name: Warm Go module proxy
+    needs: release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Request the tagged module so pkg.go.dev indexes it
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          url="https://proxy.golang.org/github.com/jbaruch/agentic-context-registry/@v/${TAG}.info"
+          if ! curl -fsS "$url"; then
+            echo "proxy.golang.org did not return $url; the release itself is published. Check that the tag is public, then rerun this job so pkg.go.dev indexes ${TAG}." >&2
+            exit 1
+          fi
