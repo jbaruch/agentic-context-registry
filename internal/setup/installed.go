@@ -121,17 +121,48 @@ type Withheld struct {
 // refusal withholds the first of its agents that is not kept, which is the
 // one realization tells the operator to remove.
 func Compatible(kept, candidates []string, layout Layout) (selected []string, withheld []Withheld) {
+	return compatible(kept, candidates, layout, false)
+}
+
+// CompatibleDefaults prefers project agents for initial setup, but can
+// withhold a project agent when the instruction files refuse its rule delivery.
+func CompatibleDefaults(project, installed []string, layout Layout) (selected []string, withheld []Withheld) {
+	return compatible(project, installed, layout, true)
+}
+
+func compatible(kept, candidates []string, layout Layout, resolveRuleHosts bool) (selected []string, withheld []Withheld) {
 	selected = Union(kept, candidates)
 	existing := layout.Conflicts(Union(kept))
 	for {
 		conflict, agent, found := firstAdded(layout.Conflicts(selected), existing, kept)
 		if !found {
-			sort.Slice(withheld, func(left, right int) bool { return withheld[left].Agent < withheld[right].Agent })
-			return selected, withheld
+			if !resolveRuleHosts || layout.RuleHosts == nil {
+				break
+			}
+			refusals := layout.RuleHosts(selected)
+			if len(refusals) == 0 {
+				break
+			}
+			// The remaining rule-host refusal involves project agents.
+			// Follow its removal order and keep the other project agents
+			// preferred on the next iteration.
+			conflict = refusals[0]
+			agent = conflict.Agents[0]
 		}
 		selected = slices.DeleteFunc(selected, func(other string) bool { return other == agent })
 		withheld = append(withheld, Withheld{Agent: agent, Conflict: conflict})
 	}
+	// Undo removals whose conflict disappeared when another agent was
+	// withheld. Try the most recently removed agents first.
+	for index, held := range slices.Backward(withheld) {
+		trial := Union(selected, []string{held.Agent})
+		if len(layout.Conflicts(trial)) == 0 {
+			selected = trial
+			withheld = slices.Delete(withheld, index, index+1)
+		}
+	}
+	sort.Slice(withheld, func(left, right int) bool { return withheld[left].Agent < withheld[right].Agent })
+	return selected, withheld
 }
 
 // firstAdded finds the first conflict that kept does not already cause and

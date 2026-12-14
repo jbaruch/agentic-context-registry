@@ -1,7 +1,11 @@
 package adapter
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
 	"slices"
 
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -34,6 +38,9 @@ const (
 	ConflictAntigravityRules ConflictKind = "antigravity_rules"
 	// ConflictAntigravityRuleHost: that host is not the root AGENTS.md.
 	ConflictAntigravityRuleHost ConflictKind = "antigravity_rule_host"
+	// ConflictAntigravityRuleContent: the root already exceeds the rule limit
+	// or includes content whose expanded size cannot be verified.
+	ConflictAntigravityRuleContent ConflictKind = "antigravity_rule_content"
 	// ConflictCursorRules: Cursor would load the rules Antigravity needs in
 	// root AGENTS.md a second time from .cursor/rules.
 	ConflictCursorRules ConflictKind = "cursor_rules"
@@ -139,7 +146,10 @@ func (selection Selection) Refuses(kind ConflictKind) bool {
 // on where the project's instruction files put package rules for agents. It
 // runs the host planning realization runs, so it reads the project and writes
 // nothing. An error is a project realization cannot plan at all.
-func RuleHostConflicts(project Snapshot, agents []string, compiler SharedCompiler) ([]SelectionConflict, error) {
+func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
+	SharedCompiler
+	MarkdownUnmanagedFragments(filename string, content []byte) ([][]byte, error)
+}) ([]SelectionConflict, error) {
 	selection := Selection{Agents: agents}
 	planned := make(map[string]bool, len(agents))
 	for _, agent := range agents {
@@ -148,14 +158,56 @@ func RuleHostConflicts(project Snapshot, agents []string, compiler SharedCompile
 	hosts, err := planRuleHosts(project, planned, compiler)
 	var refused *grokRuleHostError
 	if errors.As(err, &refused) {
-		return []SelectionConflict{{Kind: ConflictGrokRuleHost, Agents: []string{"grok"}}}, nil
+		return []SelectionConflict{{Kind: ConflictGrokRuleHost, Agents: refused.agents}}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	reachesAntigravity := slices.ContainsFunc(hosts, func(host ruleHost) bool { return host.path == AntigravityRuleFile })
-	if selection.has("antigravity") && len(selection.AntigravityRuleProducers()) != 0 && !reachesAntigravity {
+	if !selection.has("antigravity") || len(selection.AntigravityRuleProducers()) == 0 {
+		return nil, nil
+	}
+	if !reachesAntigravity {
 		return []SelectionConflict{{Kind: ConflictAntigravityRuleHost, Agents: []string{"antigravity"}}}, nil
 	}
+	root, err := project.ReadFile(AntigravityRuleFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if VerifyAntigravityRuleContent(root.Content) == nil {
+		return nil, nil
+	}
+	// Package resolution can replace managed blocks. Check the bytes that
+	// must survive, keeping fragments separate when scanning for includes.
+	fragments, err := compiler.MarkdownUnmanagedFragments(AntigravityRuleFile, root.Content)
+	if err != nil {
+		return nil, err
+	}
+	size := 0
+	for _, fragment := range fragments {
+		size += len(fragment)
+		if size > antigravityRuleFileLimit || VerifyAntigravityRuleContent(fragment) != nil {
+			return []SelectionConflict{{Kind: ConflictAntigravityRuleContent, Agents: []string{"antigravity"}}}, nil
+		}
+	}
 	return nil, nil
+}
+
+const antigravityRuleFileLimit = 24_000
+
+var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
+
+// VerifyAntigravityRuleContent checks the root bytes Antigravity will load.
+func VerifyAntigravityRuleContent(content []byte) error {
+	if match := antigravityInlineInclude.FindIndex(content); match != nil {
+		line := bytes.Count(content[:match[0]], []byte{'\n'}) + 1
+		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file, then run acr realize --dry-run. If the include comes from a package rule, update that package first", line, antigravityRuleFileLimit)
+	}
+	if size := len(content); size > antigravityRuleFileLimit {
+		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules, then run acr realize --dry-run", size, antigravityRuleFileLimit)
+	}
+	return nil
 }

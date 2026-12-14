@@ -113,12 +113,21 @@ type ruleHost struct {
 }
 
 // grokRuleHostError is a host plan Grok cannot load exactly once.
-type grokRuleHostError struct{ message string }
+type grokRuleHostError struct {
+	message string
+	agents  []string
+}
 
 func (err *grokRuleHostError) Error() string { return err.message }
 
-func grokRuleHostErrorf(format string, arguments ...any) error {
-	return &grokRuleHostError{message: fmt.Sprintf(format, arguments...)}
+func grokRuleHostErrorf(roots []instructionRoot, format string, arguments ...any) error {
+	agents := []string{"grok"}
+	for _, root := range roots {
+		if !slices.Contains(agents, root.adapterID) {
+			agents = append(agents, root.adapterID)
+		}
+	}
+	return &grokRuleHostError{message: fmt.Sprintf(format, arguments...), agents: agents}
 }
 
 // planRuleHosts decides where package rules land for the planned Markdown
@@ -180,7 +189,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 
 	groups := groupInstructionRoots(roots, graph)
 	if planned["grok"] && len(groups) > 1 {
-		return nil, grokRuleHostErrorf("Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
+		return nil, grokRuleHostErrorf(roots, "Grok loads every one of the instruction files %q, so package rules realized into each would show twice in Grok. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove grok from agents.yaml, then run acr realize --dry-run", selectedRoots)
 	}
 	var hosts []ruleHost
 	for _, group := range groups {
@@ -198,7 +207,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			// block stays in the root and the user's imports stay as written.
 			host = group[0].path
 		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
-			return nil, grokRuleHostErrorf("Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
+			return nil, grokRuleHostErrorf(group, "Grok does not load %q, where package rules for %s are planned: grok 1.0.92 loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import. Replace the standalone @import that redirects package rules with an ordinary Markdown link, or remove grok from agents.yaml, then run acr realize --dry-run", host, ownerAdapter)
 		}
 		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
 	}
