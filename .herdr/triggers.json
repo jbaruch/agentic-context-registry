@@ -23,8 +23,7 @@
     "internal/migrate/*",
     "internal/publish/*",
     "internal/release/*",
-    "internal/versioncheck/*",
-    "internal/codecensus/*"
+    "internal/versioncheck/*"
   ],
   "cli_spec_paths": [
     "cmd/*",

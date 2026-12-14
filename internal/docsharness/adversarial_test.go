@@ -109,43 +109,6 @@ func injections() []injection {
 			fault: "- Browser integrations remain deferred.",
 		},
 		{
-			name: "undocumented machine-readable code",
-			file: "internal/cli/codes.go",
-			rewrite: func(content string) string {
-				return strings.Replace(content,
-					"\t\"usage\",\n",
-					"\t\"surprise_code\",\n\t\"usage\",\n", 1)
-			},
-			pkg:   "./internal/cli",
-			test:  "TestMachineReadableCodeRegistriesMatchDocs",
-			names: []string{"documented refusal codes mismatch", "surprise_code"},
-		},
-		{
-			name: "misspelled recovery error code",
-			file: "internal/migrateapp/service.go",
-			rewrite: func(content string) string {
-				return strings.Replace(content, `return nil, recoveryError(cli.CodeVendorCollision,`, `return nil, recoveryError("vendor_collison",`, 1)
-			},
-			pkg:   "./internal/cli",
-			test:  "TestMachineReadableCodeRegistriesMatchDocs",
-			names: []string{`refusal: unregistered code "vendor_collison"`},
-			fault: `"vendor_collison"`,
-		},
-		{
-			name: "computed code local",
-			file: "internal/migrateapp/application.go",
-			rewrite: func(content string) string {
-				return strings.Replace(content,
-					`return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed",`,
-					`code := fmt.Sprint("arbitrary", "_code")`+"\n\t"+
-						`return &cli.Error{ExitCode: cli.ExitOperational, Code: code,`, 1)
-			},
-			pkg:   "./internal/cli",
-			test:  "TestMachineReadableCodeRegistriesMatchDocs",
-			names: []string{"refusal: cannot prove code expression"},
-			fault: `fmt.Sprint("arbitrary", "_code")`,
-		},
-		{
 			name: "safety row with an empty undo cell",
 			file: "docs/safety.md",
 			rewrite: func(content string) string {

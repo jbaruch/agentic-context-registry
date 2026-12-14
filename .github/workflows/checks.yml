@@ -106,7 +106,6 @@ jobs:
           ./internal/adapter/...
           ./internal/adaptertest
           ./internal/buildinfo
-          ./internal/codecensus
           ./internal/dependency
           ./internal/dependencytest
           ./internal/diagnostic

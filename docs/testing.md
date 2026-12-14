@@ -10,6 +10,9 @@ local prerequisites and gate commands. CI runs formatting, Go vet, and Pyright
 on Ubuntu before the test and build jobs on Ubuntu and macOS. CI also checks that
 Pyright rejects a deliberate type error.
 
+A CLI test compares the [troubleshooting tables](troubleshooting.md) with the
+refusal and notice registries. It reports missing and extra codes in each table.
+
 The repository's [checks workflow](../.github/workflows/checks.yml) runs on
 pull requests and pushes to `main`. Its final `verify` job runs with
 `if: always()` and requires every other job to succeed. Failed, skipped and
