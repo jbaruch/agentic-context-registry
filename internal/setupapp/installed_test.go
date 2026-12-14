@@ -10,8 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -322,11 +324,12 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 
 // The notice wording shared by the rows below.
 const (
-	noticeLead   = "installed_agent_not_selected: installed on this machine but not selected in agents.yaml: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others."
-	noticeAdd    = " To add %s, run 'acr init %s' and then 'acr realize' in the project directory."
-	noticeGrok   = " Not offered: %s, because grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook."
-	noticeAgy    = " Not offered: antigravity, because antigravity loads package skills only with 'sharedSkills: true' in agents.yaml and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor."
-	noticeCursor = " Not offered: cursor, because cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule."
+	noticeLead       = "installed_agent_not_selected: installed on this machine but not selected in agents.yaml: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others."
+	noticeAdd        = " To add %s, run 'acr init %s' and then 'acr realize' in the project directory."
+	noticeGrok       = " Not offered: %s, because grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook."
+	noticeAgy        = " Not offered: antigravity, because antigravity loads package skills only with 'sharedSkills: true' in agents.yaml and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor."
+	noticeAgyContent = " Not offered: antigravity, because root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified."
+	noticeCursor     = " Not offered: cursor, because cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule."
 
 	sharedSkillsProject = "schemaVersion: 6\nagents:\n  - codex\nsharedSkills: true\nfreshness: outdated\n"
 	noticeHeldEnd       = " To select one anyway, name the whole selection with 'acr init --agent' in the project directory.\n"
@@ -343,6 +346,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		wantNotice string
 		wantReason string
 		files      map[string]string
+		managed    bool
 	}{
 		"one installed agent missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "codex"},
@@ -382,7 +386,12 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		"oversized root withholds antigravity even with sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
 			files:      map[string]string{"AGENTS.md": strings.Repeat("é", 12_001) + "\n"},
-			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + " Not offered: antigravity, because root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified." + noticeHeldEnd,
+			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + noticeAgyContent + noticeHeldEnd,
+		},
+		"preserved inline include with a managed block withholds antigravity": {
+			stored: sharedSkillsProject, commands: []string{"agy"}, managed: true,
+			files:      map[string]string{"AGENTS.md": "Read @[guide](guide.md).\n", "guide.md": "Project guide.\n"},
+			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + noticeAgyContent + noticeHeldEnd,
 		},
 		"cursor is not offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},
@@ -408,6 +417,20 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 				t.Parallel()
 				root := configuredProject(t, test.stored)
 				for name, content := range test.files {
+					if name == "AGENTS.md" && test.managed {
+						owner := adapter.OwnerRef{Source: "github:example/team-plugins", ArtifactID: "rules"}
+						insertion := adapter.MarkdownInsertion{
+							Owner: owner, AdapterID: "codex", BlockID: adapter.CanonicalMarkdownBlockID(owner, "codex"), Body: []byte("Package rules.\n"),
+						}
+						compiled, err := preserve.NewCompiler().CompileMarkdown(t.Context(), adapter.MarkdownCompileRequest{
+							Target:  adapter.SharedTarget{Path: name, Observed: &adapter.ObservedFile{Content: []byte(content), Mode: 0o644}},
+							Desired: []adapter.MarkdownInsertion{insertion},
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						content = string(compiled.Candidate.Content)
+					}
 					if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
 						t.Fatal(err)
 					}

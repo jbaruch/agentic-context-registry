@@ -39,6 +39,16 @@ func (*Compiler) CompileMarkdown(ctx context.Context, request adapter.MarkdownCo
 	return compileMarkdown(request)
 }
 
+// MarkdownUnmanagedFragments returns the content outside managed block spans.
+// Ownership validation and the final content check still run during realization.
+func (*Compiler) MarkdownUnmanagedFragments(filename string, content []byte) ([][]byte, error) {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return nil, err
+	}
+	return markdownUnmanagedFragments(content, blocks), nil
+}
+
 // CompileConfig implements adapter.SharedCompiler. Structured compilation is
 // supplied by jsondoc.go and tomldoc.go.
 func (*Compiler) CompileConfig(ctx context.Context, request adapter.ConfigCompileRequest) (adapter.SharedCompilation, error) {
