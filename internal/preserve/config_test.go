@@ -352,6 +352,36 @@ func TestMissingTOMLConfigWithPreviousOwnership(t *testing.T) {
 			t.Fatalf("CompileConfig() error = %v, want typed %s for missing shared config", err, CodeConfigConflict)
 		}
 	})
+
+	t.Run("generated-only-no-desired", func(t *testing.T) {
+		request := request
+		previous := configTarget(path, initial.Candidate.Content, realize.OwnershipGenerated, initial.Managed)
+		request.Target.Previous = &previous
+		request.Desired = nil
+		got, err := NewCompiler().CompileConfig(context.Background(), request)
+		var conflictErr *ConflictError
+		if !errors.As(err, &conflictErr) || conflictErr.Code != CodeConfigConflict {
+			t.Fatalf("CompileConfig() action = %q, error = %v, want typed %s with no desired entries", got.Action, err, CodeConfigConflict)
+		}
+	})
+
+	t.Run("generated-only-retained-notify", func(t *testing.T) {
+		request := request
+		previous := configTarget(path, initial.Candidate.Content, realize.OwnershipGenerated, initial.Managed)
+		request.Target.Previous = &previous
+		request.Target.Retained = previous.Entries
+		request.Desired = []adapter.ConfigEntry{
+			testConfigEntry(adapter.ConfigTOML, nil, adapter.ConfigField, "model", `"example-model"`),
+		}
+		_, err := NewCompiler().CompileConfig(context.Background(), request)
+		var conflictErr *ConflictError
+		if !errors.As(err, &conflictErr) || conflictErr.Code != CodeConfigConflict {
+			t.Fatalf("CompileConfig() error = %v, want typed %s for missing retained config", err, CodeConfigConflict)
+		}
+		if !strings.Contains(conflictErr.Message, "notify") {
+			t.Fatalf("CompileConfig() message = %q, want it to name the missing retained notify entry", conflictErr.Message)
+		}
+	})
 }
 
 func TestTOMLConfigArrayElementUsesManagedHashNotPosition(t *testing.T) {
