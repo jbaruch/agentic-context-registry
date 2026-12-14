@@ -90,6 +90,18 @@ func TestDetectReportsEveryAgentInUse(t *testing.T) {
 	}
 }
 
+func TestDetectAcceptsSymlinkedClaudeLocalSettings(t *testing.T) {
+	t.Parallel()
+
+	root := projectWith(t, map[string]string{".claude/settings.json": "{}\n", "elsewhere.json": "{}\n"})
+	if err := os.Symlink("../elsewhere.json", filepath.Join(root, ".claude", "settings.local.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got, want := detectIn(t, root), []string{"claude-code"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Detect(symlinked settings.local.json) = %#v, want %#v", got, want)
+	}
+}
+
 func treeNames(t *testing.T, root string) []string {
 	t.Helper()
 	var names []string
