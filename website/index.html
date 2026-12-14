@@ -28,8 +28,8 @@
         <p>Package, version and share skills, rules, scripts and hooks across coding agents.</p>
         <code class="install-line">acr install jbaruch/agentic-unifi</code>
         <ul>
-          <li><b>Open source.</b> Publish a plugin on GitHub. Give your users one command to install it.</li>
-          <li><b>Enterprise.</b> Publish to a private GitHub repo. Teams can follow releases automatically or pin a reviewed version.</li>
+          <li><a href="#oss"><b>Open source.</b></a> Publish a plugin on GitHub. Give your users one command to install it.</li>
+          <li><a href="#enterprise"><b>Enterprise.</b></a> Publish to a private GitHub repo. Teams can follow releases automatically or pin a reviewed version.</li>
         </ul>
         <div id="cta"><a href="#try">Install a plugin ↓</a></div>
       </div>
@@ -43,22 +43,28 @@
     <div class="eyebrow">Public and private distribution</div>
     <h2>Your GitHub repo is the registry.</h2>
     <p class="lead">ACR is a package manager for coding agent plugins. It installs releases directly from GitHub. You keep your release process and access controls. We don’t run a separate package store, so there’s no hosting fee from ACR to pass on to users.</p>
-    <div class="audiences">
-      <article>
+    <div class="team-stories">
+      <article id="oss">
+        <div class="brief">
         <span>Open source · Public GitHub repo</span>
-        <h3>Give contributors one command</h3>
-        <p>Take <a href="https://github.com/jbaruch/agentic-unifi">Agentic UniFi</a>. Its users run Claude Code, Codex or Cursor. The maintainer publishes one release and puts one command in the README.</p>
+        <h3>One maintainer, three agents</h3>
+        <p>Imagine Maya maintains <a href="https://github.com/jbaruch/agentic-unifi">Agentic UniFi</a>. Leo uses Claude Code, Codex and Cursor. He wants the same network skills in all three.</p>
         <pre><code>acr install jbaruch/agentic-unifi</code></pre>
-        <p>Users get the plugin’s four skills with their helper scripts and references. ACR installs them in each selected agent’s native directories. When you ship a fix, users can run <code>acr update</code>.</p>
+        <p>Maya shares one command in the README. Leo gets four skills with their helper scripts and references in each agent’s native directory.</p>
         <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md">Create your first plugin ↗</a>
+        </div>
+        <div id="oss-scene" class="movie" role="group" aria-label="Open source walkthrough"></div>
       </article>
-      <article>
+      <article id="enterprise">
+        <div class="brief">
         <span>Enterprise · Private GitHub example</span>
         <h3>Roll out an internal standard</h3>
-        <p>Your platform team packages review rules and a hook that checks edits. Developers use their existing GitHub access. Here’s a fictional service team’s version pin.</p>
-        <pre><code>acr install acme/review-policy@v1.3.0</code></pre>
-        <p>Commit <code>agents.yaml</code> so new teammates can run <code>acr install</code> after cloning. Pilot the next release in one repo while other teams stay pinned. No separate registry account required.</p>
+        <p>Nora maintains a private review plugin. Kai’s team wants to test the new hook before adopting it. They use their existing GitHub access and review new releases together.</p>
+        <pre><code>acr install acme/review-policy --freshness outdated</code></pre>
+        <p>Kai’s project tracks the latest release with update notices. He commits <code>agents.yaml</code> and the reviewed lock so new teammates get the same version with <code>acr install</code>.</p>
         <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md">Manage versions and access ↗</a>
+        </div>
+        <div id="enterprise-scene" class="movie" role="group" aria-label="Enterprise walkthrough"></div>
       </article>
     </div>
     <details>

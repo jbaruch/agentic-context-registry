@@ -37,6 +37,16 @@ test('mobile visitors can step through both examples with reduced motion', async
   await page.getByRole('radio', { name: 'With ACR', exact: true }).click()
   await expect(page.getByText('4 skills', { exact: true })).toHaveCount(3)
   await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0)
+  for (const [id, label, command] of [
+    ['oss', 'Install', 'acr install jbaruch/agentic-unifi'],
+    ['enterprise', 'Update', 'acr update acme/review-policy'],
+  ]) {
+    const film = page.locator('#' + id + '-scene')
+    await film.getByRole('button', { name: label, exact: true }).click()
+    await expect(film.locator('code')).toHaveText(command)
+    await expect(film.locator('.response')).toHaveCSS('opacity', '1')
+    expect(await film.locator('.flow').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
+  }
   await page.getByRole('button', { name: 'Pin' }).click()
   const projects = page.locator('.rollout > div')
   await expect(projects.nth(0)).toContainText('v1.3.0')
@@ -67,3 +77,40 @@ test('visitors can distinguish shipped checks from upcoming features', async ({ 
   await page.getByText('How can my team review every update?').click()
   await expect(page.getByText(/Package hooks remain active/)).toBeVisible()
 })
+
+for (const [area, steps] of [
+  ['oss', [
+    ['Maya', 'acr publish', 'available on GitHub'],
+    ['Leo', 'acr install jbaruch/agentic-unifi', '4 skills per agent'],
+    ['Leo', 'acr check', 'expected files'],
+  ]],
+  ['enterprise', [
+    ['Nora', 'acr publish', 'Private release'],
+    ['Kai', 'acr outdated', 'v1.2.0 installed'],
+    ['Kai', 'acr update acme/review-policy', 'updated to v1.3.0'],
+  ]],
+]) {
+  test(area + ' walkthrough keeps the person, command and result together', async ({ page }) => {
+    await page.goto('/#' + area)
+    const film = page.locator('#' + area + '-scene')
+    await film.scrollIntoViewIfNeeded()
+    await film.getByRole('button', { name: 'Pause' }).click()
+    const animations = film.locator('.flow')
+    await expect.poll(() => animations.evaluate(node =>
+      node.getAnimations({ subtree: true }).every(a => a.playState === 'paused')
+    )).toBe(true)
+    await film.getByRole('button', { name: 'Play', exact: true }).click()
+    for (const [person, command, result] of steps) {
+      await expect(film.getByRole('img')).toHaveAccessibleName(new RegExp('^' + person))
+      await expect(film.locator('code')).toHaveText(command)
+      await animations.evaluate(node => {
+        for (const animation of node.getAnimations({ subtree: true })) animation.currentTime = 4200
+      })
+      await expect(film.locator('.response')).toContainText(result)
+      await expect(film.locator('.response')).toHaveCSS('opacity', '1')
+      await film.locator('.progress').evaluate(el => el.getAnimations()[0].finish())
+    }
+    await film.getByRole('button', { name: 'Replay' }).click()
+    await expect(film.getByRole('img')).toHaveAccessibleName(new RegExp('^' + steps[0][0]))
+  })
+}

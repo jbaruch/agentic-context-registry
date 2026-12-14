@@ -1,0 +1,143 @@
+import React from 'react'
+
+const people = {
+  Maya: { skin: '#b96946', hair: '#291934', shirt: '#ff9c67', trim: '#b94457', curls: true },
+  Leo: { skin: '#ffbc8e', hair: '#492346', shirt: '#81eee1', trim: '#27829b', glasses: true },
+  Nora: { skin: '#e99a73', hair: '#14243d', shirt: '#b6a0ff', trim: '#6851bf', bun: true, glasses: true },
+  Kai: { skin: '#995239', hair: '#1c1933', shirt: '#7dbaff', trim: '#355bc2', curls: true, beard: true },
+}
+
+function Developer({ name, right, active }) {
+  const { skin, hair, shirt, trim, curls, bun, glasses, beard } = people[name]
+  return <g transform={right ? 'translate(640 0) scale(-1 1)' : undefined}>
+    <g className={active ? 'working' : 'waiting'}>
+      <path fill="#141d3a" stroke="#566394" strokeWidth="3" d="M68 264 49 164Q47 151 61 150H92L127 256Z" />
+      <path fill={hair} d="M74 107Q73 57 118 73L135 163H58Q74 141 74 107Z" opacity={bun ? 1 : 0} />
+      <path fill={skin} d="M94 125V159L131 161L121 119Z" />
+      <path fill="#592237" opacity=".45" d="M94 129V143L126 153L122 131Z" />
+      <path fill={shirt} d="M70 246 73 185Q72 151 96 149Q111 166 127 150Q150 157 154 193L160 246Z" />
+      <path fill={trim} d="M73 182Q113 163 116 204L123 229H158V250H70Z" />
+      <path d="M90 151Q112 174 130 152" fill="none" stroke={trim} strokeWidth="5" />
+      <g className="actor-head">
+        <ellipse cx="107" cy="100" rx="38" ry="40" fill={hair}/>
+        {bun && <circle cx="80" cy="63" r="23" fill={hair}/>}
+        {curls && [[78,85],[92,70],[114,65],[135,72],[145,85],[76,104],[87,119]].map(([cx,cy]) =>
+          <circle key={cx} cx={cx} cy={cy} r="15" fill={hair}/>)}
+        <path fill={skin} d="M97 85Q125 72 142 92L144 105L152 116Q154 119 145 120L142 133Q139 145 119 141Q97 137 94 119Z"/>
+        <path fill={hair} d="M85 111 81 89Q118 57 150 85Q139 101 108 90L100 115Z"/>
+        <circle cx="96" cy="115" r="9" fill={skin}/>
+        <path d="M92 115q3-5 7 1" stroke="#682b39" fill="none" strokeWidth="2" strokeLinecap="round"/>
+        {beard && <path fill={hair} d="M101 115Q112 135 127 125L144 123Q148 151 122 144Q104 141 101 115Z"/>}
+        <path d="M124 100q6-3 11 1" stroke={hair} strokeWidth="3" fill="none" strokeLinecap="round"/>
+        <ellipse className="blink" cx="132" cy="109" rx="2.7" ry="4" fill="#22162f"/>
+        <path d="M131 126q4 5 10 1" stroke={beard ? skin : '#713443'} strokeWidth="2.4" strokeLinecap="round" fill="none"/>
+        {glasses && <g fill="none" stroke="#101c39" strokeWidth="3">
+          <rect x="120" y="102" width="23" height="17" rx="6"/>
+          <path d="M120 106 101 104M143 106h5"/>
+        </g>}
+        {!glasses && <g>
+          <path d="M84 112C65 59 127 45 143 79" fill="none" stroke={trim} strokeWidth="7"/>
+          <rect x="80" y="99" width="21" height="32" rx="10" fill={shirt} stroke={trim} strokeWidth="4"/>
+          <rect x="83" y="106" width="6" height="17" rx="3" fill="#fff" opacity=".55"/>
+        </g>}
+      </g>
+      <path d="M136 177 156 213 184 222" fill="none" stroke={trim} strokeWidth="19" strokeLinecap="round"/>
+      <g className="far-hand">
+        <path d="M170 219q21-7 27 9h-30" fill={skin}/>
+      </g>
+      <g className="near-arm">
+        <path d="M100 180 110 218" stroke={shirt} strokeWidth="27" fill="none" strokeLinecap="round"/>
+        <g className="forearm">
+          <path d="M110 218 150 225" stroke={shirt} strokeWidth="27" strokeLinecap="round"/>
+          <path className="fingers" d="M153 219q17-5 26 2l8 8h-34" fill={skin}/>
+          <g className="thumb" transform="rotate(68 152 224)">
+            <path d="M148 218h9l7-7q3-4 2-11q5-2 6 5l-1 9h9q5 0 4 5l-3 10q-1 4-7 4l-25-2Z" fill={skin}/>
+            <path d="M184 219h-7m6 5h-7m5 5h-6" stroke="#542642" strokeWidth="1.5" opacity=".5"/>
+          </g>
+          <path d="M146 214 144 235" stroke={trim} strokeWidth="7"/>
+          <path d="M118 226 135 229" stroke="white" opacity=".45" strokeWidth="3" strokeLinecap="round"/>
+        </g>
+      </g>
+      <rect x="142" y="230" width="101" height="6" rx="3" fill="#bdcbee"/>
+      <path d="M186 232 201 174Q202 170 207 170H260L244 232Z" stroke="#96adf2" strokeWidth="2" fill="#354980"/>
+      <path d="M214 199 225 193 235 199 224 205Z M214 204 224 210 235 204 224 215Z" fill={active ? '#86ffdd' : '#99a9db'}/>
+      <path d="M186 229 201 174" stroke={active ? '#9effdf' : '#7581bc'} strokeWidth="4" strokeLinecap="round"/>
+      <path d="M7 236H275V247H7Z" fill="#7084c3"/>
+      <path d="M16 247H264V283H16Z" fill="#172547"/>
+      <g transform="translate(30 209)">
+        <path d="M3 5C-10 0-10 23 5 20" stroke="#c4d5ff" strokeWidth="4" fill="none"/>
+        <path d="M0 0H26L24 25H3Z" fill="#c4d5ff"/>
+        <path className="steam" d="M9 -6q-5-5 0-10t0-10" fill="none" stroke="#c0d7ff" strokeWidth="2"/>
+      </g>
+      {active && <g transform={right ? "translate(218 131) scale(-1 1)" : "translate(218 131)"}><g className="confirmation">
+        <circle r="16" fill="#83ffdc"/>
+        <path d="M-7 0-2 5 8-6" stroke="#103851" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+      </g></g>}
+    </g>
+  </g>
+}
+
+function Office({ privateRepo }) {
+  return privateRepo ? <>
+    <rect x="14" y="20" width="612" height="177" rx="10" fill="#262c63"/>
+    <circle cx="473" cy="71" r="30" fill="#f7d2ff" opacity=".82"/>
+    {[80,125,72,48,103,77,52,92,105,61,122,67].map((height,i) =>
+      <g key={i} transform={`translate(${16+51*i} ${197-height})`}>
+        <rect width="49" height={height} fill={i%2 ? '#363d78' : '#435794'}/>
+        {Array.from({ length: 6 }, (_,n) =>
+          <rect key={n} x={8+n%3*13} y={10+Math.floor(n/3)*15} width="7" height="8" fill={(n+i)%3 ? '#728ac4' : '#ffda9b'}/>)}
+      </g>)}
+    <path d="M164 20V197M476 20V197M14 197H626" stroke="#121c3d" strokeWidth="10"/>
+  </> : <>
+    <circle cx="43" cy="48" r="19" fill="#ffdfb5"/>
+    <circle cx="51" cy="42" r="18" fill="#29375e"/>
+    <path d="M14 115Q55 49 121 115L180 155H14Z" fill="#344b79"/>
+    <path d="M14 126 14 92 50 118 120 93 145 126" fill="#193a59"/>
+    <path d="M14 129H154M14 16V130M154 16V130" stroke="#16203a" strokeWidth="8" fill="none"/>
+    <path d="M477 81H626" stroke="#111e3b" strokeWidth="7"/>
+    <g transform="translate(576 80)">
+      <path d="M20-14Q-16-48 3-43Q19-39 20-14M21-14Q20-69 30-56Q42-47 21-14M22-14Q39-51 48-37Q52-25 22-14" fill="#69d6ba"/>
+      <path d="M6-23H39L35 0H10Z" fill="#ef986c"/>
+    </g>
+    <path d="M488 78V38H501V78" fill="#f2887e"/>
+    <path d="M503 78V31H514V78" fill="#85b7ff"/>
+    <path d="M517 78V42H526V78" fill="#ffda93"/>
+  </>
+}
+
+export function TeamScene({ names, active, privateRepo, action, local }) {
+  const id = privateRepo ? 'studio' : 'home'
+  return <svg className="people" viewBox="0 0 640 282" role="img"
+    aria-label={`${names[active]} at the keyboard, ${action}. ${names[1-active]} at the other desk.`}>
+    <defs>
+      <linearGradient id={id+'-wall'} x2="0" y2="1">
+        <stop stopColor={privateRepo ? '#4e4589' : '#29375e'}/>
+        <stop offset="1" stopColor="#10223f"/>
+      </linearGradient>
+    </defs>
+    <rect width="640" height="282" fill={`url(#${id}-wall)`}/>
+    <Office privateRepo={privateRepo}/>
+    <path d="M320 0V282" stroke="#c1dcff" opacity=".12" strokeDasharray="3 7"/>
+    <path d="M235 168Q234 68 286 68M354 68Q405 68 405 168" stroke="#a7c8ff" strokeDasharray="5 6" fill="none" strokeWidth="2"/>
+    <g transform="translate(320 68)">
+      <rect x="-36" y="-34" width="72" height="68" rx="18" fill="#101b38" stroke="#9abaff" strokeWidth="2"/>
+      <path d="M-19-9 0-20 19-9V11L0 22-19 11Z" fill="#8678ff"/>
+      <path d="M-19-9 0-20 19-9 0 2Z" fill="#b6cfff"/>
+      <path d="M0 2 19-9V11L0 22Z" fill="#61d9ca"/>
+      <path d="M-9-15 10-4V5" fill="none" stroke="#e6ffff" strokeWidth="4"/>
+      {privateRepo && <g transform="translate(26 21)">
+        <rect x="-12" y="-3" width="24" height="18" rx="4" fill="#ffdd8a"/>
+        <path d="M-7-2V-6a7 7 0 0 1 14 0V-2" fill="none" stroke="#ffdd8a" strokeWidth="4"/>
+        <circle cy="5" r="3" fill="#2c2651"/>
+      </g>}
+    </g>
+    {!local && <g className={active ? 'download' : 'upload'}>
+      <circle className="parcel" r="9" fill="#8bffdf" stroke="#f3fffb" strokeWidth="2"/>
+    </g>}
+    {names.map((name,i) => <g key={name}>
+      <Developer name={name} right={i} active={active===i}/>
+      <text x={i ? 503 : 137} y="271" fill={active===i ? '#90ffe0' : '#c9d5f8'}
+        fontSize="19" fontWeight="650" textAnchor="middle">{name}</text>
+    </g>)}
+  </svg>
+}

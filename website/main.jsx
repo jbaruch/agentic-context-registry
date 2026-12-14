@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react'
+import { TeamScene } from './TeamScene.jsx'
+import './team.css'
 import { createRoot } from 'react-dom/client'
 import { ArrowDown, Check, CircleAlert, Pause, Play, RotateCcw } from 'lucide-react'
 import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
@@ -13,7 +15,7 @@ const modes = [
   { value: 'package', label: 'With ACR' },
 ]
 
-function usePlayback(selector, count) {
+function usePlayback(selector, count, animateSelection = false) {
   const [visible, setVisible] = useState(false)
   const [step, setStep] = useState(0)
   const [playback, setPlayback] = useState('playing')
@@ -29,7 +31,7 @@ function usePlayback(selector, count) {
   const finished = playback === 'finished'
   function choose(index) {
     setStep(index)
-    setPlayback('finished')
+    setPlayback(animateSelection ? 'playing' : 'finished')
   }
   function toggle() {
     if (finished) setStep(0)
@@ -140,3 +142,78 @@ function Story() {
 }
 
 createRoot(document.querySelector('#story')).render(<Story />)
+
+const community = [
+  {
+    label: 'Publish', actor: 0, action: 'publishing a tagged release',
+    command: 'acr publish',
+    outcome: 'Agentic UniFi v0.1.1 is available on GitHub.',
+    caption: 'Maya publishes from a clean checkout with a tag matching the plugin version.',
+  },
+  {
+    label: 'Install', actor: 1, action: 'installing the public plugin',
+    command: 'acr install jbaruch/agentic-unifi',
+    outcome: '4 skills per agent · Claude Code, Codex and Cursor',
+    caption: 'Leo reviews the plugin and installs it for his three agents. The scripts and reference files come with it.',
+  },
+  {
+    label: 'Check', actor: 1, action: 'checking the installed files',
+    command: 'acr check',
+    outcome: 'All three agents have the expected files.',
+    caption: 'Leo checks for drift against the lock. He can inspect the files without connecting to a network controller.',
+    local: true,
+  },
+]
+
+const company = [
+  {
+    label: 'Release', actor: 0, action: 'publishing a private plugin',
+    command: 'acr publish',
+    outcome: 'Private release · acme/review-policy v1.3.0',
+    caption: 'Nora fixes a hook that flags generated files. She tags the fix and publishes it to the company repository.',
+  },
+  {
+    label: 'Inspect', actor: 1, action: 'checking for new releases',
+    command: 'acr outdated',
+    outcome: 'v1.2.0 installed · v1.3.0 available',
+    caption: 'Kai checks for updates. His files stay on v1.2.0 while the team reviews the new hook on GitHub.',
+  },
+  {
+    label: 'Update', actor: 1, action: 'updating the approved plugin',
+    command: 'acr update acme/review-policy',
+    outcome: 'Review rules and hook updated to v1.3.0.',
+    caption: 'After approval, Kai updates this dependency, commits the lock and restarts the agent to load the new hook.',
+  },
+]
+
+function Walkthrough({ id, names, roles, steps, privateRepo }) {
+  const { step, choose, button, progress, state } = usePlayback('#' + id, steps.length, true)
+  const scene = steps[step]
+  return <>
+    <div className="transport">
+      <div className="chapters">
+        {steps.map(({ label }, i) =>
+          <button key={label} aria-pressed={step === i} onClick={() => choose(i)}>{label}</button>
+        )}
+      </div>
+      {button}
+    </div>
+    <div className={'flow ' + state} key={step}>
+      <TeamScene names={names} active={scene.actor} privateRepo={privateRepo} action={scene.action} local={scene.local}/>
+      <div className="terminal">
+        <div className="who">{names[scene.actor]} · {roles[scene.actor]}</div>
+        <code style={{ '--letters': scene.command.length }}>{scene.command}</code>
+        <div className="response">{scene.outcome}</div>
+      </div>
+      {progress}
+      <p>{scene.caption}</p>
+    </div>
+  </>
+}
+
+createRoot(document.querySelector('#oss-scene')).render(
+  <Walkthrough id="oss-scene" steps={community} names={['Maya', 'Leo']} roles={['Maintainer', 'Developer']} />
+)
+createRoot(document.querySelector('#enterprise-scene')).render(
+  <Walkthrough id="enterprise-scene" steps={company} names={['Nora', 'Kai']} roles={['Platform engineer', 'Service owner']} privateRepo />
+)
