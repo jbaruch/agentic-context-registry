@@ -917,7 +917,7 @@ func TestLinkedGitWorktreeUsesResolvedExclusionPath(t *testing.T) {
 	}
 }
 
-func TestLinkedGitExclusionFollowsMoveButNotAdministrativeReuse(t *testing.T) {
+func TestLinkedGitExclusionFollowsMoveAndCollectsAfterReuse(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
 	runGit := func(root string, args ...string) string {
@@ -934,7 +934,12 @@ func TestLinkedGitExclusionFollowsMoveButNotAdministrativeReuse(t *testing.T) {
 	runGit(repository, "commit", "-q", "--allow-empty", "-m", "seed")
 	linked := filepath.Join(fixture, "linked")
 	runGit(repository, "worktree", "add", "-q", "--detach", linked)
-	gitDir := runGit(linked, "rev-parse", "--absolute-git-dir")
+	gitDir := strings.TrimSpace(runGit(linked, "rev-parse", "--absolute-git-dir"))
+	oldStamp := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(filepath.Join(gitDir, "commondir"), oldStamp, oldStamp); err != nil {
+		t.Fatal(err)
+	}
+	original := readFile(t, repository, gitExcludePath)
 
 	empty := Ledger{SchemaVersion: CurrentLedgerSchemaVersion}
 	engine := NewEngine()
@@ -946,7 +951,6 @@ func TestLinkedGitExclusionFollowsMoveButNotAdministrativeReuse(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	original := readFile(t, repository, gitExcludePath)
 	alias, moved := filepath.Join(fixture, "alias"), filepath.Join(fixture, "moved")
 	if err := os.Symlink(linked, alias); err != nil {
 		t.Fatal(err)
@@ -963,14 +967,14 @@ func TestLinkedGitExclusionFollowsMoveButNotAdministrativeReuse(t *testing.T) {
 	}
 	runGit(repository, "worktree", "remove", moved)
 	runGit(repository, "worktree", "add", "-q", "--detach", linked)
-	if got := runGit(linked, "rev-parse", "--absolute-git-dir"); got != gitDir {
+	if got := strings.TrimSpace(runGit(linked, "rev-parse", "--absolute-git-dir")); got != gitDir {
 		t.Fatalf("worktree did not reuse the administrative path: %q versus %q", got, gitDir)
 	}
-	if plan, err := engine.Run(linked, empty, nil, ModeApply, nil); err != nil || plan.HasChanges() {
-		t.Fatalf("replacement worktree planned to clean old exclusions: %+v, %v", plan, err)
+	if plan, err := engine.Run(linked, empty, nil, ModeApply, func(Ledger) error { return nil }); err != nil || !hasOperation(plan, OperationMerge, gitExcludePath) {
+		t.Fatalf("expected the replacement worktree to collect the stale block: %+v, %v", plan, err)
 	}
 	if got := readFile(t, repository, gitExcludePath); got != original {
-		t.Fatalf("replacement worktree changed old exclusions: %q", got)
+		t.Fatalf("collection did not restore the original exclusion file: %q", got)
 	}
 }
 

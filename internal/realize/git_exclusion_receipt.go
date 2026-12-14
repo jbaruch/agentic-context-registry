@@ -54,7 +54,7 @@ type gitExclusionReceiptEdit struct {
 	RollbackHash string `json:"rollbackHash,omitempty"`
 }
 
-func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, target string, targets []string, retirement *gitExclusionClaim) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
+func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, target string, targets []string, retirement *gitExclusionClaim, retireLegacy bool) (fileSnapshot, []byte, *gitExclusionChange, []TransactionNote, error) {
 	before, err := snapshotFile(root, target)
 	if err != nil {
 		return fileSnapshot{}, nil, nil, nil, gitMetadata("read the Git exclusion file", gitExclude, "", err)
@@ -68,13 +68,16 @@ func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, t
 		separator = provenGitSeparator(receipt.content, before.content, before.hash, before.generation)
 	}
 	after, next, note, err := state.rewriteExclude(before.content, targets, separator)
-	if err == nil && note != nil && retirement != nil && retirement.root != nil &&
+	if err == nil && retireLegacy && note != nil && retirement != nil && retirement.root != nil &&
 		(!retirement.probeOnly || bytes.Equal(before.content, after)) {
 		var retired bool
 		after, next, retired, err = state.retireLegacyExclude(ctx, retirement, after, next)
 		if retired {
 			note = nil
 		}
+	}
+	if err == nil && retirement != nil && retirement.root != nil && !retirement.hasJournal {
+		after, next = state.collectWorktreeExclusions(retirement, after, next)
 	}
 	if note != nil {
 		notes = append(notes, *note)
