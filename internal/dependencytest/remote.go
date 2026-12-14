@@ -14,16 +14,8 @@ import (
 // strings, optionally followed by @tag or @commit where the method needs one.
 //
 // Latest, Releases, Commits and Archives are seeds a test writes before running
-// a command. Existing is the live release index every publication method
-// mutates. Every lookup resolves through one view of the two: the live index
-// answers first, a seed answers when the live index holds nothing for that
-// release, and a release this double deleted answers nowhere — so one Remote
-// can never call a release absent for a publisher and present for a consumer.
-// A release published through the double advances what LatestRelease returns
-// even when an older Latest seed is still in place.
-//
-// CreatedReleases and DeletedReleases are append-only event logs recording what
-// a test asked for; no lookup consults them.
+// a command. Publication writes to Existing, which takes precedence over
+// the seeds when looking up a release by tag.
 type Remote struct {
 	Latest     map[string]dependency.Release
 	Releases   map[string]dependency.Release
@@ -32,36 +24,24 @@ type Remote struct {
 	Assets     map[int64][]byte
 	Existing   map[string]dependency.Release
 	TagCommits map[string]string
-	// NextReleaseID and NextAssetID are allocation floors, not the whole
-	// answer. Every allocation first advances past the highest identifier this
-	// double can see anywhere — live index, every seed, the assets those
-	// releases carry, and the tombstones — so a generated identifier never
-	// collides with one a caller seeded, however high that seed is.
-	NextReleaseID   int64
-	NextAssetID     int64
-	CreatedReleases []dependency.Release
-	DeletedReleases []int64
 
-	// deleted tombstones the releases this double removed. A seed a caller
-	// wrote before the deletion stays where it is, and the tombstone is what
-	// stops it answering, so deleting a release never means deleting a test's
-	// setup out from under it.
-	deleted map[int64]bool
+	// Publication IDs start above the IDs used by the test fixtures.
+	releaseID int64
+	assetID   int64
 }
 
 // NewRemote returns an initialized fake remote.
 func NewRemote() *Remote {
 	return &Remote{
-		Latest:        map[string]dependency.Release{},
-		Releases:      map[string]dependency.Release{},
-		Commits:       map[string]string{},
-		Archives:      map[string][]byte{},
-		Assets:        map[int64][]byte{},
-		Existing:      map[string]dependency.Release{},
-		TagCommits:    map[string]string{},
-		NextReleaseID: 1000,
-		NextAssetID:   2000,
-		deleted:       map[int64]bool{},
+		Latest:     map[string]dependency.Release{},
+		Releases:   map[string]dependency.Release{},
+		Commits:    map[string]string{},
+		Archives:   map[string][]byte{},
+		Assets:     map[int64][]byte{},
+		Existing:   map[string]dependency.Release{},
+		TagCommits: map[string]string{},
+		releaseID:  1000,
+		assetID:    2000,
 	}
 }
 
@@ -78,9 +58,6 @@ func copyRelease(release dependency.Release) dependency.Release {
 // The caller writes the mutated release back into Existing, which promotes a
 // seeded release into the live index the first time anything changes it.
 func (remote *Remote) find(releaseID int64) (string, dependency.Release, bool) {
-	if remote.deleted[releaseID] {
-		return "", dependency.Release{}, false
-	}
 	for _, index := range []map[string]dependency.Release{remote.Existing, remote.Releases} {
 		keys := make([]string, 0, len(index))
 		for key := range index {
@@ -106,69 +83,17 @@ func (remote *Remote) find(releaseID int64) (string, dependency.Release, bool) {
 	return "", dependency.Release{}, false
 }
 
-// allocateReleaseID returns an identifier no release this double can see is
-// using, and no release it has already deleted ever used. Reusing a seeded
-// identifier silently corrupts state: the new release shadows the seeded one in
-// every lookup keyed by ID, and deleting the new one tombstones the old one
-// too.
-func (remote *Remote) allocateReleaseID() int64 {
-	highest := remote.NextReleaseID
-	for _, index := range []map[string]dependency.Release{remote.Existing, remote.Releases, remote.Latest} {
-		for _, release := range index {
-			highest = max(highest, release.ID)
-		}
-	}
-	// The event log and the tombstones keep a deleted identifier reserved, so a
-	// later allocation cannot resurrect one a lookup is still told to refuse.
-	for _, release := range remote.CreatedReleases {
-		highest = max(highest, release.ID)
-	}
-	for _, releaseID := range remote.DeletedReleases {
-		highest = max(highest, releaseID)
-	}
-	for releaseID := range remote.deleted {
-		highest = max(highest, releaseID)
-	}
-	remote.NextReleaseID = highest + 1
-	return remote.NextReleaseID
-}
-
-// allocateAssetID is the same reservation one level down. An asset identifier
-// reused from a seed would rewrite the bytes of an asset nobody uploaded to,
-// which is the one thing a published asset must never do.
-func (remote *Remote) allocateAssetID() int64 {
-	highest := remote.NextAssetID
-	for assetID := range remote.Assets {
-		highest = max(highest, assetID)
-	}
-	for _, index := range []map[string]dependency.Release{remote.Existing, remote.Releases, remote.Latest} {
-		for _, release := range index {
-			for _, asset := range release.Assets {
-				highest = max(highest, asset.ID)
-			}
-		}
-	}
-	for _, release := range remote.CreatedReleases {
-		for _, asset := range release.Assets {
-			highest = max(highest, asset.ID)
-		}
-	}
-	remote.NextAssetID = highest + 1
-	return remote.NextAssetID
-}
-
-// resolve returns the one release this double holds for a source and tag,
-// wherever it came from. The live index wins over a seed, and a deleted release
-// answers from neither.
+// resolve looks up a release by source and tag, with the live index taking
+// precedence over the seeds.
 func (remote *Remote) resolve(source, tag string) (dependency.Release, bool) {
 	key := source + "@" + tag
-	if release, ok := remote.Existing[key]; ok && !remote.deleted[release.ID] {
+	if release, ok := remote.Existing[key]; ok {
 		return release, true
 	}
-	if release, ok := remote.Releases[key]; ok && !remote.deleted[release.ID] {
+	if release, ok := remote.Releases[key]; ok {
 		return release, true
 	}
-	if release, ok := remote.Latest[source]; ok && release.Tag == tag && !remote.deleted[release.ID] {
+	if release, ok := remote.Latest[source]; ok && release.Tag == tag {
 		return release, true
 	}
 	return dependency.Release{}, false
@@ -191,7 +116,7 @@ func (remote *Remote) newestPublished(source string) (dependency.Release, bool) 
 	newest := dependency.Release{}
 	found := false
 	for key, release := range remote.Existing {
-		if release.Draft || release.Prerelease || remote.deleted[release.ID] || key != source+"@"+release.Tag {
+		if release.Draft || release.Prerelease || key != source+"@"+release.Tag {
 			continue
 		}
 		if !found || release.ID >= newest.ID {
@@ -202,14 +127,11 @@ func (remote *Remote) newestPublished(source string) (dependency.Release, bool) 
 }
 
 // LatestRelease answers from the newest release this double actually holds: a
-// release published through it wins over an older Latest seed, a deleted one
-// answers not at all, and the seed still answers when nothing was published.
+// release published through it wins over an older Latest seed. The seed
+// answers when nothing newer was published.
 func (remote *Remote) LatestRelease(_ context.Context, repository dependency.Repository) (dependency.Release, error) {
 	source := repository.String()
 	seeded, hasSeed := remote.Latest[source]
-	if hasSeed && remote.deleted[seeded.ID] {
-		hasSeed = false
-	}
 	published, hasPublished := remote.newestPublished(source)
 	switch {
 	case hasPublished && (!hasSeed || published.ID >= seeded.ID):
@@ -271,9 +193,9 @@ func (remote *Remote) CreateRelease(_ context.Context, repository dependency.Rep
 	if _, exists := remote.resolve(repository.String(), tag); exists {
 		return dependency.Release{}, fmt.Errorf("release %s already exists", key)
 	}
-	release := dependency.Release{ID: remote.allocateReleaseID(), Tag: tag, Target: commit, Draft: true}
+	remote.releaseID++
+	release := dependency.Release{ID: remote.releaseID, Tag: tag, Target: commit, Draft: true}
 	remote.Existing[key] = release
-	remote.CreatedReleases = append(remote.CreatedReleases, copyRelease(release))
 	return copyRelease(release), nil
 }
 
@@ -287,11 +209,11 @@ func (remote *Remote) UploadAsset(_ context.Context, _ dependency.Repository, re
 			return dependency.ReleaseAsset{}, nil, fmt.Errorf("release %d already has an asset named %q", releaseID, name)
 		}
 	}
-	assetID := remote.allocateAssetID()
+	remote.assetID++
 	asset := dependency.ReleaseAsset{
-		ID:   assetID,
+		ID:   remote.assetID,
 		Name: name,
-		URL:  fmt.Sprintf("https://api.github.com/repos/%s/releases/assets/%d", key, assetID),
+		URL:  fmt.Sprintf("https://api.github.com/repos/%s/releases/assets/%d", key, remote.assetID),
 	}
 	remote.Assets[asset.ID] = append([]byte(nil), contents...)
 	release.Assets = append(append([]dependency.ReleaseAsset(nil), release.Assets...), asset)
@@ -315,10 +237,5 @@ func (remote *Remote) DeleteRelease(_ context.Context, _ dependency.Repository, 
 		return fmt.Errorf("release %d not found", releaseID)
 	}
 	delete(remote.Existing, key)
-	if remote.deleted == nil {
-		remote.deleted = map[int64]bool{}
-	}
-	remote.deleted[releaseID] = true
-	remote.DeletedReleases = append(remote.DeletedReleases, releaseID)
 	return nil
 }
