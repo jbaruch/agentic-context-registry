@@ -87,10 +87,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	layout := projectLayout(invocation.ProjectDirectory, stored.SharedSkills)
 	preselected, withheld := stored.Agents, []setup.Withheld(nil)
 	if !configured {
-		preselected, withheld = setup.Compatible(project, installed, layout)
-		if len(layout.RuleHosts(preselected)) != 0 {
-			preselected, withheld = setup.Compatible(nil, setup.Union(project, installed), layout)
-		}
+		preselected, withheld = setup.CompatibleDefaults(project, installed, layout)
 	}
 	selected := preselected
 	if interactive {

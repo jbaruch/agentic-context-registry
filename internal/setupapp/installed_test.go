@@ -61,7 +61,7 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 	tests := map[string]struct {
 		project    []string
 		commands   []string
-		file       string
+		files      map[string]string
 		detectTree bool
 		wantAgents []string
 		wantNotice []string
@@ -83,19 +83,23 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 			wantNotice: []string{"detected_agent_not_selected: cursor was detected", "would load package rules twice beside antigravity", "run 'acr init --agent codex --agent cursor' in the project directory, which leaves out antigravity."},
 		},
 		"grok where codex rules land in AGENTS.override.md": {
-			project: []string{"codex"}, commands: []string{"grok"}, file: "AGENTS.override.md", wantAgents: []string{"codex"},
+			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
 			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
 		},
-		"project grok withholds installed codex in an override layout": {
-			project: []string{"grok"}, commands: []string{"codex"}, file: "AGENTS.override.md", wantAgents: []string{"grok"},
-			wantNotice: []string{"detected_agent_not_selected: codex was detected", "not AGENTS.override.md", "run 'acr init --agent codex' in the project directory, which leaves out grok."},
+		"project codex and grok with codex also installed in an override layout": {
+			detectTree: true, commands: []string{"codex"},
+			files:      map[string]string{"AGENTS.override.md": "Project notes.\n", ".grok/config.toml": ""},
+			wantAgents: []string{"codex"},
+			wantNotice: []string{"detected_agent_not_selected: grok was detected", "not AGENTS.override.md", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
 		},
-		"both project agents are detected in an override layout": {
-			detectTree: true, file: "AGENTS.override.md", wantAgents: []string{"codex"},
-			wantNotice: []string{"detected_agent_not_selected: grok was detected", "run 'acr init --agent grok' in the project directory, which leaves out codex."},
+		"refusing project antigravity preserves project grok over installed cursor": {
+			detectTree: true, commands: []string{"cursor-agent"},
+			files:      map[string]string{"AGENTS.md": "Read @[guide](guide.md).\n", "guide.md": "Project guide.\n", "GEMINI.md": "Project notes.\n", ".grok/config.toml": ""},
+			wantAgents: []string{"codex", "grok"},
+			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "contains an inline include", "detected_agent_not_selected: cursor was detected"},
 		},
 		"grok beside codex with a root AGENTS.md": {
-			project: []string{"codex"}, commands: []string{"grok"}, file: "AGENTS.md", wantAgents: []string{"codex", "grok"},
+			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.md": "Project notes.\n"}, wantAgents: []string{"codex", "grok"},
 		},
 	}
 	for name, test := range tests {
@@ -104,20 +108,18 @@ func TestFirstSetupWithholdsGrokBesideClaudeCodeAndNamesIt(t *testing.T) {
 			t.Parallel()
 
 			root := t.TempDir()
-			if test.file != "" {
-				if err := os.WriteFile(filepath.Join(root, test.file), []byte("Project notes.\n"), 0o644); err != nil {
+			for name, content := range test.files {
+				path := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			application := installedApplication(nil, &recordingPrompter{interactive: true}, test.project, test.commands...)
-			if test.detectTree {
-				if err := os.Mkdir(filepath.Join(root, ".grok"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(root, ".grok", "config.toml"), nil, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				application.detect = detectProject
+			application := NewApplication(nil, &recordingPrompter{interactive: true}, machineWith(test.commands...))
+			if !test.detectTree {
+				application.detect = func(context.Context, string) ([]string, error) { return test.project, nil }
 			}
 
 			_, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root, "--non-interactive")
@@ -341,12 +343,12 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
-		stored     string
-		commands   []string
-		wantNotice string
-		wantReason string
-		files      map[string]string
-		managed    bool
+		stored      string
+		commands    []string
+		wantNotice  string
+		wantReason  string
+		files       map[string]string
+		managedBody string
 	}{
 		"one installed agent missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "codex"},
@@ -389,9 +391,14 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + noticeAgyContent + noticeHeldEnd,
 		},
 		"preserved inline include with a managed block withholds antigravity": {
-			stored: sharedSkillsProject, commands: []string{"agy"}, managed: true,
+			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Package rules.\n",
 			files:      map[string]string{"AGENTS.md": "Read @[guide](guide.md).\n", "guide.md": "Project guide.\n"},
 			wantNotice: fmt.Sprintf(noticeLead, "antigravity") + noticeAgyContent + noticeHeldEnd,
+		},
+		"inline include in a replaceable managed block allows antigravity": {
+			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Read @[guide](guide.md).\n",
+			files:      map[string]string{"AGENTS.md": "Project notes.\n", "guide.md": "Project guide.\n"},
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
 		"cursor is not offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},
@@ -417,10 +424,10 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 				t.Parallel()
 				root := configuredProject(t, test.stored)
 				for name, content := range test.files {
-					if name == "AGENTS.md" && test.managed {
+					if name == "AGENTS.md" && test.managedBody != "" {
 						owner := adapter.OwnerRef{Source: "github:example/team-plugins", ArtifactID: "rules"}
 						insertion := adapter.MarkdownInsertion{
-							Owner: owner, AdapterID: "codex", BlockID: adapter.CanonicalMarkdownBlockID(owner, "codex"), Body: []byte("Package rules.\n"),
+							Owner: owner, AdapterID: "codex", BlockID: adapter.CanonicalMarkdownBlockID(owner, "codex"), Body: []byte(test.managedBody),
 						}
 						compiled, err := preserve.NewCompiler().CompileMarkdown(t.Context(), adapter.MarkdownCompileRequest{
 							Target:  adapter.SharedTarget{Path: name, Observed: &adapter.ObservedFile{Content: []byte(content), Mode: 0o644}},
