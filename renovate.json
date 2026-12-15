@@ -29,6 +29,12 @@
       "enabled": false
     },
     {
+      "description": "liquid-glass pins exact @ui-sdk versions; bump them only with liquid-glass (website/development.md).",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@ui-sdk/core", "@ui-sdk/react"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["pip_requirements"],
       "schedule": ["* * 1 * *"],
       "semanticCommitType": "chore"
