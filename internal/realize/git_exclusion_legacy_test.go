@@ -36,7 +36,7 @@ func TestLegacyRetirementRechecksWorktreesBeforeWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer probe.close()
-				_, after, _, _, err := state.planExcludeRewrite(t.Context(), probe.root, gitExcludeName, []string{"generated.txt"}, &probe)
+				_, after, _, _, err := state.planExcludeRewrite(t.Context(), probe.root, gitExcludeName, []string{"generated.txt"}, &probe, true)
 				if err != nil || !strings.Contains(string(after), legacyGenerated) || !strings.Contains(string(after), worktreeExcludeBegin) {
 					t.Fatalf("probe should propose only the owned edit: %q, %v", after, err)
 				}

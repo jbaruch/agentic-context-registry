@@ -15,11 +15,11 @@ import (
 // A layout binds the selected project, Git's discovery answers and the
 // filesystem objects that made those answers usable. It is never persisted.
 type gitLayout struct {
-	prefix, worktreeID    string
-	linked                bool
-	project, marker       gitAnchor
-	private, common, info gitFenceDirectory
-	anchors               []gitAnchor
+	prefix, worktreeID     string
+	linked, commonOverride bool
+	project, marker        gitAnchor
+	private, common, info  gitFenceDirectory
+	anchors                []gitAnchor
 }
 
 type gitAnchor struct {
@@ -94,7 +94,7 @@ func (layout gitLayout) verifyAnchors() error {
 func (layout gitLayout) matches(current gitLayout) bool {
 	if layout.project.path != current.project.path || !layout.project.matches(current.project.info) ||
 		layout.marker.path != current.marker.path || !layout.marker.matches(current.marker.info) ||
-		layout.prefix != current.prefix || layout.worktreeID != current.worktreeID ||
+		layout.prefix != current.prefix || layout.worktreeID != current.worktreeID || layout.commonOverride != current.commonOverride ||
 		layout.private != current.private || layout.common != current.common || layout.info != current.info || len(layout.anchors) != len(current.anchors) {
 		return false
 	}
@@ -286,11 +286,8 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
 	}
 	worktree, prefix := paths[0], paths[1]
-	if prefix != "" {
-		subdir, ok := strings.CutSuffix(prefix, "/")
-		if !ok || !filepath.IsLocal(subdir) || filepath.ToSlash(filepath.Clean(subdir)) != subdir || subdir == "." {
-			return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
-		}
+	if !validGitProjectPrefix(prefix) {
+		return gitLayout{}, gitMetadata(gitDiscoverOperation, gitWorktree, gitInvalid, nil)
 	}
 	gitDirectory := filepath.Join(worktree, prefix)
 	reported, err := namedTransactionStat(gitDirectory)
@@ -326,6 +323,7 @@ func discoverGitLayoutWithEnv(ctx context.Context, project *os.Root, environment
 	if err != nil {
 		return gitLayout{}, err
 	}
+	layout.commonOverride = commonOverride
 	if !skipsGitExclusion(ctx) {
 		exclude := absolute(paths[4])
 		if filepath.ToSlash(filepath.Clean(paths[4])) != filepath.ToSlash(paths[4]) || filepath.Base(exclude) != gitExcludeName || filepath.Base(filepath.Dir(exclude)) != "info" {
@@ -514,6 +512,15 @@ func (layout *gitLayout) directory(path string, component gitComponent) (gitFenc
 	return identity, info, nil
 }
 
+func validGitProjectPrefix(prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	subdir, ok := strings.CutSuffix(prefix, "/")
+	return ok && !strings.ContainsAny(subdir, "\x00\r\n") && filepath.IsLocal(subdir) &&
+		filepath.ToSlash(filepath.Clean(subdir)) == subdir && subdir != "."
+}
+
 func gitWorktreeIdentity(private string, linked bool, info os.FileInfo) (string, error) {
 	identity, ok := gitWorktreeFileIdentity(info)
 	if linked {
@@ -522,12 +529,16 @@ func gitWorktreeIdentity(private string, linked bool, info os.FileInfo) (string,
 		if !ok || !info.Mode().IsRegular() {
 			return "", gitMetadata(gitVerifyOperation, gitCommonMarker, gitInvalid, nil)
 		}
-		return fmt.Sprintf("linked:%s:%s:%d", filepath.Base(private), identity, info.ModTime().UnixNano()), nil
+		return linkedWorktreeIdentity(filepath.Base(private), identity, info.ModTime().UnixNano()), nil
 	}
 	if !ok || !info.IsDir() {
 		return "", gitMetadata(gitVerifyOperation, gitPrivateDir, gitInvalid, nil)
 	}
 	return "primary:" + identity, nil
+}
+
+func linkedWorktreeIdentity(name, identity string, stamp int64) string {
+	return fmt.Sprintf("linked:%s:%s:%d", name, identity, stamp)
 }
 
 func (layout gitLayout) verifyExclusion(project *os.Root, root *os.Root) error {

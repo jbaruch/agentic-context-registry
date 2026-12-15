@@ -37,8 +37,8 @@ dependencies:
 `v1.2.3` release. The selector is a lowercase slug starting with a letter,
 with letters, digits, and single hyphens between segments. The manifest and
 its declared paths are relative to that plugin's directory. Bare
-`github:owner/repository` still looks only for a root manifest. Neither form
-searches for an alternative when its manifest is missing.
+`github:owner/repository` looks only for a root manifest
+(`agent-plugin.yaml`, or `plugin.json` when absent).
 
 The full source, including `#review`, is the identity in both files and in
 realized artifact ownership. Different plugins from the same repository can
@@ -268,7 +268,7 @@ sharedSkills: true
 ## Resolution policy
 
 - `latest` uses GitHub's latest stable Release endpoint, which excludes drafts and prereleases.
-- Exact tags must name a non-draft, non-prerelease GitHub Release and must match `agent-plugin.yaml`'s version, allowing an optional leading `v`.
+- Exact tags must name a non-draft, non-prerelease GitHub Release and must match the package manifest's version, allowing an optional leading `v`.
 - Commit requests resolve once to a full 40-character commit and never query release metadata.
 - `acr install` without a source refreshes `latest` declarations except Tessl, and reuses existing fixed locks.
 - `acr outdated` checks only latest release or version metadata and GitHub's tag commit identity. It does not download archives or modify files.

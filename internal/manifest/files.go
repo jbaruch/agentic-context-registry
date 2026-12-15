@@ -31,7 +31,7 @@ func ContentFiles(root string, value Manifest) ([]string, error) {
 	if err := Validate(root, value); err != nil {
 		return nil, err
 	}
-	return collectContentFilesFS(os.DirFS(root), value)
+	return collectContentFilesFS(os.DirFS(root), value, Filename)
 }
 
 // LoadListed validates only provider-selected local files and returns their
@@ -165,7 +165,7 @@ func PlannedPackageFilesFS(packageFS fs.FS, value Manifest) ([]string, error) {
 }
 
 func collectPackageFilesFS(packageFS fs.FS, value Manifest) ([]string, error) {
-	files, err := collectContentFilesFS(packageFS, value)
+	files, err := collectContentFilesFS(packageFS, value, Filename)
 	if err != nil {
 		return nil, err
 	}
@@ -314,8 +314,8 @@ func PortableComponentKey(name string) string {
 	return norm.NFC.String(cases.Fold().String(simple))
 }
 
-func collectContentFilesFS(packageFS fs.FS, value Manifest) ([]string, error) {
-	files := map[string]struct{}{Filename: {}}
+func collectContentFilesFS(packageFS fs.FS, value Manifest, filename string) ([]string, error) {
+	files := map[string]struct{}{filename: {}}
 	for _, rule := range value.Artifacts.Rules {
 		files[rule.Path] = struct{}{}
 	}

@@ -6,9 +6,9 @@ import { ArrowDown, Check, CircleAlert, Pause, Play, RotateCcw } from 'lucide-re
 import { GlassButton, GlassCard, GlassLens, GlassTabs } from '@/components/liquid-glass'
 
 const agents = [
-  ['Claude Code', '.claude/skills/', 'Skill only'],
-  ['Codex', '.codex/skills/', 'No scripts'],
-  ['Cursor', '.cursor/skills/', 'Old copy'],
+  ['Claude Code', '.claude/skills/'],
+  ['Codex', '.codex/skills/'],
+  ['Cursor', '.cursor/skills/'],
 ]
 const modes = [
   { value: 'manual', label: 'Without ACR' },
@@ -76,22 +76,22 @@ function Demo() {
     </div>
     <div key={step} className={'flow ' + state}>
       <GlassCard className="source px-2 py-4" tint={0.64}>
-        <div className="caption">{packaged ? 'Agentic UniFi · v0.1.1' : 'Manual setup · GitHub'}</div>
+        <div className="caption">{packaged ? 'Agentic UniFi · v0.1.1' : 'Agentic UniFi · unifi-doctor'}</div>
         <code>{packaged ? 'acr install jbaruch/agentic-unifi' : 'Copy SKILL.md × 3'}</code>
       </GlassCard>
       <div className="files">
-        {agents.map(([name, path, gap]) =>
+        {agents.map(([name, path]) =>
           <div key={name} className={'file ' + (packaged ? 'current' : 'stale')}>
             <div><b>{name}</b><code>{path}</code></div>
             <span>{packaged ? <Check aria-label="Installed" /> : <CircleAlert aria-label="Incomplete" />}
-              {packaged ? '4 skills' : gap}</span>
+              {packaged ? '4 skills' : 'No doctor.py'}</span>
           </div>
         )}
       </div>
-      <p>{packaged ? 'Each selected agent gets the same four skills, helper scripts and reference files.' : 'Your teammate copied the instructions. Where are the scripts they call? Who copies the next fix?'}</p>
+      <p>{packaged ? 'Each agent gets doctor.py and the reference files along with all four skills.' : 'SKILL.md tells the agent to run doctor.py, a script in another skill.'}</p>
       {progress}
     </div>
-    <div className="local">This example uses three of the <a href="#support">five supported agents</a>.</div>
+    <div className="local"><a href="#support">Supported agents and hook events ↓</a></div>
   </>
 }
 
@@ -104,20 +104,20 @@ createRoot(element('cta')).render(<>
 
 const scenes = [
   {
-    label: 'Release', title: 'A fix leaves the author’s laptop',
-    text: 'The maintainer releases v1.3.0. Three projects have v1.2.0. Watch what happens at the next eligible session in each project.',
+    label: 'Release', title: 'The new hook skips generated files',
+    text: 'Nora publishes v1.3.0. Three teams still have the old hook.',
   },
   {
-    label: 'Auto', title: 'Web picks up the fix',
-    text: 'Web follows latest with the default install policy. ACR applies the release at session start and asks the developer to restart the agent if a hook changes.',
+    label: 'Auto', title: 'Web updates at session start',
+    text: 'Web follows latest. At the next check, the default install policy applies the fix and ACR asks the developer to restart the agent.',
   },
   {
-    label: 'Review', title: 'Mobile gets a notice',
-    text: 'Mobile uses the outdated policy. The team gets a notice and can review the release before updating. Its current files stay in place.',
+    label: 'Review', title: 'Mobile reviews the diff first',
+    text: 'The outdated policy gives Serge a notice about v1.3.0 and leaves his files alone.',
   },
   {
-    label: 'Pin', title: 'API stays on its approved version',
-    text: 'The API team pinned the full commit SHA behind v1.2.0. The project stays on that commit until the team changes the pin.',
+    label: 'Pin', title: 'API stays on v1.2.0',
+    text: 'The API team pinned a full commit SHA. The fix has to wait until the team changes the pin.',
   },
 ]
 
@@ -126,7 +126,7 @@ function Story() {
   const scene = scenes[step]
   return <>
     <div className="transport">
-      <span className="caption">Example · 0{step + 1} / 04</span>
+      <span className="caption">Hook update · 0{step + 1} / 04</span>
       {button}
     </div>
     <div className="chapters">
@@ -220,50 +220,50 @@ for (const { id } of audiences) {
 }
 const community = [
   {
-    label: 'Publish', actor: 0, action: 'publishing a tagged release',
+    label: 'Publish', actor: 0, action: 'publishing Agentic UniFi',
     command: 'acr publish',
     outcome: 'Agentic UniFi v0.1.1 is available on GitHub.',
-    caption: 'Maya publishes from a clean checkout with a tag matching the plugin version.',
+    caption: 'Maya tags the commit with all four skills and publishes from a clean checkout.',
   },
   {
-    label: 'Install', actor: 1, action: 'installing the public plugin',
+    label: 'Install', actor: 1, action: 'installing all four skills',
     command: 'acr install jbaruch/agentic-unifi',
     outcome: '4 skills per agent · Claude Code, Codex and Cursor',
-    caption: 'Vik reviews the plugin and installs it for his three agents. The scripts and reference files come with it.',
+    caption: 'Vik reviews the plugin, then chooses his agents during installation.',
   },
   {
-    label: 'Check', actor: 1, action: 'checking the installed files',
+    label: 'Check', actor: 1, action: 'checking the installed files against the lockfile',
     command: 'acr check',
     outcome: 'All three agents have the expected files.',
-    caption: 'Vik checks for drift against the lock. He can inspect the files without connecting to a network controller.',
+    caption: 'Vik checks the installed files against the lockfile without connecting to a UniFi controller.',
     local: true,
   },
 ]
 
 const company = [
   {
-    label: 'Release', actor: 0, action: 'publishing a private plugin',
+    label: 'Release', actor: 0, action: 'publishing the hook fix to a private repo',
     command: 'acr publish',
     outcome: 'Private release · acme/review-policy v1.3.0',
-    caption: 'Nora fixes a hook that flags generated files. She tags the fix and publishes it to the company repository.',
+    caption: 'Nora fixes the hook that kept flagging generated files.',
   },
   {
-    label: 'Inspect', actor: 1, action: 'checking for new releases',
+    label: 'Inspect', actor: 1, action: 'checking for a new version of the hook',
     command: 'acr outdated',
     outcome: 'v1.2.0 installed · v1.3.0 available',
-    caption: 'Serge checks for a new release. His project still uses v1.2.0.',
+    caption: 'Serge checks for a fix without changing the installed hook.',
   },
   {
-    label: 'Lock', actor: 1, action: 'locking the new release for review',
+    label: 'Lock', actor: 1, action: 'updating the lockfile on a branch',
     command: 'acr update acme/review-policy --lock-only',
     outcome: 'v1.3.0 locked · v1.2.0 still active',
-    caption: 'Serge updates the lock on a branch. He reviews the hook at the exact commit in the lock before applying it.',
+    caption: 'Serge reviews the hook at the exact commit recorded in the new lockfile.',
   },
   {
-    label: 'Apply', actor: 1, action: 'applying the reviewed commit',
+    label: 'Apply', actor: 1, action: 'applying the reviewed hook',
     command: 'acr realize',
     outcome: 'Review rules and hook updated to v1.3.0.',
-    caption: 'Serge opens a pull request with the generated files and lock. CI checks them with acr verify. Teammates restart the agent after pulling the fix.',
+    caption: 'CI runs acr verify on Serge\'s pull request. After pulling the fix, his teammates restart Codex.',
   },
 ]
 

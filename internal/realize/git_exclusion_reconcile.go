@@ -296,7 +296,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 				claim.hasJournal = true
 				return nil
 			}
-			return claim.fenceBusy(original, pendingOwner)
+			return claim.fenceBusy(original, pendingOwner+". In that project, run 'acr realize'")
 		case fence.draftRetirement && !staged:
 			return claim.fenceBusy(original, draftRetirementGuidance)
 		case fence.Retirement != "" || staged:

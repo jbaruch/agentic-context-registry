@@ -1,6 +1,6 @@
 # Compatibility contract
 
-This page is the contract that 1.0.0 will be held to. Until 1.0, ACR is pre-alpha and any of it may change.
+This page is the contract that 1.0.0 will be held to. ACR is in beta: no breaking changes are planned before 1.0.
 
 ## What semantic versioning covers
 

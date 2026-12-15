@@ -2,7 +2,7 @@
 
 ACR is a package manager for AI coding agent instructions. It consumes packages from GitHub and Agent Skills bundled in public npm packages. Realizing a package writes files in your agents' native formats and leaves your own files alone. The command is `acr`.
 
-**Pre-alpha.** Everything below works today on macOS and Linux. Expect breaking changes before 1.0. See the [compatibility contract](docs/compatibility.md) for what 1.0 will promise.
+**Beta.** Everything below works today on macOS and Linux. No breaking changes are planned before 1.0. See the [compatibility contract](docs/compatibility.md) for what 1.0 will promise.
 
 ## Install
 
@@ -202,7 +202,7 @@ What lands on disk:
 Making a package:
 
 - [Author a plugin from an existing repository](docs/plugin-authoring.md): start here.
-- [Package manifest](docs/package-manifest.md): the `agent-plugin.yaml` format, with its [JSON Schema](schemas/agent-plugin.schema.json).
+- [Package manifest](docs/package-manifest.md): the `agent-plugin.yaml` format, with its [JSON Schema](schemas/agent-plugin.schema.json), and support for the [Agent Plugins specification](docs/package-manifest.md#agent-plugins-specification).
 - A [minimal](examples/minimal/agent-plugin.yaml) and a [complete](examples/complete/agent-plugin.yaml) example manifest.
 - [Publishing packages](docs/publishing.md): release assets and the reusable GitHub Actions workflow.
 

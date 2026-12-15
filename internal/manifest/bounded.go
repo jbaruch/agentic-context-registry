@@ -34,7 +34,7 @@ func LoadPackageBounded(root *os.Root, entryLimit int, byteLimit int64) (Manifes
 	if err := ValidateFS(bounded, value); err != nil {
 		return Manifest{}, nil, err
 	}
-	files, err := collectContentFilesFS(bounded, value)
+	files, err := collectContentFilesFS(bounded, value, Filename)
 	if err != nil {
 		return Manifest{}, nil, err
 	}
