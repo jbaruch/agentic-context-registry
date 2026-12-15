@@ -332,8 +332,8 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 
 // entryHashes returns every managed hash that identifies a current entry: its
 // exact raw value and, for JSON, its whitespace-compacted value and its
-// canonical value. Another tool that rewrites a shared JSON file, such as Tessl
-// re-indenting .claude/settings.json, changes an entry's whitespace without
+// canonical value. Another tool that rewrites a shared JSON file, such as a
+// formatter re-indenting .claude/settings.json, changes an entry's whitespace without
 // changing its value. Another tool may also write <, > and & literally where
 // Cursor's json.Marshal wrote \u003c, \u003e and \u0026, which changes no value.
 // ACR records the Go-marshaled form, so any layout of an unchanged entry still

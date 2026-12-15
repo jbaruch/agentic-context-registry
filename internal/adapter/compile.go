@@ -218,7 +218,7 @@ func resolveTargetOptions(variadic []map[string]TargetOptions) (map[string]Targe
 // Every previously shared target does: only the compiler can express a
 // partial or final removal that keeps surviving unmanaged content. So does a
 // previously generated-only Markdown host, because a contribution can
-// relocate — Tessl adding `@AGENTS.md` to an ACR-created CLAUDE.md moves the
+// relocate — another tool adding `@AGENTS.md` to an ACR-created CLAUDE.md moves the
 // rule bundle to AGENTS.md and omits CLAUDE.md, which the engine's plain
 // generated-only delete path then refuses as modified managed output. Routing
 // it through the compiler produces the hash-bound preservation proof the
