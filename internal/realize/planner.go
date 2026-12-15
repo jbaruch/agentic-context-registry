@@ -570,7 +570,7 @@ func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gi
 		}
 		excludeRoot, excludePath = opened, gitExcludeName
 	}
-	snapshot, updated, change, notes, err := gitState.planExcludeRewrite(ctx, excludeRoot, excludePath, excluded, claim)
+	snapshot, updated, change, notes, err := gitState.planExcludeRewrite(ctx, excludeRoot, excludePath, excluded, claim, true)
 	if err != nil {
 		var markerErr *gitExcludeMarkerError
 		if !errors.As(err, &markerErr) {

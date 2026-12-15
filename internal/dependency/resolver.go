@@ -230,12 +230,12 @@ func (resolver *Resolver) finishResolution(ctx context.Context, repository Repos
 	if err != nil {
 		return LockedDependency{}, err
 	}
-	verified, err := verifyPackageArchive(archive, repository, plugin)
+	verified, err := verifyPackageArchive(ctx, archive, repository, plugin, locked, resolver.warningWriter)
 	if err != nil {
 		return LockedDependency{}, err
 	}
 	if locked.Kind == ResolutionRelease && !TagMatchesVersion(locked.Tag, verified.Version) {
-		return LockedDependency{}, fmt.Errorf("release tag %s does not match package version %s; publish matching agent-plugin.yaml metadata and retry", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version))
+		return LockedDependency{}, fmt.Errorf("release tag %s does not match package version %s; publish matching %s metadata and retry", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version), verified.ManifestFilename)
 	}
 	locked.PackageVersion = verified.Version
 	locked.ContentHash = verified.ContentHash
@@ -302,8 +302,9 @@ func (resolver *Resolver) VerifyLocked(ctx context.Context, locked LockedDepende
 // MaterializedPackage is a verified immutable package retained in temporary
 // storage for the duration of native rendering.
 type MaterializedPackage struct {
-	Root     string
-	Manifest manifest.Manifest
+	Root             string
+	Manifest         manifest.Manifest
+	manifestFilename string
 }
 
 // MaterializeLocked verifies one exact lock without selecting a candidate.
@@ -402,7 +403,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 		var archive []byte
 		archive, cacheErr = cache.read(key)
 		if cacheErr == nil && archive != nil && access.ArchiveAccessible(ctx, repository, locked.Commit) {
-			if result, cleanup, err := materializeVerifiedLock(archive, repository, plugin, locked); err == nil {
+			if result, cleanup, err := materializeVerifiedLock(ctx, archive, repository, plugin, locked, resolver.warningWriter); err == nil {
 				return result, cleanup, nil
 			}
 		}
@@ -411,15 +412,15 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
-	result, cleanup, err = materializeVerifiedLock(archive, repository, plugin, locked)
+	result, cleanup, err = materializeVerifiedLock(ctx, archive, repository, plugin, locked, resolver.warningWriter)
 	if err == nil && useCache && cacheErr == nil {
 		cacheErr = cache.publish(key, archive)
 	}
 	return result, cleanup, err
 }
 
-func materializeVerifiedLock(archive []byte, repository Repository, plugin string, locked LockedDependency) (MaterializedPackage, func() error, error) {
-	pkg, contentHash, remove, err := materializePackageArchive(archive, repository, plugin, cli.DiagnosticToken(locked.Source), "materialization")
+func materializeVerifiedLock(ctx context.Context, archive []byte, repository Repository, plugin string, locked LockedDependency, warnings io.Writer) (MaterializedPackage, func() error, error) {
+	pkg, contentHash, remove, err := materializePackageArchive(ctx, archive, repository, plugin, cli.DiagnosticToken(locked.Source), "materialization", locked, warnings)
 	if err != nil {
 		return MaterializedPackage{}, nil, err
 	}
