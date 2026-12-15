@@ -24,7 +24,7 @@
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "editorconfig-checker": "6.2.0",
+    "editorconfig-checker": "7.0.0",
     "oxlint": "1.98.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
