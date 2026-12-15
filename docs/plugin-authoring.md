@@ -218,8 +218,8 @@ see [clean conversion](migration-producer.md). Protection does not imply shippin
 Files are sorted and duplicate references appear once. Other undeclared files
 outside skill trees do not enter that archive: application code, root README
 files, CI files, and other tool manifests are not automatically included.
-`.gitignore` and `.tesslignore` are not ACR distribution filters. A file inside a
-declared skill tree is selected even if ignored by Git; publication still needs
+`.gitignore` is not an ACR distribution filter. A file inside a declared skill
+tree is selected even if ignored by Git; publication still needs
 it committed. Review that inventory for accidental credentials, caches, or
 unrelated content. The GitHub source archive used for installation remains the
 repository archive, so filtered release assets are not a repository privacy filter.
