@@ -47,6 +47,13 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	result := make(map[string]ruleBundleContributions)
 	var hosts []ruleHost
 	if len(source) != 0 {
+		candidates := map[string][]byte{"AGENTS.md": source}
+		if selected["claude-code"] {
+			candidates["CLAUDE.md"] = []byte("@AGENTS.md\n")
+		}
+		if _, err := planRuleHosts(project, planned, compiler, candidates); err != nil {
+			return nil, err
+		}
 		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
 			if !selected[id] {
 				continue
@@ -72,7 +79,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			return nil, nil
 		}
 		var err error
-		hosts, err = planRuleHosts(project, planned, compiler)
+		hosts, err = planRuleHosts(project, planned, compiler, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +171,7 @@ func visibleRuleHostErrorf(agent string, kind ConflictKind, roots []instructionR
 // adapters, from the project's instruction files and their imports. It is the
 // whole of the decision that does not depend on a package, so
 // RuleHostConflicts answers from it before any package is resolved.
-func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler) ([]ruleHost, error) {
+func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCompiler, candidates map[string][]byte) ([]ruleHost, error) {
 	var roots []instructionRoot
 	if planned["claude-code"] {
 		claudeRoots, err := existingInstructionRoots(project, []string{".claude/CLAUDE.md", "CLAUDE.md"}, "CLAUDE.md")
@@ -204,6 +211,13 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if planned["copilot"] && len(roots) == 0 {
 		roots = append(roots, instructionRoot{adapterID: "copilot", path: "AGENTS.md"})
 	}
+	if candidates != nil {
+		// The canonical host is planned even if only an alternate native root exists on disk.
+		roots = append(roots, instructionRoot{path: "AGENTS.md"})
+		if _, ok := candidates["CLAUDE.md"]; ok {
+			roots = append(roots, instructionRoot{adapterID: "claude-code", path: "CLAUDE.md"})
+		}
+	}
 	selectedRoots := make([]string, len(roots))
 	for index, root := range roots {
 		selectedRoots[index] = root.path
@@ -212,7 +226,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if !ok {
 		return nil, fmt.Errorf("shared preservation compiler does not provide an instruction include graph")
 	}
-	graph, err := provider.DiscoverIncludeGraph(project, selectedRoots)
+	graph, err := provider.DiscoverIncludeGraph(project, selectedRoots, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +240,11 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	}
 	if planned["copilot"] && len(groups) > 1 {
 		return nil, visibleRuleHostErrorf("copilot", ConflictCopilotRuleHost, roots, "Copilot loads the instruction files %q, so package rules realized into each would show twice in Copilot. Make one import the other, for example add a standalone @AGENTS.md line to CLAUDE.md, or remove copilot from agents.yaml, then run acr realize --dry-run", selectedRoots)
+	}
+	if candidates != nil {
+		// Source mode writes one host visible to both Grok and Copilot. Imports in
+		// the project source affect discovery but never redirect package output.
+		return nil, nil
 	}
 	var copilotFiles []string
 	if planned["copilot"] {

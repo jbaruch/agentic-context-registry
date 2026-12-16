@@ -242,5 +242,5 @@ type InstructionIncludeGraph interface {
 // IncludeGraphProvider discovers the preservation compiler's instruction
 // graph from the same confined project snapshot used by adapters.
 type IncludeGraphProvider interface {
-	DiscoverIncludeGraph(project Snapshot, selectedRoots []string) (InstructionIncludeGraph, error)
+	DiscoverIncludeGraph(project Snapshot, selectedRoots []string, candidates map[string][]byte) (InstructionIncludeGraph, error)
 }

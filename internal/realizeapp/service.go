@@ -587,9 +587,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			render = coordinator.RenderForPublication
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
-		if err == nil && len(coordinator.ProjectInstructions) > 0 {
-			err = preserve.ValidateInstructionCandidates(snapshot, intents)
-		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr

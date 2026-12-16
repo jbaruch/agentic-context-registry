@@ -132,30 +132,15 @@ func DiscoverIncludeGraphSnapshot(project adapter.Snapshot, additionalRoots ...s
 // have to delete their own import to get their agents back. An include naming
 // anything else that does not resolve is still a refusal.
 func DiscoverSelectedIncludeGraph(project adapter.Snapshot, selectedRoots []string) (*IncludeGraph, error) {
+	return discoverSelectedIncludeGraph(project, selectedRoots, nil)
+}
+
+func discoverSelectedIncludeGraph(project adapter.Snapshot, selectedRoots []string, candidates map[string][]byte) (*IncludeGraph, error) {
 	pending := make(map[string]bool, len(selectedRoots))
 	for _, root := range selectedRoots {
 		pending[root] = true
 	}
-	return discoverIncludeGraphSnapshot(project, pending, nil, selectedRoots...)
-}
-
-// ValidateInstructionCandidates checks imports against the hosts this realization will install.
-func ValidateInstructionCandidates(project adapter.Snapshot, intents []realize.Intent) error {
-	candidates := map[string][]byte{}
-	var roots []string
-	pending := map[string]bool{}
-	for _, intent := range intents {
-		if intent.Action == realize.ActionEnsure && (intent.Path == "AGENTS.md" || intent.Path == "CLAUDE.md") {
-			roots = append(roots, intent.Path)
-			pending[intent.Path] = true
-			candidates[intent.Path] = intent.Content
-		}
-	}
-	graph, err := discoverIncludeGraphSnapshot(project, pending, candidates, roots...)
-	if err != nil {
-		return err
-	}
-	return graph.ValidateSelected(roots)
+	return discoverIncludeGraphSnapshot(project, pending, candidates, selectedRoots...)
 }
 
 func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]bool, candidates map[string][]byte, additionalRoots ...string) (*IncludeGraph, error) {

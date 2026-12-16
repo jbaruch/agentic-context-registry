@@ -304,7 +304,7 @@ func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affec
 		}
 	}
 	if len(roots) != 0 {
-		graph, err := compiler.DiscoverIncludeGraph(snapshot, roots)
+		graph, err := compiler.DiscoverIncludeGraph(snapshot, roots, nil)
 		if err != nil {
 			return nil, nil, err
 		}

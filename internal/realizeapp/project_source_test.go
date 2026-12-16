@@ -8,6 +8,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 )
 
 func TestProjectSourceHosts(t *testing.T) {
@@ -44,6 +45,13 @@ func TestProjectSourceHosts(t *testing.T) {
 	body := string(readFile(t, agents))
 	if !strings.Contains(body, committedProjectText) || strings.Index(body, "# Guidance") < strings.Index(body, committedProjectText) || !strings.Contains(string(readFile(t, filepath.Join(project, "CLAUDE.md"))), "\n@AGENTS.md\n") {
 		t.Fatal(body)
+	}
+	graph, err := preserve.DiscoverIncludeGraph(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !graph.Reachable("CLAUDE.md", "AGENTS.md") {
+		t.Fatal("generated Claude import is missing from the include graph")
 	}
 	git("add", ".agents/.gitignore")
 	git("-c", "user.name=Example", "-c", "user.email=test@example.org", "commit", "-qm", "Record source")
@@ -110,4 +118,24 @@ func TestProjectSourceWithoutPackages(t *testing.T) {
 		t.Fatal(msg)
 	}
 
+}
+
+func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
+	project, pkg, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"claude-code", "codex", "copilot"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0o644)
+	override := filepath.Join(project, "AGENTS.override.md")
+	writeFixture(t, override, []byte("independent host\n"), 0o644)
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "twice in Copilot") {
+		t.Fatal(msg)
+	}
+	writeFixture(t, override, []byte("@AGENTS.md\n"), 0o644)
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
+		t.Fatal(msg)
+	}
 }
