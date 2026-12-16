@@ -85,10 +85,16 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
 2. Untrack the hosts. For a project using both hosts, run
    `git rm --cached -- AGENTS.md CLAUDE.md`. Include only tracked hosts.
 3. Delete the reviewed working copies and run `acr realize`.
-4. Inspect the generated hosts, then run
-   `git add -- agents.yaml AGENTS.source.md .agents/.gitignore` and
-   `git commit`. If your ignore rules exclude `.agents/.gitignore`, add
-   `!/.agents/.gitignore` after that rule and commit the ignore change too.
+4. Inspect the generated hosts. If the root ignore file excludes the whole
+   `.agents/` directory, replace that rule with `/.agents/*`. After any rule
+   ignoring `.agents/*`, add `!/.agents/.gitignore`. Add `!/.agents/registry.lock` there too
+   for `freshness: outdated` or `none`. Stage the edited ignore file.
+5. Run `git add -- agents.yaml AGENTS.source.md .agents/.gitignore`. For
+   `freshness: outdated` or `none`, stage the rebuilt ledger with
+   `git add -- .agents/registry.lock`. For `freshness: install`, untrack
+   any previously committed lock with `git rm --cached -- .agents/registry.lock`.
+   Review the staged changes and run `git commit`. See the
+   [lockfile policy](dependencies.md#committing-the-lockfile).
 
 Make subsequent project edits in `AGENTS.source.md`. Realization refuses a
 tracked destination or extra prose in a generated host.

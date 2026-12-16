@@ -306,7 +306,7 @@ Recovery resolves the same `info/exclude` file when the project is opened throug
 
 Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. ACR disables `core.fsmonitor` during inspection. If inspection times out, check for blocked reads of Git metadata or ignore files before retrying.
 
-A nonempty regular root `AGENTS.source.md` opts into generated Markdown
+In a Git worktree, a nonempty regular root `AGENTS.source.md` opts into generated Markdown
 hosts when `track_realized` is unset. The worktree exclusion covers these
 hosts even with zero packages. See [manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source).
 

@@ -157,7 +157,7 @@ An explicit `--agent` list overrides the persisted selection for that invocation
 
 `--agent` is a pure subset override: the agents it omits keep their realized outputs and their ownership entries, and `acr check --agent` reports only the selected agents' drift. Removing an agent from `agents.yaml` is the persisted change, and the next `acr realize` without flags removes what that agent left behind. A single ownership entry owned by both a selected and an omitted agent cannot be scoped either way, so it exits `4` with `realization_conflict` and names `--agent`.
 
-For generated instruction hosts, create a nonempty root `AGENTS.source.md`
+For generated instruction hosts in a Git worktree, create a nonempty root `AGENTS.source.md`
 and run `acr realize` with `track_realized` unset. For existing projects,
 follow the [manual migration steps](preservation.md#migrate-project-instructions-to-a-tracked-source).
 
