@@ -518,12 +518,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
 	if incompatible != nil {
-		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source)
+		sourceMode := len(instructions) != 0
+		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source, sourceMode)
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
 		}
-		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source)
+		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source, sourceMode)
 		notices = append(notices, adapter.Notice{
 			Code:    "uninstall_retained_incompatible",
 			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
