@@ -33,7 +33,7 @@ type packageLoader interface {
 }
 
 // stateWriter settles a no-agent uninstall under the project claim.
-type stateWriter func(*os.Root, []realize.StateFile, dependency.State) ([]realize.StateFile, error)
+type stateWriter func(context.Context, *os.Root, []realize.StateFile, dependency.State) ([]realize.StateFile, error)
 
 // stateMarshaler prepares both dependency state files before the journal is
 // staged. It is a field so tests can prove a preparation failure writes no

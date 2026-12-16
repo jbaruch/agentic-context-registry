@@ -70,7 +70,7 @@ func TestLocalRemovalAbsentAuthorization(t *testing.T) {
 				}
 				service := NewService(resolver)
 				installed, pruned := false, false
-				service.writeState = func(root *os.Root, expected []realize.StateFile, state dependency.State) ([]realize.StateFile, error) {
+				service.writeState = func(ctx context.Context, root *os.Root, expected []realize.StateFile, state dependency.State) ([]realize.StateFile, error) {
 					if interleave {
 						if _, err := installer.InstallLocal(ctx, project, source, false); err != nil {
 							return nil, err
@@ -86,7 +86,7 @@ func TestLocalRemovalAbsentAuthorization(t *testing.T) {
 							return nil, err
 						}
 					}
-					published, err := dependency.WriteRootStateFrom(root, expected, state)
+					published, err := dependency.WriteRootStateFrom(ctx, root, expected, state)
 					if err != nil {
 						return nil, err
 					}

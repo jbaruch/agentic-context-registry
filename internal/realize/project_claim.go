@@ -10,31 +10,25 @@ import (
 
 const projectClaimLabel = "project directory"
 
-var transactionLockWait = 10 * time.Second
-
 // waitTransactionLock retries only native lock contention. Fence decisions
 // and descriptor binding checks happen outside the retry loop.
 func waitTransactionLock(ctx context.Context, attempt func() error) error {
 	const interval = 25 * time.Millisecond
-	deadline := time.Now().Add(transactionLockWait)
+
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := attempt()
 		if !isTransactionLockBusy(err) {
 			return err
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return err
-		}
-		timer := time.NewTimer(min(interval, remaining))
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
 		}
 	}
 }
@@ -130,7 +124,7 @@ func (claim *ProjectClaim) Root() *os.Root { return claim.root }
 
 func transactionLockError(filename string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+		return &TransactionBusyError{Path: filename, cause: err}
 	}
 	if isTransactionLockBusy(err) {
 		return &TransactionBusyError{Path: filename}

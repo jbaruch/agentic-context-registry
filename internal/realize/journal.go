@@ -131,7 +131,10 @@ func (err *UnsupportedJournalVersionError) Error() string {
 type TransactionBusyError struct {
 	Path  string
 	fence bool
+	cause error
 }
+
+func (err *TransactionBusyError) Unwrap() error { return err.cause }
 
 func (err *TransactionBusyError) Error() string {
 	if err.fence {
@@ -329,12 +332,7 @@ func (project *ProjectClaim) FinishCommittedVendorCleanup(ctx context.Context, e
 // CleanTransactionStaging retires abandoned staging without recovering a
 // canonical journal. Use it when a retry may find its prior journal already
 // retired but still carrying disposable files.
-func (project *ProjectClaim) CleanTransactionStaging() error {
-	return project.CleanTransactionStagingContext(context.Background())
-}
-
-// CleanTransactionStagingContext is CleanTransactionStaging with a cancellable lock wait.
-func (project *ProjectClaim) CleanTransactionStagingContext(ctx context.Context) (err error) {
+func (project *ProjectClaim) CleanTransactionStaging(ctx context.Context) (err error) {
 	if err := project.check(); err != nil {
 		return err
 	}
@@ -409,8 +407,8 @@ func (claim *transactionClaim) retire(file *os.File) error {
 // ClaimSetupMutation admits a setup write only when it cannot strand journal
 // recovery. The caller holds the returned claim through the state write. This
 // never recovers or cleans a pending transaction.
-func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (*os.Root, func() error, error) {
-	return claimSetupMutation(projectDirectory, requestsTracking, nil)
+func ClaimSetupMutation(ctx context.Context, projectDirectory string, requestsTracking bool) (*os.Root, func() error, error) {
+	return claimSetupMutation(ctx, projectDirectory, requestsTracking, nil)
 }
 
 // ClaimRootSetupMutation admits a lock policy write to .agents/.gitignore
@@ -458,12 +456,12 @@ func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
 	return checkSetupMutation(root, requestsTracking)
 }
 
-func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (*os.Root, func() error, error) {
-	project, err := ClaimProject(projectDirectory)
+func claimSetupMutation(ctx context.Context, projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (*os.Root, func() error, error) {
+	project, err := claimProject(ctx, projectDirectory)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := holdSetupMutation(context.Background(), project, requestsTracking, false, ops)
+	release, err := holdSetupMutation(ctx, project, requestsTracking, false, ops)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -31,7 +31,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	result, err := setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun)
+	result, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}

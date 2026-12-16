@@ -12,23 +12,23 @@ import (
 	"time"
 )
 
-func setTransactionLockWait(t *testing.T, wait time.Duration) {
+func contentionContext(t *testing.T) context.Context {
 	t.Helper()
-	previous := transactionLockWait
-	transactionLockWait = wait
-	t.Cleanup(func() { transactionLockWait = previous })
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 func claimTransactions(projectDirectory string) (*transactionClaim, error) {
-	return claimTransactionsWithOps(projectDirectory, nil)
+	return claimTransactionsWithOps(context.Background(), projectDirectory, nil)
 }
 
-func claimTransactionsWithOps(projectDirectory string, injected *transactionClaimOps) (_ *transactionClaim, err error) {
+func claimTransactionsWithOps(ctx context.Context, projectDirectory string, injected *transactionClaimOps) (_ *transactionClaim, err error) {
 	project, err := os.OpenRoot(projectDirectory)
 	if err != nil {
 		return nil, claimError("open project directory for", transactionLockPath, err)
 	}
-	return acquireTransactions(context.Background(), project, injected)
+	return acquireTransactions(ctx, project, injected)
 }
 
 func TestApplyClaimAfterProjectMoves(t *testing.T) {
@@ -319,10 +319,7 @@ func closeTestClaim(t *testing.T, claim *transactionClaim) {
 
 func requireBusyClaim(t *testing.T, project string) {
 	t.Helper()
-	previous := transactionLockWait
-	transactionLockWait = 10 * time.Millisecond
-	defer func() { transactionLockWait = previous }()
-	claim, err := claimTransactions(project)
+	claim, err := claimTransactionsWithOps(contentionContext(t), project, nil)
 	if claim != nil {
 		closeTestClaim(t, claim)
 	}
@@ -407,7 +404,6 @@ func TestConvergedEnginePreservesAndReusesBorrowedClaim(t *testing.T) {
 }
 
 func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, fixture := range []struct {
 		name                       string
 		replacement, owner, retire bool
@@ -471,7 +467,7 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 				return root.OpenFile(name, flags, mode)
 			}
 			ops.close = func(f *os.File) error { disposed = true; return f.Close() }
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(contentionContext(t), project, &ops)
 			if fixture.owner {
 				if claim != nil {
 					closeTestClaim(t, claim)
@@ -549,7 +545,7 @@ func TestClaimDirectoryTurnover(t *testing.T) {
 				}
 				return root.Remove(name)
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -586,7 +582,7 @@ func TestClaimRetirementPreservesReplacementAndJournal(t *testing.T) {
 					return err
 				}
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -638,7 +634,6 @@ func TestClaimRetirementPreservesReplacementAndJournal(t *testing.T) {
 // The outer claim must cover acquisition through retirement of the transient
 // claim, including the point where .lock no longer exists.
 func TestClaimProductionCallersNeverOverlap(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, schedule := range []string{"acquire", "release"} {
 		t.Run(schedule, func(t *testing.T) { testClaimProductionSchedule(t, schedule) })
 	}
@@ -658,7 +653,12 @@ func testClaimProductionSchedule(t *testing.T, schedule string) {
 			return err
 		}
 		if (schedule == "release") == !acquire {
-			contenderErr = ApplyFileTransaction(project, edits)
+			root, err := OpenProjectRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			contenderErr = ApplyRootFileTransaction(contentionContext(t), root, edits)
 		}
 		return nil
 	}
@@ -730,7 +730,7 @@ func TestClaimRetryExhaustionAndDisposalFailures(t *testing.T) {
 				}
 				return root.Remove(name)
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if phase == "unlink" || phase == "rmdir" || phase == "close" {
 				if err != nil {
 					t.Fatal(err)

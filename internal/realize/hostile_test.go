@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // hostileTargets is the journaled target set the kill-after-N cases use: one
@@ -192,7 +191,6 @@ func hostileStagingResidue(t *testing.T, project string) []string {
 // process blocked on a pipe read, so LOCK_NB is proved by the contender's error
 // rather than by any elapsed time.
 func TestHostilePipeHeldFlockSerializesContender(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	if os.Getenv("ACR_TEST_HOSTILE_HOLDER") == "1" {
 		hostileFlockHolder()
 		return
@@ -229,7 +227,7 @@ func TestHostilePipeHeldFlockSerializesContender(t *testing.T) {
 	}
 
 	before := hostileHashTree(t, project)
-	_, err = hostileEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, hostileTargets(), ModeApply, bindStateFinalizer(project, hostileStateFinalizer))
+	_, err = hostileEngine().RunStateFiles(contentionContext(t), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, hostileTargets(), ModeApply, bindStateFinalizer(project, hostileStateFinalizer))
 	var busy *TransactionBusyError
 	if !errors.As(err, &busy) {
 		t.Fatalf("contender error = %v, want TransactionBusyError", err)

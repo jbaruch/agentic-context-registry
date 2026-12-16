@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -78,9 +79,14 @@ func setupApplicationFor(inner cli.Application, prompter Prompter, detected *det
 
 func runSetupCLI(t *testing.T, application cli.Application, args ...string) (string, string, int) {
 	t.Helper()
+	return runSetupCLIContext(t, t.Context(), application, args...)
+}
+
+func runSetupCLIContext(t *testing.T, ctx context.Context, application cli.Application, args ...string) (string, string, int) {
+	t.Helper()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), args)
+	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(ctx, args)
 	return stdout.String(), stderr.String(), exitCode
 }
 
@@ -479,7 +485,7 @@ func TestFirstInstallRefusesJournalOwnedSetupState(t *testing.T) {
 func TestSetupWriteRefusesLiveProjectClaim(t *testing.T) {
 	t.Parallel()
 	root := storedProject(t)
-	_, release, err := realize.ClaimSetupMutation(root, false)
+	_, release, err := realize.ClaimSetupMutation(t.Context(), root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +496,9 @@ func TestSetupWriteRefusesLiveProjectClaim(t *testing.T) {
 	})
 	application := setupApplicationFor(nil, &recordingPrompter{}, &detectorCounter{})
 	args := []string{"init", "--project", root, "--json"}
-	_, stderr, code := runSetupCLI(t, application, append(args, "--freshness", "none")...)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, stderr, code := runSetupCLIContext(t, ctx, application, append(args, "--freshness", "none")...)
 	if code != cli.ExitOperational || !strings.Contains(stderr, cli.CodeTransactionBusy) {
 		t.Fatalf("init with live claim: exit %d, stderr %s", code, stderr)
 	}

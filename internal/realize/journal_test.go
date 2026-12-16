@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestCanceledRealizationDoesNotPublishJournal(t *testing.T) {
@@ -486,9 +485,9 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 					}
 					return setTransactionLock(fd, acquire)
 				}
-				_, release, err = claimSetupMutation(root, test.track, &ops)
+				_, release, err = claimSetupMutation(t.Context(), root, test.track, &ops)
 			} else {
-				_, release, err = ClaimSetupMutation(root, test.track)
+				_, release, err = ClaimSetupMutation(t.Context(), root, test.track)
 			}
 			if test.refuse {
 				if release != nil {
@@ -546,7 +545,7 @@ func TestUnsupportedJournalVersionFailsClosed(t *testing.T) {
 			before := hostileHashTree(t, project)
 			var err error
 			if fixture.mode == "" {
-				_, _, err = ClaimSetupMutation(project, false)
+				_, _, err = ClaimSetupMutation(t.Context(), project, false)
 			} else {
 				_, err = hostileEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{}, hostileTargets(), fixture.mode, bindStateFinalizer(project, hostileStateFinalizer))
 			}
@@ -602,7 +601,6 @@ func TestReadOnlyCommandPendingJournalWritesNothing(t *testing.T) {
 }
 
 func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, test := range []struct {
 		name string
 		err  error
@@ -614,7 +612,7 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 			ops.lock = func(uintptr, bool) error { return test.err }
 			engine := NewEngine()
 			engine.claimOps = &ops
-			_, err := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
+			_, err := engine.RunStateFiles(contentionContext(t), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, nil)
 			if test.busy {
 				var busy *TransactionBusyError
 				if !errors.As(err, &busy) {
@@ -643,7 +641,6 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 }
 
 func TestConcurrentRecoveryIsSerializedByJournalClaim(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	project := t.TempDir()
 	holder, err := claimTransactions(project)
 	if err != nil {
@@ -653,7 +650,7 @@ func TestConcurrentRecoveryIsSerializedByJournalClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
+	_, err = NewEngine().RunStateFiles(contentionContext(t), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, nil)
 	var busy *TransactionBusyError
 	if !errors.As(err, &busy) {
 		t.Fatalf("contender error = %v, want TransactionBusyError", err)

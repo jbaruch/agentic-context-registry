@@ -130,11 +130,23 @@ func (project *journeyProject) run(want int, args ...string) journeyRun {
 	return project.runStdin(strings.NewReader(""), want, args...)
 }
 
+func (project *journeyProject) runContending(want int, args ...string) journeyRun {
+	project.t.Helper()
+	ctx, cancel := context.WithTimeout(project.t.Context(), time.Second)
+	defer cancel()
+	return project.runContext(ctx, strings.NewReader(""), want, args...)
+}
+
 func (project *journeyProject) runStdin(stdin io.Reader, want int, args ...string) journeyRun {
+	project.t.Helper()
+	return project.runContext(project.t.Context(), stdin, want, args...)
+}
+
+func (project *journeyProject) runContext(ctx context.Context, stdin io.Reader, want int, args ...string) journeyRun {
 	project.t.Helper()
 	full := append(append([]string(nil), args...), "--project", project.root)
 	var stdout, stderr bytes.Buffer
-	exit := runWith(project.composedClient(), stdin, &stdout, &stderr, full, project.freshness...)
+	exit := runComposedContext(ctx, project.composedClient(), stdin, &stdout, &stderr, full, project.freshness, nil)
 	run := journeyRun{args: full, stdout: stdout.String(), stderr: stderr.String(), exit: exit}
 	if exit != want {
 		project.t.Fatalf("acr %s exit = %d, want %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), exit, want, run.stdout, run.stderr)

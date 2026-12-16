@@ -14,9 +14,8 @@ import (
 )
 
 func TestProjectClaimWaitsForLiveHolder(t *testing.T) {
-	const releaseDelay = 40 * time.Millisecond
+	const releaseDelay = 11 * time.Second
 	project := t.TempDir()
-	setTransactionLockWait(t, 45*time.Millisecond)
 	synctest.Test(t, func(t *testing.T) {
 		holder, err := ClaimProject(project)
 		if err != nil {
@@ -49,9 +48,8 @@ func TestProjectClaimWaitsForLiveHolder(t *testing.T) {
 func TestProjectClaimStopsWaiting(t *testing.T) {
 	const bound = 50 * time.Millisecond
 	project := t.TempDir()
-	setTransactionLockWait(t, bound)
 	for _, cancel := range []bool{false, true} {
-		name := "bound"
+		name := "deadline"
 		if cancel {
 			name = "cancellation"
 		}
@@ -72,28 +70,26 @@ func TestProjectClaimStopsWaiting(t *testing.T) {
 				}
 				defer root.Close()
 
-				ctx := t.Context()
+				ctx, stop := context.WithTimeout(t.Context(), bound)
+				defer stop()
+				want := context.DeadlineExceeded
 				if cancel {
-					var stop context.CancelFunc
-					ctx, stop = context.WithTimeout(ctx, bound/2)
-					defer stop()
+					want = context.Canceled
+					time.AfterFunc(bound/2, stop)
 				}
 				started := time.Now()
 				contender, err := ClaimRootProjectContext(ctx, root)
 				if err == nil {
 					t.Fatalf("claim succeeded while holder owned the lock. Close: %v", contender.Close())
 				}
-				if cancel {
-					if !errors.Is(err, context.DeadlineExceeded) {
-						t.Fatalf("claim error = %v, want context deadline exceeded", err)
-					}
-					return
+				if !errors.Is(err, want) {
+					t.Fatalf("claim error = %v, want %v", err, want)
 				}
 				var busy *TransactionBusyError
 				if !errors.As(err, &busy) || busy.fence || busy.Path != projectClaimLabel {
 					t.Fatalf("claim error = %v, want transaction_busy for project directory", err)
 				}
-				if elapsed := time.Since(started); elapsed != bound {
+				if elapsed := time.Since(started); !cancel && elapsed != bound {
 					t.Fatalf("claim returned after %s, want %s", elapsed, bound)
 				}
 			})
@@ -167,7 +163,6 @@ func TestProjectClaimRefusesReplacedDirectory(t *testing.T) {
 }
 
 func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	project := t.TempDir()
 	held, err := ClaimProject(project)
 	if err != nil {
@@ -181,14 +176,14 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 	defer root.Close()
 	for name, mutate := range map[string]func() error{
 		"ordinary state write": func() error {
-			closeClaim, err := ClaimRootStateMutation(root)
+			closeClaim, err := ClaimRootStateMutationContext(contentionContext(t), root)
 			if err == nil {
 				return closeClaim()
 			}
 			return err
 		},
-		"local state transaction": func() error { return ApplyRootFileTransaction(t.Context(), root, nil) },
-		"first selected install":  func() error { return CommitSelectedInstall(t.Context(), root, false, nil) },
+		"local state transaction": func() error { return ApplyRootFileTransaction(contentionContext(t), root, nil) },
+		"first selected install":  func() error { return CommitSelectedInstall(contentionContext(t), root, false, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var busy *TransactionBusyError
@@ -207,7 +202,6 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 }
 
 func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, fixture := range []struct {
 		name              string
 		existing, gitBusy bool
@@ -270,7 +264,7 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 				if _, err := claim.Recover(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				_, err = NewEngine().ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, nil, nil)
+				_, err = NewEngine().ApplyClaimed(contentionContext(t), claim, testLedger(), Ledger{}, nil, nil, nil)
 				var busy *TransactionBusyError
 				if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
 					t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", fixture.name, err)

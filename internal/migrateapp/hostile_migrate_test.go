@@ -254,7 +254,11 @@ func TestHostileRefusalJSONIsPureAndWritesNothing(t *testing.T) {
 			before := hashTreeWithModes(t, project)
 
 			args := append([]string{"migrate", "tessl", "--json", "--project", project}, extra...)
-			stdout, stderr, exitCode := runCLI(t, application, args...)
+			ctx := t.Context()
+			if test.code == cli.CodeTransactionBusy {
+				ctx = contentionContext(t)
+			}
+			stdout, stderr, exitCode := runCLIContext(t, ctx, application, args...)
 
 			if exitCode != test.exit {
 				t.Fatalf("exit = %d, want %d; stdout = %q stderr = %q", exitCode, test.exit, stdout, stderr)

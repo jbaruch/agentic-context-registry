@@ -282,7 +282,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			if local {
 				return writeExpectedLocalState(ctx, project, beforeFiles, state)
 			}
-			_, err := writeRootStateFrom(ctx, project, beforeFiles, state)
+			_, err := WriteRootStateFrom(ctx, project, beforeFiles, state)
 			return err
 		}
 		previousIndex, previouslyDeclared := findDeclaration(before.Project.Dependencies, source)
@@ -359,7 +359,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			}
 			err = writeExpectedLocalState(ctx, project, beforeFiles, state)
 		} else {
-			_, err = writeRootStateFrom(ctx, project, beforeFiles, state)
+			_, err = WriteRootStateFrom(ctx, project, beforeFiles, state)
 		}
 		if err != nil {
 			return ChangeResult{}, err
@@ -418,7 +418,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if _, err := writeRootStateFrom(ctx, project, beforeFiles, state); err != nil {
+		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -486,7 +486,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if _, err := writeRootStateFrom(ctx, project, beforeFiles, state); err != nil {
+		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}

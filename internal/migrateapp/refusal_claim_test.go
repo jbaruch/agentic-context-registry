@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -63,8 +64,12 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 							args = append(args, "--json")
 						}
 						for attempt := 1; attempt <= 2; attempt++ {
+							ctx := t.Context()
+							if parent == "live-owner" && !dry {
+								ctx = contentionContext(t)
+							}
 							if format == "service" {
-								_, err := app.service.Migrate(context.Background(), root, options)
+								_, err := app.service.Migrate(ctx, root, options)
 								var busy *realize.TransactionBusyError
 								var refusal *Error
 								if parent == "live-owner" && !dry {
@@ -75,7 +80,7 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 									t.Fatalf("wrong service refusal: %v", err)
 								}
 							} else {
-								stdout, stderr, exit := runCLI(t, app, args...)
+								stdout, stderr, exit := runCLIContext(t, ctx, app, args...)
 								if exit != cli.ExitOperational || stdout != "" {
 									t.Fatalf("wrong refusal: %d %s %s", exit, stdout, stderr)
 								}
@@ -142,4 +147,11 @@ func assertRefusalClaimStillLocked(t *testing.T, filename string) {
 	if err := contender.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func contentionContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }

@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -35,7 +34,6 @@ func selectedInstallTestEdits(t *testing.T, project *os.Root) []FileTransactionE
 }
 
 func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
-	setTransactionLockWait(t, 10*time.Millisecond)
 	injected := errors.New("injected failure after manifest publication")
 	for _, test := range []struct {
 		name     string
@@ -79,7 +77,7 @@ func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 					if _, err := project.Lstat(selectedInstallLock); !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("lock at first publication = %v, want absence", err)
 					}
-					release, err := ClaimRootStateMutation(project)
+					release, err := ClaimRootStateMutationContext(contentionContext(t), project)
 					if release != nil {
 						t.Fatalf("second writer acquired the held claim: %v", release())
 					}
@@ -104,7 +102,7 @@ func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 					}
 				}
 			}
-			release, err := ClaimRootStateMutation(project)
+			release, err := ClaimRootStateMutationContext(contentionContext(t), project)
 			if err != nil {
 				t.Fatalf("second writer could not claim settled state: %v", err)
 			}

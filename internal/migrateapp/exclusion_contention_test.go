@@ -1,6 +1,7 @@
 package migrateapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -179,7 +180,7 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 	if err := dependency.WriteState(alpha, state); err != nil {
 		t.Fatal(err)
 	}
-	runAlpha := func(whileClaimed func(), paths ...string) error {
+	runAlpha := func(ctx context.Context, whileClaimed func(), paths ...string) error {
 		state, err := dependency.LoadState(alpha)
 		if err != nil {
 			return err
@@ -204,7 +205,7 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 				}},
 			})
 		}
-		_, err = realize.NewEngine().RunStateFiles(t.Context(), alpha, ledger, realize.Ledger{}, intents, realize.ModeApply, func(next realize.Ledger) ([]realize.StateFile, error) {
+		_, err = realize.NewEngine().RunStateFiles(ctx, alpha, ledger, realize.Ledger{}, intents, realize.ModeApply, func(next realize.Ledger) ([]realize.StateFile, error) {
 			if whileClaimed != nil {
 				whileClaimed()
 			}
@@ -223,7 +224,7 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 	}
 	const existing = ".cursor/rules/existing.mdc"
 	const added = ".cursor/rules/added.mdc"
-	if err := runAlpha(nil, existing); err != nil {
+	if err := runAlpha(t.Context(), nil, existing); err != nil {
 		t.Fatal(err)
 	}
 	beforeExclude := readProjectFile(t, worktree, excludePath)
@@ -243,7 +244,7 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 			// Enter the sibling while this transaction is paused after the
 			// shared rename and before its journal can be retired.
 			var busy *realize.TransactionBusyError
-			if err := runAlpha(nil, existing, added); !errors.As(err, &busy) {
+			if err := runAlpha(contentionContext(t), nil, existing, added); !errors.As(err, &busy) {
 				t.Errorf("contending realize = %v, want retryable transaction_busy", err)
 			}
 			return injected
@@ -272,8 +273,8 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 		t.Fatalf("refused realization wrote its new output: %v", err)
 	}
 
-	if err := runAlpha(func() {
-		report, err := finalize(t, beta, false)
+	if err := runAlpha(t.Context(), func() {
+		report, err := newService(vendorPanicRemote{}).Migrate(contentionContext(t), beta, Options{Finalize: true})
 		var busy *realize.TransactionBusyError
 		if !errors.As(err, &busy) || report.FinalizationReady || len(report.Reanchored) != 0 {
 			t.Errorf("contending finalization = %v, ready=%v, reanchored=%+v", err, report.FinalizationReady, report.Reanchored)
@@ -308,7 +309,7 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 	}, nil, realize.FileTransactionHooks{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runAlpha(nil); err != nil {
+	if err := runAlpha(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := readProjectFile(t, worktree, excludePath); got != userPattern {

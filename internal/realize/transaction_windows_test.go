@@ -3,6 +3,7 @@ package realize
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -507,14 +508,14 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 	)
 	ledger := Ledger{SchemaVersion: CurrentLedgerSchemaVersion,
 		Targets: []Target{{Path: "Généré notes.txt", Ownership: OwnershipGenerated}}}
-	apply := func(project string, hooks FileTransactionHooks) error {
-		return ApplyFileTransactionWithGitExclusion(t.Context(), project, ledger, func(Ledger) ([]FileTransactionEdit, error) {
+	apply := func(ctx context.Context, project string, hooks FileTransactionHooks) error {
+		return ApplyFileTransactionWithGitExclusion(ctx, project, ledger, func(Ledger) ([]FileTransactionEdit, error) {
 			return []FileTransactionEdit{{Path: target, Operation: "splice", Before: []byte("before\r\n"),
 				After: []byte("after\r\n"), BeforeMode: 0o666, AfterMode: 0o666}}, nil
 		}, nil, hooks)
 	}
 	if owner := os.Getenv(ownerEnvironment); owner != "" {
-		if err := apply(owner, FileTransactionHooks{AfterEdit: func(_ int, edit FileTransactionEdit) error {
+		if err := apply(t.Context(), owner, FileTransactionHooks{AfterEdit: func(_ int, edit FileTransactionEdit) error {
 			if edit.Path == target {
 				fmt.Println(ready)
 				// The parent holds stdin open until it kills this owner.
@@ -630,7 +631,13 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 				t.Fatalf("expected a regular transaction claim at %s in %s", transactionLockPath, root)
 			}
 		}
-		err := apply(root, FileTransactionHooks{})
+		ctx := t.Context()
+		if !done {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+		}
+		err := apply(ctx, root, FileTransactionHooks{})
 		var busy *TransactionBusyError
 		if !errors.As(err, &busy) || busy.Path != wantPath {
 			t.Fatalf("contention from %s = %v, want busy at %s", root, err, wantPath)
