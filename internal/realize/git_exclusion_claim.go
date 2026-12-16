@@ -118,6 +118,9 @@ func (claim *gitExclusionClaim) lock(ctx context.Context, project *os.Root, layo
 	if err != nil {
 		return errors.Join(transactionLockError(gitExclusionMetadata, err), dir.Close(), root.Close())
 	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, closeExclusionLock(lock), dir.Close(), root.Close())
+	}
 	if err := layout.verifyExclusion(project, root); err != nil {
 		return errors.Join(err, closeExclusionLock(lock), dir.Close(), root.Close())
 	}

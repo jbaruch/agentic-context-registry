@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
@@ -631,13 +632,22 @@ func TestWindowsNativeSharedTransaction(t *testing.T) {
 				t.Fatalf("expected a regular transaction claim at %s in %s", transactionLockPath, root)
 			}
 		}
-		ctx := t.Context()
-		if !done {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
+		var err error
+		if done {
+			err = apply(t.Context(), root, FileTransactionHooks{})
+		} else {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- apply(ctx, root, FileTransactionHooks{}) }()
+				// The owner has published its journal and stays paused. At
+				// quiescence the contender has returned or is waiting on a lock.
+				synctest.Wait()
+				cancel()
+				err = <-result
+			})
 		}
-		err := apply(ctx, root, FileTransactionHooks{})
 		var busy *TransactionBusyError
 		if !errors.As(err, &busy) || busy.Path != wantPath {
 			t.Fatalf("contention from %s = %v, want busy at %s", root, err, wantPath)

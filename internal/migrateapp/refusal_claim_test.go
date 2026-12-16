@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -24,7 +25,7 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 		for _, parent := range []string{"absent", "existing", "live-owner"} {
 			for _, dry := range []bool{true, false} {
 				for _, format := range []string{"text", "json", "service"} {
-					t.Run(fmt.Sprintf("%s/%s/dry=%t/%s", kind, parent, dry, format), func(t *testing.T) {
+					run := func(t *testing.T) {
 						root := noAgentConsumer(t)
 						code, message := "migrate_failed", "no supported agent output"
 						options := Options{DryRun: dry, VendorUnmapped: true}
@@ -122,6 +123,9 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 								assertRefusalClaimStillLocked(t, lockPath)
 							}
 						}
+					}
+					t.Run(fmt.Sprintf("%s/%s/dry=%t/%s", kind, parent, dry, format), func(t *testing.T) {
+						synctest.Test(t, run)
 					})
 				}
 			}

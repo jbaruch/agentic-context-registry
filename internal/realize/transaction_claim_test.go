@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -319,7 +320,9 @@ func closeTestClaim(t *testing.T, claim *transactionClaim) {
 
 func requireBusyClaim(t *testing.T, project string) {
 	t.Helper()
-	claim, err := claimTransactionsWithOps(contentionContext(t), project, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	claim, err := claimTransactionsWithOps(ctx, project, nil)
 	if claim != nil {
 		closeTestClaim(t, claim)
 	}
@@ -417,6 +420,8 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 			project := t.TempDir()
 			lockName := filepath.Join(project, transactionLockPath)
 			ops := defaultTransactionClaimOps()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			first := true
 			disposed := false
 			var stale os.FileInfo
@@ -443,6 +448,9 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 					first = false
 				}
 				err := setTransactionLock(fd, acquire)
+				if acquire && isTransactionLockBusy(err) {
+					cancel()
+				}
 				if err == nil && acquire && first {
 					first = false
 					stale, err = os.Stat(lockName)
@@ -467,7 +475,7 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 				return root.OpenFile(name, flags, mode)
 			}
 			ops.close = func(f *os.File) error { disposed = true; return f.Close() }
-			claim, err := claimTransactionsWithOps(contentionContext(t), project, &ops)
+			claim, err := claimTransactionsWithOps(ctx, project, &ops)
 			if fixture.owner {
 				if claim != nil {
 					closeTestClaim(t, claim)
@@ -658,7 +666,9 @@ func testClaimProductionSchedule(t *testing.T, schedule string) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			contenderErr = ApplyRootFileTransaction(contentionContext(t), root, edits)
+			synctest.Test(t, func(t *testing.T) {
+				contenderErr = ApplyRootFileTransaction(contentionContext(t), root, edits)
+			})
 		}
 		return nil
 	}

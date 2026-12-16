@@ -97,6 +97,27 @@ func TestProjectClaimStopsWaiting(t *testing.T) {
 	}
 }
 
+func TestCanceledProjectClaimWithoutContention(t *testing.T) {
+	project := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	claim, err := claimProject(ctx, project)
+	if claim != nil {
+		t.Fatalf("canceled claim acquired the project: close returned %v", claim.Close())
+	}
+	var busy *TransactionBusyError
+	if !errors.Is(err, context.Canceled) || errors.As(err, &busy) {
+		t.Fatalf("claim error = %v, want cancellation without transaction_busy", err)
+	}
+	successor, err := ClaimProject(project)
+	if err != nil {
+		t.Fatalf("claim after cancellation: %v", err)
+	}
+	if err := successor.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectClaimReleaseAllowsSuccessorWithDuplicatedDescriptor(t *testing.T) {
 	project := t.TempDir()
 	claim, err := ClaimProject(project)

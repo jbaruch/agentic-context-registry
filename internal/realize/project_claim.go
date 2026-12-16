@@ -11,24 +11,26 @@ import (
 const projectClaimLabel = "project directory"
 
 // waitTransactionLock retries only native lock contention. Fence decisions
-// and descriptor binding checks happen outside the retry loop.
+// and descriptor binding checks happen outside the retry loop. After a
+// successful lock, the caller owns the lock and handles cancellation.
 func waitTransactionLock(ctx context.Context, attempt func() error) error {
 	const interval = 25 * time.Millisecond
 
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := attempt()
+	for err := attempt(); ; err = attempt() {
 		if !isTransactionLockBusy(err) {
+			if canceled := ctx.Err(); err != nil && canceled != nil {
+				return canceled
+			}
 			return err
 		}
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
 		case <-timer.C:
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return errors.Join(err, canceled)
 		}
 	}
 }
@@ -78,6 +80,9 @@ func ClaimRootProjectContext(ctx context.Context, root *os.Root) (*ProjectClaim,
 		return nil, errors.Join(transactionLockError(projectClaimLabel, err), claim.directory.Close())
 	}
 	claim.platformRelease = release
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, claim.Close())
+	}
 	if err := claim.check(); err != nil {
 		return nil, errors.Join(err, claim.Close())
 	}
@@ -123,11 +128,15 @@ func (claim *ProjectClaim) Close() error {
 func (claim *ProjectClaim) Root() *os.Root { return claim.root }
 
 func transactionLockError(filename string, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return &TransactionBusyError{Path: filename, cause: err}
-	}
+	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	if isTransactionLockBusy(err) {
+		if canceled {
+			return &TransactionBusyError{Path: filename, cause: err}
+		}
 		return &TransactionBusyError{Path: filename}
+	}
+	if canceled {
+		return err
 	}
 	return &TransactionLockUnavailableError{Path: filename, Err: err}
 }

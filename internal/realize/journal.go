@@ -732,6 +732,9 @@ func (claim *transactionClaim) acquire(ctx context.Context) (retry bool, err err
 	if !matched || !sameTransactionFile(named, info) {
 		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
 	}
+	if err := ctx.Err(); err != nil {
+		return false, errors.Join(err, claim.retire(file))
+	}
 	claim.file = file
 	return false, nil
 }
