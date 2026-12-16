@@ -83,6 +83,9 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		if err != nil {
 			return adapter.SharedCompilation{}, err
 		}
+		if _, err := parseMarkdownBlocks(target.Path, raw); err != nil {
+			return adapter.SharedCompilation{}, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("edit marker-like lines in AGENTS.source.md: %v", err))
+		}
 		candidate.Write(raw)
 		managed = append(managed, managedMarkdownResult(*projectBlock, raw))
 		used[projectBlock.BlockID] = true

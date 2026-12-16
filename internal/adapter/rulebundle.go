@@ -2,18 +2,21 @@ package adapter
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 type ruleBundleContributions struct {
@@ -32,13 +35,13 @@ type instructionRoot struct {
 // either is visible the hosts are planned across every visible Markdown adapter
 // and refused there, while only selected adapters receive outputs. That keeps
 // an --agent subset from writing a copy the whole project would refuse.
-func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, error) {
+func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible, configured []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, error) {
 	selected := make(map[string]bool)
 	for _, candidate := range adapters {
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if selected["grok"] || selected["copilot"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
+	if len(source) != 0 || selected["grok"] || selected["copilot"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
 		planned = maps.Clone(selected)
 		for _, id := range visible {
 			planned[id] = true
@@ -47,18 +50,17 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	result := make(map[string]ruleBundleContributions)
 	var hosts []ruleHost
 	if len(source) != 0 {
-		candidates := map[string][]byte{"AGENTS.md": source}
-		if selected["claude-code"] {
-			candidates["CLAUDE.md"] = []byte("@AGENTS.md\n")
-		}
+		candidates := sourceCandidates(source, planned)
 		if _, err := planRuleHosts(project, planned, compiler, candidates); err != nil {
 			return nil, err
 		}
 		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
-			if !selected[id] {
+			if !slices.Contains(configured, id) && (len(configured) > 0 || !selected[id]) {
 				continue
 			}
-			addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
+			if selected[id] {
+				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
+			}
 			if id != "cursor" {
 				hosts = []ruleHost{{id, "AGENTS.md"}}
 			}
@@ -124,6 +126,36 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 	return result, nil
 }
 
+// ProjectInstructionSource reads the opt-in file in a Git worktree.
+func ProjectInstructionSource(ctx context.Context, root *os.Root) ([]byte, error) {
+	info, err := root.Lstat(realize.ProjectInstructionsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, nil
+	}
+	if _, found, err := realize.GitProjectPrefix(ctx, root); err != nil || !found {
+		return nil, err
+	}
+	file, err := SnapshotFromRoot(root).ReadFile(realize.ProjectInstructionsPath)
+	return file.Content, err
+}
+
+func sourceCandidates(source []byte, planned map[string]bool) map[string][]byte {
+	if len(source) == 0 {
+		return nil
+	}
+	candidates := map[string][]byte{"AGENTS.md": source}
+	if planned["claude-code"] {
+		candidates["CLAUDE.md"] = []byte("@AGENTS.md\n")
+	}
+	return candidates
+}
+
 const ProjectBlockSource = "github:jbaruch/agentic-context-registry"
 
 func addProjectBlock(result map[string]ruleBundleContributions, id, target, artifact string, body []byte) {
@@ -183,6 +215,15 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		}
 	}
 	if planned["codex"] {
+		if candidates != nil {
+			override, _, err := readRuleInstructionRoot(project, "AGENTS.override.md")
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if len(override.Content) > 0 {
+				return nil, fmt.Errorf("move AGENTS.override.md instructions to AGENTS.source.md and remove the override so Codex loads AGENTS.md")
+			}
+		}
 		codexRoots, err := existingInstructionRoots(project, []string{"AGENTS.md", "AGENTS.override.md"}, "AGENTS.md")
 		if err != nil {
 			return nil, err
@@ -244,7 +285,7 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if candidates != nil {
 		// Source mode writes one host visible to both Grok and Copilot. Imports in
 		// the project source affect discovery but never redirect package output.
-		return nil, nil
+		return []ruleHost{{path: "AGENTS.md"}}, nil
 	}
 	var copilotFiles []string
 	if planned["copilot"] {

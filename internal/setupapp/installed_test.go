@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -212,6 +213,21 @@ func TestAgentAllSelectsEveryDetectedAgent(t *testing.T) {
 	}
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"antigravity", "claude-code", "codex"}) {
 		t.Fatalf("written agents = %#v, want every detected agent", got)
+	}
+}
+
+func TestAgentAllUsesPlannedClaudeImport(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.source.md"), []byte("Project guidance\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	app := installedApplication(nil, &recordingPrompter{}, []string{"codex", "claude-code", "copilot"})
+	_, msg, code := runSetupCLI(t, app, "init", "--project", root, "--agent", "all")
+	if code != cli.ExitSuccess || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"claude-code", "codex", "copilot"}) {
+		t.Fatalf("init exit %d: %s", code, msg)
 	}
 }
 

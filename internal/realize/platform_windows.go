@@ -571,7 +571,7 @@ func validateWindowsTransactionPaths(root *os.Root, paths []string) error {
 			return err
 		}
 		top, _, _ := strings.Cut(name, "/")
-		for _, reserved := range []string{ProjectInstructionsPath, ".agents", ".git", "agents.yaml"} {
+		for _, reserved := range []string{".agents", ".git", "agents.yaml"} {
 			if top != reserved && nativePathKey(top) == nativePathKey(reserved) {
 				return fmt.Errorf("Windows transaction path %q aliases protected name %q", name, reserved)
 			}

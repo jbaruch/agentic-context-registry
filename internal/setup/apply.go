@@ -51,7 +51,7 @@ func Stored(root string) (Selection, error) {
 	if err != nil {
 		return Selection{}, err
 	}
-	return Selection{Agents: append([]string(nil), state.Project.Agents...), Freshness: state.Project.Freshness, SharedSkills: state.Project.SharedSkills}, nil
+	return Selection{Agents: append([]string(nil), state.Project.Agents...), Freshness: state.Project.Freshness, Track: state.Project.TrackRealized, SharedSkills: state.Project.SharedSkills}, nil
 }
 
 // Apply writes selection through the ordinary dependency-state transaction, so

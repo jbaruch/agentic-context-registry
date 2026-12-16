@@ -168,13 +168,13 @@ func (selection Selection) Refuses(kind ConflictKind) bool {
 func RuleHostConflicts(project Snapshot, agents []string, compiler interface {
 	SharedCompiler
 	MarkdownUnmanagedFragments(filename string, content []byte) ([][]byte, error)
-}) ([]SelectionConflict, error) {
+}, source []byte) ([]SelectionConflict, error) {
 	selection := Selection{Agents: agents}
 	planned := make(map[string]bool, len(agents))
 	for _, agent := range agents {
 		planned[agent] = true
 	}
-	hosts, err := planRuleHosts(project, planned, compiler, nil)
+	hosts, err := planRuleHosts(project, planned, compiler, sourceCandidates(source, planned))
 	var refused *visibleRuleHostError
 	if errors.As(err, &refused) {
 		return []SelectionConflict{{Kind: refused.kind, Agents: refused.agents}}, nil

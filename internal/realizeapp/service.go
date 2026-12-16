@@ -504,6 +504,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
+	var instructions []byte
+	if !tracked {
+		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	var intents []realize.Intent
 	var notices []adapter.Notice
 	grokHookLayout, copilotHookLayout := false, false
@@ -571,13 +578,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
-		coordinator.SeeAgents(projectAgents)
-		if !tracked {
-			coordinator.ProjectInstructions, err = loadProjectInstructions(ctx, root, snapshot, agentIDs)
-			if err != nil {
-				return Result{}, err
-			}
-		}
+		coordinator.SeeAgents(projectAgents, state.Project.Agents)
+		coordinator.ProjectInstructions = instructions
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
@@ -609,6 +611,20 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 		return Result{}, err
+	}
+	if len(instructions) > 0 {
+		for _, ledger := range []realize.Ledger{committed, applied} {
+			for _, target := range ledger.Targets {
+				if err := realize.ValidateProjectInstructionTarget(root, target.Path); err != nil {
+					return Result{}, err
+				}
+			}
+		}
+		for _, intent := range intents {
+			if err := realize.ValidateProjectInstructionTarget(root, intent.Path); err != nil {
+				return Result{}, err
+			}
+		}
 	}
 	if slices.Contains(projectAgents, "copilot") {
 		if err := refuseRetainedCopilotRules(snapshot, intents, carried); err != nil {
@@ -993,16 +1009,10 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 	return nil
 }
 
-func loadProjectInstructions(ctx context.Context, root *os.Root, snapshot adapter.Snapshot, agents []string) ([]byte, error) {
-	info, err := root.Lstat(realize.ProjectInstructionsPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string) ([]byte, error) {
+	source, err := adapter.ProjectInstructionSource(ctx, root)
+	if err != nil || len(source) == 0 {
 		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() == 0 {
-		return nil, nil
 	}
 	paths := []string{"AGENTS.md"}
 	if slices.Contains(agents, "claude-code") {
@@ -1016,8 +1026,7 @@ func loadProjectInstructions(ctx context.Context, root *os.Root, snapshot adapte
 	if len(paths) > 0 {
 		return nil, fmt.Errorf("source-mode hosts are tracked; preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " "))
 	}
-	source, err := snapshot.ReadFile(realize.ProjectInstructionsPath)
-	return source.Content, err
+	return source, nil
 }
 
 // Refuse relocated rule blocks when the chosen host's former producer is

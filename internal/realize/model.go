@@ -453,7 +453,7 @@ func ValidateTargetPath(target string) error {
 		return err
 	}
 	top, _, nested := strings.Cut(nativePathKey(target), "/")
-	if top == nativePathKey(ProjectInstructionsPath) || top == nativePathKey("agents.yaml") && !nested || top == nativePathKey(".agents") || top == nativePathKey(".git") {
+	if top == nativePathKey("agents.yaml") && !nested || top == nativePathKey(".agents") || top == nativePathKey(".git") {
 		return fmt.Errorf("reserved project state path %q cannot be an adapter target", target)
 	}
 	return nil

@@ -65,7 +65,7 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					hosts, err := adapter.RuleHostConflicts(snapshot, selected, preserve.NewCompiler())
+					hosts, err := adapter.RuleHostConflicts(snapshot, selected, preserve.NewCompiler(), nil)
 					if closeErr := snapshot.Close(); err != nil || closeErr != nil {
 						t.Fatal(err, closeErr)
 					}

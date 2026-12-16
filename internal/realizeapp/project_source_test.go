@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,10 @@ func TestProjectSourceHosts(t *testing.T) {
 		}
 	}
 	run()
+	beforeSubset := string(readFile(t, filepath.Join(project, "AGENTS.md")))
+	if _, msg, code := runCLI(t, app, "realize", "--project", project, "--agent", "claude-code"); code != 0 || beforeSubset != string(readFile(t, filepath.Join(project, "AGENTS.md"))) {
+		t.Fatalf("Claude subset changed shared host or failed: %s", msg)
+	}
 	if got := git("ls-files", "--stage"); got != index {
 		t.Fatalf("index changed: %s", got)
 	}
@@ -46,6 +51,9 @@ func TestProjectSourceHosts(t *testing.T) {
 	if !strings.Contains(body, committedProjectText) || strings.Index(body, "# Guidance") < strings.Index(body, committedProjectText) || !strings.Contains(string(readFile(t, filepath.Join(project, "CLAUDE.md"))), "\n@AGENTS.md\n") {
 		t.Fatal(body)
 	}
+	git("add", "-f", "CLAUDE.md")
+	requireTrackedHostRefusal(t, project, app, "CLAUDE.md")
+	git("rm", "--cached", "--", "CLAUDE.md")
 	graph, err := preserve.DiscoverIncludeGraph(project)
 	if err != nil {
 		t.Fatal(err)
@@ -79,18 +87,34 @@ func TestProjectSourceMigratesSharedHost(t *testing.T) {
 	run()
 	requireSharedAgentsLedger(t, project)
 	host := filepath.Join(project, "AGENTS.md")
-	old := string(readFile(t, host))
-	gitFixtureCommand(t, project, "add", "AGENTS.md")
 	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0644)
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "git rm --cached -- AGENTS.md") || string(readFile(t, host)) != old {
-		t.Fatal(msg)
-	}
-	gitFixtureCommand(t, project, "rm", "--cached", "--", "AGENTS.md")
+	git := func(args ...string) string { return gitFixtureCommand(t, project, args...) }
+	git("add", "AGENTS.md")
+	requireTrackedHostRefusal(t, project, app, "AGENTS.md")
+	git("rm", "--cached", "--", "AGENTS.md")
 	if err := os.Remove(host); err != nil {
 		t.Fatal(err)
 	}
 	run()
 	gitFixtureCommand(t, project, "check-ignore", "AGENTS.md")
+	rebuilt := string(readFile(t, host))
+	if strings.Count(rebuilt, committedProjectText) != 1 || strings.Count(rebuilt, "# Guidance") != 1 || strings.Index(rebuilt, committedProjectText) > strings.Index(rebuilt, "# Guidance") {
+		t.Fatal(rebuilt)
+	}
+}
+
+func requireTrackedHostRefusal(t *testing.T, project string, app *Application, host string) {
+	t.Helper()
+	tree := hashProjectTree(t, project)
+	index := gitFixtureCommand(t, project, "ls-files", "--stage")
+	exclude := filepath.Join(project, ".git", "info", "exclude")
+	before := string(readFile(t, exclude))
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "git rm --cached -- "+host) {
+		t.Fatal(msg)
+	}
+	if !maps.Equal(tree, hashProjectTree(t, project)) || index != gitFixtureCommand(t, project, "ls-files", "--stage") || before != string(readFile(t, exclude)) {
+		t.Fatal("tracked host refusal changed project, index or exclusions")
+	}
 }
 
 func TestProjectSourceWithoutPackages(t *testing.T) {
@@ -102,7 +126,21 @@ func TestProjectSourceWithoutPackages(t *testing.T) {
 	if err := dependency.WriteState(project, state); err != nil {
 		t.Fatal(err)
 	}
+	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0644)
+	if _, msg, code := runCLI(t, NewApplication(nil), "realize", "--project", project); code != 0 {
+		t.Fatal(msg)
+	}
+	if _, err := os.Stat(filepath.Join(project, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("non-Git project generated a host: %v", err)
+	}
 	gitFixtureCommand(t, project, "init", "-q")
+	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte("<!-- acr:example -->\n"), 0644)
+	if _, msg, code := runCLI(t, NewApplication(nil), "realize", "--project", project); code == 0 || !strings.Contains(msg, "AGENTS.source.md") {
+		t.Fatal(msg)
+	}
+	if _, err := os.Stat(filepath.Join(project, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("invalid source generated a host: %v", err)
+	}
 	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0644)
 	if _, msg, code := runCLI(t, NewApplication(nil), "realize", "--project", project); code != 0 {
 		t.Fatal(msg)
@@ -128,14 +166,49 @@ func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0o644)
-	override := filepath.Join(project, "AGENTS.override.md")
+	gitFixtureCommand(t, project, "init", "-q")
+	override := filepath.Join(project, ".claude", "CLAUDE.md")
 	writeFixture(t, override, []byte("independent host\n"), 0o644)
 	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
 	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "twice in Copilot") {
 		t.Fatal(msg)
 	}
-	writeFixture(t, override, []byte("@AGENTS.md\n"), 0o644)
+	writeFixture(t, override, []byte("@../AGENTS.md\n"), 0o644)
 	if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
 		t.Fatal(msg)
+	}
+}
+
+func TestCodexProjectSourceShadowed(t *testing.T) {
+	project, _, app := freshCheckout(t, nil)
+	gitFixtureCommand(t, project, "init", "-q")
+	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0644)
+	writeFixture(t, filepath.Join(project, "AGENTS.override.md"), []byte("@AGENTS.md\n"), 0644)
+	before := hashProjectTree(t, project)
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "AGENTS.override.md") || !maps.Equal(before, hashProjectTree(t, project)) {
+		t.Fatal(msg)
+	}
+}
+
+func TestTrackedProjectSourceRetainsClaudeImport(t *testing.T) {
+	project, pkg, state, value := realizationFixture(t)
+	state.Project.TrackRealized = true
+	state.Project.Agents = []string{"claude-code"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	gitFixtureCommand(t, project, "init", "-q")
+	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0644)
+	writeFixture(t, filepath.Join(project, "CLAUDE.md"), []byte("@AGENTS.source.md\n"), 0644)
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
+	for range 2 {
+		if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
+			t.Fatal(msg)
+		}
+	}
+	body := string(readFile(t, filepath.Join(project, "AGENTS.source.md")))
+	if !strings.HasPrefix(body, committedProjectText) || !strings.Contains(body, "# Guidance") || string(readFile(t, filepath.Join(project, "CLAUDE.md"))) != "@AGENTS.source.md\n" {
+		t.Fatal(body)
 	}
 }
