@@ -435,7 +435,7 @@ func ReconcileGitExclusion(ctx context.Context, projectDirectory, fenceHash stri
 	}
 	var claim gitExclusionClaim
 	defer func() { err = errors.Join(err, claim.close()) }()
-	if err := claim.lock(project, layout); err != nil {
+	if err := claim.lock(ctx, project, layout); err != nil {
 		return err
 	}
 	fence, original, err := readGitExclusionFence(claim.root)

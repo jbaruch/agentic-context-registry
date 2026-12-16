@@ -208,7 +208,7 @@ func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
 	selected := openProject(t, root)
-	project, _, err := write(selected)
+	project, _, err := write(t.Context(), selected)
 	if err != nil || project.Freshness != "install" {
 		t.Fatalf("write = %+v, %v", project, err)
 	}

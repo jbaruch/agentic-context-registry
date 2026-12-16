@@ -63,17 +63,18 @@ func isDirectoryNotEmpty(err error) bool {
 	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
 }
 
-func claimUnscopedProject(root *os.Root) (*ProjectClaim, error) { return ClaimRootProject(root) }
+func claimUnscopedProject(ctx context.Context, root *os.Root) (*ProjectClaim, error) {
+	return ClaimRootProjectContext(ctx, root)
+}
 
-func lockProjectDirectory(dir *os.File) error   { return setTransactionLock(dir.Fd(), true) }
 func unlockProjectDirectory(dir *os.File) error { return setTransactionLock(dir.Fd(), false) }
 
 func openTransactionDirectory(root *os.Root) (*os.File, error) {
 	return root.OpenFile(transactionDirectory, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 }
 
-func lockExclusionDirectory(_ *os.Root, dir *os.File) (*os.File, error) {
-	return nil, setTransactionLock(dir.Fd(), true)
+func lockExclusionDirectory(ctx context.Context, _ *os.Root, dir *os.File) (*os.File, error) {
+	return nil, waitTransactionLock(ctx, func() error { return setTransactionLock(dir.Fd(), true) })
 }
 
 func syncTransactionDirectory(dir *os.File) error { return dir.Sync() }
@@ -204,14 +205,16 @@ func gitWorktreeFileIdentity(info os.FileInfo) (string, bool) {
 	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), true
 }
 
-func lockScopedProject(claim *ProjectClaim) (func() error, error) {
-	if err := lockProjectDirectory(claim.directory); err != nil {
+func lockScopedProject(ctx context.Context, claim *ProjectClaim) (func() error, error) {
+	if err := waitTransactionLock(ctx, func() error { return setTransactionLock(claim.directory.Fd(), true) }); err != nil {
 		return nil, err
 	}
 	directory := claim.directory
 	return func() error { return unlockProjectDirectory(directory) }, nil
 }
 
-func claimInstallProject(root *os.Root) (*ProjectClaim, error) { return claimUnscopedProject(root) }
+func claimInstallProject(ctx context.Context, root *os.Root) (*ProjectClaim, error) {
+	return claimUnscopedProject(ctx, root)
+}
 
 func CheckWindowsCheckout(*os.Root) error { return nil }

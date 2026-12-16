@@ -37,8 +37,8 @@ func CheckRootStateFiles(project *os.Root, expected []realize.StateFile) error {
 	return nil
 }
 
-func checkClaimedState(project *os.Root, before []realize.StateFile) (err error) {
-	release, err := realize.ClaimRootStateMutation(project)
+func checkClaimedState(ctx context.Context, project *os.Root, before []realize.StateFile) (err error) {
+	release, err := realize.ClaimRootStateMutationContext(ctx, project)
 	if err != nil {
 		return err
 	}
@@ -70,9 +70,13 @@ func PublishedStateFiles(writes []realize.StateFile) []realize.StateFile {
 // WriteRootStateFrom commits an ordinary state write only if the opened
 // checkout still has the pair that informed the write. A disjoint journal is
 // left to its owner. The returned images bind any subsequent compensation.
-func WriteRootStateFrom(project *os.Root, before []realize.StateFile, state State) (_ []realize.StateFile, err error) {
+func WriteRootStateFrom(project *os.Root, before []realize.StateFile, state State) ([]realize.StateFile, error) {
+	return writeRootStateFrom(context.Background(), project, before, state)
+}
+
+func writeRootStateFrom(ctx context.Context, project *os.Root, before []realize.StateFile, state State) ([]realize.StateFile, error) {
 	return writeClaimedStateFrom(project, before, state, func() (func() error, error) {
-		return realize.ClaimRootStateMutation(project)
+		return realize.ClaimRootStateMutationContext(ctx, project)
 	})
 }
 

@@ -218,11 +218,15 @@ func isDirectoryNotEmpty(err error) bool {
 // Standalone checkout commands serialize the pre-journal portion of each
 // mutation with a stable lock file in Git metadata. The lower-level native
 // primitives still support the unscoped journal-only test/tool callers.
-func claimUnscopedProject(root *os.Root) (*ProjectClaim, error) { return openProjectClaim(root) }
+func claimUnscopedProject(_ context.Context, root *os.Root) (*ProjectClaim, error) {
+	return openProjectClaim(root)
+}
 
-func claimInstallProject(root *os.Root) (*ProjectClaim, error) { return ClaimRootProject(root) }
+func claimInstallProject(ctx context.Context, root *os.Root) (*ProjectClaim, error) {
+	return ClaimRootProjectContext(ctx, root)
+}
 
-func lockScopedProject(claim *ProjectClaim) (func() error, error) {
+func lockScopedProject(ctx context.Context, claim *ProjectClaim) (func() error, error) {
 	root := claim.root
 	info, err := windowsCheckoutInfo(root)
 	if err != nil {
@@ -235,7 +239,7 @@ func lockScopedProject(claim *ProjectClaim) (func() error, error) {
 	if err := verifyProjectBinding(git, info, "verify Git directory for Windows project claim", projectMoveGuidance); err != nil {
 		return nil, errors.Join(err, git.Close())
 	}
-	lock, err := lockWindowsClaimFile(git, "acr-project-lock")
+	lock, err := lockWindowsClaimFile(ctx, git, "acr-project-lock")
 	if err != nil {
 		return nil, errors.Join(err, git.Close())
 	}
@@ -296,13 +300,13 @@ func openTransactionDirectory(root *os.Root) (*os.File, error) {
 	return openRegular(root, transactionDirectory, os.O_RDONLY)
 }
 
-func lockExclusionDirectory(root *os.Root, _ *os.File) (*os.File, error) {
+func lockExclusionDirectory(ctx context.Context, root *os.Root, _ *os.File) (*os.File, error) {
 	// LockFileEx locks a range of a regular file, not a directory. Never
 	// retire this shared inode while another worktree may be opening it.
-	return lockWindowsClaimFile(root, windowsExclusionLock)
+	return lockWindowsClaimFile(ctx, root, windowsExclusionLock)
 }
 
-func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
+func lockWindowsClaimFile(ctx context.Context, root *os.Root, name string) (*os.File, error) {
 	if err := validateWindowsTransactionPaths(root, []string{name}); err != nil {
 		return nil, err
 	}
@@ -320,7 +324,7 @@ func lockWindowsClaimFile(root *os.Root, name string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.Join(errors.New("Windows transaction claim must be a regular file"), lock.Close())
 	}
-	if err := setTransactionLock(lock.Fd(), true); err != nil {
+	if err := waitTransactionLock(ctx, func() error { return setTransactionLock(lock.Fd(), true) }); err != nil {
 		return nil, errors.Join(err, lock.Close())
 	}
 	current, err := rootTransactionInfo(root, name)

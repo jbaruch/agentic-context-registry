@@ -3,12 +3,103 @@
 package realize
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestProjectClaimWaitsForLiveHolder(t *testing.T) {
+	const releaseDelay = 40 * time.Millisecond
+	project := t.TempDir()
+	setTransactionLockWait(t, 45*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		holder, err := ClaimProject(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan error, 1)
+		go func() {
+			time.Sleep(releaseDelay)
+			released <- holder.Close()
+		}()
+
+		started := time.Now()
+		successor, err := ClaimProject(project)
+		elapsed := time.Since(started)
+		if releaseErr := <-released; releaseErr != nil {
+			t.Error(releaseErr)
+		}
+		if elapsed < releaseDelay {
+			t.Error("claim returned before the holder released the lock")
+		}
+		if err != nil {
+			t.Fatalf("claim after holder release: %v", err)
+		}
+		if err := successor.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func TestProjectClaimStopsWaiting(t *testing.T) {
+	const bound = 50 * time.Millisecond
+	project := t.TempDir()
+	setTransactionLockWait(t, bound)
+	for _, cancel := range []bool{false, true} {
+		name := "bound"
+		if cancel {
+			name = "cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				holder, err := ClaimProject(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := holder.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
+				root, err := OpenProjectRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+
+				ctx := t.Context()
+				if cancel {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, bound/2)
+					defer stop()
+				}
+				started := time.Now()
+				contender, err := ClaimRootProjectContext(ctx, root)
+				if err == nil {
+					t.Fatalf("claim succeeded while holder owned the lock. Close: %v", contender.Close())
+				}
+				if cancel {
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("claim error = %v, want context deadline exceeded", err)
+					}
+					return
+				}
+				var busy *TransactionBusyError
+				if !errors.As(err, &busy) || busy.fence || busy.Path != projectClaimLabel {
+					t.Fatalf("claim error = %v, want transaction_busy for project directory", err)
+				}
+				if elapsed := time.Since(started); elapsed != bound {
+					t.Fatalf("claim returned after %s, want %s", elapsed, bound)
+				}
+			})
+		})
+	}
+}
 
 func TestProjectClaimReleaseAllowsSuccessorWithDuplicatedDescriptor(t *testing.T) {
 	project := t.TempDir()
@@ -76,6 +167,7 @@ func TestProjectClaimRefusesReplacedDirectory(t *testing.T) {
 }
 
 func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	project := t.TempDir()
 	held, err := ClaimProject(project)
 	if err != nil {
@@ -115,6 +207,7 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 }
 
 func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, fixture := range []struct {
 		name              string
 		existing, gitBusy bool
@@ -155,7 +248,7 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 				var sibling gitExclusionClaim
-				if err := sibling.lock(root, layout); err != nil {
+				if err := sibling.lock(t.Context(), root, layout); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {

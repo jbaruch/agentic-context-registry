@@ -300,7 +300,7 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 			return nil
 		}
 		if !result.Changed {
-			return checkClaimedState(opened, beforeFiles)
+			return checkClaimedState(ctx, opened, beforeFiles)
 		}
 		return writeExpectedLocalState(ctx, opened, beforeFiles, state)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestCanceledRealizationDoesNotPublishJournal(t *testing.T) {
@@ -601,6 +602,7 @@ func TestReadOnlyCommandPendingJournalWritesNothing(t *testing.T) {
 }
 
 func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, test := range []struct {
 		name string
 		err  error
@@ -641,6 +643,7 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 }
 
 func TestConcurrentRecoveryIsSerializedByJournalClaim(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	project := t.TempDir()
 	holder, err := claimTransactions(project)
 	if err != nil {

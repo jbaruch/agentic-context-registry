@@ -1,6 +1,7 @@
 package realize
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,7 +9,15 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func setTransactionLockWait(t *testing.T, wait time.Duration) {
+	t.Helper()
+	previous := transactionLockWait
+	transactionLockWait = wait
+	t.Cleanup(func() { transactionLockWait = previous })
+}
 
 func claimTransactions(projectDirectory string) (*transactionClaim, error) {
 	return claimTransactionsWithOps(projectDirectory, nil)
@@ -19,7 +28,7 @@ func claimTransactionsWithOps(projectDirectory string, injected *transactionClai
 	if err != nil {
 		return nil, claimError("open project directory for", transactionLockPath, err)
 	}
-	return acquireTransactions(project, injected)
+	return acquireTransactions(context.Background(), project, injected)
 }
 
 func TestApplyClaimAfterProjectMoves(t *testing.T) {
@@ -310,6 +319,9 @@ func closeTestClaim(t *testing.T, claim *transactionClaim) {
 
 func requireBusyClaim(t *testing.T, project string) {
 	t.Helper()
+	previous := transactionLockWait
+	transactionLockWait = 10 * time.Millisecond
+	defer func() { transactionLockWait = previous }()
 	claim, err := claimTransactions(project)
 	if claim != nil {
 		closeTestClaim(t, claim)
@@ -395,6 +407,7 @@ func TestConvergedEnginePreservesAndReusesBorrowedClaim(t *testing.T) {
 }
 
 func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, fixture := range []struct {
 		name                       string
 		replacement, owner, retire bool
@@ -625,6 +638,7 @@ func TestClaimRetirementPreservesReplacementAndJournal(t *testing.T) {
 // The outer claim must cover acquisition through retirement of the transient
 // claim, including the point where .lock no longer exists.
 func TestClaimProductionCallersNeverOverlap(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	for _, schedule := range []string{"acquire", "release"} {
 		t.Run(schedule, func(t *testing.T) { testClaimProductionSchedule(t, schedule) })
 	}

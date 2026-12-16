@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGitExclusionRetirement(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	authorize := func(string) error { return nil } // No local dependencies in these fixtures.
 	const retiredVendor = ".agents/vendor/local/retired"
 	for _, fixture := range []struct {
@@ -520,7 +522,7 @@ func TestGitExclusionRetirement(t *testing.T) {
 				t.Fatal(err)
 			}
 			var claim gitExclusionClaim
-			if err := claim.lock(selected, layout); err != nil {
+			if err := claim.lock(t.Context(), selected, layout); err != nil {
 				t.Fatal(err)
 			}
 			refuse(reconcile(originalFence.hash), "transaction_busy")

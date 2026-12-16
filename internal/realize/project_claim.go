@@ -1,12 +1,43 @@
 package realize
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
+	"time"
 )
 
 const projectClaimLabel = "project directory"
+
+var transactionLockWait = 10 * time.Second
+
+// waitTransactionLock retries only native lock contention. Fence decisions
+// and descriptor binding checks happen outside the retry loop.
+func waitTransactionLock(ctx context.Context, attempt func() error) error {
+	const interval = 25 * time.Millisecond
+	deadline := time.Now().Add(transactionLockWait)
+	for {
+		err := attempt()
+		if !isTransactionLockBusy(err) {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		timer := time.NewTimer(min(interval, remaining))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
 
 // ProjectClaim serializes ACR writers on the existing project directory,
 // without creating a transaction lock file. Mutation and recovery take the
@@ -20,11 +51,15 @@ type ProjectClaim struct {
 
 // ClaimProject opens and exclusively locks the live project directory.
 func ClaimProject(projectDirectory string) (*ProjectClaim, error) {
+	return claimProject(context.Background(), projectDirectory)
+}
+
+func claimProject(ctx context.Context, projectDirectory string) (*ProjectClaim, error) {
 	root, err := OpenProjectRoot(projectDirectory)
 	if err != nil {
 		return nil, err
 	}
-	claim, err := ClaimRootProject(root)
+	claim, err := ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
@@ -35,11 +70,16 @@ func ClaimProject(projectDirectory string) (*ProjectClaim, error) {
 // ClaimRootProject locks the exact checkout already opened by the caller,
 // which must keep root open until the claim closes.
 func ClaimRootProject(root *os.Root) (*ProjectClaim, error) {
+	return ClaimRootProjectContext(context.Background(), root)
+}
+
+// ClaimRootProjectContext is ClaimRootProject with a cancellable lock wait.
+func ClaimRootProjectContext(ctx context.Context, root *os.Root) (*ProjectClaim, error) {
 	claim, err := openProjectClaim(root)
 	if err != nil {
 		return nil, err
 	}
-	release, err := lockScopedProject(claim)
+	release, err := lockScopedProject(ctx, claim)
 	if err != nil {
 		return nil, errors.Join(transactionLockError(projectClaimLabel, err), claim.directory.Close())
 	}
@@ -89,6 +129,9 @@ func (claim *ProjectClaim) Close() error {
 func (claim *ProjectClaim) Root() *os.Root { return claim.root }
 
 func transactionLockError(filename string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	if isTransactionLockBusy(err) {
 		return &TransactionBusyError{Path: filename}
 	}
@@ -133,11 +176,11 @@ func (claim *ProjectClaim) idleTransactions() (os.FileInfo, bool) {
 	return info, err == nil && os.SameFile(parent, namedParent)
 }
 
-func (claim *ProjectClaim) claimJournal(ops *transactionClaimOps) (*transactionClaim, error) {
+func (claim *ProjectClaim) claimJournal(ctx context.Context, ops *transactionClaimOps) (*transactionClaim, error) {
 	if err := claim.check(); err != nil {
 		return nil, err
 	}
-	return claimRootTransactions(claim.root, ops)
+	return claimRootTransactions(ctx, claim.root, ops)
 }
 
 func (claim *ProjectClaim) check() error {

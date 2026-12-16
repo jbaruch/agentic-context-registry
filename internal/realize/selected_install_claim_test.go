@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -34,6 +35,7 @@ func selectedInstallTestEdits(t *testing.T, project *os.Root) []FileTransactionE
 }
 
 func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
+	setTransactionLockWait(t, 10*time.Millisecond)
 	injected := errors.New("injected failure after manifest publication")
 	for _, test := range []struct {
 		name     string

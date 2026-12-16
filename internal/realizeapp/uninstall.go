@@ -95,7 +95,7 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 			return UninstallResult{}, err
 		}
 	} else {
-		project, err = realize.ClaimRootProject(root)
+		project, err = realize.ClaimRootProjectContext(ctx, root)
 		if err != nil {
 			return UninstallResult{}, err
 		}
@@ -164,7 +164,7 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 	}
 	if images == nil {
 		if scheme == dependency.SchemeVendor {
-			return false, project.CleanTransactionStaging()
+			return false, project.CleanTransactionStagingContext(ctx)
 		}
 		return false, nil
 	}
