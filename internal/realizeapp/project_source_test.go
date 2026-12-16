@@ -75,6 +75,28 @@ func TestProjectSourceHosts(t *testing.T) {
 	}
 }
 
+func TestProjectSourceSubsetRequiresExistingHost(t *testing.T) {
+	project, pkg, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"codex", "claude-code"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	gitFixtureCommand(t, project, "init", "-q")
+	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0o644)
+	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
+	before := hashProjectTree(t, project)
+	for _, command := range []string{"check", "realize"} {
+		_, msg, code := runCLI(t, app, command, "--project", project, "--agent", "claude-code")
+		if code != 1 || !strings.Contains(msg, "AGENTS.md") || !strings.Contains(msg, "acr realize") || !strings.Contains(msg, "codex") {
+			t.Errorf("%s exited %d with %q, want refusal with host and remedy", command, code, msg)
+		}
+		if !maps.Equal(before, hashProjectTree(t, project)) {
+			t.Errorf("%s changed the project", command)
+		}
+	}
+}
+
 func TestProjectSourceMigratesSharedHost(t *testing.T) {
 	project, _, app := freshCheckout(t, []byte(committedProjectText))
 	gitFixtureCommand(t, project, "init", "-q")
