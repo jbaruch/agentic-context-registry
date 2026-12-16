@@ -18,9 +18,10 @@ import (
 // realize.Engine itself. Selecting which adapters a project targets, and
 // persisting that selection, is outside #10's scope.
 type Coordinator struct {
-	adapters []Adapter
-	compiler SharedCompiler
-	visible  []string
+	ProjectInstructions []byte
+	adapters            []Adapter
+	compiler            SharedCompiler
+	visible             []string
 }
 
 // NewCoordinator validates adapters via Register and returns a Coordinator
@@ -118,7 +119,7 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	if len(combinations) != 0 {
 		return nil, nil, &UnsupportedError{Combinations: combinations}
 	}
-	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.compiler)
+	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.compiler, coordinator.ProjectInstructions)
 	if err != nil {
 		return nil, nil, fmt.Errorf("plan shared instruction hosts: %w", err)
 	}

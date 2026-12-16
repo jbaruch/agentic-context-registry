@@ -32,7 +32,7 @@ type instructionRoot struct {
 // either is visible the hosts are planned across every visible Markdown adapter
 // and refused there, while only selected adapters receive outputs. That keeps
 // an --agent subset from writing a copy the whole project would refuse.
-func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible []string, compiler SharedCompiler) (map[string]ruleBundleContributions, error) {
+func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, error) {
 	selected := make(map[string]bool)
 	for _, candidate := range adapters {
 		selected[candidate.Descriptor().ID] = true
@@ -44,21 +44,39 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			planned[id] = true
 		}
 	}
-	if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] {
-		return nil, nil
-	}
-	hasRules := false
-	for _, pkg := range packages {
-		hasRules = hasRules || len(pkg.Manifest.Artifacts.Rules) != 0
-	}
-	if !hasRules {
-		return nil, nil
-	}
-	hosts, err := planRuleHosts(project, planned, compiler)
-	if err != nil {
-		return nil, err
-	}
 	result := make(map[string]ruleBundleContributions)
+	var hosts []ruleHost
+	if len(source) != 0 {
+		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
+			if !selected[id] {
+				continue
+			}
+			addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
+			if id != "cursor" {
+				hosts = []ruleHost{{id, "AGENTS.md"}}
+			}
+			break
+		}
+		if selected["claude-code"] {
+			addProjectBlock(result, "claude-code", "CLAUDE.md", "project-instructions-import", []byte("@AGENTS.md"))
+		}
+	} else {
+		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] {
+			return nil, nil
+		}
+		hasRules := false
+		for _, pkg := range packages {
+			hasRules = hasRules || len(pkg.Manifest.Artifacts.Rules) != 0
+		}
+		if !hasRules {
+			return nil, nil
+		}
+		var err error
+		hosts, err = planRuleHosts(project, planned, compiler)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, target := range hosts {
 		host, ownerAdapter := target.path, target.owner
 		if !selected[ownerAdapter] {
@@ -80,13 +98,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			owner := OwnerRef{
 				Source: pkg.Source, ArtifactID: packageRulesID(pkg.Source), SourcePath: manifest.Filename, Kind: ArtifactRule,
 			}
-			contribution := result[ownerAdapter]
-			contribution.items = append(contribution.items, PlanItem{Owner: owner, Target: host, Kind: OutputMarkdownInclude, Mode: 0o644})
-			contribution.outputs = append(contribution.outputs, Output{
-				Target: host, Mode: 0o644, Kind: OutputMarkdownInclude,
-				Markdown: []MarkdownInsertion{{Owner: owner, BlockID: CanonicalMarkdownBlockID(owner, ownerAdapter), Body: body}},
-			})
-			result[ownerAdapter] = contribution
+			addRuleBlock(result, ownerAdapter, host, owner, body, false)
 		}
 	}
 	for adapterID, bundle := range result {
@@ -103,6 +115,23 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		result[adapterID] = bundle
 	}
 	return result, nil
+}
+
+const ProjectBlockSource = "github:jbaruch/agentic-context-registry"
+
+func addProjectBlock(result map[string]ruleBundleContributions, id, target, artifact string, body []byte) {
+	owner := OwnerRef{Source: ProjectBlockSource, ArtifactID: artifact, SourcePath: "AGENTS.source.md", Kind: ArtifactRule}
+	addRuleBlock(result, id, target, owner, body, true)
+}
+
+func addRuleBlock(result map[string]ruleBundleContributions, id, target string, owner OwnerRef, body []byte, projectHost bool) {
+	bundle := result[id]
+	bundle.items = append(bundle.items, PlanItem{Owner: owner, Target: target, Kind: OutputMarkdownInclude, Mode: 0o644})
+	bundle.outputs = append(bundle.outputs, Output{
+		Target: target, Kind: OutputMarkdownInclude, Mode: 0o644,
+		Markdown: []MarkdownInsertion{{Owner: owner, BlockID: CanonicalMarkdownBlockID(owner, id), Body: body, projectHost: projectHost}},
+	})
+	result[id] = bundle
 }
 
 // ruleHost is one instruction file that receives package rule blocks and the

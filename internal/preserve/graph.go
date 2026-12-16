@@ -118,7 +118,7 @@ func DiscoverIncludeGraph(projectRoot string) (_ *IncludeGraph, err error) {
 // root is read as it is on disk; a missing one is an unresolved include like
 // any other.
 func DiscoverIncludeGraphSnapshot(project adapter.Snapshot, additionalRoots ...string) (*IncludeGraph, error) {
-	return discoverIncludeGraphSnapshot(project, nil, additionalRoots...)
+	return discoverIncludeGraphSnapshot(project, nil, nil, additionalRoots...)
 }
 
 // DiscoverSelectedIncludeGraph builds the graph for a realization run, where
@@ -136,10 +136,29 @@ func DiscoverSelectedIncludeGraph(project adapter.Snapshot, selectedRoots []stri
 	for _, root := range selectedRoots {
 		pending[root] = true
 	}
-	return discoverIncludeGraphSnapshot(project, pending, selectedRoots...)
+	return discoverIncludeGraphSnapshot(project, pending, nil, selectedRoots...)
 }
 
-func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]bool, additionalRoots ...string) (*IncludeGraph, error) {
+// ValidateInstructionCandidates checks imports against the hosts this realization will install.
+func ValidateInstructionCandidates(project adapter.Snapshot, intents []realize.Intent) error {
+	candidates := map[string][]byte{}
+	var roots []string
+	pending := map[string]bool{}
+	for _, intent := range intents {
+		if intent.Action == realize.ActionEnsure && (intent.Path == "AGENTS.md" || intent.Path == "CLAUDE.md") {
+			roots = append(roots, intent.Path)
+			pending[intent.Path] = true
+			candidates[intent.Path] = intent.Content
+		}
+	}
+	graph, err := discoverIncludeGraphSnapshot(project, pending, candidates, roots...)
+	if err != nil {
+		return err
+	}
+	return graph.ValidateSelected(roots)
+}
+
+func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]bool, candidates map[string][]byte, additionalRoots ...string) (*IncludeGraph, error) {
 	files, roots, failures, err := indexSnapshotFiles(project)
 	if err != nil {
 		return nil, err
@@ -151,6 +170,12 @@ func discoverIncludeGraphSnapshot(project adapter.Snapshot, pending map[string]b
 		projectRoot = rooted.RootPath()
 	}
 	return discoverIncludeGraph(projectRoot, rooted, files, roots, pending, failures, func(relative string) ([]byte, error) {
+		if content, ok := candidates[relative]; ok {
+			return content, nil
+		}
+		if _, exists := files[relative]; !exists && pending[relative] {
+			return nil, nil
+		}
 		observed, err := project.ReadFile(relative)
 		return observed.Content, err
 	})
@@ -199,7 +224,7 @@ func discoverIncludeGraph(projectRoot string, rooted *adapter.RootSnapshot, file
 		queue = queue[1:]
 		file, exists := files[current]
 		var content []byte
-		if exists && file.mode.IsRegular() {
+		if (exists && file.mode.IsRegular()) || pending[current] && !exists {
 			var err error
 			content, err = readFile(current)
 			if err != nil {
@@ -475,16 +500,21 @@ func scanIncludeDirectives(filename string, content []byte) ([]includeDirective,
 	var fence byte
 	var fenceWidth int
 	managed := false
+	projectBlock := false
 	for index, raw := range lines {
 		line := trimPhysicalEOL(raw)
 		trimmed := bytes.TrimLeft(line, " \t")
 		if managed {
 			if endMarkerPattern.Match(line) {
 				managed = false
+				continue
 			}
-			continue
+			if !projectBlock {
+				continue
+			}
 		}
-		if beginMarkerPattern.Match(line) {
+		if marker := beginMarkerPattern.FindSubmatch(line); marker != nil {
+			projectBlock = string(marker[2]) == adapter.ProjectBlockSource && (string(marker[3]) == "project-instructions-import" || string(marker[3]) == "project-instructions")
 			managed = true
 			continue
 		}

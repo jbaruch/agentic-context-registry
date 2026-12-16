@@ -572,6 +572,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, coordinatorErr
 		}
 		coordinator.SeeAgents(projectAgents)
+		if !tracked {
+			coordinator.ProjectInstructions, err = loadProjectInstructions(ctx, root, snapshot, agentIDs)
+			if err != nil {
+				return Result{}, err
+			}
+		}
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
@@ -581,6 +587,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			render = coordinator.RenderForPublication
 		}
 		intents, notices, err = render(ctx, snapshot, packages, comparison, priorConfigOptions(scoped))
+		if err == nil && len(coordinator.ProjectInstructions) > 0 {
+			err = preserve.ValidateInstructionCandidates(snapshot, intents)
+		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
 		return Result{}, bindingErr
@@ -985,6 +994,33 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
 	}
 	return nil
+}
+
+func loadProjectInstructions(ctx context.Context, root *os.Root, snapshot adapter.Snapshot, agents []string) ([]byte, error) {
+	info, err := root.Lstat(realize.ProjectInstructionsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, nil
+	}
+	paths := []string{"AGENTS.md"}
+	if slices.Contains(agents, "claude-code") {
+		paths = append(paths, "CLAUDE.md")
+	}
+	indexed, err := realize.RootTrackedPaths(ctx, root, paths)
+	if err != nil {
+		return nil, err
+	}
+	paths = slices.DeleteFunc(paths, func(p string) bool { return !indexed[p] })
+	if len(paths) > 0 {
+		return nil, fmt.Errorf("source-mode hosts are tracked; preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " "))
+	}
+	source, err := snapshot.ReadFile(realize.ProjectInstructionsPath)
+	return source.Content, err
 }
 
 // Refuse relocated rule blocks when the chosen host's former producer is

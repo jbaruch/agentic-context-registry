@@ -115,7 +115,7 @@ func ValidateTargetLocation(root *os.Root, filename string) error {
 	if err := ValidateParentDirectories(root, filename); err != nil {
 		return err
 	}
-	for _, reserved := range []string{"agents.yaml", ".git", ".agents"} {
+	for _, reserved := range []string{ProjectInstructionsPath, "agents.yaml", ".git", ".agents"} {
 		state, err := root.Lstat(reserved)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

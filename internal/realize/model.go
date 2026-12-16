@@ -440,6 +440,8 @@ func validateEntry(entry Entry) error {
 	return nil
 }
 
+const ProjectInstructionsPath = "AGENTS.source.md"
+
 // ValidateTargetPath checks that target is a normalized, project-relative
 // path outside every reserved project-state location (agents.yaml,
 // .agents/**, .git/**). It is exported so callers upstream of the engine —
@@ -451,7 +453,7 @@ func ValidateTargetPath(target string) error {
 		return err
 	}
 	top, _, nested := strings.Cut(nativePathKey(target), "/")
-	if top == nativePathKey("agents.yaml") && !nested || top == nativePathKey(".agents") || top == nativePathKey(".git") {
+	if top == nativePathKey(ProjectInstructionsPath) || top == nativePathKey("agents.yaml") && !nested || top == nativePathKey(".agents") || top == nativePathKey(".git") {
 		return fmt.Errorf("reserved project state path %q cannot be an adapter target", target)
 	}
 	return nil
