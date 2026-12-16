@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -496,12 +497,14 @@ func TestSetupWriteRefusesLiveProjectClaim(t *testing.T) {
 	})
 	application := setupApplicationFor(nil, &recordingPrompter{}, &detectorCounter{})
 	args := []string{"init", "--project", root, "--json"}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	_, stderr, code := runSetupCLIContext(t, ctx, application, append(args, "--freshness", "none")...)
-	if code != cli.ExitOperational || !strings.Contains(stderr, cli.CodeTransactionBusy) {
-		t.Fatalf("init with live claim: exit %d, stderr %s", code, stderr)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		_, stderr, code := runSetupCLIContext(t, ctx, application, append(args, "--freshness", "none")...)
+		if code != cli.ExitOperational || !strings.Contains(stderr, cli.CodeTransactionBusy) {
+			t.Fatalf("init with live claim: exit %d, stderr %s", code, stderr)
+		}
+	})
 	for _, flags := range [][]string{nil, {"--freshness", "none", "--dry-run"}} {
 		_, stderr, code := runSetupCLI(t, application, append(args, flags...)...)
 		if code != cli.ExitSuccess {

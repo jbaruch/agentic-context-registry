@@ -195,26 +195,28 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	for name, mutate := range map[string]func() error{
-		"ordinary state write": func() error {
+	for name, mutate := range map[string]func(*testing.T) error{
+		"ordinary state write": func(t *testing.T) error {
 			closeClaim, err := ClaimRootStateMutationContext(contentionContext(t), root)
 			if err == nil {
 				return closeClaim()
 			}
 			return err
 		},
-		"local state transaction": func() error { return ApplyRootFileTransaction(contentionContext(t), root, nil) },
-		"first selected install":  func() error { return CommitSelectedInstall(contentionContext(t), root, false, nil) },
+		"local state transaction": func(t *testing.T) error { return ApplyRootFileTransaction(contentionContext(t), root, nil) },
+		"first selected install":  func(t *testing.T) error { return CommitSelectedInstall(contentionContext(t), root, false, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			var busy *TransactionBusyError
-			err := mutate()
-			if !errors.As(err, &busy) {
-				t.Fatalf("contending state writer returned %v", err)
-			}
-			if got := err.Error(); got != "transaction_busy: another ACR mutation holds project directory" {
-				t.Fatalf("unexpected contention diagnostic: %q", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var busy *TransactionBusyError
+				err := mutate(t)
+				if !errors.As(err, &busy) {
+					t.Fatalf("contending state writer returned %v", err)
+				}
+				if got := err.Error(); got != "transaction_busy: another ACR mutation holds project directory; waiting was interrupted, rerun the command to wait again" {
+					t.Fatalf("unexpected contention diagnostic: %q", got)
+				}
+			})
 			if entries, err := os.ReadDir(project); err != nil || len(entries) != 0 {
 				t.Fatalf("contending writer left %v, err=%v", entries, err)
 			}
@@ -285,11 +287,13 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 				if _, err := claim.Recover(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				_, err = NewEngine().ApplyClaimed(contentionContext(t), claim, testLedger(), Ledger{}, nil, nil, nil)
-				var busy *TransactionBusyError
-				if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
-					t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", fixture.name, err)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					_, err := NewEngine().ApplyClaimed(contentionContext(t), claim, testLedger(), Ledger{}, nil, nil, nil)
+					var busy *TransactionBusyError
+					if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
+						t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", fixture.name, err)
+					}
+				})
 				if fixture.name == "absent" {
 					if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("refused project created a journal claim: %v", err)

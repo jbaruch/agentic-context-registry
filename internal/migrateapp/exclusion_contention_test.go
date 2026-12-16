@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -243,10 +244,12 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 			}
 			// Enter the sibling while this transaction is paused after the
 			// shared rename and before its journal can be retired.
-			var busy *realize.TransactionBusyError
-			if err := runAlpha(contentionContext(t), nil, existing, added); !errors.As(err, &busy) {
-				t.Errorf("contending realize = %v, want retryable transaction_busy", err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var busy *realize.TransactionBusyError
+				if err := runAlpha(contentionContext(t), nil, existing, added); !errors.As(err, &busy) {
+					t.Errorf("contending realize = %v, want retryable transaction_busy", err)
+				}
+			})
 			return injected
 		}})
 		report, err := finalize(t, beta, false)
@@ -274,11 +277,13 @@ func TestFinalizationRollbackPreservesSiblingRealizationExclusions(t *testing.T)
 	}
 
 	if err := runAlpha(t.Context(), func() {
-		report, err := newService(vendorPanicRemote{}).Migrate(contentionContext(t), beta, Options{Finalize: true})
-		var busy *realize.TransactionBusyError
-		if !errors.As(err, &busy) || report.FinalizationReady || len(report.Reanchored) != 0 {
-			t.Errorf("contending finalization = %v, ready=%v, reanchored=%+v", err, report.FinalizationReady, report.Reanchored)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			report, err := newService(vendorPanicRemote{}).Migrate(contentionContext(t), beta, Options{Finalize: true})
+			var busy *realize.TransactionBusyError
+			if !errors.As(err, &busy) || report.FinalizationReady || len(report.Reanchored) != 0 {
+				t.Errorf("contending finalization = %v, ready=%v, reanchored=%+v", err, report.FinalizationReady, report.Reanchored)
+			}
+		})
 		if got := readProjectFile(t, beta, dependency.LockFilename); got != beforeBeta {
 			t.Error("contending finalization changed its ledger")
 		}

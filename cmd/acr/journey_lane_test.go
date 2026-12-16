@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -132,27 +133,37 @@ func (project *journeyProject) run(want int, args ...string) journeyRun {
 
 func (project *journeyProject) runContending(want int, args ...string) journeyRun {
 	project.t.Helper()
-	ctx, cancel := context.WithTimeout(project.t.Context(), time.Second)
-	defer cancel()
-	return project.runContext(ctx, strings.NewReader(""), want, args...)
+	var transport http.RoundTripper = &journeyOfflineTransport{}
+	if project.github != nil {
+		// Keep fixture requests in-process while the contender uses virtual time.
+		transport = project.github
+	}
+	remote := dependency.NewGitHubClient(dependency.WithHTTPClient(&http.Client{Transport: transport}))
+	var run journeyRun
+	synctest.Test(project.t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		run = project.runContext(t, ctx, remote, strings.NewReader(""), want, args...)
+	})
+	return run
 }
 
 func (project *journeyProject) runStdin(stdin io.Reader, want int, args ...string) journeyRun {
 	project.t.Helper()
-	return project.runContext(project.t.Context(), stdin, want, args...)
+	return project.runContext(project.t, project.t.Context(), project.composedClient(), stdin, want, args...)
 }
 
-func (project *journeyProject) runContext(ctx context.Context, stdin io.Reader, want int, args ...string) journeyRun {
-	project.t.Helper()
+func (project *journeyProject) runContext(t *testing.T, ctx context.Context, remote dependency.Remote, stdin io.Reader, want int, args ...string) journeyRun {
+	t.Helper()
 	full := append(append([]string(nil), args...), "--project", project.root)
 	var stdout, stderr bytes.Buffer
-	exit := runComposedContext(ctx, project.composedClient(), stdin, &stdout, &stderr, full, project.freshness, nil)
+	exit := runComposedContext(ctx, remote, stdin, &stdout, &stderr, full, project.freshness, nil)
 	run := journeyRun{args: full, stdout: stdout.String(), stderr: stderr.String(), exit: exit}
 	if exit != want {
-		project.t.Fatalf("acr %s exit = %d, want %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), exit, want, run.stdout, run.stderr)
+		t.Fatalf("acr %s exit = %d, want %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), exit, want, run.stdout, run.stderr)
 	}
 	if project.github != nil {
-		project.github.AssertNoUnknownRequests(project.t)
+		project.github.AssertNoUnknownRequests(t)
 	}
 	return run
 }

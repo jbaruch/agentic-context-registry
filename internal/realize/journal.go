@@ -140,6 +140,9 @@ func (err *TransactionBusyError) Error() string {
 	if err.fence {
 		return fmt.Sprintf("transaction_busy: a persistent fence blocks mutations to %s", err.Path)
 	}
+	if err.cause != nil {
+		return fmt.Sprintf("transaction_busy: another ACR mutation holds %s; waiting was interrupted, rerun the command to wait again", err.Path)
+	}
 	return fmt.Sprintf("transaction_busy: another ACR mutation holds %s", err.Path)
 }
 
