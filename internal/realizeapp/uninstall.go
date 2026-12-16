@@ -272,7 +272,11 @@ type uninstallRecovery struct {
 }
 
 func removedEntry(entry realize.Entry, source string) bool {
+	projectBlock := entry.Source == adapter.ProjectBlockSource &&
+		entry.SourcePath == realize.ProjectInstructionsPath && entry.ArtifactKind == realize.ArtifactManagedBlock &&
+		(entry.ArtifactID == "project-instructions" || entry.ArtifactID == "project-instructions-import")
 	return entry.Source == source &&
+		!projectBlock &&
 		!(entry.Source == freshness.Source && entry.ArtifactID == freshness.ArtifactID && entry.SourcePath == freshness.SourcePath)
 }
 
