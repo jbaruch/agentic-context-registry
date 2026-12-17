@@ -282,6 +282,33 @@ func markdownUnmanagedFragments(content []byte, blocks []markdownBlock) [][]byte
 	return fragments
 }
 
+// MarkdownProjectPrefix extracts prose that can be moved ahead of all managed
+// blocks. Migration has no desired insertions, so only ledger ownership can
+// account for a marker span.
+func MarkdownProjectPrefix(filename string, content []byte, previous *realize.Target) ([]byte, error) {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := bindMarkdownOwnership(adapter.SharedTarget{Path: filename, Previous: previous}, blocks, nil); err != nil {
+		return nil, err
+	}
+	if len(blocks) == 0 {
+		return content, nil
+	}
+	cursor := blocks[0].start
+	for _, block := range blocks {
+		if len(bytes.TrimSpace(content[cursor:block.start])) != 0 {
+			return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs between or after managed blocks")
+		}
+		cursor = block.end
+	}
+	if len(bytes.TrimSpace(content[cursor:])) != 0 {
+		return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs after managed blocks")
+	}
+	return content[:blocks[0].start], nil
+}
+
 func renderMarkdownBlock(insertion adapter.MarkdownInsertion, prefix string, eol []byte) ([]byte, error) {
 	var out bytes.Buffer
 	switch prefix {

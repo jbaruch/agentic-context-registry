@@ -31,8 +31,9 @@ func journeyTrackedVerify(t *testing.T) int {
 	writeProjectText(t, project.root, gitExcludePath, "keep-*.local\n")
 	runDocsGit(t, project.root, "add", "--", ".gitignore", "AGENTS.md")
 	runDocsGit(t, project.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "-qm", "Baseline")
-	project.run(0, "init", "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
-	project.run(0, "install", pkg.source, "--non-interactive")
+	// First-install setup keeps the shared host for the tracked adoption below.
+	project.run(0, "install", pkg.source, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	assertProjectAbsent(t, project, realize.ProjectInstructionsPath)
 	project.run(0, "realize")
 	if lock := readProjectText(t, project.root, dependency.LockFilename); !strings.HasPrefix(lock, "schemaVersion: 2\n") || strings.Contains(lock, "realizationHash:") {
 		t.Fatal("default realization did not keep a version 2 lock without a digest")

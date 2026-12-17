@@ -32,7 +32,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	result, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun)
+	result, err := setup.Initialize(ctx, invocation.ProjectDirectory, selection, invocation.DryRun)
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
@@ -495,6 +495,9 @@ func setupError(err error) error {
 }
 
 func initMessage(result setup.Result, dryRun bool) string {
+	if len(result.InstructionHosts) != 0 {
+		return instructionMigrationMessage(result, dryRun)
+	}
 	selection := strings.Join(result.Agents, ", ")
 	if result.TrackRealized {
 		if dryRun && result.Changed {
@@ -513,4 +516,23 @@ func initMessage(result setup.Result, dryRun bool) string {
 		return fmt.Sprintf("Selected %s with freshness %s in %s; run 'acr install SOURCE' to add a package.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	}
+}
+
+func instructionMigrationMessage(result setup.Result, dryRun bool) string {
+	action := "Copied project instructions into AGENTS.source.md."
+	if dryRun {
+		action = "Would copy project instructions into AGENTS.source.md. Rerun without --dry-run before following these steps."
+	}
+	hosts := strings.Join(result.InstructionHosts, " ")
+	stage := "git add -- agents.yaml AGENTS.source.md .agents/.gitignore"
+	lock := "If .agents/registry.lock is tracked, run: git rm --cached -- .agents/registry.lock\n"
+	if result.Freshness != string(freshness.PolicyInstall) {
+		stage += " .agents/registry.lock"
+		lock = ""
+	}
+	return fmt.Sprintf("%s\nIn the project directory, review the source and hosts, then run:\n"+
+		"  git rm --cached -- %s\n  rm -f -- %s\n  acr realize\n"+
+		"If a root ignore rule hides the files below, update it per docs/preservation.md#migrate-project-instructions-to-a-tracked-source and stage the edited ignore file.\n"+
+		"%s  %s\nReview the staged changes, then run:\n  git commit",
+		action, hosts, hosts, lock, stage)
 }

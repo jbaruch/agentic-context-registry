@@ -79,9 +79,20 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
 
 ## Migrate project instructions to a tracked source
 
-1. Copy the project-authored text from your instruction hosts into root
-   `AGENTS.source.md` in the order agents should read it. Omit ACR blocks and
-   Claude's forwarding import. Review the source before removing any host.
+1. Run `acr init` in a Git worktree with `track_realized` unset. It copies
+   project prose from one tracked root `AGENTS.md` or `CLAUDE.md` into a new
+   `AGENTS.source.md` when the prose is a prefix before any ledger-owned
+   ACR blocks. A tracked `CLAUDE.md` containing only `@AGENTS.md`, optionally
+   preceded by the `# Claude Code Instructions` heading, counts as a forwarding
+   wrapper. Init prints the remaining commands and leaves the hosts and index
+   untouched. Use `acr init --dry-run` to preview the migration.
+
+   For prose in both hosts, prose between or after managed blocks, invalid or
+   unowned markers, or an existing source alongside tracked project prose,
+   consolidate manually. Copy the project-authored text into root
+   `AGENTS.source.md` in the order agents should read it. Reconcile it with any
+   existing source, omit ACR blocks and Claude's forwarding import, and review
+   the source before removing any host.
 2. Untrack the hosts. For a project using both hosts, run
    `git rm --cached -- AGENTS.md CLAUDE.md`. Include only tracked hosts.
 3. Delete the reviewed working copies and run `acr realize`.
