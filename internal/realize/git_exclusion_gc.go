@@ -151,7 +151,7 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 				})
 			}
 			if matches(primary) {
-				continue // Older primary blocks may lack an owner record.
+				continue // Primary blocks use only the scoped markers.
 			}
 			// The pattern writer can replace invalid UTF-8 in a project
 			// path with U+FFFD. Such a path cannot prove owner absence.

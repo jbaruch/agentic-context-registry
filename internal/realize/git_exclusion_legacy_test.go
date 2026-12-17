@@ -170,7 +170,7 @@ func TestLegacyRetirementDefersUnreadablePeerMetadata(t *testing.T) {
 					t.Fatalf("Git must still be able to verify the peer: %v", err)
 				}
 				begin, end := ownedExcludeMarkers(layout.worktreeID, "")
-				before += string(begin) + "\n" + encodeWorktreeOwner(layout.worktreeID, "", layout.exclusionRepositoryID()) + "\n/generated.txt\n" + string(end) + "\n"
+				before += string(begin) + "\n/generated.txt\n" + string(end) + "\n"
 			}
 
 			writeFile(t, main, gitExcludePath, before)
@@ -255,6 +255,9 @@ func TestLegacyRetirementDropsStalePatterns(t *testing.T) {
 	if !strings.Contains(readFile(t, repo, gitExcludePath), "/obsolete.txt\n") || len(plan.TransactionNotes) == 0 {
 		t.Fatal("retired the legacy block using a peer block without its v2 owner")
 	}
+	if got := readFile(t, repo, gitExcludePath); strings.Contains(got, worktreeOwnerComment) {
+		t.Fatalf("primary wrote an owner record: %q", got)
+	}
 	plan = apply(peer)
 	if got := readFile(t, repo, gitExcludePath); strings.Contains(got, "/obsolete.txt\n") || strings.Count(got, "/generated.txt\n") != 2 {
 		t.Fatalf("expected only the two worktree blocks, got %q", got)
@@ -289,9 +292,8 @@ func TestRetainExclusionsWhenOwnedRewriteRemovesNegation(t *testing.T) {
 	staleBegin, staleEnd := ownedExcludeMarkers(linked.worktreeID, "")
 	stale := string(staleBegin) + "\n/stale.txt\n" + string(staleEnd) + "\n"
 	begin, end := ownedExcludeMarkers(primary.worktreeID, "")
-	owner := encodeWorktreeOwner(primary.worktreeID, "", primary.exclusionRepositoryID())
-	want := legacyGenerated + stale + string(begin) + "\n" + owner + "\n/generated.txt\n" + string(end) + "\n"
-	before := strings.Replace(want, owner+"\n", owner+"\n!/user-local.txt\n", 1)
+	want := legacyGenerated + stale + string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+	before := strings.Replace(want, string(begin)+"\n", string(begin)+"\n!/user-local.txt\n", 1)
 	writeFile(t, repo, gitExcludePath, before)
 
 	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)

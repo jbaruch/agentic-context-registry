@@ -84,9 +84,13 @@ func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExc
 		if err != nil || start < 0 {
 			return false, nil
 		}
-		_, body, _ := bytes.Cut(content[start:stop], []byte("\n"))
-		owner := encodeWorktreeOwner(layout.worktreeID, state.layout.prefix, layout.exclusionRepositoryID())
-		if !bytes.HasPrefix(body, []byte(owner+"\n")) {
+		if layout.linked {
+			_, body, _ := bytes.Cut(content[start:stop], []byte("\n"))
+			owner := encodeWorktreeOwner(layout.worktreeID, state.layout.prefix, layout.exclusionRepositoryID())
+			if !bytes.HasPrefix(body, []byte(owner+"\n")) {
+				return false, nil
+			}
+		} else if !slices.Contains(ownerlessExclusionScopes(exclusionBlockPatterns(content[start:stop])), state.layout.prefix) {
 			return false, nil
 		}
 		worktrees = append(worktrees, worktreeRegistration{worktree, layout})
