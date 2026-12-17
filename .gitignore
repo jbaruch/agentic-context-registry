@@ -9,6 +9,7 @@
 .env
 .env.*
 !.env.example
+/skills-lock.json
 
 # Editors and operating systems
 .DS_Store
