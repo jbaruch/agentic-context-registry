@@ -6,7 +6,7 @@ Right after cloning, and before starting an agent session, install the dependenc
 go run ./cmd/acr install
 ```
 
-If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` and the generated agent files are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup.
+If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` and the generated agent files, including `AGENTS.md` and `CLAUDE.md`, are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup. Edit project instructions in `AGENTS.source.md`.
 
 ## Author or audit an ACR plugin
 
