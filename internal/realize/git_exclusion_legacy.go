@@ -32,11 +32,12 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 			return content, separator, false, nil
 		}
 	}
-	if _, covered := state.ownedBlockCovers(content, state.layout.worktreeID, legacy); !covered {
+	begin, finish := ownedExcludeMarkers(state.layout.worktreeID, state.layout.prefix)
+	if own, _, err := gitExcludeBlock(content, begin, finish); err != nil || own < 0 {
 		return content, separator, false, nil
 	}
 
-	retirable, err := state.legacyCoverage(ctx, claim, content, start, legacy)
+	retirable, err := state.legacyRetirementReady(ctx, claim, content, start, legacy)
 	if !retirable || err != nil {
 		return content, separator, false, err
 	}
@@ -44,7 +45,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 	return after, next, true, nil
 }
 
-func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionClaim, content []byte, legacyStart int, patterns []string) (bool, error) {
+func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExclusionClaim, content []byte, legacyStart int, patterns []string) (bool, error) {
 	const action = "list worktrees for legacy Git exclusion cleanup"
 	list, err := RunInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -64,6 +65,10 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 	// An owned copy must still win over any negation that preceded the legacy
 	// copy. Positive patterns alone can be moved without changing precedence.
 	lastNegation := bytes.LastIndex(content[:legacyStart], []byte("\n!"))
+	if bytes.HasPrefix(content[:legacyStart], []byte("!")) && lastNegation < 0 {
+		lastNegation = 0
+	}
+	patternOrder := make(map[string]bool)
 	for record := range strings.SplitSeq(string(list), "\x00\x00") {
 		if record == "" {
 			continue
@@ -80,18 +85,24 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 		if err != nil || !layout.present() || layout.prefix != "" ||
 			layout.common != state.layout.common || layout.info != state.layout.info || seen[layout.worktreeID] {
 			// Inaccessible, missing, or unverified registrations cannot
-			// prove coverage. Keep the existing legacy-exclusion notice.
+			// prove ownership. Keep the existing legacy-exclusion notice.
 			return false, ctx.Err()
 		}
 		seen[layout.worktreeID] = true
 		if layout.linked {
 			linked[layout.private.Path] = true
 		}
-		start, covered := state.ownedBlockCovers(content, layout.worktreeID, patterns)
-		if !covered {
+		begin, end := ownedExcludeMarkers(layout.worktreeID, state.layout.prefix)
+		start, stop, err := gitExcludeBlock(content, begin, end)
+		if err != nil || start < 0 {
 			return false, nil
 		}
 		preservesOrder = preservesOrder || start > lastNegation
+		if lastNegation >= 0 {
+			for _, pattern := range exclusionBlockPatterns(content[start:stop]) {
+				patternOrder[pattern] = patternOrder[pattern] || start > lastNegation
+			}
+		}
 		worktrees = append(worktrees, worktreeRegistration{worktree, layout})
 	}
 	// Git silently omits registrations whose backlinks it cannot read.
@@ -110,6 +121,13 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 	}
 	if !seen[state.layout.worktreeID] || !preservesOrder || !registrationsMatch() {
 		return false, nil
+	}
+	// A stale pattern can disappear. A surviving copy must still outweigh
+	// any negation that the legacy copy outweighed.
+	for _, pattern := range patterns {
+		if wins, copied := patternOrder[pattern]; copied && !wins {
+			return false, nil
+		}
 	}
 	for _, worktree := range worktrees {
 		if err := inspectWorktreeJournals(ctx, worktree.path, worktree.layout); err != nil {
@@ -152,24 +170,6 @@ func legacyWorktreeLayout(ctx context.Context, worktree string) (gitLayout, erro
 	return discoverGitLayoutWithEnv(ctx, root, env)
 }
 
-func (state gitContext) ownedBlockCovers(content []byte, worktreeID string, patterns []string) (int, bool) {
-	begin, end := ownedExcludeMarkers(worktreeID, state.layout.prefix)
-	start, stop, err := gitExcludeBlock(content, begin, end)
-	if err != nil || start < 0 {
-		return 0, false
-	}
-	owned := make(map[string]bool)
-	for _, pattern := range exclusionBlockPatterns(content[start:stop]) {
-		owned[pattern] = true
-	}
-	for _, pattern := range patterns {
-		if !owned[pattern] {
-			return 0, false
-		}
-	}
-	return start, true
-}
-
 func exclusionBlockPatterns(block []byte) []string {
 	lines := strings.Split(strings.TrimSuffix(string(block), "\n"), "\n")
 	patterns := lines[1 : len(lines)-1]
@@ -189,7 +189,7 @@ func inspectWorktreeJournals(ctx context.Context, worktree string, layout gitLay
 		return err
 	}
 	// The walk skips verified Git metadata. Check that it can be opened
-	// before treating this worktree as covered.
+	// before trusting this worktree for retirement.
 	metadata, err := os.Open(layout.private.Path)
 	if err != nil {
 		return err

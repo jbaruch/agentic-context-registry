@@ -225,3 +225,33 @@ func TestLegacyWorktreeLayoutIgnoresRepositoryOverrides(t *testing.T) {
 		t.Fatalf("private directory = %s, %v", layout.private.Path, err)
 	}
 }
+
+func TestLegacyRetirementDropsStalePatterns(t *testing.T) {
+	repo := t.TempDir()
+	initGit(t, repo)
+	gcTestGit(t, repo, "-c", "user.name=ACR Test", "-c", "user.email=acr@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "seed")
+	peer := filepath.Join(t.TempDir(), "peer")
+	gcTestGit(t, repo, "worktree", "add", "-q", "--detach", peer)
+	writeFile(t, repo, gitExcludePath, excludeBegin+"\n/generated.txt\n/obsolete.txt\n"+excludeEnd+"\n")
+
+	apply := func(project string) Plan {
+		t.Helper()
+		intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+		plan, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	apply(peer)
+	if got := readFile(t, repo, gitExcludePath); !strings.Contains(got, "/obsolete.txt\n") {
+		t.Fatalf("legacy block retired before the primary worktree had an owned block: %q", got)
+	}
+	plan := apply(repo)
+	if got := readFile(t, repo, gitExcludePath); strings.Contains(got, "/obsolete.txt\n") || strings.Count(got, "/generated.txt\n") != 2 {
+		t.Fatalf("expected only the two worktree blocks, got %q", got)
+	}
+	if len(plan.TransactionNotes) != 0 {
+		t.Fatalf("unexpected retirement notes: %v", plan.TransactionNotes)
+	}
+}

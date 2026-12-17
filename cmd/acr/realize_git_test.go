@@ -277,21 +277,20 @@ func TestBuiltRealizeUsesEnclosingGitWorktree(t *testing.T) {
 	if !strings.HasPrefix(readProjectText(t, worktree, gitExcludePath), "*.local\n") {
 		t.Fatal("realize changed the existing user pattern")
 	}
-	const legacy = "# BEGIN ACR PROJECT OUTPUTS [consumer%20%5Bdev%5D%2F]\n/legacy.md\n# END ACR PROJECT OUTPUTS [consumer%20%5Bdev%5D%2F]\n"
-	exclude := readProjectText(t, worktree, gitExcludePath) + legacy
-	writeProjectText(t, worktree, gitExcludePath, exclude)
-	for _, flags := range [][]string{{"--dry-run"}, nil} {
-		run := project.runBinary(binary, 0, append([]string{"realize"}, flags...)...)
-		if !strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") {
-			t.Fatal("realize did not diagnose the ownerless legacy block")
-		}
-		if got := readProjectText(t, worktree, gitExcludePath); got != exclude {
-			t.Fatal("realize changed the ownerless legacy block")
-		}
+	const legacy = "# BEGIN ACR PROJECT OUTPUTS [consumer%20%5Bdev%5D%2F]\n/consumer\\ \\[dev\\]/legacy.md\n# END ACR PROJECT OUTPUTS [consumer%20%5Bdev%5D%2F]\n"
+	owned := readProjectText(t, worktree, gitExcludePath)
+	writeProjectText(t, worktree, gitExcludePath, owned+legacy)
+	project.runBinary(binary, 0, "realize", "--dry-run")
+	if got := readProjectText(t, worktree, gitExcludePath); got != owned+legacy {
+		t.Fatalf("dry run changed the legacy block: %q", got)
+	}
+	run := project.runBinary(binary, 0, "realize")
+	if got := readProjectText(t, worktree, gitExcludePath); got != owned || strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") {
+		t.Fatalf("realize should retire only the stale nested legacy block: %q\n%s", got, run.output())
 	}
 }
 
-func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
+func TestBuiltRealizeRetiresLegacyGitExclusions(t *testing.T) {
 	binary := journeyBuiltBinary(t)
 	main := newGitJourneyProject(t)
 	runDocsGit(t, main.root, "-c", "user.name=Example", "-c", "user.email=example@example.org", "commit", "--allow-empty", "-qm", "Seed")
@@ -333,9 +332,11 @@ func TestBuiltRealizeRetiresCoveredLegacyGitExclusions(t *testing.T) {
 	// Add a second legacy pattern that none of the three owned blocks covers.
 	partial := strings.Replace(legacy, "# END", "/uncovered.md\r\n# END", 1)
 	writeExclude(strings.Replace(readExclude(), legacy, partial, 1))
-	second.runBinary(binary, 0, "realize")
-	assertRetained()
-	owned := strings.TrimPrefix(readExclude(), prefix+partial)
+	run := second.runBinary(binary, 0, "realize")
+	if got := readExclude(); strings.Contains(got, "# BEGIN ACR GENERATED OUTPUTS") || strings.Contains(run.output(), "ambiguous_legacy_git_exclusion") {
+		t.Fatalf("realize should retire the block despite its stale pattern: %q\n%s", got, run.output())
+	}
+	owned := strings.TrimPrefix(readExclude(), prefix)
 	writeExclude(prefix + owned + "!/" + generated + "\n" + legacy + suffix)
 	assertRetained() // Removing a later positive pattern would expose the negation.
 	runDocsGit(t, main.root, "check-ignore", "-q", "--", generated)

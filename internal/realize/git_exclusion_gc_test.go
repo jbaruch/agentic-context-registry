@@ -363,3 +363,53 @@ func gcTestDecodeOwner(t *testing.T, line string) []byte {
 	}
 	return record
 }
+
+func TestCollectOwnerlessWorktreeExclusions(t *testing.T) {
+	for _, scenario := range []string{"removed worktree", "possible nested project"} {
+		t.Run(scenario, func(t *testing.T) {
+			repo := t.TempDir()
+			initGit(t, repo)
+			gcTestGit(t, repo, "-c", "user.name=ACR Test", "-c", "user.email=acr@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "seed")
+			peer := filepath.Join(t.TempDir(), "peer")
+			gcTestGit(t, repo, "worktree", "add", "-q", "--detach", peer)
+			layout, err := legacyWorktreeLayout(t.Context(), peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A nested scope can still own the block even if its directory
+			// is temporarily absent from the registered checkout.
+			const prefix = "consumer space/nested/"
+			begin, end := ownedExcludeMarkers(layout.worktreeID, prefix)
+			const original = "keep-*.local\n"
+			before := original + string(begin) + "\n" + gitExcludePattern(prefix+"stale.md") + "\n" + string(end) + "\n"
+			writeFile(t, repo, gitExcludePath, before)
+			if scenario == "removed worktree" {
+				gcTestGit(t, repo, "worktree", "remove", peer)
+			}
+
+			plan, err := NewEngine().Run(repo, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := readFile(t, repo, gitExcludePath)
+			if scenario == "removed worktree" {
+				if after != original || len(plan.TransactionNotes) != 0 {
+					t.Fatalf("expected ownerless block collected, got %q and notes %v", after, plan.TransactionNotes)
+				}
+				return
+			}
+			if after != before {
+				t.Fatalf("changed the block that a nested project could own: %q", after)
+			}
+			exclude := filepath.Join(layout.info.Path, gitExcludeName)
+			for _, note := range plan.TransactionNotes {
+				if note.Code == "ambiguous_legacy_git_exclusion" && strings.Contains(note.Message, exclude) &&
+					strings.Contains(note.Message, string(begin)) && strings.Contains(note.Message, string(end)) &&
+					strings.Contains(note.Message, "delete") {
+					return
+				}
+			}
+			t.Fatalf("missing hand-delete diagnostic for %s: %v", exclude, plan.TransactionNotes)
+		})
+	}
+}

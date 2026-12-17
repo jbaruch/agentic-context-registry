@@ -77,7 +77,7 @@ func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, t
 		}
 	}
 	if err == nil && retirement != nil && retirement.root != nil && !retirement.hasJournal {
-		after, next = state.collectWorktreeExclusions(retirement, after, next)
+		after, next, notes = state.collectWorktreeExclusions(retirement, after, next, notes)
 	}
 	if note != nil {
 		notes = append(notes, *note)

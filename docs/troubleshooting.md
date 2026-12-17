@@ -188,7 +188,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | Code | Meaning |
 | --- | --- |
 | `ambiguous` | Finalization retained Tessl evidence whose ownership or normalized meaning is ambiguous. |
-| `ambiguous_legacy_git_exclusion` | ACR still has a legacy Git exclusion block whose worktree owner is unknown. [Re-realize affected projects in all worktrees and recover pending journals](realization.md#git-behavior). Apply mode retires the block automatically when coverage and pattern order can be verified. |
+| `ambiguous_legacy_git_exclusion` | ACR retained a [legacy Git exclusion block](realization.md#git-behavior). Recover pending journals before manual cleanup. With no ACR command running, delete the lines from the opening marker through the closing marker in the file named by the diagnostic. |
 | `unsupported_git_exclusion_receipt_version` | ACR kept the separator receipt and any unproven separator. [Use a reader for the recorded version or drain draft state before upgrading](realization.md#shared-git-exclusion-records). |
 | `dependency_hold_resumable` | A stable release newer than the rollback barrier exists; only `acr resume SOURCE` advances it. |
 | `development_build` | A project command ran with the non-release version named in the notice. Use a [stable release](install.md) when project changes need to work with a released version of ACR. See [Development build notice](cli.md#development-build-notice). |
