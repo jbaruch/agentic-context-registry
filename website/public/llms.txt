@@ -2,7 +2,7 @@
 
 > ACR installs and updates packages of instructions for AI coding agents.
 
-### Install for agents
+## Install for agents
 
 Choose one installation method.
 
@@ -12,7 +12,7 @@ Choose one installation method.
 
 Read the bundled skill first with `acr skill show`. Run `acr skill setup` for your user account or `acr skill setup --project` in a repository.
 
-### Commands
+## Commands
 
 - `acr init` — Initialize project agent configuration
 - `acr install` — Install a package or reconcile declared dependencies
