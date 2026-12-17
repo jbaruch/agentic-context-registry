@@ -220,6 +220,8 @@ How it is tested:
 
 Use Go 1.27 or newer. Follow the [development workflow and local
 gates](CONTRIBUTING.md#development-workflow) before opening a pull request.
+Edit this repository’s project instructions in `AGENTS.source.md`. ACR generates
+`AGENTS.md` and `CLAUDE.md` in each checkout.
 
 ## Contributor skills
 
