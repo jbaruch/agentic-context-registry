@@ -270,3 +270,43 @@ func TestLegacyRetirementDropsStalePatterns(t *testing.T) {
 		t.Fatal("retired the legacy block in an exclude file with a negation")
 	}
 }
+
+func TestRetainExclusionsWhenOwnedRewriteRemovesNegation(t *testing.T) {
+	repo := t.TempDir()
+	initGit(t, repo)
+	gcTestGit(t, repo, "-c", "user.name=ACR Test", "-c", "user.email=acr@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "seed")
+	peer := filepath.Join(t.TempDir(), "peer")
+	gcTestGit(t, repo, "worktree", "add", "-q", "--detach", peer)
+	linked, err := legacyWorktreeLayout(t.Context(), peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcTestGit(t, repo, "worktree", "remove", peer)
+	primary, err := legacyWorktreeLayout(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleBegin, staleEnd := ownedExcludeMarkers(linked.worktreeID, "")
+	stale := string(staleBegin) + "\n/stale.txt\n" + string(staleEnd) + "\n"
+	begin, end := ownedExcludeMarkers(primary.worktreeID, "")
+	owner := encodeWorktreeOwner(primary.worktreeID, "", primary.exclusionRepositoryID())
+	want := legacyGenerated + stale + string(begin) + "\n" + owner + "\n/generated.txt\n" + string(end) + "\n"
+	before := strings.Replace(want, owner+"\n", owner+"\n!/user-local.txt\n", 1)
+	writeFile(t, repo, gitExcludePath, before)
+
+	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+	plan, err := NewEngine().Run(repo, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, repo, gitExcludePath); got != want {
+		t.Errorf("expected both stale blocks retained and the primary block rewritten, got %q", got)
+	}
+	for _, marker := range []string{excludeBegin, string(staleBegin)} {
+		if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
+			return note.Code == "ambiguous_legacy_git_exclusion" && strings.Contains(note.Message, "'"+marker+"'")
+		}) {
+			t.Errorf("missing retention warning for %s: %v", marker, plan.TransactionNotes)
+		}
+	}
+}

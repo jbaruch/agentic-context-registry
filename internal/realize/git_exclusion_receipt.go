@@ -67,8 +67,11 @@ func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, t
 	if receipt != nil {
 		separator = provenGitSeparator(receipt.content, before.content, before.hash, before.generation)
 	}
+	hasNegation := hasExcludeNegation(before.content)
 	after, next, note, err := state.rewriteExclude(before.content, targets, separator)
-	if err == nil && retireLegacy && note != nil && retirement != nil && retirement.root != nil &&
+	// Removing the first block can also expose a BOM followed by a negation.
+	hasNegation = hasNegation || hasExcludeNegation(after)
+	if err == nil && retireLegacy && note != nil && !hasNegation && retirement != nil && retirement.root != nil &&
 		(!retirement.probeOnly || bytes.Equal(before.content, after)) {
 		var retired bool
 		after, next, retired, err = state.retireLegacyExclude(ctx, retirement, after, next)
@@ -77,7 +80,7 @@ func (state gitContext) planExcludeRewrite(ctx context.Context, root *os.Root, t
 		}
 	}
 	if err == nil && retirement != nil && retirement.root != nil && !retirement.hasJournal {
-		after, next, notes = state.collectWorktreeExclusions(retirement, after, next, notes)
+		after, next, notes = state.collectWorktreeExclusions(retirement, after, next, notes, hasNegation)
 	}
 	if note != nil {
 		notes = append(notes, *note)

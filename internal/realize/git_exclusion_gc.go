@@ -105,9 +105,9 @@ func hasExcludeNegation(content []byte) bool {
 	return bytes.HasPrefix(content, []byte("!")) || bytes.Contains(content, []byte("\n!"))
 }
 
-func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int, notes []TransactionNote) ([]byte, int, []TransactionNote) {
+func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int, notes []TransactionNote, hasNegation bool) ([]byte, int, []TransactionNote) {
 	allowed := state.layout.exclusionCollectionAllowed()
-	ownerlessAllowed := allowed && state.layout.localExclusionDirectory() && !hasExcludeNegation(content)
+	ownerlessAllowed := allowed && state.layout.localExclusionDirectory() && !hasNegation
 	type removal struct {
 		start, end   int
 		registration string

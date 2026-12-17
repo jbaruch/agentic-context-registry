@@ -21,7 +21,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 	}
 	// Git strips a UTF-8 BOM only at the start of an exclude file.
 	// Exposing one by removing the first block can change a user rule.
-	if hasExcludeNegation(content) || !state.layout.localExclusionDirectory() || start == 0 && bytes.HasPrefix(content[end:], []byte("\xef\xbb\xbf")) {
+	if !state.layout.localExclusionDirectory() || start == 0 && bytes.HasPrefix(content[end:], []byte("\xef\xbb\xbf")) {
 		return content, separator, false, nil
 	}
 	legacy := exclusionBlockPatterns(content[start:end])
