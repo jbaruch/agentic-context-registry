@@ -504,6 +504,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, incompatible
 	}
 	snapshot := adapter.SnapshotFromRoot(root)
+	var instructions []byte
+	if !tracked {
+		instructions, err = loadProjectInstructions(ctx, root, agentIDs)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	var intents []realize.Intent
 	var notices []adapter.Notice
 	grokHookLayout, copilotHookLayout := false, false
@@ -511,12 +518,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		planVendors = func() (realize.VendorTreeChanges, error) { return removal.vendor.JournalCleanup(root) }
 	}
 	if incompatible != nil {
-		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source)
+		sourceMode := len(instructions) != 0
+		scoped, carried, appliedCarried = scopeUninstallRecovery(scoped, carried, applied, appliedCarried, removal.source, sourceMode)
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
 		}
-		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source)
+		intents, notices, err = planUninstallRecovery(ctx, snapshot, comparison, removal.source, sourceMode)
 		notices = append(notices, adapter.Notice{
 			Code:    "uninstall_retained_incompatible",
 			Message: fmt.Sprintf("uninstall skipped rendering surviving packages and retained their existing ownership: %v", incompatible),
@@ -571,7 +579,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if coordinatorErr != nil {
 			return Result{}, coordinatorErr
 		}
-		coordinator.SeeAgents(projectAgents)
+		coordinator.SeeAgents(projectAgents, state.Project.Agents)
+		coordinator.ProjectInstructions = instructions
 		comparison, _, comparisonErr := realize.RootComparisonLedger(root, scoped, applied)
 		if comparisonErr != nil {
 			return Result{}, comparisonErr
@@ -603,6 +612,20 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 		return Result{}, err
+	}
+	if len(instructions) > 0 {
+		for _, ledger := range []realize.Ledger{committed, applied} {
+			for _, target := range ledger.Targets {
+				if err := realize.ValidateProjectInstructionTarget(root, target.Path); err != nil {
+					return Result{}, err
+				}
+			}
+		}
+		for _, intent := range intents {
+			if err := realize.ValidateProjectInstructionTarget(root, intent.Path); err != nil {
+				return Result{}, err
+			}
+		}
 	}
 	if slices.Contains(projectAgents, "copilot") {
 		if err := refuseRetainedCopilotRules(snapshot, intents, carried); err != nil {
@@ -985,6 +1008,26 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
 	}
 	return nil
+}
+
+func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string) ([]byte, error) {
+	source, err := adapter.ProjectInstructionSource(ctx, root)
+	if err != nil || len(source) == 0 {
+		return nil, err
+	}
+	paths := []string{"AGENTS.md"}
+	if slices.Contains(agents, "claude-code") {
+		paths = append(paths, "CLAUDE.md")
+	}
+	indexed, err := realize.RootTrackedPaths(ctx, root, paths)
+	if err != nil {
+		return nil, err
+	}
+	paths = slices.DeleteFunc(paths, func(p string) bool { return !indexed[p] })
+	if len(paths) > 0 {
+		return nil, fmt.Errorf("source-mode hosts are tracked; preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " "))
+	}
+	return source, nil
 }
 
 // Refuse relocated rule blocks when the chosen host's former producer is

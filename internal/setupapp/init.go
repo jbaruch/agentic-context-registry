@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -84,7 +85,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 	if err != nil {
 		return nil, err
 	}
-	layout := projectLayout(invocation.ProjectDirectory, stored.SharedSkills)
+	layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
 	preselected, withheld := stored.Agents, []setup.Withheld(nil)
 	if !configured {
 		preselected, withheld = setup.CompatibleDefaults(project, installed, layout)
@@ -164,7 +165,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 		if err != nil {
 			return invocation, err
 		}
-		layout := projectLayout(invocation.ProjectDirectory, stored.SharedSkills)
+		layout := projectLayout(ctx, invocation.ProjectDirectory, stored.SharedSkills, stored.Track || invocation.Track)
 		if conflicts := layout.Conflicts(detected); len(conflicts) != 0 {
 			example := ""
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
@@ -187,14 +188,22 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // whose instruction files realization cannot plan shows no conflict here;
 // realization reports that failure itself, and setup must still be able to
 // select agents for it.
-func projectLayout(projectDirectory string, sharedSkills bool) setup.Layout {
+func projectLayout(ctx context.Context, projectDirectory string, sharedSkills, track bool) setup.Layout {
 	return setup.Layout{SharedSkills: sharedSkills, RuleHosts: func(agents []string) []adapter.SelectionConflict {
-		snapshot, err := adapter.NewRootSnapshot(projectDirectory)
+		root, err := os.OpenRoot(projectDirectory)
 		if err != nil {
 			return nil
 		}
-		conflicts, err := adapter.RuleHostConflicts(snapshot, agents, preserve.NewCompiler())
-		if err = errors.Join(err, snapshot.Close()); err != nil {
+		defer root.Close()
+		var source []byte
+		if !track {
+			source, err = adapter.ProjectInstructionSource(ctx, root)
+			if err != nil {
+				return nil
+			}
+		}
+		conflicts, err := adapter.RuleHostConflicts(adapter.SnapshotFromRoot(root), agents, preserve.NewCompiler(), source)
+		if err != nil {
 			return nil
 		}
 		return conflicts
@@ -326,7 +335,7 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 	// The stored selection is kept whole: the suggested command repeats every
 	// stored agent, because --agent replaces the selection and must not drop
 	// one. Compatible judges only the additions.
-	layout := projectLayout(projectDirectory, stored.SharedSkills)
+	layout := projectLayout(context.Background(), projectDirectory, stored.SharedSkills, stored.Track)
 	compatible, withheld := setup.Compatible(stored.Agents, omitted, layout)
 	var missing []string
 	for _, agent := range omitted {

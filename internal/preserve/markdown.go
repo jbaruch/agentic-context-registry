@@ -14,9 +14,16 @@ import (
 
 func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedCompilation, error) {
 	target := request.Target
+	var projectBlock *adapter.MarkdownInsertion
+	for i := range request.Desired {
+		if request.Desired[i].IsProjectHost() {
+			projectBlock = &request.Desired[i]
+			break
+		}
+	}
 	// An absent generated-only file has no bytes to preserve. The planner
 	// still has the ledger and will create the target from current insertions.
-	if target.Observed == nil && target.Previous != nil && target.Previous.Ownership == realize.OwnershipGenerated &&
+	if target.Observed == nil && target.Previous != nil && (target.Previous.Ownership == realize.OwnershipGenerated || projectBlock != nil) &&
 		len(request.Desired) > 0 && len(target.Retained) == 0 {
 		target.Previous = nil
 	}
@@ -51,6 +58,9 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 		return adapter.SharedCompilation{}, err
 	}
 	fragments := markdownUnmanagedFragments(content, blocks)
+	if projectBlock != nil && (nonEmptyFragments(fragments) || target.Observed != nil && target.Previous != nil && target.Previous.Ownership == realize.OwnershipShared) {
+		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, "move project edits into AGENTS.source.md, remove the reviewed working copy and run acr realize")
+	}
 	ownership, promoted, err := classifyTarget(target, fragments)
 	if err != nil {
 		return adapter.SharedCompilation{}, err
@@ -68,13 +78,25 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	var candidate bytes.Buffer
 	managed := make([]adapter.ManagedResult, 0, len(desired))
 	used := make(map[string]bool, len(desired))
+	if projectBlock != nil {
+		raw, err := renderMarkdownBlock(*projectBlock, "none", firstEOL(content))
+		if err != nil {
+			return adapter.SharedCompilation{}, err
+		}
+		if _, err := parseMarkdownBlocks(target.Path, raw); err != nil {
+			return adapter.SharedCompilation{}, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("edit marker-like lines in AGENTS.source.md: %v", err))
+		}
+		candidate.Write(raw)
+		managed = append(managed, managedMarkdownResult(*projectBlock, raw))
+		used[projectBlock.BlockID] = true
+	}
 	cursor := 0
 	for _, block := range blocks {
 		candidate.Write(content[cursor:block.start])
 		insertion, keep := desired[block.id]
 		if kept[block.id] {
 			candidate.Write(content[block.start:block.end])
-		} else if keep {
+		} else if keep && !used[block.id] {
 			raw, renderErr := renderMarkdownBlock(insertion, block.prefix, block.eol)
 			if renderErr != nil {
 				return adapter.SharedCompilation{}, renderErr

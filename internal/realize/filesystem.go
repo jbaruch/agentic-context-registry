@@ -115,7 +115,16 @@ func ValidateTargetLocation(root *os.Root, filename string) error {
 	if err := ValidateParentDirectories(root, filename); err != nil {
 		return err
 	}
-	for _, reserved := range []string{"agents.yaml", ".git", ".agents"} {
+	return validateReservedLocations(root, filename, "agents.yaml", ".git", ".agents")
+}
+
+// ValidateProjectInstructionTarget protects the active source and its aliases.
+func ValidateProjectInstructionTarget(root *os.Root, filename string) error {
+	return validateReservedLocations(root, filename, ProjectInstructionsPath)
+}
+
+func validateReservedLocations(root *os.Root, filename string, reservedPaths ...string) error {
+	for _, reserved := range reservedPaths {
 		state, err := root.Lstat(reserved)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

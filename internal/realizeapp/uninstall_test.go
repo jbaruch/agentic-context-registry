@@ -382,6 +382,71 @@ func TestUninstallIncompatibleLockedPackagesEitherOrder(t *testing.T) {
 	}
 }
 
+func TestUninstallRecoveryKeepsProjectInstructionsForMatchingSource(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("incompatible-survivor cleanup is Unix-only")
+	}
+	const departingSource = "github:jbaruch/agentic-context-registry"
+	const instructions = "# Project instructions\n"
+	project, loader, application := uninstallFixture(t, []string{"codex", "claude-code"}, departingSource, secondSource)
+	gitFixtureCommand(t, project, "init", "-q")
+	sourcePath := filepath.Join(project, "AGENTS.source.md")
+	writeFixture(t, sourcePath, []byte(instructions), 0o644)
+	realizeProject(t, application, project)
+	claudePath := filepath.Join(project, "CLAUDE.md")
+	claudeBefore := readFile(t, claudePath)
+	if !bytes.Contains(claudeBefore, []byte("@AGENTS.md")) {
+		t.Fatalf("fixture CLAUDE.md missing project import: %s", claudeBefore)
+	}
+	setOtherUnixOS(loader, secondSource)
+
+	result, err := application.service.Uninstall(t.Context(), project, departingSource, false)
+	if err != nil || !result.Changed || !hasRecoveryNotice(result) {
+		t.Fatalf("uninstall = %+v, %v, want incompatible survivor recovery", result, err)
+	}
+	if got := string(readFile(t, filepath.Join(project, "AGENTS.md"))); !strings.Contains(got, instructions) ||
+		strings.Contains(got, "Guidance from "+departingSource) || !strings.Contains(got, "Guidance from "+secondSource) {
+		t.Errorf("AGENTS.md should retain project and survivor guidance only: %s", got)
+	}
+	if got, err := os.ReadFile(claudePath); err != nil || !bytes.Equal(got, claudeBefore) {
+		t.Errorf("CLAUDE.md project import changed: %q, %v", got, err)
+	}
+	if got := string(readFile(t, sourcePath)); got != instructions {
+		t.Errorf("AGENTS.source.md changed: %q", got)
+	}
+}
+
+func TestUninstallRecoveryRemovesDeletedProjectInstructions(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("incompatible-survivor cleanup is Unix-only")
+	}
+	const departingSource = "github:jbaruch/agentic-context-registry"
+	const instructions = "# Project instructions\n"
+	project, loader, application := uninstallFixture(t, []string{"codex", "claude-code"}, departingSource, secondSource)
+	gitFixtureCommand(t, project, "init", "-q")
+	sourcePath := filepath.Join(project, "AGENTS.source.md")
+	writeFixture(t, sourcePath, []byte(instructions), 0o644)
+	realizeProject(t, application, project)
+	if err := os.Remove(sourcePath); err != nil {
+		t.Fatal(err)
+	}
+	setOtherUnixOS(loader, secondSource)
+
+	result, err := application.service.Uninstall(t.Context(), project, departingSource, false)
+	if err != nil || !result.Changed || !hasRecoveryNotice(result) {
+		t.Fatalf("uninstall = %+v, %v, want incompatible survivor recovery", result, err)
+	}
+	if got := string(readFile(t, filepath.Join(project, "AGENTS.md"))); strings.Contains(got, instructions) ||
+		strings.Contains(got, "Guidance from "+departingSource) || !strings.Contains(got, "Guidance from "+secondSource) {
+		t.Errorf("AGENTS.md should retain only survivor guidance: %s", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(project, "CLAUDE.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("CLAUDE.md should be removed: %q, %v", got, err)
+	}
+}
+
 func TestUninstallWithIncompatibleSurvivorKeepsRealizedOwnership(t *testing.T) {
 	t.Parallel()
 	const thirdSource = "github:example/third"

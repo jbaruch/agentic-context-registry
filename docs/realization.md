@@ -306,6 +306,10 @@ Recovery resolves the same `info/exclude` file when the project is opened throug
 
 Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. ACR disables `core.fsmonitor` during inspection. If inspection times out, check for blocked reads of Git metadata or ignore files before retrying.
 
+In a Git worktree, a nonempty regular root `AGENTS.source.md` opts into generated Markdown
+hosts when `track_realized` is unset. The worktree exclusion covers these
+hosts even with zero packages. See [manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source).
+
 ## Safe removal
 
 An omitted or explicitly removed generated-only target is deleted only when its current hash and mode match the ledger and Git does not track it. Explicit uninstall or retirement of an output surface retains tracked generated-only bytes and releases ledger ownership. The same ownership release applies to unchanged tracked standalone scripts dropped by a still-installed package; modified dropped scripts remain conflicts. When a still-desired dependency drops any other generated-only whole file on an enabled surface, including Cursor rules and native or shared skills, realization instead refuses a tracked file before any ledger write, naming the path and recorded `managedHash` with guidance to review the file, remove it from Git and the working tree, and retry. This preserves ownership evidence until the file is removed. An already-missing indexed file does not block realization. Changed generated output normally conflicts; a compiler-rendered removal may retain newly added unmanaged bytes when it is bound to the exact observed hash, confirms intact managed regions, and provides a nonempty preservation proof. The same transaction removes its local Git exclusion.

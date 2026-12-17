@@ -157,6 +157,11 @@ When the selection omits Claude Code, ACR writes Copilot package hooks to `.gith
 
 When Claude Code is selected, Copilot reuses the package hooks in `.claude/settings.json`. Live verification with Copilot CLI 1.0.125 ran an imported `SessionStart` hook from the trusted Git worktree root with both `CLAUDE_PROJECT_DIR` and `COPILOT_PROJECT_DIR` set to that root. Copilot uses Claude field names for Claude-named events. ACR leaves the Copilot hook file unwritten and retires any previous ACR-owned Copilot handlers on a full realization. A subset that keeps mismatched hook ownership can require both adapters. Copilot custom agents, plugins, prompts, and `.github/instructions` scoping remain outside this adapter.
 
+With a project instruction source, Codex, Copilot, Grok and Antigravity
+receive project instructions before package blocks in root `AGENTS.md`.
+Claude Code receives a root `CLAUDE.md` importing that host. Cursor reads
+`AGENTS.md` natively and retains its per-package `.mdc` rules.
+
 ## Contract
 
 `Descriptor{ID, Version, Boundary}` identifies an adapter implementation. `Boundary` is the exact API and semantic contract version (`CurrentBoundaryVersion`); a signature or semantic compatibility break to this package increments it, while an adapter's own output changes bump `Version` instead. `Register` validates every adapter before it can be coordinated: a unique, lowercase kebab-case ID; a valid semantic `Version`; sorted, duplicate-free `SupportedArtifacts()`/`SupportedEvents()`; and `Boundary == CurrentBoundaryVersion`, or an actionable `*BoundaryVersionError`.

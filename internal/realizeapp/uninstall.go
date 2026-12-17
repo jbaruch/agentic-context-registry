@@ -271,16 +271,20 @@ type uninstallRecovery struct {
 	cleanup realize.DirectoryCleanup
 }
 
-func removedEntry(entry realize.Entry, source string) bool {
+func removedEntry(entry realize.Entry, source string, sourceMode bool) bool {
+	projectBlock := sourceMode && entry.Source == adapter.ProjectBlockSource &&
+		entry.SourcePath == realize.ProjectInstructionsPath && entry.ArtifactKind == realize.ArtifactManagedBlock &&
+		(entry.ArtifactID == "project-instructions" || entry.ArtifactID == "project-instructions-import")
 	return entry.Source == source &&
+		!projectBlock &&
 		!(entry.Source == freshness.Source && entry.ArtifactID == freshness.ArtifactID && entry.SourcePath == freshness.SourcePath)
 }
 
-func scopeUninstallRecovery(scoped, carried, applied, appliedCarried realize.Ledger, source string) (realize.Ledger, realize.Ledger, realize.Ledger) {
+func scopeUninstallRecovery(scoped, carried, applied, appliedCarried realize.Ledger, source string, sourceMode bool) (realize.Ledger, realize.Ledger, realize.Ledger) {
 	affected := realize.Ledger{SchemaVersion: scoped.SchemaVersion}
 	keep := make(map[string]bool, len(scoped.Targets))
 	for _, target := range scoped.Targets {
-		if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source) }) {
+		if slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return removedEntry(entry, source, sourceMode) }) {
 			affected.Targets = append(affected.Targets, target)
 		} else {
 			keep[target.Path] = true
@@ -295,7 +299,7 @@ func scopeUninstallRecovery(scoped, carried, applied, appliedCarried realize.Led
 	return affected, carried, appliedCarried
 }
 
-func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affected realize.Ledger, source string) ([]realize.Intent, []adapter.Notice, error) {
+func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affected realize.Ledger, source string, sourceMode bool) ([]realize.Intent, []adapter.Notice, error) {
 	compiler := preserve.NewCompiler()
 	var roots []string
 	for _, target := range affected.Targets {
@@ -304,7 +308,7 @@ func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affec
 		}
 	}
 	if len(roots) != 0 {
-		graph, err := compiler.DiscoverIncludeGraph(snapshot, roots)
+		graph, err := compiler.DiscoverIncludeGraph(snapshot, roots, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -318,7 +322,7 @@ func planUninstallRecovery(ctx context.Context, snapshot adapter.Snapshot, affec
 	for _, target := range affected.Targets {
 		var retained []realize.Entry
 		for _, entry := range target.Entries {
-			if !removedEntry(entry, source) {
+			if !removedEntry(entry, source, sourceMode) {
 				retained = append(retained, entry)
 			}
 		}

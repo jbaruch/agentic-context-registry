@@ -440,6 +440,8 @@ func validateEntry(entry Entry) error {
 	return nil
 }
 
+const ProjectInstructionsPath = "AGENTS.source.md"
+
 // ValidateTargetPath checks that target is a normalized, project-relative
 // path outside every reserved project-state location (agents.yaml,
 // .agents/**, .git/**). It is exported so callers upstream of the engine —

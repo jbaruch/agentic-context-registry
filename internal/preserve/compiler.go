@@ -27,8 +27,8 @@ func NewCompiler() *Compiler {
 }
 
 // DiscoverIncludeGraph implements adapter.IncludeGraphProvider.
-func (*Compiler) DiscoverIncludeGraph(project adapter.Snapshot, selectedRoots []string) (adapter.InstructionIncludeGraph, error) {
-	return DiscoverSelectedIncludeGraph(project, selectedRoots)
+func (*Compiler) DiscoverIncludeGraph(project adapter.Snapshot, selectedRoots []string, candidates map[string][]byte) (adapter.InstructionIncludeGraph, error) {
+	return discoverSelectedIncludeGraph(project, selectedRoots, candidates)
 }
 
 // CompileMarkdown implements adapter.SharedCompiler.

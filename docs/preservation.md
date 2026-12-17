@@ -76,3 +76,25 @@ Dry-run reports `promote`, `demote`, `remove`, and Git-exclusion changes without
 ## Tests
 
 Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown updates, JSON/TOML structural updates and removals, promotion, sticky sharing, explicit demotion, hostile force, and hash-based array lookup. Text-only goldens live under `internal/preserve/testdata` and run through `adaptertest.RunGolden`; `-update` rewrites only each case's `want/` directory.
+
+## Migrate project instructions to a tracked source
+
+1. Copy the project-authored text from your instruction hosts into root
+   `AGENTS.source.md` in the order agents should read it. Omit ACR blocks and
+   Claude's forwarding import. Review the source before removing any host.
+2. Untrack the hosts. For a project using both hosts, run
+   `git rm --cached -- AGENTS.md CLAUDE.md`. Include only tracked hosts.
+3. Delete the reviewed working copies and run `acr realize`.
+4. Inspect the generated hosts. If the root ignore file excludes the whole
+   `.agents/` directory, replace that rule with `/.agents/*`. After any rule
+   ignoring `.agents/*`, add `!/.agents/.gitignore`. Add `!/.agents/registry.lock` there too
+   for `freshness: outdated` or `none`. Stage the edited ignore file.
+5. Run `git add -- agents.yaml AGENTS.source.md .agents/.gitignore`. For
+   `freshness: outdated` or `none`, stage the rebuilt ledger with
+   `git add -- .agents/registry.lock`. For `freshness: install`, untrack
+   any previously committed lock with `git rm --cached -- .agents/registry.lock`.
+   Review the staged changes and run `git commit`. See the
+   [lockfile policy](dependencies.md#committing-the-lockfile).
+
+Make subsequent project edits in `AGENTS.source.md`. Realization refuses a
+tracked destination or extra prose in a generated host.

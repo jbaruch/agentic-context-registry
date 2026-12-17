@@ -33,11 +33,15 @@ type Output struct {
 // never supplies or reconstructs the host document; compileOutputs derives
 // the merged content and preservation proof from a registered SharedCompiler.
 type MarkdownInsertion struct {
-	Owner     OwnerRef
-	BlockID   string
-	Body      []byte
-	AdapterID string // compileOutputs stamps the registered descriptor; adapters leave this empty
+	projectHost bool // Coordinator-owned source or forwarding block.
+	Owner       OwnerRef
+	BlockID     string
+	Body        []byte
+	AdapterID   string // compileOutputs stamps the registered descriptor; adapters leave this empty
 }
+
+// IsProjectHost reports whether the coordinator inserted this block for a generated host.
+func (insertion MarkdownInsertion) IsProjectHost() bool { return insertion.projectHost }
 
 // CanonicalMarkdownBlockID returns the stable marker ID for one managed
 // Markdown contribution. Target paths and version numbers are intentionally
@@ -238,5 +242,5 @@ type InstructionIncludeGraph interface {
 // IncludeGraphProvider discovers the preservation compiler's instruction
 // graph from the same confined project snapshot used by adapters.
 type IncludeGraphProvider interface {
-	DiscoverIncludeGraph(project Snapshot, selectedRoots []string) (InstructionIncludeGraph, error)
+	DiscoverIncludeGraph(project Snapshot, selectedRoots []string, candidates map[string][]byte) (InstructionIncludeGraph, error)
 }
