@@ -89,3 +89,67 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	run(0, []item{{"cursor", cursor, "removed"}}, "remove", "--project")
 	run(0, []item{{"codex", filepath.Join(project, ".codex", "skills", "acr"), "installed"}}, "setup", "--project", "--agent", "codex")
 }
+
+func skillJourneys() []journeyCase {
+	var cases []journeyCase
+	for _, test := range []struct {
+		subcommand string
+		refusal    string
+	}{
+		{"show", "--json"},
+		{"setup", "--project=elsewhere"},
+		{"status", "--dry-run"},
+		{"remove", "--force"},
+	} {
+		leaf := "skill " + test.subcommand
+		cases = append(cases, journeyCase{leaf: leaf, name: "bundled-skill", kind: journeySuccess, run: func(t *testing.T) int {
+			binary := journeyBuiltBinary(t)
+			project := newJourneyProject(t, nil)
+			t.Setenv("CODEX_HOME", "")
+			home := os.Getenv("HOME")
+			path := filepath.Join(home, ".agents", "skills", "acr")
+			run := func(subcommand string) string {
+				return project.runBinaryBare(binary, 0, "skill", subcommand, "--agent", "codex").stdout
+			}
+			switch test.subcommand {
+			case "show":
+				before := snapshotProjectTree(t, home)
+				shown := project.runBinaryBare(binary, 0, "skill", "show").stdout
+				if !strings.Contains(shown, "acr-version: \""+fixtureBuildVersion+"\"") {
+					t.Fatalf("show did not embed the build version: %s", shown)
+				}
+				assertTreeUnchanged(t, before, home, "acr skill show")
+			case "setup":
+				if output := run("setup"); !strings.Contains(output, "codex: installed") {
+					t.Fatalf("setup did not report an install: %s", output)
+				}
+				if text := readProjectText(t, path, "references/cli.md"); !strings.Contains(text, "## acr skill setup") {
+					t.Fatalf("setup did not write the bundled reference: %s", text)
+				}
+			case "status":
+				run("setup")
+				if output := run("status"); !strings.Contains(output, "codex: current") {
+					t.Fatalf("status did not report the installed copy: %s", output)
+				}
+			case "remove":
+				run("setup")
+				if output := run("remove"); !strings.Contains(output, "codex: removed") {
+					t.Fatalf("remove did not report a removal: %s", output)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("remove left the skill: %v", err)
+				}
+			}
+			return 1
+		}}, journeyCase{leaf: leaf, name: "unsupported-option", kind: journeyRefusal, run: func(t *testing.T) int {
+			binary := journeyBuiltBinary(t)
+			project := newJourneyProject(t, nil)
+			got := project.runBinaryBare(binary, 2, "skill", test.subcommand, test.refusal)
+			if got.stdout != "" || !strings.Contains(got.stderr, "acr skill") {
+				t.Fatalf("expected a skill usage diagnostic, got stdout=%q stderr=%q", got.stdout, got.stderr)
+			}
+			return 1
+		}})
+	}
+	return cases
+}
