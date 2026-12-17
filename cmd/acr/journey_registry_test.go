@@ -36,6 +36,7 @@ type journeyCase struct {
 func cliJourneys() []journeyCase {
 	var cases []journeyCase
 	cases = append(cases, metaJourneys()...)
+	cases = append(cases, skillJourneys()...)
 	cases = append(cases, consumerJourneys()...)
 	cases = append(cases, stateJourneys()...)
 	cases = append(cases, realizeAfterJourneys()...)

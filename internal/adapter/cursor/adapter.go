@@ -14,6 +14,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+// SkillsRoot is the native project skill directory.
+const SkillsRoot = ".cursor/skills"
+
 const (
 	adapterID      = "cursor"
 	adapterVersion = "1.1.1"
@@ -39,7 +42,7 @@ func (Adapter) Descriptor() adapter.Descriptor {
 
 func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter.Detection, error) {
 	evidence, err := adapter.ExistingEvidence(request.Project,
-		[]string{hooksPath, ".cursor/mcp.json"}, []string{".cursor/skills"})
+		[]string{hooksPath, ".cursor/mcp.json"}, []string{SkillsRoot})
 	if err != nil {
 		return adapter.Detection{}, err
 	}
@@ -119,7 +122,7 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, er
 				}
 				items = append(items, adapter.PlanItem{
 					Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					Target: path.Join(".cursor/skills", name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
+					Target: path.Join(SkillsRoot, name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
 				})
 			}
 		}
