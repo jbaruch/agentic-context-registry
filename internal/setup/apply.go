@@ -24,10 +24,12 @@ type Selection struct {
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed       bool     `json:"changed"`
-	Agents        []string `json:"agents"`
-	Freshness     string   `json:"freshness"`
-	TrackRealized bool     `json:"track_realized,omitempty"`
+	Changed           bool     `json:"changed"`
+	Agents            []string `json:"agents"`
+	Freshness         string   `json:"freshness"`
+	TrackRealized     bool     `json:"track_realized,omitempty"`
+	InstructionHosts  []string `json:"instructionHosts,omitempty"`
+	InstructionNotice string   `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -59,37 +61,72 @@ func Stored(root string) (Selection, error) {
 // every other field — dependencies, holds, and unknown top-level keys other
 // owners add — is preserved. Re-applying the same selection reports no change
 // and writes nothing, and a dry run never writes.
-func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (result Result, err error) {
-	state, err := dependency.LoadState(root)
+func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
+	return apply(ctx, root, selection, dryRun, false)
+}
+
+// Initialize also migrates tracked project instructions on explicit init.
+func Initialize(ctx context.Context, root string, selection Selection, dryRun bool) (Result, error) {
+	return apply(ctx, root, selection, dryRun, true)
+}
+
+func apply(ctx context.Context, root string, selection Selection, dryRun, migrateInstructions bool) (result Result, err error) {
+	readRoot, err := os.OpenRoot(root)
 	if err != nil {
-		return Result{}, err
+		return Result{}, realize.WrapProjectAccessError("open project directory to load dependency state", err)
 	}
+	defer readRoot.Close()
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
-	selectionResult := func(project dependency.Project) Result {
-		return Result{
+	plan := func(root *os.Root) (dependency.State, Result, instructionMigration, error) {
+		state, _, err := dependency.LoadRootStateFiles(root)
+		if err != nil {
+			return dependency.State{}, Result{}, instructionMigration{}, err
+		}
+		project := state.Project
+		result := Result{
 			Changed:       !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:        agents,
 			Freshness:     selection.Freshness,
 			TrackRealized: selection.Track || project.TrackRealized,
 		}
+		var migration instructionMigration
+		if migrateInstructions && !result.TrackRealized {
+			migration, err = planInstructionMigration(ctx, root, state)
+			result.InstructionHosts = migration.hosts
+			result.InstructionNotice = migration.notice
+		}
+		return state, result, migration, err
 	}
-	result = selectionResult(state.Project)
-	if !result.Changed || dryRun {
-		return result, nil
+	_, result, migration, err := plan(readRoot)
+	if err != nil || dryRun || !result.Changed && len(migration.hosts) == 0 {
+		result.Changed = result.Changed || len(migration.hosts) != 0
+		return result, err
 	}
 	project, release, err := realize.ClaimSetupMutation(ctx, root, selection.Track)
 	if err != nil {
 		return Result{}, err
 	}
-	defer func() { err = errors.Join(err, release()) }()
+	sourceCreated := false
+	defer func() {
+		err = errors.Join(err, release())
+		if err != nil && sourceCreated {
+			err = instructionSourceCreatedError(err)
+		}
+	}()
 	// Realization may have changed the stored state before we claimed it.
-	state, _, err = dependency.LoadRootStateFiles(project)
+	state, result, migration, err := plan(project)
 	if err != nil {
 		return Result{}, err
 	}
-	result = selectionResult(state.Project)
+	if len(migration.hosts) != 0 {
+		if err := migration.create(project); err != nil {
+			return Result{}, err
+		}
+		sourceCreated = true
+	}
 	if !result.Changed {
+		result.Changed = len(migration.hosts) != 0
 		return result, nil
 	}
 	state.Project.Agents = agents

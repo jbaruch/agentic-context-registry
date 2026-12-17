@@ -282,6 +282,44 @@ func markdownUnmanagedFragments(content []byte, blocks []markdownBlock) [][]byte
 	return fragments
 }
 
+// MarkdownProjectPrefix inspects the prose outside marker spans before setup
+// decides whether migration is needed.
+func MarkdownProjectPrefix(filename string, content []byte) ([]byte, error) {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return nil, err
+	}
+	prefix := content
+	if len(blocks) > 0 {
+		prefix = content[:blocks[0].start]
+		cursor := blocks[0].end
+		for _, block := range blocks[1:] {
+			if len(bytes.TrimSpace(content[cursor:block.start])) != 0 {
+				return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs between or after managed blocks")
+			}
+			cursor = block.end
+		}
+		if len(bytes.TrimSpace(content[cursor:])) != 0 {
+			return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs after managed blocks")
+		}
+	}
+	if directives, _ := scanIncludeDirectives(filename, prefix); len(directives) != 0 {
+		return nil, conflict(CodeOwnershipConflict, filename, "project prose contains an import directive")
+	}
+	return prefix, nil
+}
+
+// VerifyMarkdownProjectOwnership checks that the ledger accounts for every
+// marker span before setup extracts project prose.
+func VerifyMarkdownProjectOwnership(filename string, content []byte, previous *realize.Target) error {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return err
+	}
+	_, err = bindMarkdownOwnership(adapter.SharedTarget{Path: filename, Previous: previous}, blocks, nil)
+	return err
+}
+
 func renderMarkdownBlock(insertion adapter.MarkdownInsertion, prefix string, eol []byte) ([]byte, error) {
 	var out bytes.Buffer
 	switch prefix {

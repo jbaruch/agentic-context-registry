@@ -79,12 +79,32 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
 
 ## Migrate project instructions to a tracked source
 
-1. Copy the project-authored text from your instruction hosts into root
-   `AGENTS.source.md` in the order agents should read it. Omit ACR blocks and
-   Claude's forwarding import. Review the source before removing any host.
+1. Run `acr init` in a Git worktree with `track_realized` unset. It copies
+   project prose from one tracked root `AGENTS.md` or `CLAUDE.md` into a new
+   `AGENTS.source.md` when the prose is a prefix before any ledger-owned
+   ACR blocks. A tracked `CLAUDE.md` containing only `@AGENTS.md`, optionally
+   preceded by a single Markdown heading, counts as a forwarding
+   wrapper. Init prints the remaining commands and leaves the hosts and index
+   untouched. Use `acr init --dry-run` to preview the migration.
+
+   Init saves the requested selection and skips extraction when both hosts
+   contain prose, an untracked host contributes prose, a tracked host is missing,
+   project prose contains an import directive or follows a managed block, or
+   markers are malformed, edited, or lack ledger ownership. One notice names
+   the reason and points here. When the source already exists, init skips
+   extraction silently.
+
+   If init fails after creating `AGENTS.source.md`, it leaves the file in place.
+   Review the source and either keep it to skip extraction on the next run or
+   delete it before rerunning to try extraction again.
+
+   To migrate manually, copy the project-authored text into root
+   `AGENTS.source.md` in the order agents should read it. Reconcile it with any
+   existing source, omit ACR blocks and Claude's forwarding import, and review
+   the source before removing any host.
 2. Untrack the hosts. For a project using both hosts, run
    `git rm --cached -- AGENTS.md CLAUDE.md`. Include only tracked hosts.
-3. Delete the reviewed working copies and run `acr realize`.
+3. Delete the reviewed working copies and run `acr install` to lock dependencies and rebuild the hosts.
 4. Inspect the generated hosts. If the root ignore file excludes the whole
    `.agents/` directory, replace that rule with `/.agents/*`. After any rule
    ignoring `.agents/*`, add `!/.agents/.gitignore`. Add `!/.agents/registry.lock` there too
