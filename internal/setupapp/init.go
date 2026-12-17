@@ -531,7 +531,7 @@ func instructionMigrationMessage(result setup.Result, dryRun bool) string {
 		lock = ""
 	}
 	return fmt.Sprintf("%s\nIn the project directory, review the source and hosts, then run:\n"+
-		"  git rm --cached -- %s\n  rm -f -- %s\n  acr realize\n"+
+		"  git rm --cached -- %s\n  rm -f -- %s\n  acr install\n"+
 		"If a root ignore rule hides the files below, update it per docs/preservation.md#migrate-project-instructions-to-a-tracked-source and stage the edited ignore file.\n"+
 		"%s  %s\nReview the staged changes, then run:\n  git commit",
 		action, hosts, hosts, lock, stage)

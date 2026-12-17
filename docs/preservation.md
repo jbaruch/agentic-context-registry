@@ -83,19 +83,20 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
    project prose from one tracked root `AGENTS.md` or `CLAUDE.md` into a new
    `AGENTS.source.md` when the prose is a prefix before any ledger-owned
    ACR blocks. A tracked `CLAUDE.md` containing only `@AGENTS.md`, optionally
-   preceded by the `# Claude Code Instructions` heading, counts as a forwarding
+   preceded by a single Markdown heading, counts as a forwarding
    wrapper. Init prints the remaining commands and leaves the hosts and index
    untouched. Use `acr init --dry-run` to preview the migration.
 
-   For prose in both hosts, prose between or after managed blocks, invalid or
-   unowned markers, or an existing source alongside tracked project prose,
+   For conflicting prose in either host, a Claude forwarding import mixed with
+   prose, a missing tracked host, prose between or after managed blocks,
+   invalid or unowned markers, or an existing source alongside tracked prose,
    consolidate manually. Copy the project-authored text into root
    `AGENTS.source.md` in the order agents should read it. Reconcile it with any
    existing source, omit ACR blocks and Claude's forwarding import, and review
    the source before removing any host.
 2. Untrack the hosts. For a project using both hosts, run
    `git rm --cached -- AGENTS.md CLAUDE.md`. Include only tracked hosts.
-3. Delete the reviewed working copies and run `acr realize`.
+3. Delete the reviewed working copies and run `acr install` to lock dependencies and rebuild the hosts.
 4. Inspect the generated hosts. If the root ignore file excludes the whole
    `.agents/` directory, replace that rule with `/.agents/*`. After any rule
    ignoring `.agents/*`, add `!/.agents/.gitignore`. Add `!/.agents/registry.lock` there too

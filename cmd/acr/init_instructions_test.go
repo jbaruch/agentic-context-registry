@@ -7,7 +7,7 @@ import (
 )
 
 const initProjectProse = "# Project instructions\r\n\r\nUse the local guide.  "
-const initClaudeWrapper = "# Claude Code Instructions\n\n@AGENTS.md\n"
+const initClaudeWrapper = "# Claude instructions\n\n@AGENTS.md\n"
 
 func initInstructionsFixture(t *testing.T) *journeyProject {
 	t.Helper()
@@ -44,7 +44,7 @@ func TestInitMigratesProjectInstructions(t *testing.T) {
 
 	run := project.run(0, "init", "--non-interactive")
 	for _, step := range []string{
-		"git rm --cached -- AGENTS.md CLAUDE.md", "rm -f -- AGENTS.md CLAUDE.md", "acr realize",
+		"git rm --cached -- AGENTS.md CLAUDE.md", "rm -f -- AGENTS.md CLAUDE.md", "\n  acr install\n",
 		"git add -- agents.yaml AGENTS.source.md .agents/.gitignore .agents/registry.lock", "git commit",
 	} {
 		if !strings.Contains(run.stdout, step) {
@@ -66,7 +66,10 @@ func TestInitMigratesProjectInstructions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	project.run(0, "realize")
+	if err := os.Remove(project.path(".agents/registry.lock")); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "install")
 	journeyGit(t, project.root, "add", "--", "agents.yaml", "AGENTS.source.md", ".agents/.gitignore", ".agents/registry.lock")
 	journeyGit(t, project.root, "commit", "-qm", "Record project instruction source")
 	project.run(0, "realize")
@@ -84,6 +87,9 @@ func TestInitRefusesAmbiguousProjectInstructionsWithoutWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, content, reason string
 	}{
+		{"mixed Claude forwarding import", "CLAUDE.md", "Claude project prose\n@AGENTS.md\n", "project prose includes an @AGENTS.md forwarding import"},
+		{"untracked host", "CLAUDE.md", "Claude project prose\n", "untracked CLAUDE.md contains project prose"},
+		{"missing tracked host", "CLAUDE.md", "", "tracked CLAUDE.md is missing from the working tree"},
 		{"both hosts", "CLAUDE.md", "Claude project prose\n", "AGENTS.md and CLAUDE.md both contain project prose"},
 		{"after a managed block", "AGENTS.md", "", "project prose occurs after managed blocks"},
 		{"invalid marker", "AGENTS.md", "# Project\n<!-- acr:begin invalid -->\n", "ambiguous ACR marker-looking line"},
@@ -97,7 +103,12 @@ func TestInitRefusesAmbiguousProjectInstructionsWithoutWrites(t *testing.T) {
 			switch tc.name {
 			case "after a managed block":
 				content = readProjectFile(t, project, tc.path) + "More project prose\n"
-			case "unowned marker":
+			case "mixed Claude forwarding import":
+				agents := readProjectFile(t, project, "AGENTS.md")
+				writeProjectText(t, project.root, "AGENTS.md", strings.TrimPrefix(agents, initProjectProse))
+			case "untracked host":
+				journeyGit(t, project.root, "rm", "--cached", "--", tc.path)
+			case "unowned marker", "missing tracked host":
 				if err := os.Remove(project.path(tc.path)); err != nil {
 					t.Fatal(err)
 				}
@@ -109,11 +120,26 @@ func TestInitRefusesAmbiguousProjectInstructionsWithoutWrites(t *testing.T) {
 			}
 			before := project.snapshot()
 			run := project.run(1, "init", "--non-interactive", "--freshness", "install")
-			if !strings.Contains(run.stderr, "AGENTS.md") || !strings.Contains(run.stderr, tc.reason) ||
+			if !strings.Contains(run.stderr, tc.reason) ||
 				!strings.Contains(run.stderr, "docs/preservation.md#migrate-project-instructions-to-a-tracked-source") {
 				t.Fatal(run.stderr)
 			}
 			project.assertUnchanged(before, "refused init")
 		})
+	}
+}
+
+func TestInitSkipsMigrationWithoutProjectProse(t *testing.T) {
+	project := initInstructionsFixture(t)
+	agents := strings.TrimPrefix(readProjectFile(t, project, "AGENTS.md"), initProjectProse)
+	writeProjectText(t, project.root, "AGENTS.md", agents)
+	if err := os.Remove(project.path(".agents/registry.lock")); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "init", "--non-interactive", "--freshness", "install")
+	assertProjectAbsent(t, project, "AGENTS.source.md")
+	if readProjectFile(t, project, "AGENTS.md") != agents ||
+		readProjectFile(t, project, "CLAUDE.md") != initClaudeWrapper {
+		t.Fatal("ordinary init changed an instruction host")
 	}
 }

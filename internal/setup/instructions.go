@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -24,17 +25,13 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 	if err != nil || len(tracked) == 0 {
 		return instructionMigration{}, err
 	}
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return instructionMigration{}, err
-	}
 	var migration instructionMigration
-	var contributor string
+	var contributor, untrackedProse string
+	contents := make(map[string][]byte, len(hosts))
 	for _, host := range hosts {
-		if !tracked[host] {
-			continue
+		if tracked[host] {
+			migration.hosts = append(migration.hosts, host)
 		}
-		migration.hosts = append(migration.hosts, host)
 		file, exists, err := realize.ReadRootStateFile(root, host)
 		if err != nil {
 			return instructionMigration{}, instructionMigrationError(err)
@@ -42,18 +39,19 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 		if !exists {
 			continue
 		}
-		var previous *realize.Target
-		for i := range ledger.Targets {
-			if ledger.Targets[i].Path == host {
-				previous = &ledger.Targets[i]
-				break
-			}
+		contents[host] = file.Content
+		if host == "CLAUDE.md" && claudeForwardingWrapper(file.Content) {
+			continue
 		}
-		prose, err := preserve.MarkdownProjectPrefix(host, file.Content, previous)
+		prose, err := preserve.MarkdownProjectPrefix(host, file.Content)
 		if err != nil {
 			return instructionMigration{}, instructionMigrationError(err)
 		}
-		if len(bytes.TrimSpace(prose)) == 0 || host == "CLAUDE.md" && claudeForwardingWrapper(file.Content) {
+		if len(bytes.TrimSpace(prose)) == 0 {
+			continue
+		}
+		if !tracked[host] {
+			untrackedProse = host
 			continue
 		}
 		if contributor != "" {
@@ -64,6 +62,29 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 	if contributor == "" {
 		return instructionMigration{}, nil
 	}
+	if untrackedProse != "" {
+		return instructionMigration{}, instructionMigrationError(fmt.Errorf("untracked %s contains project prose", untrackedProse))
+	}
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		return instructionMigration{}, err
+	}
+	for _, host := range migration.hosts {
+		content, exists := contents[host]
+		if !exists {
+			return instructionMigration{}, instructionMigrationError(fmt.Errorf("tracked %s is missing from the working tree", host))
+		}
+		var previous *realize.Target
+		for i := range ledger.Targets {
+			if ledger.Targets[i].Path == host {
+				previous = &ledger.Targets[i]
+				break
+			}
+		}
+		if err := preserve.VerifyMarkdownProjectOwnership(host, content, previous); err != nil {
+			return instructionMigration{}, instructionMigrationError(err)
+		}
+	}
 	if _, err := root.Lstat(realize.ProjectInstructionsPath); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
 			err = fmt.Errorf("%s already exists and %s still contains project prose", realize.ProjectInstructionsPath, contributor)
@@ -73,12 +94,15 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 	return migration, nil
 }
 
+var markdownHeading = regexp.MustCompile(`^#{1,6}([ 	]|$)`)
+
 func claudeForwardingWrapper(content []byte) bool {
-	switch strings.TrimRight(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n") {
-	case "@AGENTS.md", "# Claude Code Instructions\n@AGENTS.md", "# Claude Code Instructions\n\n@AGENTS.md":
+	text := strings.TrimSpace(string(content))
+	if text == "@AGENTS.md" {
 		return true
 	}
-	return false
+	heading, rest, found := strings.Cut(text, "\n")
+	return found && markdownHeading.MatchString(strings.TrimSuffix(heading, "\r")) && strings.TrimSpace(rest) == "@AGENTS.md"
 }
 
 func instructionMigrationError(err error) error {

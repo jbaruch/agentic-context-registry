@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"path"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -282,31 +283,47 @@ func markdownUnmanagedFragments(content []byte, blocks []markdownBlock) [][]byte
 	return fragments
 }
 
-// MarkdownProjectPrefix extracts prose that can be moved ahead of all managed
-// blocks. Migration has no desired insertions, so only ledger ownership can
-// account for a marker span.
-func MarkdownProjectPrefix(filename string, content []byte, previous *realize.Target) ([]byte, error) {
+// MarkdownProjectPrefix inspects the prose outside marker spans before setup
+// decides whether migration is needed.
+func MarkdownProjectPrefix(filename string, content []byte) ([]byte, error) {
 	blocks, err := parseMarkdownBlocks(filename, content)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := bindMarkdownOwnership(adapter.SharedTarget{Path: filename, Previous: previous}, blocks, nil); err != nil {
-		return nil, err
-	}
-	if len(blocks) == 0 {
-		return content, nil
-	}
-	cursor := blocks[0].start
-	for _, block := range blocks {
-		if len(bytes.TrimSpace(content[cursor:block.start])) != 0 {
-			return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs between or after managed blocks")
+	prefix := content
+	if len(blocks) > 0 {
+		prefix = content[:blocks[0].start]
+		cursor := blocks[0].end
+		for _, block := range blocks[1:] {
+			if len(bytes.TrimSpace(content[cursor:block.start])) != 0 {
+				return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs between or after managed blocks")
+			}
+			cursor = block.end
 		}
-		cursor = block.end
+		if len(bytes.TrimSpace(content[cursor:])) != 0 {
+			return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs after managed blocks")
+		}
 	}
-	if len(bytes.TrimSpace(content[cursor:])) != 0 {
-		return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs after managed blocks")
+	if filename == "CLAUDE.md" {
+		directives, _ := scanIncludeDirectives(filename, prefix)
+		for _, directive := range directives {
+			if path.Clean(directive.token) == "AGENTS.md" {
+				return nil, conflict(CodeOwnershipConflict, filename, "project prose includes an @AGENTS.md forwarding import")
+			}
+		}
 	}
-	return content[:blocks[0].start], nil
+	return prefix, nil
+}
+
+// VerifyMarkdownProjectOwnership checks that the ledger accounts for every
+// marker span before setup extracts project prose.
+func VerifyMarkdownProjectOwnership(filename string, content []byte, previous *realize.Target) error {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return err
+	}
+	_, err = bindMarkdownOwnership(adapter.SharedTarget{Path: filename, Previous: previous}, blocks, nil)
+	return err
 }
 
 func renderMarkdownBlock(insertion adapter.MarkdownInsertion, prefix string, eol []byte) ([]byte, error) {
