@@ -16,7 +16,7 @@ Read the exit status and the diagnostic code on stderr. In JSON, inspect `error.
 
 Leave generated agent files, the managed blocks in instruction files, and the ownership ledger in `.agents/registry.lock` to ACR. Edit `AGENTS.source.md` for project instructions.
 
-If `acr version` differs from this skill's version, run `acr skill setup` (with `--project` for a project copy) or use `acr skill show reference`.
+If `acr version` differs from this skill's version, run `acr skill setup` (with `--project` for a project copy) on macOS or Linux, or use `acr skill show reference`.
 
 ## Step 1 — Set Up a Project
 

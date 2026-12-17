@@ -297,7 +297,7 @@ codex: installed (PROJECT/.codex/skills/acr)
 Dry run.
 ```
 
-Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4` unless you pass `--force`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. An agent whose skill operation fails reports `failed`. The command then stops with an error whose `result.agents[]` also lists the outcomes of the agents before it. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
+Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4`. `--force` replaces a foreign directory, but never a file named `acr`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. An agent whose skill operation fails reports `failed`. The command then stops with an error whose `result.agents[]` also lists the outcomes of the agents before it. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
 
 ## Skill quality
 

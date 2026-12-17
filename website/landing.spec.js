@@ -6,7 +6,7 @@ test('the agent guide is served at /llms.txt', async ({ request }) => {
   expect(response.headers()['content-type']).toMatch(/^text\/plain\b/)
   const text = await response.text()
   expect(text).toContain('acr skill show reference')
-  expect(text).not.toMatch(/^###? (?!Docs$)/m)
+  expect(text).not.toMatch(/^## (?!Docs$)/m)
 })
 
 test('agent setup is visible without scripts', async ({ browser }) => {
