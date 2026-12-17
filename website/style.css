@@ -80,6 +80,8 @@ code span { white-space: nowrap }
   .file { --delay: .5s }
   .file:nth-child(2) { --delay: .95s }
   .file:nth-child(3) { --delay: 1.4s }
+  .file:nth-child(4) { --delay: 1.85s }
+  .file:nth-child(5) { --delay: 2.3s }
   .flow.paused:not(.finished) .progress, .flow.paused:not(.finished) .file span, .flow.paused:not(.finished) .file:after { animation-play-state: paused }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -6,12 +6,19 @@ test('compare plugin distribution and replay the example', async ({ page }) => {
   await demo.getByRole('button', { name: 'Pause' }).click()
   await expect(demo.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
   const missingScript = demo.getByText('No doctor.py', { exact: true })
-  await expect(missingScript).toHaveCount(3)
+  await expect(missingScript).toHaveCount(5)
   await expect(missingScript.first()).toBeVisible()
+  await expect(demo.getByText('Copy SKILL.md × 3', { exact: true })).toBeVisible()
   await demo.getByRole('radio', { name: 'Without ACR' }).focus()
   await page.keyboard.press('ArrowRight')
-  await expect(demo.getByText('4 skills', { exact: true })).toHaveCount(3)
-  await expect(demo.getByText(/doctor\.py/)).toBeVisible()
+  await expect(demo.locator('.file')).toHaveText([
+    'Claude Code.claude/skills/4 skills',
+    'Codex.codex/skills/4 skills',
+    'Grok.agents/skills/Shared',
+    'GitHub Copilot CLI.agents/skills/Shared',
+    'Antigravity.agents/skills/Shared',
+  ])
+  await expect(demo.getByText('sharedSkills: true', { exact: true })).toBeVisible()
   await expect(demo.getByText('acr install jbaruch/agentic-unifi', { exact: true })).toBeVisible()
   await demo.getByRole('button', { name: 'Replay' }).click()
   await expect(missingScript.first()).toBeVisible()
@@ -38,7 +45,8 @@ test('mobile visitors can step through both examples with reduced motion', async
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   await page.getByRole('radio', { name: 'With ACR', exact: true }).click()
-  await expect(page.getByText('4 skills', { exact: true })).toHaveCount(3)
+  await expect(page.locator('#demo').getByText('4 skills', { exact: true })).toHaveCount(2)
+  await expect(page.locator('#demo').getByText('Shared', { exact: true })).toHaveCount(3)
   await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0)
   for (const [id, label, command] of [
     ['oss', 'Install', 'acr install jbaruch/agentic-unifi'],
@@ -174,7 +182,7 @@ test('enterprise example links to least-privilege access for the plugin repo', a
 for (const [area, steps] of [
   ['oss', [
     ['Maya', 'acr publish', 'available on GitHub'],
-    ['Vik', 'acr install jbaruch/agentic-unifi', '4 skills per agent'],
+    ['Vik', 'acr install jbaruch/agentic-unifi', '4 skills installed'],
     ['Vik', 'acr check', 'expected files'],
   ]],
   ['enterprise', [
