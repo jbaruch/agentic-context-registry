@@ -121,6 +121,7 @@ func (migration instructionMigration) create(root *os.Root) (func() error, error
 		return nil, instructionMigrationError(err)
 	}
 	created, statErr := file.Stat()
+	written := 0
 	rollback := func() error {
 		current, err := root.Lstat(filename)
 		if errors.Is(err, os.ErrNotExist) {
@@ -129,14 +130,21 @@ func (migration instructionMigration) create(root *os.Root) (func() error, error
 		if err != nil {
 			return err
 		}
-		if created == nil || !os.SameFile(created, current) {
+		if created == nil || !os.SameFile(created, current) || created.Mode() != current.Mode() {
+			return fmt.Errorf("%s changed during setup; review it before retrying", filename)
+		}
+		content, err := root.ReadFile(filename)
+		if err != nil {
+			return fmt.Errorf("verify %s before rollback: %w", filename, err)
+		}
+		if !bytes.Equal(content, migration.prose[:written]) {
 			return fmt.Errorf("%s changed during setup; review it before retrying", filename)
 		}
 		return root.Remove(filename)
 	}
 	var writeErr error
 	if statErr == nil {
-		_, writeErr = file.Write(migration.prose)
+		written, writeErr = file.Write(migration.prose)
 	}
 	if err := errors.Join(statErr, writeErr, file.Close()); err != nil {
 		return nil, instructionMigrationError(errors.Join(err, rollback()))
