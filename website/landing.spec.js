@@ -1,5 +1,22 @@
 import { test, expect } from '@playwright/test'
 
+test('the agent guide is served at /llms.txt', async ({ request }) => {
+  const response = await request.get('/llms.txt')
+  expect(response.ok()).toBe(true)
+  expect(response.headers()['content-type']).toMatch(/^text\/plain\b/)
+  expect(await response.text()).toContain('acr skill setup')
+})
+
+test('agent setup is visible without scripts', async ({ browser }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false })
+  await page.goto('/')
+  const agents = page.getByRole('region', { name: 'For agents' })
+  await expect(agents.getByRole('heading', { name: 'For agents' })).toBeVisible()
+  await expect(agents.getByText('acr skill setup', { exact: true })).toBeVisible()
+  await expect(agents.getByRole('link', { name: 'llms.txt' })).toHaveAttribute('href', '/llms.txt')
+  await page.close()
+})
+
 test('compare plugin distribution and replay the example', async ({ page }) => {
   await page.goto('/')
   const demo = page.locator('#demo')

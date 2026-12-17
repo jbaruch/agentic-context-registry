@@ -13,6 +13,8 @@ brew install jbaruch/agentic-context-registry/acr
 On native Windows x64, try the experimental [Scoop or verified ZIP installation](docs/install.md#windows-installation) and [file issues](https://github.com/jbaruch/agentic-context-registry/issues/new).
 See [Installing acr](docs/install.md) for verified direct downloads and `go install`.
 
+See [llms.txt](https://context.supply/llms.txt) for agent setup commands and docs. Run `acr skill setup` to install the bundled skill for detected agents.
+
 ## Try it
 
 One command, in any project directory. On success it writes the agent files as well as `agents.yaml` and the lock:
