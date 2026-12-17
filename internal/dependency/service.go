@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -39,8 +40,11 @@ type VendorUsageError struct {
 	Command string
 }
 
-func (err *VendorUsageError) Error() string {
-	return fmt.Sprintf("acr %s cannot mutate vendored dependency %s directly; use 'acr migrate tessl --vendor-unmapped' to rebuild local package state or map it to GitHub", err.Command, err.Source)
+func (err *VendorUsageError) Error() string       { return err.message(false) }
+func (err *VendorUsageError) TextMessage() string { return err.message(true) }
+func (err *VendorUsageError) message(human bool) string {
+	const format = "acr %s cannot mutate vendored dependency %s directly\nuse 'acr migrate tessl --vendor-unmapped' to rebuild local package state or map it to GitHub"
+	return diagnostic.Messagef(human, format, err.Command, err.Source)
 }
 
 // NewService constructs dependency project operations that honor the rollback
@@ -175,7 +179,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	if strings.HasPrefix(source, "skills-sh:") && choice == DowngradeHold {
-		return ChangeResult{}, &cli.Error{Code: cli.CodeHoldUnsupported, ExitCode: cli.ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
+		return ChangeResult{}, cli.Error{Code: cli.CodeHoldUnsupported, ExitCode: cli.ExitUsage}.WithMessage("skills-sh commits are unordered\nuse --pin with a full commit")
 	}
 	project, err := openStateRoot(root)
 	if err != nil {
@@ -191,7 +195,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		selectedSetup = invocation.SelectedInstallSetup
 	}
 	if selectedSetup != nil && beforeFiles[0].BeforeExists {
-		return ChangeResult{}, fmt.Errorf("project was configured concurrently; retry against current state")
+		return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("project was configured concurrently"), "retry against current state")
 	}
 	if err := CheckWindowsProjectState(state); err != nil {
 		return ChangeResult{}, err
@@ -225,7 +229,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		state.Project.Dependencies[index] = declaration
 	} else {
 		if choice != DowngradeUnset {
-			return ChangeResult{}, fmt.Errorf("%s is not declared, so --%s has nothing to roll back; run 'acr install %s' first", source, choice, source)
+			return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("%s is not declared, so --%s has nothing to roll back", source, choice), fmt.Sprintf("run 'acr install %s' first", source))
 		}
 		refresh = true
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)

@@ -1,6 +1,8 @@
 package preserve
 
 import (
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+
 	"bytes"
 	"fmt"
 	"regexp"
@@ -862,7 +864,7 @@ func (document *tomlDocument) tomlInsertionEdits(additions []adapter.ConfigEntry
 		section := document.sections[tableKey]
 		if section == nil {
 			if document.dottedContainers[tableKey] {
-				return nil, conflict(CodeConfigConflict, document.path, fmt.Sprintf("TOML table %q exists only through dotted keys; add an explicit table before inserting managed fields", strings.Join(entries[0].Container, ".")))
+				return nil, diagnostic.WithAdvice(conflict(CodeConfigConflict, document.path, fmt.Sprintf("TOML table %q exists only through dotted keys", strings.Join(entries[0].Container, "."))), "add an explicit table before inserting managed fields")
 			}
 			missingTables = append(missingTables, append([]string(nil), entries[0].Container...))
 			continue

@@ -303,7 +303,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			return Invocation{}, false, err
 		}
 		if flags.downgrade == DowngradeHold && packageref.SkillsSHSource.MatchString(invocation.Source) {
-			return Invocation{}, false, &Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
+			return Invocation{}, false, Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage}.WithMessage("skills-sh commits are unordered\nuse --pin with a full commit")
 		}
 		if flags.downgrade != DowngradeUnset && invocation.RequestedVersion == "latest" {
 			return Invocation{}, false, usageError("--%s requires an explicit version\nSOURCE without @VERSION requests latest", flags.downgrade)

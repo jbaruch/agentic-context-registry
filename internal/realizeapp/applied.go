@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -49,7 +50,7 @@ func refuseTrackedApplied(ctx context.Context, root *os.Root) error {
 		// A missing potential alias cannot establish that creating the reserved
 		// spelling is safe on this filesystem. Refuse without changing the index.
 		if normalized == appliedPath || alias || receiptErr != nil || err != nil {
-			return fmt.Errorf("%s is tracked by Git; run 'git rm --cached -- %s' to keep last-applied evidence local, then retry 'acr realize'", indexed, indexed)
+			return diagnostic.WithAdvice(fmt.Errorf("%s is tracked by Git", indexed), fmt.Sprintf("run 'git rm --cached -- %s' to keep last-applied evidence local, then retry 'acr realize'", indexed))
 		}
 	}
 	return nil

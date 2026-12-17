@@ -304,7 +304,8 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		}
 	}
 	if !tracked["tessl.json"] {
-		return true, &Error{Code: "finalization_blocked", Message: "tessl.json is not tracked by Git; run `git add tessl.json && git commit` first — the committed manifest is the only undo for finalization (`git checkout tessl.json && tessl install`).", Remedy: "git add tessl.json && git commit", Actionable: true}
+		const message = "tessl.json is not tracked by Git\nrun `git add tessl.json && git commit` first — the committed manifest is the only undo for finalization (`git checkout tessl.json && tessl install`)."
+		return true, &Error{Code: "finalization_blocked", Message: strings.ReplaceAll(message, "\n", "; "), TextMessage: message, Remedy: "git add tessl.json && git commit", Actionable: true}
 	}
 	var untracked []string
 	for _, locked := range state.Lock.Dependencies {
@@ -354,7 +355,7 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		} else {
 			lines = append(lines, "track the vendor tree before finalization")
 		}
-		return true, &Error{Code: "finalization_blocked", TextMessage: strings.Join(append(lines, remedy), "\n"), Message: strings.Join(append(lines, remedy), "; "), Remedy: remedy, Actionable: true}
+		return true, &Error{Code: "finalization_blocked", TextMessage: strings.Join(escapedLines(append(lines, remedy)), "\n"), Message: strings.Join(append(lines, remedy), "; "), Remedy: remedy, Actionable: true}
 	}
 	return true, nil
 }

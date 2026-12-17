@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"golang.org/x/mod/semver"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -110,7 +111,7 @@ func (policy projectHolds) resolveHeldPin(ctx context.Context, declaration Decla
 	pinnedDeclaration := Declaration{Source: declaration.Source, Requested: hold.Pin}
 	locked, err := policy.resolver.Resolve(ctx, pinnedDeclaration)
 	if err != nil {
-		return nil, fmt.Errorf("resolve held %s for %s: %w; run 'acr resume %s' if the held release is gone", hold.Pin, declaration.Source, err, declaration.Source)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("resolve held %s for %s: %w", hold.Pin, declaration.Source, err), fmt.Sprintf("run 'acr resume %s' if the held release is gone", declaration.Source))
 	}
 	locked.Requested = declaration.Requested
 	locked.Hold = policy.barrierRecord(ctx, declaration.Source, hold)

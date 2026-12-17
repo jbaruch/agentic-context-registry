@@ -199,7 +199,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		return emptyMigrationReport(options), nil
 	}
 	if options.Finalize && errors.Is(manifestErr, os.ErrNotExist) && rootErr == nil {
-		return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: "tessl.json is missing while .tessl still exists; restore the manifest before finalization", Cause: manifestErr, Actionable: true}
+		return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: "tessl.json is missing while .tessl still exists; restore the manifest before finalization", TextMessage: "tessl.json is missing while .tessl still exists\nrestore the manifest before finalization", Cause: manifestErr, Actionable: true}
 	}
 	if manifestErr == nil && errors.Is(rootErr, os.ErrNotExist) {
 		report := emptyMigrationReport(options)
@@ -266,7 +266,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			})
 			migrate.SortMigrationReport(&report)
 			return report, &Error{
-				Code: "finalization_blocked", Message: blockedFinalizationMessage(report.Blockers), Remedy: blockedFinalizationRemedy(report.Blockers), Actionable: len(report.Blockers) != 0,
+				Code: "finalization_blocked", Message: blockedFinalizationMessage(report.Blockers, "; "), TextMessage: blockedFinalizationMessage(report.Blockers, "\n"), Remedy: blockedFinalizationRemedy(report.Blockers), Actionable: len(report.Blockers) != 0,
 			}
 		}
 	}
@@ -441,8 +441,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			report.Retained = finalizationRetentions(inventory, accepted, finalizePlan.Retained)
 			migrate.SortMigrationReport(&report)
 			return report, &Error{
-				Code:       "finalization_blocked",
-				Message:    blockedFinalizationMessage(report.Blockers),
+				Code:    "finalization_blocked",
+				Message: blockedFinalizationMessage(report.Blockers, "; "), TextMessage: blockedFinalizationMessage(report.Blockers, "\n"),
 				Remedy:     blockedFinalizationRemedy(report.Blockers),
 				Actionable: len(report.Blockers) != 0,
 			}
@@ -452,8 +452,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			return refuse(migrate.Blocker{
 				Code: blockerPendingCoexistence, Detail: "the coexistence realization plan is not applied", Remedy: remedy,
 			}, &Error{
-				Code:       "finalization_blocked",
-				Message:    "ACR coexistence state is not current; run 'acr migrate tessl' first, review and commit its output, then finalize",
+				Code:    "finalization_blocked",
+				Message: "ACR coexistence state is not current; run 'acr migrate tessl' first, review and commit its output, then finalize", TextMessage: "ACR coexistence state is not current\nrun 'acr migrate tessl' first, review and commit its output, then finalize",
 				Remedy:     remedy,
 				Actionable: true,
 			})
@@ -592,7 +592,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 
 // blockedFinalizationMessage names the gates that fired rather than listing
 // every possible one, so the diagnostic states what actually happened.
-func blockedFinalizationMessage(blockers []migrate.Blocker) string {
+func blockedFinalizationMessage(blockers []migrate.Blocker, separator string) string {
 	if len(blockers) == 0 {
 		return "Tessl finalization is blocked by the reported diffs, ambiguity, lossiness, mappings, or uncovered agents"
 	}
@@ -606,7 +606,7 @@ func blockedFinalizationMessage(blockers []migrate.Blocker) string {
 		codes = append(codes, blocker.Code)
 	}
 	sort.Strings(codes)
-	return fmt.Sprintf("Tessl finalization is blocked by %d condition(s): %s; see blockers[] for each path and remedy", len(blockers), strings.Join(codes, ", "))
+	return fmt.Sprintf("Tessl finalization is blocked by %d condition(s): %s%ssee blockers[] for each path and remedy", len(blockers), strings.Join(codes, ", "), separator)
 }
 
 // blockedFinalizationRemedy surfaces the first remedy verbatim; the rest are
@@ -1621,7 +1621,9 @@ func (service *Service) classifyReleaseFailure(ctx context.Context, mapping migr
 	}
 	repository, parseErr := dependency.ParseSource(mapping.Source)
 	if parseErr != nil {
-		return namedError(code, message+"; release availability could not be inspected: "+fmt.Sprintf("invalid source %s; use github:owner/repository with lowercase canonical names", migrate.DiagnosticToken(mapping.Source)), errors.Join(cause, parseErr))
+		const format = "%s\nrelease availability could not be inspected: invalid source %s\nuse github:owner/repository with lowercase canonical names"
+		source := migrate.DiagnosticToken(mapping.Source)
+		return &Error{Code: code, Message: diagnostic.Messagef(false, format, message, source), TextMessage: diagnostic.Textf(format, message, source), Cause: errors.Join(cause, parseErr)}
 	}
 	var availability dependency.ReleaseAvailability
 	var probeErr error

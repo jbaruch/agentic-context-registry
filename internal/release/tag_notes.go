@@ -20,18 +20,18 @@ func RequireTagReleaseNotes(ctx context.Context, tag, commit string) (string, st
 		"--format=%(objectname)%00%(*objecttype)%00%(*objectname)%00%(contents:body)", "--", tag)
 	output, err := command.Output()
 	if err != nil {
-		return "", "", refusalWith(err, CodeTagCommit, "read local tag %s: %v; check the tagged checkout and retry", tag, err)
+		return "", "", refusalWith(err, CodeTagCommit, "read local tag %s: %v\ncheck the tagged checkout and retry", tag, err)
 	}
 	if len(output) == 0 {
-		return "", "", refusal(CodeTagCommit, "tag %s is missing from the local checkout; fetch the release tag and retry", tag)
+		return "", "", refusal(CodeTagCommit, "tag %s is missing from the local checkout\nfetch the release tag and retry", tag)
 	}
 	fields := strings.SplitN(string(output), "\x00", 4)
 	if len(fields) != 4 || !fullSHAPattern.MatchString(fields[0]) {
-		return "", "", refusal(CodeTagCommit, "Git returned unexpected annotation data for tag %s; check the tagged checkout and retry", tag)
+		return "", "", refusal(CodeTagCommit, "Git returned unexpected annotation data for tag %s\ncheck the tagged checkout and retry", tag)
 	}
 	objectSHA, targetType, targetSHA, body := fields[0], fields[1], fields[2], fields[3]
 	if targetType == "" || strings.TrimSpace(body) == "" {
-		return "", "", refusal(CodeReleaseNotes, "tag %s has no release notes; create an annotated release tag with notes after a blank line below its subject", tag)
+		return "", "", refusal(CodeReleaseNotes, "tag %s has no release notes\ncreate an annotated release tag with notes after a blank line below its subject", tag)
 	}
 	if targetType != "commit" || targetSHA != commit {
 		return "", "", refusal(CodeTagCommit, "local tag %s resolves to %s %q. Expected workflow commit %q. Check the tagged checkout and retry", tag, targetType, targetSHA, commit)

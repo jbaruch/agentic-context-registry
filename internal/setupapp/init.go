@@ -158,11 +158,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 	}
 	detected := setup.Union(project, installed)
 	if len(detected) == 0 {
-		return invocation, &cli.Error{
-			ExitCode: cli.ExitUsage,
-			Code:     "no_agent_selected",
-			Message:  "--agent all found no supported agent in this project or installed on this machine; rerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot",
-		}
+		return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("--agent all found no supported agent in this project or installed on this machine\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
 	}
 	if invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall {
 		stored, err := setup.Stored(invocation.ProjectDirectory)
@@ -175,12 +171,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
 			}
-			return invocation, &cli.Error{
-				ExitCode: cli.ExitUsage,
-				Code:     "usage",
-				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead%s",
-					strings.Join(detected, ", "), explain(conflicts[0]).reason, example),
-			}
+			return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent all would select %s, but %s\nnothing was written. Name the agents instead%s", strings.Join(detected, ", "), explain(conflicts[0]).reason, example)
 		}
 	}
 	invocation.Agents = detected
@@ -349,7 +340,7 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	}
 	proposed := setup.Union(stored.Agents, missing)
 	if output != cli.OutputJSON {
-		lines := []string{"Unselected in agents.yaml: " + strings.Join(omitted, ", ")}
+		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
 		if len(missing) != 0 {
 			if remaining := layout.Conflicts(proposed); len(remaining) != 0 {
 				for _, conflict := range remaining {
@@ -463,11 +454,7 @@ func supportedAgents(values []string) ([]string, error) {
 	agents := make([]string, 0, len(values))
 	for _, value := range values {
 		if !contains(setup.SupportedAgents(), value) {
-			return nil, &cli.Error{
-				ExitCode: cli.ExitUsage,
-				Code:     "usage",
-				Message:  fmt.Sprintf("unsupported agent %q; pass --agent with claude-code, codex, cursor, antigravity, grok, or copilot", value),
-			}
+			return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("unsupported agent %q\npass --agent with claude-code, codex, cursor, antigravity, grok, or copilot", value)
 		}
 		if !contains(agents, value) {
 			agents = append(agents, value)
@@ -481,24 +468,16 @@ func supportedAgents(values []string) ([]string, error) {
 // that ended before the answer arrived. Nothing is written, and the refusal
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup() error {
-	return &cli.Error{
-		ExitCode: cli.ExitUsage,
-		Code:     "setup_cancelled",
-		Message: "setup cancelled; nothing was written to " + dependency.ProjectFilename +
-			"; rerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none",
-	}
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to " + dependency.ProjectFilename +
+		"\nrerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
 // agents.yaml that selects no adapter cannot realize anything.
 func refuseEmptySelection(agents []string) ([]string, error) {
 	if len(agents) == 0 {
-		return nil, &cli.Error{
-			ExitCode: cli.ExitUsage,
-			Code:     "no_agent_selected",
-			Message: "no agent adapter selected, and an " + dependency.ProjectFilename +
-				" that selects none cannot realize anything; rerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot",
-		}
+		return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("no agent adapter selected, and an " + dependency.ProjectFilename +
+			" that selects none cannot realize anything\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
 	}
 	return agents, nil
 }
@@ -519,6 +498,21 @@ func initMessage(result setup.Result, dryRun bool) string {
 		return instructionMigrationMessage(result, dryRun)
 	}
 	selection := strings.Join(result.Agents, ", ")
+	if len(result.Agents) > 1 {
+		verb := "Selected agents"
+		followup := "Run 'acr install SOURCE' to add a package."
+		if dryRun && result.Changed {
+			verb = "Would select agents"
+			followup = "Rerun without --dry-run to write it."
+		} else if !result.Changed {
+			verb = "Already selected agents"
+		}
+		tracking := ""
+		if result.TrackRealized {
+			tracking = " and tracked realization"
+		}
+		return fmt.Sprintf("%s in %s with freshness %s%s:\n%s\n%s", verb, dependency.ProjectFilename, result.Freshness, tracking, selection, followup)
+	}
 	if result.TrackRealized {
 		if dryRun && result.Changed {
 			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)

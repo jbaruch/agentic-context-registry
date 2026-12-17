@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
@@ -33,6 +34,7 @@ func validatePackage(ctx context.Context, root string) (cli.Result, error) {
 	}
 	if err != nil {
 		failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "operation_failed", Message: fmt.Sprintf("validate package: %v", err), Cause: err}
+		failure.TextMessage = diagnostic.Escape(failure.Message)
 		var gitFailure *publish.Error
 		if errors.As(err, &gitFailure) {
 			failure.Code = gitFailure.Code

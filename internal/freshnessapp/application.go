@@ -97,7 +97,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 func freshnessNotices(notices []Notice) []cli.Notice {
 	result := make([]cli.Notice, len(notices))
 	for index, notice := range notices {
-		result[index] = cli.Notice{Code: notice.Code, Message: notice.Message}
+		result[index] = cli.Notice{Code: notice.Code, Message: notice.Message, TextMessage: notice.TextMessage}
 	}
 	return result
 }

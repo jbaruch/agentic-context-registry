@@ -61,7 +61,7 @@ func (err *OperatorSourceError) Error() string {
 }
 
 func (err *OperatorSourceError) TextMessage() string {
-	return err.message + "\n" + err.remedy
+	return diagnostic.Escape(err.message) + "\n" + diagnostic.Escape(err.remedy)
 }
 
 func (err *OperatorSourceError) Unwrap() error {
@@ -74,14 +74,16 @@ type UnmappedPackageError struct {
 	Candidate string
 }
 
-func (err *UnmappedPackageError) Error() string {
+func (err *UnmappedPackageError) Error() string       { return err.message("; ") }
+func (err *UnmappedPackageError) TextMessage() string { return err.message("\n") }
+func (err *UnmappedPackageError) message(separator string) string {
 	from, to := err.Package, err.Candidate
 	displayFrom, displayTo := DiagnosticToken(from), DiagnosticToken(to)
 	// Use placeholders when the displayed operands cannot be copied as-is.
 	if displayFrom[1:len(displayFrom)-1] != from || displayTo[1:len(displayTo)-1] != to {
 		from, to = "FROM", "github:owner/repository"
 	}
-	return fmt.Sprintf("Tessl package %s has no repository mapping; add --map %s=%s or declare it in --mapping-file", displayFrom, from, to)
+	return fmt.Sprintf("Tessl package %s has no repository mapping%sadd --map %s=%s or declare it in --mapping-file", displayFrom, separator, from, to)
 }
 
 // DecodeMappingFile parses the versioned, strict migration mapping document.

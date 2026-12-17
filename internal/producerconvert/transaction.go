@@ -79,7 +79,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		}
 	} else {
 		if _, err := root.Lstat(ReceiptPath); err == nil {
-			return report, refuse("receipt_conflict", ReceiptPath, "receipt appeared after planning; rerun the command")
+			return report, refuse("receipt_conflict", ReceiptPath, "receipt appeared after planning", "rerun the command")
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return report, err
 		}
@@ -134,7 +134,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			return report, err
 		}
 		if !preservesReceiptOwnership(originalReceipt, stagedReceiptInfo) {
-			return report, refuse("unsupported_file_mode", ReceiptPath, "cannot preserve the receipt owner or required group on the staged receipt; retain the original receipt and retry where staging preserves the required ownership")
+			return report, refuse("unsupported_file_mode", ReceiptPath, "cannot preserve the receipt owner or required group on the staged receipt", "retain the original receipt and retry where staging preserves the required ownership")
 		}
 	} else {
 		changes = append(changes, makeChange(ReceiptPath, fileState{}, p.receipt, 0o600, false, false))
@@ -229,10 +229,10 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			current, readErr := readState(root, c.Path)
 			if c.Operation == "create" {
 				if !errors.Is(readErr, fs.ErrNotExist) {
-					return report, rollback(refuse("source_changed", c.Path, "planned new path is occupied; rerun the dry-run"))
+					return report, rollback(refuse("source_changed", c.Path, "planned new path is occupied", "rerun the dry-run"))
 				}
 			} else if readErr != nil || current.Digest != digest([]byte(c.Before)) || current.Mode != c.BeforeMode {
-				return report, rollback(refuse("source_changed", c.Path, "source bytes or mode changed after planning; rerun the dry-run"))
+				return report, rollback(refuse("source_changed", c.Path, "source bytes or mode changed after planning", "rerun the dry-run"))
 			}
 		}
 		done := progress{index: i}
@@ -250,12 +250,12 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 				// Rollback restores the claimed object without replacing a later save.
 				saved, e := verifyLegacyReceipt(root, savedName, c)
 				if e != nil || !os.SameFile(originalReceipt, saved) || !preservesReceiptOwnership(saved, stagedReceiptInfo) {
-					return report, rollback(refuse("source_changed", c.Path, "receipt changed at the write boundary; rerun the dry-run"))
+					return report, rollback(refuse("source_changed", c.Path, "receipt changed at the write boundary", "rerun the dry-run"))
 				}
 			} else {
 				saved, e := readState(root, savedName)
 				if e != nil || saved.Digest != digest([]byte(c.Before)) || saved.Mode != c.BeforeMode {
-					return report, rollback(refuse("source_changed", c.Path, "source changed at the write boundary; rerun the dry-run"))
+					return report, rollback(refuse("source_changed", c.Path, "source changed at the write boundary", "rerun the dry-run"))
 				}
 			}
 		}
@@ -291,7 +291,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 		return report, rollback(e)
 	}
 	if !matches(p.after, current) {
-		return report, rollback(refuse("source_changed", p.root, "source changed during application; retry from a stable checkout"))
+		return report, rollback(refuse("source_changed", p.root, "source changed during application", "retry from a stable checkout"))
 	}
 	if err = p.verifyCheckoutProofs(root, current); err != nil {
 		return report, rollback(err)
@@ -332,7 +332,7 @@ func receiptMode(mode fs.FileMode) uint32 {
 func verifyLegacyReceipt(root *os.Root, name string, change Change) (fs.FileInfo, error) {
 	data, info, err := readRegular(root, name)
 	if err != nil || !bytes.Equal(data, []byte(change.Before)) || receiptMode(info.Mode()) != change.BeforeMode {
-		return nil, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning; rerun the dry-run")
+		return nil, refuse("source_changed", ReceiptPath, "receipt bytes, mode or regular-file status changed after planning", "rerun the dry-run")
 	}
 	return info, nil
 }
@@ -351,7 +351,7 @@ func verifyHistoricalSelection(root *os.Root, selected string) error {
 			return err
 		}
 		if _, err := root.Lstat(name); err == nil {
-			return refuse("receipt_conflict", name, "retired producer manifest reappeared; restore the converted output before rerunning this migration")
+			return refuse("receipt_conflict", name, "retired producer manifest reappeared", "restore the converted output before rerunning this migration")
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("inspect retired producer manifest %s: %w", name, err)
 		}
@@ -374,7 +374,7 @@ func (p Plan) verifyBefore(root *os.Root) error {
 		return err
 	}
 	if !matches(p.before, current) {
-		return refuse("source_changed", root.Name(), "source bytes, modes or paths changed since planning; rerun the dry-run")
+		return refuse("source_changed", root.Name(), "source bytes, modes or paths changed since planning", "rerun the dry-run")
 	}
 	return p.verifyCheckoutProofs(root, current)
 }
@@ -386,7 +386,7 @@ func (p Plan) verifyCheckoutProofs(root *os.Root, current tree) error {
 	for _, name := range slices.Sorted(maps.Keys(p.absentCheckoutPaths)) {
 		absent, err := absentCheckoutOperand(root, name)
 		if err != nil || !absent {
-			return refuse("source_changed", name, "descriptive directory operand is no longer provably unique in the checkout; rerun the dry-run")
+			return refuse("source_changed", name, "descriptive directory operand is no longer provably unique in the checkout", "rerun the dry-run")
 		}
 	}
 	if err := p.verifyPythonDescriptivePublication(root); err != nil {
@@ -407,11 +407,11 @@ func (p Plan) verifyPythonDescriptivePublication(root *os.Root) error {
 		return err
 	}
 	if p.skillListingFromGit && !fromGit {
-		return refuse("source_changed", selected, "Git publication evidence for descriptive Python references is no longer available; rerun the dry-run")
+		return refuse("source_changed", selected, "Git publication evidence for descriptive Python references is no longer available", "rerun the dry-run")
 	}
 	for _, name := range paths {
 		if _, ok := slices.BinarySearch(visible, name); !ok {
-			return refuse("source_changed", path.Join(selected, name), "descriptive Python reference publication input is no longer visible to Git; rerun the dry-run")
+			return refuse("source_changed", path.Join(selected, name), "descriptive Python reference publication input is no longer visible to Git", "rerun the dry-run")
 		}
 	}
 	return nil
@@ -426,7 +426,7 @@ func (p Plan) verifyGitignore(root *os.Root, current tree) error {
 		return refuse("source_changed", ".gitignore", indexOnlyRootIgnoreReason)
 	}
 	if name != p.rootIgnore {
-		return refuse("source_changed", ".gitignore", "effective root ignore file changed since planning; rerun the dry-run")
+		return refuse("source_changed", ".gitignore", "effective root ignore file changed since planning", "rerun the dry-run")
 	}
 	for _, change := range p.changes {
 		if change.Path == name {
@@ -440,7 +440,7 @@ func (p Plan) verifyGitignore(root *os.Root, current tree) error {
 				return refuse("source_changed", conflict.Path, conflict.Reason)
 			}
 			if after != change.After {
-				return refuse("source_changed", name, "effective Git ignore decisions changed since planning; rerun the dry-run")
+				return refuse("source_changed", name, "effective Git ignore decisions changed since planning", "rerun the dry-run")
 			}
 		}
 	}

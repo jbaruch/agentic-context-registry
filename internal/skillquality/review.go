@@ -131,8 +131,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 			return cli.Result{}, invalidReview(err)
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable",
-				fmt.Sprintf("Claude Code review interrupted (%s); rerun when Claude Code is available", err), err)
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)\nrerun when Claude Code is available", err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
@@ -152,8 +151,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 }
 
 func invalidReview(err error) error {
-	return refusal(cli.ExitOperational, "review_response_invalid",
-		fmt.Sprintf("Claude Code returned no usable review (%s); check CLI compatibility before rerunning", err), err)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Claude Code returned no usable review (%s)\ncheck CLI compatibility before rerunning", err)
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {

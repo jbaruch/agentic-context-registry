@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // retireLegacyExclude runs under the shared exclusion claim. Verify against
@@ -121,7 +123,7 @@ func (state gitContext) legacyCoverage(ctx context.Context, claim *gitExclusionC
 		if err != nil {
 			return err
 		}
-		changed := errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+		changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry 'acr realize'")
 		if !bytes.Equal(list, current) || !registrationsMatch() {
 			return changed
 		}

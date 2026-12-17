@@ -68,7 +68,7 @@ func TestOutdatedTextSummaryCountsActionableRowsSeparately(t *testing.T) {
 		t.Fatalf("Run(outdated) stdout = %q, want the held row excluded from the count", output)
 	}
 	heldSection, barrierSection, split := strings.Cut(output, "Beyond a rollback barrier:")
-	if !split || !strings.Contains(barrierSection, "\ngithub:owner/beyond (barrier "+rejectedTag+", candidate v1.4.1; run 'acr resume github:owner/beyond')\n") {
+	if !split || !strings.Contains(barrierSection, "\ngithub:owner/beyond (barrier "+rejectedTag+", candidate v1.4.1)\nrun 'acr resume github:owner/beyond'\n") {
 		t.Fatalf("Run(outdated) stdout = %q, want the barrier listed separately", output)
 	}
 	if strings.Contains(barrierSection, heldSource) {

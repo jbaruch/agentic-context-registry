@@ -342,7 +342,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 
 // The notice wording shared by the rows below.
 const (
-	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml: %s"
+	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
 	noticeAdd           = "\nIn the project directory, run:\nacr init %s\nacr realize"
 	noticeGrok          = "\n%s: grok conflicts with claude-code and cursor."
 	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."

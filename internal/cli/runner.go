@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // Build is the CLI-facing alias for the resolved executable identity.
@@ -57,11 +58,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return r.renderText(helpFor(command))
 	}
 	if r.app == nil {
-		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
-			ExitCode: ExitOperational,
-			Code:     "not_implemented",
-			Message:  "project commands are not available in this build; run this command on a supported Unix host",
-		})
+		return r.renderError(string(command), invocation.Output == OutputJSON, Error{ExitCode: ExitOperational, Code: "not_implemented"}.WithMessage("project commands are not available in this build\nrun this command on a supported Unix host"))
 	}
 
 	root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
@@ -73,7 +70,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
 			ExitCode: ExitOperational, Code: "project_access_failed", Cause: err, recovery: invocation.Output != OutputJSON,
 			Message:     fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", invocation.ProjectDirectory, fix, err),
-			TextMessage: fmt.Sprintf("validate project directory: %v\n%s", err, fix),
+			TextMessage: fmt.Sprintf("validate project directory: %v\n%s", diagnostic.Escape(err.Error()), fix),
 		})
 	}
 
@@ -200,23 +197,11 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {
-		return r.renderError(command, true, &Error{
-			ExitCode:   ExitOperational,
-			Code:       "json_encoding_failed",
-			Message:    fmt.Sprintf("encode JSON output: %v; retry without --json, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", err),
-			Cause:      err,
-			Actionable: true,
-		})
+		return r.renderError(command, true, Error{ExitCode: ExitOperational, Code: "json_encoding_failed", Cause: err, Actionable: true}.WithMessage("encode JSON output: %v\nretry without --json, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", err))
 	}
 	encoded = append(encoded, '\n')
 	if _, err := writeAll(r.stdout, encoded); err != nil {
-		return r.renderError(command, true, &Error{
-			ExitCode:   ExitOperational,
-			Code:       "output_failed",
-			Message:    fmt.Sprintf("write JSON output: %v; verify stdout is writable and retry the command", err),
-			Cause:      err,
-			Actionable: true,
-		})
+		return r.renderError(command, true, Error{ExitCode: ExitOperational, Code: "output_failed", Cause: err, Actionable: true}.WithMessage("write JSON output: %v\nverify stdout is writable and retry the command", err))
 	}
 	return r.renderNotices(result.Notices, false)
 }

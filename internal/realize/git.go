@@ -443,20 +443,20 @@ func gitExcludeBlock(content, begin, end []byte) (int, int, error) {
 	beginIndex := bytes.Index(content, begin)
 	endIndex := bytes.Index(content, end)
 	if beginIndex >= 0 && bytes.Contains(content[beginIndex+len(begin):], begin) || endIndex >= 0 && bytes.Contains(content[endIndex+len(end):], end) {
-		return 0, 0, &gitExcludeMarkerError{"duplicate ACR marker blocks; keep one block and retry"}
+		return 0, 0, &gitExcludeMarkerError{"duplicate ACR marker blocks", "keep one block and retry"}
 	}
 	if beginIndex < 0 && endIndex < 0 {
 		return -1, -1, nil
 	}
 	if beginIndex < 0 || endIndex < beginIndex+len(begin) {
-		return 0, 0, &gitExcludeMarkerError{"an incomplete ACR marker block; repair or remove the markers and retry"}
+		return 0, 0, &gitExcludeMarkerError{"an incomplete ACR marker block", "repair or remove the markers and retry"}
 	}
 	if !completeMarkerLine(content, beginIndex, len(begin)) || !completeMarkerLine(content, endIndex, len(end)) {
-		return 0, 0, &gitExcludeMarkerError{"ACR marker text outside complete lines; remove the ambiguous text and retry"}
+		return 0, 0, &gitExcludeMarkerError{"ACR marker text outside complete lines", "remove the ambiguous text and retry"}
 	}
 	body := content[beginIndex+len(begin) : endIndex]
 	if bytes.Contains(body, []byte("\n# BEGIN ACR ")) || bytes.Contains(body, []byte("\n# END ACR ")) {
-		return 0, 0, &gitExcludeMarkerError{"overlapping ACR marker blocks; separate the blocks and retry"}
+		return 0, 0, &gitExcludeMarkerError{"overlapping ACR marker blocks", "separate the blocks and retry"}
 	}
 	blockEnd := endIndex + len(end)
 	if blockEnd < len(content) && content[blockEnd] == '\r' {

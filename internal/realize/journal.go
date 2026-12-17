@@ -95,22 +95,38 @@ func (err *PendingTransactionError) Error() string {
 // RecoveryConflictError means recovery could not verify the state it needs.
 // The journal and current target are intentionally preserved.
 type RecoveryConflictError struct {
+	textDetail       string
 	ID               string
 	Detail           string
 	cause            error
 	committedCleanup bool
 }
 
-func (err *RecoveryConflictError) Error() string {
+func (err RecoveryConflictError) withDetail(format string, args ...any) *RecoveryConflictError {
+	err.Detail = diagnostic.Messagef(false, format, args...)
+	err.textDetail = diagnostic.Textf(format, args...)
+	return &err
+}
+
+func (err *RecoveryConflictError) Error() string       { return err.message(false) }
+func (err *RecoveryConflictError) TextMessage() string { return err.message(true) }
+func (err *RecoveryConflictError) message(human bool) string {
 	id := err.ID
 	if id == "" {
 		id = "<id>"
 	}
 	journal := path.Join(transactionDirectory, id)
-	if err.committedCleanup {
-		return fmt.Sprintf("recovery_conflict: post-commit vendor cleanup at %q: %s; preserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate", journal, err.Detail)
+	detail := err.Detail
+	if human {
+		detail = diagnostic.Escape(detail)
+		if err.textDetail != "" {
+			detail = err.textDetail
+		}
 	}
-	return fmt.Sprintf("recovery_conflict: %s; use %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", err.Detail, journal)
+	if err.committedCleanup {
+		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching fence. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
+	}
+	return "recovery_conflict: " + detail + diagnostic.Messagef(human, "\nuse %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", journal)
 }
 
 func (err *RecoveryConflictError) Unwrap() error { return err.cause }
@@ -122,8 +138,10 @@ func (err *RecoveryConflictError) Actionable() bool { return err.committedCleanu
 // binary cannot safely interpret.
 type UnsupportedJournalVersionError struct{ Version int }
 
-func (err *UnsupportedJournalVersionError) Error() string {
-	return fmt.Sprintf("unsupported_journal_version: schemaVersion %d is not supported; run the matching ACR version", err.Version)
+func (err *UnsupportedJournalVersionError) Error() string       { return err.message(false) }
+func (err *UnsupportedJournalVersionError) TextMessage() string { return err.message(true) }
+func (err *UnsupportedJournalVersionError) message(human bool) string {
+	return diagnostic.Messagef(human, "unsupported_journal_version: schemaVersion %d is not supported\nrun the matching ACR version", err.Version)
 }
 
 // TransactionBusyError reports a live mutating process or a persistent fence
@@ -152,8 +170,10 @@ type TransactionLockUnavailableError struct {
 	Err  error
 }
 
-func (err *TransactionLockUnavailableError) Error() string {
-	return fmt.Sprintf("transaction_lock_unavailable: lock %s: %v; %s", err.Path, err.Err, transactionLockRemedy)
+func (err *TransactionLockUnavailableError) Error() string       { return err.message(false) }
+func (err *TransactionLockUnavailableError) TextMessage() string { return err.message(true) }
+func (err *TransactionLockUnavailableError) message(human bool) string {
+	return diagnostic.Messagef(human, "transaction_lock_unavailable: lock %s: %v\n%s", err.Path, err.Err, transactionLockRemedy)
 }
 
 func (err *TransactionLockUnavailableError) Unwrap() error { return err.Err }
@@ -577,7 +597,7 @@ func setupMutationPending(project *os.Root, requestsTracking, writesIgnore bool)
 	if err != nil {
 		return nil, fmt.Errorf("locate the owning project before writing setup state: %w", err)
 	}
-	return nil, &RecoveryConflictError{ID: pending.ID, Detail: fmt.Sprintf("a pending transaction may restore %s and blocks this setup write; run 'acr realize' without --track in the owning project %q%s before retrying setup", target, owner, policy)}
+	return nil, (RecoveryConflictError{ID: pending.ID}).withDetail("a pending transaction may restore %s and blocks this setup write\nrun 'acr realize' without --track in the owning project %q%s before retrying setup", target, owner, policy)
 }
 
 const transactionClaimAttempts = 8
@@ -1035,7 +1055,7 @@ func openTransactionJournal(directory *os.Root, id string) (*os.Root, error) {
 		return nil, WrapProjectAccessError("inspect canonical journal "+relative, err)
 	}
 	if !info.IsDir() {
-		return nil, &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("expected a directory at %q; restore the original journal before retrying", relative)}
+		return nil, (RecoveryConflictError{ID: id}).withDetail("expected a directory at %q\nrestore the original journal before retrying", relative)
 	}
 	root, err := directory.OpenRoot(id)
 	if err != nil {
@@ -1064,12 +1084,12 @@ func (owner *transactionClaim) acquireJournalExclusion(ctx context.Context, mani
 	hasExclusionEdit := manifest.hasExclusionEdit()
 	if claim.hasJournal || hasExclusionEdit {
 		if !claim.hasJournal || !layout.present() {
-			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: "journal and shared Git exclusion fence disagree; restore the original records before retrying"}
+			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("journal and shared Git exclusion fence disagree\nrestore the original records before retrying")
 		}
 		fence, snapshot, err := readGitExclusionFence(claim.root)
 		if err != nil || !snapshot.exists || fence.Journal != id || !fence.Project.matches(owner.projectInfo) ||
 			hasExclusionEdit && !fence.matchesJournal(manifest) {
-			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: "journal has no matching shared Git exclusion fence; restore the original records before retrying"}
+			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("journal has no matching shared Git exclusion fence\nrestore the original records before retrying")
 		}
 		repo, err := claim.repository(projectRoot, layout)
 		if bindingErr := owner.verifyProject(); bindingErr != nil {
@@ -1079,7 +1099,7 @@ func (owner *transactionClaim) acquireJournalExclusion(ctx context.Context, mani
 			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: err.Error(), cause: err}
 		}
 		if fence.checkRepository(repo) != nil || repo.registration != fence.Registration {
-			return gitLayout{}, &RecoveryConflictError{ID: id, Detail: "cannot verify the owning project's Git exclusion metadata and worktree registration; restore the original metadata before retrying"}
+			return gitLayout{}, (RecoveryConflictError{ID: id}).withDetail("cannot verify the owning project's Git exclusion metadata and worktree registration\nrestore the original metadata before retrying")
 		}
 	}
 	return layout, nil
@@ -1139,7 +1159,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 				continue
 			}
 			if err := requireVendorTree(projectRoot, location, entry.AfterHash); err != nil {
-				return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("%v; to roll it back, delete %q or move it outside %s", err, location, transactionDirectory)}
+				return (RecoveryConflictError{ID: id}).withDetail("%v\nto roll it back, delete %q or move it outside %s", err, location, transactionDirectory)
 			}
 			recoveries = append(recoveries, recovery{entry: entry, root: projectRoot, restore: location == entry.Path, discard: location == stage, from: location, to: preserved})
 			continue
@@ -1155,7 +1175,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 				if isLegacyVendorPath(entry.Path) {
 					continue
 				}
-				return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("recorded vendor tree %q is missing; return it to that path", entry.Path)}
+				return (RecoveryConflictError{ID: id}).withDetail("recorded vendor tree %q is missing\nreturn it to that path", entry.Path)
 			}
 			recoveries = append(recoveries, recovery{entry: entry, root: projectRoot, restore: location == preserved, from: location, to: entry.Path})
 			continue
@@ -1180,7 +1200,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 		}
 		matchesBefore := current.exists == entry.BeforeExists && (!current.exists || current.hash == entry.BeforeHash && uint32(current.mode.Perm()) == entry.BeforeMode && current.symlinkTarget == entry.SymlinkTarget)
 		if matchesBefore && !entry.OriginalRemoval.matches(current) {
-			return &RecoveryConflictError{ID: id, Detail: fmt.Sprintf("cannot verify the original Windows file and ACL for %q; preserve the journal", entry.Path)}
+			return (RecoveryConflictError{ID: id}).withDetail("cannot verify the original Windows file and ACL for %q\npreserve the journal", entry.Path)
 		}
 		matchesAfter := current.exists == entry.AfterExists && (!current.exists || current.hash == entry.AfterHash && uint32(current.mode.Perm()) == entry.AfterMode && current.symlinkTarget == "")
 		if entry.GitExclusion {
@@ -1281,7 +1301,7 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 						inspectErr = errors.New("the moved file no longer matches the journal")
 					}
 					cause := diagnostic.FilesystemCause(inspectErr)
-					return &RecoveryConflictError{ID: id, cause: cause, Detail: fmt.Sprintf("cannot restore the original Windows file and ACL for %s: %v; preserve the journal and restore access to its original removed-file image", diagnostic.Token(target), cause)}
+					return (RecoveryConflictError{ID: id, cause: cause}).withDetail("cannot restore the original Windows file and ACL for %s: %v\npreserve the journal and restore access to its original removed-file image", diagnostic.Token(target), cause)
 				}
 			}
 			if item.entry.SymlinkTarget != "" {
@@ -1405,7 +1425,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			return err
 		}
 		if !matchesBeforeState(operation, snapshot) {
-			return fmt.Errorf("target %q changed after planning; rerun realization to produce a fresh plan", operation.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("target %q changed after planning", operation.Path), "rerun realization to produce a fresh plan")
 		}
 		if operation.exclusionChange != nil {
 			if err := operation.exclusionChange.recheck(root, target); err != nil {
@@ -1683,8 +1703,7 @@ func retireJournal(owner *transactionClaim, id string) error {
 func retireJournalFrom(owner *transactionClaim, id, name string) error {
 	journal := path.Join(transactionDirectory, name)
 	notConfirmed := func(err error) error {
-		return fmt.Errorf("completion of transaction journal %s was not confirmed: %w; retry the mutating command in the owning project",
-			diagnostic.Token(journal), err)
+		return diagnostic.WithAdvice(fmt.Errorf("completion of transaction journal %s was not confirmed: %w", diagnostic.Token(journal), err), "retry the mutating command in the owning project")
 	}
 	if err := owner.verifyProject(); err != nil {
 		return notConfirmed(err)
@@ -2006,12 +2025,11 @@ func readRootJournalFile(root *os.Root, filename string) ([]byte, error) {
 func decodeJournal(id, name string, data []byte, err error) (journalManifest, error) {
 	if err != nil {
 		detail := "journal lacks a readable manifest at " + diagnostic.Token(path.Join(transactionDirectory, name, journalManifestFilename))
+		fix := "restoration requires the exact original manifest and readable permissions"
 		if name == id {
-			detail += "; restore the original manifest and its readable permissions before retrying"
-		} else {
-			detail += "; restoration requires the exact original manifest and readable permissions"
+			fix = "restore the original manifest and its readable permissions before retrying"
 		}
-		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: detail}
+		return journalManifest{}, (RecoveryConflictError{ID: id}).withDetail("%s\n%s", detail, fix)
 	}
 	// Dispatch before interpreting fields that a newer format may have added.
 	version, err := journalVersion(data)
@@ -2080,7 +2098,7 @@ func decodeJournal(id, name string, data []byte, err error) (journalManifest, er
 		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal schemaVersion changed between dispatch and decoding"}
 	}
 	if manifest.ID != id {
-		return journalManifest{}, &RecoveryConflictError{ID: id, Detail: "journal directory disagrees with its manifest ID; restore the original journal before retrying"}
+		return journalManifest{}, (RecoveryConflictError{ID: id}).withDetail("journal directory disagrees with its manifest ID\nrestore the original journal before retrying")
 	}
 	removalJournal := version == originalRemovalJournalSchemaVersion
 	vendorJournal := version != journalSchemaVersion && !removalJournal

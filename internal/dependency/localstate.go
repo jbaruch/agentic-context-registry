@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 func stateChanged(path string) error {
-	return fmt.Errorf("project dependency state changed concurrently at %s; retry against current state", path)
+	return diagnostic.WithAdvice(fmt.Errorf("project dependency state changed concurrently at %s", path), "retry against current state")
 }
 
 func matchesStateFile(expected realize.StateFile, current fileSnapshot) bool {

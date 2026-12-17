@@ -42,12 +42,12 @@ func activationFromRuleFile(relative string, content []byte) (ruleActivation, er
 	metadata, _, hasFrontmatter := SplitRuleFrontmatter(content)
 	if !hasFrontmatter {
 		return ruleActivation{}, manualActivationError(relative,
-			"rule %s has no YAML frontmatter; set alwaysApply and convert again", relative)
+			"rule %s has no YAML frontmatter\nset alwaysApply and convert again", relative)
 	}
 	var frontmatter ruleFrontmatter
 	if err := yaml.Unmarshal(metadata, &frontmatter); err != nil {
 		return ruleActivation{}, conversionError(string(manifest.CodeInvalidRuleActivation), relative,
-			"decode frontmatter in %s: %v; repair the YAML and convert again", relative, err)
+			"decode frontmatter in %s: %v\nrepair the YAML and convert again", relative, err)
 	}
 	return activationFromFrontmatter(relative, frontmatter)
 }
@@ -76,20 +76,20 @@ func activationFromFrontmatter(relative string, frontmatter ruleFrontmatter) (ru
 	}
 	if frontmatter.AlwaysApply == nil {
 		return ruleActivation{}, manualActivationError(relative,
-			"rule %s must set alwaysApply; activation is not a Tessl manifest field", relative)
+			"rule %s must set alwaysApply\nactivation is not a Tessl manifest field", relative)
 	}
 	if scoped == "" {
 		return ruleActivation{}, manualActivationError(relative,
-			"rule %s sets alwaysApply false with no applyTo/globs/paths; add an em-dash-separated glob list", relative)
+			"rule %s sets alwaysApply false with no applyTo/globs/paths\nadd an em-dash-separated glob list", relative)
 	}
 	if !strings.Contains(scoped, emDash) {
 		return ruleActivation{}, manualActivationError(relative,
-			"rule %s applyTo/globs/paths must split glob and prose on an em dash; activation cannot be guessed", relative)
+			"rule %s applyTo/globs/paths must split glob and prose on an em dash\nactivation cannot be guessed", relative)
 	}
 	paths, prose, ok := parseApplyTo(scoped)
 	if !ok {
 		return ruleActivation{}, manualActivationError(relative,
-			"rule %s applyTo glob half is empty; declare at least one package-relative glob", relative)
+			"rule %s applyTo glob half is empty\ndeclare at least one package-relative glob", relative)
 	}
 	if prose != "" {
 		lossy = append(lossy, LossyItem{Kind: "rule", Field: relative + "#applyTo", Value: prose, Reason: "applyTo-prose"})

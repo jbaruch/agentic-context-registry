@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -31,10 +32,13 @@ var fullSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // Error is a stable CLI-release refusal with a machine-readable code.
 type Error struct {
+	text    string
 	Code    string
 	Message string
 	Cause   error
 }
+
+func (e *Error) TextMessage() string { return e.text }
 
 func (err *Error) Error() string { return err.Message }
 
@@ -78,7 +82,7 @@ func Guard(ctx context.Context, remote Remote, repository dependency.Repository,
 		return GuardResult{}, err
 	}
 	if !fullSHAPattern.MatchString(commit) {
-		return GuardResult{}, refusal(CodeTagCommit, "release commit %q is not a full lowercase Git SHA; use github.sha from the tag workflow", commit)
+		return GuardResult{}, refusal(CodeTagCommit, "release commit %q is not a full lowercase Git SHA\nuse github.sha from the tag workflow", commit)
 	}
 	if !fullSHAPattern.MatchString(tagObjectSHA) || tagObjectSHA == commit {
 		return GuardResult{}, refusal(CodeTagCommit, "release tag %s requires the full Git SHA of the approved annotated tag object. Use the tag object from the release guard", tag)
@@ -88,7 +92,7 @@ func Guard(ctx context.Context, remote Remote, repository dependency.Repository,
 		return GuardResult{}, refusalWith(err, CodeReleaseUpload, "probe pushed tag %q: %v", tag, err)
 	}
 	if !exists {
-		return GuardResult{}, refusal(CodeTagNotPushed, "tag %s is not pushed to GitHub; push an immutable tag and retry", tag)
+		return GuardResult{}, refusal(CodeTagNotPushed, "tag %s is not pushed to GitHub\npush an immutable tag and retry", tag)
 	}
 	if remoteObjectSHA != tagObjectSHA {
 		return GuardResult{}, refusal(CodeTagCommit, "pushed tag %s has object %s instead of approved tag object %s. Restore the tag or publish a new version", tag, remoteObjectSHA, tagObjectSHA)
@@ -102,13 +106,13 @@ func Guard(ctx context.Context, remote Remote, repository dependency.Repository,
 		return result, nil
 	}
 	if !existing.Draft {
-		return GuardResult{}, refusal(CodeReleaseExists, "release %s already exists and was not overwritten; create and push a new semantic version tag", tag)
+		return GuardResult{}, refusal(CodeReleaseExists, "release %s already exists and was not overwritten\ncreate and push a new semantic version tag", tag)
 	}
 	if existing.Target != commit {
-		return GuardResult{}, refusal(CodeForeignDraft, "draft release %s targets %q instead of workflow commit %s and was not changed; inspect or remove it manually before retrying", tag, existing.Target, commit)
+		return GuardResult{}, refusal(CodeForeignDraft, "draft release %s targets %q instead of workflow commit %s and was not changed\ninspect or remove it manually before retrying", tag, existing.Target, commit)
 	}
 	if reason := foreignDraftReason(existing.Assets); reason != "" {
-		return GuardResult{}, refusal(CodeForeignDraft, "draft release %s %s and was not changed; inspect or remove it manually before retrying", tag, reason)
+		return GuardResult{}, refusal(CodeForeignDraft, "draft release %s %s and was not changed\ninspect or remove it manually before retrying", tag, reason)
 	}
 	result.StaleDraftID = existing.ID
 	return result, nil
@@ -138,35 +142,35 @@ func Publish(ctx context.Context, remote Remote, repository dependency.Repositor
 	draft, err := remote.CreateReleaseWithNotes(ctx, repository, tag, commit, notes)
 	if err != nil {
 		if dependency.IsGitHubStatus(err, http.StatusUnprocessableEntity) {
-			return PublishResult{}, refusalWith(err, CodeReleaseExists, "release %s already exists and was not overwritten; create and push a new semantic version tag", tag)
+			return PublishResult{}, refusalWith(err, CodeReleaseExists, "release %s already exists and was not overwritten\ncreate and push a new semantic version tag", tag)
 		}
 		return PublishResult{}, refusalWith(err, CodeReleaseUpload, "create draft release %s: %v", tag, err)
 	}
 	for _, asset := range ordered {
 		_, remoteBytes, err := remote.UploadAsset(ctx, repository, draft.ID, asset.Name, asset.ContentType, asset.Bytes)
 		if err != nil {
-			return PublishResult{}, refusalWith(err, CodeReleaseUpload, "upload release asset %q: %v; release %s remains a draft", asset.Name, err, tag)
+			return PublishResult{}, refusalWith(err, CodeReleaseUpload, "upload release asset %q: %v\nrelease %s remains a draft", asset.Name, err, tag)
 		}
 		if !bytes.Equal(remoteBytes, asset.Bytes) {
-			return PublishResult{}, refusal(CodeReleaseUpload, "uploaded release asset %q differs from the prepared bytes; release %s remains a draft", asset.Name, tag)
+			return PublishResult{}, refusal(CodeReleaseUpload, "uploaded release asset %q differs from the prepared bytes\nrelease %s remains a draft", asset.Name, tag)
 		}
 	}
 	remoteObjectSHA, exists, err := remote.TagObject(ctx, repository, tag)
 	if err != nil {
-		return PublishResult{}, refusalWith(err, CodeReleaseUpload, "recheck pushed tag %q before publication: %v; release remains a draft", tag, err)
+		return PublishResult{}, refusalWith(err, CodeReleaseUpload, "recheck pushed tag %q before publication: %v\nrelease remains a draft", tag, err)
 	}
 	if !exists {
-		return PublishResult{}, refusal(CodeTagNotPushed, "tag %s disappeared before publication; release remains a draft", tag)
+		return PublishResult{}, refusal(CodeTagNotPushed, "tag %s disappeared before publication\nrelease remains a draft", tag)
 	}
 	if remoteObjectSHA != tagObjectSHA {
 		return PublishResult{}, refusal(CodeTagCommit, "pushed tag %s changed to object %s before publication. Expected approved tag object %s. Restore the tag or publish a new version. Release remains a draft", tag, remoteObjectSHA, tagObjectSHA)
 	}
 	published, err := remote.PublishRelease(ctx, repository, draft.ID)
 	if err != nil {
-		return PublishResult{}, refusalWith(err, CodeReleaseUpload, "publish verified draft release %s: %v; retry while it remains a draft", tag, err)
+		return PublishResult{}, refusalWith(err, CodeReleaseUpload, "publish verified draft release %s: %v\nretry while it remains a draft", tag, err)
 	}
 	if published.ID != draft.ID || published.Draft || published.Prerelease || published.Tag != tag {
-		return PublishResult{}, refusal(CodeReleaseUpload, "GitHub returned non-final metadata for release %s; inspect the release before retrying", tag)
+		return PublishResult{}, refusal(CodeReleaseUpload, "GitHub returned non-final metadata for release %s\ninspect the release before retrying", tag)
 	}
 	names := make([]string, len(ordered))
 	for index, asset := range ordered {
@@ -197,19 +201,19 @@ func validateCompleteAssets(version string, assets []Asset) ([]Asset, error) {
 	byName := make(map[string]Asset, len(assets))
 	for _, asset := range assets {
 		if _, ok := expected[asset.Name]; !ok {
-			return nil, refusal(CodeReleaseUpload, "release asset %q is outside the %d-asset acr CLI contract; remove it and retry", asset.Name, len(expectedNames))
+			return nil, refusal(CodeReleaseUpload, "release asset %q is outside the %d-asset acr CLI contract\nremove it and retry", asset.Name, len(expectedNames))
 		}
 		if _, duplicate := byName[asset.Name]; duplicate {
-			return nil, refusal(CodeReleaseUpload, "release asset %q appears more than once; provide each asset exactly once", asset.Name)
+			return nil, refusal(CodeReleaseUpload, "release asset %q appears more than once\nprovide each asset exactly once", asset.Name)
 		}
 		if len(asset.Bytes) == 0 {
-			return nil, refusal(CodeReleaseUpload, "release asset %q is empty; regenerate it and retry", asset.Name)
+			return nil, refusal(CodeReleaseUpload, "release asset %q is empty\nregenerate it and retry", asset.Name)
 		}
 		byName[asset.Name] = asset
 	}
 	for _, name := range expectedNames {
 		if _, exists := byName[name]; !exists {
-			return nil, refusal(CodeReleaseUpload, "release asset %q is missing; produce all %d CLI assets before publishing", name, len(expectedNames))
+			return nil, refusal(CodeReleaseUpload, "release asset %q is missing\nproduce all %d CLI assets before publishing", name, len(expectedNames))
 		}
 	}
 	archives := make([]Asset, 0, len(Targets()))
@@ -223,10 +227,10 @@ func validateCompleteAssets(version string, assets []Asset) ([]Asset, error) {
 		}
 	}
 	if !bytes.Equal(Checksums(archives), byName[ChecksumsAssetName].Bytes) {
-		return nil, refusal(CodeReleaseUpload, "checksums.txt is not the canonical sorted digest manifest for the release archives; regenerate it and retry")
+		return nil, refusal(CodeReleaseUpload, "checksums.txt is not the canonical sorted digest manifest for the release archives\nregenerate it and retry")
 	}
 	if !json.Valid(byName[SignatureAssetName].Bytes) {
-		return nil, refusal(CodeReleaseUpload, "%s is not JSON; regenerate the keyless signature bundle and retry", SignatureAssetName)
+		return nil, refusal(CodeReleaseUpload, "%s is not JSON\nregenerate the keyless signature bundle and retry", SignatureAssetName)
 	}
 	ordered := make([]Asset, len(expectedNames))
 	for index, name := range expectedNames {
@@ -270,21 +274,21 @@ func foreignDraftReason(assets []dependency.ReleaseAsset) string {
 
 func releaseVersion(tag string) (string, error) {
 	if !strings.HasPrefix(tag, "v") {
-		return "", refusal(CodeTagCommit, "release tag %q is not canonical vMAJOR.MINOR.PATCH; push a stable v-prefixed semantic version tag", tag)
+		return "", refusal(CodeTagCommit, "release tag %q is not canonical vMAJOR.MINOR.PATCH\npush a stable v-prefixed semantic version tag", tag)
 	}
 	version := strings.TrimPrefix(tag, "v")
 	if !releaseVersionPattern.MatchString(version) || !dependency.TagMatchesVersion(tag, version) {
-		return "", refusal(CodeTagCommit, "release tag %q is not canonical vMAJOR.MINOR.PATCH; push a stable semantic version tag", tag)
+		return "", refusal(CodeTagCommit, "release tag %q is not canonical vMAJOR.MINOR.PATCH\npush a stable semantic version tag", tag)
 	}
 	return version, nil
 }
 
 func refusal(code, format string, args ...any) *Error {
-	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+	return &Error{Code: code, text: diagnostic.Textf(format, args...), Message: diagnostic.Messagef(false, format, args...)}
 }
 
 func refusalWith(cause error, code, format string, args ...any) *Error {
-	return &Error{Code: code, Message: fmt.Sprintf(format, args...), Cause: cause}
+	return &Error{Code: code, text: diagnostic.Textf(format, args...), Message: diagnostic.Messagef(false, format, args...), Cause: cause}
 }
 
 // IsCode reports whether err carries one stable release refusal code.

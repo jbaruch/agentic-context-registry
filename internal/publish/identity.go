@@ -2,10 +2,10 @@ package publish
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -71,7 +71,7 @@ func resolveIdentity(ctx context.Context, root, version string, source gitSource
 }
 
 func publishError(code, format string, args ...any) *Error {
-	message := fmt.Sprintf(strings.ReplaceAll(format, "\n", "; "), args...)
+	message := diagnostic.Messagef(false, format, args...)
 	var cause error
 	for _, arg := range args {
 		if err, ok := arg.(error); ok {
@@ -79,5 +79,5 @@ func publishError(code, format string, args ...any) *Error {
 			break
 		}
 	}
-	return &Error{Code: code, Message: message, TextMessage: fmt.Sprintf(format, args...), Cause: cause}
+	return &Error{Code: code, Message: message, TextMessage: diagnostic.Textf(format, args...), Cause: cause}
 }

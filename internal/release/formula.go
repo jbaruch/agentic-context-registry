@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 var releaseVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -18,7 +20,7 @@ type ArchiveDigest struct {
 // RenderFormula renders the tested Homebrew formula for one stable release.
 func RenderFormula(version string, digests []ArchiveDigest) ([]byte, error) {
 	if !releaseVersionPattern.MatchString(version) {
-		return nil, fmt.Errorf("render Homebrew formula: version %q is not canonical MAJOR.MINOR.PATCH; use the stable release version without v", version)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("render Homebrew formula: version %q is not canonical MAJOR.MINOR.PATCH", version), "use the stable release version without v")
 	}
 	want := make(map[Target]struct{}, len(unixTargets()))
 	for _, target := range unixTargets() {

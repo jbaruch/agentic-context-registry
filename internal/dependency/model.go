@@ -133,7 +133,7 @@ func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
 		return diagnostic.WithAdvice(fmt.Errorf("%s records realizationHash under schemaVersion %d", LockFilename, lock.SchemaVersion), fmt.Sprintf("set schemaVersion %d so older ACR versions refuse the lock", RealizationHashLockSchemaVersion))
 	}
 	if lock.RealizationHash == "" {
-		return fmt.Errorf("invalid %s realizationHash; remove the empty field and run a full 'acr realize' to record it again", LockFilename)
+		return diagnostic.WithAdvice(fmt.Errorf("invalid %s realizationHash", LockFilename), "remove the empty field and run a full 'acr realize' to record it again")
 	}
 	return nil
 }
@@ -188,7 +188,7 @@ func checkRegistryFields(node *yaml.Node, lock bool) error {
 	}
 	for field, value := range fields {
 		if !slices.Contains(allowed, field) {
-			return fmt.Errorf("%s source %q cannot contain field %q; remove it", scheme, identity.Source, field)
+			return diagnostic.WithAdvice(fmt.Errorf("%s source %q cannot contain field %q", scheme, identity.Source, field), "remove it")
 		}
 		if value.Kind == yaml.AliasNode {
 			value = *value.Alias
@@ -220,7 +220,7 @@ func checkTesslHoldFields(node yaml.Node, lock bool) error {
 	}
 	for field, value := range fields {
 		if !slices.Contains(allowed, field) {
-			return fmt.Errorf("unknown hold field %q; remove it", field)
+			return diagnostic.WithAdvice(fmt.Errorf("unknown hold field %q", field), "remove it")
 		}
 		if value.Kind == yaml.AliasNode {
 			value = *value.Alias
@@ -507,14 +507,14 @@ func readRegularFile(root *os.Root, filename string) ([]byte, os.FileMode, error
 		return nil, 0, fmt.Errorf("inspect file after opening: %w", err)
 	}
 	if currentInfo.Mode()&os.ModeSymlink != 0 || !currentInfo.Mode().IsRegular() || !os.SameFile(openedInfo, currentInfo) {
-		return nil, 0, fmt.Errorf("%s changed while being opened; retry with a stable regular file", filename)
+		return nil, 0, diagnostic.WithAdvice(fmt.Errorf("%s changed while being opened", filename), "retry with a stable regular file")
 	}
 	contents, err := io.ReadAll(io.LimitReader(file, (8<<20)+1))
 	if err != nil {
 		return nil, 0, fmt.Errorf("read file: %w", err)
 	}
 	if len(contents) > 8<<20 {
-		return nil, 0, fmt.Errorf("state file exceeds 8 MiB; remove unexpected content and retry")
+		return nil, 0, diagnostic.WithAdvice(fmt.Errorf("state file exceeds 8 MiB"), "remove unexpected content and retry")
 	}
 	return contents, info.Mode().Perm(), nil
 }
@@ -619,7 +619,7 @@ func rollbackWriteError(root *os.Root, failedFile string, writeErr error, projec
 		}
 	}
 	if len(rollbackErrors) != 0 {
-		return fmt.Errorf("write %s: %w; rollback also failed: %v; restore %s and %s from version control before retrying", failedFile, writeErr, errors.Join(rollbackErrors...), ProjectFilename, LockFilename)
+		return diagnostic.WithAdvice(fmt.Errorf("write %s: %w; rollback also failed: %v", failedFile, writeErr, errors.Join(rollbackErrors...)), fmt.Sprintf("restore %s and %s from version control before retrying", ProjectFilename, LockFilename))
 	}
 	return fmt.Errorf("write %s: %w; both state files were restored, so verify the project directory is writable and retry", failedFile, writeErr)
 }
@@ -667,10 +667,10 @@ func validateState(project Project, lock Lockfile) error {
 	}
 	if lock.RealizationHash != "" {
 		if !contentHashPattern.MatchString(lock.RealizationHash) {
-			return fmt.Errorf("invalid %s realizationHash; remove the invalid field and run a full 'acr realize' to record it again", LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("invalid %s realizationHash", LockFilename), "remove the invalid field and run a full 'acr realize' to record it again")
 		}
 		if len(lock.Realization) == 0 {
-			return fmt.Errorf("%s realizationHash requires realization; restore the reviewed lock or remove the hash and run a full 'acr realize'", LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("%s realizationHash requires realization", LockFilename), "restore the reviewed lock or remove the hash and run a full 'acr realize'")
 		}
 	}
 	seenAgents := make(map[string]struct{}, len(project.Agents))
@@ -678,7 +678,7 @@ func validateState(project Project, lock Lockfile) error {
 		switch agentID {
 		case "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
 		default:
-			return fmt.Errorf("agents[%d] has unsupported adapter %q; use claude-code, codex, cursor, antigravity, grok, or copilot", index, agentID)
+			return diagnostic.WithAdvice(fmt.Errorf("agents[%d] has unsupported adapter %q", index, agentID), "use claude-code, codex, cursor, antigravity, grok, or copilot")
 		}
 		if _, exists := seenAgents[agentID]; exists {
 			return fmt.Errorf("agent adapter %q is selected more than once; keep one entry", agentID)
@@ -688,7 +688,7 @@ func validateState(project Project, lock Lockfile) error {
 	switch project.Freshness {
 	case "", "outdated", "install", "none":
 	default:
-		return fmt.Errorf("freshness has unsupported policy %q; use outdated, install, or none", project.Freshness)
+		return diagnostic.WithAdvice(fmt.Errorf("freshness has unsupported policy %q", project.Freshness), "use outdated, install, or none")
 	}
 	declarations := make(map[string]Declaration, len(project.Dependencies))
 	for index, declaration := range project.Dependencies {
@@ -717,7 +717,7 @@ func validateState(project Project, lock Lockfile) error {
 		if scheme == SchemeNPM {
 			for _, field := range []string{"artifacts", "replaces"} {
 				if _, present := declaration.Extra[field]; present {
-					return fmt.Errorf("npm dependency %s does not support %s; remove the field to install its whole skill set", declaration.Source, field)
+					return diagnostic.WithAdvice(fmt.Errorf("npm dependency %s does not support %s", declaration.Source, field), "remove the field to install its whole skill set")
 				}
 			}
 		}
@@ -738,10 +738,10 @@ func validateState(project Project, lock Lockfile) error {
 		seenLocks[dependency.Source] = struct{}{}
 		declaration, declared := declarations[dependency.Source]
 		if !declared {
-			return fmt.Errorf("locked dependency %q is not declared in %s; remove the orphaned lock entry or delete %s and run 'acr install'", dependency.Source, ProjectFilename, LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q is not declared in %s", dependency.Source, ProjectFilename), fmt.Sprintf("remove the orphaned lock entry or delete %s and run 'acr install'", LockFilename))
 		}
 		if dependency.Path != declaration.Path {
-			return fmt.Errorf("locked path for %s differs from its declaration; run explicit path install to refresh", dependency.Source)
+			return diagnostic.WithAdvice(fmt.Errorf("locked path for %s differs from its declaration", dependency.Source), "run explicit path install to refresh")
 		}
 		if dependency.Requested != declaration.Requested {
 			return fmt.Errorf("locked dependency %q requests %q but %s requests %q; delete %s and run 'acr install' to resolve the declaration", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested, LockFilename)
@@ -760,12 +760,12 @@ func validateState(project Project, lock Lockfile) error {
 				return err
 			}
 			if declaration.Hold != nil && (dependency.Hold == nil || dependency.PackageVersion != declaration.Hold.Pin) {
-				return fmt.Errorf("locked Tessl package %q does not match its declared hold; restore the reviewed lock or remove its row and explicitly reinstall", dependency.Source)
+				return diagnostic.WithAdvice(fmt.Errorf("locked Tessl package %q does not match its declared hold", dependency.Source), "restore the reviewed lock or remove its row and explicitly reinstall")
 			}
 			continue
 		}
 		if validateRequestedForScheme(scheme, dependency.Requested) != nil || dependency.PackageVersion == "" || !contentHashPattern.MatchString(dependency.ContentHash) {
-			return fmt.Errorf("locked dependency %q is incomplete; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q is incomplete", dependency.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 		}
 		if err := validateLockHold(dependency.Source, declaration.Hold, dependency.Hold); err != nil {
 			return err
@@ -779,29 +779,29 @@ func validateState(project Project, lock Lockfile) error {
 		switch dependency.Kind {
 		case ResolutionVersion:
 			if scheme != SchemeNPM {
-				return fmt.Errorf("locked version %q must use an npm source; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
+				return diagnostic.WithAdvice(fmt.Errorf("locked version %q must use an npm source", dependency.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 			}
 			if err := validateNPMResolution(dependency, resolved); err != nil {
 				return err
 			}
 		case ResolutionLocal:
 			if scheme != SchemeGitHub || dependency.Requested != RequestedLocal || dependency.Path == "" || dependency.ReleaseID != 0 || dependency.Tag != "" || dependency.Commit != "" || dependency.Hold != nil {
-				return fmt.Errorf("locked local %q has inconsistent metadata; run explicit path install to refresh", dependency.Source)
+				return diagnostic.WithAdvice(fmt.Errorf("locked local %q has inconsistent metadata", dependency.Source), "run explicit path install to refresh")
 			}
 		case ResolutionRelease:
 			if scheme != SchemeGitHub || !fullCommitPattern.MatchString(dependency.Commit) || dependency.ReleaseID <= 0 || dependency.Tag == "" || isCommitRequest(resolved) || resolved != "latest" && dependency.Tag != resolved {
-				return fmt.Errorf("locked release %q has inconsistent release metadata or requested policy; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
+				return diagnostic.WithAdvice(fmt.Errorf("locked release %q has inconsistent release metadata or requested policy", dependency.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 			}
 		case ResolutionCommit:
 			if scheme != SchemeGitHub || !fullCommitPattern.MatchString(dependency.Commit) || dependency.ReleaseID != 0 || dependency.Tag != "" || !isCommitRequest(resolved) || !strings.HasPrefix(dependency.Commit, strings.ToLower(resolved)) {
-				return fmt.Errorf("locked commit %q has inconsistent commit metadata or requested policy; run 'acr install' to regenerate %s", dependency.Source, LockFilename)
+				return diagnostic.WithAdvice(fmt.Errorf("locked commit %q has inconsistent commit metadata or requested policy", dependency.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 			}
 		case ResolutionVendor:
 			if scheme != SchemeVendor || dependency.Requested != "vendored" || dependency.ReleaseID != 0 || dependency.Tag != "" || dependency.Commit != "" || dependency.Hold != nil {
-				return fmt.Errorf("locked vendor %q has inconsistent vendor metadata; run 'acr migrate tessl --vendor-unmapped' to regenerate %s", dependency.Source, LockFilename)
+				return diagnostic.WithAdvice(fmt.Errorf("locked vendor %q has inconsistent vendor metadata", dependency.Source), fmt.Sprintf("run 'acr migrate tessl --vendor-unmapped' to regenerate %s", LockFilename))
 			}
 		default:
-			return fmt.Errorf("locked dependency %q has unsupported kind %q; run 'acr install' to regenerate %s", dependency.Source, dependency.Kind, LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q has unsupported kind %q", dependency.Source, dependency.Kind), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 		}
 	}
 	return nil
@@ -846,7 +846,7 @@ func validateSkillsSHResolution(lock LockedDependency) error {
 	if !packageref.SkillsSHSource.MatchString(lock.Source) || lock.Kind != ResolutionCommit || !fullCommitPattern.MatchString(lock.Commit) ||
 		lock.Requested != "latest" && lock.Requested != lock.Commit || !contentHashPattern.MatchString(lock.ContentHash) ||
 		lock.PackageVersion != "" || lock.ReleaseID != 0 || lock.Tag != "" || lock.Path != "" || lock.Hold != nil || len(lock.Extra) != 0 {
-		return fmt.Errorf("locked skills-sh dependency %q has inconsistent commit metadata or requested policy; run 'acr install' to regenerate %s", lock.Source, LockFilename)
+		return diagnostic.WithAdvice(fmt.Errorf("locked skills-sh dependency %q has inconsistent commit metadata or requested policy", lock.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 	}
 	return nil
 }
@@ -856,7 +856,7 @@ func validateNPMResolution(lock LockedDependency, resolved string) error {
 		!contentHashPattern.MatchString(lock.ContentHash) || resolved != "latest" && resolved != lock.PackageVersion ||
 		lock.Commit != "" || lock.Tag != "" || lock.ReleaseID != 0 || lock.Path != "" ||
 		lock.Hold != nil && (!isNPMVersion(lock.Hold.RejectedTag) || lock.Hold.RejectedReleaseID != 0 || lock.Hold.RejectedCommit != "") {
-		return fmt.Errorf("locked npm package %q has inconsistent version metadata or requested policy; run 'acr install' to regenerate %s", lock.Source, LockFilename)
+		return diagnostic.WithAdvice(fmt.Errorf("locked npm package %q has inconsistent version metadata or requested policy", lock.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 	}
 	return nil
 }

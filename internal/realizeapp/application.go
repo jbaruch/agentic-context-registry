@@ -43,7 +43,7 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 				return cli.Result{}, dependency.WindowsProjectRefusal("Windows realization supports only the configured Codex adapter without --track")
 			}
 		default:
-			return cli.Result{}, dependency.WindowsProjectRefusal("this project command is not available on Windows; run it on a supported Unix host")
+			return cli.Result{}, dependency.WindowsProjectRefusal("this project command is not available on Windows\nrun it on a supported Unix host")
 		}
 		return app.Execute(ctx, invocation)
 	})
@@ -53,7 +53,7 @@ func checkWindowsSource(invocation cli.Invocation) error {
 	scheme, err := dependency.SourceScheme(invocation.Source)
 	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
 		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
-		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration; setup and pinning options are not available")
+		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration\nsetup and pinning options are not available")
 	}
 	return nil
 }
@@ -345,7 +345,7 @@ func realizationError(err error, command cli.Command) error {
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
-		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: changes.TextMessage(), Message: err.Error(), Cause: err}
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
@@ -361,7 +361,7 @@ func realizationError(err error, command cli.Command) error {
 		conflict := cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err}
 		text := diagnostic.AdviceText(err)
 		if text == "" {
-			text = err.Error()
+			text = diagnostic.Escape(err.Error())
 		}
 		lines := []string{text}
 		var unresolved, invalid, otherConflict bool
@@ -409,8 +409,5 @@ func realizationError(err error, command cli.Command) error {
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
 	failure.TextMessage = diagnostic.AdviceText(err)
-	if err == errTemporaryAntigravity {
-		failure.TextMessage = antigravityCause + "\n" + antigravityFix
-	}
 	return failure
 }

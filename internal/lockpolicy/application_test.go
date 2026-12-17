@@ -1,6 +1,8 @@
 package lockpolicy
 
 import (
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+
 	"context"
 	"errors"
 	"os"
@@ -590,6 +592,9 @@ func TestBrokenMarkersFailAfterTheCommandWithARetry(t *testing.T) {
 	result, err := NewApplication(inner).Execute(context.Background(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: root})
 	if err == nil || !strings.Contains(err.Error(), "the command completed") || !strings.Contains(err.Error(), "acr init") {
 		t.Fatalf("error = %v, want a refusal that says the command completed and how to retry", err)
+	}
+	if got := diagnostic.AdviceText(err); strings.Count(got, "\n") != 2 || strings.ReplaceAll(got, "\n", "; ") != err.Error() {
+		t.Fatalf("unexpected marker diagnostic %q", got)
 	}
 	if result.Message != "done" {
 		t.Fatalf("result = %+v, want the command's own result kept", result)

@@ -33,8 +33,8 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 	if name == "" {
 		return input, "", nil
 	}
-	invalid := func(message string) (conversionInput, string, error) {
-		return input, "", invalidInput("--conversion-input", "--conversion-input", message)
+	invalid := func(message string, advice ...string) (conversionInput, string, error) {
+		return input, "", invalidInput("--conversion-input", "--conversion-input", message, advice...)
 	}
 	regular := "provide a readable regular JSON file outside the source checkout, not a symlink"
 	info, err := os.Lstat(name)
@@ -51,7 +51,7 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 	}
 	checkout, err := os.Stat(root)
 	if err != nil {
-		return invalid("could not verify the checkout boundary; check that the source directory is accessible")
+		return invalid("could not verify the checkout boundary", "check that the source directory is accessible")
 	}
 	parent := filepath.Dir(canonical)
 	dir, err := os.OpenRoot(parent)
@@ -68,7 +68,7 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 	for current := parent; ; current = filepath.Dir(current) {
 		ancestor, err := os.Stat(current)
 		if err != nil || current == parent && !os.SameFile(openedParent, ancestor) {
-			return invalid("could not verify the input directory; use a stable path outside the source checkout")
+			return invalid("could not verify the input directory", "use a stable path outside the source checkout")
 		}
 		if os.SameFile(checkout, ancestor) {
 			return invalid("keep the conversion input outside the source checkout")
@@ -84,7 +84,7 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return invalid("the input changed while opening; use a stable regular file outside the source checkout")
+		return invalid("the input changed while opening", "use a stable regular file outside the source checkout")
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
@@ -97,8 +97,10 @@ func readConversionInput(name, root string) (conversionInput, string, error) {
 	return input, digest(data), nil
 }
 
-func invalidInput(source, position, message string) error {
-	return &Error{Code: "invalid_options", Path: source, InputField: position, Reason: message}
+func invalidInput(source, position, message string, advice ...string) error {
+	err := refuse("invalid_options", source, message, advice...)
+	err.InputField = position
+	return err
 }
 
 func editRestriction(name, selected string, state fileState, exists bool, retired map[string]bool) string {

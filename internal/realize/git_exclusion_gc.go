@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const worktreeOwnerComment = "# ACR WORKTREE OWNER v2 "
@@ -154,12 +156,12 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			}
 		}
 		if !state.layout.exclusionCollectionAllowed() {
-			return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+			return diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry 'acr realize'")
 		}
 		for _, block := range removals {
 			current, verified := state.layout.exclusionRegistration(block.registration)
 			if !verified || current != block.observedID {
-				return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+				return diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry 'acr realize'")
 			}
 		}
 		return nil

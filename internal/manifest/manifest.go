@@ -139,11 +139,21 @@ type HookArtifact struct {
 
 // ValidationError is one actionable failure at a stable manifest field.
 type ValidationError struct {
+	text    string
 	Code    ErrorCode
 	Field   string
 	Message string
 }
 
+func validationErrorf(code ErrorCode, field, format string, args ...any) ValidationError {
+	return ValidationError{Code: code, Field: field, Message: diagnostic.Messagef(false, format, args...), text: diagnostic.Textf(format, args...)}
+}
+func (e ValidationError) TextMessage() string {
+	if e.text == "" {
+		return diagnostic.Escape(e.Error())
+	}
+	return diagnostic.Textf("%s at %s: ", e.Code, e.Field) + e.text
+}
 func (e ValidationError) Error() string {
 	return fmt.Sprintf("%s at %s: %s", e.Code, e.Field, e.Message)
 }
@@ -158,7 +168,11 @@ func (e *ValidationErrors) TextMessage() string { return e.message("\n") }
 func (e *ValidationErrors) message(separator string) string {
 	parts := make([]string, 0, len(e.Issues))
 	for _, issue := range e.Issues {
-		parts = append(parts, issue.Error())
+		text := issue.Error()
+		if separator == "\n" {
+			text = issue.TextMessage()
+		}
+		parts = append(parts, text)
 	}
 	return "manifest validation failed: " + strings.Join(parts, separator)
 }
@@ -185,6 +199,8 @@ func (err *consumerValidationError) Error() string {
 	}
 	return message
 }
+
+func (err *consumerValidationError) TextMessage() string { return diagnostic.Escape(err.Error()) }
 
 func (err *consumerValidationError) Unwrap() error { return err.validation }
 
@@ -539,7 +555,7 @@ func readManifestFromRootBounded(packageRoot manifestRoot, root string, byteLimi
 		return nil, invalidManifestType(fmt.Sprintf("%q changed to a symbolic link while being opened", Filename))
 	}
 	if !currentInfo.Mode().IsRegular() || !os.SameFile(openedInfo, currentInfo) {
-		return nil, invalidManifestType(fmt.Sprintf("%q changed while being opened; retry with a stable regular file", Filename))
+		return nil, &ValidationErrors{Issues: []ValidationError{validationErrorf(CodeInvalidArtifactType, Filename, "%q changed while being opened\nretry with a stable regular file", Filename)}}
 	}
 
 	var reader io.Reader = manifestFile
@@ -1070,9 +1086,5 @@ func supportedSchemaVersion(version int) bool {
 }
 
 func unsupportedSchemaVersion(version int) *ValidationErrors {
-	return &ValidationErrors{Issues: []ValidationError{{
-		Code:    CodeUnsupportedSchema,
-		Field:   "schemaVersion",
-		Message: fmt.Sprintf("version %d is not supported; use schemaVersion %d or %d", version, SchemaVersionV1, CurrentSchemaVersion),
-	}}}
+	return &ValidationErrors{Issues: []ValidationError{validationErrorf(CodeUnsupportedSchema, "schemaVersion", "version %d is not supported\nuse schemaVersion %d or %d", version, SchemaVersionV1, CurrentSchemaVersion)}}
 }

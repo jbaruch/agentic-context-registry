@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 type claudeRunner struct {
@@ -49,11 +50,11 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	}
 	dir, err := os.MkdirTemp(parent, "acr-review-*")
 	if err != nil {
-		return nil, "", errors.New("cannot create the temporary Claude Code working directory; check the temporary directory permissions")
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot create the temporary Claude Code working directory"), "check the temporary directory permissions")
 	}
 	defer func() {
 		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
-			response, model, err = nil, "", errors.Join(err, errors.New("cannot remove the temporary Claude Code working directory; check temporary directory permissions"))
+			response, model, err = nil, "", errors.Join(err, diagnostic.WithAdvice(errors.New("cannot remove the temporary Claude Code working directory"), "check temporary directory permissions"))
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -69,7 +70,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 	// Own the pipe so cancellation also interrupts reads if a descendant holds stdout.
 	stdout, writer, err := os.Pipe()
 	if err != nil {
-		return nil, "", errors.New("cannot open Claude Code output pipe; check available file descriptors")
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot open Claude Code output pipe"), "check available file descriptors")
 	}
 	defer stdout.Close()
 	stop := context.AfterFunc(ctx, func() { stdout.Close() })
@@ -81,7 +82,7 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		return nil, "", errors.New("cannot start Claude Code; check the native installation")
+		return nil, "", diagnostic.WithAdvice(errors.New("cannot start Claude Code"), "check the native installation")
 	}
 	response, model, err = readClaudeReview(stdout)
 	if err != nil {
@@ -98,13 +99,13 @@ func (r claudeRunner) run(ctx context.Context, prompt []byte) (response []byte, 
 		return nil, "", ctx.Err()
 	}
 	if waitErr != nil {
-		return nil, "", errors.New("Claude Code exited unsuccessfully; check the native login and restricted mode support")
+		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code exited unsuccessfully"), "check the native login and restricted mode support")
 	}
 	return response, model, nil
 }
 
 func outsideReviewTemp(parent string, input cli.Invocation) (string, error) {
-	tempError := errors.New("cannot use the temporary directory for an isolated Claude Code review; set TMPDIR (TMP or TEMP on Windows) to an accessible directory outside the project, the skill, and any Git checkout")
+	tempError := diagnostic.WithAdvice(errors.New("cannot use the temporary directory for an isolated Claude Code review"), "set TMPDIR (TMP or TEMP on Windows) to an accessible directory outside the project, the skill, and any Git checkout")
 	parent, err := filepath.Abs(parent)
 	if err != nil {
 		return "", tempError
@@ -174,15 +175,15 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		switch {
 		case event.Type == "system" && event.Subtype == "init":
 			if model != "" || !modelName.MatchString(event.Model) || event.Tools == nil || len(event.Tools) != 0 || event.MCP == nil || len(event.MCP) != 0 {
-				return nil, "", errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory; check restricted mode support")
+				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code did not confirm a single tool-less session with empty MCP inventory"), "check restricted mode support")
 			}
 			model = event.Model
 		case event.Type == "result":
 			if model == "" {
-				return nil, "", errors.New("Claude Code omitted its restricted session inventory; check CLI compatibility")
+				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code omitted its restricted session inventory"), "check CLI compatibility")
 			}
 			if event.Subtype != "success" || event.IsError == nil || *event.IsError {
-				return nil, "", errors.New("Claude Code reported an unsuccessful review; check native login and model availability")
+				return nil, "", diagnostic.WithAdvice(errors.New("Claude Code reported an unsuccessful review"), "check native login and model availability")
 			}
 			response = []byte(event.Result)
 			if len(response) > maxResponseBytes || !jsontext.Value(response).IsValid() || jsontext.Value(response).Kind() != '{' {
@@ -194,7 +195,7 @@ func readClaudeReview(stdout io.Reader) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("%w: incomplete or oversized Claude Code stream", errInvalidResponse)
 	}
 	if response == nil {
-		return nil, "", errors.New("Claude Code returned no successful result; check login and restricted mode support")
+		return nil, "", diagnostic.WithAdvice(errors.New("Claude Code returned no successful result"), "check login and restricted mode support")
 	}
 	return response, model, nil
 }

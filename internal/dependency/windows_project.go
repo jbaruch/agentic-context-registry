@@ -18,7 +18,7 @@ import (
 
 // WindowsProjectRefusal keeps this first native slice explicit.
 func WindowsProjectRefusal(message string) *cli.Error {
-	return cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Message: message})
+	return cli.NewActionableError(cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Message: strings.ReplaceAll(message, "\n", "; "), TextMessage: message})
 }
 
 // CheckWindowsProjectState admits only state this native slice can render or
@@ -30,7 +30,7 @@ func CheckWindowsProjectState(state State) error {
 	}
 	if !slices.Equal(state.Project.Agents, []string{"codex"}) || state.Project.Freshness != "none" ||
 		state.Project.SharedSkills || state.Project.TrackRealized || state.Lock.RealizationHash != "" {
-		return WindowsProjectRefusal("Windows project commands require an existing agents.yaml with only codex, freshness: none, and no sharedSkills or tracked realization; use a supported Unix host for other layouts")
+		return WindowsProjectRefusal("Windows project commands require an existing agents.yaml with only codex, freshness: none, and no sharedSkills or tracked realization\nuse a supported Unix host for other layouts")
 	}
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
@@ -47,7 +47,7 @@ func CheckWindowsProjectState(state State) error {
 			return err
 		}
 		if scheme != SchemeGitHub || declaration.Requested == RequestedLocal {
-			return WindowsProjectRefusal("Windows project commands support only remote GitHub packages; manage other sources on a supported Unix host")
+			return WindowsProjectRefusal("Windows project commands support only remote GitHub packages\nmanage other sources on a supported Unix host")
 		}
 	}
 	return nil
@@ -57,11 +57,11 @@ func CheckWindowsProjectState(state State) error {
 // and persisted ownership. Callers restrict this check to Windows projects.
 func CheckWindowsCodexTarget(target, owner string, entries []realize.Entry) error {
 	if owner != "" {
-		return WindowsProjectRefusal("Windows Codex realization cannot manage coordinator ownership; use a supported Unix host")
+		return WindowsProjectRefusal("Windows Codex realization cannot manage coordinator ownership\nuse a supported Unix host")
 	}
 	for _, entry := range entries {
 		if entry.Adapter != "codex" {
-			return WindowsProjectRefusal("Windows Codex realization cannot manage a non-Codex adapter's ownership; use a supported Unix host")
+			return WindowsProjectRefusal("Windows Codex realization cannot manage a non-Codex adapter's ownership\nuse a supported Unix host")
 		}
 	}
 	switch target {
@@ -80,7 +80,7 @@ func CheckWindowsCodexTarget(target, owner string, entries []realize.Entry) erro
 			return nil
 		}
 	}
-	return WindowsProjectRefusal("Windows Codex realization supports only the root AGENTS.md target and native PowerShell hook outputs; use a supported Unix host for other layouts")
+	return WindowsProjectRefusal("Windows Codex realization supports only the root AGENTS.md target and native PowerShell hook outputs\nuse a supported Unix host for other layouts")
 }
 
 func isWindowsCodexHookFile(target string, entry realize.Entry) bool {
@@ -120,7 +120,7 @@ func (resolver *Resolver) CheckWindowsPackages(ctx context.Context, state State)
 		}
 		err = manifest.CheckCompatibility(pkg.Manifest, locked.Source, "windows")
 		if err == nil && (len(pkg.Manifest.Artifacts.Skills) != 0 || len(pkg.Manifest.Artifacts.Scripts) != 0) {
-			err = WindowsProjectRefusal("Windows Codex realization does not support skills or standalone scripts; manage those artifacts on a supported Unix host")
+			err = WindowsProjectRefusal("Windows Codex realization does not support skills or standalone scripts\nmanage those artifacts on a supported Unix host")
 		}
 		if err == nil {
 			err = codex.CheckWindowsHookCommands(locked.Source, pkg.Manifest)

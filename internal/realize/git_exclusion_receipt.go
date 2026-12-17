@@ -18,10 +18,14 @@ const (
 	maxGitExcludeReceiptBytes = 1024
 )
 
-type gitExcludeMarkerError struct{ detail string }
+type gitExcludeMarkerError struct{ detail, advice string }
 
 func (err *gitExcludeMarkerError) Error() string {
-	return gitExcludePath + " contains " + err.detail
+	return gitExcludePath + " contains " + err.detail + "; " + err.advice
+}
+
+func (err *gitExcludeMarkerError) TextMessage() string {
+	return gitExcludePath + " contains " + err.detail + "\n" + err.advice
 }
 
 type gitSeparatorReceipt struct {

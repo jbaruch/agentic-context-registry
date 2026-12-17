@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
@@ -57,6 +58,7 @@ func (c Change) MarshalJSON() ([]byte, error) {
 }
 
 type Blocker struct {
+	textReason  string
 	Path        string   `json:"path"`
 	Reason      string   `json:"reason"`
 	Lines       []int    `json:"lines,omitempty"`
@@ -99,7 +101,11 @@ func (e *Error) Error() string {
 }
 func refuse(code, path, reason string, advice ...string) *Error {
 	lines := append([]string{reason}, advice...)
-	return &Error{Code: code, Path: path, Reason: strings.Join(lines, "; "), TextReason: strings.Join(lines, "\n")}
+	legacy := strings.Join(lines, "; ")
+	for i, line := range lines {
+		lines[i] = diagnostic.Escape(line)
+	}
+	return &Error{Code: code, Path: path, Reason: legacy, TextReason: strings.Join(lines, "\n")}
 }
 
 func FormatText(r Report) string {
@@ -118,7 +124,11 @@ func FormatText(r Report) string {
 			if len(v.InputFields) > 0 {
 				fmt.Fprintf(&b, " (%s)", strings.Join(v.InputFields, ", "))
 			}
-			fmt.Fprintf(&b, ": %s\n    %s\n", v.Reason, v.Remedy)
+			reason := v.textReason
+			if reason == "" {
+				reason = diagnostic.Escape(v.Reason)
+			}
+			fmt.Fprintf(&b, ": %s\n    %s\n", reason, diagnostic.Escape(v.Remedy))
 		}
 		return b.String()
 	}

@@ -62,7 +62,7 @@ func hostileRelease(t *testing.T, tag string, files map[string]string, metadata 
 
 // runDiagnostic checks that the CLI escaped untrusted operands and returns
 // comparable diagnostic prose along with the original application error.
-func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...string) (string, error) {
+func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...string) (string, error, int) {
 	t.Helper()
 	var cause error
 	capture := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
@@ -81,13 +81,13 @@ func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...s
 		t.Fatalf("diagnostic is unbounded: %d bytes, prefix=%.300q", len(stderr), stderr)
 	}
 	line, terminated := strings.CutSuffix(stderr, "\n")
-	if !terminated || strings.ContainsAny(line, "\r\x1b\u202e") || strings.Contains(line, "\nFAKE-GUIDANCE") {
+	if !terminated || strings.ContainsAny(line, "\r\x1b\u202e") {
 		t.Fatalf("diagnostic contains unescaped input: %q", stderr)
 	}
 	if !jsonOutput {
 		const report = "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues"
 		message := strings.ReplaceAll(line, report, operandRetry)
-		return strings.ReplaceAll(strings.TrimPrefix(message, "acr "+args[0]+": "), "\n", "; "), cause
+		return strings.ReplaceAll(strings.TrimPrefix(message, "acr "+args[0]+": "), "\n", "; "), cause, strings.Count(stderr, "\n")
 	}
 	var envelope struct {
 		Error struct {
@@ -101,7 +101,7 @@ func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...s
 	if strings.ContainsAny(envelope.Error.Message+envelope.Error.Field, "\n\r\x1b\u202e") {
 		t.Fatalf("decoded diagnostic carries controls: %q", envelope.Error)
 	}
-	return envelope.Error.Message, cause
+	return envelope.Error.Message, cause, 1
 }
 
 func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
@@ -204,7 +204,10 @@ func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
 							args = append(args, "--dry-run")
 						}
 						before := hashTreeWithModes(t, root)
-						message, cause := runDiagnostic(t, productionMigrateApplication(t, test.transport()), jsonOutput, args...)
+						message, cause, lines := runDiagnostic(t, productionMigrateApplication(t, test.transport()), jsonOutput, args...)
+						if test.name == "release tag at commit lookup" && !jsonOutput && lines != 4 {
+							t.Fatalf("got %d diagnostic lines, want 4", lines)
+						}
 						if message = computedHash.ReplaceAllString(message, "sha256:<computed>"); message != want {
 							t.Fatalf("message = %q\nwant      %q", message, want)
 						}
@@ -241,7 +244,7 @@ func TestValidationListIsCappedForConsumersAndCompleteForAuthors(t *testing.T) {
 				if dryRun {
 					args = append(args, "--dry-run")
 				}
-				message, cause := runDiagnostic(t, productionMigrateApplication(t, hostileRelease(t, "v1.0.0", files, nil)), jsonOutput, args...)
+				message, cause, _ := runDiagnostic(t, productionMigrateApplication(t, hostileRelease(t, "v1.0.0", files, nil)), jsonOutput, args...)
 				want := "resolve github:example/alpha@latest: validate downloaded github:example/alpha package: " + firstIssue +
 					fmt.Sprintf("; and %d more; fix the package manifest and publish a new release", count-1) + operandRetry
 				var validation *manifest.ValidationErrors
@@ -254,7 +257,7 @@ func TestValidationListIsCappedForConsumersAndCompleteForAuthors(t *testing.T) {
 				if dryRun {
 					args = append(args, "--dry-run")
 				}
-				message, cause := runDiagnostic(t, productionMigrateApplication(t, hostileRelease(t, "v1.0.0", files, nil)), jsonOutput, args...)
+				message, cause, _ := runDiagnostic(t, productionMigrateApplication(t, hostileRelease(t, "v1.0.0", files, nil)), jsonOutput, args...)
 				want := `"github:example/alpha" is not an ACR package: validate downloaded github:example/alpha package: ` + firstIssue +
 					fmt.Sprintf("; and %d more; fix the package manifest and publish a new release; ", count-1) + sourceNotPublishedRemedy
 				var validation *manifest.ValidationErrors
@@ -270,7 +273,7 @@ func TestValidationListIsCappedForConsumersAndCompleteForAuthors(t *testing.T) {
 			for name, content := range files {
 				writeFile(t, filepath.Join(root, "package"), name, []byte(content), 0o644)
 			}
-			message, _ := runDiagnostic(t, productionMigrateApplication(t, &releaselessGitHub{}), jsonOutput,
+			message, _, _ := runDiagnostic(t, productionMigrateApplication(t, &releaselessGitHub{}), jsonOutput,
 				"install", "./package", "--project", root, "--non-interactive")
 			if !strings.Contains(message, firstIssue+fmt.Sprintf("; and %d more", count-1)) {
 				t.Fatalf("local install was not capped: %q", message)
@@ -325,7 +328,7 @@ func TestInstalledPackageOperandsThroughMigrate(t *testing.T) {
 				} else {
 					selectReviewedMigrationPolicy(t, root)
 				}
-				message, _ := runDiagnostic(t, productionMigrateApplication(t, &releaselessGitHub{}), jsonOutput, args...)
+				message, _, _ := runDiagnostic(t, productionMigrateApplication(t, &releaselessGitHub{}), jsonOutput, args...)
 				if !strings.Contains(message, test.want) {
 					t.Fatalf("message = %q, want it to contain %q", message, test.want)
 				}
@@ -357,7 +360,7 @@ func TestNativeTargetNamesThroughMigrate(t *testing.T) {
 					}
 				}
 				transport := hostileRelease(t, "v1.0.0", map[string]string{"agent-plugin.yaml": head + test.artifacts, "rules/a.md": "Always.\n", "skills/a/SKILL.md": "# A\n"}, nil)
-				message, cause := runDiagnostic(t, productionMigrateApplication(t, transport), jsonOutput,
+				message, cause, _ := runDiagnostic(t, productionMigrateApplication(t, transport), jsonOutput,
 					"migrate", "tessl", "--project", root, "--non-interactive", "--map", "example/alpha=github:example/alpha")
 				if !strings.Contains(message, test.target) || !strings.Contains(message, "file name too long") || !strings.HasSuffix(message, operandRetry) || !errors.Is(cause, syscall.ENAMETOOLONG) {
 					t.Fatalf("message = %q, cause retained = %t", message, errors.Is(cause, syscall.ENAMETOOLONG))

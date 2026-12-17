@@ -181,7 +181,7 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 			// treats a standalone CR as a line break. Do not authorize a fence
 			// when those views could disagree about its extent or section.
 			if offset := standaloneCR(original); offset >= 0 {
-				return nil, nil, invalidInput(name, name, fmt.Sprintf("line %d contains a standalone carriage return in the original changelog; use an ordinary reviewed replacement instead of an archive", sourceLine(original, offset)))
+				return nil, nil, invalidInput(name, name, fmt.Sprintf("line %d contains a standalone carriage return in the original changelog", sourceLine(original, offset)), "use an ordinary reviewed replacement instead of an archive")
 			}
 			if offset := standaloneCR(f.content); offset >= 0 {
 				var field string
@@ -195,7 +195,7 @@ func (f reviewedFile) changelogArchives(name string, original []byte, eligible b
 						break
 					}
 				}
-				return nil, nil, invalidInput(name, field, "this replacement introduces a standalone carriage return; use LF or CRLF and retry")
+				return nil, nil, invalidInput(name, field, "this replacement introduces a standalone carriage return", "use LF or CRLF and retry")
 			}
 			originalSections = changelogSections(original, version)
 			reviewedSections = changelogSections(f.content, version)

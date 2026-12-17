@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func runGitIgnoreQuery(root *os.Root, args ...string) ([]byte, error) {
@@ -63,11 +65,11 @@ func runGitIgnoreQueryWithEnv(root *os.Root, env []string, args ...string) ([]by
 		return nil, fmt.Errorf("start Git %s for .gitignore: %w", command, err)
 	}
 	pipeErr := errors.Join(writers[0].Close(), writers[1].Close())
-	diagnostic := false
+	hasDiagnostic := false
 	stderrDone := make(chan error, 1)
 	go func() {
 		n, err := io.Copy(io.Discard, readers[1])
-		diagnostic = n != 0
+		hasDiagnostic = n != 0
 		stderrDone <- err
 	}()
 	output, readErr := io.ReadAll(io.LimitReader(readers[0], gitPatternFileLimit))
@@ -89,13 +91,13 @@ func runGitIgnoreQueryWithEnv(root *os.Root, env []string, args ...string) ([]by
 		return nil, errors.Join(fmt.Errorf("Git %s output reached the 100 MiB limit; reduce the ignore source before retrying", command), killErr)
 	}
 	if ctx.Err() != nil || errors.Is(readErr, os.ErrDeadlineExceeded) || errors.Is(stderrErr, os.ErrDeadlineExceeded) {
-		return nil, fmt.Errorf("Git %s timed out checking .gitignore; check the checkout's configuration and index: %w", command, errors.Join(context.DeadlineExceeded, killErr))
+		return nil, fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("Git %s timed out checking .gitignore", command), "check the checkout's configuration and index"), errors.Join(context.DeadlineExceeded, killErr))
 	}
 	if ioErr := errors.Join(pipeErr, readErr, stderrErr, killErr); ioErr != nil {
 		return nil, fmt.Errorf("read Git %s output for .gitignore: %w", command, ioErr)
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 && !diagnostic {
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && !hasDiagnostic {
 		if command == "config" && len(output) == 0 {
 			return nil, nil // No configured value.
 		}
@@ -106,8 +108,8 @@ func runGitIgnoreQueryWithEnv(root *os.Root, env []string, args ...string) ([]by
 	if err != nil {
 		return nil, fmt.Errorf("inspect Git %s for .gitignore (check the checkout's configuration and index): %w", command, err)
 	}
-	if diagnostic {
-		return nil, fmt.Errorf("Git %s reported a diagnostic while checking .gitignore; check the checkout's configuration and index", command)
+	if hasDiagnostic {
+		return nil, diagnostic.WithAdvice(fmt.Errorf("Git %s reported a diagnostic while checking .gitignore", command), "check the checkout's configuration and index")
 	}
 	return output, nil
 }

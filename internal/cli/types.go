@@ -4,8 +4,8 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // Command identifies a top-level acr command.
@@ -211,6 +211,12 @@ func commandError(err error) *Error {
 		original = &Error{Message: err.Error(), Cause: err}
 	}
 	result := *original
+	if result.TextMessage == "" && result.Cause != nil {
+		cause := result.Cause.Error()
+		if result.Message == cause || result.Message == diagnostic.Escape(cause) {
+			result.TextMessage = diagnostic.AdviceText(result.Cause)
+		}
+	}
 	if !isFailureExitCode(result.ExitCode) {
 		result.ExitCode = ExitOperational
 	}
@@ -249,14 +255,15 @@ func recoveryGuidance(exitCode int) string {
 	}
 }
 
+// WithMessage formats a diagnostic with producer-specified line breaks.
+func (e Error) WithMessage(format string, args ...any) *Error {
+	e.Message = diagnostic.Messagef(false, format, args...)
+	e.TextMessage = diagnostic.Textf(format, args...)
+	return &e
+}
+
 func usageError(format string, args ...any) *Error {
-	return &Error{
-		ExitCode:    ExitUsage,
-		Code:        "usage",
-		Message:     fmt.Sprintf(strings.ReplaceAll(format, "\n", "; "), args...),
-		TextMessage: fmt.Sprintf(format, args...),
-		Actionable:  true,
-	}
+	return Error{ExitCode: ExitUsage, Code: "usage", Actionable: true}.WithMessage(format, args...)
 }
 
 // UnavailableApplication keeps the command surface executable until domain
@@ -265,10 +272,5 @@ type UnavailableApplication struct{}
 
 // Execute reports that the selected command has not been wired yet.
 func (UnavailableApplication) Execute(_ context.Context, invocation Invocation) (Result, error) {
-	return Result{}, &Error{
-		ExitCode:   ExitOperational,
-		Code:       "not_implemented",
-		Message:    fmt.Sprintf("%s is not implemented yet; see https://github.com/jbaruch/agentic-context-registry/issues for implementation status", invocation.Command),
-		Actionable: true,
-	}
+	return Result{}, Error{ExitCode: ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("%s is not implemented yet\nsee https://github.com/jbaruch/agentic-context-registry/issues for implementation status", invocation.Command)
 }

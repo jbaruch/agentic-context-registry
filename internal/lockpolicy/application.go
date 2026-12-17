@@ -85,25 +85,21 @@ func applyError(commandErr, policyErr error) error {
 	}
 	const fix = "resolve that and run 'acr init' to apply it"
 	const prefix = "ACR could not apply the lockfile ignore rule: "
-	detail := diagnostic.AdviceText(policyErr)
-	if detail == "" {
-		detail = policyErr.Error()
-	}
-	policyErr = fmt.Errorf(prefix+"%w; "+fix, policyErr)
+	policyErr = diagnostic.WithAdvice(fmt.Errorf(prefix+"%w", policyErr), fix)
 	if commandErr == nil {
 		return fmt.Errorf("the command completed, but %w", policyErr)
 	}
 	joined := errors.Join(commandErr, policyErr)
 	var primary *cli.Error
 	if errors.As(commandErr, &primary) {
-		diagnostic := *primary
-		if diagnostic.TextMessage == "" {
-			diagnostic.TextMessage = diagnostic.Message
+		failure := *primary
+		if failure.TextMessage == "" {
+			failure.TextMessage = diagnostic.Escape(failure.Message)
 		}
-		diagnostic.TextMessage += "\n" + prefix + detail + "\n" + fix
-		diagnostic.Message += "; " + policyErr.Error()
-		diagnostic.Cause = joined
-		return &diagnostic
+		failure.TextMessage += "\n" + diagnostic.AdviceText(policyErr)
+		failure.Message += "; " + policyErr.Error()
+		failure.Cause = joined
+		return &failure
 	}
 	return joined
 }
@@ -206,8 +202,8 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 			bytes.HasPrefix(exit.Stderr, []byte("fatal: not a git repository (or any ")) {
 			return nil, nil
 		}
-		return []cli.Notice{{Code: "git_access_failed", Message: fmt.Sprintf(
-			"could not inspect the Git checkout for lockfile policy conflicts: %v; restore Git access and run 'acr init' to retry", err)}}, nil
+		failure := diagnostic.WithAdvice(fmt.Errorf("could not inspect the Git checkout for lockfile policy conflicts: %w", err), "restore Git access and run 'acr init' to retry")
+		return []cli.Notice{{Code: "git_access_failed", Message: failure.Error(), TextMessage: diagnostic.AdviceText(failure)}}, nil
 	}
 	if strings.TrimSpace(string(worktree)) == "false" {
 		return nil, nil

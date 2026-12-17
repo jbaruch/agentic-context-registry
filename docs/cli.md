@@ -529,7 +529,7 @@ The notice is never printed, and no refresh runs, when the command carries `--js
 
 ## Output contract
 
-Human-readable results are written to stdout. Human-readable notices and diagnostics on stderr may span multiple lines. The first line of a notice starts with its code. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code unless writing notices to stderr fails, in which case the process exits with operational status (1) after writing the stdout result. Stderr notices describe the fail-open domain outcome.
+Human-readable results are written to stdout. Human-readable notices and diagnostics on stderr may span multiple lines. The first line of a structured notice starts with its code. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code unless writing notices to stderr fails, in which case the process exits with operational status (1) after writing the stdout result. Stderr notices describe the fail-open domain outcome.
 
 Package resolution and migration errors in `acr install`, `acr update`, and `acr migrate tessl` escape non-printing characters to prevent untrusted values from injecting line breaks. The message quotes release tags, versions, recorded commits, content hashes, and archive file names. Values longer than 128 bytes display with `...[truncated]`. Consumer validation shows the first issue and a count of any remaining issues. Run `acr validate` on the package to see every issue.
 
@@ -545,8 +545,7 @@ Error envelope:
 {"ok":false,"command":"install","error":{"code":"operation_failed","message":"..."}}
 ```
 
-Human diagnostics put the cause and any recovery steps on separate lines. When a diagnostic
-includes a link for reporting persistent failures, it appears on its own line.
+The runner prints its default recovery guidance on a separate line. Its link for reporting persistent failures also appears on a separate line.
 
 Producer conversion refusals include `field` on the error object when the named code points at a Tessl field. Errors may also carry a `remedy` field; for example, finalization of an untracked manifest returns `"remedy":"git add tessl.json && git commit"`.
 

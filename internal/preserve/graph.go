@@ -69,12 +69,16 @@ func (err *GraphError) Error() string {
 func (err *GraphError) TextMessage() string { return err.message("\n") }
 func (err *GraphError) message(separator string) string {
 	parts := make([]string, 0, len(err.Diagnostics))
-	for _, diagnostic := range err.Diagnostics {
-		location := diagnostic.Path
-		if diagnostic.Line != 0 {
-			location = fmt.Sprintf("%s:%d", location, diagnostic.Line)
+	for _, issue := range err.Diagnostics {
+		location := issue.Path
+		if issue.Line != 0 {
+			location = fmt.Sprintf("%s:%d", location, issue.Line)
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s: %s", diagnostic.Code, location, diagnostic.Message))
+		line := fmt.Sprintf("%s: %s: %s", issue.Code, location, issue.Message)
+		if separator == "\n" {
+			line = diagnostic.Escape(line)
+		}
+		parts = append(parts, line)
 	}
 	return strings.Join(parts, separator)
 }
@@ -660,7 +664,7 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 		if err != nil {
 			// EvalSymlinks reports the failing component after expanding links.
 			// Use it only to locate a failed in-project directory, not as an edge.
-			return failedComponent, errors.New("cannot resolve include path; check path components, symlinks, and access permissions")
+			return failedComponent, diagnostic.WithAdvice(errors.New("cannot resolve include path"), "check path components, symlinks, and access permissions")
 		}
 		resolved = relativeInProject(realRoot, realTarget)
 		nativeRoot := realRoot
@@ -699,7 +703,7 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 			}
 			relative, err := filepath.Rel(filepath.FromSlash(path.Dir(source)), filepath.FromSlash(stored))
 			if err != nil {
-				return "", fmt.Errorf("include %q cannot be expressed relative to the importing file; check its on-disk spelling", token)
+				return "", diagnostic.WithAdvice(fmt.Errorf("include %q cannot be expressed relative to the importing file", token), "check its on-disk spelling")
 			}
 			if !utf8.ValidString(relative) || strings.ContainsFunc(relative, func(r rune) bool {
 				return unicode.IsSpace(r) || !unicode.IsPrint(r)
@@ -713,7 +717,7 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 			return stored, nil
 		}
 		if nativeRoot != realRoot {
-			return "", fmt.Errorf("include %q does not use the project root spelling %q; use an exact project-relative path from the importing file", token, realRoot)
+			return "", diagnostic.WithAdvice(fmt.Errorf("include %q does not use the project root spelling %q", token, realRoot), "use an exact project-relative path from the importing file")
 		}
 		resolved = filepath.Join(resolved, missingSuffix)
 	}

@@ -88,6 +88,8 @@ type invalidSourceError struct {
 func (err *invalidSourceError) Error() string {
 	return err.message("; ")
 }
+func (err *invalidSourceError) TextMessage() string { return err.message("\n") }
+
 func (err *invalidSourceError) message(separator string) string {
 	return "invalid source " + cli.DiagnosticToken(err.source) + separator + "use github:owner/repository with lowercase canonical names"
 }
@@ -175,7 +177,7 @@ func remoteSourceScheme(source string) (Scheme, error) {
 func ParseVendorSource(source string) (VendorIdentity, error) {
 	matches := vendorSourcePattern.FindStringSubmatch(source)
 	if matches == nil {
-		return VendorIdentity{}, fmt.Errorf("invalid vendor source %q; use vendor:workspace/package with lowercase canonical names", source)
+		return VendorIdentity{}, diagnostic.WithAdvice(fmt.Errorf("invalid vendor source %q", source), "use vendor:workspace/package with lowercase canonical names")
 	}
 	return VendorIdentity{Workspace: matches[1], Package: matches[2]}, nil
 }
@@ -227,8 +229,7 @@ type RemoteError struct {
 	Err        error
 }
 
-func (err *RemoteError) TextMessage() string { return diagnostic.AdviceText(err.Err) }
-func (err *RemoteError) Error() string       { return err.Err.Error() }
+func (err *RemoteError) Error() string { return err.Err.Error() }
 
 func (err *RemoteError) Unwrap() error { return err.Err }
 
@@ -314,13 +315,13 @@ func (client *GitHubClient) ReleaseByTag(ctx context.Context, repository Reposit
 	}
 	release := response.release()
 	if release.ID <= 0 {
-		return Release{}, fmt.Errorf("GitHub returned an invalid release ID for tag %s; retry or report the repository response", cli.DiagnosticToken(tag))
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned an invalid release ID for tag %s", cli.DiagnosticToken(tag)), "retry or report the repository response")
 	}
 	if release.Draft || release.Prerelease {
 		return Release{}, fmt.Errorf("release tag %s for %s is a draft or prerelease; choose a stable release tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(repository.String()))
 	}
 	if release.Tag != tag {
-		return Release{}, fmt.Errorf("GitHub returned tag %s for requested tag %s; retry with the canonical release tag", cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(tag))
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned tag %s for requested tag %s", cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(tag)), "retry with the canonical release tag")
 	}
 	return release, nil
 }
@@ -358,7 +359,7 @@ func (client *GitHubClient) InspectReleaseAvailability(ctx context.Context, repo
 	if err == nil {
 		release := latest.release()
 		if release.ID <= 0 || release.Tag == "" {
-			return ReleaseAvailability{}, fmt.Errorf("GitHub returned an invalid latest release for %s; retry or report the repository response", cli.DiagnosticToken(repository.String()))
+			return ReleaseAvailability{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned an invalid latest release for %s", cli.DiagnosticToken(repository.String())), "retry or report the repository response")
 		}
 		return ReleaseAvailability{Accessible: true, Stable: !release.Draft && !release.Prerelease}, nil
 	}
@@ -385,7 +386,7 @@ func (client *GitHubClient) RepositoryReadable(ctx context.Context, repository R
 	case err == nil && resource.ID > 0:
 		return true, nil
 	case err == nil:
-		return false, fmt.Errorf("GitHub returned an invalid repository for %s; retry or report the repository response", cli.DiagnosticToken(repository.String()))
+		return false, diagnostic.WithAdvice(fmt.Errorf("GitHub returned an invalid repository for %s", cli.DiagnosticToken(repository.String())), "retry or report the repository response")
 	case IsGitHubStatus(err, http.StatusNotFound):
 		return false, nil
 	default:
@@ -444,7 +445,7 @@ func (client *GitHubClient) RepositoryVisibility(ctx context.Context, repository
 	if resource.ID <= 0 || resource.Private == nil || resource.Visibility == "" {
 		return RepositoryVisibility{}, &VisibilityError{
 			Failure: VisibilityMalformed,
-			Err:     fmt.Errorf("GitHub returned an invalid repository for %s; retry or report the repository response", cli.DiagnosticToken(repository.String())),
+			Err:     diagnostic.WithAdvice(fmt.Errorf("GitHub returned an invalid repository for %s", cli.DiagnosticToken(repository.String())), "retry or report the repository response"),
 		}
 	}
 	return RepositoryVisibility{Private: *resource.Private, Visibility: resource.Visibility}, nil
@@ -482,7 +483,7 @@ func (client *GitHubClient) ResolveCommit(ctx context.Context, repository Reposi
 		return "", fmt.Errorf("resolve commit %s for %s: %w", cli.DiagnosticToken(reference), repository.String(), err)
 	}
 	if len(response.SHA) != 40 || !commitPattern.MatchString(response.SHA) {
-		return "", fmt.Errorf("GitHub returned invalid commit %s for %s; retry or report the repository response", cli.DiagnosticToken(response.SHA), repository.String())
+		return "", diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid commit %s for %s", cli.DiagnosticToken(response.SHA), repository.String()), "retry or report the repository response")
 	}
 	return strings.ToLower(response.SHA), nil
 }
@@ -495,7 +496,7 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 	}
 	response, err := client.archiveHTTPClient().Do(request)
 	if err != nil {
-		return nil, &RemoteError{Err: fmt.Errorf("download %s at %s: %w; check network access and retry", repository.String(), commit, diagnostic.OpaqueError(err))}
+		return nil, &RemoteError{Err: diagnostic.WithAdvice(fmt.Errorf("download %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "check network access and retry")}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -503,7 +504,7 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 	}
 	contents, err := io.ReadAll(io.LimitReader(response.Body, maxArchiveBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read archive for %s at %s: %w; retry the download", repository.String(), commit, diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")
 	}
 	if len(contents) > maxArchiveBytes {
 		return nil, fmt.Errorf("archive for %s exceeds %d MiB; reduce package size and retry", repository.String(), maxArchiveBytes>>20)
@@ -618,7 +619,7 @@ func (client *GitHubClient) getJSON(ctx context.Context, endpoint string, target
 	}
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return &RemoteError{Err: fmt.Errorf("request GitHub API: %w; check network access and retry", diagnostic.OpaqueError(err))}
+		return &RemoteError{Err: diagnostic.WithAdvice(fmt.Errorf("request GitHub API: %w", diagnostic.OpaqueError(err)), "check network access and retry")}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -626,7 +627,7 @@ func (client *GitHubClient) getJSON(ctx context.Context, endpoint string, target
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
 	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode GitHub response: %w; retry or report the malformed response", diagnostic.OpaqueError(err))
+		return diagnostic.WithAdvice(fmt.Errorf("decode GitHub response: %w", diagnostic.OpaqueError(err)), "retry or report the malformed response")
 	}
 	return nil
 }
@@ -697,7 +698,7 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 	}
 	text := ""
 	if advice != "" {
-		text = message + "\n" + advice
+		text = diagnostic.Escape(message) + "\n" + advice
 		message += "; " + advice
 	}
 	return &RemoteError{
@@ -782,7 +783,7 @@ func isCommitRequest(requested string) bool {
 
 func validateRequested(requested string) error {
 	if requested == RequestedLocal {
-		return errors.New("local is reserved for path installs; use acr install ./my-plugin")
+		return diagnostic.WithAdvice(errors.New("local is reserved for path installs"), "use acr install ./my-plugin")
 	}
 	if requested == "latest" || isCommitRequest(requested) {
 		return nil

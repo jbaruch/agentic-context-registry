@@ -51,7 +51,7 @@ func TestOpaqueErrorsThroughProductionMigration(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := opaqueDiagnostic(test.message, test.remedy)
+					want := opaqueDiagnostic(strings.ReplaceAll(test.message, "; check network access and retry", "\ncheck network access and retry"), test.remedy)
 					if jsonOutput {
 						args = append(args, "--json")
 						remedy := ""

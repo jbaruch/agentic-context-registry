@@ -46,7 +46,7 @@ func (client *GitHubClient) LookupRelease(ctx context.Context, repository Reposi
 	}
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return Release{}, false, fmt.Errorf("look up release tag %q for %s: %w; check network access and retry", tag, repository.String(), err)
+		return Release{}, false, diagnostic.WithAdvice(fmt.Errorf("look up release tag %q for %s: %w", tag, repository.String(), err), "check network access and retry")
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
@@ -61,7 +61,7 @@ func (client *GitHubClient) LookupRelease(ctx context.Context, repository Reposi
 	}
 	release := decoded.release()
 	if release.ID <= 0 || release.Tag != tag {
-		return Release{}, false, fmt.Errorf("GitHub returned invalid release metadata for tag %q; retry or report the repository response", tag)
+		return Release{}, false, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid release metadata for tag %q", tag), "retry or report the repository response")
 	}
 	return release, true, nil
 }
@@ -94,7 +94,7 @@ func (client *GitHubClient) TagObject(ctx context.Context, repository Repository
 	}
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return "", false, fmt.Errorf("look up pushed tag %q for %s: %w; check network access and retry", tag, repository.String(), err)
+		return "", false, diagnostic.WithAdvice(fmt.Errorf("look up pushed tag %q for %s: %w", tag, repository.String(), err), "check network access and retry")
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
@@ -107,7 +107,7 @@ func (client *GitHubClient) TagObject(ctx context.Context, repository Repository
 		return "", false, fmt.Errorf("decode pushed tag %q for %s: %w", tag, repository.String(), err)
 	}
 	if reference.Object.SHA == "" {
-		return "", false, fmt.Errorf("GitHub returned an empty object for tag %q; retry or report the repository response", tag)
+		return "", false, diagnostic.WithAdvice(fmt.Errorf("GitHub returned an empty object for tag %q", tag), "retry or report the repository response")
 	}
 	return reference.Object.SHA, true, nil
 }
@@ -154,7 +154,7 @@ func (client *GitHubClient) UploadAsset(ctx context.Context, repository Reposito
 	request.Header.Set("Content-Type", contentType)
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return ReleaseAsset{}, nil, fmt.Errorf("upload release asset %q: %w; check network access and retry", name, err)
+		return ReleaseAsset{}, nil, diagnostic.WithAdvice(fmt.Errorf("upload release asset %q: %w", name, err), "check network access and retry")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated {
@@ -194,7 +194,7 @@ func (client *GitHubClient) DownloadReleaseAsset(ctx context.Context, repository
 	request.Header.Set("Accept", "application/octet-stream")
 	response, err := client.releaseAssetHTTPClient().Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("download uploaded release asset %q: %w; retry while the release remains a draft", asset.Name, diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("download uploaded release asset %q: %w", asset.Name, diagnostic.OpaqueError(err)), "retry while the release remains a draft")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -252,7 +252,7 @@ func (client *GitHubClient) sendJSON(ctx context.Context, method, endpoint strin
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("request GitHub API: %w; check network access and retry", err)
+		return diagnostic.WithAdvice(fmt.Errorf("request GitHub API: %w", err), "check network access and retry")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != wantStatus {

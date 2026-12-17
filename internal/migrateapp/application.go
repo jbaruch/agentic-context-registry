@@ -100,7 +100,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 					if refusal.InputField != "" {
 						failure.Message = refusal.Error()
 						if refusal.TextReason != "" {
-							failure.TextMessage = fmt.Sprintf("%s (%s): %s", refusal.Path, refusal.InputField, refusal.TextReason)
+							location := diagnostic.Escape(refusal.Path)
+							if refusal.Path != refusal.InputField {
+								location += " (" + diagnostic.Escape(refusal.InputField) + ")"
+							}
+							failure.TextMessage = location + ": " + refusal.TextReason
 						}
 						return result, cli.NewActionableError(failure)
 					}
@@ -148,12 +152,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 			return cli.Result{Message: migrate.FormatText(report), Value: report}, nil
 		}
-		return cli.Result{}, &cli.Error{
-			ExitCode:   cli.ExitOperational,
-			Code:       "not_implemented",
-			Message:    "acr migrate tessl apply is not implemented yet; rerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2",
-			Actionable: true,
-		}
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("acr migrate tessl apply is not implemented yet\nrerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2")
 	}
 	fileMappings, err := readMappingFile(invocation.ProjectDirectory, invocation.MappingFile)
 	if err != nil {
@@ -161,11 +160,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	cliMappings, err := migrate.ParseInlineMappings(invocation.Mappings)
 	if err != nil {
-		var operator *migrate.OperatorSourceError
-		if errors.As(err, &operator) {
-			return cli.Result{}, migrateCLIError(err)
-		}
-		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), Cause: err}
+		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), TextMessage: diagnostic.AdviceText(err), Cause: err}
 	}
 	report, err := application.service.Migrate(ctx, invocation.ProjectDirectory, Options{
 		DryRun: invocation.DryRun, Finalize: invocation.Finalize, VendorUnmapped: invocation.VendorUnmapped, FileMappings: fileMappings, CLIMappings: cliMappings,
@@ -248,7 +243,7 @@ func migrateCLIError(err error) error {
 		// publisher's text. Producer conversion reports through migrateError.
 		// The field names a location, so it takes the token without its quotes.
 		field := cli.DiagnosticToken(conversionErr.Field)
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: conversionErr.Code, Message: diagnostic.Escape(conversionErr.Message), Field: field[1 : len(field)-1], Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: conversionErr.Code, TextMessage: conversionErr.TextMessage(), Message: diagnostic.Escape(conversionErr.Message), Field: field[1 : len(field)-1], Cause: err}
 	}
 	var migrationErr *Error
 	if errors.As(err, &migrationErr) {
@@ -272,7 +267,7 @@ func migrateCLIError(err error) error {
 func migrateError(err error) *cli.Error {
 	var conv *tesslplugin.Error
 	if errors.As(err, &conv) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, Message: conv.Message, Field: conv.Field, Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, TextMessage: conv.TextMessage(), Message: conv.Message, Field: conv.Field, Cause: err}
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {
