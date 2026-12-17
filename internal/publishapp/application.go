@@ -62,7 +62,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	message := fmt.Sprintf("Published immutable release %s with %d assets.", result.Tag, len(result.Assets))
 	if invocation.DryRun {
-		message = fmt.Sprintf("Release %s is publishable with %d assets; rerun without --dry-run to upload it.", result.Tag, len(result.Assets))
+		message = fmt.Sprintf("Release %s is publishable with %d assets.\nRerun without --dry-run to upload it.", result.Tag, len(result.Assets))
 	}
 	return cli.Result{Message: message, Value: result}, nil
 }

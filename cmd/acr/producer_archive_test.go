@@ -161,7 +161,7 @@ func TestStampedChangelogConversion(t *testing.T) {
 						if text.stdout != "" || strings.Contains(text.stderr, "archive excerpt marker") || strings.Contains(text.stderr, mount) || strings.Contains(text.stderr, "now includes a check") {
 							t.Fatal("text refusal exposed content or produced stdout")
 						}
-						if !strings.Contains(text.stderr, inputLocation) || !strings.Contains(text.stderr, tc.inputError) {
+						if !strings.Contains(unwrapDiagnostic(text.stderr), inputLocation) || !strings.Contains(unwrapDiagnostic(text.stderr), tc.inputError) {
 							t.Fatalf("text refusal did not identify %s and %q", inputLocation, tc.inputError)
 						}
 					}

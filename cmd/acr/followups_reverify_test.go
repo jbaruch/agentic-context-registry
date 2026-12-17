@@ -36,9 +36,11 @@ func TestReverifySessionStartHookPathSurvivesAnUnusableProject(t *testing.T) {
 		if stdout != "" {
 			t.Fatalf("stdout = %q, want nothing on the result stream", stdout)
 		}
-		want := "acr freshness: validate project directory in project \"" + missing + "\"; restore directory access or verify --project, then retry: open " + missing + "/.: no such file or directory\n"
-		if stderr != want {
-			t.Fatalf("stderr = %q, want %q", stderr, want)
+		const fix = "restore directory access or verify --project, then retry\n"
+		if !strings.HasPrefix(stderr, "acr freshness: validate project directory:") ||
+			!strings.Contains(stderr, missing+"/.:") || !strings.Contains(stderr, "no such file or directory") ||
+			!strings.HasSuffix(stderr, "\n"+fix) {
+			t.Fatalf("stderr = %q, want the project access failure followed by %q", stderr, fix)
 		}
 		entries, err := os.ReadDir(stateHome)
 		if err != nil {

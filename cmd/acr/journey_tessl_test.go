@@ -349,7 +349,7 @@ func TestCLITesslRefusesInvalidOrIncompletePublications(t *testing.T) {
 			subproject := *project
 			subproject.t = t
 			registry.seed(t, tc.mutate(tesslJourneyFiles()))
-			if got := subproject.run(cli.ExitOperational, "install", tesslFixturePin); !strings.Contains(got.output(), tc.diagnostic) {
+			if got := subproject.run(cli.ExitOperational, "install", tesslFixturePin); !strings.Contains(unwrapDiagnostic(got.output()), tc.diagnostic) {
 				t.Fatalf("missing %q: %s", tc.diagnostic, got.output())
 			}
 			subproject.assertUnchanged(before, "refused Tessl publication")
@@ -447,7 +447,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	project.assertUnchanged(settled, "build-metadata-only version change")
 	registry.pages[""] = tesslStablePage(first)
 	for _, args := range [][]string{{"outdated"}, {"update", tesslFixtureSource}, {"install", tesslFixtureSource + "@latest"}} {
-		if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(got, "older than locked") {
+		if got := project.run(cli.ExitOperational, args...).output(); !strings.Contains(unwrapDiagnostic(got), "older than locked") {
 			t.Fatalf("%v did not refuse the regression: %s", args, got)
 		}
 		project.assertUnchanged(settled, "registry version regression")

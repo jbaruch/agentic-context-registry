@@ -203,7 +203,7 @@ func TestReleaseFailureWithoutProber(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := "acr migrate: " + message + "\n"
+					want := migrationDiagnostic(message)
 					if jsonOutput {
 						args = append(args, "--json")
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q}}\n", test.code, message)
@@ -213,7 +213,7 @@ func TestReleaseFailureWithoutProber(t *testing.T) {
 					// Keep the real client's lookups, exposing only the required API.
 					app.service = newService(struct{ dependency.GitHub }{app.service.github})
 					stdout, stderr, exit := runCLI(t, app, args...)
-					if exit != cli.ExitOperational || stdout != "" || stderr != want {
+					if exit != cli.ExitOperational || stdout != "" || unwrapDiagnostic(stderr) != unwrapDiagnostic(want) {
 						t.Fatalf("exit=%d stdout=%q stderr=%q want=%q", exit, stdout, stderr, want)
 					}
 					var wantRequests []string

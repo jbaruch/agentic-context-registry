@@ -635,7 +635,7 @@ func TestRetiringSkillFilesPreservesTrackedBytecode(t *testing.T) {
 			if action == "package-update" {
 				for _, command := range [][]string{append(args, "--dry-run"), args} {
 					stdout, stderr, code = runCLI(t, application, command...)
-					if code != cli.ExitConflict || !strings.Contains(stderr, "tracked by Git and was dropped by an upgraded package") || !strings.Contains(stderr, "recorded managedHash") {
+					if code != cli.ExitConflict || !strings.Contains(unwrapDiagnostic(stderr), "tracked by Git and was dropped by an upgraded package") || !strings.Contains(stderr, "recorded managedHash") {
 						t.Fatalf("tracked dropped bytecode = %d, %q, %q", code, stdout, stderr)
 					}
 					if after := hashProjectTree(t, projectRoot); !reflect.DeepEqual(before, after) {
@@ -891,7 +891,7 @@ func TestUninstallLockOnlySharedSkill(t *testing.T) {
 				t.Fatal(err)
 			}
 			stdout, stderr, exit := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
-			if exit != 0 || !strings.Contains(stdout, "run 'acr realize'") {
+			if exit != 0 || !strings.Contains(stdout, "Run 'acr realize'") {
 				t.Fatalf("uninstall exit %d: %s %s", exit, stdout, stderr)
 			}
 			const skill = ".agents/skills/acr__example__first__skill0/SKILL.md"

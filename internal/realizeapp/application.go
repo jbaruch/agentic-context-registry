@@ -287,13 +287,17 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	}
 	if lockOnly && len(result.unselected) != 0 {
 		// Plain realize selects nothing here; only --agent reaches the outputs.
-		return fmt.Sprintf("%s %s from %s and %s; run 'acr realize --agent %s' to remove its native outputs.",
+		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize --agent %s' to remove its native outputs.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
 	}
 	if lockOnly {
 		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp)
 	}
-	message := fmt.Sprintf("%s %s; deleted %d target(s) and spliced %d shared target(s)", verb, removed, deleted, spliced)
+	effects := "Deleted %d target(s) and spliced %d shared target(s)"
+	if dryRun {
+		effects = "Would delete %d target(s) and splice %d shared target(s)"
+	}
+	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}

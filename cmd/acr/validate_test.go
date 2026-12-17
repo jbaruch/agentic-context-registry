@@ -108,8 +108,10 @@ func TestValidateEmptyMappingKeys(t *testing.T) {
 					t.Fatalf("JSON refusal: stdout=%q stderr=%q, want %q", json.stdout, json.stderr, wantJSON)
 				}
 				plain := project.runBinary(binary, 1, "validate", root)
-				if plain.stdout != "" || plain.stderr != "acr validate: "+message+"\n" {
-					t.Fatalf("text refusal: stdout=%q stderr=%q, want %q", plain.stdout, plain.stderr, message)
+				wantText := fmt.Sprintf("acr validate: validate package: decode %s: %s\n", path, fixture.detail) +
+					"retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+				if plain.stdout != "" || unwrapDiagnostic(plain.stderr) != wantText {
+					t.Fatalf("text refusal: stdout=%q stderr=%q, want %q", plain.stdout, plain.stderr, wantText)
 				}
 			}
 			assertTreeUnchanged(t, before, root, "validation")

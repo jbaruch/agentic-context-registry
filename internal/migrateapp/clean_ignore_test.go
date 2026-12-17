@@ -148,7 +148,11 @@ exec "$ACR_TEST_IGNORE_GIT" "$@"
 				}
 				assertCleanFixtureAbsent(t, root, producerconvert.ReceiptPath)
 				if !incomplete {
-					for _, want := range []string{"effective Git ignore decisions changed since planning; rerun the dry-run", "retry the command, then report the failure"} {
+					wantPhrases := []string{"effective Git ignore decisions changed since planning; rerun the dry-run", "retry the command, then report the failure"}
+					if !asJSON {
+						wantPhrases = []string{"effective Git ignore decisions changed since planning", "rerun the dry-run", "Report persistent failures"}
+					}
+					for _, want := range wantPhrases {
 						if !strings.Contains(message, want) {
 							t.Fatalf("complete rollback lost %q: %s", want, message)
 						}
@@ -162,7 +166,7 @@ exec "$ACR_TEST_IGNORE_GIT" "$@"
 						t.Fatalf("incomplete rollback lost %q: %s", want, message)
 					}
 				}
-				if strings.Contains(message, "rerun the dry-run") || strings.Contains(message, "retry the command, then") {
+				if strings.Contains(message, "rerun the dry-run") || strings.Contains(message, "retry the command") {
 					t.Fatalf("unsafe retry guidance: %s", message)
 				}
 				assertFileBytes(t, filepath.Join(root, "agent-plugin.yaml"), []byte("# independent manifest edit\n"))

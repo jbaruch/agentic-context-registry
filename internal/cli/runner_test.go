@@ -911,3 +911,59 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 		t.Fatalf("refusals changed directory inventory: %v, %v", entries, err)
 	}
 }
+
+func TestRunnerFormatsHumanErrorAndPreservesJSON(t *testing.T) {
+	t.Parallel()
+
+	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
+		return Result{}, &Error{
+			ExitCode: ExitOperational,
+			Code:     "realization_failed",
+			Message:  "no agent adapters selected; set agents in agents.yaml or pass --agent",
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "human",
+			args: []string{"check"},
+			want: "acr check: no agent adapters selected\n" +
+				"set agents in agents.yaml or pass --agent\n" +
+				"retry the command.\n" +
+				"Report persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n",
+		},
+		{
+			name: "JSON",
+			args: []string{"check", "--json"},
+			want: `{"ok":false,"command":"check","error":{"code":"realization_failed","message":"no agent adapters selected; set agents in agents.yaml or pass --agent; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"}}` + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			exit := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), tc.args)
+			if exit != ExitOperational || stdout.Len() != 0 || stderr.String() != tc.want {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q, want stderr %q", exit, stdout.String(), stderr.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestRunnerFormatsStatusAndKeepsQuotedSemicolons(t *testing.T) {
+	t.Parallel()
+
+	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
+		return Result{
+			Message: `Would write "path; with spaces"; rerun without --dry-run.`,
+			Notices: []Notice{{Code: "marker_conflict", Message: "conflict in 'path; with spaces'; inspect the markers"}},
+		}, nil
+	})
+	var stdout, stderr bytes.Buffer
+	exit := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), []string{"init"})
+	if exit != ExitSuccess || stdout.String() != "Would write \"path; with spaces\"\nrerun without --dry-run.\n" ||
+		stderr.String() != "marker_conflict: conflict in 'path; with spaces'\ninspect the markers\n" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+	}
+}

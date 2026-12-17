@@ -230,6 +230,9 @@ func isFailureExitCode(exitCode int) bool {
 	}
 }
 
+const issueURL = "https://github.com/jbaruch/agentic-context-registry/issues"
+const operationalRecovery = "retry the command, then report the failure at " + issueURL + " if it persists"
+
 func recoveryGuidance(exitCode int) string {
 	switch exitCode {
 	case ExitUsage:
@@ -239,7 +242,7 @@ func recoveryGuidance(exitCode int) string {
 	case ExitConflict:
 		return "resolve the conflicting managed content, then retry the command"
 	default:
-		return "retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+		return operationalRecovery
 	}
 }
 

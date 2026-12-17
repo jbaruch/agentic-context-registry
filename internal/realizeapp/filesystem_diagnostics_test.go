@@ -279,7 +279,7 @@ func operationalFailure(t *testing.T, application *Application, command, project
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
 	}
 	if format != "json" {
-		return stderr
+		return unwrapDiagnostic(stderr)
 	}
 	var envelope struct {
 		OK      bool   `json:"ok"`

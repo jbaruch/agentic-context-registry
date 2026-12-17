@@ -290,7 +290,7 @@ func journeyInstallRefusals(t *testing.T) int {
 		// A name that is not github:owner/repository is usage. The complete
 		// diagnostic includes usage guidance and the local-directory hint, and
 		// it does not ask the operator to file an issue.
-		{args: []string{"install", "not-a-source", "--non-interactive"}, exit: 2, want: "acr install: invalid source \"not-a-source\"; use github:owner/repository with lowercase canonical names; review the command usage and retry; to install a local directory, use \"./not-a-source\"\n"},
+		{args: []string{"install", "not-a-source", "--non-interactive"}, exit: 2, want: "acr install: invalid source \"not-a-source\"\nuse github:owner/repository with lowercase canonical names\nreview the command usage and retry\nto install a local directory, use \"./not-a-source\"\n"},
 		{args: []string{"install", "github:example/missing", "--non-interactive"}, exit: 1, want: "github:example/missing"},
 		{args: []string{"install", "github:example/alpha", "--hold", "--non-interactive"}, exit: 2, want: "--hold"},
 	}
@@ -300,7 +300,7 @@ func journeyInstallRefusals(t *testing.T) int {
 			if run.stderr != refusal.want {
 				t.Errorf("acr %v refusal = %q, want %q", refusal.args, run.stderr, refusal.want)
 			}
-			if strings.Contains(run.stderr, "retry the command, then report the failure") {
+			if strings.Contains(run.stderr, "Report persistent failures") {
 				t.Errorf("usage refusal carries operational guidance: %s", run.stderr)
 			}
 		} else if !strings.Contains(run.stderr, refusal.want) {

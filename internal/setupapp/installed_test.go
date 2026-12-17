@@ -269,7 +269,7 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
 			for _, want := range test.want {
-				if !strings.Contains(stderr, want) {
+				if !strings.Contains(strings.ReplaceAll(stderr, "\n  ", " "), want) {
 					t.Fatalf("stderr = %q, want %q", stderr, want)
 				}
 			}
@@ -342,7 +342,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 
 // The notice wording shared by the rows below.
 const (
-	noticeLead       = "installed_agent_not_selected: installed on this machine but not selected in agents.yaml: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others."
+	noticeLead       = "installed_agent_not_selected: installed on this machine but not selected in agents.yaml: %s\n'acr realize' and 'acr check' cover only the selected agents unless --agent names others."
 	noticeAdd        = " To add %s, run 'acr init %s' and then 'acr realize' in the project directory."
 	noticeGrok       = " Not offered: %s, because grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook."
 	noticeAgy        = " Not offered: antigravity, because antigravity loads package skills only with 'sharedSkills: true' in agents.yaml and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor."

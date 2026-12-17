@@ -192,7 +192,7 @@ func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
 	override := filepath.Join(project, ".claude", "CLAUDE.md")
 	writeFixture(t, override, []byte("independent host\n"), 0o644)
 	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "twice in Copilot") {
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(unwrapDiagnostic(msg), "twice in Copilot") {
 		t.Fatal(msg)
 	}
 	writeFixture(t, override, []byte("@../AGENTS.md\n"), 0o644)

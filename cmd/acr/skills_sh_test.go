@@ -183,7 +183,7 @@ func TestSkillsSHPublicArchiveCLI(t *testing.T) {
 		t.Fatalf("unexpected update refusal: %s", out)
 	}
 	assertTreeUnchanged(t, before, root, "selected skill disappeared at update")
-	if out := run(1, "install", "skills-sh:acme/demo#missing@"+commit); !strings.Contains(out, `skill "missing" is missing`) {
+	if out := run(1, "install", "skills-sh:acme/demo#missing@"+commit); !strings.Contains(unwrapDiagnostic(out), `skill "missing" is missing`) {
 		t.Fatal(out)
 	}
 	assertTreeUnchanged(t, before, root, "missing selection")

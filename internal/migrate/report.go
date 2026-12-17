@@ -272,7 +272,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 	case scanFailed:
 		builder.WriteString("Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n")
 	case finalizeMode:
-		fmt.Fprintf(&builder, "Tessl finalization %s. Removed: %d; retained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
+		fmt.Fprintf(&builder, "Tessl finalization %s.\nRemoved: %d\nRetained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
 	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
 	}
@@ -368,7 +368,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 				fmt.Fprintf(&builder, "    replacement: %s\n", DiagnosticToken(item.Replacement))
 			}
 		}
-		builder.WriteString("  Scan is limited to Git-tracked files; out-of-repository references cannot be detected.\n")
+		builder.WriteString("  The scan only covers Git-tracked files in this repository.\n")
 	}
 	if finalizeMode {
 		writeAcceptanceSections(&builder, report)
@@ -441,7 +441,7 @@ func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote) {
 			}
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
-		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
+		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "\n    "))
 		if note.Remedy != "" {
 			fmt.Fprintf(builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
 		}
@@ -602,7 +602,7 @@ func sortPathRecords(records []PathRecord) {
 // FormatText renders the inventory grouped by package and classification.
 func FormatText(report Report) string {
 	var builder strings.Builder
-	builder.WriteString("Tessl inventory (dry-run; no files written)\n")
+	builder.WriteString("Tessl inventory (dry-run, no files written)\n")
 	builder.WriteString("\nAgents\n")
 	if len(report.Agents) == 0 {
 		builder.WriteString("  (none)\n")

@@ -436,11 +436,11 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 
 func assertProducerBlockerText(t *testing.T, text, headline string, findings []map[string]string) {
 	t.Helper()
-	if !strings.HasPrefix(text, "acr migrate: "+headline+"\nClean conversion refused before writes:\n") {
+	if !strings.HasPrefix(text, "acr migrate: "+strings.ReplaceAll(headline, "; ", "\n")+"\nClean conversion refused before writes:\n") {
 		t.Fatalf("unexpected refusal heading: %s", text)
 	}
 	for _, finding := range findings {
-		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(finding["reason"]) + `\n    [^\n]+\n`)
+		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(strings.ReplaceAll(finding["reason"], "; ", "\n")) + `\n    [^\n]+\n`)
 		match := line.FindStringIndex(text)
 		if match == nil {
 			t.Fatalf("missing ordered blocker %v in %s", finding, text)
@@ -557,7 +557,7 @@ func TestProducerOperationalErrorsPreserveBaseGuidance(t *testing.T) {
 						if envelope.Error.Code != tc.code || envelope.Error.Message != want || envelope.Error.Field != tc.path || len(envelope.Result.Blockers) != 0 || envelope.Result.Wrote {
 							t.Fatalf("ordinary failure changed: %s", stderr)
 						}
-					} else if stderr != "acr migrate: "+want+"\n" {
+					} else if unwrapDiagnostic(stderr) != humanDiagnostic("migrate", want) {
 						t.Fatalf("stderr=%q", stderr)
 					}
 					assertTreeUnchanged(t, before, root, "ordinary producer error")

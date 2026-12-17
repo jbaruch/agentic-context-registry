@@ -627,7 +627,7 @@ func TestInitAdapterProjectSchema(t *testing.T) {
 		const projectYAML = "schemaVersion: 6\nagents:\n    - grok\n"
 		writeProjectText(t, project.root, dependency.ProjectFilename, projectYAML)
 		run := project.run(1, "check")
-		if !strings.Contains(run.stdout+run.stderr, "agents.yaml selects grok under schemaVersion 6; set schemaVersion 7") {
+		if !strings.Contains(run.stdout+run.stderr, "agents.yaml selects grok under schemaVersion 6\nset schemaVersion 7") {
 			t.Fatalf("check output = %q %q; want the Grok schema refusal", run.stdout, run.stderr)
 		}
 		if got := readProjectText(t, project.root, dependency.ProjectFilename); got != projectYAML {
@@ -1010,6 +1010,7 @@ func assertNoSetupState(t *testing.T, root string) {
 
 func assertSymlinkRefusalText(t *testing.T, message, path, target, reason string) {
 	t.Helper()
+	message = unwrapDiagnostic(message)
 	wants := []string{fmt.Sprintf("%q: refused symlink target ", path), target, reason}
 	avoids := []string{"must be a regular file, not a symlink or special file"}
 	if path == "CLAUDE.md" {

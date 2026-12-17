@@ -163,7 +163,7 @@ func TestLocalInstallRefreshAndMachineBinding(t *testing.T) {
 	if err != nil || len(outdated.Dependencies) != 1 || outdated.Dependencies[0].Actionable() || outdated.Dependencies[0].Status != OutdatedLocal {
 		t.Fatalf("outdated report: %+v %v", outdated, err)
 	}
-	if message := outdatedMessage(outdated); !strings.HasPrefix(message, "No dependencies track 'latest'; local paths are not tracked upstream.\n") {
+	if message := outdatedMessage(outdated); !strings.HasPrefix(message, "No dependencies track 'latest'.\nLocal paths are not tracked upstream.\n") {
 		t.Fatalf("outdated message for local dependency: %q", message)
 	}
 	result, err = service.InstallLocal(ctx, project, source, false)

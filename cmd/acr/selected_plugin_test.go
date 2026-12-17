@@ -325,8 +325,8 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 	for _, test := range []struct {
 		name, path, from, to, diagnostic string
 	}{
-		{"project", dependency.ProjectFilename, "schemaVersion: 9\n", "schemaVersion: 8\n", "under schemaVersion 8; set schemaVersion 9"},
-		{"lock", dependency.LockFilename, "schemaVersion: 7\n", "schemaVersion: 6\n", "under schemaVersion 6; set schemaVersion 7"},
+		{"project", dependency.ProjectFilename, "schemaVersion: 9\n", "schemaVersion: 8\n", "under schemaVersion 8\nset schemaVersion 9"},
+		{"lock", dependency.LockFilename, "schemaVersion: 7\n", "schemaVersion: 6\n", "under schemaVersion 6\nset schemaVersion 7"},
 		{"ledger", dependency.LockFilename, "    schemaVersion: 3\n", "    schemaVersion: 2\n", "set schemaVersion 3 in the realization ledger"},
 	} {
 		for _, marker := range []string{"", ".lock", ".staging-fixture/marker"} {
@@ -899,7 +899,7 @@ func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {
 		if !strings.Contains(run.stderr, test.diagnostic) {
 			t.Fatalf("missing or incomplete package for %s%s was not diagnosed: %s", source, test.suffix, run.stderr)
 		}
-		if test.suffix == "#incomplete" && !strings.Contains(run.stderr, `validate downloaded "github:example/team-plugins#incomplete" package:`) {
+		if test.suffix == "#incomplete" && !strings.Contains(unwrapDiagnostic(run.stderr), `validate downloaded "github:example/team-plugins#incomplete" package:`) {
 			t.Fatalf("validation diagnostic did not name the selected plugin: %s", run.stderr)
 		}
 		project.assertUnchanged(before, "missing or incomplete package at the exact package root")
@@ -941,7 +941,7 @@ func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {
 		if failure["code"] != "dependency_operation_failed" || !strings.Contains(message, want) {
 			t.Fatalf("JSON error = %v, want dependency_operation_failed with %q", failure, want)
 		}
-		if plain.stderr != "acr install: "+message+"\n" {
+		if unwrapDiagnostic(plain.stderr) != humanDiagnostic("install", message) {
 			t.Fatalf("text diagnostic %q differs from JSON message %q", plain.stderr, message)
 		}
 	}

@@ -317,11 +317,11 @@ func outdatedMessage(report OutdatedReport) string {
 	case actionable > 1:
 		message = fmt.Sprintf("%d dependencies tracking 'latest' are outdated.", actionable)
 	case report.Declared == 0:
-		message = "No dependencies declared; nothing to check."
+		message = "No dependencies declared.\nNothing to check."
 	case report.LatestTracked == 0 && len(local) != 0:
-		message = "No dependencies track 'latest'; local paths are not tracked upstream."
+		message = "No dependencies track 'latest'.\nLocal paths are not tracked upstream."
 	case report.LatestTracked == 0:
-		message = "No dependencies track 'latest'; every declaration is pinned or vendored."
+		message = "No dependencies track 'latest'.\nEvery declaration is pinned or vendored."
 	}
 	if len(updates) != 0 {
 		message += "\n" + strings.Join(updates, "\n")
@@ -343,14 +343,14 @@ func outdatedMessage(report OutdatedReport) string {
 
 // RealizeFollowUp ends the message of a command that wrote dependency state
 // without realizing it.
-const RealizeFollowUp = "; run 'acr realize' to materialize locked artifacts."
+const RealizeFollowUp = ".\nRun 'acr realize' to materialize locked artifacts."
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	message := "Dependency state is already current"
 	if result.Changed {
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
 		if invocation.DryRun {
-			message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
+			message = fmt.Sprintf("%s would update dependency state.\nRerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
 		}
 	}
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
@@ -365,7 +365,7 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		if invocation.DryRun {
 			message += fmt.Sprintf("\nWould resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", "))
 		} else {
-			message += fmt.Sprintf("\nResumed latest for %s; its rollback barrier is retired.", strings.Join(result.Resumed, ", "))
+			message += fmt.Sprintf("\nResumed latest for %s and retired its rollback barrier.", strings.Join(result.Resumed, ", "))
 		}
 	}
 	if len(result.Held) != 0 {

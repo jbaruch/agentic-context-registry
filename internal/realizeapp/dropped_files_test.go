@@ -567,14 +567,14 @@ func TestTrackedDroppedScriptsReleaseOnlyUnmodifiedOwnership(t *testing.T) {
 							t.Fatalf("%s refusal: exit %d, stdout %q, stderr %q", format, exitCode, stdout, stderr)
 						}
 						for _, want := range []string{script, "recorded managedHash " + recorded, "retry"} {
-							if !strings.Contains(stderr, want) {
+							if !strings.Contains(unwrapDiagnostic(stderr), want) {
 								t.Fatalf("%s refusal %q lacks %q", format, stderr, want)
 							}
 						}
-						if change == "mode" && (!strings.Contains(stderr, "mode changed from 0755 to 0700") || strings.Contains(stderr, "no longer matches")) {
+						if change == "mode" && (!strings.Contains(unwrapDiagnostic(stderr), "mode changed from 0755 to 0700") || strings.Contains(unwrapDiagnostic(stderr), "no longer matches")) {
 							t.Fatalf("mode-only refusal: %q", stderr)
 						}
-						if change == "content" && !strings.Contains(stderr, "no longer matches") {
+						if change == "content" && !strings.Contains(unwrapDiagnostic(stderr), "no longer matches") {
 							t.Fatalf("modified-content refusal: %q", stderr)
 						}
 					}
@@ -723,12 +723,12 @@ func TestDroppedManagedBlocksReportOutputHashInTextAndJSON(t *testing.T) {
 					t.Fatalf("%s refusal: exit %d, stdout %q, stderr %q", format, exitCode, stdout, stderr)
 				}
 				for _, want := range []string{target.Path, "recorded outputHash " + target.OutputHash, "mode changed from 0644 to 0600", "restore the recorded mode or delete the file yourself", "retry"} {
-					if !strings.Contains(stderr, want) {
+					if !strings.Contains(unwrapDiagnostic(stderr), want) {
 						t.Fatalf("%s refusal %q lacks %q", format, stderr, want)
 					}
 				}
 				for _, unwanted := range []string{"managedHash", "no longer matches", "chmod"} {
-					if strings.Contains(stderr, unwanted) {
+					if strings.Contains(unwrapDiagnostic(stderr), unwanted) {
 						t.Fatalf("%s refusal %q contains %q", format, stderr, unwanted)
 					}
 				}

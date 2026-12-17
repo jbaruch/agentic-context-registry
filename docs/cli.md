@@ -28,7 +28,35 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr prepare-exclusion` | Roll back and record retirement in the owning linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
 | `acr reconcile-exclusion FENCE_DIGEST` | Retire the exact prepared fence after the linked worktree is removed | Available |
 
-Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`. `init`, `install`, `realize`, and `check` accept repeated `--agent claude-code|codex|cursor|antigravity|grok|copilot`; without flags, `realize` and `check` use the sorted `agents` selection in `agents.yaml`. `acr init` also detects Claude Code from `.claude/settings.local.json`. It detects Grok from a regular `.grok/config.toml`. Selecting Grok sets `schemaVersion: 7` in `agents.yaml`; see [schema versions](dependencies.md#schema-versions). Grok realization writes `.grok/skills/<name>/` and one rules block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md`. The block stays in that file when it imports another. It reuses the Claude Code or Codex host when one of those adapters is selected, and fails with `realization_failed` before any write when that host is not one of those three files or there is more than one host. It writes no skill tree of its own when Claude Code, Cursor, or `sharedSkills: true` writes a tree Grok also loads, and its instruction links point at that tree. `--agent grok` must also name any `claude-code`, `codex`, or `cursor` that is configured or keeps outputs, and an `--agent` run that omits `grok` must not add a second copy of the Grok rules or skills it keeps; otherwise it exits `2` with `usage`. On Linux and macOS Git checkouts, it writes package hooks other than Stop to `.grok/hooks/acr.json`. It reports unsupported hooks with `adapter_hook_skipped`. Grok beside Claude Code or Cursor refuses any package hook with `unsupported_adapter_capability`, because Grok would run their copy from the git root and let the call proceed when it cannot start. Grok with two of Claude Code, Cursor, and `sharedSkills: true` refuses package skills the same way, and Grok refuses package scripts. The layout and the vendor links are in [Grok](adapters.md#grok). `install`, `update` and `uninstall` accept `--lock-only`. `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
+Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
+
+`init`, `install`, `realize`, and `check` accept repeated `--agent` flags. Supported values
+are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
+`realize` and `check` use the sorted `agents` selection in `agents.yaml`.
+
+- **Detection.** `acr init` also detects Claude Code from `.claude/settings.local.json`
+  and Grok from a regular `.grok/config.toml`. Selecting Grok sets `schemaVersion: 7`
+  in `agents.yaml`. See [schema versions](dependencies.md#schema-versions).
+- **Grok rules.** Grok writes one rules block in `AGENTS.md`, `CLAUDE.md`, or
+  `.claude/CLAUDE.md`. The block stays in that file when it imports another. Grok reuses
+  the Claude Code or Codex host when selected. A host outside those three files or
+  multiple hosts causes `realization_failed` before any write.
+- **Grok skills.** Grok writes `.grok/skills/<name>/`. When Claude Code, Cursor, or
+  `sharedSkills: true` writes a tree Grok loads, Grok links to that tree and skips
+  writing its own. Two of those shared skill sources cause
+  `unsupported_adapter_capability` for packages with skills.
+- **Grok overrides.** `--agent grok` must also name any `claude-code`, `codex`, or
+  `cursor` that is configured or keeps outputs. An override that omits Grok must
+  avoid creating a second copy of its retained rules or skills. Violations exit
+  `2` with `usage`.
+- **Grok hooks and scripts.** In Linux and macOS Git checkouts, Grok writes package
+  hooks other than Stop to `.grok/hooks/acr.json` and reports unsupported hooks with
+  `adapter_hook_skipped`. With Claude Code or Cursor selected, Grok refuses package
+  hooks with `unsupported_adapter_capability` because Grok would run their copy from
+  the Git root and let the call proceed if the hook could not start. Grok also
+  refuses package scripts. See [Grok](adapters.md#grok) for the layout and vendor links.
+
+`install`, `update` and `uninstall` accept `--lock-only`. `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
 
 See [Producer migration](#producer-migration) for package path selection and the [producer migration reference](migration-producer.md) for the full conversion workflow.
 
@@ -48,14 +76,16 @@ Usage:
 $ acr init --agent codex --freshness none --non-interactive --dry-run
 # fixture: bare
 # exit: 0
-Would select codex with freshness none in agents.yaml; rerun without --dry-run to write it.
+Would select codex with freshness none in agents.yaml.
+Rerun without --dry-run to write it.
 ```
 
 ```console
 $ acr install github:example/alpha --agent codex --freshness none --non-interactive --dry-run
 # fixture: bare
 # exit: 0
-install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
+install would update dependency state.
+Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Realization would apply 4 change(s) for codex.
 ```
 
@@ -98,7 +128,8 @@ so instead:
 $ acr outdated
 # fixture: bare
 # exit: 0
-No dependencies declared; nothing to check.
+No dependencies declared.
+Nothing to check.
 ```
 
 ```console
@@ -116,7 +147,8 @@ Realization would apply 3 change(s) for codex.
 $ acr resume github:example/alpha --dry-run
 # fixture: github-held
 # exit: 0
-resume would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
+resume would update dependency state.
+Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Would resume latest for github:example/alpha and retire its rollback barrier.
 ```
 
@@ -142,7 +174,8 @@ Realization would apply 0 change(s) for codex.
 $ acr uninstall github:example/alpha --dry-run
 # fixture: github-installed
 # exit: 0
-Would remove github:example/alpha@v1.0.0; deleted 0 target(s) and spliced 0 shared target(s) for codex.
+Would remove github:example/alpha@v1.0.0.
+Would delete 0 target(s) and splice 0 shared target(s) for codex.
 ```
 
 ## Realization
@@ -510,6 +543,9 @@ Error envelope:
 ```json
 {"ok":false,"command":"install","error":{"code":"operation_failed","message":"..."}}
 ```
+
+Human diagnostics put the cause and any recovery steps on separate lines. When a diagnostic
+includes a link for reporting persistent failures, it appears on its own line.
 
 Producer conversion refusals include `field` on the error object when the named code points at a Tessl field. Errors may also carry a `remedy` field; for example, finalization of an untracked manifest returns `"remedy":"git add tessl.json && git commit"`.
 

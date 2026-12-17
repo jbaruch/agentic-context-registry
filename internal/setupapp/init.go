@@ -505,19 +505,19 @@ func initMessage(result setup.Result, dryRun bool) string {
 	selection := strings.Join(result.Agents, ", ")
 	if result.TrackRealized {
 		if dryRun && result.Changed {
-			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s; rerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
+			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization; run 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s; run 'acr install SOURCE' to add a package.",
+		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun 'acr install SOURCE' to add a package.",
 			dependency.ProjectFilename, selection, result.Freshness)
 	case dryRun:
-		return fmt.Sprintf("Would select %s with freshness %s in %s; rerun without --dry-run to write it.",
+		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s; run 'acr install SOURCE' to add a package.",
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun 'acr install SOURCE' to add a package.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	}
 }
