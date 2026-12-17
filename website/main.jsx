@@ -78,7 +78,7 @@ function Demo() {
     <div key={step} className={'flow ' + state}>
       <GlassCard className="source px-2 py-4" tint={0.64}>
         <div className="caption">{packaged ? 'Agentic UniFi · v0.1.1' : 'Agentic UniFi · unifi-doctor'}</div>
-        <code>{packaged ? 'acr install jbaruch/agentic-unifi' : 'Copy SKILL.md × 3'}</code>
+        <code>{packaged ? 'acr install jbaruch/agentic-unifi' : 'Copy SKILL.md'}</code>
       </GlassCard>
       <div className="files">
         {agents.map(([name, path]) =>

@@ -7,7 +7,8 @@ test('compare plugin distribution and replay the example', async ({ page }) => {
   await expect(demo.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
   const missingScript = demo.getByText('No doctor.py', { exact: true })
   await expect(missingScript.first()).toBeVisible()
-  await expect(demo.getByText('Copy SKILL.md × 3', { exact: true })).toBeVisible()
+  await expect(demo.getByText('Copy SKILL.md', { exact: true })).toBeVisible()
+  await expect(demo.locator('.file')).toHaveCount(4)
   await demo.getByRole('radio', { name: 'Without ACR' }).focus()
   await page.keyboard.press('ArrowRight')
   await expect(demo.locator('.file')).toHaveText([
