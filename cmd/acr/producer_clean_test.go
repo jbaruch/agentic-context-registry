@@ -494,8 +494,9 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 	reverify2Put(t, packageRoot, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
 	reverify2Put(t, packageRoot, "skills/check/SKILL.md", "# Check\n", 0o644)
 	before := snapshotProjectTree(t, root)
-	// Exact text and error fields captured from base f9e92b73.
-	const message = `manifest validation failed: invalid_path at license/pkg/skills/check/SKILL.md: distribution path "license/pkg/skills/check/SKILL.md" occupies "license", which conflicts with "LICENSE" under canonical normalization and Unicode full case folding (including file/directory occupancy); rename the conflicting or unsafe source path and update its declarations before retrying; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists`
+	const detail = `manifest validation failed: invalid_path at license/pkg/skills/check/SKILL.md: distribution path "license/pkg/skills/check/SKILL.md" occupies "license", which conflicts with "LICENSE" under canonical normalization and Unicode full case folding (including file/directory occupancy); rename the conflicting or unsafe source path and update its declarations before retrying`
+	const message = detail + "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+	const text = "acr migrate: " + detail + "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
 	for _, dry := range []bool{false, true} {
 		for _, structured := range []bool{false, true} {
 			args := []string{"migrate", "tessl-plugin", packageRoot, "--acr-only", "--repository", "https://github.com/example/manual"}
@@ -523,7 +524,7 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 				if envelope.Error.Code != "invalid_path" || envelope.Error.Message != message || envelope.Error.Field != "license/pkg/skills/check/SKILL.md" || len(envelope.Result.Blockers) != 0 || envelope.Result.Wrote {
 					t.Fatalf("inventory failure became a semantic refusal: %s", stderr)
 				}
-			} else if stderr != humanDiagnostic("migrate", message) {
+			} else if stderr != text {
 				t.Fatalf("dry=%t: stderr=%q", dry, stderr)
 			}
 			assertTreeUnchanged(t, before, root, "invalid distribution inventory")
