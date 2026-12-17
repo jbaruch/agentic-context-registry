@@ -388,7 +388,7 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 			if raw.stdout != "" || text.stdout != "" || report.Wrote || len(report.Changes) != 0 || len(report.Blockers) != len(want) {
 				t.Fatalf("unexpected refusal: %+v", report.Blockers)
 			}
-			headline := fmt.Sprintf("%d file(s) block conversion; see each file's next action", len(want))
+			const headline = "1 file(s) block conversion; see each file's next action"
 			wantText := humanDiagnostic("migrate", headline) + strings.ReplaceAll(producerconvert.FormatText(report), "; ", "\n")
 			if text.stderr != wantText {
 				t.Fatalf("mismatched text diagnostic: %s", text.stderr)

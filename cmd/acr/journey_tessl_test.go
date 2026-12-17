@@ -411,10 +411,10 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	registry.pages[""] = tesslStablePage(first, next)
 	registry.seedVersion(t, next)
 	calls := len(registry.calls)
-	if got := project.run(0, "outdated").stdout; !strings.Contains(got, tesslFixtureSource+" "+first+" -> "+next) {
+	if got := project.run(0, "outdated").stdout; !strings.Contains(unwrapDiagnostic(got), tesslFixtureSource+" "+first+" -> "+next) {
 		t.Fatalf("outdated did not report the newer stable publication: %s", got)
 	}
-	if got := project.run(0, "freshness", "run", "--policy", "outdated").output(); !strings.Contains(got, "acr update "+tesslFixtureSource) {
+	if got := project.run(0, "freshness", "run", "--policy", "outdated").output(); !strings.Contains(unwrapDiagnostic(got), "acr update "+tesslFixtureSource) {
 		t.Fatalf("freshness did not recommend explicit update: %s", got)
 	}
 	project.run(0, "install", "--lock-only")
@@ -429,7 +429,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 		}
 	}
 	project.assertUnchanged(settled, "metadata-only and unattended operations")
-	if got := project.run(0, "update", tesslFixtureSource, "--dry-run").output(); !strings.Contains(got, "Would pin the observed public Tessl snapshot") {
+	if got := project.run(0, "update", tesslFixtureSource, "--dry-run").output(); !strings.Contains(unwrapDiagnostic(got), "Would pin the observed public Tessl snapshot") {
 		t.Fatalf("update preview did not report the proposed snapshot: %s", got)
 	}
 	project.assertUnchanged(settled, "Tessl update preview")
@@ -439,7 +439,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	}
 	settled = project.snapshot()
 	registry.pages[""] = tesslStablePage("3.0.0+build-2")
-	if got := project.run(0, "outdated").stdout; !strings.Contains(got, "are current") {
+	if got := project.run(0, "outdated").stdout; !strings.Contains(unwrapDiagnostic(got), "are current") {
 		t.Fatalf("equal precedence counted as a newer version: %s", got)
 	}
 	project.run(0, "update", tesslFixtureSource)
@@ -454,7 +454,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	}
 	registry.pages[""] = tesslStablePage(first, next, later)
 	calls = len(registry.calls)
-	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(got, "not anonymously available") {
+	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(unwrapDiagnostic(got), "not anonymously available") {
 		t.Fatalf("missing selected archive did not fail: %s", got)
 	}
 	if len(registry.calls) != calls+2 || !strings.HasSuffix(registry.calls[calls+1], "/"+later+"/files") {
@@ -466,7 +466,7 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 		{name: ".tessl-plugin/plugin.json", kind: tar.TypeReg, body: fmt.Sprintf(`{"name":"acme/demo","version":%q,"rules":["rules/drift.md"]}`, next)},
 		{name: "rules/drift.md", kind: tar.TypeReg, body: "Different rule at the same version.\n"},
 	})
-	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(got, "same-version Tessl content drift") {
+	if got := project.run(cli.ExitOperational, "update", tesslFixtureSource).output(); !strings.Contains(unwrapDiagnostic(got), "same-version Tessl content drift") {
 		t.Fatalf("latest update replaced a same-version digest: %s", got)
 	}
 	project.assertUnchanged(settled, "refused Tessl drift")
@@ -491,14 +491,14 @@ func TestCLITesslLatestOrderedUpdatesJourney(t *testing.T) {
 	}
 	registry.pages[""] = tesslStablePage(later)
 	project.run(0, "outdated")
-	if got := project.run(0, "update", tesslFixtureSource, "--lock-only").output(); !strings.Contains(got, "acr resume "+tesslFixtureSource) {
+	if got := project.run(0, "update", tesslFixtureSource, "--lock-only").output(); !strings.Contains(unwrapDiagnostic(got), "acr resume "+tesslFixtureSource) {
 		t.Fatalf("held update did not suggest resume: %s", got)
 	}
 	project.assertUnchanged(settled, "hold preserved despite newer stable release")
 	project.run(cli.ExitOperational, "resume", tesslFixtureSource)
 	project.assertUnchanged(settled, "resume with unavailable archive")
 	registry.seedVersion(t, later)
-	if got := project.run(0, "resume", tesslFixtureSource).output(); !strings.Contains(got, "Pinned the observed public Tessl snapshot") {
+	if got := project.run(0, "resume", tesslFixtureSource).output(); !strings.Contains(unwrapDiagnostic(got), "Pinned the observed public Tessl snapshot") {
 		t.Fatalf("resume did not report the accepted snapshot: %s", got)
 	}
 	if row := npmJourneyLock(t, project, tesslFixtureSource); row.Requested != "latest" || row.PackageVersion != later || row.Hold != nil {
