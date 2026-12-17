@@ -31,17 +31,17 @@ func validateTesslResolution(lock LockedDependency) error {
 		!packageref.TesslVersion.MatchString(lock.PackageVersion) || lock.Requested != "latest" && lock.Requested != lock.PackageVersion ||
 		!contentHashPattern.MatchString(lock.ContentHash) || lock.Commit != "" || lock.Tag != "" ||
 		lock.ReleaseID != 0 || lock.Path != "" || len(lock.Extra) != 0 {
-		return fmt.Errorf("locked Tessl package %s must record an exact version and its observed content hash; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
+		return diagnostic.WithAdvice(fmt.Errorf("locked Tessl package %s must record an exact version and its observed content hash", cli.DiagnosticToken(lock.Source)), "restore the reviewed lock")
 	}
 	if hold := lock.Hold; hold != nil {
 		if hold.RejectedReleaseID != 0 || hold.RejectedCommit != "" {
-			return fmt.Errorf("locked Tessl package %s cannot record GitHub release metadata in its hold; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
+			return diagnostic.WithAdvice(fmt.Errorf("locked Tessl package %s cannot record GitHub release metadata in its hold", cli.DiagnosticToken(lock.Source)), "restore the reviewed lock")
 		}
 		if err := validateHold(&Hold{Pin: lock.PackageVersion, Rejected: hold.RejectedTag}, lock.Requested, SchemeTessl); err != nil {
-			return fmt.Errorf("locked Tessl package %s has an invalid hold: %w; restore the reviewed lock", cli.DiagnosticToken(lock.Source), err)
+			return diagnostic.WithAdvice(fmt.Errorf("locked Tessl package %s has an invalid hold: %w", cli.DiagnosticToken(lock.Source), err), "restore the reviewed lock")
 		}
 	} else if lock.Requested == "latest" && !isStableTesslVersion(lock.PackageVersion) {
-		return fmt.Errorf("locked Tessl package %s tracks latest without a stable version; restore the reviewed lock", cli.DiagnosticToken(lock.Source))
+		return diagnostic.WithAdvice(fmt.Errorf("locked Tessl package %s tracks latest without a stable version", cli.DiagnosticToken(lock.Source)), "restore the reviewed lock")
 	}
 	return nil
 }
@@ -56,9 +56,12 @@ type TesslPinRequiredError struct {
 	Source, Requested string
 }
 
-func (err *TesslPinRequiredError) Error() string {
+func (err *TesslPinRequiredError) Error() string       { return err.message(false) }
+func (err *TesslPinRequiredError) TextMessage() string { return err.message(true) }
+func (err *TesslPinRequiredError) message(human bool) string {
 	packageRef := err.Source + "@" + err.Requested
-	return fmt.Sprintf("Tessl dependency %s has no content pin; restore the reviewed lock or explicitly run 'acr install %s' to establish one", packageRef, packageRef)
+	const format = "Tessl dependency %s has no content pin\nrestore the reviewed lock or explicitly run 'acr install %s' to establish one"
+	return diagnostic.Messagef(human, format, packageRef, packageRef)
 }
 
 func isStableTesslVersion(version string) bool {
@@ -126,30 +129,30 @@ func downloadTesslArchive(ctx context.Context, client *http.Client, endpoint url
 	request.Header.Set("Accept", archiveMediaType)
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("request public Tessl registry: %w; check network access and retry", diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("request public Tessl registry: %w", diagnostic.OpaqueError(err)), "check network access and retry")
 	}
 	defer func() {
 		if closeErr := response.Body.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close public Tessl response: %w; retry the download", diagnostic.OpaqueError(closeErr)))
+			err = errors.Join(err, diagnostic.WithAdvice(fmt.Errorf("close public Tessl response: %w", diagnostic.OpaqueError(closeErr)), "retry the download"))
 		}
 	}()
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return nil, fmt.Errorf("Tessl publication is not anonymously available (HTTP %d); check that this exact version is public", response.StatusCode)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("Tessl publication is not anonymously available (HTTP %d)", response.StatusCode), "check that this exact version is public")
 	default:
-		return nil, fmt.Errorf("public Tessl registry returned HTTP %d; check registry availability and retry", response.StatusCode)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("public Tessl registry returned HTTP %d", response.StatusCode), "check registry availability and retry")
 	}
 	kind, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || kind != archiveMediaType {
-		return nil, fmt.Errorf("public Tessl registry did not return %s; retry or report the publication", archiveMediaType)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("public Tessl registry did not return %s", archiveMediaType), "retry or report the publication")
 	}
 	contents, err := io.ReadAll(io.LimitReader(response.Body, maxArchiveBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read public Tessl response: %w; retry the download", diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("read public Tessl response: %w", diagnostic.OpaqueError(err)), "retry the download")
 	}
 	if len(contents) > maxArchiveBytes {
-		return nil, fmt.Errorf("public Tessl response exceeds %d MiB; use a smaller publication", maxArchiveBytes>>20)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("public Tessl response exceeds %d MiB", maxArchiveBytes>>20), "use a smaller publication")
 	}
 	return contents, nil
 }

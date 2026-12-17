@@ -239,13 +239,13 @@ func journeyOutdatedSuccess(t *testing.T) int {
 	pinned.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 	pinned.run(0, "install", beta.source+"@"+beta.tag, "--non-interactive")
 	pinnedRun := pinned.run(0, "outdated")
-	if strings.TrimSpace(pinnedRun.stdout) != "No dependencies track 'latest'; every declaration is pinned or vendored." {
+	if strings.TrimSpace(pinnedRun.stdout) != "No dependencies track 'latest'.\nEvery declaration is pinned or vendored." {
 		t.Fatalf("acr outdated on an all-pinned project = %q", pinnedRun.stdout)
 	}
 	empty := newJourneyProject(t, github)
 	emptyBefore := empty.snapshot()
 	nothing := empty.run(0, "outdated")
-	if strings.TrimSpace(nothing.stdout) != "No dependencies declared; nothing to check." {
+	if strings.TrimSpace(nothing.stdout) != "No dependencies declared.\nNothing to check." {
 		t.Fatalf("outdated on an empty project: %s", nothing.output())
 	}
 	empty.assertUnchanged(emptyBefore, "outdated on an empty project")

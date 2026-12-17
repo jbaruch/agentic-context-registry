@@ -85,13 +85,14 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 		if accepted.Covers(diff.Package, diff.Kind, diff.ID) {
 			continue
 		}
-		remedy := "ACR's realization differs from Tessl's for this artifact; reconcile the difference before finalizing"
+		const cause = "ACR's realization differs from Tessl's for this artifact"
+		remedy := "reconcile the difference before finalizing"
 		if reviewable.Covers(diff.Package, diff.Kind, diff.ID) {
 			remedy += ", or accept the reviewed change with 'acr migrate tessl --finalize --accept-reviewed-changes <token>' using the token this report's acceptance block carries"
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerEffectiveDiff, Kind: diff.Kind, ID: diff.Package + "/" + diff.Kind + "/" + diff.ID, Detail: diff.Reason,
-			Remedy: remedy,
+			Remedy: cause + "; " + remedy, DisplayRemedy: cause + "\n" + remedy,
 		})
 	}
 	return blockers

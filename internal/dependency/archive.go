@@ -158,7 +158,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("read downloaded archive: %w; retry the download or report a malformed package", diagnostic.OpaqueError(err))
+			return diagnostic.WithAdvice(fmt.Errorf("read downloaded archive: %w", diagnostic.OpaqueError(err)), "retry the download or report a malformed package")
 		}
 		entries++
 		if entries > maxArchiveEntries {
@@ -337,13 +337,13 @@ func extractRegularFile(target, relative string, header *tar.Header, tarReader *
 	}
 	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("create package file %s: %w; retry with a valid archive", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+		return diagnostic.WithAdvice(fmt.Errorf("create package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "retry with a valid archive")
 	}
 	_, copyErr := io.CopyN(file, tarReader, header.Size)
 	chmodErr := file.Chmod(packagemode.Normalize(os.FileMode(header.Mode)))
 	closeErr := file.Close()
 	if copyErr != nil {
-		return fmt.Errorf("extract package file %s: %w; retry the download", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr))
+		return diagnostic.WithAdvice(fmt.Errorf("extract package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr)), "retry the download")
 	}
 	if chmodErr != nil {
 		return fmt.Errorf("set package file mode %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr))
@@ -419,28 +419,28 @@ func hashFileInventoryWithModes(root string, files []string, archiveModes map[st
 	sort.Strings(files)
 	hash := sha256.New()
 	if _, err := io.WriteString(hash, "acr-package-content-v1\x00"); err != nil {
-		return "", fmt.Errorf("initialize package content hash: %w; retry archive verification", diagnostic.OpaqueError(err))
+		return "", diagnostic.WithAdvice(fmt.Errorf("initialize package content hash: %w", diagnostic.OpaqueError(err)), "retry archive verification")
 	}
 	for _, relative := range files {
 		filename := filepath.Join(root, filepath.FromSlash(relative))
 		info, err := os.Lstat(filename)
 		if err != nil {
-			return "", fmt.Errorf("inspect package file %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+			return "", diagnostic.WithAdvice(fmt.Errorf("inspect package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "retry archive verification")
 		}
 		if !info.Mode().IsRegular() {
 			return "", fmt.Errorf("package file %s is not regular; replace links or special files and publish a new release", cli.DiagnosticToken(relative))
 		}
 		file, err := os.Open(filename)
 		if err != nil {
-			return "", fmt.Errorf("open package file %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+			return "", diagnostic.WithAdvice(fmt.Errorf("open package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "retry archive verification")
 		}
 		fileHash := sha256.New()
 		if _, err := io.Copy(fileHash, file); err != nil {
 			file.Close()
-			return "", fmt.Errorf("hash package file %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+			return "", diagnostic.WithAdvice(fmt.Errorf("hash package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "retry archive verification")
 		}
 		if err := file.Close(); err != nil {
-			return "", fmt.Errorf("close package file %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+			return "", diagnostic.WithAdvice(fmt.Errorf("close package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "retry archive verification")
 		}
 		mode := info.Mode().Perm()
 		if archiveModes != nil {
@@ -451,7 +451,7 @@ func hashFileInventoryWithModes(root string, files []string, archiveModes map[st
 			}
 		}
 		if _, err := fmt.Fprintf(hash, "%s\x00%04o\x00%d\x00%s\x00", relative, mode, info.Size(), hex.EncodeToString(fileHash.Sum(nil))); err != nil {
-			return "", fmt.Errorf("record package file hash %s: %w; retry archive verification", cli.DiagnosticToken(relative), diagnostic.OpaqueError(err))
+			return "", diagnostic.WithAdvice(fmt.Errorf("record package file hash %s: %w", cli.DiagnosticToken(relative), diagnostic.OpaqueError(err)), "retry archive verification")
 		}
 	}
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil

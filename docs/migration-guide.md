@@ -42,7 +42,8 @@ Read the written `agent-plugin.yaml` now, and commit it beside `.tessl-plugin/pl
 $ acr publish --dry-run
 # fixture: publisher
 # exit: 0
-Release v1.0.0 is publishable with 3 assets; rerun without --dry-run to upload it.
+Release v1.0.0 is publishable with 3 assets.
+Rerun without --dry-run to upload it.
 ```
 
 Producer conversion can refuse [`required`](troubleshooting.md#invalid-includes-and-package-content) when the Tessl manifest omits `repository`, [`unknown_field`](troubleshooting.md#missing-source-mappings-and-migration), [`unmapped_field`](troubleshooting.md#missing-source-mappings-and-migration), [`agent_widening`](troubleshooting.md#missing-source-mappings-and-migration), [`ambiguous_manifest`](troubleshooting.md#missing-source-mappings-and-migration), or [`manifest_conflict`](troubleshooting.md#missing-source-mappings-and-migration). Publication can refuse [`no_publishable_tag`](troubleshooting.md#commands-publishing-freshness-and-transactions), [`tag_version_mismatch`](troubleshooting.md#commands-publishing-freshness-and-transactions), or [`tag_not_pushed`](troubleshooting.md#commands-publishing-freshness-and-transactions). Apply the linked row's remedy and repeat the relevant dry-run before continuing.
@@ -283,7 +284,8 @@ For a bad release of a dependency declared as `latest`, rehearse the explicit te
 $ acr install github:example/alpha@v1.0.0 --hold --dry-run
 # fixture: github-newer
 # exit: 0
-install would update dependency state; rerun without --dry-run to write agents.yaml and .agents/registry.lock.
+install would update dependency state.
+Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Held behind a rollback barrier: github:example/alpha.
 Realization would apply 4 change(s) for codex.
 ```
@@ -302,7 +304,9 @@ Before finalizing, commit `tessl.json`, any vendored source, ACR state, and shar
 $ acr migrate tessl --finalize --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-ready
 # exit: 0
-Tessl finalization dry-run. Removed: 5; retained: 0
+Tessl finalization dry-run.
+Removed: 5
+Retained: 0
 
 Selected agents
   "codex"
@@ -322,7 +326,7 @@ Retained Tessl output
 
 Stale tracked references
   (none)
-  Scan is limited to Git-tracked files; out-of-repository references cannot be detected.
+  The scan only covers Git-tracked files in this repository.
 
 Accepted reviewed changes
   (none)
@@ -346,7 +350,8 @@ Unmanaged (preserved)
 
 Effective differences
   (none)
-NOTE gitignored_state: ".agents/registry.lock"; ignored by ".agents/.gitignore:3"
+NOTE gitignored_state: ".agents/registry.lock"
+    ignored by ".agents/.gitignore:3"
 ```
 
 `finalization_blocked` exits `4` until mappings, equivalence, recoverability, ambiguity, adapter coverage, the shared skill surface, and the Tessl MCP entry are all proven. A replacement package that differs on purpose is not an unmet gate to reconcile: the same preview lists every reviewable difference under `acceptance` with a token, and `--accept-reviewed-changes TOKEN` finalizes exactly those differences. See [reviewed change acceptance](migration.md#reviewed-change-acceptance). The failure carries the full report: `blockers[]` names each unmet gate with its path and the remedy that clears it, in the text diagnostic and in the JSON envelope's `result`. Apply the remedies, rerun the same dry-run, then remove Tessl-owned output by dropping `--dry-run`.

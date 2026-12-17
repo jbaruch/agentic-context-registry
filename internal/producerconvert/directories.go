@@ -453,7 +453,7 @@ func absentCheckoutOperand(root *os.Root, name string) (bool, error) {
 	// Apply creates these checkout entries, so their absence cannot prove uniqueness.
 	switch strings.ToLower(protected) {
 	case transactionPath, ReceiptPath:
-		return false, refuse("unsafe_path", protected, "checkout operand has a reserved migration prefix; use the explicit package path")
+		return false, refuse("unsafe_path", protected, "checkout operand has a reserved migration prefix", "use the explicit package path")
 	}
 	// The protected exception permits only a lookup of a checkout-root entry.
 	if strings.ContainsRune(protected, '/') {

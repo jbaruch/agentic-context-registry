@@ -345,7 +345,7 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 			return fmt.Errorf("transactional state path %q has mode 000; deliberately restore readable permissions and retry realization", state.Path)
 		}
 		if snapshot.exists != state.BeforeExists || !bytes.Equal(snapshot.content, state.BeforeContent) || uint32(snapshot.mode.Perm()) != state.BeforeMode {
-			return fmt.Errorf("%s changed while realization was preparing; retry the command against current checkout state", state.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("%s changed while realization was preparing", state.Path), "retry the command against current checkout state")
 		}
 		if state.Mode == 0 || state.Mode > 0o777 {
 			return fmt.Errorf("transactional state path %q has invalid mode %04o", state.Path, state.Mode)
@@ -456,7 +456,7 @@ func writeOperation(root *os.Root, operation Operation) (bool, error) {
 		return false, err
 	}
 	if !matchesBeforeState(operation, current) {
-		return false, fmt.Errorf("target changed immediately before %s; rerun realization", operation.Kind)
+		return false, diagnostic.WithAdvice(fmt.Errorf("target changed immediately before %s", operation.Kind), "rerun realization")
 	}
 	if operation.remove {
 		if err := root.Remove(operation.Path); err != nil {
@@ -589,7 +589,7 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 			}
 			if attempt == 3 {
 				temporary.Close()
-				return fmt.Errorf("temporary file timestamp for %q = %s after 4 attempts, want at least second %d and greater than predecessor %d (last requested %s); use a filesystem supporting advancing timestamps and retry", filename, staged.ModTime(), minimumSecond, predecessorSecond, mtime)
+				return diagnostic.WithAdvice(fmt.Errorf("temporary file timestamp for %q = %s after 4 attempts, want at least second %d and greater than predecessor %d (last requested %s)", filename, staged.ModTime(), minimumSecond, predecessorSecond, mtime), "use a filesystem supporting advancing timestamps and retry")
 			}
 			// Coarse filesystems may round down. Advance by the observed
 			// deficit, then verify the stored second again before rename.

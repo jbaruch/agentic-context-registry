@@ -64,7 +64,7 @@ func TestChangeFollowUp(t *testing.T) {
 		{cli.CommandResume, false, false, false, false},
 	} {
 		message := changeMessage(cli.Invocation{Command: tc.command, LockOnly: tc.lockOnly, DryRun: tc.dryRun}, ChangeResult{Changed: tc.changed})
-		if strings.Contains(message, "run 'acr realize'") != tc.follow {
+		if strings.Contains(message, "Run 'acr realize'") != tc.follow {
 			t.Errorf("%+v: got %q", tc, message)
 		}
 	}
@@ -102,7 +102,7 @@ func TestApplicationMalformedArchiveLeavesProjectUnchanged(t *testing.T) {
 	if textExit != cli.ExitOperational || textStdout != "" {
 		t.Fatalf("text install exit = %d, stdout = %q, stderr = %q", textExit, textStdout, textStderr)
 	}
-	if !strings.Contains(textStderr, "valid GitHub tarball") || !strings.Contains(textStderr, operationalGuidance) || strings.Contains(textStderr, usageGuidance) {
+	if !strings.Contains(textStderr, "valid GitHub tarball") || !strings.Contains(textStderr, "\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n") || strings.Contains(textStderr, usageGuidance) {
 		t.Fatalf("text install stderr = %q, want operational guidance without usage guidance", textStderr)
 	}
 	if !strings.HasPrefix(textStderr, "acr install: ") {

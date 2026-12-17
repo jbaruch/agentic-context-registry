@@ -62,7 +62,7 @@ func TestComposedBinarySelectsAnInstalledAgentBesideProjectFiles(t *testing.T) {
 			}
 			args := append([]string{"init", "--project", project, "--freshness", "none", "--non-interactive"}, test.args...)
 			stdout, stderr, exit := runInstalledAgents(t, args...)
-			if exit != 0 || !strings.Contains(stdout, "Selected claude-code, codex") {
+			if exit != 0 || !strings.Contains(stdout, "Selected agents in agents.yaml with freshness none:\nclaude-code, codex\n") {
 				t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exit, stdout, stderr)
 			}
 		})

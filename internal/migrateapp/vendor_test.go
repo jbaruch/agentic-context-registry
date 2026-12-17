@@ -721,9 +721,10 @@ func TestFinalizeScanErrorPreventsApply(t *testing.T) {
 						t.Fatalf("exit=%d, stdout=%.300q, stderr=%.500q", exit, stdout, stderr)
 					}
 					if format == "text" {
-						message, report, _ := strings.Cut(stderr, "\n")
+						message, report, _ := strings.Cut(stderr, "\nTessl finalization ")
+
 						if !strings.Contains(message, diagnostic) ||
-							!strings.HasPrefix(report, "Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n") ||
+							!strings.HasPrefix(report, "refused. Stale-reference scan did not complete. No finalization edits were applied.\n") ||
 							!strings.Contains(report, blockerCode) || !strings.Contains(report, "remedy: "+remedy) ||
 							strings.Contains(report, "Removed:") || strings.Contains(report, "Removed (rollback)") ||
 							strings.Contains(report, "Stale tracked references") || strings.Contains(report, "finalization updates the local Git exclusion block") {
@@ -1214,7 +1215,8 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 					message = failure.Error.Message
 				} else {
 					var report string
-					message, report, _ = strings.Cut(stderr, "\n")
+					message, report, _ = strings.Cut(stderr, "\nTessl finalization ")
+
 					if !strings.HasPrefix(message, "acr migrate: ") ||
 						!strings.Contains(report, "\n    remedy: "+test.remedy+"\n") {
 						t.Fatalf("wrong finalization conflict guidance: %s", stderr)
@@ -1730,7 +1732,7 @@ func TestFinalizeSummarizesUntrackedVendorFiles(t *testing.T) {
 				}
 				for _, jsonOutput := range []bool{false, true} {
 					invocation := append([]string(nil), args...)
-					want := "acr migrate: " + message + "\n" + migrate.FormatCoexistenceText(report)
+					want := migrationDiagnostic(message) + migrate.FormatCoexistenceText(report)
 					if jsonOutput {
 						invocation = append(invocation, "--json")
 						var encoded bytes.Buffer
@@ -1940,7 +1942,7 @@ func TestVendorProducerRecoveryOutput(t *testing.T) {
 						args = append(args, "--dry-run")
 					}
 					message := test.diagnostic + "; " + remedy
-					want := "acr migrate: " + message + "\n"
+					want := migrationDiagnostic(message)
 					if jsonOutput {
 						args = append(args, "--json")
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q,\"remedy\":%q}}\n", test.code, message, remedy)

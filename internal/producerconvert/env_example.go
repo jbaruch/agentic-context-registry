@@ -328,14 +328,14 @@ func indexBlobMatches(oid string, data []byte) bool {
 func (p Plan) verifyExampleIndex(root *os.Root) error {
 	if p.exampleIndexDigest != "" {
 		if !preservableExampleMode(root, p.before[envExample].Mode) {
-			return refuse("source_changed", envExample, "example file mode changed since planning; rerun the dry-run")
+			return refuse("source_changed", envExample, "example file mode changed since planning", "rerun the dry-run")
 		}
 		index, err := exampleIndex(root)
 		if errors.Is(err, errExampleIndexOverride) {
 			return refuse("source_changed", envExample, "Git index evidence is unavailable; "+errExampleIndexOverride.Error())
 		}
 		if err != nil || digest(index) != p.exampleIndexDigest {
-			return refuse("source_changed", envExample, "Git index evidence for placeholder retirement changed or is unavailable; rerun the dry-run")
+			return refuse("source_changed", envExample, "Git index evidence for placeholder retirement changed or is unavailable", "rerun the dry-run")
 		}
 	}
 	return nil

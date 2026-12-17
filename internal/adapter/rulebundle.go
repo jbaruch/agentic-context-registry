@@ -62,7 +62,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 				addProjectBlock(result, id, "AGENTS.md", "project-instructions", source)
 			} else if len(selected) != 0 {
 				if _, _, err := readRuleInstructionRoot(project, "AGENTS.md"); errors.Is(err, fs.ErrNotExist) {
-					return nil, fmt.Errorf("source-mode host AGENTS.md is missing; run a full acr realize or include its owner with --agent %s", id)
+					return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode host AGENTS.md is missing"), fmt.Sprintf("run a full acr realize or include its owner with --agent %s", id))
 				} else if err != nil {
 					return nil, err
 				}

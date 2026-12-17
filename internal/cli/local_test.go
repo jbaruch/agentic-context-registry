@@ -117,7 +117,7 @@ func TestInstallSourceHintBoundary(t *testing.T) {
 			if test.wantHint && !strings.Contains(envelope.Error.Message, "./another-plugin") {
 				t.Fatalf("hint names the wrong directory: %s", stderr.String())
 			}
-			if !test.wantHint && envelope.Error.Message != commandError(original).Message {
+			if !test.wantHint && envelope.Error.Message != original.Message+"; "+recoveryGuidance(original.ExitCode) {
 				t.Fatalf("unrelated diagnostic changed: %s", stderr.String())
 			}
 			if original.Message != test.cause.Error() {

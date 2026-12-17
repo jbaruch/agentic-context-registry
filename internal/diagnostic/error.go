@@ -108,3 +108,109 @@ func Escape(value string) string {
 	}
 	return builder.String()
 }
+
+// A displayError carries trusted line boundaries alongside the legacy diagnostic.
+type displayError struct {
+	error
+	text string
+}
+
+func (e *displayError) Unwrap() error       { return e.error }
+func (e *displayError) TextMessage() string { return e.text }
+
+// WithAdvice adds a remedy while retaining the original cause.
+func WithAdvice(cause error, remedy string) error {
+	text := AdviceText(cause)
+	if text == "" {
+		text = Escape(cause.Error())
+	}
+	return &displayError{fmt.Errorf("%w; %s", cause, remedy), text + "\n" + Escape(remedy)}
+}
+
+// WithContext adds operation context to both forms of the diagnostic.
+func WithContext(operation string, cause error) error {
+	wrapped := fmt.Errorf("%s: %w", operation, cause)
+	if text := AdviceText(cause); text != "" {
+		return &displayError{wrapped, Escape(operation) + ": " + text}
+	}
+	return wrapped
+}
+
+// AdviceText returns the human diagnostic when the producer supplied separate advice.
+func AdviceText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if _, opaque := err.(*opaqueError); opaque {
+		return ""
+	}
+	if producer, ok := err.(interface{ TextMessage() string }); ok {
+		if text := producer.TextMessage(); text != "" {
+			return text
+		}
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var text strings.Builder
+		remaining := err.Error()
+		found := false
+		for _, child := range joined.Unwrap() {
+			if child == nil {
+				continue
+			}
+			before, after, ok := strings.Cut(remaining, child.Error())
+			if !ok {
+				return ""
+			}
+			if before == "\n" {
+				text.WriteByte('\n')
+			} else {
+				text.WriteString(Escape(before))
+			}
+			detail := AdviceText(child)
+			if detail != "" {
+				found = true
+			} else {
+				detail = Escape(child.Error())
+			}
+			text.WriteString(detail)
+			remaining = after
+		}
+		if found {
+			text.WriteString(Escape(remaining))
+			return text.String()
+		}
+		return ""
+	}
+	if child := errors.Unwrap(err); child != nil {
+		if text := AdviceText(child); text != "" {
+			before, after, ok := strings.Cut(err.Error(), child.Error())
+			if ok {
+				return Escape(before) + text + Escape(after)
+			}
+		}
+	}
+	return ""
+}
+
+// Messagef formats trusted line breaks for a human or legacy diagnostic.
+func Messagef(human bool, format string, args ...any) string {
+	if human {
+		return Textf(format, args...)
+	}
+	return fmt.Sprintf(strings.ReplaceAll(format, "\n", "; "), args...)
+}
+
+// Textf preserves line boundaries in the format and escapes formatted operands.
+func Textf(format string, args ...any) string {
+	operands := make([]any, len(args))
+	for i, arg := range args {
+		operands[i] = textOperand{arg}
+	}
+	return fmt.Sprintf(format, operands...)
+}
+
+type textOperand struct{ value any }
+
+func (arg textOperand) Format(state fmt.State, verb rune) {
+	fmt.Fprint(state, Escape(fmt.Sprintf(fmt.FormatString(state, verb), arg.value)))
+}

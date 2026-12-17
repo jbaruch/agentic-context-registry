@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"reflect"
 	"runtime"
@@ -86,11 +87,20 @@ type MaterializationError struct {
 type ConcurrentStateChangeError struct{}
 
 // Error gives the only safe recovery: rebuild the plan from current state.
+func (*ConcurrentStateChangeError) TextMessage() string {
+	return "agents.yaml or .agents/registry.lock changed while realization was preparing\nretry the command against current project state"
+}
 func (*ConcurrentStateChangeError) Error() string {
 	return "agents.yaml or .agents/registry.lock changed while realization was preparing; retry the command against current project state"
 }
 
 // Error keeps the diagnostic the realization path has always emitted.
+func (err *MaterializationError) TextMessage() string {
+	if text := diagnostic.AdviceText(err.Err); text != "" {
+		return fmt.Sprintf("materialize %s: %s", diagnostic.Escape(err.Source), text)
+	}
+	return ""
+}
 func (err *MaterializationError) Error() string {
 	return fmt.Sprintf("materialize %s: %v", err.Source, err.Err)
 }
@@ -402,7 +412,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, err
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return Result{}, fmt.Errorf("not every declared dependency is locked; run 'acr install' before realization")
+		return Result{}, diagnostic.WithAdvice(fmt.Errorf("not every declared dependency is locked"), "run 'acr install' before realization")
 	}
 	policy, persistPolicy := freshness.Resolve(state.Project.Freshness, "", false)
 
@@ -767,7 +777,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					return nil, err
 				}
 				if !reflect.DeepEqual(applied, eligible) {
-					return nil, fmt.Errorf("last-applied file metadata changed while realization was preparing; retry against current checkout state")
+					return nil, diagnostic.WithAdvice(fmt.Errorf("last-applied file metadata changed while realization was preparing"), "retry against current checkout state")
 				}
 			}
 			if expectedFiles != nil && !reflect.DeepEqual(expectedFiles, files) ||
@@ -891,7 +901,7 @@ func refuseWithoutHostAgents(selected, present []string, id, name string, produc
 	if len(missing) == 0 {
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("--agent %s also needs %s because %s reads the files that agent realizes; run without --agent or add --agent %s", id, strings.Join(missing, " and "), name, strings.Join(missing, " --agent "))}
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s reads the files that agent realizes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), name, strings.Join(missing, " --agent "))
 }
 
 // retainedOutputs names the agents whose outputs a subset run keeps, and
@@ -938,7 +948,7 @@ func refuseCopiesOfRetained(selected []string, ownsSharedSkills bool, carried re
 	if len(copies) == 0 {
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("this --agent selection keeps the %s rules or skills already realized, and %s would add a second copy that %s also loads; add --agent %s or run without --agent", name, strings.Join(copies, " and "), name, id)}
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps the %s rules or skills already realized, and %s would add a second copy that %s also loads\nadd --agent %s or run without --agent", name, strings.Join(copies, " and "), name, id)
 }
 
 func hasGrokPackageEvent(packages []adapter.Package) bool {
@@ -1057,7 +1067,7 @@ func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Inte
 						return adapter.CopilotInstructionHost(path) || slices.Contains(aliased, path)
 					}
 					if visible(target.Path) && visible(intent.Path) {
-						return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: fmt.Sprintf("this --agent selection keeps package rules in %s and would add a second copy that Copilot also loads in %s; add --agent %s or run without --agent", target.Path, intent.Path, kept.Adapter)}
+						return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps package rules in %s and would add a second copy that Copilot also loads in %s\nadd --agent %s or run without --agent", target.Path, intent.Path, kept.Adapter)
 					}
 				}
 			}
@@ -1104,7 +1114,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	return nil
 }
 
-var errNoAgentsSelected = fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
+var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
 func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)
@@ -1137,7 +1147,7 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 			}
 			adapters = append(adapters, native)
 		default:
-			return nil, nil, fmt.Errorf("unsupported agent adapter %q; use claude-code, codex, cursor, antigravity, grok, or copilot", id)
+			return nil, nil, diagnostic.WithAdvice(fmt.Errorf("unsupported agent adapter %q", id), "use claude-code, codex, cursor, antigravity, grok, or copilot")
 		}
 	}
 	return adapters, ids, nil

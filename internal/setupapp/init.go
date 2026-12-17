@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -158,11 +159,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 	}
 	detected := setup.Union(project, installed)
 	if len(detected) == 0 {
-		return invocation, &cli.Error{
-			ExitCode: cli.ExitUsage,
-			Code:     "no_agent_selected",
-			Message:  "--agent all found no supported agent in this project or installed on this machine; rerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot",
-		}
+		return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("--agent all found no supported agent in this project or installed on this machine\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
 	}
 	if invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall {
 		stored, err := setup.Stored(invocation.ProjectDirectory)
@@ -175,11 +172,15 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
 			}
+			selection := strings.Join(detected, ", ")
+			reason := explain(conflicts[0]).reason
 			return invocation, &cli.Error{
 				ExitCode: cli.ExitUsage,
 				Code:     "usage",
 				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead%s",
-					strings.Join(detected, ", "), explain(conflicts[0]).reason, example),
+					selection, reason, example),
+				TextMessage: diagnostic.Textf("--agent all would select %s\n%s\nnothing was written\nName the agents instead%s",
+					selection, reason, example),
 			}
 		}
 	}
@@ -317,7 +318,7 @@ func agentFlags(agents []string) string {
 // file stays silent. The stored selection is read after the command ran, so a
 // read that fails here is a concurrent edit; the advisory is dropped instead
 // of failing a command that already did its work.
-func (application *Application) unselectedNotices(projectDirectory string) []cli.Notice {
+func (application *Application) unselectedNotices(projectDirectory string, output cli.OutputFormat) []cli.Notice {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -347,6 +348,23 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 			missing = append(missing, agent)
 		}
 	}
+	proposed := setup.Union(stored.Agents, missing)
+	if output != cli.OutputJSON {
+		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
+		if len(missing) != 0 {
+			if remaining := layout.Conflicts(proposed); len(remaining) != 0 {
+				for _, conflict := range remaining {
+					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
+				}
+			} else {
+				lines = append(lines, "In the project directory, run:", "acr init "+agentFlags(proposed), "acr realize")
+			}
+		}
+		for _, entry := range withheld {
+			lines = append(lines, entry.Agent+": "+explain(entry.Conflict).label+".")
+		}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
+	}
 	held := map[string][]string{}
 	var reasons []string
 	for _, entry := range withheld {
@@ -361,7 +379,6 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	proposed := setup.Union(stored.Agents, missing)
 	if remaining := layout.Conflicts(proposed); len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
@@ -447,11 +464,7 @@ func supportedAgents(values []string) ([]string, error) {
 	agents := make([]string, 0, len(values))
 	for _, value := range values {
 		if !contains(setup.SupportedAgents(), value) {
-			return nil, &cli.Error{
-				ExitCode: cli.ExitUsage,
-				Code:     "usage",
-				Message:  fmt.Sprintf("unsupported agent %q; pass --agent with claude-code, codex, cursor, antigravity, grok, or copilot", value),
-			}
+			return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("unsupported agent %q\npass --agent with claude-code, codex, cursor, antigravity, grok, or copilot", value)
 		}
 		if !contains(agents, value) {
 			agents = append(agents, value)
@@ -465,24 +478,16 @@ func supportedAgents(values []string) ([]string, error) {
 // that ended before the answer arrived. Nothing is written, and the refusal
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup() error {
-	return &cli.Error{
-		ExitCode: cli.ExitUsage,
-		Code:     "setup_cancelled",
-		Message: "setup cancelled; nothing was written to " + dependency.ProjectFilename +
-			"; rerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none",
-	}
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to " + dependency.ProjectFilename +
+		"\nrerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
 // agents.yaml that selects no adapter cannot realize anything.
 func refuseEmptySelection(agents []string) ([]string, error) {
 	if len(agents) == 0 {
-		return nil, &cli.Error{
-			ExitCode: cli.ExitUsage,
-			Code:     "no_agent_selected",
-			Message: "no agent adapter selected, and an " + dependency.ProjectFilename +
-				" that selects none cannot realize anything; rerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot",
-		}
+		return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("no agent adapter selected, and an " + dependency.ProjectFilename +
+			" that selects none cannot realize anything\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
 	}
 	return agents, nil
 }
@@ -503,21 +508,36 @@ func initMessage(result setup.Result, dryRun bool) string {
 		return instructionMigrationMessage(result, dryRun)
 	}
 	selection := strings.Join(result.Agents, ", ")
+	if len(result.Agents) > 1 {
+		verb := "Selected agents"
+		followup := "Run 'acr install SOURCE' to add a package."
+		if dryRun && result.Changed {
+			verb = "Would select agents"
+			followup = "Rerun without --dry-run to write it."
+		} else if !result.Changed {
+			verb = "Already selected agents"
+		}
+		tracking := ""
+		if result.TrackRealized {
+			tracking = " and tracked realization"
+		}
+		return fmt.Sprintf("%s in %s with freshness %s%s:\n%s\n%s", verb, dependency.ProjectFilename, result.Freshness, tracking, selection, followup)
+	}
 	if result.TrackRealized {
 		if dryRun && result.Changed {
-			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s; rerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
+			return fmt.Sprintf("Would select %s with freshness %s and tracked realization in %s.\nRerun without --dry-run to write it.", selection, result.Freshness, dependency.ProjectFilename)
 		}
-		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization; run 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
+		return fmt.Sprintf("%s selects %s with freshness %s and tracked realization.\nRun 'acr install SOURCE' to add a package.", dependency.ProjectFilename, selection, result.Freshness)
 	}
 	switch {
 	case !result.Changed:
-		return fmt.Sprintf("%s already selects %s with freshness %s; run 'acr install SOURCE' to add a package.",
+		return fmt.Sprintf("%s already selects %s with freshness %s.\nRun 'acr install SOURCE' to add a package.",
 			dependency.ProjectFilename, selection, result.Freshness)
 	case dryRun:
-		return fmt.Sprintf("Would select %s with freshness %s in %s; rerun without --dry-run to write it.",
+		return fmt.Sprintf("Would select %s with freshness %s in %s.\nRerun without --dry-run to write it.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	default:
-		return fmt.Sprintf("Selected %s with freshness %s in %s; run 'acr install SOURCE' to add a package.",
+		return fmt.Sprintf("Selected %s with freshness %s in %s.\nRun 'acr install SOURCE' to add a package.",
 			selection, result.Freshness, dependency.ProjectFilename)
 	}
 }
@@ -525,7 +545,7 @@ func initMessage(result setup.Result, dryRun bool) string {
 func instructionMigrationMessage(result setup.Result, dryRun bool) string {
 	action := "Copied project instructions into AGENTS.source.md."
 	if dryRun {
-		action = "Would copy project instructions into AGENTS.source.md. Rerun without --dry-run before following these steps."
+		action = "Would copy project instructions into AGENTS.source.md.\nRerun without --dry-run before following these steps."
 	}
 	hosts := strings.Join(result.InstructionHosts, " ")
 	stage := "git add -- agents.yaml AGENTS.source.md .agents/.gitignore"
@@ -536,7 +556,7 @@ func instructionMigrationMessage(result setup.Result, dryRun bool) string {
 	}
 	return fmt.Sprintf("%s\nIn the project directory, review the source and hosts, then run:\n"+
 		"  git rm --cached -- %s\n  rm -f -- %s\n  acr install\n"+
-		"If a root ignore rule hides the files below, update it per docs/preservation.md#migrate-project-instructions-to-a-tracked-source and stage the edited ignore file.\n"+
+		"If a root ignore rule hides these files, update and stage the ignore file.\nSee docs/preservation.md#migrate-project-instructions-to-a-tracked-source.\n"+
 		"%s  %s\nReview the staged changes, then run:\n  git commit",
 		action, hosts, hosts, lock, stage)
 }

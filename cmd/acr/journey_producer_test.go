@@ -318,7 +318,7 @@ func TestPublishCaseOnlyDeclarationRecovery(t *testing.T) {
 			structured := producer.runOnPath(repository, 1, "publish", "--json")
 			failure := journeyError(t, structured.stderr)
 			message, _ := failure["message"].(string)
-			if failure["code"] != "unpublishable_path" || !strings.Contains(plain.stderr, message) {
+			if failure["code"] != "unpublishable_path" || plain.stderr != humanDiagnostic("publish", message) {
 				t.Fatalf("case-only refusal differs between text and JSON: %q and %q", plain.stderr, structured.stderr)
 			}
 			for _, want := range test.want {

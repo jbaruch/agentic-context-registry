@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"slices"
 	"strings"
 
@@ -42,7 +43,7 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 				return cli.Result{}, dependency.WindowsProjectRefusal("Windows realization supports only the configured Codex adapter without --track")
 			}
 		default:
-			return cli.Result{}, dependency.WindowsProjectRefusal("this project command is not available on Windows; run it on a supported Unix host")
+			return cli.Result{}, dependency.WindowsProjectRefusal("this project command is not available on Windows\nrun it on a supported Unix host")
 		}
 		return app.Execute(ctx, invocation)
 	})
@@ -52,7 +53,7 @@ func checkWindowsSource(invocation cli.Invocation) error {
 	scheme, err := dependency.SourceScheme(invocation.Source)
 	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
 		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
-		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration; setup and pinning options are not available")
+		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration\nsetup and pinning options are not available")
 	}
 	return nil
 }
@@ -92,7 +93,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			return cli.Result{}, realizationError(err, invocation.Command)
 		}
 		const message = "Prepared the owning worktree for removal. You can now remove it with Git. The shared exclusion fence remains until reconciliation from a surviving worktree."
-		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
+		return cli.Result{Message: "Prepared the owning worktree for removal.\nYou can now remove it with Git.\nThe shared exclusion fence remains until reconciliation from a surviving worktree.", Value: map[string]string{"message": message}}, nil
 	case cli.CommandReconcileExclusion:
 		if err := realize.ReconcileGitExclusion(ctx, invocation.ProjectDirectory, invocation.ExclusionFenceHash); err != nil {
 			return cli.Result{}, realizationError(err, invocation.Command)
@@ -150,7 +151,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if invocation.DryRun {
 			outcome = "nothing would be realized"
 		}
-		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + "; run 'acr init' to select agents."
+		result.Message += "\nNo agents are configured in " + dependency.ProjectFilename + ", so " + outcome + ".\nRun 'acr init' to select agents."
 		return result, nil
 	}
 	mode := realize.ModeApply
@@ -200,17 +201,25 @@ func afterResolveError(err error, invocation cli.Invocation, changed bool) error
 	if classified := (*cli.Error)(nil); errors.As(realizationError(err, invocation.Command), &classified) {
 		failure = *classified
 	}
+	separator := "; "
+	if invocation.Output != cli.OutputJSON {
+		separator = "\n"
+		if failure.TextMessage != "" {
+			failure.Message = failure.TextMessage
+		}
+	}
+	failure.TextMessage = ""
 	var concurrent *ConcurrentStateChangeError
 	switch {
 	case errors.As(err, &concurrent):
 		failure.Message = concurrent.Error()
 	case invocation.DryRun:
-		failure.Message = "realization preview failed after resolving dependencies; nothing was written: " + failure.Message
+		failure.Message = "realization preview failed after resolving dependencies" + separator + "nothing was written: " + failure.Message
 	case changed:
-		failure.Message = fmt.Sprintf("realization failed after %s and %s were written: %s; fix the cause, then run 'acr realize'",
+		failure.Message = fmt.Sprintf("realization failed after %s and %s were written: %s"+separator+"fix the cause, then run 'acr realize'",
 			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
 	default:
-		failure.Message = fmt.Sprintf("realization failed; %s and %s were already current: %s; fix the cause, then run 'acr realize'",
+		failure.Message = fmt.Sprintf("realization failed"+separator+"%s and %s were already current: %s"+separator+"fix the cause, then run 'acr realize'",
 			dependency.ProjectFilename, dependency.LockFilename, failure.Message)
 	}
 	failure.Actionable = true
@@ -287,13 +296,17 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	}
 	if lockOnly && len(result.unselected) != 0 {
 		// Plain realize selects nothing here; only --agent reaches the outputs.
-		return fmt.Sprintf("%s %s from %s and %s; run 'acr realize --agent %s' to remove its native outputs.",
+		return fmt.Sprintf("%s %s from %s and %s.\nRun 'acr realize --agent %s' to remove its native outputs.",
 			verb, removed, dependency.ProjectFilename, dependency.LockFilename, strings.Join(result.unselected, " --agent "))
 	}
 	if lockOnly {
 		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp)
 	}
-	message := fmt.Sprintf("%s %s; deleted %d target(s) and spliced %d shared target(s)", verb, removed, deleted, spliced)
+	effects := "Deleted %d target(s) and spliced %d shared target(s)"
+	if dryRun {
+		effects = "Would delete %d target(s) and splice %d shared target(s)"
+	}
+	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
@@ -332,7 +345,7 @@ func realizationError(err error, command cli.Command) error {
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
-		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err), Message: err.Error(), Cause: err}
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
@@ -346,6 +359,11 @@ func realizationError(err error, command cli.Command) error {
 	var graphConflict *preserve.GraphError
 	if errors.As(err, &graphConflict) {
 		conflict := cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err}
+		text := diagnostic.AdviceText(err)
+		if text == "" {
+			text = diagnostic.Escape(err.Error())
+		}
+		lines := []string{text}
 		var unresolved, invalid, otherConflict bool
 		for _, diagnostic := range graphConflict.Diagnostics {
 			switch {
@@ -359,21 +377,24 @@ func realizationError(err error, command cli.Command) error {
 			}
 		}
 		if unresolved {
-			conflict.Message += "; create the missing file or any missing directories in its path, or correct or remove the unresolved import"
+			lines = append(lines, "create the missing file or any missing directories in its path, or correct or remove the unresolved import")
 		}
 		if invalid {
-			conflict.Message += "; point the invalid import at a regular file inside the project or remove it"
+			lines = append(lines, "point the invalid import at a regular file inside the project or remove it")
 		}
 		if unresolved || invalid {
 			if otherConflict {
-				conflict.Message += "; resolve the conflicting managed content"
+				lines = append(lines, "resolve the conflicting managed content")
 			}
 			if command == cli.CommandRealize || command == cli.CommandUninstall {
-				conflict.Message += ", then retry your original 'acr " + string(command) + "' command"
+				lines[len(lines)-1] += ", then retry your original 'acr " + string(command) + "' command"
 			}
-			conflict.Message += ", then run 'acr check'"
+			lines[len(lines)-1] += ", then run 'acr check'"
 			conflict.Actionable = true
 		}
+		conflict.TextMessage = strings.Join(lines, "\n")
+		lines[0] = err.Error()
+		conflict.Message = strings.Join(lines, "; ")
 		return &conflict
 	}
 	var engineConflict *realize.ConflictError
@@ -386,5 +407,7 @@ func realizationError(err error, command cli.Command) error {
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
+	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err, Actionable: gitActionable}
+	failure.TextMessage = diagnostic.AdviceText(err)
+	return failure
 }

@@ -67,7 +67,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 		var result cli.Result
 		var err error
 		if ctx.Err() != nil {
-			err = refusal(cli.ExitOperational, "skill_operation_cancelled", "not processed after interruption; rerun to process this skill", ctx.Err())
+			err = cli.Error{ExitCode: cli.ExitOperational, Code: "skill_operation_cancelled", Cause: ctx.Err(), Actionable: true}.WithMessage("not processed after interruption\nrerun to process this skill")
 		} else {
 			result, err = app.executeSkill(ctx, invocation, root)
 		}
@@ -87,8 +87,7 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 }
 
 func discoveryError(err error) error {
-	return refusal(cli.ExitOperational, "skill_discovery_failed",
-		fmt.Sprintf("cannot discover project skills (%s); check project access and fix agent-plugin.yaml if present", cli.DiagnosticToken(err.Error())), err)
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "skill_discovery_failed", Cause: err, Actionable: true}.WithMessage("cannot discover project skills (%s)\ncheck project access and fix agent-plugin.yaml if present", cli.DiagnosticToken(err.Error()))
 }
 
 func projectSkills(root *os.Root) ([]string, error) {

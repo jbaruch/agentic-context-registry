@@ -170,7 +170,7 @@ func verifyWindowsHandleName(handle uintptr, expected string) error {
 	}
 	actual := strings.TrimPrefix(path, `\\?\`)
 	if len(abs) < 3 || abs[1] != ':' || len(actual) < 3 || !strings.EqualFold(actual[:2], abs[:2]) || actual[2:] != abs[2:] {
-		return fmt.Errorf("Windows transaction path %q is not its exact local disk spelling; use the on-disk name", expected)
+		return diagnostic.WithAdvice(fmt.Errorf("Windows transaction path %q is not its exact local disk spelling", expected), "use the on-disk name")
 	}
 	return nil
 }

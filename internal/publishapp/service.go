@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
 )
 
@@ -59,18 +60,18 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	staleDraft := false
 	if exists {
 		if !existing.Draft {
-			return Result{}, refusal(publish.CodeReleaseExists, "release %s already exists and was not overwritten; bump version in agent-plugin.yaml and tag the new commit", prepared.Identity.Tag)
+			return Result{}, refusal(publish.CodeReleaseExists, "release %s already exists and was not overwritten\nbump version in agent-plugin.yaml and tag the new commit", prepared.Identity.Tag)
 		}
 		metadataAsset, reason := draftMetadataAsset(existing.Assets, result.Assets)
 		if reason != "" {
-			return Result{}, refusal(publish.CodeForeignDraft, "draft release %s %s and was not changed; inspect or remove the draft manually before retrying", prepared.Identity.Tag, reason)
+			return Result{}, refusal(publish.CodeForeignDraft, "draft release %s %s and was not changed\ninspect or remove the draft manually before retrying", prepared.Identity.Tag, reason)
 		}
 		metadata, err := service.releases.DownloadReleaseAsset(ctx, repository, metadataAsset)
 		if err != nil {
-			return Result{}, refusal(publish.CodeForeignDraft, "draft release %s ownership metadata could not be verified: %v; inspect or remove the draft manually before retrying", prepared.Identity.Tag, err)
+			return Result{}, refusal(publish.CodeForeignDraft, "draft release %s ownership metadata could not be verified: %v\ninspect or remove the draft manually before retrying", prepared.Identity.Tag, err)
 		}
 		if !bytes.Equal(metadata, prepared.Assets.Metadata.Bytes) {
-			return Result{}, refusal(publish.CodeForeignDraft, "draft release %s ownership metadata does not match the prepared package and was not changed; inspect or remove the draft manually before retrying", prepared.Identity.Tag)
+			return Result{}, refusal(publish.CodeForeignDraft, "draft release %s ownership metadata does not match the prepared package and was not changed\ninspect or remove the draft manually before retrying", prepared.Identity.Tag)
 		}
 		staleDraft = true
 	}
@@ -79,10 +80,10 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 		return Result{}, refusal(publish.CodeReleaseUpload, "probe pushed tag %q: %v", prepared.Identity.Tag, err)
 	}
 	if !pushed {
-		return Result{}, refusal(publish.CodeTagNotPushed, "tag %s is not pushed to GitHub; push the tag and retry", prepared.Identity.Tag)
+		return Result{}, refusal(publish.CodeTagNotPushed, "tag %s is not pushed to GitHub\npush the tag and retry", prepared.Identity.Tag)
 	}
 	if remoteCommit != prepared.Identity.Commit {
-		return Result{}, refusal(publish.CodeTagCommit, "pushed tag %s resolves to %s instead of local HEAD %s; restore the tag or publish a new version", prepared.Identity.Tag, remoteCommit, prepared.Identity.Commit)
+		return Result{}, refusal(publish.CodeTagCommit, "pushed tag %s resolves to %s instead of local HEAD %s\nrestore the tag or publish a new version", prepared.Identity.Tag, remoteCommit, prepared.Identity.Commit)
 	}
 	if dryRun {
 		return result, nil
@@ -95,37 +96,37 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	draft, err := service.releases.CreateRelease(ctx, repository, prepared.Identity.Tag, prepared.Identity.Commit)
 	if err != nil {
 		if dependency.IsGitHubStatus(err, http.StatusUnprocessableEntity) {
-			return Result{}, refusal(publish.CodeReleaseExists, "release %s already exists and was not overwritten; bump version in agent-plugin.yaml and tag the new commit", prepared.Identity.Tag)
+			return Result{}, refusal(publish.CodeReleaseExists, "release %s already exists and was not overwritten\nbump version in agent-plugin.yaml and tag the new commit", prepared.Identity.Tag)
 		}
 		return Result{}, refusal(publish.CodeReleaseUpload, "create draft release %s: %v", prepared.Identity.Tag, err)
 	}
 	for _, asset := range []publish.Asset{prepared.Assets.Archive, prepared.Assets.Metadata, prepared.Assets.Checksums} {
 		_, remoteBytes, err := service.releases.UploadAsset(ctx, repository, draft.ID, asset.Name, asset.ContentType, asset.Bytes)
 		if err != nil {
-			return Result{}, refusal(publish.CodeReleaseUpload, "upload release asset %q: %v; release %s remains a draft", asset.Name, err, prepared.Identity.Tag)
+			return Result{}, refusal(publish.CodeReleaseUpload, "upload release asset %q: %v\nrelease %s remains a draft", asset.Name, err, prepared.Identity.Tag)
 		}
 		localDigest := sha256.Sum256(asset.Bytes)
 		remoteDigest := sha256.Sum256(remoteBytes)
 		if !bytes.Equal(localDigest[:], remoteDigest[:]) {
-			return Result{}, refusal(publish.CodeReleaseUpload, "uploaded release asset %q has SHA-256 %s, expected %s; release %s remains a draft", asset.Name, hex.EncodeToString(remoteDigest[:]), hex.EncodeToString(localDigest[:]), prepared.Identity.Tag)
+			return Result{}, refusal(publish.CodeReleaseUpload, "uploaded release asset %q has SHA-256 %s, expected %s\nrelease %s remains a draft", asset.Name, hex.EncodeToString(remoteDigest[:]), hex.EncodeToString(localDigest[:]), prepared.Identity.Tag)
 		}
 	}
 	remoteCommit, pushed, err = service.releases.TagCommit(ctx, repository, prepared.Identity.Tag)
 	if err != nil {
-		return Result{}, refusal(publish.CodeReleaseUpload, "recheck pushed tag %q before publication: %v; release remains a draft", prepared.Identity.Tag, err)
+		return Result{}, refusal(publish.CodeReleaseUpload, "recheck pushed tag %q before publication: %v\nrelease remains a draft", prepared.Identity.Tag, err)
 	}
 	if !pushed {
-		return Result{}, refusal(publish.CodeTagNotPushed, "tag %s disappeared from GitHub before publication; release remains a draft", prepared.Identity.Tag)
+		return Result{}, refusal(publish.CodeTagNotPushed, "tag %s disappeared from GitHub before publication\nrelease remains a draft", prepared.Identity.Tag)
 	}
 	if remoteCommit != prepared.Identity.Commit {
-		return Result{}, refusal(publish.CodeTagCommit, "pushed tag %s moved to %s before publication instead of local HEAD %s; release remains a draft", prepared.Identity.Tag, remoteCommit, prepared.Identity.Commit)
+		return Result{}, refusal(publish.CodeTagCommit, "pushed tag %s moved to %s before publication instead of local HEAD %s\nrelease remains a draft", prepared.Identity.Tag, remoteCommit, prepared.Identity.Commit)
 	}
 	published, err := service.releases.PublishRelease(ctx, repository, draft.ID)
 	if err != nil {
-		return Result{}, refusal(publish.CodeReleaseUpload, "publish verified draft release %s: %v; retry while it remains a draft", prepared.Identity.Tag, err)
+		return Result{}, refusal(publish.CodeReleaseUpload, "publish verified draft release %s: %v\nretry while it remains a draft", prepared.Identity.Tag, err)
 	}
 	if published.ID != draft.ID || published.Draft || published.Prerelease {
-		return Result{}, refusal(publish.CodeReleaseUpload, "GitHub returned non-final metadata for release %s; inspect the release before retrying", prepared.Identity.Tag)
+		return Result{}, refusal(publish.CodeReleaseUpload, "GitHub returned non-final metadata for release %s\ninspect the release before retrying", prepared.Identity.Tag)
 	}
 	result.ReleaseID = published.ID
 	result.ReleaseURL = published.HTMLURL
@@ -167,5 +168,5 @@ func draftMetadataAsset(assets []dependency.ReleaseAsset, allowed []string) (dep
 }
 
 func refusal(code, format string, args ...any) *publish.Error {
-	return &publish.Error{Code: code, Message: fmt.Sprintf(format, args...)}
+	return &publish.Error{Code: code, Message: diagnostic.Messagef(false, format, args...), TextMessage: diagnostic.Textf(format, args...)}
 }

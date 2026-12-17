@@ -243,8 +243,11 @@ artifacts:
 			if failure["code"] != wantCode || !strings.Contains(message, "not found or is inaccessible") {
 				t.Fatalf("ordinary cache miss error = %v, want %s from the archive 404", failure, wantCode)
 			}
+			const report = "retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+			cause, fix, _ := strings.Cut(message, "; ")
+			fix, _, _ = strings.Cut(fix, "; ")
 			if _, ok := journeyEnvelope(t, baseline.stderr)["result"]; ok || baseline.stdout != "" ||
-				baselineText.stdout != "" || baselineText.stderr != "acr "+command+": "+message+"\n" {
+				baselineText.stdout != "" || baselineText.stderr != "acr "+command+": "+cause+"\n"+fix+"\n"+report {
 				t.Fatalf("unexpected output for an ordinary cache miss: JSON=%q text=%q", baseline.stderr, baselineText.stderr)
 			}
 
@@ -252,7 +255,7 @@ artifacts:
 			failed := project.run(1, jsonRun...)
 			notice := assertCacheNoticeOnError(t, baseline, failed, badState)
 			text := project.run(1, dryRun...)
-			if text.stdout != "" || text.stderr != "package_archive_cache_unavailable: "+notice+"\n"+baselineText.stderr {
+			if text.stdout != "" || text.stderr != "package_archive_cache_unavailable: "+strings.ReplaceAll(notice, "; ", "\n")+"\n"+baselineText.stderr {
 				t.Fatalf("text failure did not report the sanitized warning and the original 404: %q", text.stderr)
 			}
 

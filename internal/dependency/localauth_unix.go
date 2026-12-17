@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func changeLocalAuthorizationWith(project, source string, next *localAuthorization, operation func() error, write func(*localAuthorizationDirectory, string, []byte) error) (err error) {
@@ -86,7 +87,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 		return errors.New("local authorization lock is unsafe; repair ACR_STATE_HOME")
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("local authorization is busy; retry: %w", err)
+		return fmt.Errorf("%w: %w", diagnostic.WithAdvice(errors.New("local authorization is busy"), "retry"), err)
 	}
 	defer func() { err = errors.Join(err, syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)) }()
 	before, err := directory.read(name)
@@ -145,7 +146,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 			restoreErr = write(directory, name, before)
 		}
 		if restoreErr != nil {
-			return errors.Join(cause, fmt.Errorf("restore authorization failed: %w; pending record grants no new access; rerun explicit install", restoreErr))
+			return errors.Join(cause, diagnostic.WithAdvice(fmt.Errorf("restore authorization failed: %w; pending record grants no new access", restoreErr), "rerun explicit install"))
 		}
 		return cause
 	}

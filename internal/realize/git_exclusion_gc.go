@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const worktreeOwnerComment = "# ACR WORKTREE OWNER v2 "
@@ -200,7 +202,7 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 		return content, separator, notes
 	}
 	prior := claim.checkWorktrees
-	changed := errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+	changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry 'acr realize'")
 	claim.checkWorktrees = func() error {
 		if prior != nil {
 			if err := prior(); err != nil {

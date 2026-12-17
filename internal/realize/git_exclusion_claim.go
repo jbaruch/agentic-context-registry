@@ -222,12 +222,16 @@ func (claim *gitExclusionClaim) acquire(ctx context.Context, project *os.Root, l
 	return claim.decideFence(ctx, project, recoveryID, fence, snapshot, false)
 }
 
-func (claim *gitExclusionClaim) fenceBusy(snapshot fileSnapshot, detail string) error {
+func (claim *gitExclusionClaim) fenceBusy(snapshot fileSnapshot, detail string, advice ...string) error {
 	busy := &TransactionBusyError{Path: gitExclusionMetadata, fence: true}
 	if snapshot.hash != "" {
-		return fmt.Errorf("%w; Git exclusion fence %s: %s", busy, snapshot.hash, detail)
+		detail = fmt.Sprintf("Git exclusion fence %s: %s", snapshot.hash, detail)
 	}
-	return fmt.Errorf("%w; %s", busy, detail)
+	err := diagnostic.WithAdvice(busy, detail)
+	for _, fix := range advice {
+		err = diagnostic.WithAdvice(err, fix)
+	}
+	return err
 }
 
 func (claim *gitExclusionClaim) fenceRefused(snapshot fileSnapshot, detail string, err error) error {

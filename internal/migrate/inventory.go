@@ -3,6 +3,7 @@ package migrate
 import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"strings"
 )
 
 // SourcePackageRepairRemedy directs repairs to authored content rather than
@@ -81,7 +82,7 @@ func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall) (Packag
 	for _, skill := range skills {
 		if skill.Reason == ReasonRootSkill {
 			pkg.Reason = ReasonRootSkill
-			pkg.Remedy = "in the source package, move SKILL.md and its required scripts, references, and assets into a dedicated directory under skills/ and update the skill declaration; keep package metadata and unrelated artifacts outside that directory; ask the publisher if needed, reinstall or update through Tessl, then rerun migration; alternatively, uninstall this package through Tessl, migrate the remaining packages, and add the skill to the project by hand"
+			pkg.Remedy = strings.ReplaceAll(rootSkillGuidance, "\n", "; ")
 		}
 		artifact := ArtifactReport{
 			ID:             skill.ID,
@@ -138,3 +139,5 @@ func hookUnsupportedRemedy(reason string) string {
 		return ""
 	}
 }
+
+const rootSkillGuidance = "in the source package, move SKILL.md and its required scripts, references, and assets into a dedicated directory under skills/ and update the skill declaration\nkeep package metadata and unrelated artifacts outside that directory\nask the publisher if needed, reinstall or update through Tessl, then rerun migration\nalternatively, uninstall this package through Tessl, migrate the remaining packages, and add the skill to the project by hand"

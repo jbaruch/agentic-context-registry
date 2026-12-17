@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v4"
@@ -529,6 +531,10 @@ func TestRealizationHashLockSchemaMatchesRuntime(t *testing.T) {
 		if wantError != "" {
 			if loadErr == nil || !strings.Contains(loadErr.Error(), wantError) || schemaErr == nil {
 				t.Fatalf("lock %v: runtime error = %v, schema error = %v; want refusal mentioning %q", lock, loadErr, schemaErr, wantError)
+			}
+			if wantError == "set schemaVersion 6" && !strings.Contains(diagnostic.AdviceText(loadErr),
+				fmt.Sprintf("records realizationHash under schemaVersion %v\nset schemaVersion 6", lock["schemaVersion"])) {
+				t.Fatalf("lock recovery advice = %q", diagnostic.AdviceText(loadErr))
 			}
 			return
 		}

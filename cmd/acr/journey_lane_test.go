@@ -422,3 +422,9 @@ func assertNoCredentialLeak(t *testing.T, run journeyRun) {
 		t.Fatalf("acr %v leaked the credential: %s", run.args, run.output())
 	}
 }
+
+func humanDiagnostic(command, message string) string {
+	const legacy = "retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+	const report = "retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues"
+	return "acr " + command + ": " + strings.ReplaceAll(strings.ReplaceAll(message, legacy, report), "; ", "\n") + "\n"
+}

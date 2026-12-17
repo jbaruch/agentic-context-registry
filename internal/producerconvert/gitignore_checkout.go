@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const foldedAgentsPathspec = ":(top,icase,glob)" + agentsDir + "/**"
@@ -46,7 +48,7 @@ func readIgnoreIndex(root *os.Root, pathspec string) ([]ignoreIndexEntry, error)
 		meta, name, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
 		if !ok || name == "" || len(fields) != 4 || len(fields[0]) != 1 {
-			return nil, fmt.Errorf("invalid ignore index entry; check the checkout's index")
+			return nil, diagnostic.WithAdvice(fmt.Errorf("invalid ignore index entry"), "check the checkout's index")
 		}
 		switch tag := fields[0][0]; tag {
 		case 'R':
@@ -122,7 +124,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 			return c, err
 		}
 		if string(config) != "" && string(config) != "false\n" && string(config) != "true\n" {
-			return c, fmt.Errorf("Git did not report a boolean core.ignoreCase; check the checkout's configuration before retrying")
+			return c, diagnostic.WithAdvice(fmt.Errorf("Git did not report a boolean core.ignoreCase"), "check the checkout's configuration before retrying")
 		}
 		index, err = readIgnoreIndex(root, ":(top,icase,glob)"+agentsDir)
 		if err != nil {
@@ -146,7 +148,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 			return c, err
 		}
 		if parent == "" {
-			return c, refuse("source_changed", agentsDir, "directory changed during ignore lookup; rerun the dry-run")
+			return c, refuse("source_changed", agentsDir, "directory changed during ignore lookup", "rerun the dry-run")
 		}
 		if parent == agentsDir {
 			c.canonicalParentGitlink, err = hasEmbeddedGitMetadata(root, parent)
@@ -198,7 +200,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		}
 	} else {
 		if indexedSource.mode != "100644" && indexedSource.mode != "100755" {
-			return c, refuse("unsafe_path", c.nestedSource, "only regular index-only ignore files can be evaluated; replace this entry with a regular file and rerun the dry-run")
+			return c, refuse("unsafe_path", c.nestedSource, "only regular index-only ignore files can be evaluated", "replace this entry with a regular file and rerun the dry-run")
 		}
 		metadata, err := runGitIgnoreQuery(root, "cat-file", "-s", indexedSource.blob)
 		if err != nil {
@@ -207,7 +209,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 		text, terminated := strings.CutSuffix(string(metadata), "\n")
 		size, err := strconv.ParseUint(text, 10, 64)
 		if err != nil || !terminated {
-			return c, fmt.Errorf("invalid Git blob size for %s; check the checkout's index", c.nestedSource)
+			return c, diagnostic.WithAdvice(fmt.Errorf("invalid Git blob size for %s", c.nestedSource), "check the checkout's index")
 		}
 		if size >= gitPatternFileLimit {
 			return c, ignoreFileLimit(c.nestedSource)
@@ -217,7 +219,7 @@ func readIgnoreCheckout(root *os.Root, rules []ignoreRule) (ignoreCheckout, erro
 			return c, fmt.Errorf("read index copy of %s: %w", c.nestedSource, err)
 		}
 		if uint64(len(data)) != size {
-			return c, fmt.Errorf("Git blob size changed for %s; check the checkout's index", c.nestedSource)
+			return c, diagnostic.WithAdvice(fmt.Errorf("Git blob size changed for %s", c.nestedSource), "check the checkout's index")
 		}
 	}
 	c.nested = parseIgnoreRules(c.nestedSource, string(data))
@@ -302,17 +304,17 @@ func ignorePathSpelling(root *os.Root, name string) (string, error) {
 			return dir + entry.Name(), nil
 		}
 	}
-	return "", refuse("source_changed", name, "cannot establish the spelling reached by native lookup; restore the canonical spelling and rerun the dry-run")
+	return "", refuse("source_changed", name, "cannot establish the spelling reached by native lookup", "restore the canonical spelling and rerun the dry-run")
 }
 
 func (c ignoreCheckout) lockSpellingBlocker(root *os.Root, rules []ignoreRule, mode agentsIgnoreMode, hasTail bool) (Blocker, error) {
 	// Successful lowercase lookup does not establish the path that an
 	// ordinary git add records, even when no new exception is needed.
 	if c.nativeLock != "" && c.nativeLock != agentsLockFile {
-		return Blocker{Path: c.nativeLock, Reason: "Git can traverse this spelling instead of .agents/registry.lock; restore the canonical path spelling and rerun the dry-run"}, nil
+		return Blocker{Path: c.nativeLock, Reason: "Git can traverse this spelling instead of .agents/registry.lock", Remedy: "restore the canonical path spelling and rerun the dry-run"}, nil
 	}
 	if c.git && mode.folded && c.indexedLockAlias != "" {
-		return Blocker{Path: c.indexedLockAlias, Reason: "this spelling in Git's index can prevent staging .agents/registry.lock under its canonical name; restore the canonical path spelling in the index and rerun the dry-run"}, nil
+		return Blocker{Path: c.indexedLockAlias, Reason: "this spelling in Git's index can prevent staging .agents/registry.lock under its canonical name", Remedy: "restore the canonical path spelling in the index and rerun the dry-run"}, nil
 	}
 	// Separately, pattern folding can widen a new exception to a distinct
 	// path that native lookup and staged spelling did not select.
@@ -384,7 +386,7 @@ func standaloneGitlinkBlocker(root *os.Root, dir string) (Blocker, error) {
 	if embedded, err := hasEmbeddedGitMetadata(root, dir); !embedded || err != nil {
 		return Blocker{}, err
 	}
-	return Blocker{Path: dir, Reason: "embedded Git metadata makes the staging spelling uncertain in a standalone package; rerun the dry-run from the intended Git checkout"}, nil
+	return Blocker{Path: dir, Reason: "embedded Git metadata makes the staging spelling uncertain in a standalone package", Remedy: "rerun the dry-run from the intended Git checkout"}, nil
 }
 
 func standaloneLockAlias(root *os.Root, rules []ignoreRule, dirAdmitted bool) (Blocker, error) {
@@ -540,7 +542,7 @@ func readLowerIgnore(root *os.Root, name string) ([]ignoreRule, error) {
 		return nil, fmt.Errorf("inspect Git exclude source: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("cannot evaluate Git exclude source %s; use a regular file below Git's 100 MiB pattern limit", name)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("cannot evaluate Git exclude source %s", name), "use a regular file below Git's 100 MiB pattern limit")
 	}
 	data, err := readBoundedIgnoreFile(nil, name, info)
 	if err != nil {
@@ -557,7 +559,7 @@ func ignoreFileLimit(name string) error {
 // resolve symlinks outside the checkout; nested ignores use the confined root.
 func readBoundedIgnoreFile(root *os.Root, name string, expected fs.FileInfo) (data []byte, err error) {
 	if !expected.Mode().IsRegular() {
-		return nil, refuse("unsafe_path", name, "only regular files can be converted; replace the symlink or special file")
+		return nil, refuse("unsafe_path", name, "only regular files can be converted", "replace the symlink or special file")
 	}
 	if expected.Size() >= gitPatternFileLimit {
 		return nil, ignoreFileLimit(name)
@@ -577,7 +579,7 @@ func readBoundedIgnoreFile(root *os.Root, name string, expected fs.FileInfo) (da
 		return nil, fmt.Errorf("inspect open Git exclude source %q: %w", name, err)
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(expected, opened) || (root != nil && expected.Mode() != opened.Mode()) {
-		return nil, refuse("source_changed", name, "ignore file changed while opening; rerun the dry-run")
+		return nil, refuse("source_changed", name, "ignore file changed while opening", "rerun the dry-run")
 	}
 	if opened.Size() >= gitPatternFileLimit {
 		return nil, ignoreFileLimit(name)
@@ -595,7 +597,7 @@ func readBoundedIgnoreFile(root *os.Root, name string, expected fs.FileInfo) (da
 			return nil, err
 		}
 		if !os.SameFile(expected, again) || expected.Mode() != again.Mode() {
-			return nil, refuse("source_changed", name, "ignore file changed while reading; rerun the dry-run")
+			return nil, refuse("source_changed", name, "ignore file changed while reading", "rerun the dry-run")
 		}
 	}
 	return data, nil
@@ -628,11 +630,11 @@ func verifyLiveLockDecision(root *os.Root, name, before string, rules []ignoreRu
 	}
 	fields := strings.Split(string(data), "\x00")
 	if len(fields) != 5 || fields[3] != agentsLockFile {
-		return fmt.Errorf("Git did not report a typed ignore result for %s; check the checkout and rerun the dry-run", agentsLockFile)
+		return diagnostic.WithAdvice(fmt.Errorf("Git did not report a typed ignore result for %s", agentsLockFile), "check the checkout and rerun the dry-run")
 	}
 	gitIgnored := !strings.HasPrefix(fields[2], "!")
 	if fields[0] != "" && gitIgnored != mode.lock(rules, info.IsDir()).ignored() {
-		return refuse("source_changed", name, "Git reported a different ignore decision for "+agentsLockFile+"; check the ignore sources and rerun the dry-run")
+		return refuse("source_changed", name, "Git reported a different ignore decision for "+agentsLockFile, "check the ignore sources and rerun the dry-run")
 	}
 	return nil
 }

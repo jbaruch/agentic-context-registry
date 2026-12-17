@@ -59,7 +59,7 @@ func repositoryBoundary(selected string) (string, string, error) {
 	}
 	for _, part := range strings.Split(filepath.ToSlash(selected), "/") {
 		if part == ".." {
-			return "", "", refuse("unsafe_path", selected, "parent traversal is unsupported; pass a direct package path")
+			return "", "", refuse("unsafe_path", selected, "parent traversal is unsupported", "pass a direct package path")
 		}
 	}
 	absolute, err := filepath.Abs(selected)
@@ -74,7 +74,7 @@ func repositoryBoundary(selected string) (string, string, error) {
 		return "", "", err
 	}
 	if !info.IsDir() {
-		return "", "", refuse("unsafe_path", selected, "selected package must be a directory; symlinks and regular files are unsupported")
+		return "", "", refuse("unsafe_path", selected, "selected package must be a directory", "symlinks and regular files are unsupported")
 	}
 	boundary := absolute
 	found := false
@@ -143,7 +143,7 @@ func validateSelectedPath(absolute string) error {
 					}
 				}
 			}
-			return refuse("unsafe_path", current, "selected path contains a custom directory symlink; select its regular directory directly")
+			return refuse("unsafe_path", current, "selected path contains a custom directory symlink", "select its regular directory directly")
 		}
 		if !info.IsDir() {
 			return refuse("unsafe_path", current, "selected path must contain only regular directories")
@@ -168,7 +168,7 @@ func checkParents(root *os.Root, filename string) error {
 			return fmt.Errorf("inspect parent %s: %w", current, err)
 		}
 		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
-			return refuse("unsafe_path", current, "symlink or non-directory parent; restore a regular directory")
+			return refuse("unsafe_path", current, "symlink or non-directory parent", "restore a regular directory")
 		}
 	}
 	return nil
@@ -191,7 +191,7 @@ func readRegular(root *os.Root, filename string) ([]byte, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nil, refuse("unsafe_path", filename, "only regular files can be converted; replace the symlink or special file")
+		return nil, nil, refuse("unsafe_path", filename, "only regular files can be converted", "replace the symlink or special file")
 	}
 	f, err := openProducerFileNoFollow(root, filename)
 	if err != nil {
@@ -202,7 +202,7 @@ func readRegular(root *os.Root, filename string) ([]byte, fs.FileInfo, error) {
 		return nil, nil, errors.Join(err, f.Close())
 	}
 	if !os.SameFile(info, opened) {
-		return nil, nil, errors.Join(refuse("source_changed", filename, "file changed while opening; rerun the dry-run"), f.Close())
+		return nil, nil, errors.Join(refuse("source_changed", filename, "file changed while opening", "rerun the dry-run"), f.Close())
 	}
 	data, readErr := io.ReadAll(f)
 	if err := errors.Join(readErr, f.Close()); err != nil {
@@ -213,7 +213,7 @@ func readRegular(root *os.Root, filename string) ([]byte, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	if !os.SameFile(info, again) || info.Mode() != again.Mode() {
-		return nil, nil, refuse("source_changed", filename, "file changed while reading; rerun the dry-run")
+		return nil, nil, refuse("source_changed", filename, "file changed while reading", "rerun the dry-run")
 	}
 	return data, again, nil
 }

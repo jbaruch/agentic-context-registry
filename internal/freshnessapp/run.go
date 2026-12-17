@@ -14,6 +14,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -34,8 +35,9 @@ const (
 // Notice is one session-start diagnostic. The CLI maps it onto its notice
 // channel without writing a normal result message.
 type Notice struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	TextMessage string `json:"-"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
 }
 
 // Result is one throttled freshness attempt.
@@ -115,7 +117,7 @@ func (runner *Runner) Run(ctx context.Context, root string, policy freshness.Pol
 	}
 	lock, err := runner.acquire(runner.store, root)
 	if errors.Is(err, freshness.ErrLockBusy) {
-		result.Notices = []Notice{{Code: CodeBusy, Message: fmt.Sprintf("Another ACR operation is active for this project; retry 'acr freshness run --project %s --policy %s'.", root, policy)}}
+		result.Notices = []Notice{noticef(CodeBusy, "Another ACR operation is active for this project\nretry 'acr freshness run --project %s --policy %s'.", root, policy)}
 		return result, nil
 	}
 	if err != nil {
@@ -212,34 +214,32 @@ func stateFailure(result Result, err error, root string, policy freshness.Policy
 func inspectProjectRoot(root string) error {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
-		return fmt.Errorf("resolve project path %q: %w; check --project names an accessible directory", root, err)
+		return diagnostic.WithAdvice(fmt.Errorf("resolve project path %q: %w", root, err), "check --project names an accessible directory")
 	}
 	canonical, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
-		return fmt.Errorf("canonicalize project path %q: %w; check --project names an accessible directory", root, err)
+		return diagnostic.WithAdvice(fmt.Errorf("canonicalize project path %q: %w", root, err), "check --project names an accessible directory")
 	}
 	info, err := os.Stat(canonical)
 	if err != nil {
-		return fmt.Errorf("stat project path %q: %w; check --project names an accessible directory", root, err)
+		return diagnostic.WithAdvice(fmt.Errorf("stat project path %q: %w", root, err), "check --project names an accessible directory")
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("project path %q is not a directory; check --project names an accessible directory", root)
+		return diagnostic.WithAdvice(fmt.Errorf("project path %q is not a directory", root), "check --project names an accessible directory")
 	}
 	return nil
 }
 
+func noticef(code, format string, args ...any) Notice {
+	return Notice{Code: code, Message: diagnostic.Messagef(false, format, args...), TextMessage: diagnostic.Textf(format, args...)}
+}
+
 func projectRootNotice(root string) Notice {
-	return Notice{
-		Code:    CodeUpdateFailed,
-		Message: fmt.Sprintf("Freshness could not open project directory %q; check --project names an accessible directory.", root),
-	}
+	return noticef(CodeUpdateFailed, "Freshness could not open project directory %q\ncheck --project names an accessible directory.", root)
 }
 
 func projectStateLoadNotice(root string) Notice {
-	return Notice{
-		Code:    CodeUpdateFailed,
-		Message: fmt.Sprintf("Freshness could not load project state; fix or remove the invalid project file, then run 'acr outdated --project %s' to diagnose the failure.", root),
-	}
+	return noticef(CodeUpdateFailed, "Freshness could not load project state\nfix or remove the invalid project file, then run 'acr outdated --project %s' to diagnose the failure.", root)
 }
 
 // failedLookup identifies the resource and the command that can retry its lookup.
@@ -307,20 +307,17 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 }
 
 func failureNotice(code, root string, policy freshness.Policy) Notice {
-	var message string
 	switch code {
 	case CodeAuth:
-		message = fmt.Sprintf("Freshness could not authenticate to GitHub; run 'gh auth login', then 'acr freshness run --project %s --policy %s'.", root, policy)
+		return noticef(code, "Freshness could not authenticate to GitHub\nrun 'gh auth login', then 'acr freshness run --project %s --policy %s'.", root, policy)
 	case CodeStateUnwritable:
-		message = fmt.Sprintf("Freshness state is not writable; fix ACR_STATE_HOME permissions, then run 'acr freshness run --project %s --policy %s'.", root, policy)
+		return noticef(code, "Freshness state is not writable\nfix ACR_STATE_HOME permissions, then run 'acr freshness run --project %s --policy %s'.", root, policy)
 	case CodeLockRelease:
-		message = fmt.Sprintf("Freshness finished but could not release its project lock; retry 'acr freshness run --project %s --policy %s' before starting another ACR operation.", root, policy)
+		return noticef(code, "Freshness finished but could not release its project lock\nretry 'acr freshness run --project %s --policy %s' before starting another ACR operation.", root, policy)
 	default:
 		if policy == freshness.PolicyOutdated {
-			message = fmt.Sprintf("Freshness could not check for updates; run 'acr outdated --project %s' to diagnose the failure.", root)
-		} else {
-			message = fmt.Sprintf("Freshness could not apply updates; run 'acr install --project %s' to diagnose the failure.", root)
+			return noticef(code, "Freshness could not check for updates\nrun 'acr outdated --project %s' to diagnose the failure.", root)
 		}
+		return noticef(code, "Freshness could not apply updates\nrun 'acr install --project %s' to diagnose the failure.", root)
 	}
-	return Notice{Code: code, Message: message}
 }

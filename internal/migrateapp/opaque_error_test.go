@@ -51,7 +51,7 @@ func TestOpaqueErrorsThroughProductionMigration(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := "acr migrate: " + test.message + "\n"
+					want := opaqueDiagnostic(strings.ReplaceAll(test.message, "; check network access and retry", "\ncheck network access and retry"), test.remedy)
 					if jsonOutput {
 						args = append(args, "--json")
 						remedy := ""
@@ -164,7 +164,7 @@ func TestMigrationManifestSummaryBoundsOnlyFirstIssue(t *testing.T) {
 			app := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) { return cli.Result{}, migrateError(original) })
 			for _, jsonOutput := range []bool{false, true} {
 				args := []string{"migrate", "tessl-plugin", "--project", t.TempDir()}
-				expected := "acr migrate: " + want + "; " + migrationRetryRemedy + "\n"
+				expected := opaqueDiagnostic(want+"; "+migrationRetryRemedy, "")
 				if jsonOutput {
 					args = append(args, "--json")
 					expected = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":\"invalid_artifact_id\",\"message\":%q,\"field\":\"artifacts.rules[0].id\"}}\n", want+"; "+migrationRetryRemedy)
@@ -183,7 +183,7 @@ func assertMigrationFailureOutput(t *testing.T, app cli.Application, args []stri
 	for _, jsonOutput := range []bool{false, true} {
 		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
 			invocation := append([]string(nil), args...)
-			want := "acr migrate: " + message + "\n"
+			want := opaqueDiagnostic(message, remedy)
 			if jsonOutput {
 				invocation = append(invocation, "--json")
 				remedyField := ""
@@ -225,7 +225,12 @@ func TestOpaqueDetailsEscapeThroughMigrationConsumer(t *testing.T) {
 			}
 			message = envelope.Error.Message
 		}
-		if exit != cli.ExitOperational || stdout != "" || message != want || strings.ContainsAny(message, "\n\x1b\u202e") {
+		expected := want
+		if !jsonOutput {
+
+			expected = strings.TrimSuffix(want, "; "+sourceNotPublishedRemedy) + "\n" + sourceNotPublishedRemedy
+		}
+		if exit != cli.ExitOperational || stdout != "" || message != expected || strings.ContainsAny(message, "\x1b\u202e") {
 			t.Fatal("CLI changed or failed to escape the complete diagnostic")
 		}
 	}

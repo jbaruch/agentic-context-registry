@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // PrepareGitExclusion rolls back the linked owner's exact pending transaction
@@ -83,10 +85,10 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 		if canonical {
 			evidenceDir = canonicalDir
 		}
-		return claim.fenceBusy(original, fmt.Sprintf("conflicting journal directories %q and %q; preserve both and restore the original records before retrying", evidenceDir, cleanupDir))
+		return claim.fenceBusy(original, fmt.Sprintf("conflicting journal directories %q and %q", evidenceDir, cleanupDir), "preserve both and restore the original records before retrying")
 	}
 	if canonical && (fence.Retirement != "" || staged) {
-		return claim.fenceBusy(original, fmt.Sprintf("live journal %q contradicts retirement evidence at %q or in the fence; preserve the original records before retrying", canonicalDir, retiredDir))
+		return claim.fenceBusy(original, fmt.Sprintf("live journal %q contradicts retirement evidence at %q or in the fence", canonicalDir, retiredDir), "preserve the original records before retrying")
 	}
 	_, err = inspectTransactionDirectory(projectClaim.directory)
 	var pending *PendingTransactionError
@@ -95,9 +97,9 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 	}
 	if !canonical && !staged && fence.Retirement == "" {
 		if cleanup {
-			return claim.fenceBusy(original, fmt.Sprintf("cleanup directory %q lacks terminal retirement proof; preserve it and restore the original records before retrying", cleanupDir))
+			return claim.fenceBusy(original, fmt.Sprintf("cleanup directory %q lacks terminal retirement proof", cleanupDir), "preserve it and restore the original records before retrying")
 		}
-		return claim.fenceBusy(original, fmt.Sprintf("the matching journal is missing at %q and %q; restore it before preparing this worktree for removal", canonicalDir, retiredDir))
+		return claim.fenceBusy(original, fmt.Sprintf("the matching journal is missing at %q and %q", canonicalDir, retiredDir), "restore it before preparing this worktree for removal")
 	}
 	if !canonical && !staged && fence.draftRetirement {
 		return claim.fenceBusy(original, fmt.Sprintf("%s (matching journal absent at %q and %q)", draftRetirementGuidance, canonicalDir, retiredDir))
@@ -113,7 +115,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 			return fmt.Errorf("read journal evidence at %q; preserve the owner, its Git registration, journal and fence and refer to the Factory judge if original journal evidence is unavailable: %w", manifestPath, err)
 		}
 		if !fence.matchesJournal(manifest) {
-			return claim.fenceBusy(original, fmt.Sprintf("journal %q does not agree with the fence before-images; restore the original records before retrying", manifestPath))
+			return claim.fenceBusy(original, fmt.Sprintf("journal %q does not agree with the fence before-images", manifestPath), "restore the original records before retrying")
 		}
 		if canonical {
 			if err := authorize(projectDirectory); err != nil {
@@ -165,7 +167,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 				return err
 			}
 			if !exists {
-				return fmt.Errorf("the retired journal at %q disappeared before publication; restore it before retrying", retiredDir)
+				return diagnostic.WithAdvice(fmt.Errorf("the retired journal at %q disappeared before publication", retiredDir), "restore it before retrying")
 			}
 		}
 		if _, err := claim.verifyFenceBefore(fence, false); err != nil {
@@ -205,7 +207,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 			return claim.fenceBusy(original, err.Error())
 		}
 		if exists {
-			return claim.fenceBusy(original, fmt.Sprintf("conflicting journal directories %q and %q; preserve both and restore the original records before retrying", retiredDir, cleanupDir))
+			return claim.fenceBusy(original, fmt.Sprintf("conflicting journal directories %q and %q", retiredDir, cleanupDir), "preserve both and restore the original records before retrying")
 		}
 		if err := journalRename(retiredDir, cleanupDir); err != nil {
 			return fmt.Errorf("rename retired exclusion journal %q for cleanup at %q: %w", retiredDir, cleanupDir, err)

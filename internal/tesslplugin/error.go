@@ -1,14 +1,16 @@
 package tesslplugin
 
 import (
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+
 	"errors"
-	"fmt"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 // Error is a conversion failure with a stable machine-readable code.
 type Error struct {
+	text    string
 	Code    string
 	Field   string
 	Message string
@@ -16,6 +18,8 @@ type Error struct {
 	// Only mapping failures require a manual policy decision.
 	manualMigration bool
 }
+
+func (e *Error) TextMessage() string { return e.text }
 
 func (e *Error) Error() string {
 	if e == nil {
@@ -46,7 +50,7 @@ const (
 )
 
 func conversionError(code, field, format string, args ...any) *Error {
-	return &Error{Code: code, Field: field, Message: fmt.Sprintf(format, args...)}
+	return &Error{Code: code, Field: field, text: diagnostic.Textf(format, args...), Message: diagnostic.Messagef(false, format, args...)}
 }
 
 // ManualMigrationErrors returns all semantic mapping failures, or nil if any

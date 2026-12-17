@@ -67,3 +67,11 @@ func TestPathCauseDropsOnlyTheRepeatedPath(t *testing.T) {
 		t.Fatalf("composed context was dropped: %q", got)
 	}
 }
+
+func TestNestedAdvice(t *testing.T) {
+	cause := errors.New("bad\nvalue")
+	err := WithAdvice(fmt.Errorf("resolve: %w", errors.Join(WithAdvice(cause, "retry"), errors.New("cleanup\nfailed"))), "restore access")
+	if got, want := AdviceText(err), "resolve: bad\\u000avalue\nretry\ncleanup\\u000afailed\nrestore access"; got != want || !errors.Is(err, cause) {
+		t.Fatalf("%q, want %q with original cause", got, want)
+	}
+}

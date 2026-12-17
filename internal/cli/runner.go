@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // Build is the CLI-facing alias for the resolved executable identity.
@@ -47,7 +48,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 
 	command, ok := commandFor(args[0])
 	if !ok {
-		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q; run 'acr help' to list available commands", args[0]))
+		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
 	invocation, help, err := parseInvocation(command, args[1:])
 	if err != nil {
@@ -57,11 +58,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return r.renderText(helpFor(command))
 	}
 	if r.app == nil {
-		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
-			ExitCode: ExitOperational,
-			Code:     "not_implemented",
-			Message:  "project commands are not available in this build; run this command on a supported Unix host",
-		})
+		return r.renderError(string(command), invocation.Output == OutputJSON, Error{ExitCode: ExitOperational, Code: "not_implemented"}.WithMessage("project commands are not available in this build\nrun this command on a supported Unix host"))
 	}
 
 	root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
@@ -69,9 +66,11 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		err = root.Close()
 	}
 	if err != nil {
-		wrapped := fmt.Errorf("validate project directory in project %q; restore directory access or verify --project, then retry: %w", invocation.ProjectDirectory, err)
+		const fix = "restore directory access or verify --project"
 		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
-			ExitCode: ExitOperational, Code: "project_access_failed", Message: wrapped.Error(), Cause: wrapped, Actionable: true,
+			ExitCode: ExitOperational, Code: "project_access_failed", Cause: err, recovery: invocation.Output != OutputJSON,
+			Message:     fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", invocation.ProjectDirectory, fix, err),
+			TextMessage: fmt.Sprintf("validate project directory: %v\n%s", diagnostic.Escape(err.Error()), fix),
 		})
 	}
 
@@ -85,7 +84,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		})
 	}
 	jsonOutput := invocation.Output == OutputJSON
-	if !jsonOutput && r.renderNotices(result.Notices) != ExitSuccess {
+	if !jsonOutput && r.renderNotices(result.Notices, true) != ExitSuccess {
 		return ExitOperational
 	}
 	if err != nil {
@@ -130,7 +129,7 @@ func installSourceError(invocation Invocation, err error) *Error {
 	}
 	var invalid interface{ InvalidSource() string }
 	if errors.As(err, &invalid) && invalid.InvalidSource() == invocation.Source {
-		commandErr.Message += fmt.Sprintf("; to install a local directory, use %q", "./"+invocation.Source)
+		commandErr.hint = fmt.Sprintf("to install a local directory, use %q", "./"+invocation.Source)
 	}
 	return commandErr
 }
@@ -150,7 +149,7 @@ func (r *Runner) runHelp(args []string) int {
 	}
 	command, ok := commandFor(args[0])
 	if !ok {
-		return r.renderError("", wantsJSON(args), usageError("unknown command %q; run 'acr help' to list available commands", args[0]))
+		return r.renderError("", wantsJSON(args), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
 	return r.renderText(helpFor(command))
 }
@@ -167,7 +166,7 @@ func (r *Runner) runVersion(args []string) int {
 		case "--help", "-h":
 			return r.renderText(versionHelp())
 		default:
-			return r.renderError("version", jsonOutput, usageError("unknown flag or argument %q for version; run 'acr version --help' for supported options", argument))
+			return r.renderError("version", jsonOutput, usageError("unknown flag or argument %q for version\nrun 'acr version --help' for supported options", argument))
 		}
 	}
 	if jsonOutput {
@@ -178,7 +177,7 @@ func (r *Runner) runVersion(args []string) int {
 
 func (r *Runner) renderText(output string) int {
 	if _, err := writeAll(r.stdout, []byte(output)); err != nil {
-		diagnostic := fmt.Sprintf("acr: write output: %v; verify stdout is writable and retry the command\n", err)
+		diagnostic := fmt.Sprintf("acr: write output: %v\nverify stdout is writable and retry the command.\n", err)
 		_, _ = writeAll(r.stderr, []byte(diagnostic))
 		return ExitOperational
 	}
@@ -198,25 +197,13 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {
-		return r.renderError(command, true, &Error{
-			ExitCode:   ExitOperational,
-			Code:       "json_encoding_failed",
-			Message:    fmt.Sprintf("encode JSON output: %v; retry without --json, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", err),
-			Cause:      err,
-			Actionable: true,
-		})
+		return r.renderError(command, true, Error{ExitCode: ExitOperational, Code: "json_encoding_failed", Cause: err, Actionable: true}.WithMessage("encode JSON output: %v\nretry without --json, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists", err))
 	}
 	encoded = append(encoded, '\n')
 	if _, err := writeAll(r.stdout, encoded); err != nil {
-		return r.renderError(command, true, &Error{
-			ExitCode:   ExitOperational,
-			Code:       "output_failed",
-			Message:    fmt.Sprintf("write JSON output: %v; verify stdout is writable and retry the command", err),
-			Cause:      err,
-			Actionable: true,
-		})
+		return r.renderError(command, true, Error{ExitCode: ExitOperational, Code: "output_failed", Cause: err, Actionable: true}.WithMessage("write JSON output: %v\nverify stdout is writable and retry the command", err))
 	}
-	return r.renderNotices(result.Notices)
+	return r.renderNotices(result.Notices, false)
 }
 
 type resultEnvelope Result
@@ -255,9 +242,14 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 	return json.Marshal(object)
 }
 
-func (r *Runner) renderNotices(notices []Notice) int {
+func (r *Runner) renderNotices(notices []Notice, human bool) int {
 	for _, notice := range notices {
-		if _, err := writeAll(r.stderr, []byte(notice.Code+": "+notice.Message+"\n")); err != nil {
+		message := notice.Message
+		if human && notice.TextMessage != "" {
+			message = notice.TextMessage
+		}
+		line := notice.Code + ": " + message
+		if _, err := writeAll(r.stderr, []byte(line+"\n")); err != nil {
 			return ExitOperational
 		}
 	}
@@ -269,6 +261,20 @@ func (r *Runner) renderError(command string, jsonOutput bool, err *Error) int {
 }
 
 func (r *Runner) renderApplicationError(command string, jsonOutput bool, result Result, err *Error) int {
+	separator, message := "; ", err.Message
+	if !jsonOutput {
+		separator, message = "\n", err.humanMessage()
+	}
+	if err.recovery {
+		advice := recoveryGuidance(err.ExitCode)
+		if !jsonOutput && err.ExitCode == ExitOperational {
+			advice = "retry the command.\nReport persistent failures at " + issueURL
+		}
+		message += separator + advice
+	}
+	if err.hint != "" {
+		message += separator + err.hint
+	}
 	if jsonOutput {
 		envelope := struct {
 			OK      bool   `json:"ok"`
@@ -286,7 +292,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 			Result:  result.jsonValue(),
 		}
 		envelope.Error.Code = err.Code
-		envelope.Error.Message = err.Message
+		envelope.Error.Message = message
 		envelope.Error.Field = err.Field
 		envelope.Error.Remedy = err.Remedy
 		var encoded bytes.Buffer
@@ -304,7 +310,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 	if command != "" {
 		prefix += " " + command
 	}
-	diagnostic := fmt.Sprintf("%s: %s\n", prefix, err.Message)
+	diagnostic := prefix + ": " + message + "\n"
 	if result.Message != "" {
 		diagnostic += result.Message
 		if !strings.HasSuffix(diagnostic, "\n") {
