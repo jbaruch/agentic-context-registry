@@ -67,6 +67,10 @@ acr freshness run
 acr resume OWNER/REPO
 acr uninstall OWNER/REPO
 acr validate
+acr skill show
+acr skill setup
+acr skill status
+acr skill remove
 acr lint
 acr review
 acr review --runner claude
@@ -102,6 +106,7 @@ Remove:
 Publish your own package:
 
 - `acr validate` checks an `agent-plugin.yaml` and the files it names, offline.
+- `acr skill setup` installs ACR’s command guide for detected agents. Add `--project` for a single repository or use `acr skill show` to print the guide. See [Bundled agent skill](docs/cli.md#bundled-agent-skill).
 - `acr lint` checks project skills offline. `acr review` lists detected runners, and `acr review --runner claude` scores project skills with your signed-in Claude Code CLI. No API key is required. Add a path to check or score just one skill. See [Skill quality](docs/cli.md#skill-quality).
 - `acr publish` creates a GitHub Release for a tagged commit so others can install it.
 

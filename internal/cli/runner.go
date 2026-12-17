@@ -56,6 +56,12 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if help {
 		return r.renderText(helpFor(command))
 	}
+	if command == CommandSkill && invocation.Subcommand == "show" {
+		if invocation.SkillReference {
+			return r.renderText(SkillCLIReference())
+		}
+		return r.renderText(BundledSkill(r.build.Version))
+	}
 	if r.app == nil {
 		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
 			ExitCode: ExitOperational,
@@ -64,15 +70,17 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		})
 	}
 
-	root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
-	if err == nil {
-		err = root.Close()
-	}
-	if err != nil {
-		wrapped := fmt.Errorf("validate project directory in project %q; restore directory access or verify --project, then retry: %w", invocation.ProjectDirectory, err)
-		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
-			ExitCode: ExitOperational, Code: "project_access_failed", Message: wrapped.Error(), Cause: wrapped, Actionable: true,
-		})
+	if command != CommandSkill {
+		root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
+		if err == nil {
+			err = root.Close()
+		}
+		if err != nil {
+			wrapped := fmt.Errorf("validate project directory in project %q; restore directory access or verify --project, then retry: %w", invocation.ProjectDirectory, err)
+			return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
+				ExitCode: ExitOperational, Code: "project_access_failed", Message: wrapped.Error(), Cause: wrapped, Actionable: true,
+			})
+		}
 	}
 
 	var notices []Notice

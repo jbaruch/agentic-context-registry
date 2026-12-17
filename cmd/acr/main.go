@@ -68,7 +68,8 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 	var check *versioncheck.Checker
 	eligible := false
 	if len(args) == 0 || (args[0] != string(cli.CommandVerify) &&
-		args[0] != string(cli.CommandLint) && args[0] != string(cli.CommandReview)) {
+		args[0] != string(cli.CommandLint) && args[0] != string(cli.CommandReview) &&
+		args[0] != string(cli.CommandSkill)) {
 		check = versioncheck.New(remote, append([]versioncheck.Option{versioncheck.WithTerminalProbe(terminalWriter)}, versionOptions...)...)
 		eligible = check.Eligible(args, stdout, stderr)
 	}
@@ -84,8 +85,15 @@ func runComposedContext(parent context.Context, remote dependency.Remote, stdin 
 	prompter := setupapp.NewTerminalPrompter(stdin, stderr, interactiveStdin(stdin))
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, setup.LocalHost())))
-	exitCode := cli.New(stdout, stderr, app, build).Run(ctx, args)
+	host := setup.LocalHost()
+	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, host)))
+	dispatch := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+		if invocation.Command == cli.CommandSkill {
+			return setupapp.RunSkill(ctx, invocation, host, build.Version)
+		}
+		return app.Execute(ctx, invocation)
+	})
+	exitCode := cli.New(stdout, stderr, dispatch, build).Run(ctx, args)
 	if eligible {
 		check.Refresh(ctx)
 	}

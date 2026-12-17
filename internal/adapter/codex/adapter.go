@@ -13,6 +13,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+// SkillsRoot is the native project skill directory.
+const SkillsRoot = ".codex/skills"
+
 const (
 	adapterID      = "codex"
 	adapterVersion = "1.1.1"
@@ -31,7 +34,7 @@ func (Adapter) Descriptor() adapter.Descriptor {
 
 func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter.Detection, error) {
 	evidence, err := adapter.ExistingEvidence(request.Project,
-		[]string{configPath, "AGENTS.md", "AGENTS.override.md"}, []string{".codex/skills"})
+		[]string{configPath, "AGENTS.md", "AGENTS.override.md"}, []string{SkillsRoot})
 	if err != nil {
 		return adapter.Detection{}, err
 	}
@@ -75,7 +78,7 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, error) 
 				}
 				items = append(items, adapter.PlanItem{
 					Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					Target: path.Join(".codex/skills", name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
+					Target: path.Join(SkillsRoot, name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
 				})
 			}
 		}

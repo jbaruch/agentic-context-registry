@@ -23,6 +23,7 @@ const (
 	CommandUninstall          Command = "uninstall"
 	CommandCheck              Command = "check"
 	CommandValidate           Command = "validate"
+	CommandSkill              Command = "skill"
 	CommandLint               Command = "lint"
 	CommandReview             Command = "review"
 	CommandPublish            Command = "publish"
@@ -82,6 +83,9 @@ type Invocation struct {
 	Reconcile             bool
 	IfMissing             bool
 	ValidationPath        string
+	SkillProject          bool
+	SkillForce            bool
+	SkillReference        bool
 	SkillPath             string
 	SkillPackageRoot      string
 	SkillMaxLines         int

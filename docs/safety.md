@@ -1,8 +1,8 @@
 # Command safety contract
 
-ACR writes only project state, adapter output it can prove ownership of, and its own transaction metadata. The table below is the complete command surface; flag rows call out options that change the ownership or mutation boundary.
+ACR writes project state, adapter output, its own transaction metadata, and the bundled ACR skill. The table below is the complete command surface; flag rows call out options that change the ownership or mutation boundary.
 
-Four rules apply to every row:
+Four rules apply to project realization and its state:
 
 1. A generated-only target is locally excluded through `.git/info/exclude`. `git checkout` cannot restore an untracked generated target; run `acr realize` to regenerate it.
 2. A shared target is project source. ACR changes only its managed entries and never stages it. When an ensure operation promotes a generated target to shared, ACR emits `shared_file_requires_commit`. Commit shared files; `git checkout <path>` restores the committed version.
@@ -47,6 +47,14 @@ The undo steps that run `acr init` or `acr realize` after restoring state apply 
 | `acr check --agent NAME` | Nothing | Nothing | Every file, including omitted adapters' state | No undo is needed; remove the flag to check the full stored selection |
 | `acr verify` | Nothing | Nothing | Project files, Git metadata, and version cache; no network access | Restore the reviewed files or review and run a full `acr realize` |
 | `acr validate [PATH]` | Nothing | Nothing | Every authored, consumer and machine-local file; no remote operation runs, and the only Git use is the read-only `git --no-replace-objects rev-parse --is-inside-work-tree` and `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <declaration>`, which directly select tracked and nonignored untracked paths without walking ignored entries | No undo is needed; correct the reported manifest or artifact and rerun |
+| `acr skill show [reference]` | Nothing | Nothing | Project and user files | No undo is needed |
+| `acr skill setup` | The ACR skill at each selected location | Older ACR skill copies at those locations | Other skills, project state, and hooks | Run `acr skill remove` with the same selection and scope |
+| `acr skill setup --agent NAME` | The ACR skill for the explicitly selected agents | Older ACR skill copies at those locations | Other skill locations | Run `acr skill remove` with the same selection and scope |
+| `acr skill setup --force` | The ACR skill, including at a foreign destination | Foreign copies of the skill directory named `acr` | Other skills, project state, and hooks | Restore the prior skill from your own copy |
+| `acr skill status` | Nothing | Nothing | Project and user files | No undo is needed |
+| `acr skill status --agent NAME` | Nothing | Nothing | Project and user files | No undo is needed |
+| `acr skill remove` | Nothing | ACR-owned skill directories at the selected locations | Foreign skills, project state, and hooks | Run `acr skill setup` with the same selection and scope |
+| `acr skill remove --agent NAME` | Nothing | ACR-owned skill directories for the explicitly selected agents | Other skill locations | Run `acr skill setup` with the same selection and scope |
 | `acr lint [PATH]` | Nothing | Nothing | Project and machine state, script contents, and network | No undo is needed |
 | `acr review [PATH]` | Nothing without `--runner`. With Claude Code selected, a private temporary working directory | Only its own temporary directory, if created | ACR leaves the project unchanged. Without `--runner`, it checks executable availability without launching Claude Code or checking authentication | No project undo is needed |
 | `acr publish [PATH]` | One GitHub draft followed by an immutable visible release and exactly three release assets | A same-tag draft only after its asset names and `acr-package.json` prove ACR ownership of this exact tagged tree | Local package bytes, tags, commits, Git index, visible releases, and foreign drafts | A visible release is immutable; bump `agent-plugin.yaml`, commit, tag, and run `acr publish` for a new version |
