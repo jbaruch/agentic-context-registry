@@ -508,7 +508,7 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 				if envelope.Error.Code != "invalid_path" || envelope.Error.Message != message || envelope.Error.Field != "license/pkg/skills/check/SKILL.md" || len(envelope.Result.Blockers) != 0 || envelope.Result.Wrote {
 					t.Fatalf("inventory failure became a semantic refusal: %s", stderr)
 				}
-			} else if stderr != "acr migrate: "+message+"\n" {
+			} else if unwrapDiagnostic(stderr) != humanDiagnostic("migrate", message) {
 				t.Fatalf("dry=%t: stderr=%q", dry, stderr)
 			}
 			assertTreeUnchanged(t, before, root, "invalid distribution inventory")

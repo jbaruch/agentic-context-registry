@@ -315,7 +315,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 			message, _ = failure["message"].(string)
 		}
 		for _, fragment := range []string{owner, gitExcludePath, "'acr realize' without --track", "with tracking disabled"} {
-			if !strings.Contains(message, fragment) {
+			if !strings.Contains(unwrapDiagnostic(message), fragment) {
 				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
 			}
 		}
@@ -445,7 +445,7 @@ func TestInitRefusesPendingStateRecovery(t *testing.T) {
 						message, _ = failure["message"].(string)
 					}
 					for _, fragment := range []string{test.target, project.root, "'acr realize' without --track"} {
-						if !strings.Contains(message, fragment) {
+						if !strings.Contains(unwrapDiagnostic(message), fragment) {
 							t.Fatalf("init recovery guidance omitted %q: %s", fragment, message)
 						}
 					}
