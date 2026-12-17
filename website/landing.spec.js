@@ -4,7 +4,9 @@ test('the agent guide is served at /llms.txt', async ({ request }) => {
   const response = await request.get('/llms.txt')
   expect(response.ok()).toBe(true)
   expect(response.headers()['content-type']).toMatch(/^text\/plain\b/)
-  expect(await response.text()).toContain('acr skill setup')
+  const text = await response.text()
+  expect(text).toContain('acr skill show reference')
+  expect(text).not.toMatch(/^###? (?!Docs$)/m)
 })
 
 test('agent setup is visible without scripts', async ({ browser }) => {
@@ -13,7 +15,7 @@ test('agent setup is visible without scripts', async ({ browser }) => {
   const agents = page.getByRole('region', { name: 'For agents' })
   await expect(agents.getByRole('heading', { name: 'For agents' })).toBeVisible()
   await expect(agents.getByText('acr skill setup', { exact: true })).toBeVisible()
-  await expect(agents.getByRole('link', { name: 'llms.txt' })).toHaveAttribute('href', '/llms.txt')
+  await expect(agents.getByRole('link', { name: 'llms.txt' })).toHaveAttribute('href', './llms.txt')
   await page.close()
 })
 
@@ -101,8 +103,8 @@ test('the comparison and installation instructions survive without scripts', asy
 test('visitors can distinguish shipped checks from upcoming features', async ({ page }) => {
   await page.goto('/')
   await expect(page.locator('.pitch .eyebrow, #try .eyebrow, .status')).toContainText(['Beta', 'Beta', 'Beta'])
-  await expect(page.getByRole('link', { name: 'v0.18.0 release notes' })).toHaveAttribute(
-    'href', 'https://github.com/jbaruch/agentic-context-registry/releases/tag/v0.18.0')
+  await expect(page.getByRole('link', { name: 'Latest release notes' })).toHaveAttribute(
+    'href', 'https://github.com/jbaruch/agentic-context-registry/releases/latest')
   await page.getByText('Help people find your plugin').click()
   const catalog = page.getByRole('link', { name: 'searchable catalog' })
   await expect(catalog).toHaveAttribute(

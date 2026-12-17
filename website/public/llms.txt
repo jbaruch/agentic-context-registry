@@ -2,37 +2,13 @@
 
 > ACR installs and updates packages of instructions for AI coding agents.
 
-## Install for agents
-
-Choose one installation method.
+Install ACR with one of these methods.
 
 - Homebrew: `brew install jbaruch/agentic-context-registry/acr`
 - Scoop (PowerShell): `scoop bucket add acr https://github.com/jbaruch/scoop-acr`, then `scoop install acr/acr`
 - Go: `go install github.com/jbaruch/agentic-context-registry/cmd/acr@latest`
 
-Read the bundled skill first with `acr skill show`. Run `acr skill setup` for your user account or `acr skill setup --project` in a repository.
-
-## Commands
-
-- `acr init` — Initialize project agent configuration
-- `acr install` — Install a package or reconcile declared dependencies
-- `acr realize` — Realize locked packages into native agent layouts
-- `acr verify` — Verify tracked realization files offline
-- `acr list` — List declared and resolved dependencies
-- `acr outdated` — Check dependencies tracking 'latest' for newer stable releases
-- `acr freshness` — Run the throttled session-start freshness policy
-- `acr update` — Update one dependency or all eligible dependencies
-- `acr resume` — Clear a rollback hold and resume latest
-- `acr uninstall` — Remove a dependency and its owned artifacts
-- `acr check` — Check project state without applying changes
-- `acr validate` — Validate an authored package and its distribution files
-- `acr skill` — Print or manage the bundled ACR agent skill
-- `acr lint` — Check project skills or one skill's frontmatter and local references offline
-- `acr review` — List available review runners or score project skills with an explicitly selected runner
-- `acr publish` — Validate and publish an immutable package release
-- `acr migrate` — Migrate a Tessl consumer project or plugin package
-- `acr version` — Print the acr version
-- `acr help COMMAND` — Show help for a command
+Read the bundled skill first with `acr skill show`, and every command with `acr skill show reference`. On macOS or Linux, run `acr skill setup` for your user account or `acr skill setup --project` in a repository. On Windows, use `acr skill show`.
 
 ## Docs
 

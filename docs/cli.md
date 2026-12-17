@@ -283,9 +283,9 @@ Validation resolves a relative `PATH` (default `.`) against `--project`; a relat
 
 ## Bundled agent skill
 
-`acr skill show` prints the route-first `SKILL.md`. `acr skill show reference` prints the complete CLI reference rendered from ACR's help definitions.
+`acr skill show` prints the route-first `SKILL.md`. `acr skill show reference` prints the complete CLI reference rendered from ACR's help definitions. The native Windows build supports only `acr skill show`; setup, status, and remove return `not_implemented` there.
 
-`acr skill setup`, `status`, and `remove` default to user scope and select agents detected on the machine. Pass `--project` to use the current repository (or current directory outside Git) and its `agents.yaml` selection. A project without `agents.yaml` uses machine detection. Repeated `--agent NAME` flags override that selection. Codex, Copilot, and Antigravity share one user copy in `~/.agents/skills/acr` by default. Setting `CODEX_HOME` selects `$CODEX_HOME/skills/acr` for Codex, and `CLAUDE_CONFIG_DIR` selects `$CLAUDE_CONFIG_DIR/skills/acr` for Claude Code. An agent whose user skill directory cannot be determined is skipped with a notice.
+On macOS and Linux, `acr skill setup`, `status`, and `remove` default to user scope and select agents detected on the machine. Pass `--project` to use the current directory, as `acr list` and `acr check` do, and its `agents.yaml` selection. A symlinked or invalid `agents.yaml` is refused. Only a project without `agents.yaml` uses machine detection. Repeated `--agent NAME` flags override that selection. Codex, Copilot, and Antigravity share one user copy in `~/.agents/skills/acr` by default. Setting `CODEX_HOME` selects `$CODEX_HOME/skills/acr` for Codex, and `CLAUDE_CONFIG_DIR` selects `$CLAUDE_CONFIG_DIR/skills/acr` for Claude Code. An agent whose user skill directory cannot be determined is skipped with a notice.
 
 Preview a project install for Codex:
 
@@ -297,7 +297,7 @@ codex: installed (PROJECT/.codex/skills/acr)
 Dry run.
 ```
 
-Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4` unless you pass `--force`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
+Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4` unless you pass `--force`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. An agent whose skill operation fails reports `failed`. The command then stops with an error whose `result.agents[]` also lists the outcomes of the agents before it. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
 
 ## Skill quality
 
