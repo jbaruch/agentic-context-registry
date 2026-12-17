@@ -803,7 +803,7 @@ func TestUninstallIncludeRefusalGuidesRetryBeforeCheck(t *testing.T) {
 			before := reverifyGuardTree(t, projectRoot)
 			wantMessage := "plan shared instruction hosts: " + test.diagnostics + "; " + test.repairs + retryAndCheck
 			stdout, stderr, exitCode := runCLI(t, application, args...)
-			if exitCode != cli.ExitConflict || stdout != "" || unwrapDiagnostic(stderr) != "acr uninstall: "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
+			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr uninstall: "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
 				t.Errorf("uninstall text refusal exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
 			stdout, stderr, exitCode = runCLI(t, application, append(args, "--json")...)

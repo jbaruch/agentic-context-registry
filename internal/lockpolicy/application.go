@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
 	"os/exec"
@@ -82,7 +83,13 @@ func applyError(commandErr, policyErr error) error {
 	if policyErr == nil {
 		return commandErr
 	}
-	policyErr = fmt.Errorf("ACR could not apply the lockfile ignore rule: %w; resolve that and run 'acr init' to apply it", policyErr)
+	const fix = "resolve that and run 'acr init' to apply it"
+	const prefix = "ACR could not apply the lockfile ignore rule: "
+	detail := diagnostic.AdviceText(policyErr)
+	if detail == "" {
+		detail = policyErr.Error()
+	}
+	policyErr = fmt.Errorf(prefix+"%w; "+fix, policyErr)
 	if commandErr == nil {
 		return fmt.Errorf("the command completed, but %w", policyErr)
 	}
@@ -90,6 +97,10 @@ func applyError(commandErr, policyErr error) error {
 	var primary *cli.Error
 	if errors.As(commandErr, &primary) {
 		diagnostic := *primary
+		if diagnostic.TextMessage == "" {
+			diagnostic.TextMessage = diagnostic.Message
+		}
+		diagnostic.TextMessage += "\n" + prefix + detail + "\n" + fix
 		diagnostic.Message += "; " + policyErr.Error()
 		diagnostic.Cause = joined
 		return &diagnostic

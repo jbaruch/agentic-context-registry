@@ -30,12 +30,13 @@ The executable and shell command are named `acr`. The command layer parses user 
 
 Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
 
-`init`, `install`, `realize`, and `check` accept repeated `--agent` flags. Supported values
+`init` saves the `--agent` selection. `install SOURCE|PATH` uses it only when `agents.yaml` is absent.
+`realize` and `check` use it for one invocation. Repeat the flag to select multiple agents. Supported values
 are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
 `realize` and `check` use the sorted `agents` selection in `agents.yaml`.
 
 - **Detection.** `acr init` also detects Claude Code from `.claude/settings.local.json`
-  and Grok from a regular `.grok/config.toml`. Selecting Grok sets `schemaVersion: 7`
+  and Grok from a regular `.grok/config.toml`. Selecting Grok requires schema version 7 or later
   in `agents.yaml`. See [schema versions](dependencies.md#schema-versions).
 - **Grok rules.** Grok writes one rules block in `AGENTS.md`, `CLAUDE.md`, or
   `.claude/CLAUDE.md`. The block stays in that file when it imports another. Grok reuses
@@ -54,7 +55,7 @@ are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. With
   `adapter_hook_skipped`. With Claude Code or Cursor selected, Grok refuses package
   hooks with `unsupported_adapter_capability` because Grok would run their copy from
   the Git root and let the call proceed if the hook could not start. Grok also
-  refuses package scripts. See [Grok](adapters.md#grok) for the layout and vendor links.
+  refuses package scripts. See [Grok](adapters.md#grok), [Copilot](adapters.md#copilot), and [Antigravity](adapters.md#antigravity) for the layout and vendor links.
 
 `install`, `update` and `uninstall` accept `--lock-only`. `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
 
@@ -528,9 +529,9 @@ The notice is never printed, and no refresh runs, when the command carries `--js
 
 ## Output contract
 
-Human-readable results are written to stdout. Structured notices are written one per line to stderr. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code unless writing notices to stderr fails, in which case the process exits with operational status (1) after writing the stdout result. Stderr notices describe the fail-open domain outcome.
+Human-readable results are written to stdout. Human-readable notices and diagnostics on stderr may span multiple lines. The first line of a notice starts with its code. JSON mode includes notices in `result.notices`. On an application error, the runner includes those notices in the single error envelope on stderr alongside the original `error` object. Progress and diagnostics never contaminate the JSON document. Most commands write one success object to stdout or one error object to stderr. `acr freshness run --json` always writes its completed attempt as one result envelope on stdout. Its `ok` field matches the process exit code unless writing notices to stderr fails, in which case the process exits with operational status (1) after writing the stdout result. Stderr notices describe the fail-open domain outcome.
 
-Package resolution and migration errors in `acr install`, `acr update`, and `acr migrate tessl` escape non-printing characters so the message stays on one line. The message quotes release tags, versions, recorded commits, content hashes, and archive file names. Values longer than 128 bytes display with `...[truncated]`. Consumer validation shows the first issue and a count of any remaining issues. Run `acr validate` on the package to see every issue.
+Package resolution and migration errors in `acr install`, `acr update`, and `acr migrate tessl` escape non-printing characters to prevent untrusted values from injecting line breaks. The message quotes release tags, versions, recorded commits, content hashes, and archive file names. Values longer than 128 bytes display with `...[truncated]`. Consumer validation shows the first issue and a count of any remaining issues. Run `acr validate` on the package to see every issue.
 
 Success envelope:
 

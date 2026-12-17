@@ -1010,7 +1010,7 @@ func assertNoSetupState(t *testing.T, root string) {
 
 func assertSymlinkRefusalText(t *testing.T, message, path, target, reason string) {
 	t.Helper()
-	message = unwrapDiagnostic(message)
+
 	wants := []string{fmt.Sprintf("%q: refused symlink target ", path), target, reason}
 	avoids := []string{"must be a regular file, not a symlink or special file"}
 	if path == "CLAUDE.md" {

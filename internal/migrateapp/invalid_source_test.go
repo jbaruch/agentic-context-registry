@@ -55,7 +55,7 @@ func TestMigrateMappingFileFailureOutput(t *testing.T) {
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q}}\n", code, message)
 					}
 					stdout, stderr, exitCode := runCLI(t, app, args...)
-					if stdout != "" || exitCode != cli.ExitOperational || unwrapDiagnostic(stderr) != unwrapDiagnostic(want) {
+					if stdout != "" || exitCode != cli.ExitOperational || stderr != want {
 						t.Fatalf("dryRun=%t %s: exit=%d stdout=%q stderr=%q, want exit=%d stderr=%q", dryRun, format, exitCode, stdout, stderr, cli.ExitOperational, want)
 					}
 					displayed := strings.TrimSuffix(strings.TrimPrefix(stderr, "acr migrate: "), "\n")
@@ -173,7 +173,7 @@ func TestMigrateInvalidSourceIsUsage(t *testing.T) {
 		writeMapping(t, root, "schemaVersion: 1\npackages:\n  - from: not-a-package\n    source: github:owner/repo\n")
 		const want = "acr migrate: invalid mapping-file mapping package \"not-a-package\"; use a workspace/package identity; correct the mapping file to use schemaVersion: 1 with a packages list, workspace/package identities, and valid github:owner/repository sources, then rerun with the same --mapping-file value\n"
 		stdout, stderr, exitCode := runCLI(t, app, "migrate", "tessl", "--mapping-file", "mapping.yaml", "--project", root)
-		if exitCode != cli.ExitOperational || stdout != "" || unwrapDiagnostic(stderr) != strings.ReplaceAll(want, "; ", "\n") {
+		if exitCode != cli.ExitOperational || stdout != "" || stderr != strings.ReplaceAll(want, "; ", "\n") {
 			t.Fatalf("exit = %d, stdout = %q, stderr = %q, want %q", exitCode, stdout, stderr, want)
 		}
 		stdout, stderr, exitCode = runCLI(t, app, "migrate", "tessl", "--mapping-file", "mapping.yaml", "--project", root, "--json")
@@ -203,7 +203,7 @@ func TestMigrateManifestSourceStaysOperational(t *testing.T) {
 	want := migrationDiagnostic(diagnostic + "; " + guidance)
 
 	stdout, stderr, exitCode := runCLI(t, app, "migrate", "tessl", "--dry-run", "--project", root)
-	if exitCode != cli.ExitOperational || stdout != "" || unwrapDiagnostic(stderr) != unwrapDiagnostic(want) {
+	if exitCode != cli.ExitOperational || stdout != "" || stderr != want {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q, want %q", exitCode, stdout, stderr, want)
 	}
 	if strings.Contains(stderr, "review the command usage") {
@@ -226,7 +226,7 @@ func writeMapping(t *testing.T, root, content string) {
 
 func assertUsageDiagnostic(t *testing.T, stdout, stderr string, exitCode int, want string) {
 	t.Helper()
-	if exitCode != cli.ExitUsage || stdout != "" || unwrapDiagnostic(stderr) != strings.ReplaceAll(want, "; ", "\n") {
+	if exitCode != cli.ExitUsage || stdout != "" || stderr != strings.ReplaceAll(want, "; ", "\n") {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q, want %q", exitCode, stdout, stderr, want)
 	}
 	if strings.Contains(stderr, "retry the command, then report the failure") {

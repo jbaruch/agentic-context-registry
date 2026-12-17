@@ -423,12 +423,6 @@ func assertNoCredentialLeak(t *testing.T, run journeyRun) {
 	}
 }
 
-// unwrapDiagnostic joins wrapped prose for wording assertions while retaining
-// the line breaks between the cause, guidance, and report link.
-func unwrapDiagnostic(message string) string {
-	return strings.ReplaceAll(message, "\n  ", " ")
-}
-
 func humanDiagnostic(command, message string) string {
 	const legacy = "retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
 	const report = "retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues"

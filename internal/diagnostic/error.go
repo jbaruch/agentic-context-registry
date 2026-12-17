@@ -108,3 +108,37 @@ func Escape(value string) string {
 	}
 	return builder.String()
 }
+
+// A displayError carries trusted line boundaries alongside the legacy diagnostic.
+type displayError struct {
+	error
+	text string
+}
+
+func (e *displayError) Unwrap() error       { return e.error }
+func (e *displayError) TextMessage() string { return e.text }
+
+// WithAdvice adds a remedy while retaining the original cause.
+func WithAdvice(cause error, remedy string) error {
+	return &displayError{fmt.Errorf("%w; %s", cause, remedy), Escape(cause.Error()) + "\n" + Escape(remedy)}
+}
+
+// WithContext adds operation context to both forms of the diagnostic.
+func WithContext(operation string, cause error) error {
+	wrapped := fmt.Errorf("%s: %w", operation, cause)
+	if text := AdviceText(cause); text != "" {
+		return &displayError{wrapped, operation + ": " + text}
+	}
+	return wrapped
+}
+
+// AdviceText returns the human diagnostic when the producer supplied separate advice.
+func AdviceText(err error) string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok && len(joined.Unwrap()) == 1 {
+		return AdviceText(joined.Unwrap()[0])
+	}
+	if e, ok := err.(interface{ TextMessage() string }); ok {
+		return e.TextMessage()
+	}
+	return ""
+}

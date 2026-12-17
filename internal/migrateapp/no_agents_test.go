@@ -57,14 +57,14 @@ func TestMigrationNoAgentsExplainsNativeEvidenceRecovery(t *testing.T) {
 					if jsonOutput {
 						wantOutput = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":\"migrate_failed\",\"message\":%q,\"remedy\":%q}}\n", message, remedy)
 					}
-					if unwrapDiagnostic(stderr) != wantOutput {
+					if stderr != wantOutput {
 						t.Fatalf("stderr=%q want=%q", stderr, wantOutput)
 					}
 					t.Logf("dryRun=%t json=%t exit=%d stdout=%s stderr=%s", dryRun, jsonOutput, exit, stdout, stderr)
 					if exit != cli.ExitOperational || stdout != "" {
 						t.Fatalf("wrong refusal: %d %s %s", exit, stdout, stderr)
 					}
-					diagnostic := unwrapDiagnostic(stderr)
+					diagnostic := stderr
 					if jsonOutput {
 						var envelope struct {
 							Error struct{ Code, Message, Remedy string } `json:"error"`

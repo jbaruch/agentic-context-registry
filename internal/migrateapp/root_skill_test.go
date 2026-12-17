@@ -98,7 +98,7 @@ func TestRootSkillDiagnosticTokens(t *testing.T) {
 								t.Fatalf("unsafe coexistence diagnostic (%d bytes)", len(stderr))
 							}
 							for _, want := range []string{strings.ReplaceAll(wantMessage, "; ", "\n"), "skill " + payload.artifact + "  unsupported", migrate.ReasonRootSkill + "  " + migrate.DiagnosticToken(blockerPath)} {
-								if !strings.Contains(unwrapDiagnostic(stderr), want) {
+								if !strings.Contains(stderr, want) {
 									t.Errorf("coexistence diagnostic missing %q", want)
 								}
 							}

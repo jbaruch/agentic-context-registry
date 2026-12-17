@@ -394,7 +394,7 @@ func TestApplicationMixedIncludeGuidance(t *testing.T) {
 			wantMessage += ", then run 'acr check'"
 			args := append([]string{test.command, "--project", projectRoot, "--agent", "codex"}, test.flags...)
 			stdout, stderr, exitCode := runCLI(t, application, args...)
-			if exitCode != cli.ExitConflict || stdout != "" || unwrapDiagnostic(stderr) != "acr "+test.command+": "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
+			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr "+test.command+": "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
 				t.Errorf("text conflict exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
 
@@ -489,7 +489,7 @@ func TestApplicationIncludeNormalizationFailures(t *testing.T) {
 							message = envelope.Error.Message
 						}
 						for _, want := range []string{test.code + ": AGENTS.md:2: " + test.reason, wantGuidance} {
-							if !strings.Contains(unwrapDiagnostic(message), want) {
+							if !strings.Contains(message, want) {
 								t.Errorf("diagnostic = %q, want %q", message, want)
 							}
 						}
@@ -626,10 +626,4 @@ func writeFixture(t *testing.T, filename string, content []byte, mode os.FileMod
 	if err := os.Chmod(filename, mode); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// unwrapDiagnostic rejoins word-wrapped prose and retains the breaks between
-// separate diagnostic clauses.
-func unwrapDiagnostic(message string) string {
-	return strings.ReplaceAll(message, "\n  ", " ")
 }

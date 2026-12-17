@@ -86,7 +86,7 @@ func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...s
 	}
 	if !jsonOutput {
 		const report = "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues"
-		message := strings.ReplaceAll(unwrapDiagnostic(line), report, operandRetry)
+		message := strings.ReplaceAll(line, report, operandRetry)
 		return strings.ReplaceAll(strings.TrimPrefix(message, "acr "+args[0]+": "), "\n", "; "), cause
 	}
 	var envelope struct {

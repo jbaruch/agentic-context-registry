@@ -343,18 +343,18 @@ func ensureFinalizationTracked(projectDirectory string, state dependency.State) 
 		if err != nil {
 			return true, fmt.Errorf("inspect surviving .gitignore: %w", diagnostic.OpaqueError(err))
 		}
-		message := "vendored package files are not tracked by Git: " + migrate.DiagnosticToken(untracked[0])
+		lines := []string{"vendored package files are not tracked by Git: " + migrate.DiagnosticToken(untracked[0])}
 		if len(untracked) > 1 {
-			message += fmt.Sprintf("; and %d more", len(untracked)-1)
+			lines = append(lines, fmt.Sprintf("and %d more", len(untracked)-1))
 		}
 		remedy := "git add .agents/vendor && git commit"
 		if ignoredBy != "" {
-			message += "; the surviving ignore pattern " + migrate.DiagnosticToken(ignoredBy) + " hides the vendor tree"
+			lines = append(lines, "the surviving ignore pattern "+migrate.DiagnosticToken(ignoredBy)+" hides the vendor tree")
 			remedy = "replace the surviving .gitignore pattern identified above with /.agents/* and !/.agents/vendor/, then run git add .agents/vendor && git commit"
 		} else {
-			message += "; track the vendor tree before finalization"
+			lines = append(lines, "track the vendor tree before finalization")
 		}
-		return true, &Error{Code: "finalization_blocked", Message: message + "; " + remedy, Remedy: remedy, Actionable: true}
+		return true, &Error{Code: "finalization_blocked", TextMessage: strings.Join(append(lines, remedy), "\n"), Message: strings.Join(append(lines, remedy), "; "), Remedy: remedy, Actionable: true}
 	}
 	return true, nil
 }

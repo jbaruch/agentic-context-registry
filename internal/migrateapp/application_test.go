@@ -132,6 +132,7 @@ func TestMigrateCLIErrorRequiresProducerGuidance(t *testing.T) {
 			for _, actionable := range []bool{false, true} {
 				original := &Error{Code: code, Message: "specific diagnostic", Remedy: "specific remedy", Actionable: actionable}
 				if actionable {
+					original.TextMessage = original.Message + "\n" + original.Remedy
 					original.Message += "; " + original.Remedy
 				}
 				// A typed validation cause must not make a message actionable.
@@ -809,7 +810,7 @@ func TestInventoryProducerRecoveryOutput(t *testing.T) {
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":\"migrate_failed\",\"message\":%q}}\n", message)
 					}
 					stdout, stderr, exit := runCLI(t, &Application{service: newService(vendorPanicRemote{})}, args...)
-					if exit != cli.ExitOperational || stdout != "" || strings.ReplaceAll(stderr, "\n  ", " ") != want {
+					if exit != cli.ExitOperational || stdout != "" || stderr != want {
 						t.Fatalf("exit=%d stdout=%q\nstderr=%q\nwant=%q", exit, stdout, stderr, want)
 					}
 					if strings.Contains(test.remedy, ".tessl/") {
@@ -833,6 +834,12 @@ func migrationDiagnostic(message string) string {
 	return "acr migrate: " + message + "\n"
 }
 
-func unwrapDiagnostic(message string) string {
-	return strings.ReplaceAll(message, "\n  ", " ")
+func opaqueDiagnostic(message, remedy string) string {
+	const legacy = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+	message = strings.ReplaceAll(message, legacy, "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues")
+	message = strings.ReplaceAll(message, "; resolve the conflicting managed content, then retry the command", "\nresolve the conflicting managed content, then retry the command")
+	if remedy != "" {
+		message = strings.TrimSuffix(message, "; "+remedy) + "\n" + strings.ReplaceAll(remedy, "; ", "\n")
+	}
+	return "acr migrate: " + message + "\n"
 }

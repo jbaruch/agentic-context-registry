@@ -1,6 +1,7 @@
 package realizeapp
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -117,7 +118,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		}
 		artifacts := p.Manifest.Artifacts
 		if temporarySelection && !nativeAntigravity && len(artifacts.Rules)+len(artifacts.Skills)+len(artifacts.Scripts) > 0 {
-			return fmt.Errorf("temporary Antigravity selection has no native hook ownership to record its delegated artifacts. Add antigravity to agents.yaml and run acr realize without --agent")
+			return errTemporaryAntigravity
 		}
 	}
 	if len(rootRules) != 0 {
@@ -145,3 +146,8 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	}
 	return nil
 }
+
+const antigravityCause = "temporary Antigravity selection has no native hook ownership to record its delegated artifacts."
+const antigravityFix = "Add antigravity to agents.yaml and run acr realize without --agent"
+
+var errTemporaryAntigravity = errors.New(antigravityCause + " " + antigravityFix)

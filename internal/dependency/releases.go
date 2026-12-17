@@ -22,12 +22,14 @@ const ReleaseMetadataAssetName = "acr-package.json"
 // RateLimited records a 429, or a 403 carrying GitHub's rate-limit headers or
 // its documented secondary rate limit message.
 type GitHubAPIError struct {
+	text        string
 	StatusCode  int
 	Message     string
 	RateLimited bool
 }
 
-func (err *GitHubAPIError) Error() string { return err.Message }
+func (err *GitHubAPIError) TextMessage() string { return err.text }
+func (err *GitHubAPIError) Error() string       { return err.Message }
 
 // IsGitHubStatus reports whether err came from GitHub with status.
 func IsGitHubStatus(err error, status int) bool {

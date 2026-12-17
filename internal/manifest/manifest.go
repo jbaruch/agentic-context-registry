@@ -153,12 +153,14 @@ type ValidationErrors struct {
 	Issues []ValidationError
 }
 
-func (e *ValidationErrors) Error() string {
+func (e *ValidationErrors) Error() string       { return e.message("; ") }
+func (e *ValidationErrors) TextMessage() string { return e.message("\n") }
+func (e *ValidationErrors) message(separator string) string {
 	parts := make([]string, 0, len(e.Issues))
 	for _, issue := range e.Issues {
 		parts = append(parts, issue.Error())
 	}
-	return "manifest validation failed: " + strings.Join(parts, "; ")
+	return "manifest validation failed: " + strings.Join(parts, separator)
 }
 
 // ConsumerError summarizes a direct validation failure before the caller adds

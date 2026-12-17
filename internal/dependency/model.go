@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
 	"path"
@@ -129,7 +130,7 @@ func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
 		if err := lock.checkSourceVersion(); err != nil {
 			return err
 		}
-		return fmt.Errorf("%s records realizationHash under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the lock", LockFilename, lock.SchemaVersion, RealizationHashLockSchemaVersion)
+		return diagnostic.WithAdvice(fmt.Errorf("%s records realizationHash under schemaVersion %d", LockFilename, lock.SchemaVersion), fmt.Sprintf("set schemaVersion %d so older ACR versions refuse the lock", RealizationHashLockSchemaVersion))
 	}
 	if lock.RealizationHash == "" {
 		return fmt.Errorf("invalid %s realizationHash; remove the empty field and run a full 'acr realize' to record it again", LockFilename)
@@ -377,7 +378,7 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 			}
 		}
 		if err != nil {
-			return State{}, nil, fmt.Errorf("load %s: %w; fix or remove the invalid %s and retry", item.path, err, item.description)
+			return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("load %s: %w", item.path, err), fmt.Sprintf("fix or remove the invalid %s and retry", item.description))
 		}
 		files = append(files, realize.StateFile{Path: item.path, BeforeExists: before.exists,
 			BeforeContent: before.contents, BeforeMode: uint32(before.mode.Perm())})
@@ -387,7 +388,7 @@ func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error
 		return State{}, nil, err
 	}
 	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
-		return State{}, nil, fmt.Errorf("%s selects %s under schemaVersion %d; set schemaVersion %d in %s", ProjectFilename, agentID, project.SchemaVersion, required, ProjectFilename)
+		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("%s selects %s under schemaVersion %d", ProjectFilename, agentID, project.SchemaVersion), fmt.Sprintf("set schemaVersion %d in %s", required, ProjectFilename))
 	}
 	if err := migrateState(&project, &lock); err != nil {
 		return State{}, nil, err
@@ -662,7 +663,7 @@ func validateState(project Project, lock Lockfile) error {
 		return err
 	}
 	if project.TrackRealized && project.SchemaVersion < TrackedRealizationSchemaVersion {
-		return fmt.Errorf("%s opts into track_realized under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", ProjectFilename, project.SchemaVersion, TrackedRealizationSchemaVersion)
+		return diagnostic.WithAdvice(fmt.Errorf("%s opts into track_realized under schemaVersion %d", ProjectFilename, project.SchemaVersion), fmt.Sprintf("set schemaVersion %d so older ACR versions refuse the file", TrackedRealizationSchemaVersion))
 	}
 	if lock.RealizationHash != "" {
 		if !contentHashPattern.MatchString(lock.RealizationHash) {
@@ -872,7 +873,7 @@ func (lock Lockfile) checkSourceVersion() error {
 }
 
 func sourceVersionError(filename, feature string, version, required int) error {
-	return fmt.Errorf("%s records %s under schemaVersion %d; set schemaVersion %d so older ACR versions refuse the file", filename, feature, version, required)
+	return diagnostic.WithAdvice(fmt.Errorf("%s records %s under schemaVersion %d", filename, feature, version), fmt.Sprintf("set schemaVersion %d so older ACR versions refuse the file", required))
 }
 
 func sortState(project *Project, lock *Lockfile) {

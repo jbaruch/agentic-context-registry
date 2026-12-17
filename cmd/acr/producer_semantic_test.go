@@ -266,7 +266,7 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 			if !slices.Contains(mode, "--json") {
 				want = strings.ReplaceAll(want, "; ", "\n")
 			}
-			if refused.stdout != "" || !strings.Contains(refused.stderr, "README.md (edits[0].replace[0].before)") || !strings.Contains(unwrapDiagnostic(refused.stderr), want) || strings.Contains(refused.stderr, tc.before) || strings.Contains(refused.stderr, tc.after) || strings.Contains(refused.stderr, "retry the command") {
+			if refused.stdout != "" || !strings.Contains(refused.stderr, "README.md (edits[0].replace[0].before)") || !strings.Contains(refused.stderr, want) || strings.Contains(refused.stderr, tc.before) || strings.Contains(refused.stderr, tc.after) || strings.Contains(refused.stderr, "retry the command") {
 				t.Fatalf("invalid replacement diagnostic = %s", refused.stderr)
 			}
 			if slices.Contains(mode, "--json") && journeyError(t, refused.stderr)["code"] != "invalid_options" {
@@ -389,7 +389,7 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 				t.Fatalf("unexpected refusal: %+v", report.Blockers)
 			}
 			const headline = "1 file(s) block conversion; see each file's next action"
-			wantText := humanDiagnostic("migrate", headline) + strings.ReplaceAll(producerconvert.FormatText(report), "; ", "\n")
+			wantText := humanDiagnostic("migrate", headline) + producerconvert.FormatText(report)
 			if text.stderr != wantText {
 				t.Fatalf("mismatched text diagnostic: %s", text.stderr)
 			}

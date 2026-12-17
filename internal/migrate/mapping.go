@@ -51,12 +51,17 @@ func (err *MappingConflictError) Error() string {
 // --map or a mapping file. A repository URL read from an installed plugin
 // manifest is not an OperatorSourceError; that failure stays with the migration.
 type OperatorSourceError struct {
+	remedy  string
 	message string
 	cause   error
 }
 
 func (err *OperatorSourceError) Error() string {
-	return err.message
+	return err.message + "; " + err.remedy
+}
+
+func (err *OperatorSourceError) TextMessage() string {
+	return err.message + "\n" + err.remedy
 }
 
 func (err *OperatorSourceError) Unwrap() error {
@@ -93,17 +98,17 @@ func DecodeMappingFile(content []byte) ([]Mapping, error) {
 		err = decoder.Decode(&document)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("decode migration mapping file: %q; use schemaVersion: %d with a packages list", diagnostic.LegacyYAMLSyntaxError(err).Error(), MappingSchemaVersion)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("decode migration mapping file: %q", diagnostic.LegacyYAMLSyntaxError(err).Error()), fmt.Sprintf("use schemaVersion: %d with a packages list", MappingSchemaVersion))
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return nil, fmt.Errorf("decode trailing migration mapping content: %q; keep one YAML document", diagnostic.LegacyYAMLSyntaxError(err).Error())
+			return nil, diagnostic.WithAdvice(fmt.Errorf("decode trailing migration mapping content: %q", diagnostic.LegacyYAMLSyntaxError(err).Error()), "keep one YAML document")
 		}
 		return nil, errors.New("migration mapping file contains multiple YAML documents; keep one document")
 	}
 	if document.SchemaVersion != MappingSchemaVersion {
-		return nil, fmt.Errorf("unsupported migration mapping schemaVersion %d; use schemaVersion %d", document.SchemaVersion, MappingSchemaVersion)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("unsupported migration mapping schemaVersion %d", document.SchemaVersion), fmt.Sprintf("use schemaVersion %d", MappingSchemaVersion))
 	}
 	return canonicalTier(document.Packages, MappingOriginFile)
 }
@@ -112,10 +117,10 @@ func DecodeMappingFile(content []byte) ([]Mapping, error) {
 func ParseInlineMapping(value string) (Mapping, error) {
 	from, target, found := strings.Cut(value, "=")
 	if !found || from == "" || target == "" {
-		return Mapping{}, fmt.Errorf("invalid --map %s; use FROM=github:owner/repository[@REQUESTED]", DiagnosticToken(value))
+		return Mapping{}, diagnostic.WithAdvice(fmt.Errorf("invalid --map %s", DiagnosticToken(value)), "use FROM=github:owner/repository[@REQUESTED]")
 	}
 	if !validTesslIdentity(from) {
-		return Mapping{}, fmt.Errorf("invalid --map package %s; use a workspace/package identity", DiagnosticToken(from))
+		return Mapping{}, diagnostic.WithAdvice(fmt.Errorf("invalid --map package %s", DiagnosticToken(from)), "use a workspace/package identity")
 	}
 	source, requested, err := parseMappingTarget(target)
 	if err != nil {
@@ -142,13 +147,13 @@ func parseMappingTarget(value string) (string, string, error) {
 	requested := ""
 	if separator := strings.LastIndexByte(value, '@'); separator >= 0 {
 		if separator == 0 || separator == len(value)-1 || strings.Contains(value[separator+1:], "@") {
-			return "", "", &OperatorSourceError{message: fmt.Sprintf("invalid mapping target %s; use github:owner/repository[@REQUESTED]", DiagnosticToken(value))}
+			return "", "", &OperatorSourceError{message: fmt.Sprintf("invalid mapping target %s", DiagnosticToken(value)), remedy: "use github:owner/repository[@REQUESTED]"}
 		}
 		source, requested = value[:separator], value[separator+1:]
 	}
 	identity, found := strings.CutPrefix(source, "github:")
 	if !found || !validTesslIdentity(identity) {
-		return "", "", &OperatorSourceError{message: fmt.Sprintf("invalid mapping source %s; use github:owner/repository with lowercase canonical names", DiagnosticToken(source))}
+		return "", "", &OperatorSourceError{message: fmt.Sprintf("invalid mapping source %s", DiagnosticToken(source)), remedy: "use github:owner/repository with lowercase canonical names"}
 	}
 	return source, requested, nil
 }
@@ -230,7 +235,7 @@ func canonicalTier(mappings []Mapping, origin string) ([]Mapping, error) {
 	byPackage := make(map[string]Mapping, len(mappings))
 	for _, mapping := range mappings {
 		if !validTesslIdentity(mapping.From) {
-			return nil, fmt.Errorf("invalid %s mapping package %s; use a workspace/package identity", origin, DiagnosticToken(mapping.From))
+			return nil, diagnostic.WithAdvice(fmt.Errorf("invalid %s mapping package %s", origin, DiagnosticToken(mapping.From)), "use a workspace/package identity")
 		}
 		if _, _, err := parseMappingTarget(mapping.Source + requestedSuffix(mapping.Requested)); err != nil {
 			return nil, err
@@ -238,7 +243,7 @@ func canonicalTier(mappings []Mapping, origin string) ([]Mapping, error) {
 		// Explicit migration mappings still name a bare repository. Refusals
 		// here are operator input errors, not manifest-candidate errors.
 		if _, err := dependency.ParseSource(mapping.Source); err != nil {
-			return nil, &OperatorSourceError{message: fmt.Sprintf("invalid source %s; use github:owner/repository with lowercase canonical names", DiagnosticToken(mapping.Source)), cause: err}
+			return nil, &OperatorSourceError{message: fmt.Sprintf("invalid source %s", DiagnosticToken(mapping.Source)), remedy: "use github:owner/repository with lowercase canonical names", cause: err}
 		}
 		mapping.Origin = origin
 		mapping.Explicit = mapping.Requested != ""

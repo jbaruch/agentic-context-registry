@@ -31,10 +31,11 @@ import (
 
 // Error is a named migration failure suitable for the CLI JSON envelope.
 type Error struct {
-	Code    string
-	Message string
-	Cause   error
-	Remedy  string
+	TextMessage string
+	Code        string
+	Message     string
+	Cause       error
+	Remedy      string
 	// Actionable is set by a producer only when Message tells the user what to do.
 	Actionable bool
 }
@@ -242,7 +243,9 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			}
 			if err == nil {
 				pkg := manualPackages[0]
-				err = &Error{Code: pkg.Reason, Message: "Tessl package " + migrate.DiagnosticToken(pkg.TesslIdentity) + " requires manual migration; see Package inventory for the complete inventory and guidance", Remedy: pkg.Remedy, Actionable: true}
+				cause := "Tessl package " + migrate.DiagnosticToken(pkg.TesslIdentity) + " requires manual migration"
+				const next = "see Package inventory for the complete inventory and guidance"
+				err = &Error{Code: pkg.Reason, TextMessage: cause + "\n" + next, Message: cause + "; " + next, Remedy: pkg.Remedy, Actionable: true}
 			}
 			migrate.SortMigrationReport(&report)
 		}()
@@ -333,8 +336,8 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		// Migration selects from Tessl's native evidence, not agents.yaml or
 		// --agent. Refuse here before either compatibility or realization can
 		// suggest a recovery that cannot supply that missing evidence.
-		const remedy = "restore or generate this Tessl consumer's native output for a supported agent (for example, installed rule output under .cursor/rules or skill links under .claude/skills, .codex/skills, or .cursor/skills), then rerun 'acr migrate tessl' with the same options; agents.yaml alone does not supply migration coverage"
-		return migrate.MigrationReport{}, recoveryError("migrate_failed", "no supported agent output detected in the Tessl inventory for claude-code, codex, or cursor", remedy, nil)
+		const remedy = "restore or generate this Tessl consumer's native output for a supported agent (for example, installed rule output under .cursor/rules or skill links under .claude/skills, .codex/skills, or .cursor/skills), then rerun 'acr migrate tessl' with the same options"
+		return migrate.MigrationReport{}, recoveryError("migrate_failed", "no supported agent output detected in the Tessl inventory for claude-code, codex, or cursor", remedy, nil, "agents.yaml alone does not supply migration coverage")
 	}
 	desired.Project.SharedSkills = sharedSurfaceDeclared(existing, inventory)
 	if desired.Project.SharedSkills && desired.Project.SchemaVersion < dependency.SharedSkillsSchemaVersion {
@@ -792,7 +795,7 @@ func classifyVendorError(err error) error {
 	}
 	var missingPath *tesslplugin.DeclaredPathError
 	if errors.As(err, &missingPath) {
-		return recoveryError(string(manifest.CodePathNotFound), fmt.Sprintf("declared plugin %s path %s does not exist", migrate.DiagnosticToken(missingPath.Kind), migrate.DiagnosticToken(missingPath.Path)), migrate.SourcePackageRepairRemedy+"; alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]", err)
+		return recoveryError(string(manifest.CodePathNotFound), fmt.Sprintf("declared plugin %s path %s does not exist", migrate.DiagnosticToken(missingPath.Kind), migrate.DiagnosticToken(missingPath.Path)), migrate.SourcePackageRepairRemedy, err, "alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]")
 	}
 	var escape *migrate.VendorEscapeError
 	if errors.As(err, &escape) {
@@ -807,7 +810,7 @@ func classifyVendorError(err error) error {
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {
 		issue := validation.Issues[0]
 		code := string(issue.Code)
-		return recoveryError(code, diagnostic.Escape(err.Error()), migrate.SourcePackageRepairRemedy+"; alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]", err)
+		return recoveryError(code, diagnostic.Escape(err.Error()), migrate.SourcePackageRepairRemedy, err, "alternatively, map the package to a published ACR source with --map FROM=github:owner/repository[@TAG]")
 	}
 	return err
 }
@@ -1543,6 +1546,7 @@ func declarationConflict(existing, desired []dependency.Declaration, mappings []
 			continue
 		}
 		message := fmt.Sprintf("agents.yaml declares %s with requested %s, but the Tessl mapping removes that source", migrate.DiagnosticToken(declaration.Source), migrate.DiagnosticToken(declaration.Requested))
+		extra := ""
 		remedy := "if removing this dependency is intended, run acr uninstall using the complete source value from the conflicting agents.yaml dependency, then retry the migration with the same options"
 		if !ok {
 			for _, mapping := range mappings {
@@ -1558,15 +1562,19 @@ func declarationConflict(existing, desired []dependency.Declaration, mappings []
 			if declaration.Hold != nil && other.Requested != "latest" {
 				remedy += " and remove its hold"
 			}
-			remedy += "; remove only that source's dependency entry from .agents/registry.lock, then rerun 'acr migrate tessl' with the same options"
+			extra = "remove only that source's dependency entry from .agents/registry.lock, then rerun 'acr migrate tessl' with the same options"
 			for _, mapping := range mappings {
 				if mapping.Source == declaration.Source && strings.HasPrefix(mapping.Source, "github:") {
-					remedy = "to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options"
+					remedy = "to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value"
+					extra = "keep the other original migration options"
 					break
 				}
 			}
 		}
-		return &Error{Code: cli.CodeProjectStateConflict, Message: message + "; " + remedy, Remedy: remedy, Actionable: true}
+		if extra != "" {
+			return recoveryError(cli.CodeProjectStateConflict, message, remedy, nil, extra)
+		}
+		return recoveryError(cli.CodeProjectStateConflict, message, remedy, nil)
 	}
 	return nil
 }
@@ -1668,10 +1676,15 @@ func namedError(code, message string, cause error) error {
 	return &Error{Code: code, Message: message, Cause: cause}
 }
 
-func recoveryError(code, diagnostic, remedy string, cause error) error {
-	message := diagnostic
-	if remedy != "" {
-		message += "; " + remedy
+func recoveryError(code, message, remedy string, cause error, extra ...string) error {
+	lines := append([]string{message, remedy}, extra...)
+	return &Error{Code: code, Message: strings.Join(lines, "; "), TextMessage: strings.Join(escapedLines(lines), "\n"), Cause: cause, Remedy: strings.Join(lines[1:], "; "), Actionable: true}
+}
+
+func escapedLines(lines []string) []string {
+	result := make([]string, len(lines))
+	for i, line := range lines {
+		result[i] = diagnostic.Escape(line)
 	}
-	return &Error{Code: code, Message: message, Cause: cause, Remedy: remedy, Actionable: remedy != ""}
+	return result
 }

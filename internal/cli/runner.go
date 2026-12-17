@@ -47,7 +47,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 
 	command, ok := commandFor(args[0])
 	if !ok {
-		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q; run 'acr help' to list available commands", args[0]))
+		return r.renderError("", wantsJSON(args[1:]), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
 	invocation, help, err := parseInvocation(command, args[1:])
 	if err != nil {
@@ -69,14 +69,11 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		err = root.Close()
 	}
 	if err != nil {
-		const fix = "restore directory access or verify --project, then retry"
-		jsonOutput := invocation.Output == OutputJSON
-		message := fmt.Sprintf("validate project directory: %v\n%s", err, fix)
-		if jsonOutput {
-			message = fmt.Sprintf("validate project directory in project %q; %s: %v", invocation.ProjectDirectory, fix, err)
-		}
-		return r.renderError(string(command), jsonOutput, &Error{
-			ExitCode: ExitOperational, Code: "project_access_failed", Message: message, Cause: err, Actionable: true,
+		const fix = "restore directory access or verify --project"
+		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
+			ExitCode: ExitOperational, Code: "project_access_failed", Cause: err, recovery: invocation.Output != OutputJSON,
+			Message:     fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", invocation.ProjectDirectory, fix, err),
+			TextMessage: fmt.Sprintf("validate project directory: %v\n%s", err, fix),
 		})
 	}
 
@@ -90,7 +87,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		})
 	}
 	jsonOutput := invocation.Output == OutputJSON
-	if !jsonOutput && r.renderNotices(result.Notices, false) != ExitSuccess {
+	if !jsonOutput && r.renderNotices(result.Notices, true) != ExitSuccess {
 		return ExitOperational
 	}
 	if err != nil {
@@ -107,7 +104,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return exitCode
 	}
 	if result.Message != "" {
-		if rendered := r.renderText(splitHumanLines(result.Message) + "\n"); rendered != ExitSuccess {
+		if rendered := r.renderText(result.Message + "\n"); rendered != ExitSuccess {
 			return rendered
 		}
 	}
@@ -135,7 +132,7 @@ func installSourceError(invocation Invocation, err error) *Error {
 	}
 	var invalid interface{ InvalidSource() string }
 	if errors.As(err, &invalid) && invalid.InvalidSource() == invocation.Source {
-		commandErr.Message += fmt.Sprintf("; to install a local directory, use %q", "./"+invocation.Source)
+		commandErr.hint = fmt.Sprintf("to install a local directory, use %q", "./"+invocation.Source)
 	}
 	return commandErr
 }
@@ -155,7 +152,7 @@ func (r *Runner) runHelp(args []string) int {
 	}
 	command, ok := commandFor(args[0])
 	if !ok {
-		return r.renderError("", wantsJSON(args), usageError("unknown command %q; run 'acr help' to list available commands", args[0]))
+		return r.renderError("", wantsJSON(args), usageError("unknown command %q\nrun 'acr help' to list available commands", args[0]))
 	}
 	return r.renderText(helpFor(command))
 }
@@ -172,7 +169,7 @@ func (r *Runner) runVersion(args []string) int {
 		case "--help", "-h":
 			return r.renderText(versionHelp())
 		default:
-			return r.renderError("version", jsonOutput, usageError("unknown flag or argument %q for version; run 'acr version --help' for supported options", argument))
+			return r.renderError("version", jsonOutput, usageError("unknown flag or argument %q for version\nrun 'acr version --help' for supported options", argument))
 		}
 	}
 	if jsonOutput {
@@ -184,7 +181,7 @@ func (r *Runner) runVersion(args []string) int {
 func (r *Runner) renderText(output string) int {
 	if _, err := writeAll(r.stdout, []byte(output)); err != nil {
 		diagnostic := fmt.Sprintf("acr: write output: %v\nverify stdout is writable and retry the command.\n", err)
-		_, _ = writeAll(r.stderr, []byte(wrapDiagnostic(splitHumanLines(diagnostic))))
+		_, _ = writeAll(r.stderr, []byte(diagnostic))
 		return ExitOperational
 	}
 	return ExitSuccess
@@ -221,7 +218,7 @@ func (r *Runner) renderJSONResult(command string, result Result, ok bool) int {
 			Actionable: true,
 		})
 	}
-	return r.renderNotices(result.Notices, true)
+	return r.renderNotices(result.Notices, false)
 }
 
 type resultEnvelope Result
@@ -260,12 +257,13 @@ func (envelope resultEnvelope) MarshalJSON() ([]byte, error) {
 	return json.Marshal(object)
 }
 
-func (r *Runner) renderNotices(notices []Notice, jsonOutput bool) int {
+func (r *Runner) renderNotices(notices []Notice, human bool) int {
 	for _, notice := range notices {
-		line := notice.Code + ": " + notice.Message
-		if !jsonOutput {
-			line = splitHumanLines(line)
+		message := notice.Message
+		if human && notice.TextMessage != "" {
+			message = notice.TextMessage
 		}
+		line := notice.Code + ": " + message
 		if _, err := writeAll(r.stderr, []byte(line+"\n")); err != nil {
 			return ExitOperational
 		}
@@ -278,6 +276,20 @@ func (r *Runner) renderError(command string, jsonOutput bool, err *Error) int {
 }
 
 func (r *Runner) renderApplicationError(command string, jsonOutput bool, result Result, err *Error) int {
+	separator, message := "; ", err.Message
+	if !jsonOutput {
+		separator, message = "\n", err.humanMessage()
+	}
+	if err.recovery {
+		advice := recoveryGuidance(err.ExitCode)
+		if !jsonOutput && err.ExitCode == ExitOperational {
+			advice = "retry the command.\nReport persistent failures at " + issueURL
+		}
+		message += separator + advice
+	}
+	if err.hint != "" {
+		message += separator + err.hint
+	}
 	if jsonOutput {
 		envelope := struct {
 			OK      bool   `json:"ok"`
@@ -295,7 +307,7 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 			Result:  result.jsonValue(),
 		}
 		envelope.Error.Code = err.Code
-		envelope.Error.Message = err.Message
+		envelope.Error.Message = message
 		envelope.Error.Field = err.Field
 		envelope.Error.Remedy = err.Remedy
 		var encoded bytes.Buffer
@@ -313,14 +325,9 @@ func (r *Runner) renderApplicationError(command string, jsonOutput bool, result 
 	if command != "" {
 		prefix += " " + command
 	}
-	message := splitHumanLines(err.Message)
-	before, after, report := strings.Cut(message, "\n"+operationalRecovery)
-	if report {
-		message = before + after + "\nretry the command.\nReport persistent failures at " + issueURL
-	}
-	diagnostic := wrapDiagnostic(prefix+": "+message) + "\n"
+	diagnostic := prefix + ": " + message + "\n"
 	if result.Message != "" {
-		diagnostic += splitHumanLines(result.Message)
+		diagnostic += result.Message
 		if !strings.HasSuffix(diagnostic, "\n") {
 			diagnostic += "\n"
 		}

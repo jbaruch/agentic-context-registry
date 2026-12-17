@@ -385,8 +385,10 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 				err = bindingErr
 			} else {
 				cache.warnOnce.Do(func() {
-					message := diagnostic.Escape(cacheErr.Error()) + "; check cache permissions or set ACR_STATE_HOME to a writable directory outside the project"
-					if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeArchiveCacheUnavailable, Message: message}) {
+					const fix = "check cache permissions or set ACR_STATE_HOME to a writable directory outside the project"
+					cause := diagnostic.Escape(cacheErr.Error())
+					message := cause + "; " + fix
+					if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeArchiveCacheUnavailable, Message: message, TextMessage: cause + "\n" + fix}) {
 						return
 					}
 					if _, writeErr := fmt.Fprintf(resolver.warningWriter, "warning: package archive cache: %s\n", message); writeErr != nil {

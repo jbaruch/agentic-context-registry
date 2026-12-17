@@ -36,10 +36,10 @@ func TestReverifySessionStartHookPathSurvivesAnUnusableProject(t *testing.T) {
 		if stdout != "" {
 			t.Fatalf("stdout = %q, want nothing on the result stream", stdout)
 		}
-		const fix = "restore directory access or verify --project, then retry\n"
+		const fix = "restore directory access or verify --project\n"
 		if !strings.HasPrefix(stderr, "acr freshness: validate project directory:") ||
-			!strings.Contains(stderr, missing+"/.:") || !strings.Contains(unwrapDiagnostic(stderr), "no such file or directory") ||
-			!strings.HasSuffix(stderr, "\n"+fix) {
+			!strings.Contains(stderr, missing+"/.:") || !strings.Contains(stderr, "no such file or directory") ||
+			!strings.HasSuffix(stderr, "\n"+fix+"retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n") {
 			t.Fatalf("stderr = %q, want the project access failure followed by %q", stderr, fix)
 		}
 		entries, err := os.ReadDir(stateHome)

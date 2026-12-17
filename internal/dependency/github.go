@@ -86,7 +86,10 @@ type invalidSourceError struct {
 }
 
 func (err *invalidSourceError) Error() string {
-	return fmt.Sprintf("invalid source %s; use github:owner/repository with lowercase canonical names", cli.DiagnosticToken(err.source))
+	return err.message("; ")
+}
+func (err *invalidSourceError) message(separator string) string {
+	return "invalid source " + cli.DiagnosticToken(err.source) + separator + "use github:owner/repository with lowercase canonical names"
 }
 
 func (err *invalidSourceError) InvalidSource() string {
@@ -118,20 +121,22 @@ type SourceSchemeError struct {
 	Source string
 }
 
-func (err *SourceSchemeError) Error() string {
+func (err *SourceSchemeError) Error() string       { return err.message("; ") }
+func (err *SourceSchemeError) TextMessage() string { return err.message("\n") }
+func (err *SourceSchemeError) message(separator string) string {
 	if scheme, _, found := strings.Cut(err.Source, ":"); found && scheme != "github" && scheme != "vendor" {
 		if scheme == "skills-sh" {
-			return fmt.Sprintf("invalid skills-sh source %s; use skills-sh:owner/repository#slug with lowercase canonical names", cli.DiagnosticToken(err.Source))
+			return fmt.Sprintf("invalid skills-sh source %s"+separator+"use skills-sh:owner/repository#slug with lowercase canonical names", cli.DiagnosticToken(err.Source))
 		}
 		if scheme == "npm" {
-			return fmt.Sprintf("invalid npm source %s; use npm:scope/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
+			return fmt.Sprintf("invalid npm source %s"+separator+"use npm:scope/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 		}
 		if scheme == "tessl" {
-			return fmt.Sprintf("invalid Tessl source %s; use tessl:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
+			return fmt.Sprintf("invalid Tessl source %s"+separator+"use tessl:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 		}
-		return fmt.Sprintf("unsupported source scheme %s; use github:owner/repository, npm:scope/package, skills-sh:owner/repository#slug, tessl:workspace/package, or vendor:workspace/package", cli.DiagnosticToken(scheme))
+		return fmt.Sprintf("unsupported source scheme %s"+separator+"use github:owner/repository, npm:scope/package, skills-sh:owner/repository#slug, tessl:workspace/package, or vendor:workspace/package", cli.DiagnosticToken(scheme))
 	}
-	return fmt.Sprintf("invalid source %s; use github:owner/repository or vendor:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
+	return fmt.Sprintf("invalid source %s"+separator+"use github:owner/repository or vendor:workspace/package with lowercase canonical names", cli.DiagnosticToken(err.Source))
 }
 
 // SourceScheme validates a dependency source and reports its scheme without
@@ -222,7 +227,8 @@ type RemoteError struct {
 	Err        error
 }
 
-func (err *RemoteError) Error() string { return err.Err.Error() }
+func (err *RemoteError) TextMessage() string { return diagnostic.AdviceText(err.Err) }
+func (err *RemoteError) Error() string       { return err.Err.Error() }
 
 func (err *RemoteError) Unwrap() error { return err.Err }
 
@@ -665,28 +671,38 @@ func (client *GitHubClient) responseError(response *http.Response, repository Re
 		message = response.Status
 	}
 	message = cli.DiagnosticToken(message)
+	var advice string
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		message = fmt.Sprintf("GitHub access denied: %s; run 'gh auth login' or configure Git HTTPS credentials and retry", message)
+		message = fmt.Sprintf("GitHub access denied: %s", message)
+		advice = "run 'gh auth login' or configure Git HTTPS credentials and retry"
 	case http.StatusNotFound:
 		target := "requested GitHub resource"
 		if repository.Owner != "" {
 			target = cli.DiagnosticToken(repository.String())
 		}
-		message = fmt.Sprintf("%s was not found or is inaccessible; verify the source or run 'gh auth login' for private repositories", target)
+		message = fmt.Sprintf("%s was not found or is inaccessible", target)
+		advice = "verify the source or run 'gh auth login' for private repositories"
 	default:
 		switch {
 		case response.StatusCode >= http.StatusInternalServerError:
-			message = fmt.Sprintf("GitHub API returned %s: %s; retry the request", cli.DiagnosticToken(response.Status), message)
+			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
+			advice = "retry the request"
 		case response.StatusCode >= http.StatusBadRequest:
-			message = fmt.Sprintf("GitHub API returned %s: %s; the request will not succeed unchanged", cli.DiagnosticToken(response.Status), message)
+			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
+			advice = "the request will not succeed unchanged"
 		default:
 			message = fmt.Sprintf("GitHub API returned %s: %s", cli.DiagnosticToken(response.Status), message)
 		}
 	}
+	text := ""
+	if advice != "" {
+		text = message + "\n" + advice
+		message += "; " + advice
+	}
 	return &RemoteError{
 		StatusCode: response.StatusCode,
-		Err:        &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)},
+		Err:        &GitHubAPIError{text: text, StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, payload.Message)},
 	}
 }
 

@@ -226,10 +226,13 @@ func dependencyError(err error) error {
 	// the argument at its own boundary. Guidance and the install local-directory
 	// hint are appended by the runner.
 	var invalid *invalidSourceError
+	if errors.As(err, &invalid) && err == invalid {
+		return &cli.Error{TextMessage: invalid.message("\n"), ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
+	}
 	if errors.As(err, &invalid) {
 		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", Message: message, Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", TextMessage: diagnostic.AdviceText(err), Message: message, Cause: err}
 }
 
 // StateTransactionCLIError preserves typed refusals shared by setup and

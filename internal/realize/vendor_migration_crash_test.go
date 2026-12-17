@@ -282,7 +282,7 @@ func TestCommittedVendorCleanupCLI(t *testing.T) {
 				t.Fatalf("missing %s in %q", code, message)
 			}
 			for _, part := range want {
-				if !strings.Contains(strings.ReplaceAll(message, "\n  ", " "), part) {
+				if !strings.Contains(message, part) {
 					t.Fatalf("missing %q in %q", part, message)
 				}
 			}

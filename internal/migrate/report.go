@@ -99,6 +99,7 @@ type Blocker struct {
 	// DisplayDetail is composed diagnostic text with its untrusted operands
 	// already bounded and quoted by the producer. Detail remains raw evidence.
 	DisplayDetail string `json:"-"`
+	DisplayRemedy string `json:"-"`
 }
 
 // MigrationReportSchemaVersion is the version of the coexistence and
@@ -303,7 +304,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		for _, pkg := range report.Packages {
 			fmt.Fprintf(&builder, "  %s (%s, %s)\n", DiagnosticToken(pkg.TesslIdentity), DiagnosticToken(pkg.Version), DiagnosticToken(pkg.Manifest))
 			if pkg.Reason != "" {
-				fmt.Fprintf(&builder, "    manual migration: %s\n    remedy: %s\n", pkg.Reason, diagnostic.Escape(pkg.Remedy))
+				fmt.Fprintf(&builder, "    manual migration: %s\n    remedy: %s\n", pkg.Reason, manualRemedy(pkg.Reason, pkg.Remedy))
 			}
 			for _, artifact := range pkg.Artifacts {
 				fmt.Fprintf(&builder, "    %s %s  %s\n", artifact.Kind, DiagnosticToken(artifact.ID), artifact.Classification)
@@ -389,9 +390,13 @@ func FormatCoexistenceText(report MigrationReport) string {
 				detail = DiagnosticToken(blocker.Detail)
 			}
 			if detail != "" {
-				fmt.Fprintf(&builder, "    detail: %s\n", diagnostic.Escape(detail))
+				fmt.Fprintf(&builder, "    detail: %s\n", detail)
 			}
-			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(blocker.Remedy))
+			remedy := blocker.DisplayRemedy
+			if remedy == "" {
+				remedy = manualRemedy(blocker.Code, blocker.Remedy)
+			}
+			fmt.Fprintf(&builder, "    remedy: %s\n", remedy)
 		}
 	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
@@ -621,7 +626,7 @@ func FormatText(report Report) string {
 		}
 		builder.WriteString(")\n")
 		if pkg.Reason != "" {
-			fmt.Fprintf(&builder, "  manual migration: %s\n  remedy: %s\n", pkg.Reason, pkg.Remedy)
+			fmt.Fprintf(&builder, "  manual migration: %s\n  remedy: %s\n", pkg.Reason, manualRemedy(pkg.Reason, pkg.Remedy))
 		}
 		groups := map[string][]ArtifactReport{}
 		for _, artifact := range pkg.Artifacts {
@@ -718,4 +723,11 @@ func appendUnique(records []PathRecord, record PathRecord) []PathRecord {
 		}
 	}
 	return append(records, record)
+}
+
+func manualRemedy(code, remedy string) string {
+	if code == ReasonRootSkill {
+		return rootSkillGuidance
+	}
+	return diagnostic.Escape(remedy)
 }

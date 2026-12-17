@@ -247,7 +247,7 @@ artifacts:
 			cause, fix, _ := strings.Cut(message, "; ")
 			fix, _, _ = strings.Cut(fix, "; ")
 			if _, ok := journeyEnvelope(t, baseline.stderr)["result"]; ok || baseline.stdout != "" ||
-				baselineText.stdout != "" || unwrapDiagnostic(baselineText.stderr) != "acr "+command+": "+cause+"\n"+fix+"\n"+report {
+				baselineText.stdout != "" || baselineText.stderr != "acr "+command+": "+cause+"\n"+fix+"\n"+report {
 				t.Fatalf("unexpected output for an ordinary cache miss: JSON=%q text=%q", baseline.stderr, baselineText.stderr)
 			}
 

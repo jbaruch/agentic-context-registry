@@ -109,7 +109,7 @@ func TestBuiltExclusionUnpreparedRemovalGuidance(t *testing.T) {
 				"Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup",
 				"Retry the interrupted mutating command only in the verified owning project",
 			} {
-				if !strings.Contains(unwrapDiagnostic(message), fragment) {
+				if !strings.Contains(message, fragment) {
 					t.Fatalf("diagnostic omitted %q: %s", fragment, result.stderr)
 				}
 			}
@@ -208,10 +208,10 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			t.Fatalf("wrong JSON refusal: %s", refusal.stderr)
 		}
 		if refusal.stdout != "" || !strings.Contains(refusal.stderr, cli.CodeLocalSourceUnauthorized) ||
-			!strings.Contains(unwrapDiagnostic(refusal.stderr), "preserve the owning worktree, journal and fence") ||
-			!strings.Contains(unwrapDiagnostic(refusal.stderr), "original Git registration and matching authorization") ||
-			!strings.Contains(unwrapDiagnostic(refusal.stderr), "leave the records intact and escalate") ||
-			strings.Count(unwrapDiagnostic(refusal.stderr), "retry 'acr prepare-exclusion'") != 1 ||
+			!strings.Contains(refusal.stderr, "preserve the owning worktree, journal and fence") ||
+			!strings.Contains(refusal.stderr, "original Git registration and matching authorization") ||
+			!strings.Contains(refusal.stderr, "leave the records intact and escalate") ||
+			strings.Count(refusal.stderr, "retry 'acr prepare-exclusion'") != 1 ||
 			strings.Contains(refusal.stderr, "acr install") || strings.Contains(refusal.stderr, "acr uninstall") ||
 			strings.Contains(refusal.stderr, "retry the command") ||
 			strings.Contains(refusal.stderr, "You can now remove it with Git") {

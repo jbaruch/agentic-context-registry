@@ -64,6 +64,10 @@ type GraphError struct {
 }
 
 func (err *GraphError) Error() string {
+	return err.message("; ")
+}
+func (err *GraphError) TextMessage() string { return err.message("\n") }
+func (err *GraphError) message(separator string) string {
 	parts := make([]string, 0, len(err.Diagnostics))
 	for _, diagnostic := range err.Diagnostics {
 		location := diagnostic.Path
@@ -72,7 +76,7 @@ func (err *GraphError) Error() string {
 		}
 		parts = append(parts, fmt.Sprintf("%s: %s: %s", diagnostic.Code, location, diagnostic.Message))
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, separator)
 }
 
 type projectFile struct {

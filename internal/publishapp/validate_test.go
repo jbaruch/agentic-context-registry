@@ -44,7 +44,7 @@ func TestValidateListsEveryInvalidDeclaration(t *testing.T) {
 		}
 		var stdout, stderr bytes.Buffer
 		exit := cli.New(&stdout, &stderr, newApplication(nil, nil), cli.Build{Version: "test"}).Run(context.Background(), args)
-		if exit != cli.ExitOperational || stdout.Len() != 0 || strings.ReplaceAll(stderr.String(), "\n  ", " ") != expected {
+		if exit != cli.ExitOperational || stdout.Len() != 0 || stderr.String() != expected {
 			t.Fatalf("validate output differs: exit=%d stdout=%q stderr=%q", exit, &stdout, &stderr)
 		}
 	}

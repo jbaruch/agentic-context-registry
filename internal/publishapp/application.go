@@ -70,7 +70,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 func publicationError(err error) error {
 	var refusal *publish.Error
 	if errors.As(err, &refusal) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Message: refusal.Message, Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Message: refusal.Message, TextMessage: refusal.TextMessage, Cause: err}
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {

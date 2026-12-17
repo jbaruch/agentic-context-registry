@@ -343,7 +343,7 @@ func TestGrokRulesInAHostGrokLoads(t *testing.T) {
 			before := hashProjectTree(t, projectRoot)
 			for _, command := range []string{"realize", "check"} {
 				stdout, stderr, exitCode := runCLI(t, application, command, "--project", projectRoot)
-				if exitCode == cli.ExitSuccess || !strings.Contains(unwrapDiagnostic(stderr), test.refuse) || !strings.Contains(unwrapDiagnostic(stderr), "run acr realize --dry-run") {
+				if exitCode == cli.ExitSuccess || !strings.Contains(stderr, test.refuse) || !strings.Contains(stderr, "run acr realize --dry-run") {
 					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, exitCode, stdout, stderr)
 				}
 			}
@@ -364,7 +364,7 @@ func TestGrokSubsetTransitionsKeepOneCopy(t *testing.T) {
 		before := hashProjectTree(t, projectRoot)
 		for _, agent := range []string{"claude-code", "codex", "cursor"} {
 			stdout, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot, "--agent", agent)
-			if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(unwrapDiagnostic(stderr), agent+" would add a second copy") || !strings.Contains(stderr, "add --agent grok") {
+			if exitCode != cli.ExitUsage || stdout != "" || !strings.Contains(stderr, agent+" would add a second copy") || !strings.Contains(stderr, "add --agent grok") {
 				t.Fatalf("--agent %s exit = %d, stdout = %q, stderr = %q", agent, exitCode, stdout, stderr)
 			}
 		}

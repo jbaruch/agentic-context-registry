@@ -722,7 +722,7 @@ func TestFinalizeScanErrorPreventsApply(t *testing.T) {
 					}
 					if format == "text" {
 						message, report, _ := strings.Cut(stderr, "\nTessl finalization ")
-						message = unwrapDiagnostic(message)
+
 						if !strings.Contains(message, diagnostic) ||
 							!strings.HasPrefix(report, "refused. Stale-reference scan did not complete. No finalization edits were applied.\n") ||
 							!strings.Contains(report, blockerCode) || !strings.Contains(report, "remedy: "+remedy) ||
@@ -1216,7 +1216,7 @@ exec "$ACR_TEST_FINALIZE_GIT" "$@"
 				} else {
 					var report string
 					message, report, _ = strings.Cut(stderr, "\nTessl finalization ")
-					message = unwrapDiagnostic(message)
+
 					if !strings.HasPrefix(message, "acr migrate: ") ||
 						!strings.Contains(report, "\n    remedy: "+test.remedy+"\n") {
 						t.Fatalf("wrong finalization conflict guidance: %s", stderr)
@@ -1744,7 +1744,7 @@ func TestFinalizeSummarizesUntrackedVendorFiles(t *testing.T) {
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"result\":%s,\"error\":{\"code\":\"finalization_blocked\",\"message\":%q,\"remedy\":%q}}\n", strings.TrimSuffix(encoded.String(), "\n"), message, remedy)
 					}
 					stdout, stderr, exit := runCLI(t, app, invocation...)
-					if exit != cli.ExitConflict || stdout != "" || unwrapDiagnostic(stderr) != unwrapDiagnostic(want) {
+					if exit != cli.ExitConflict || stdout != "" || stderr != want {
 						t.Fatalf("finalization output differs: exit=%d stdout bytes=%d stderr bytes=%d want bytes=%d; prefix=%.200q", exit, len(stdout), len(stderr), len(want), stderr)
 					}
 				}
@@ -1948,7 +1948,7 @@ func TestVendorProducerRecoveryOutput(t *testing.T) {
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q,\"remedy\":%q}}\n", test.code, message, remedy)
 					}
 					stdout, stderr, exit := runCLI(t, &Application{service: newService(vendorPanicRemote{})}, args...)
-					if exit != cli.ExitOperational || stdout != "" || unwrapDiagnostic(stderr) != unwrapDiagnostic(want) {
+					if exit != cli.ExitOperational || stdout != "" || stderr != want {
 						t.Fatalf("exit=%d stdout=%q\nstderr=%q\nwant=%q", exit, stdout, stderr, want)
 					}
 					if strings.Contains(remedy, ".tessl/") {

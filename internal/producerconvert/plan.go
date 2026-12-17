@@ -118,7 +118,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	if _, err := root.Lstat(transactionPath); err == nil {
-		return plan, refuse("transaction_conflict", transactionPath, "another migration or interrupted transaction exists; inspect its backups before retrying")
+		return plan, refuse("transaction_conflict", transactionPath, "another migration or interrupted transaction exists", "inspect its backups before retrying")
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return plan, err
 	}
@@ -909,13 +909,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 }
 
 func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (Plan, error) {
-	const invalidReceipt = "invalid receipt; restore the original receipt or source checkout"
+	invalidReceipt := refuse("receipt_conflict", ReceiptPath, "invalid receipt", "restore the original receipt or source checkout")
 	var header struct {
 		SchemaVersion *int           `json:"schemaVersion"`
 		InputDigest   jsontext.Value `json:"conversionInputSha256"`
 	}
 	if err := jsonv2.Unmarshal(state.Content, &header); err != nil || header.SchemaVersion == nil {
-		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
+		return plan, invalidReceipt
 	}
 	version := *header.SchemaVersion
 	// Released deterministic schema-2 receipts included zero-valued agent
@@ -944,11 +944,11 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 		return plan, refuse("receipt_conflict", ReceiptPath, fmt.Sprintf("receipt schema version %d is not supported; current schema version is %d. Restore the original receipt or source checkout.", version, currentReceiptVersion))
 	}
 	if err := jsonv2.Unmarshal(state.Content, target, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
+		return plan, invalidReceipt
 	}
 	// Only omission means unbound. A present null or empty digest is invalid.
 	if version == currentReceiptVersion && len(header.InputDigest) != 0 && current.InputDigest == "" {
-		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
+		return plan, invalidReceipt
 	}
 	if legacy.Options.Agent != "" || legacy.Options.AcceptAgentWidening || len(legacy.AgentRuns) != 0 || len(legacy.PolicyChanges) != 0 {
 		return plan, refuse("receipt_conflict", ReceiptPath, "receipt came from the removed agent path; restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion")
@@ -1088,7 +1088,7 @@ func (p *Plan) blocked() error {
 			files++
 		}
 	}
-	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion; see each file's next action", files))
+	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion", files), "see each file's next action")
 }
 func (p *Plan) change(name string, data []byte, mode uint32) {
 	p.recordChange(name, data, mode, false)

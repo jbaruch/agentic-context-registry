@@ -899,7 +899,7 @@ func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {
 		if !strings.Contains(run.stderr, test.diagnostic) {
 			t.Fatalf("missing or incomplete package for %s%s was not diagnosed: %s", source, test.suffix, run.stderr)
 		}
-		if test.suffix == "#incomplete" && !strings.Contains(unwrapDiagnostic(run.stderr), `validate downloaded "github:example/team-plugins#incomplete" package:`) {
+		if test.suffix == "#incomplete" && !strings.Contains(run.stderr, `validate downloaded "github:example/team-plugins#incomplete" package:`) {
 			t.Fatalf("validation diagnostic did not name the selected plugin: %s", run.stderr)
 		}
 		project.assertUnchanged(before, "missing or incomplete package at the exact package root")
@@ -941,7 +941,7 @@ func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {
 		if failure["code"] != "dependency_operation_failed" || !strings.Contains(message, want) {
 			t.Fatalf("JSON error = %v, want dependency_operation_failed with %q", failure, want)
 		}
-		if unwrapDiagnostic(plain.stderr) != humanDiagnostic("install", message) {
+		if plain.stderr != humanDiagnostic("install", message) {
 			t.Fatalf("text diagnostic %q differs from JSON message %q", plain.stderr, message)
 		}
 	}

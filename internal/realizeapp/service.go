@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"reflect"
 	"runtime"
@@ -91,6 +92,12 @@ func (*ConcurrentStateChangeError) Error() string {
 }
 
 // Error keeps the diagnostic the realization path has always emitted.
+func (err *MaterializationError) TextMessage() string {
+	if text := diagnostic.AdviceText(err.Err); text != "" {
+		return fmt.Sprintf("materialize %s: %s", err.Source, text)
+	}
+	return ""
+}
 func (err *MaterializationError) Error() string {
 	return fmt.Sprintf("materialize %s: %v", err.Source, err.Err)
 }
@@ -1104,7 +1111,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	return nil
 }
 
-var errNoAgentsSelected = fmt.Errorf("no agent adapters selected; set agents in %s or pass --agent", dependency.ProjectFilename)
+var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
 func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)

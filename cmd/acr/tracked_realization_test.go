@@ -315,7 +315,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 			message, _ = failure["message"].(string)
 		}
 		for _, fragment := range []string{owner, gitExcludePath, "'acr realize' without --track", "with tracking disabled"} {
-			if !strings.Contains(unwrapDiagnostic(message), fragment) {
+			if !strings.Contains(message, fragment) {
 				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
 			}
 		}
@@ -445,7 +445,7 @@ func TestInitRefusesPendingStateRecovery(t *testing.T) {
 						message, _ = failure["message"].(string)
 					}
 					for _, fragment := range []string{test.target, project.root, "'acr realize' without --track"} {
-						if !strings.Contains(unwrapDiagnostic(message), fragment) {
+						if !strings.Contains(message, fragment) {
 							t.Fatalf("init recovery guidance omitted %q: %s", fragment, message)
 						}
 					}
@@ -546,7 +546,7 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 				{[]string{"check"}, cli.CodePendingTransaction, "mutating ACR command in the verified owning project"},
 			} {
 				refusal := project.runBinary(binary, cli.ExitOperational, append(test.args, outputFlags...)...)
-				if refusal.stdout != "" || !strings.Contains(unwrapDiagnostic(refusal.stderr), test.want) || strings.Contains(refusal.stderr, "Rolled back the interrupted transaction.") {
+				if refusal.stdout != "" || !strings.Contains(refusal.stderr, test.want) || strings.Contains(refusal.stderr, "Rolled back the interrupted transaction.") {
 					t.Fatalf("wrong read-only refusal for %v: %s", test.args, refusal.output())
 				}
 				if format == "json" && (journeyError(t, refusal.stderr)["code"] != test.code || journeyEnvelope(t, refusal.stderr)["result"] != nil) {
@@ -568,7 +568,7 @@ func TestFirstInstallRecoveryAndRetry(t *testing.T) {
 			} else if !strings.Contains(recovered.stderr, "Rolled back the interrupted transaction.") {
 				t.Fatalf("recovery did not report the completed rollback: %s", recovered.stderr)
 			}
-			if !strings.Contains(unwrapDiagnostic(recovered.stderr), "Retry your original setup command") || strings.Contains(recovered.stderr, "--agent") {
+			if !strings.Contains(recovered.stderr, "Retry your original setup command") || strings.Contains(recovered.stderr, "--agent") {
 				t.Fatalf("recovery did not direct the user back to setup: %s", recovered.stderr)
 			}
 			project.assertUnchanged(wantRecovered, "rollback without realization")

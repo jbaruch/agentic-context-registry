@@ -554,7 +554,7 @@ func TestCLINPMPortablePackageLayout(t *testing.T) {
 			for _, parent := range []string{"skills/advocate/References/", "skills/advocate/references"} {
 				seed("1.1.0", parent)
 				result := project.run(1, "update", journeyNPMSource)
-				if !strings.Contains(unwrapDiagnostic(result.stderr), "under canonical normalization and Unicode full case folding") {
+				if !strings.Contains(result.stderr, "under canonical normalization and Unicode full case folding") {
 					t.Fatalf("update with parent %q: %s", parent, result.stderr)
 				}
 				project.assertUnchanged(settled, "refused update with parent "+parent)
@@ -580,7 +580,7 @@ func TestCLINPMVerificationFailuresPreserveProject(t *testing.T) {
 	spec := journeyNPMSource + "@" + version
 	fail := func(want string, args ...string) {
 		t.Helper()
-		if result := project.run(1, args...); !strings.Contains(unwrapDiagnostic(result.stderr), want) {
+		if result := project.run(1, args...); !strings.Contains(result.stderr, want) {
 			t.Fatalf("%v failure = %s, want %q", args, result.stderr, want)
 		}
 	}

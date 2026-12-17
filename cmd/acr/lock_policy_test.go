@@ -209,7 +209,7 @@ func TestFailedFirstInstallRendersLockPolicyFailure(t *testing.T) {
 				message, _ = diagnostic["message"].(string)
 			}
 			for _, want := range []string{"no such file or directory", "lockfile ignore rule", "acr init"} {
-				if !strings.Contains(unwrapDiagnostic(message), want) {
+				if !strings.Contains(message, want) {
 					t.Errorf("diagnostic lacks %q: %s", want, message)
 				}
 			}

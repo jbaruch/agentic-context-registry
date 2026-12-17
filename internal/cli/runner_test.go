@@ -805,7 +805,7 @@ func TestRunnerProjectAccessBeforeDispatch(t *testing.T) {
 			}
 		})
 	}
-	missing := filepath.Join(t.TempDir(), "missing")
+	missing := filepath.Join(t.TempDir(), "missing; project")
 	for _, args := range [][]string{
 		{"list", "--project", missing},
 		{"list", "--project", missing, "--help"},
@@ -818,6 +818,9 @@ func TestRunnerProjectAccessBeforeDispatch(t *testing.T) {
 			want = ExitSuccess
 		} else if args[len(args)-1] == "--unknown" {
 			want = ExitUsage
+		}
+		if want == ExitOperational && !strings.Contains(stderr.String(), missing) {
+			t.Fatalf("path changed: %q", stderr.String())
 		}
 		if exit != want {
 			t.Fatalf("args=%v exit=%d want=%d stderr=%q", args, exit, want, stderr.String())
@@ -912,58 +915,22 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 	}
 }
 
-func TestRunnerFormatsHumanErrorAndPreservesJSON(t *testing.T) {
-	t.Parallel()
-
-	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-		return Result{}, &Error{
-			ExitCode: ExitOperational,
-			Code:     "realization_failed",
-			Message:  "no agent adapters selected; set agents in agents.yaml or pass --agent",
-		}
-	})
+func TestProjectAccessDiagnostic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing; project")
+	_, cause := os.OpenRoot(path + string(os.PathSeparator) + ".")
+	const fix = "restore directory access or verify --project"
+	legacy := fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", path, fix, cause)
 	for _, tc := range []struct {
-		name string
 		args []string
 		want string
 	}{
-		{
-			name: "human",
-			args: []string{"check"},
-			want: "acr check: no agent adapters selected\n" +
-				"set agents in agents.yaml or pass --agent\n" +
-				"retry the command.\n" +
-				"Report persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n",
-		},
-		{
-			name: "JSON",
-			args: []string{"check", "--json"},
-			want: `{"ok":false,"command":"check","error":{"code":"realization_failed","message":"no agent adapters selected; set agents in agents.yaml or pass --agent; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"}}` + "\n",
-		},
+		{[]string{"check", "--project", path}, fmt.Sprintf("acr check: validate project directory: %v\n%s\nretry the command.\nReport persistent failures at %s\n", cause, fix, issueURL)},
+		{[]string{"check", "--project", path, "--json"}, fmt.Sprintf("{\"ok\":false,\"command\":\"check\",\"error\":{\"code\":\"project_access_failed\",\"message\":%q}}\n", legacy)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			exit := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), tc.args)
-			if exit != ExitOperational || stdout.Len() != 0 || stderr.String() != tc.want {
-				t.Fatalf("exit = %d, stdout = %q, stderr = %q, want stderr %q", exit, stdout.String(), stderr.String(), tc.want)
-			}
-		})
-	}
-}
-
-func TestRunnerFormatsStatusAndKeepsQuotedSemicolons(t *testing.T) {
-	t.Parallel()
-
-	app := ApplicationFunc(func(context.Context, Invocation) (Result, error) {
-		return Result{
-			Message: `Would write "path; with spaces"; rerun without --dry-run.`,
-			Notices: []Notice{{Code: "marker_conflict", Message: "conflict in 'path; with spaces'; inspect the markers"}},
-		}, nil
-	})
-	var stdout, stderr bytes.Buffer
-	exit := New(&stdout, &stderr, app, Build{Version: "test"}).Run(context.Background(), []string{"init"})
-	if exit != ExitSuccess || stdout.String() != "Would write \"path; with spaces\"\nrerun without --dry-run.\n" ||
-		stderr.String() != "marker_conflict: conflict in 'path; with spaces'\ninspect the markers\n" {
-		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+		var stdout, stderr bytes.Buffer
+		exit := New(&stdout, &stderr, rejectingApplication(t), Build{}).Run(t.Context(), tc.args)
+		if exit != ExitOperational || stdout.Len() != 0 || stderr.String() != tc.want {
+			t.Fatalf("exit=%d stdout=%q stderr=%q want=%q", exit, stdout.String(), stderr.String(), tc.want)
+		}
 	}
 }

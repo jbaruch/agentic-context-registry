@@ -144,7 +144,7 @@ func declaredTesslVersions(snapshot adapter.Snapshot) (map[string]string, error)
 	}
 	var document tesslDocument
 	if err := json.Unmarshal(content, &document); err != nil {
-		return nil, fmt.Errorf("decode %s: %w; repair or restore tessl.json as valid JSON, then rerun migration", tesslJSONPath, diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("decode %s: %w", tesslJSONPath, diagnostic.OpaqueError(err)), "repair or restore tessl.json as valid JSON, then rerun migration")
 	}
 	versions := make(map[string]string, len(document.Dependencies))
 	for identity, declared := range document.Dependencies {
@@ -162,14 +162,14 @@ func discoverIdentities(snapshot adapter.DirectorySnapshot) ([]string, error) {
 	if present {
 		var document tesslDocument
 		if err := json.Unmarshal(content, &document); err != nil {
-			return nil, fmt.Errorf("decode %s: %w; repair or restore tessl.json as valid JSON, then rerun migration", tesslJSONPath, diagnostic.OpaqueError(err))
+			return nil, diagnostic.WithAdvice(fmt.Errorf("decode %s: %w", tesslJSONPath, diagnostic.OpaqueError(err)), "repair or restore tessl.json as valid JSON, then rerun migration")
 		}
 		for identity := range document.Dependencies {
 			if identity == "" {
 				continue
 			}
 			if !validTesslIdentity(identity) {
-				return nil, fmt.Errorf("%s dependency %s is not a workspace/package identity; correct the dependency identity in tessl.json to workspace/package, then rerun migration", tesslJSONPath, DiagnosticToken(identity))
+				return nil, diagnostic.WithAdvice(fmt.Errorf("%s dependency %s is not a workspace/package identity", tesslJSONPath, DiagnosticToken(identity)), "correct the dependency identity in tessl.json to workspace/package, then rerun migration")
 			}
 			seen[identity] = struct{}{}
 		}
@@ -232,7 +232,7 @@ func loadInstall(snapshot adapter.DirectorySnapshot, identity string) (PackageIn
 	var plugin pluginDocument
 	if hasPlugin {
 		if err := json.Unmarshal(pluginContent, &plugin); err != nil {
-			return PackageInstall{}, false, fmt.Errorf("decode %s for %s: %w; %s", DiagnosticToken(pluginPath), DiagnosticToken(identity), diagnostic.OpaqueError(err), SourcePackageRepairRemedy)
+			return PackageInstall{}, false, diagnostic.WithAdvice(fmt.Errorf("decode %s for %s: %w", DiagnosticToken(pluginPath), DiagnosticToken(identity), diagnostic.OpaqueError(err)), SourcePackageRepairRemedy)
 		}
 		install.ManifestKind = pluginManifest
 		if plugin.Name != "" {
@@ -246,7 +246,7 @@ func loadInstall(snapshot adapter.DirectorySnapshot, identity string) (PackageIn
 	var tile tileDocument
 	if hasTile {
 		if err := json.Unmarshal(tileContent, &tile); err != nil {
-			return PackageInstall{}, false, fmt.Errorf("decode %s for %s: %w; %s", DiagnosticToken(tilePath), DiagnosticToken(identity), diagnostic.OpaqueError(err), SourcePackageRepairRemedy)
+			return PackageInstall{}, false, diagnostic.WithAdvice(fmt.Errorf("decode %s for %s: %w", DiagnosticToken(tilePath), DiagnosticToken(identity), diagnostic.OpaqueError(err)), SourcePackageRepairRemedy)
 		}
 		if !hasPlugin {
 			if tile.Name != "" {

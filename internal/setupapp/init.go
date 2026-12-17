@@ -317,7 +317,7 @@ func agentFlags(agents []string) string {
 // file stays silent. The stored selection is read after the command ran, so a
 // read that fails here is a concurrent edit; the advisory is dropped instead
 // of failing a command that already did its work.
-func (application *Application) unselectedNotices(projectDirectory string) []cli.Notice {
+func (application *Application) unselectedNotices(projectDirectory string, output cli.OutputFormat) []cli.Notice {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -347,6 +347,23 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 			missing = append(missing, agent)
 		}
 	}
+	proposed := setup.Union(stored.Agents, missing)
+	if output != cli.OutputJSON {
+		lines := []string{"Unselected in agents.yaml: " + strings.Join(omitted, ", ")}
+		if len(missing) != 0 {
+			if remaining := layout.Conflicts(proposed); len(remaining) != 0 {
+				for _, conflict := range remaining {
+					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
+				}
+			} else {
+				lines = append(lines, "In the project directory, run:", "acr init "+agentFlags(proposed), "acr realize")
+			}
+		}
+		for _, entry := range withheld {
+			lines = append(lines, entry.Agent+": "+explain(entry.Conflict).label+".")
+		}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
+	}
 	held := map[string][]string{}
 	var reasons []string
 	for _, entry := range withheld {
@@ -361,7 +378,6 @@ func (application *Application) unselectedNotices(projectDirectory string) []cli
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	proposed := setup.Union(stored.Agents, missing)
 	if remaining := layout.Conflicts(proposed); len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
@@ -525,7 +541,7 @@ func initMessage(result setup.Result, dryRun bool) string {
 func instructionMigrationMessage(result setup.Result, dryRun bool) string {
 	action := "Copied project instructions into AGENTS.source.md."
 	if dryRun {
-		action = "Would copy project instructions into AGENTS.source.md. Rerun without --dry-run before following these steps."
+		action = "Would copy project instructions into AGENTS.source.md.\nRerun without --dry-run before following these steps."
 	}
 	hosts := strings.Join(result.InstructionHosts, " ")
 	stage := "git add -- agents.yaml AGENTS.source.md .agents/.gitignore"
@@ -536,7 +552,7 @@ func instructionMigrationMessage(result setup.Result, dryRun bool) string {
 	}
 	return fmt.Sprintf("%s\nIn the project directory, review the source and hosts, then run:\n"+
 		"  git rm --cached -- %s\n  rm -f -- %s\n  acr install\n"+
-		"If a root ignore rule hides the files below, update it per docs/preservation.md#migrate-project-instructions-to-a-tracked-source and stage the edited ignore file.\n"+
+		"If a root ignore rule hides these files, update and stage the ignore file.\nSee docs/preservation.md#migrate-project-instructions-to-a-tracked-source.\n"+
 		"%s  %s\nReview the staged changes, then run:\n  git commit",
 		action, hosts, hosts, lock, stage)
 }

@@ -86,6 +86,7 @@ type Report struct {
 type Error struct {
 	Code       string
 	Path       string
+	TextReason string
 	Reason     string
 	InputField string
 }
@@ -96,7 +97,10 @@ func (e *Error) Error() string {
 	}
 	return fmt.Sprintf("%s: %s", e.Path, e.Reason)
 }
-func refuse(code, path, reason string) error { return &Error{Code: code, Path: path, Reason: reason} }
+func refuse(code, path, reason string, advice ...string) *Error {
+	lines := append([]string{reason}, advice...)
+	return &Error{Code: code, Path: path, Reason: strings.Join(lines, "; "), TextReason: strings.Join(lines, "\n")}
+}
 
 func FormatText(r Report) string {
 	var b strings.Builder

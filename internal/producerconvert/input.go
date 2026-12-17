@@ -130,8 +130,10 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 		if !fs.ValidPath(name) || name == "." || strings.Contains(name, `\`) || strings.ContainsFunc(name, unicode.IsControl) {
 			return nil, invalidInput("--conversion-input", position+".path", "use a normalized repository-relative POSIX path")
 		}
-		fail := func(field, message string) (map[string]reviewedFile, error) {
-			return nil, invalidInput(name, position+field, message)
+		fail := func(field, message string, advice ...string) (map[string]reviewedFile, error) {
+			failure := refuse("invalid_options", name, message, advice...)
+			failure.InputField = position + field
+			return nil, failure
 		}
 		state, exists := before[name]
 		if reason := editRestriction(name, selected, state, exists, retired); reason != "" {
@@ -148,7 +150,7 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 			return fail(".replace", "declare one nonempty replacement list per file")
 		}
 		if "sha256:"+edit.SHA256 != state.Digest {
-			return fail(".sha256", "source SHA-256 differs; review the current file and update the conversion input")
+			return fail(".sha256", "source SHA-256 differs", "review the current file and update the conversion input")
 		}
 		type replacement struct {
 			start, end int
@@ -159,18 +161,18 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 		for j, change := range edit.Replace {
 			field := fmt.Sprintf(".replace[%d]", j)
 			if change.After == nil || strings.ContainsRune(*change.After, 0) {
-				return fail(field+".after", "supply explicit text without NUL bytes; use an empty string to remove the match")
+				return fail(field+".after", "supply explicit text without NUL bytes", "use an empty string to remove the match")
 			}
 			start := bytes.Index(state.Content, []byte(change.Before))
 			switch {
 			case change.Before == "":
 				return fail(field+".before", "supply a nonempty exact excerpt from the original file")
 			case start < 0:
-				return fail(field+".before", "no match in the original file; copy an exact excerpt including whitespace")
+				return fail(field+".before", "no match in the original file", "copy an exact excerpt including whitespace")
 			case bytes.Contains(state.Content[start+1:], []byte(change.Before)):
-				return fail(field+".before", "multiple matches in the original file; widen before with unique surrounding text")
+				return fail(field+".before", "multiple matches in the original file", "widen before with unique surrounding text")
 			case change.Before == *change.After:
-				return fail(field+".before", "no-op replacement; change after or remove this replacement")
+				return fail(field+".before", "no-op replacement", "change after or remove this replacement")
 			}
 			ranges = append(ranges, replacement{start, start + len(change.Before), j, *change.After})
 		}
@@ -180,7 +182,7 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 		prev := 0
 		for _, change := range ranges {
 			if change.start < prev {
-				return fail(fmt.Sprintf(".replace[%d].before", change.index), "replacement ranges overlap in the original file; make them disjoint")
+				return fail(fmt.Sprintf(".replace[%d].before", change.index), "replacement ranges overlap in the original file", "make them disjoint")
 			}
 			next.Write(state.Content[prev:change.start])
 			start := next.Len()
@@ -197,7 +199,7 @@ func (input conversionInput) resolve(before tree, selected string, retired map[s
 			old, _, hadHeader := tesslplugin.SplitRuleFrontmatter(state.Content)
 			new, _, hasHeader := tesslplugin.SplitRuleFrontmatter(next.Bytes())
 			if hadHeader != hasHeader || !bytes.Equal(old, new) {
-				return fail(".replace", "Markdown frontmatter cannot be changed; restrict replacements to the body")
+				return fail(".replace", "Markdown frontmatter cannot be changed", "restrict replacements to the body")
 			}
 		}
 		output[name] = reviewedFile{next.Bytes(), origins}

@@ -58,7 +58,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
 	if (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) && (err == nil || reportsDrift(err)) {
-		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory)...)
+		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
 }
