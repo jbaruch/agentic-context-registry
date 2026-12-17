@@ -107,22 +107,23 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 	if err != nil {
 		return Result{}, err
 	}
-	defer func() { err = errors.Join(err, release()) }()
+	sourceCreated := false
+	defer func() {
+		err = errors.Join(err, release())
+		if err != nil && sourceCreated {
+			err = instructionSourceCreatedError(err)
+		}
+	}()
 	// Realization may have changed the stored state before we claimed it.
 	state, result, migration, err := plan(project)
 	if err != nil {
 		return Result{}, err
 	}
 	if len(migration.hosts) != 0 {
-		rollback, createErr := migration.create(project)
-		if createErr != nil {
-			return Result{}, createErr
+		if err := migration.create(project); err != nil {
+			return Result{}, err
 		}
-		defer func() {
-			if err != nil {
-				err = errors.Join(err, rollback())
-			}
-		}()
+		sourceCreated = true
 	}
 	if !result.Changed {
 		result.Changed = len(migration.hosts) != 0

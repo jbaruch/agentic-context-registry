@@ -94,6 +94,10 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
    the reason and points here. When the source already exists, init skips
    extraction silently.
 
+   If init fails after creating `AGENTS.source.md`, it leaves the file in place.
+   Review the source and either keep it to skip extraction on the next run or
+   delete it before rerunning to try extraction again.
+
    To migrate manually, copy the project-authored text into root
    `AGENTS.source.md` in the order agents should read it. Reconcile it with any
    existing source, omit ACR blocks and Claude's forwarding import, and review

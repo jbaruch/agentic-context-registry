@@ -109,45 +109,22 @@ func instructionMigrationError(err error) error {
 	return fmt.Errorf("cannot migrate project instructions: %w; consolidate manually per docs/preservation.md#migrate-project-instructions-to-a-tracked-source", err)
 }
 
-// create publishes the source exclusively and returns cleanup for a failed
-// setup state write. The setup claim covers both writes.
-func (migration instructionMigration) create(root *os.Root) (func() error, error) {
+func instructionSourceCreatedError(err error) error {
+	return fmt.Errorf("%w. %s was created. Review it and either keep it or delete it before rerunning. Keeping it skips migration", err, realize.ProjectInstructionsPath)
+}
+
+// create writes a new source exclusively and retains it after any later failure.
+func (migration instructionMigration) create(root *os.Root) error {
 	if err := realize.VerifyProjectRoot(root); err != nil {
-		return nil, err
+		return err
 	}
-	filename := realize.ProjectInstructionsPath
-	file, err := root.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	file, err := root.OpenFile(realize.ProjectInstructionsPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return nil, instructionMigrationError(err)
+		return instructionMigrationError(err)
 	}
-	created, statErr := file.Stat()
-	written := 0
-	rollback := func() error {
-		current, err := root.Lstat(filename)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if created == nil || !os.SameFile(created, current) || created.Mode() != current.Mode() {
-			return fmt.Errorf("%s changed during setup; review it before retrying", filename)
-		}
-		content, err := root.ReadFile(filename)
-		if err != nil {
-			return fmt.Errorf("verify %s before rollback: %w", filename, err)
-		}
-		if !bytes.Equal(content, migration.prose[:written]) {
-			return fmt.Errorf("%s changed during setup; review it before retrying", filename)
-		}
-		return root.Remove(filename)
+	_, writeErr := file.Write(migration.prose)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return instructionSourceCreatedError(instructionMigrationError(err))
 	}
-	var writeErr error
-	if statErr == nil {
-		written, writeErr = file.Write(migration.prose)
-	}
-	if err := errors.Join(statErr, writeErr, file.Close()); err != nil {
-		return nil, instructionMigrationError(errors.Join(err, rollback()))
-	}
-	return rollback, nil
+	return nil
 }

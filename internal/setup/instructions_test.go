@@ -1,58 +1,32 @@
 package setup
 
 import (
-	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-func TestInstructionSourceRollback(t *testing.T) {
-	const name = realize.ProjectInstructionsPath
-	for _, change := range []string{"unchanged", "content", "mode"} {
-		t.Run(change, func(t *testing.T) {
-			root, err := os.OpenRoot(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			migration := instructionMigration{prose: []byte("original")}
-			rollback, err := migration.create(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := migration.create(root); !errors.Is(err, os.ErrExist) {
-				t.Fatalf("exclusive create collision: %v", err)
-			}
-			want := "original"
-			switch change {
-			case "content":
-				want = "modified"
-				err = root.WriteFile(name, []byte(want), 0o644)
-			case "mode":
-				err = root.Chmod(name, 0o444)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = rollback()
-			if change == "unchanged" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("source after rollback: %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), name) {
-				t.Fatalf("expected retained source in rollback error, got %v", err)
-			}
-			if content, err := root.ReadFile(name); err != nil || string(content) != want {
-				t.Fatalf("source after rollback = %q, %v", content, err)
-			}
-		})
+func TestInitializeRetainsInstructionSourceAfterStateWriteFailure(t *testing.T) {
+	const prose = "# Project instructions\n"
+	root := projectWith(t, map[string]string{"AGENTS.md": prose})
+	for _, args := range [][]string{{"init", "-q"}, {"add", "--", "AGENTS.md"}} {
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	// An invalid selection fails state validation after migration has copied the source.
+	_, err := Initialize(t.Context(), root, Selection{Freshness: "invalid"}, false)
+	name := realize.ProjectInstructionsPath
+	if err == nil || !strings.Contains(err.Error(), "freshness has unsupported policy") ||
+		!strings.Contains(err.Error(), name+" was created") {
+		t.Errorf("Initialize() error = %v, want state failure and creation of %s", err, name)
+	}
+	if content, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(content) != prose {
+		t.Errorf("retained source = %q, %v, want %q", content, err, prose)
 	}
 }
