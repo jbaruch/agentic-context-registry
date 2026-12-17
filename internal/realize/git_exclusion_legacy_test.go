@@ -84,7 +84,7 @@ func testRegistrationChange(t *testing.T, replace bool) {
 			t.Fatal(err)
 		}
 		begin, end := ownedExcludeMarkers(layout.worktreeID, "")
-		before += string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+		before += string(begin) + "\n" + encodeWorktreeOwner(layout.worktreeID, "", layout.exclusionRepositoryID()) + "\n/generated.txt\n" + string(end) + "\n"
 	}
 	writeFile(t, dir, gitExcludePath, before)
 	original := transactionID
@@ -170,7 +170,7 @@ func TestLegacyRetirementDefersUnreadablePeerMetadata(t *testing.T) {
 					t.Fatalf("Git must still be able to verify the peer: %v", err)
 				}
 				begin, end := ownedExcludeMarkers(layout.worktreeID, "")
-				before += string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+				before += string(begin) + "\n" + encodeWorktreeOwner(layout.worktreeID, "", layout.exclusionRepositoryID()) + "\n/generated.txt\n" + string(end) + "\n"
 			}
 
 			writeFile(t, main, gitExcludePath, before)
@@ -247,11 +247,26 @@ func TestLegacyRetirementDropsStalePatterns(t *testing.T) {
 	if got := readFile(t, repo, gitExcludePath); !strings.Contains(got, "/obsolete.txt\n") {
 		t.Fatalf("legacy block retired before the primary worktree had an owned block: %q", got)
 	}
+	withOwner := readFile(t, repo, gitExcludePath)
+	_, peerBlock, _ := strings.Cut(withOwner, worktreeExcludeBegin)
+	owner := gcTestOwnerLine(t, peerBlock, "/generated.txt")
+	writeFile(t, repo, gitExcludePath, strings.Replace(withOwner, owner+"\n", "", 1))
 	plan := apply(repo)
+	if !strings.Contains(readFile(t, repo, gitExcludePath), "/obsolete.txt\n") || len(plan.TransactionNotes) == 0 {
+		t.Fatal("retired the legacy block using a peer block without its v2 owner")
+	}
+	plan = apply(peer)
 	if got := readFile(t, repo, gitExcludePath); strings.Contains(got, "/obsolete.txt\n") || strings.Count(got, "/generated.txt\n") != 2 {
 		t.Fatalf("expected only the two worktree blocks, got %q", got)
 	}
 	if len(plan.TransactionNotes) != 0 {
 		t.Fatalf("unexpected retirement notes: %v", plan.TransactionNotes)
+	}
+	// Git recognizes a negation after the initial UTF-8 BOM.
+	before := "\ufeff!/generated.txt\n" + legacyGenerated + readFile(t, repo, gitExcludePath)
+	writeFile(t, repo, gitExcludePath, before)
+	plan = apply(repo)
+	if readFile(t, repo, gitExcludePath) != before || len(plan.TransactionNotes) == 0 {
+		t.Fatal("retired the legacy block in an exclude file with a negation")
 	}
 }

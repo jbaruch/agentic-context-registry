@@ -382,10 +382,8 @@ func (state gitContext) rewriteExclude(content []byte, targets []string, separat
 		var builder strings.Builder
 		builder.Write(begin)
 		builder.WriteByte('\n')
-		if state.layout.linked {
-			builder.WriteString(encodeWorktreeOwner(state.layout.worktreeID, state.layout.prefix, state.layout.exclusionRepositoryID()))
-			builder.WriteByte('\n')
-		}
+		builder.WriteString(encodeWorktreeOwner(state.layout.worktreeID, state.layout.prefix, state.layout.exclusionRepositoryID()))
+		builder.WriteByte('\n')
 		for _, target := range targets {
 			builder.WriteString(gitExcludePattern(state.layout.prefix + target))
 			builder.WriteByte('\n')
@@ -429,7 +427,7 @@ func (state gitContext) legacyExcludeMarkers() ([]byte, []byte) {
 func (state gitContext) retainedExclusionNote(begin, end string) TransactionNote {
 	filename := filepath.Join(state.layout.info.Path, gitExcludeName)
 	return TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
-		Message: fmt.Sprintf("ACR kept a legacy Git exclusion block. To remove it manually, recover any pending journals, then with no ACR command running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
+		Message: fmt.Sprintf("Recover pending journals in their owning projects.\nRun 'acr realize' in every registered worktree and nested project that may own this block.\nOnly if no registered owner remains and no ACR command is running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
 }
 
 func ownedExcludeMarkers(worktreeID, prefix string) ([]byte, []byte) {

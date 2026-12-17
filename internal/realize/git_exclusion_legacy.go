@@ -21,7 +21,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 	}
 	// Git strips a UTF-8 BOM only at the start of an exclude file.
 	// Exposing one by removing the first block can change a user rule.
-	if start == 0 && bytes.HasPrefix(content[end:], []byte("\xef\xbb\xbf")) {
+	if hasExcludeNegation(content) || !state.layout.localExclusionDirectory() || start == 0 && bytes.HasPrefix(content[end:], []byte("\xef\xbb\xbf")) {
 		return content, separator, false, nil
 	}
 	legacy := exclusionBlockPatterns(content[start:end])
@@ -32,12 +32,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 			return content, separator, false, nil
 		}
 	}
-	begin, finish := ownedExcludeMarkers(state.layout.worktreeID, state.layout.prefix)
-	if own, _, err := gitExcludeBlock(content, begin, finish); err != nil || own < 0 {
-		return content, separator, false, nil
-	}
-
-	retirable, err := state.legacyRetirementReady(ctx, claim, content, start, legacy)
+	retirable, err := state.legacyRetirementReady(ctx, claim, content)
 	if !retirable || err != nil {
 		return content, separator, false, err
 	}
@@ -45,7 +40,7 @@ func (state gitContext) retireLegacyExclude(ctx context.Context, claim *gitExclu
 	return after, next, true, nil
 }
 
-func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExclusionClaim, content []byte, legacyStart int, patterns []string) (bool, error) {
+func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExclusionClaim, content []byte) (bool, error) {
 	const action = "list worktrees for legacy Git exclusion cleanup"
 	list, err := RunInspectionGit(ctx, state.layout.project.path, action, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -61,14 +56,6 @@ func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExc
 	var worktrees []worktreeRegistration
 	seen := make(map[string]bool)
 	linked := make(map[string]bool)
-	preservesOrder := false
-	// An owned copy must still win over any negation that preceded the legacy
-	// copy. Positive patterns alone can be moved without changing precedence.
-	lastNegation := bytes.LastIndex(content[:legacyStart], []byte("\n!"))
-	if bytes.HasPrefix(content[:legacyStart], []byte("!")) && lastNegation < 0 {
-		lastNegation = 0
-	}
-	patternOrder := make(map[string]bool)
 	for record := range strings.SplitSeq(string(list), "\x00\x00") {
 		if record == "" {
 			continue
@@ -97,11 +84,10 @@ func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExc
 		if err != nil || start < 0 {
 			return false, nil
 		}
-		preservesOrder = preservesOrder || start > lastNegation
-		if lastNegation >= 0 {
-			for _, pattern := range exclusionBlockPatterns(content[start:stop]) {
-				patternOrder[pattern] = patternOrder[pattern] || start > lastNegation
-			}
+		_, body, _ := bytes.Cut(content[start:stop], []byte("\n"))
+		owner := encodeWorktreeOwner(layout.worktreeID, state.layout.prefix, layout.exclusionRepositoryID())
+		if !bytes.HasPrefix(body, []byte(owner+"\n")) {
+			return false, nil
 		}
 		worktrees = append(worktrees, worktreeRegistration{worktree, layout})
 	}
@@ -119,15 +105,8 @@ func (state gitContext) legacyRetirementReady(ctx context.Context, claim *gitExc
 		}
 		return len(entries) == len(linked)
 	}
-	if !seen[state.layout.worktreeID] || !preservesOrder || !registrationsMatch() {
+	if !seen[state.layout.worktreeID] || !registrationsMatch() {
 		return false, nil
-	}
-	// A stale pattern can disappear. A surviving copy must still outweigh
-	// any negation that the legacy copy outweighed.
-	for _, pattern := range patterns {
-		if wins, copied := patternOrder[pattern]; copied && !wins {
-			return false, nil
-		}
 	}
 	for _, worktree := range worktrees {
 		if err := inspectWorktreeJournals(ctx, worktree.path, worktree.layout); err != nil {

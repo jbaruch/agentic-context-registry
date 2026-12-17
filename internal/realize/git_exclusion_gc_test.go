@@ -365,7 +365,7 @@ func gcTestDecodeOwner(t *testing.T, line string) []byte {
 }
 
 func TestCollectOwnerlessWorktreeExclusions(t *testing.T) {
-	for _, scenario := range []string{"removed worktree", "possible nested project"} {
+	for _, scenario := range []string{"removed worktree", "possible nested project", "user negation", "shared info"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo := t.TempDir()
 			initGit(t, repo)
@@ -382,12 +382,33 @@ func TestCollectOwnerlessWorktreeExclusions(t *testing.T) {
 			begin, end := ownedExcludeMarkers(layout.worktreeID, prefix)
 			const original = "keep-*.local\n"
 			before := original + string(begin) + "\n" + gitExcludePattern(prefix+"stale.md") + "\n" + string(end) + "\n"
+			caller := repo
+			switch scenario {
+			case "user negation":
+				primary, err := legacyWorktreeLayout(t.Context(), repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				open, close := ownedExcludeMarkers(primary.worktreeID, prefix)
+				pattern := gitExcludePattern(prefix + "stale.md")
+				before = string(open) + "\n" + pattern + "\n" + string(close) + "\n!" + pattern + "\n" + before
+			case "shared info":
+				caller = t.TempDir()
+				initGit(t, caller)
+				info := filepath.Join(caller, ".git", "info")
+				if err := os.Rename(info, info+"-original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(layout.info.Path, info); err != nil {
+					t.Fatal(err)
+				}
+			}
 			writeFile(t, repo, gitExcludePath, before)
-			if scenario == "removed worktree" {
+			if scenario == "removed worktree" || scenario == "user negation" {
 				gcTestGit(t, repo, "worktree", "remove", peer)
 			}
 
-			plan, err := NewEngine().Run(repo, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
+			plan, err := NewEngine().Run(caller, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -399,13 +420,13 @@ func TestCollectOwnerlessWorktreeExclusions(t *testing.T) {
 				return
 			}
 			if after != before {
-				t.Fatalf("changed the block that a nested project could own: %q", after)
+				t.Fatalf("changed a block that must be retained: %q", after)
 			}
 			exclude := filepath.Join(layout.info.Path, gitExcludeName)
 			for _, note := range plan.TransactionNotes {
 				if note.Code == "ambiguous_legacy_git_exclusion" && strings.Contains(note.Message, exclude) &&
 					strings.Contains(note.Message, string(begin)) && strings.Contains(note.Message, string(end)) &&
-					strings.Contains(note.Message, "delete") {
+					strings.Contains(note.Message, "every registered worktree and nested project") && strings.Contains(note.Message, "no registered owner") {
 					return
 				}
 			}

@@ -93,8 +93,21 @@ func (layout gitLayout) exclusionCollectionAllowed() bool {
 	return verified && id == layout.worktreeID
 }
 
+// Layout discovery resolves both directories. snapshotFile rejects an exclude
+// file that is itself a symlink before cleanup is planned.
+func (layout gitLayout) localExclusionDirectory() bool {
+	relative, err := filepath.Rel(layout.common.Path, layout.info.Path)
+	return err == nil && filepath.IsLocal(relative)
+}
+
+func hasExcludeNegation(content []byte) bool {
+	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
+	return bytes.HasPrefix(content, []byte("!")) || bytes.Contains(content, []byte("\n!"))
+}
+
 func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int, notes []TransactionNote) ([]byte, int, []TransactionNote) {
 	allowed := state.layout.exclusionCollectionAllowed()
+	ownerlessAllowed := allowed && state.layout.localExclusionDirectory() && !hasExcludeNegation(content)
 	type removal struct {
 		start, end   int
 		registration string
@@ -109,18 +122,23 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 	for line := range bytes.Lines(content) {
 		lineStart := offset
 		offset += len(line)
-		stored := string(bytes.TrimSuffix(line, []byte("\n")))
-		if marker, ok := strings.CutPrefix(strings.TrimSuffix(stored, "\r"), worktreeExcludeBegin); ok &&
-			strings.HasPrefix(marker, "[") && strings.HasSuffix(marker, "]") && validHash(marker[1:len(marker)-1]) {
-			begin, end := worktreeExcludeBegin+marker, worktreeExcludeEnd+marker
-			start, stop, err := gitExcludeBlock(content, []byte(begin), []byte(end))
-			if err != nil || start != lineStart {
-				continue
-			}
-			patterns := exclusionBlockPatterns(content[start:stop])
-			if slices.ContainsFunc(patterns, func(line string) bool { return strings.HasPrefix(line, "# ACR WORKTREE OWNER") }) {
-				continue
-			}
+		marker, ok := strings.CutPrefix(strings.TrimRight(string(line), "\r\n"), worktreeExcludeBegin)
+		if !ok || !strings.HasPrefix(marker, "[") || !strings.HasSuffix(marker, "]") || !validHash(marker[1:len(marker)-1]) {
+			continue
+		}
+		begin, end := worktreeExcludeBegin+marker, worktreeExcludeEnd+marker
+		start, stop, err := gitExcludeBlock(content, []byte(begin), []byte(end))
+		if err != nil || start != lineStart {
+			continue
+		}
+		patterns := exclusionBlockPatterns(content[start:stop])
+		if len(patterns) == 0 {
+			notes = append(notes, state.retainedExclusionNote(begin, end))
+			continue
+		}
+		stored := patterns[0]
+		encoded, found := strings.CutPrefix(stored, worktreeOwnerComment)
+		if !found {
 			if !sampled {
 				primary, registered, verified = state.layout.exclusionWorktreeIDs()
 				sampled = true
@@ -128,16 +146,16 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			scopes := ownerlessExclusionScopes(patterns)
 			matches := func(id string) bool {
 				return id != "" && slices.ContainsFunc(scopes, func(scope string) bool {
-					begin, _ := ownedExcludeMarkers(id, scope)
-					return string(begin) == worktreeExcludeBegin+marker
+					expected, _ := ownedExcludeMarkers(id, scope)
+					return string(expected) == begin
 				})
 			}
 			if matches(primary) {
-				continue // Primary worktree blocks have no owner record.
+				continue // Older primary blocks may lack an owner record.
 			}
 			// The pattern writer can replace invalid UTF-8 in a project
 			// path with U+FFFD. Such a path cannot prove owner absence.
-			if allowed && verified && len(scopes) > 0 && !strings.ContainsRune(patterns[0], '\uFFFD') &&
+			if ownerlessAllowed && verified && len(scopes) > 0 && !strings.ContainsRune(patterns[0], '\uFFFD') &&
 				!slices.ContainsFunc(registered, matches) &&
 				(start != 0 || !bytes.HasPrefix(content[stop:], []byte("\xef\xbb\xbf"))) {
 				removals = append(removals, removal{start: start, end: stop})
@@ -147,8 +165,7 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			}
 			continue
 		}
-		encoded, found := strings.CutPrefix(stored, worktreeOwnerComment)
-		if !allowed || !found {
+		if !allowed || !bytes.HasPrefix(content[offset:stop], []byte(stored+"\n")) {
 			continue
 		}
 		owner, err := base64.RawStdEncoding.Strict().DecodeString(encoded)
@@ -165,12 +182,10 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			!validGitProjectPrefix(prefix) || encodeWorktreeOwner(canonicalID, prefix, repository) != stored {
 			continue
 		}
-		begin, end := ownedExcludeMarkers(id, prefix)
-		start, stop, err := gitExcludeBlock(content, begin, end)
-		if err != nil || start < 0 || start >= lineStart || !bytes.Equal(bytes.TrimRight(content[start:lineStart], "\r\n"), begin) {
+		expected, _ := ownedExcludeMarkers(id, prefix)
+		if string(expected) != begin {
 			continue
 		}
-		patterns := exclusionBlockPatterns(content[start:stop])
 		anchor := gitExcludePattern(prefix)
 		if len(patterns) < 2 ||
 			slices.ContainsFunc(patterns[1:], func(pattern string) bool { return !strings.HasPrefix(pattern, anchor) }) {
