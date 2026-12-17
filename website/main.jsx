@@ -7,10 +7,9 @@ import { GlassButton, GlassCard, GlassLens, GlassTabs } from '@/components/liqui
 
 const agents = [
   ['Claude Code', '.claude/skills/'],
+  ['Cursor', '.cursor/skills/'],
   ['Codex', '.codex/skills/'],
-  ['Grok', '.agents/skills/'],
-  ['GitHub Copilot CLI', '.agents/skills/'],
-  ['Antigravity', '.agents/skills/'],
+  ['Grok, GitHub Copilot CLI and Antigravity', '.agents/skills/'],
 ]
 const modes = [
   { value: 'manual', label: 'Without ACR' },
@@ -86,12 +85,12 @@ function Demo() {
           <div key={name} className={'file ' + (packaged ? 'current' : 'stale')}>
             <div><b>{name}</b><code>{path}</code></div>
             <span>{packaged ? <Check aria-label="Installed" /> : <CircleAlert aria-label="Incomplete" />}
-              {packaged ? (path === '.agents/skills/' ? 'Shared' : '4 skills') : 'No doctor.py'}</span>
+              {packaged ? '4 skills' : 'No doctor.py'}</span>
           </div>
         )}
       </div>
       <p>{packaged ? <>
-        The install includes support files for all four skills. One project uses Claude Code.
+        The install includes support files for all four skills. One project uses Claude Code and Cursor.
         The other uses Codex and enables <code>sharedSkills: true</code> for the shared tree.
       </> : 'SKILL.md tells the agent to run doctor.py, a script in another skill.'}</p>
       {progress}
