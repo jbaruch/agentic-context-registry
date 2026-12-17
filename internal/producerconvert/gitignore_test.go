@@ -879,6 +879,39 @@ func TestCleanConversionRevalidatesIndexAndGitCase(t *testing.T) {
 	}
 }
 
+func TestApplyTimeGitignoreConflictKeepsRemedy(t *testing.T) {
+	const (
+		alias  = ".AGENTS/registry.lock"
+		reason = "this spelling in Git's index can prevent staging .agents/registry.lock under its canonical name"
+		remedy = "restore the canonical path spelling in the index and rerun the dry-run"
+	)
+	root, opts := gitignoreProducer(t, fixtureManagedGitignore+"\n!/.agents/\n!/.agents/registry.lock\n")
+	producerGit(t, root, "config", "core.ignoreCase", "false")
+	put(t, root, ".AGENTS/.gitignore", "!cache/\n", 0o644)
+	producerGit(t, root, "add", "-f", "--", ".AGENTS/.gitignore")
+	producerGit(t, root, "update-index", "--skip-worktree", "--", ".AGENTS/.gitignore")
+	if err := os.RemoveAll(filepath.Join(root, ".AGENTS")); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Prepare(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = plan.apply(transactionHooks{Before: func(at, _ string) error {
+		if at == "validate" {
+			producerGit(t, root, "config", "core.ignoreCase", "true")
+		}
+		return nil
+	}})
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Code != "source_changed" || refusal.Path != alias {
+		t.Fatalf("wanted apply-time refusal for %s, got %v", alias, err)
+	}
+	if refusal.Reason != reason+"; "+remedy || refusal.TextReason != reason+"\n"+remedy {
+		t.Fatalf("refusal lost its remedy: legacy=%q text=%q", refusal.Reason, refusal.TextReason)
+	}
+}
+
 func TestCleanConversionRevalidatesTypedDecisionsWithNewGitCase(t *testing.T) {
 	for _, phase := range []string{"validate", "commit"} {
 		t.Run(phase, func(t *testing.T) {

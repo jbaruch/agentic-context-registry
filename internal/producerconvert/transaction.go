@@ -437,7 +437,10 @@ func (p Plan) verifyGitignore(root *os.Root, current tree) error {
 				return err
 			}
 			if conflict.Path != "" {
-				return refuse("source_changed", conflict.Path, conflict.Reason)
+				if conflict.Remedy == "" {
+					return refuse("source_changed", conflict.Path, conflict.Reason)
+				}
+				return refuse("source_changed", conflict.Path, conflict.Reason, conflict.Remedy)
 			}
 			if after != change.After {
 				return refuse("source_changed", name, "effective Git ignore decisions changed since planning", "rerun the dry-run")
