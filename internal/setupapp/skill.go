@@ -16,6 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
@@ -63,34 +64,15 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	base := host.Home
 	agents := invocation.Agents
 	if invocation.SkillProject {
-		root, err := os.OpenRoot(".")
-		if err != nil {
-			return cli.Result{}, err
-		}
-		prefix, _, err := realize.GitProjectPrefix(ctx, root)
-		root.Close()
-		if err != nil {
-			return cli.Result{}, err
-		}
+		// Like list and check, the project is the working directory.
+		var err error
 		base, err = os.Getwd()
 		if err != nil {
 			return cli.Result{}, err
 		}
-		if prefix != "" {
-			base, err = filepath.EvalSymlinks(base)
-			if err != nil {
-				return cli.Result{}, err
-			}
-			for range strings.Split(strings.TrimSuffix(prefix, "/"), "/") {
-				base = filepath.Dir(base)
-			}
-		}
 		if len(agents) == 0 {
-			configured, err := setup.Configured(base)
-			if err != nil {
-				return cli.Result{}, err
-			}
-			if configured {
+			_, err := os.Lstat(filepath.Join(base, dependency.ProjectFilename))
+			if err == nil {
 				stored, err := setup.Stored(base)
 				if err != nil {
 					return cli.Result{}, err
@@ -99,6 +81,8 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				if agents == nil {
 					agents = []string{}
 				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return cli.Result{}, err
 			}
 		}
 	}
@@ -117,6 +101,16 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 	results := make(map[string]string)
 	result := cli.Result{}
 	var message strings.Builder
+	finish := func() {
+		if len(items) == 0 {
+			message.WriteString("No agent skill directories selected.\n")
+		}
+		if invocation.DryRun {
+			message.WriteString("Dry run.\n")
+		}
+		result.Message = strings.TrimSuffix(message.String(), "\n")
+		result.Value = map[string]any{"agents": items, "dryRun": invocation.DryRun}
+	}
 	markdown, reference := cli.BundledSkill(version), cli.SkillCLIReference()
 	for _, agent := range agents {
 		directory, override := skillLocation(agent, invocation.SkillProject)
@@ -137,6 +131,9 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		if !seen {
 			status, err = manageSkill(root, filepath.Join(directory, "acr"), invocation, markdown, reference)
 			if err != nil {
+				items = append(items, skillItem{Agent: agent, Path: path, Status: "failed"})
+				fmt.Fprintf(&message, "%s: failed (%s)\n", agent, path)
+				finish()
 				return result, fmt.Errorf("%s skill at %s: %w", agent, path, err)
 			}
 			results[path] = status
@@ -147,14 +144,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 		items = append(items, skillItem{Agent: agent, Path: path, Status: status})
 		fmt.Fprintf(&message, "%s: %s (%s)\n", agent, status, path)
 	}
-	if len(items) == 0 {
-		message.WriteString("No agent skill directories selected.\n")
-	}
-	if invocation.DryRun {
-		message.WriteString("Dry run.\n")
-	}
-	result.Message = strings.TrimSuffix(message.String(), "\n")
-	result.Value = map[string]any{"agents": items, "dryRun": invocation.DryRun}
+	finish()
 	return result, nil
 }
 
@@ -188,7 +178,12 @@ func manageSkill(base, path string, invocation cli.Invocation, markdown, referen
 		case "current":
 			return "unchanged", nil
 		case "foreign":
-			if !invocation.SkillForce {
+			// --force replaces only a directory, never a file named acr.
+			info, err := root.Lstat(path)
+			if err != nil {
+				return "", err
+			}
+			if !invocation.SkillForce || !info.IsDir() {
 				return status, nil
 			}
 		}
@@ -205,7 +200,14 @@ func manageSkill(base, path string, invocation cli.Invocation, markdown, referen
 			if invocation.DryRun {
 				return "removed", nil
 			}
-			return "removed", root.RemoveAll(path)
+			aside, err := retireSkill(root, path, status, markdown, reference)
+			if err != nil {
+				return "", err
+			}
+			if err := root.RemoveAll(aside); err != nil {
+				return "", fmt.Errorf("delete the removed skill; delete %s manually: %w", filepath.Join(root.Name(), aside), err)
+			}
+			return "removed", nil
 		}
 	}
 	return status, nil
@@ -270,24 +272,51 @@ func inspectSkill(root *os.Root, path, markdown, reference string) (string, erro
 	return "current", nil
 }
 
-func writeSkill(root *os.Root, path, status, markdown, reference string) error {
+// retireSkill moves the copy at path aside within its directory and verifies
+// that the moved copy is still a directory with the inspected status, so a
+// concurrent replacement is restored rather than deleted or overwritten.
+func retireSkill(root *os.Root, path, status, markdown, reference string) (string, error) {
+	aside := filepath.Join(filepath.Dir(path), ".acr-"+rand.Text())
+	if err := root.Rename(path, aside); err != nil {
+		return "", err
+	}
+	info, err := root.Lstat(aside)
+	if err == nil && !info.IsDir() {
+		err = errors.New("skill is not a directory")
+	}
+	if err == nil {
+		var current string
+		current, err = inspectSkill(root, aside, markdown, reference)
+		if err == nil && current != status {
+			err = errors.New("skill changed during the operation; retry")
+		}
+	}
+	if err != nil {
+		if restoreErr := root.Rename(aside, path); restoreErr != nil {
+			return "", errors.Join(err, fmt.Errorf("restore skill from %s: %w", filepath.Join(root.Name(), aside), restoreErr))
+		}
+		return "", err
+	}
+	return aside, nil
+}
+
+func writeSkill(root *os.Root, path, status, markdown, reference string) (err error) {
 	// Stage both files before replacing a copy.
 	parent := filepath.Dir(path)
 	if err := root.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	stage := filepath.Join(parent, ".acr-"+rand.Text())
-	if err := root.Mkdir(stage, 0o700); err != nil {
+	payload := filepath.Join(parent, ".acr-"+rand.Text())
+	if err := root.Mkdir(payload, 0o755); err != nil {
 		return err
 	}
-	keepBackup := false
 	defer func() {
-		if !keepBackup {
-			root.RemoveAll(stage)
+		// The payload is gone once it replaces the copy.
+		if removeErr := root.RemoveAll(payload); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("delete staged skill; delete %s manually: %w", filepath.Join(root.Name(), payload), removeErr))
 		}
 	}()
-	payload := filepath.Join(stage, "new")
-	if err := root.MkdirAll(filepath.Join(payload, "references"), 0o755); err != nil {
+	if err := root.Mkdir(filepath.Join(payload, "references"), 0o755); err != nil {
 		return err
 	}
 	if err := root.WriteFile(filepath.Join(payload, "SKILL.md"), []byte(markdown), 0o644); err != nil {
@@ -296,26 +325,21 @@ func writeSkill(root *os.Root, path, status, markdown, reference string) error {
 	if err := root.WriteFile(filepath.Join(payload, "references", "cli.md"), []byte(reference), 0o644); err != nil {
 		return err
 	}
-	current, err := inspectSkill(root, path, markdown, reference)
-	if err != nil {
-		return err
-	}
-	if current != status {
-		return errors.New("skill changed during setup; retry")
-	}
 	if status == "missing" {
 		return root.Rename(payload, path)
 	}
-	backup := filepath.Join(stage, "previous")
-	if err := root.Rename(path, backup); err != nil {
+	backup, err := retireSkill(root, path, status, markdown, reference)
+	if err != nil {
 		return err
 	}
 	if err := root.Rename(payload, path); err != nil {
 		if restoreErr := root.Rename(backup, path); restoreErr != nil {
-			keepBackup = true
 			return errors.Join(err, fmt.Errorf("restore previous skill from %s: %w", filepath.Join(root.Name(), backup), restoreErr))
 		}
 		return err
+	}
+	if err := root.RemoveAll(backup); err != nil {
+		return fmt.Errorf("delete the previous skill; delete %s manually: %w", filepath.Join(root.Name(), backup), err)
 	}
 	return nil
 }
