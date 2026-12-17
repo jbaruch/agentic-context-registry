@@ -6,8 +6,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -51,7 +49,7 @@ func ValidateSBOM(contents []byte, version string, target Target) error {
 		return fmt.Errorf("validate release SBOM %s: specVersion is %q, expected a CycloneDX 1.x version; regenerate %s and retry", name, document.SpecVersion, name)
 	}
 	if document.Metadata.Component.Name != "acr" {
-		return diagnostic.WithAdvice(fmt.Errorf("validate release SBOM %s: metadata component name is %q, expected acr", name, document.Metadata.Component.Name), "set the generated application identity and retry")
+		return fmt.Errorf("validate release SBOM %s: metadata component name is %q, expected acr; set the generated application identity and retry", name, document.Metadata.Component.Name)
 	}
 	if document.Metadata.Component.Version != version {
 		return fmt.Errorf("validate release SBOM %s: metadata component version is %q, expected %q; regenerate %s for this release", name, document.Metadata.Component.Version, version, name)

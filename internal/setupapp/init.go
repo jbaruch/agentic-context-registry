@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -171,7 +172,16 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			if compatible, _ := setup.Compatible(project, installed, layout); len(compatible) != 0 && len(layout.Conflicts(compatible)) == 0 {
 				example = ", for example " + agentFlags(compatible)
 			}
-			return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent all would select %s, but %s\nnothing was written. Name the agents instead%s", strings.Join(detected, ", "), explain(conflicts[0]).reason, example)
+			selection := strings.Join(detected, ", ")
+			reason := explain(conflicts[0]).reason
+			return invocation, &cli.Error{
+				ExitCode: cli.ExitUsage,
+				Code:     "usage",
+				Message: fmt.Sprintf("--agent all would select %s, but %s; nothing was written. Name the agents instead%s",
+					selection, reason, example),
+				TextMessage: diagnostic.Textf("--agent all would select %s\n%s\nnothing was written\nName the agents instead%s",
+					selection, reason, example),
+			}
 		}
 	}
 	invocation.Agents = detected

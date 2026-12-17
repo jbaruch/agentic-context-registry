@@ -242,8 +242,11 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 		absent   string
 	}{
 		"init, installed conflict with an alternative": {
-			command: []string{"init"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{"--agent all would select claude-code, codex, grok", "once a package ships a hook", "--agent claude-code --agent codex"},
+			command: []string{"init", "--non-interactive", "--dry-run"}, commands: []string{"claude", "codex", "grok"},
+			want: []string{
+				"--agent all would select claude-code, codex, grok\ngrok also loads",
+				"once a package ships a hook\nnothing was written\nName the agents instead, for example --agent claude-code --agent codex",
+			},
 		},
 		"install, installed conflict with an alternative": {
 			command: []string{"install", "github:example/team-plugins"}, commands: []string{"claude", "codex", "grok"},

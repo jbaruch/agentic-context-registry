@@ -11,10 +11,20 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+func TestLocalInstallManifestVersionAdvice(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	writeProjectText(t, project.root, "pkg/agent-plugin.yaml", "schemaVersion: 99\n")
+	result := project.run(cli.ExitOperational, "install", "./pkg", "--agent", "codex", "--non-interactive")
+	if !strings.Contains(result.stderr, "version 99 is not supported\nuse schemaVersion 1 or 2") {
+		t.Fatalf("install stderr = %q", result.stderr)
+	}
+}
 
 func TestLocalBuiltCLIJourney(t *testing.T) {
 	binary := journeyBuiltBinary(t)

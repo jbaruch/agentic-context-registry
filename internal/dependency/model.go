@@ -130,12 +130,23 @@ func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
 		if err := lock.checkSourceVersion(); err != nil {
 			return err
 		}
-		return diagnostic.WithAdvice(fmt.Errorf("%s records realizationHash under schemaVersion %d", LockFilename, lock.SchemaVersion), fmt.Sprintf("set schemaVersion %d so older ACR versions refuse the lock", RealizationHashLockSchemaVersion))
+		return realizationHashVersionError{version: lock.SchemaVersion}
 	}
 	if lock.RealizationHash == "" {
 		return diagnostic.WithAdvice(fmt.Errorf("invalid %s realizationHash", LockFilename), "remove the empty field and run a full 'acr realize' to record it again")
 	}
 	return nil
+}
+
+type realizationHashVersionError struct{ version int }
+
+func (err realizationHashVersionError) Error() string       { return err.message(false) }
+func (err realizationHashVersionError) TextMessage() string { return err.message(true) }
+
+func (err realizationHashVersionError) message(human bool) string {
+	return diagnostic.Messagef(human, "%s records realizationHash under schemaVersion %d\n"+
+		"set schemaVersion %d so older ACR versions refuse the lock",
+		LockFilename, err.version, RealizationHashLockSchemaVersion)
 }
 
 // LockedDependency is one reproducible package resolution.
@@ -325,6 +336,23 @@ type LockDecodeError struct {
 
 func (err *LockDecodeError) Error() string { return err.Err.Error() }
 func (err *LockDecodeError) Unwrap() error { return err.Err }
+
+func (err *LockDecodeError) TextMessage() string {
+	// YAML keeps the constructor cause inside its positioned error list.
+	load, ok := err.Err.(*yaml.LoadErrors)
+	if !ok || len(load.Errors) != 1 {
+		return ""
+	}
+	cause, ok := errors.Unwrap(load.Errors[0]).(realizationHashVersionError)
+	if !ok {
+		return ""
+	}
+	prefix, ok := strings.CutSuffix(err.Error(), cause.Error())
+	if !ok {
+		return ""
+	}
+	return diagnostic.Escape(prefix) + cause.TextMessage()
+}
 
 // LoadState reads agents.yaml and .agents/registry.lock. Missing files produce
 // empty versioned state; malformed or unsafe files fail with recovery guidance.

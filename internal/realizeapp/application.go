@@ -345,7 +345,7 @@ func realizationError(err error, command cli.Command) error {
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
-		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: changes.TextMessage(), Message: err.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err), Message: err.Error(), Cause: err}
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {

@@ -200,7 +200,14 @@ func (err *consumerValidationError) Error() string {
 	return message
 }
 
-func (err *consumerValidationError) TextMessage() string { return diagnostic.Escape(err.Error()) }
+func (err *consumerValidationError) TextMessage() string {
+	issues := err.validation.Issues
+	message := "manifest validation failed: " + diagnostic.OpaqueError(errors.New(issues[0].TextMessage())).Error()
+	if len(issues) > 1 {
+		message += fmt.Sprintf("\nand %d more", len(issues)-1)
+	}
+	return message
+}
 
 func (err *consumerValidationError) Unwrap() error { return err.validation }
 

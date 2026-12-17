@@ -45,7 +45,12 @@ func verify(projectDirectory string) (cli.Result, error) {
 	}
 	if !files[0].BeforeExists || !files[1].BeforeExists || !state.Project.TrackRealized ||
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
-		return cli.Result{}, verifyError(nil, "no complete tracked realization was recorded\nuse a checkout containing agents.yaml, .agents/registry.lock and the realized files, or run 'acr realize --track'")
+		const cause = "no complete tracked realization was recorded"
+		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"
+		const trackCommand = "or run 'acr realize --track'"
+		failure := verifyError(nil, cause+"\n"+checkout+", "+trackCommand)
+		failure.TextMessage = cause + "\n" + checkout + "\n" + trackCommand
+		return cli.Result{}, failure
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
 		return cli.Result{}, verifyError(nil, "not every declared dependency is locked\nrestore the reviewed state or run 'acr install' and then 'acr realize'")
@@ -76,6 +81,6 @@ func verify(projectDirectory string) (cli.Result, error) {
 	}, nil
 }
 
-func verifyError(cause error, format string, args ...any) error {
+func verifyError(cause error, format string, args ...any) *cli.Error {
 	return cli.Error{Code: "tracked_realization_unverified", ExitCode: cli.ExitChanges, Cause: cause, Actionable: true}.WithMessage(format, args...)
 }

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/release"
 )
 
@@ -40,7 +39,7 @@ func run(ctx context.Context, stdout, stderr io.Writer, args []string, remote re
 	case "verify-archive":
 		result, err = runVerifyArchive(args[1:])
 	default:
-		err = diagnostic.WithAdvice(fmt.Errorf("unknown release operation %q", args[0]), "use guard, pack, publish, formula, verify-archive, or verify-sbom")
+		err = fmt.Errorf("unknown release operation %q; use guard, pack, publish, formula, verify-archive, or verify-sbom", args[0])
 	}
 	if err != nil {
 		return reportError(stderr, err)
@@ -94,7 +93,7 @@ func runPack(args []string) (struct {
 	if err != nil {
 		return struct {
 			Assets []string `json:"assets"`
-		}{}, diagnostic.WithAdvice(fmt.Errorf("read release LICENSE %q: %w", *licensePath, err), "check out the repository before packing")
+		}{}, fmt.Errorf("read release LICENSE %q: %w; check out the repository before packing", *licensePath, err)
 	}
 	binaries := make([]release.Binary, 0, len(release.Targets()))
 	for _, target := range release.Targets() {
@@ -241,7 +240,7 @@ func runVerifyArchive(args []string) (map[string]string, error) {
 		return nil, err
 	}
 	if err := os.WriteFile(*executable, binary, 0o755); err != nil {
-		return nil, diagnostic.WithAdvice(fmt.Errorf("extract verified executable %q: %w", *executable, err), "check the destination is writable")
+		return nil, fmt.Errorf("extract verified executable %q: %w; check the destination is writable", *executable, err)
 	}
 	return map[string]string{"path": *executable}, nil
 }
@@ -279,7 +278,7 @@ func runVerifySBOM(args []string) (struct {
 	if filepath.Base(*path) != target.SBOMName() {
 		return struct {
 			Path string `json:"path"`
-		}{}, diagnostic.WithAdvice(fmt.Errorf("verify-sbom path %q is not %s", *path, target.SBOMName()), "pass the matching target document")
+		}{}, fmt.Errorf("verify-sbom path %q is not %s; pass the matching target document", *path, target.SBOMName())
 	}
 	contents, err := os.ReadFile(*path)
 	if err != nil {
@@ -340,17 +339,9 @@ func newFlagSet(name string) *flag.FlagSet {
 func reportError(stderr io.Writer, err error) int {
 	var releaseErr *release.Error
 	if errors.As(err, &releaseErr) {
-		message := releaseErr.TextMessage()
-		if message == "" {
-			message = releaseErr.Message
-		}
-		fmt.Fprintf(stderr, "%s: %s\n", releaseErr.Code, message)
+		fmt.Fprintf(stderr, "%s: %s\n", releaseErr.Code, releaseErr.Message)
 		return 1
 	}
-	message := diagnostic.AdviceText(err)
-	if message == "" {
-		message = diagnostic.Escape(err.Error())
-	}
-	fmt.Fprintf(stderr, "release_tool_failed: %s\n", message)
+	fmt.Fprintf(stderr, "release_tool_failed: %s\n", err)
 	return 1
 }

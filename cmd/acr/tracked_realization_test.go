@@ -163,6 +163,10 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 		project.assertUnchanged(before, "failed verification")
 	}
 	refuse("no complete tracked realization")
+	preview := project.run(cli.ExitChanges, "verify")
+	if !strings.Contains(preview.stderr, "the realized files\nor run 'acr realize --track'\n") {
+		t.Fatalf("verify recovery options = %q", preview.stderr)
+	}
 	writeProjectText(t, project.root, dependency.ProjectFilename, "schemaVersion: 2\ntrack_realized: true\n")
 	if bad := project.run(cli.ExitOperational, "verify"); !strings.Contains(bad.stderr, "set schemaVersion 8") {
 		t.Fatalf("legacy schema silently accepted the opt-in: %s", bad.stderr)
