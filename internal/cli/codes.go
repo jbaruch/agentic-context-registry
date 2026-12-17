@@ -175,6 +175,7 @@ var NoticeCodes = []string{
 	"freshness_outdated",
 	"gitignored_state",
 	"installed_agent_not_selected",
+	"instruction_migration_skipped",
 	"lock_policy_conflict",
 	"lossy",
 	"no-version-control",

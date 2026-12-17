@@ -87,10 +87,14 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
    wrapper. Init prints the remaining commands and leaves the hosts and index
    untouched. Use `acr init --dry-run` to preview the migration.
 
-   For conflicting prose in either host, a Claude forwarding import mixed with
-   prose, a missing tracked host, prose between or after managed blocks,
-   invalid or unowned markers, or an existing source alongside tracked prose,
-   consolidate manually. Copy the project-authored text into root
+   Init saves the requested selection and skips extraction when both hosts
+   contain prose, an untracked host contributes prose, a tracked host is missing,
+   project prose contains an import directive or follows a managed block, or
+   markers are malformed, edited, or lack ledger ownership. One notice names
+   the reason and points here. When the source already exists, init skips
+   extraction silently.
+
+   To migrate manually, copy the project-authored text into root
    `AGENTS.source.md` in the order agents should read it. Reconcile it with any
    existing source, omit ACR blocks and Claude's forwarding import, and review
    the source before removing any host.

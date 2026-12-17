@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
 const initProjectProse = "# Project instructions\r\n\r\nUse the local guide.  "
@@ -83,27 +85,34 @@ func TestInitMigratesProjectInstructions(t *testing.T) {
 	}
 }
 
-func TestInitRefusesAmbiguousProjectInstructionsWithoutWrites(t *testing.T) {
+func TestInitSkipsAmbiguousProjectInstructions(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, content, reason string
 	}{
-		{"mixed Claude forwarding import", "CLAUDE.md", "Claude project prose\n@AGENTS.md\n", "project prose includes an @AGENTS.md forwarding import"},
+		{"mixed Claude forwarding import", "CLAUDE.md", "Claude project prose\n@AGENTS.md\n", "project prose contains an import directive"},
+		{"absolute Claude import", "CLAUDE.md", "Claude project prose\n@{root}/AGENTS.md\n", "project prose contains an import directive"},
+		{"other import in AGENTS", "AGENTS.md", "Project prose\n@notes.md\n", "project prose contains an import directive"},
 		{"untracked host", "CLAUDE.md", "Claude project prose\n", "untracked CLAUDE.md contains project prose"},
 		{"missing tracked host", "CLAUDE.md", "", "tracked CLAUDE.md is missing from the working tree"},
 		{"both hosts", "CLAUDE.md", "Claude project prose\n", "AGENTS.md and CLAUDE.md both contain project prose"},
 		{"after a managed block", "AGENTS.md", "", "project prose occurs after managed blocks"},
+		{"between managed blocks", "AGENTS.md", "", "project prose occurs between or after managed blocks"},
 		{"invalid marker", "AGENTS.md", "# Project\n<!-- acr:begin invalid -->\n", "ambiguous ACR marker-looking line"},
 		{"unowned marker", ".agents/registry.lock", "", "has no matching ledger ownership"},
 		{"edited owned marker", "AGENTS.md", "", "was edited"},
-		{"existing source", "AGENTS.source.md", "Existing source\n", "AGENTS.source.md already exists"},
+		{"existing source", "AGENTS.source.md", "Existing source\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := initInstructionsFixture(t)
-			content := tc.content
+			content := strings.ReplaceAll(tc.content, "{root}", project.root)
 			switch tc.name {
 			case "after a managed block":
 				content = readProjectFile(t, project, tc.path) + "More project prose\n"
-			case "mixed Claude forwarding import":
+			case "between managed blocks":
+				id := adapter.CanonicalMarkdownBlockID(adapter.OwnerRef{Source: "vendor:local/example", ArtifactID: "guide"}, "codex")
+				block := "<!-- acr:begin id=" + id + " source=vendor:local/example artifact=guide adapter=codex prefix=none -->\nGuide\n<!-- acr:end id=" + id + " -->\n"
+				content = block + readProjectFile(t, project, tc.path)
+			case "mixed Claude forwarding import", "absolute Claude import":
 				agents := readProjectFile(t, project, "AGENTS.md")
 				writeProjectText(t, project.root, "AGENTS.md", strings.TrimPrefix(agents, initProjectProse))
 			case "untracked host":
@@ -119,12 +128,32 @@ func TestInitRefusesAmbiguousProjectInstructionsWithoutWrites(t *testing.T) {
 				writeProjectText(t, project.root, tc.path, content)
 			}
 			before := project.snapshot()
-			run := project.run(1, "init", "--non-interactive", "--freshness", "install")
-			if !strings.Contains(run.stderr, tc.reason) ||
-				!strings.Contains(run.stderr, "docs/preservation.md#migrate-project-instructions-to-a-tracked-source") {
-				t.Fatal(run.stderr)
+			indexBefore := journeyGit(t, project.root, "ls-files", "--stage")
+			run := project.run(0, "init", "--non-interactive", "--agent", "codex")
+			if agents := loadJourneyState(t, project).Project.Agents; len(agents) != 1 || agents[0] != "codex" {
+				t.Fatalf("stored agents = %v", agents)
 			}
-			project.assertUnchanged(before, "refused init")
+			after := project.snapshot()
+			for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
+				if before[host] != after[host] {
+					t.Errorf("init changed %s", host)
+				}
+			}
+			if journeyGit(t, project.root, "ls-files", "--stage") != indexBefore {
+				t.Fatal("init changed the Git index")
+			}
+			const guide = "docs/preservation.md#migrate-project-instructions-to-a-tracked-source"
+			output := run.stderr
+			if tc.reason == "" {
+				if readProjectFile(t, project, tc.path) != tc.content || strings.Contains(output, guide) {
+					t.Fatalf("expected silent skip for existing source: %s", output)
+				}
+				return
+			}
+			assertProjectAbsent(t, project, "AGENTS.source.md")
+			if !strings.Contains(output, tc.reason) || strings.Count(output, guide) != 1 {
+				t.Fatalf("expected one migration notice naming %q: %s", tc.reason, output)
+			}
 		})
 	}
 }

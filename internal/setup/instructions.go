@@ -15,18 +15,24 @@ import (
 )
 
 type instructionMigration struct {
-	hosts []string
-	prose []byte
+	notice string
+	hosts  []string
+	prose  []byte
 }
 
 func planInstructionMigration(ctx context.Context, root *os.Root, state dependency.State) (instructionMigration, error) {
+	if _, err := root.Lstat(realize.ProjectInstructionsPath); err == nil {
+		return instructionMigration{}, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return instructionMigration{}, err
+	}
 	hosts := []string{"AGENTS.md", "CLAUDE.md"}
 	tracked, err := realize.RootTrackedPaths(ctx, root, hosts)
 	if err != nil || len(tracked) == 0 {
 		return instructionMigration{}, err
 	}
 	var migration instructionMigration
-	var contributor, untrackedProse string
+	var contributor string
 	contents := make(map[string][]byte, len(hosts))
 	for _, host := range hosts {
 		if tracked[host] {
@@ -37,6 +43,9 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 			return instructionMigration{}, instructionMigrationError(err)
 		}
 		if !exists {
+			if tracked[host] {
+				return skipInstructionMigration(fmt.Errorf("tracked %s is missing from the working tree", host))
+			}
 			continue
 		}
 		contents[host] = file.Content
@@ -45,35 +54,28 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 		}
 		prose, err := preserve.MarkdownProjectPrefix(host, file.Content)
 		if err != nil {
-			return instructionMigration{}, instructionMigrationError(err)
+			return skipInstructionMigration(err)
 		}
 		if len(bytes.TrimSpace(prose)) == 0 {
 			continue
 		}
 		if !tracked[host] {
-			untrackedProse = host
-			continue
+			return skipInstructionMigration(fmt.Errorf("untracked %s contains project prose", host))
 		}
 		if contributor != "" {
-			return instructionMigration{}, instructionMigrationError(fmt.Errorf("%s and %s both contain project prose", contributor, host))
+			return skipInstructionMigration(fmt.Errorf("%s and %s both contain project prose", contributor, host))
 		}
 		contributor, migration.prose = host, prose
 	}
 	if contributor == "" {
 		return instructionMigration{}, nil
 	}
-	if untrackedProse != "" {
-		return instructionMigration{}, instructionMigrationError(fmt.Errorf("untracked %s contains project prose", untrackedProse))
-	}
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
 		return instructionMigration{}, err
 	}
 	for _, host := range migration.hosts {
-		content, exists := contents[host]
-		if !exists {
-			return instructionMigration{}, instructionMigrationError(fmt.Errorf("tracked %s is missing from the working tree", host))
-		}
+		content := contents[host]
 		var previous *realize.Target
 		for i := range ledger.Targets {
 			if ledger.Targets[i].Path == host {
@@ -82,14 +84,8 @@ func planInstructionMigration(ctx context.Context, root *os.Root, state dependen
 			}
 		}
 		if err := preserve.VerifyMarkdownProjectOwnership(host, content, previous); err != nil {
-			return instructionMigration{}, instructionMigrationError(err)
+			return skipInstructionMigration(err)
 		}
-	}
-	if _, err := root.Lstat(realize.ProjectInstructionsPath); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			err = fmt.Errorf("%s already exists and %s still contains project prose", realize.ProjectInstructionsPath, contributor)
-		}
-		return instructionMigration{}, instructionMigrationError(err)
 	}
 	return migration, nil
 }
@@ -103,6 +99,10 @@ func claudeForwardingWrapper(content []byte) bool {
 	}
 	heading, rest, found := strings.Cut(text, "\n")
 	return found && markdownHeading.MatchString(strings.TrimSuffix(heading, "\r")) && strings.TrimSpace(rest) == "@AGENTS.md"
+}
+
+func skipInstructionMigration(reason error) (instructionMigration, error) {
+	return instructionMigration{notice: fmt.Sprintf("Skipped automatic instruction migration: %s. See docs/preservation.md#migrate-project-instructions-to-a-tracked-source", reason)}, nil
 }
 
 func instructionMigrationError(err error) error {

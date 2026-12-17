@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"path"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -304,13 +303,8 @@ func MarkdownProjectPrefix(filename string, content []byte) ([]byte, error) {
 			return nil, conflict(CodeOwnershipConflict, filename, "project prose occurs after managed blocks")
 		}
 	}
-	if filename == "CLAUDE.md" {
-		directives, _ := scanIncludeDirectives(filename, prefix)
-		for _, directive := range directives {
-			if path.Clean(directive.token) == "AGENTS.md" {
-				return nil, conflict(CodeOwnershipConflict, filename, "project prose includes an @AGENTS.md forwarding import")
-			}
-		}
+	if directives, _ := scanIncludeDirectives(filename, prefix); len(directives) != 0 {
+		return nil, conflict(CodeOwnershipConflict, filename, "project prose contains an import directive")
 	}
 	return prefix, nil
 }

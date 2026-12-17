@@ -24,11 +24,12 @@ type Selection struct {
 
 // Result reports what the project declares after Apply.
 type Result struct {
-	Changed          bool     `json:"changed"`
-	Agents           []string `json:"agents"`
-	Freshness        string   `json:"freshness"`
-	TrackRealized    bool     `json:"track_realized,omitempty"`
-	InstructionHosts []string `json:"instructionHosts,omitempty"`
+	Changed           bool     `json:"changed"`
+	Agents            []string `json:"agents"`
+	Freshness         string   `json:"freshness"`
+	TrackRealized     bool     `json:"track_realized,omitempty"`
+	InstructionHosts  []string `json:"instructionHosts,omitempty"`
+	InstructionNotice string   `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -93,6 +94,7 @@ func apply(ctx context.Context, root string, selection Selection, dryRun, migrat
 		if migrateInstructions && !result.TrackRealized {
 			migration, err = planInstructionMigration(ctx, root, state)
 			result.InstructionHosts = migration.hosts
+			result.InstructionNotice = migration.notice
 		}
 		return state, result, migration, err
 	}

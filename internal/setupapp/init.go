@@ -36,7 +36,11 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
-	return cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}, nil
+	response := cli.Result{Message: initMessage(result, invocation.DryRun), Value: result}
+	if result.InstructionNotice != "" {
+		response.Notices = []cli.Notice{{Code: "instruction_migration_skipped", Message: result.InstructionNotice}}
+	}
+	return response, nil
 }
 
 // chooseSetup answers the agent and freshness questions without writing them.
