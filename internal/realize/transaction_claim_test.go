@@ -1,6 +1,7 @@
 package realize
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,18 +9,27 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
-func claimTransactions(projectDirectory string) (*transactionClaim, error) {
-	return claimTransactionsWithOps(projectDirectory, nil)
+func contentionContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	t.Cleanup(cancel)
+	return ctx
 }
 
-func claimTransactionsWithOps(projectDirectory string, injected *transactionClaimOps) (_ *transactionClaim, err error) {
+func claimTransactions(projectDirectory string) (*transactionClaim, error) {
+	return claimTransactionsWithOps(context.Background(), projectDirectory, nil)
+}
+
+func claimTransactionsWithOps(ctx context.Context, projectDirectory string, injected *transactionClaimOps) (_ *transactionClaim, err error) {
 	project, err := os.OpenRoot(projectDirectory)
 	if err != nil {
 		return nil, claimError("open project directory for", transactionLockPath, err)
 	}
-	return acquireTransactions(project, injected)
+	return acquireTransactions(ctx, project, injected)
 }
 
 func TestApplyClaimAfterProjectMoves(t *testing.T) {
@@ -310,7 +320,9 @@ func closeTestClaim(t *testing.T, claim *transactionClaim) {
 
 func requireBusyClaim(t *testing.T, project string) {
 	t.Helper()
-	claim, err := claimTransactions(project)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	claim, err := claimTransactionsWithOps(ctx, project, nil)
 	if claim != nil {
 		closeTestClaim(t, claim)
 	}
@@ -408,6 +420,8 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 			project := t.TempDir()
 			lockName := filepath.Join(project, transactionLockPath)
 			ops := defaultTransactionClaimOps()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			first := true
 			disposed := false
 			var stale os.FileInfo
@@ -434,6 +448,9 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 					first = false
 				}
 				err := setTransactionLock(fd, acquire)
+				if acquire && isTransactionLockBusy(err) {
+					cancel()
+				}
 				if err == nil && acquire && first {
 					first = false
 					stale, err = os.Stat(lockName)
@@ -458,7 +475,7 @@ func TestClaimMissingAndReplacedPathRetry(t *testing.T) {
 				return root.OpenFile(name, flags, mode)
 			}
 			ops.close = func(f *os.File) error { disposed = true; return f.Close() }
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(ctx, project, &ops)
 			if fixture.owner {
 				if claim != nil {
 					closeTestClaim(t, claim)
@@ -536,7 +553,7 @@ func TestClaimDirectoryTurnover(t *testing.T) {
 				}
 				return root.Remove(name)
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -573,7 +590,7 @@ func TestClaimRetirementPreservesReplacementAndJournal(t *testing.T) {
 					return err
 				}
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -644,7 +661,14 @@ func testClaimProductionSchedule(t *testing.T, schedule string) {
 			return err
 		}
 		if (schedule == "release") == !acquire {
-			contenderErr = ApplyFileTransaction(project, edits)
+			root, err := OpenProjectRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			synctest.Test(t, func(t *testing.T) {
+				contenderErr = ApplyRootFileTransaction(contentionContext(t), root, edits)
+			})
 		}
 		return nil
 	}
@@ -716,7 +740,7 @@ func TestClaimRetryExhaustionAndDisposalFailures(t *testing.T) {
 				}
 				return root.Remove(name)
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if phase == "unlink" || phase == "rmdir" || phase == "close" {
 				if err != nil {
 					t.Fatal(err)

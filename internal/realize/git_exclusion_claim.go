@@ -93,7 +93,7 @@ func (image *gitFenceImage) valid(limit int) bool {
 	return image.Size == len(image.Bytes) && image.Size <= limit && image.Mode <= 0o777 && image.Hash == contentHash(image.Bytes)
 }
 
-func (claim *gitExclusionClaim) lock(project *os.Root, layout gitLayout) error {
+func (claim *gitExclusionClaim) lock(ctx context.Context, project *os.Root, layout gitLayout) error {
 	if claim.root != nil {
 		if err := claim.layout.verifyExclusion(project, claim.root); err != nil {
 			return err
@@ -114,9 +114,12 @@ func (claim *gitExclusionClaim) lock(project *os.Root, layout gitLayout) error {
 	if err != nil {
 		return errors.Join(gitMetadata("open Git exclusion claim", gitExclude, "", err), root.Close())
 	}
-	lock, err := lockExclusionDirectory(root, dir)
+	lock, err := lockExclusionDirectory(ctx, root, dir)
 	if err != nil {
 		return errors.Join(transactionLockError(gitExclusionMetadata, err), dir.Close(), root.Close())
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, closeExclusionLock(lock), dir.Close(), root.Close())
 	}
 	if err := layout.verifyExclusion(project, root); err != nil {
 		return errors.Join(err, closeExclusionLock(lock), dir.Close(), root.Close())
@@ -200,7 +203,7 @@ func fenceBasename(name string) bool {
 
 func (claim *gitExclusionClaim) acquire(ctx context.Context, project *os.Root, layout gitLayout, recoveryID string) error {
 	alreadyHeld := claim.root != nil
-	if err := claim.lock(project, layout); err != nil || alreadyHeld {
+	if err := claim.lock(ctx, project, layout); err != nil || alreadyHeld {
 		return err
 	}
 	if claim.probeOnly {

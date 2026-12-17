@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -33,19 +34,25 @@ func TestDirectStateWriterRespectsProjectClaim(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	var busy *realize.TransactionBusyError
-	if err := WriteState(alias, state); !errors.As(err, &busy) {
-		t.Fatalf("write through alias while project is claimed: %v", err)
-	}
-	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
-		t.Fatalf("refused writer left entries %v: %v", entries, err)
-	}
-	if err := claim.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteState(alias, state); err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		go func() { done <- WriteState(alias, state) }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("writer returned before release: %v", err)
+		default:
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+			t.Fatalf("waiting writer left entries %v: %v", entries, err)
+		}
+		if err := claim.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestStateRoundTripIsDeterministicAndPreservesExtensions(t *testing.T) {

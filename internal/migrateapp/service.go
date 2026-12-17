@@ -171,7 +171,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	var project *realize.ProjectClaim
 	if !options.DryRun {
 		if !options.Finalize {
-			project, err = realize.ClaimRootProject(root)
+			project, err = realize.ClaimRootProjectContext(ctx, root)
 			if err != nil {
 				return migrate.MigrationReport{}, err
 			}

@@ -116,7 +116,7 @@ func apply(ctx context.Context, root *os.Root, project dependency.Project, resul
 	if !blockAgrees(root, ignores(project)) {
 		var err error
 		var written bool
-		project, written, err = write(root)
+		project, written, err = write(ctx, root)
 		if written {
 			result.LockPolicyPath = IgnorePath
 			result.Message = strings.TrimRight(result.Message, "\n")
@@ -147,8 +147,8 @@ func apply(ctx context.Context, root *os.Root, project dependency.Project, resul
 // changed it since the command finished. A file that already states the
 // decision is left alone without a claim, so an unchanged init still works
 // beside a pending recovery.
-func write(root *os.Root) (project dependency.Project, written bool, err error) {
-	release, err := realize.ClaimRootSetupMutation(root)
+func write(ctx context.Context, root *os.Root) (project dependency.Project, written bool, err error) {
+	release, err := realize.ClaimRootSetupMutationContext(ctx, root)
 	if err != nil {
 		return project, false, err
 	}

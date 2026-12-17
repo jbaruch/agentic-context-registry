@@ -954,8 +954,12 @@ func killVendorMigration(t *testing.T, root, point string) {
 type unusedVendorRemote struct{ dependency.Remote }
 
 func runVendorMigration(root string, dryRun bool) (migrate.MigrationReport, error) {
+	return runVendorMigrationContext(context.Background(), root, dryRun)
+}
+
+func runVendorMigrationContext(ctx context.Context, root string, dryRun bool) (migrate.MigrationReport, error) {
 	app := migrateapp.NewApplication(unusedVendorRemote{}, "test")
-	result, err := app.Execute(context.Background(), cli.Invocation{
+	result, err := app.Execute(ctx, cli.Invocation{
 		Command: cli.CommandMigrate, Subcommand: "tessl", ProjectDirectory: root,
 		VendorUnmapped: true, DryRun: dryRun, NonInteractive: true,
 	})

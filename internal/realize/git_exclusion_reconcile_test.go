@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 func TestGitExclusionRetirement(t *testing.T) {
@@ -520,10 +521,14 @@ func TestGitExclusionRetirement(t *testing.T) {
 				t.Fatal(err)
 			}
 			var claim gitExclusionClaim
-			if err := claim.lock(selected, layout); err != nil {
+			if err := claim.lock(t.Context(), selected, layout); err != nil {
 				t.Fatal(err)
 			}
-			refuse(reconcile(originalFence.hash), "transaction_busy")
+			var contenderErr error
+			synctest.Test(t, func(t *testing.T) {
+				contenderErr = ReconcileGitExclusion(contentionContext(t), sibling, originalFence.hash)
+			})
+			refuse(contenderErr, "transaction_busy")
 			if err := claim.close(); err != nil {
 				t.Fatal(err)
 			}

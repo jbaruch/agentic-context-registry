@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
@@ -254,7 +255,15 @@ func TestHostileRefusalJSONIsPureAndWritesNothing(t *testing.T) {
 			before := hashTreeWithModes(t, project)
 
 			args := append([]string{"migrate", "tessl", "--json", "--project", project}, extra...)
-			stdout, stderr, exitCode := runCLI(t, application, args...)
+			var stdout, stderr string
+			var exitCode int
+			if test.code == cli.CodeTransactionBusy {
+				synctest.Test(t, func(t *testing.T) {
+					stdout, stderr, exitCode = runCLIContext(t, contentionContext(t), application, args...)
+				})
+			} else {
+				stdout, stderr, exitCode = runCLIContext(t, t.Context(), application, args...)
+			}
 
 			if exitCode != test.exit {
 				t.Fatalf("exit = %d, want %d; stdout = %q stderr = %q", exitCode, test.exit, stdout, stderr)

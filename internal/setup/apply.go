@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -58,7 +59,7 @@ func Stored(root string) (Selection, error) {
 // every other field — dependencies, holds, and unknown top-level keys other
 // owners add — is preserved. Re-applying the same selection reports no change
 // and writes nothing, and a dry run never writes.
-func Apply(root string, selection Selection, dryRun bool) (result Result, err error) {
+func Apply(ctx context.Context, root string, selection Selection, dryRun bool) (result Result, err error) {
 	state, err := dependency.LoadState(root)
 	if err != nil {
 		return Result{}, err
@@ -77,7 +78,7 @@ func Apply(root string, selection Selection, dryRun bool) (result Result, err er
 	if !result.Changed || dryRun {
 		return result, nil
 	}
-	project, release, err := realize.ClaimSetupMutation(root, selection.Track)
+	project, release, err := realize.ClaimSetupMutation(ctx, root, selection.Track)
 	if err != nil {
 		return Result{}, err
 	}

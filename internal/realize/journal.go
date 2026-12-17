@@ -131,11 +131,17 @@ func (err *UnsupportedJournalVersionError) Error() string {
 type TransactionBusyError struct {
 	Path  string
 	fence bool
+	cause error
 }
+
+func (err *TransactionBusyError) Unwrap() error { return err.cause }
 
 func (err *TransactionBusyError) Error() string {
 	if err.fence {
 		return fmt.Sprintf("transaction_busy: a persistent fence blocks mutations to %s", err.Path)
+	}
+	if err.cause != nil {
+		return fmt.Sprintf("transaction_busy: another ACR mutation holds %s; waiting was interrupted, rerun the command to wait again", err.Path)
 	}
 	return fmt.Sprintf("transaction_busy: another ACR mutation holds %s", err.Path)
 }
@@ -290,7 +296,7 @@ func RecoverRootTransactions(ctx context.Context, project *os.Root) (bool, error
 }
 
 func recoverTransactionsWithOps(ctx context.Context, root *os.Root, ops *transactionClaimOps) (_ bool, err error) {
-	project, err := claimUnscopedProject(root)
+	project, err := claimUnscopedProject(ctx, root)
 	if err != nil {
 		return false, err
 	}
@@ -309,7 +315,7 @@ func (project *ProjectClaim) Recover(ctx context.Context) (bool, error) {
 // FinishCommittedVendorCleanup finishes only the committed journal already
 // inspected by the caller. It never takes the rollback path.
 func (project *ProjectClaim) FinishCommittedVendorCleanup(ctx context.Context, expectedID string) (err error) {
-	claim, err := project.claimJournal(nil)
+	claim, err := project.claimJournal(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -329,7 +335,7 @@ func (project *ProjectClaim) FinishCommittedVendorCleanup(ctx context.Context, e
 // CleanTransactionStaging retires abandoned staging without recovering a
 // canonical journal. Use it when a retry may find its prior journal already
 // retired but still carrying disposable files.
-func (project *ProjectClaim) CleanTransactionStaging() (err error) {
+func (project *ProjectClaim) CleanTransactionStaging(ctx context.Context) (err error) {
 	if err := project.check(); err != nil {
 		return err
 	}
@@ -337,7 +343,7 @@ func (project *ProjectClaim) CleanTransactionStaging() (err error) {
 	if err != nil || len(notes) == 0 {
 		return err
 	}
-	claim, err := project.claimJournal(nil)
+	claim, err := project.claimJournal(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -355,7 +361,7 @@ func (project *ProjectClaim) recover(ctx context.Context, ops *transactionClaimO
 	if _, idle := project.idleTransactions(); idle {
 		return false, project.check()
 	}
-	claim, err := project.claimJournal(ops)
+	claim, err := project.claimJournal(ctx, ops)
 	if err != nil {
 		return false, err
 	}
@@ -404,18 +410,23 @@ func (claim *transactionClaim) retire(file *os.File) error {
 // ClaimSetupMutation admits a setup write only when it cannot strand journal
 // recovery. The caller holds the returned claim through the state write. This
 // never recovers or cleans a pending transaction.
-func ClaimSetupMutation(projectDirectory string, requestsTracking bool) (*os.Root, func() error, error) {
-	return claimSetupMutation(projectDirectory, requestsTracking, nil)
+func ClaimSetupMutation(ctx context.Context, projectDirectory string, requestsTracking bool) (*os.Root, func() error, error) {
+	return claimSetupMutation(ctx, projectDirectory, requestsTracking, nil)
 }
 
 // ClaimRootSetupMutation admits a lock policy write to .agents/.gitignore
 // in the caller's open checkout.
 func ClaimRootSetupMutation(root *os.Root) (func() error, error) {
-	project, err := ClaimRootProject(root)
+	return ClaimRootSetupMutationContext(context.Background(), root)
+}
+
+// ClaimRootSetupMutationContext is ClaimRootSetupMutation with a cancellable lock wait.
+func ClaimRootSetupMutationContext(ctx context.Context, root *os.Root) (func() error, error) {
+	project, err := ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return nil, err
 	}
-	return holdSetupMutation(project, false, true, nil)
+	return holdSetupMutation(ctx, project, false, true, nil)
 }
 
 // WriteSetupFile atomically replaces one project file through the root that
@@ -448,24 +459,24 @@ func CheckSetupMutation(projectDirectory string, requestsTracking bool) error {
 	return checkSetupMutation(root, requestsTracking)
 }
 
-func claimSetupMutation(projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (*os.Root, func() error, error) {
-	project, err := ClaimProject(projectDirectory)
+func claimSetupMutation(ctx context.Context, projectDirectory string, requestsTracking bool, ops *transactionClaimOps) (*os.Root, func() error, error) {
+	project, err := claimProject(ctx, projectDirectory)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := holdSetupMutation(project, requestsTracking, false, ops)
+	release, err := holdSetupMutation(ctx, project, requestsTracking, false, ops)
 	if err != nil {
 		return nil, nil, err
 	}
 	return project.Root(), release, nil
 }
 
-func holdSetupMutation(project *ProjectClaim, requestsTracking, writesIgnore bool, ops *transactionClaimOps) (func() error, error) {
+func holdSetupMutation(ctx context.Context, project *ProjectClaim, requestsTracking, writesIgnore bool, ops *transactionClaimOps) (func() error, error) {
 	// Refuse an incompatible journal before touching its lock.
 	if _, err := setupMutationPending(project.Root(), requestsTracking, writesIgnore); err != nil {
 		return nil, errors.Join(err, project.Close())
 	}
-	claim, err := project.claimJournal(ops)
+	claim, err := project.claimJournal(ctx, ops)
 	if err != nil {
 		return nil, errors.Join(err, project.Close())
 	}
@@ -479,11 +490,16 @@ func holdSetupMutation(project *ProjectClaim, requestsTracking, writesIgnore boo
 // ClaimRootStateMutation fences an ordinary dependency state write in the
 // opened checkout. It admits disjoint journals without recovering them.
 func ClaimRootStateMutation(root *os.Root) (func() error, error) {
-	project, err := ClaimRootProject(root)
+	return ClaimRootStateMutationContext(context.Background(), root)
+}
+
+// ClaimRootStateMutationContext is ClaimRootStateMutation with a cancellable lock wait.
+func ClaimRootStateMutationContext(ctx context.Context, root *os.Root) (func() error, error) {
+	project, err := ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return nil, err
 	}
-	claim, err := project.claimJournal(nil)
+	claim, err := project.claimJournal(ctx, nil)
 	if err != nil {
 		return nil, errors.Join(err, project.Close())
 	}
@@ -568,16 +584,16 @@ const transactionClaimAttempts = 8
 
 var errTransactionClaimChanged = errors.New("transaction claim changed during acquisition")
 
-func claimRootTransactions(root *os.Root, ops *transactionClaimOps) (*transactionClaim, error) {
+func claimRootTransactions(ctx context.Context, root *os.Root, ops *transactionClaimOps) (*transactionClaim, error) {
 	project, err := root.OpenRoot(".")
 	if err != nil {
 		return nil, claimError("open project directory for", transactionLockPath, err)
 	}
-	return acquireTransactions(project, ops)
+	return acquireTransactions(ctx, project, ops)
 }
 
 // acquireTransactions takes ownership of project, including on failure.
-func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *transactionClaim, err error) {
+func acquireTransactions(ctx context.Context, project *os.Root, injected *transactionClaimOps) (_ *transactionClaim, err error) {
 	ops := defaultTransactionClaimOps()
 	if injected != nil {
 		ops = *injected
@@ -601,7 +617,7 @@ func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *tr
 		if err := claim.verifyProject(); err != nil {
 			return nil, err
 		}
-		retry, err := claim.acquire()
+		retry, err := claim.acquire(ctx)
 		if !retry {
 			if err != nil {
 				return nil, err
@@ -613,7 +629,7 @@ func acquireTransactions(project *os.Root, injected *transactionClaimOps) (_ *tr
 	return nil, claimError(fmt.Sprintf("retry acquisition after %d attempts", transactionClaimAttempts), transactionLockPath, retryErr)
 }
 
-func (claim *transactionClaim) acquire() (retry bool, err error) {
+func (claim *transactionClaim) acquire(ctx context.Context) (retry bool, err error) {
 	ops, project := claim.ops, claim.project
 	// An abandoned attempt may leave residue. A retry treats it as existing
 	// state rather than carrying creation evidence through turnover.
@@ -699,7 +715,7 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	if !opened.Mode().IsRegular() {
 		return false, fmt.Errorf("transaction claim %s must be a regular file, not a symlink or special file", transactionLockPath)
 	}
-	if err := ops.lock(file.Fd(), true); err != nil {
+	if err := waitTransactionLock(ctx, func() error { return ops.lock(file.Fd(), true) }); err != nil {
 		// Failed flock gives no authority to retire the pathname. A later
 		// acquisition can borrow any lock left here.
 		return false, transactionLockError(transactionLockPath, err)
@@ -718,6 +734,9 @@ func (claim *transactionClaim) acquire() (retry bool, err error) {
 	}
 	if !matched || !sameTransactionFile(named, info) {
 		return true, claimError("bind directory", transactionDirectory, errTransactionClaimChanged)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, errors.Join(err, claim.retire(file))
 	}
 	claim.file = file
 	return false, nil

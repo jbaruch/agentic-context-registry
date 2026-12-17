@@ -138,7 +138,7 @@ func (engine *Engine) ApplyClaimedVendorState(ctx context.Context, project *Proj
 	if len(files) != 2 || files[0].Path != "agents.yaml" || files[1].Path != ".agents/registry.lock" {
 		return errors.New("vendor state transaction requires agents.yaml and .agents/registry.lock")
 	}
-	claim, err := project.claimJournal(engine.claimOps)
+	claim, err := project.claimJournal(ctx, engine.claimOps)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	beforeApplyClaim()
 	scoped := project != nil
 	if !scoped {
-		project, err = claimUnscopedProject(root)
+		project, err = claimUnscopedProject(ctx, root)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -271,7 +271,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 		}
 	}
 
-	claim, err := project.claimJournal(engine.claimOps)
+	claim, err := project.claimJournal(ctx, engine.claimOps)
 	if err != nil {
 		return Plan{}, err
 	}

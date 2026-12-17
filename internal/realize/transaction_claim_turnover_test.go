@@ -71,7 +71,7 @@ func TestClaimCreationErrorsStayBounded(t *testing.T) {
 				}
 				return lstat(root, name)
 			}
-			claim, err := claimTransactionsWithOps(project, &ops)
+			claim, err := claimTransactionsWithOps(t.Context(), project, &ops)
 			if fixture.recover {
 				if err != nil {
 					t.Fatalf("temporary fault prevented acquisition: %v", err)

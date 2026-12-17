@@ -71,12 +71,12 @@ func applyRootFileEdits(ctx context.Context, project *os.Root, edits []FileTrans
 	if err := preflightFileEdits(project, edits); err != nil {
 		return err
 	}
-	owner, err := claimUnscopedProject(project)
+	owner, err := claimUnscopedProject(ctx, project)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, owner.Close()) }()
-	claim, err := owner.claimJournal(hooks.claimOps)
+	claim, err := owner.claimJournal(ctx, hooks.claimOps)
 	if err != nil {
 		return err
 	}
@@ -109,12 +109,12 @@ func ApplyFileTransactionWithGitExclusion(ctx context.Context, projectDirectory 
 	if err := preflightEnginePaths(project, ledger, Ledger{}, nil, nil); err != nil {
 		return err
 	}
-	owner, err := claimUnscopedProject(project)
+	owner, err := claimUnscopedProject(ctx, project)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, owner.Close()) }()
-	claim, err := owner.claimJournal(hooks.claimOps)
+	claim, err := owner.claimJournal(ctx, hooks.claimOps)
 	if err != nil {
 		return err
 	}
@@ -145,12 +145,12 @@ func commitSelectedInstall(ctx context.Context, project *os.Root, requestsTracki
 	if err := preflightFileEdits(project, edits); err != nil {
 		return err
 	}
-	owner, err := claimInstallProject(project)
+	owner, err := claimInstallProject(ctx, project)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, owner.Close()) }()
-	claim, err := owner.claimJournal(hooks.claimOps)
+	claim, err := owner.claimJournal(ctx, hooks.claimOps)
 	if err != nil {
 		return err
 	}

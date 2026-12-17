@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 const (
@@ -77,14 +78,16 @@ func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 					if _, err := project.Lstat(selectedInstallLock); !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("lock at first publication = %v, want absence", err)
 					}
-					release, err := ClaimRootStateMutation(project)
-					if release != nil {
-						t.Fatalf("second writer acquired the held claim: %v", release())
-					}
-					var busy *TransactionBusyError
-					if !errors.As(err, &busy) {
-						t.Fatalf("second writer at first publication = %v, want transaction_busy", err)
-					}
+					synctest.Test(t, func(t *testing.T) {
+						release, err := ClaimRootStateMutationContext(contentionContext(t), project)
+						if release != nil {
+							t.Fatalf("second writer acquired the held claim: %v", release())
+						}
+						var busy *TransactionBusyError
+						if !errors.As(err, &busy) {
+							t.Fatalf("second writer at first publication = %v, want transaction_busy", err)
+						}
+					})
 					return test.applyErr
 				},
 			})
@@ -102,13 +105,15 @@ func TestSelectedInstallTransactionFencesStateWriter(t *testing.T) {
 					}
 				}
 			}
-			release, err := ClaimRootStateMutation(project)
-			if err != nil {
-				t.Fatalf("second writer could not claim settled state: %v", err)
-			}
-			if err := release(); err != nil {
-				t.Fatal(err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				release, err := ClaimRootStateMutationContext(contentionContext(t), project)
+				if err != nil {
+					t.Fatalf("second writer could not claim settled state: %v", err)
+				}
+				if err := release(); err != nil {
+					t.Fatal(err)
+				}
+			})
 		})
 	}
 }

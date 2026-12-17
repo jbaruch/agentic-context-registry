@@ -3,12 +3,120 @@
 package realize
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestProjectClaimWaitsForLiveHolder(t *testing.T) {
+	const releaseDelay = 11 * time.Second
+	project := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		holder, err := ClaimProject(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan error, 1)
+		go func() {
+			time.Sleep(releaseDelay)
+			released <- holder.Close()
+		}()
+
+		started := time.Now()
+		successor, err := ClaimProject(project)
+		elapsed := time.Since(started)
+		if releaseErr := <-released; releaseErr != nil {
+			t.Error(releaseErr)
+		}
+		if elapsed < releaseDelay {
+			t.Error("claim returned before the holder released the lock")
+		}
+		if err != nil {
+			t.Fatalf("claim after holder release: %v", err)
+		}
+		if err := successor.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func TestProjectClaimStopsWaiting(t *testing.T) {
+	const bound = 50 * time.Millisecond
+	project := t.TempDir()
+	for _, cancel := range []bool{false, true} {
+		name := "deadline"
+		if cancel {
+			name = "cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				holder, err := ClaimProject(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := holder.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
+				root, err := OpenProjectRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+
+				ctx, stop := context.WithTimeout(t.Context(), bound)
+				defer stop()
+				want := context.DeadlineExceeded
+				if cancel {
+					want = context.Canceled
+					time.AfterFunc(bound/2, stop)
+				}
+				started := time.Now()
+				contender, err := ClaimRootProjectContext(ctx, root)
+				if err == nil {
+					t.Fatalf("claim succeeded while holder owned the lock. Close: %v", contender.Close())
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("claim error = %v, want %v", err, want)
+				}
+				var busy *TransactionBusyError
+				if !errors.As(err, &busy) || busy.fence || busy.Path != projectClaimLabel {
+					t.Fatalf("claim error = %v, want transaction_busy for project directory", err)
+				}
+				if elapsed := time.Since(started); !cancel && elapsed != bound {
+					t.Fatalf("claim returned after %s, want %s", elapsed, bound)
+				}
+			})
+		})
+	}
+}
+
+func TestCanceledProjectClaimWithoutContention(t *testing.T) {
+	project := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	claim, err := claimProject(ctx, project)
+	if claim != nil {
+		t.Fatalf("canceled claim acquired the project: close returned %v", claim.Close())
+	}
+	var busy *TransactionBusyError
+	if !errors.Is(err, context.Canceled) || errors.As(err, &busy) {
+		t.Fatalf("claim error = %v, want cancellation without transaction_busy", err)
+	}
+	successor, err := ClaimProject(project)
+	if err != nil {
+		t.Fatalf("claim after cancellation: %v", err)
+	}
+	if err := successor.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestProjectClaimReleaseAllowsSuccessorWithDuplicatedDescriptor(t *testing.T) {
 	project := t.TempDir()
@@ -87,26 +195,28 @@ func TestProjectClaimFencesOpenedStateWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	for name, mutate := range map[string]func() error{
-		"ordinary state write": func() error {
-			closeClaim, err := ClaimRootStateMutation(root)
+	for name, mutate := range map[string]func(*testing.T) error{
+		"ordinary state write": func(t *testing.T) error {
+			closeClaim, err := ClaimRootStateMutationContext(contentionContext(t), root)
 			if err == nil {
 				return closeClaim()
 			}
 			return err
 		},
-		"local state transaction": func() error { return ApplyRootFileTransaction(t.Context(), root, nil) },
-		"first selected install":  func() error { return CommitSelectedInstall(t.Context(), root, false, nil) },
+		"local state transaction": func(t *testing.T) error { return ApplyRootFileTransaction(contentionContext(t), root, nil) },
+		"first selected install":  func(t *testing.T) error { return CommitSelectedInstall(contentionContext(t), root, false, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			var busy *TransactionBusyError
-			err := mutate()
-			if !errors.As(err, &busy) {
-				t.Fatalf("contending state writer returned %v", err)
-			}
-			if got := err.Error(); got != "transaction_busy: another ACR mutation holds project directory" {
-				t.Fatalf("unexpected contention diagnostic: %q", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var busy *TransactionBusyError
+				err := mutate(t)
+				if !errors.As(err, &busy) {
+					t.Fatalf("contending state writer returned %v", err)
+				}
+				if got := err.Error(); got != "transaction_busy: another ACR mutation holds project directory; waiting was interrupted, rerun the command to wait again" {
+					t.Fatalf("unexpected contention diagnostic: %q", got)
+				}
+			})
 			if entries, err := os.ReadDir(project); err != nil || len(entries) != 0 {
 				t.Fatalf("contending writer left %v, err=%v", entries, err)
 			}
@@ -155,7 +265,7 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 				var sibling gitExclusionClaim
-				if err := sibling.lock(root, layout); err != nil {
+				if err := sibling.lock(t.Context(), root, layout); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
@@ -177,11 +287,13 @@ func TestConvergedApplyRequiresSharedGitClaim(t *testing.T) {
 				if _, err := claim.Recover(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				_, err = NewEngine().ApplyClaimed(t.Context(), claim, testLedger(), Ledger{}, nil, nil, nil)
-				var busy *TransactionBusyError
-				if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
-					t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", fixture.name, err)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					_, err := NewEngine().ApplyClaimed(contentionContext(t), claim, testLedger(), Ledger{}, nil, nil, nil)
+					var busy *TransactionBusyError
+					if !errors.As(err, &busy) || busy.Path != gitExclusionMetadata {
+						t.Fatalf("%s scaffold: want competing Git exclusion claim, got %v", fixture.name, err)
+					}
+				})
 				if fixture.name == "absent" {
 					if _, err := os.Lstat(filepath.Join(project, ".agents")); !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("refused project created a journal claim: %v", err)

@@ -297,9 +297,14 @@ func TestMigrateTesslPluginInputDiagnostics(t *testing.T) {
 
 func runCLI(t *testing.T, application cli.Application, args ...string) (string, string, int) {
 	t.Helper()
+	return runCLIContext(t, t.Context(), application, args...)
+}
+
+func runCLIContext(t *testing.T, ctx context.Context, application cli.Application, args ...string) (string, string, int) {
+	t.Helper()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), args)
+	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(ctx, args)
 	return stdout.String(), stderr.String(), exitCode
 }
 

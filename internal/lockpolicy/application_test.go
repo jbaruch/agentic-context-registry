@@ -208,7 +208,7 @@ func TestRuleFollowsThePolicyStoredWhenTheClaimIsHeld(t *testing.T) {
 	root := gitProject(t)
 	setPolicy(t, root, "install", false)
 	selected := openProject(t, root)
-	project, _, err := write(selected)
+	project, _, err := write(t.Context(), selected)
 	if err != nil || project.Freshness != "install" {
 		t.Fatalf("write = %+v, %v", project, err)
 	}
@@ -602,7 +602,7 @@ func TestBrokenMarkersFailAfterTheCommandWithARetry(t *testing.T) {
 func TestClaimedPolicySurvivesCheckoutReplacement(t *testing.T) {
 	dir := gitProject(t)
 	setPolicy(t, dir, "install", false)
-	root, release, err := realize.ClaimSetupMutation(dir, false)
+	root, release, err := realize.ClaimSetupMutation(t.Context(), dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

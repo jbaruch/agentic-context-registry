@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -23,7 +25,7 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 		for _, parent := range []string{"absent", "existing", "live-owner"} {
 			for _, dry := range []bool{true, false} {
 				for _, format := range []string{"text", "json", "service"} {
-					t.Run(fmt.Sprintf("%s/%s/dry=%t/%s", kind, parent, dry, format), func(t *testing.T) {
+					run := func(t *testing.T) {
 						root := noAgentConsumer(t)
 						code, message := "migrate_failed", "no supported agent output"
 						options := Options{DryRun: dry, VendorUnmapped: true}
@@ -63,8 +65,12 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 							args = append(args, "--json")
 						}
 						for attempt := 1; attempt <= 2; attempt++ {
+							ctx := t.Context()
+							if parent == "live-owner" && !dry {
+								ctx = contentionContext(t)
+							}
 							if format == "service" {
-								_, err := app.service.Migrate(context.Background(), root, options)
+								_, err := app.service.Migrate(ctx, root, options)
 								var busy *realize.TransactionBusyError
 								var refusal *Error
 								if parent == "live-owner" && !dry {
@@ -75,7 +81,7 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 									t.Fatalf("wrong service refusal: %v", err)
 								}
 							} else {
-								stdout, stderr, exit := runCLI(t, app, args...)
+								stdout, stderr, exit := runCLIContext(t, ctx, app, args...)
 								if exit != cli.ExitOperational || stdout != "" {
 									t.Fatalf("wrong refusal: %d %s %s", exit, stdout, stderr)
 								}
@@ -117,6 +123,9 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 								assertRefusalClaimStillLocked(t, lockPath)
 							}
 						}
+					}
+					t.Run(fmt.Sprintf("%s/%s/dry=%t/%s", kind, parent, dry, format), func(t *testing.T) {
+						synctest.Test(t, run)
 					})
 				}
 			}
@@ -142,4 +151,11 @@ func assertRefusalClaimStillLocked(t *testing.T, filename string) {
 	if err := contender.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func contentionContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }

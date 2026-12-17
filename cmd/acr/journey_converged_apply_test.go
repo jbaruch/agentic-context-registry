@@ -130,7 +130,7 @@ func TestConvergedApplyWithVerifiedArchive(t *testing.T) {
 					}
 				})
 				github.ResetRequests()
-				busy := project.run(1, args...)
+				busy := project.runContending(1, args...)
 				if code := journeyError(t, busy.stderr)["code"]; code != "transaction_busy" || len(github.Requests()) != 0 {
 					t.Fatalf("concurrent claim: code=%v, requests=%v", code, github.Requests())
 				}

@@ -3,12 +3,15 @@
 package realize_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -33,7 +36,11 @@ func TestLegacyVendorRetirementOnlyRunsUnderProjectClaim(t *testing.T) {
 	var rival migrate.MigrationReport
 	var rivalErr error
 	realize.OnApplyClaim(t, func() {
-		rival, rivalErr = runVendorMigration(root, false)
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			rival, rivalErr = runVendorMigrationContext(ctx, root, false)
+		})
 	})
 	report, err := runVendorMigration(root, false)
 	var busy *realize.TransactionBusyError

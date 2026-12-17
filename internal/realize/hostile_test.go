@@ -227,7 +227,19 @@ func TestHostilePipeHeldFlockSerializesContender(t *testing.T) {
 	}
 
 	before := hostileHashTree(t, project)
-	_, err = hostileEngine().RunStateFiles(t.Context(), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, hostileTargets(), ModeApply, bindStateFinalizer(project, hostileStateFinalizer))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	engine := hostileEngine()
+	ops := defaultTransactionClaimOps()
+	ops.lock = func(fd uintptr, acquire bool) error {
+		err := setTransactionLock(fd, acquire)
+		if acquire && isTransactionLockBusy(err) {
+			cancel()
+		}
+		return err
+	}
+	engine.claimOps = &ops
+	_, err = engine.RunStateFiles(ctx, project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, hostileTargets(), ModeApply, bindStateFinalizer(project, hostileStateFinalizer))
 	var busy *TransactionBusyError
 	if !errors.As(err, &busy) {
 		t.Fatalf("contender error = %v, want TransactionBusyError", err)

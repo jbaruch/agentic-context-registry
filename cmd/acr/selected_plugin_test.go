@@ -630,7 +630,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 		assertBusy := func(args ...string) {
 			t.Helper()
 			snapshot := project.snapshot()
-			refused := project.run(cli.ExitOperational, append(args, "--json")...)
+			refused := project.runContending(cli.ExitOperational, append(args, "--json")...)
 			if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy {
 				t.Fatalf("configured install ignored the publication claim: %s", refused.stderr)
 			}
@@ -793,7 +793,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 				before := project.snapshot()
 				err := realize.ApplyFileTransactionWithHooks(project.root, edits, func() error {
 					published := project.snapshot()
-					refused := project.run(cli.ExitOperational, "install", "--json")
+					refused := project.runContending(cli.ExitOperational, "install", "--json")
 					if journeyError(t, refused.stderr)["code"] != cli.CodeTransactionBusy || refused.stdout != "" {
 						t.Fatalf("bare install acknowledged state under the writer's claim: %s", refused.output())
 					}

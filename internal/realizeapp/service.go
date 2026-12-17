@@ -33,7 +33,7 @@ type packageLoader interface {
 }
 
 // stateWriter settles a no-agent uninstall under the project claim.
-type stateWriter func(*os.Root, []realize.StateFile, dependency.State) ([]realize.StateFile, error)
+type stateWriter func(context.Context, *os.Root, []realize.StateFile, dependency.State) ([]realize.StateFile, error)
 
 // stateMarshaler prepares both dependency state files before the journal is
 // staged. It is a field so tests can prove a preparation failure writes no
@@ -133,7 +133,7 @@ func (service *Service) run(ctx context.Context, projectDirectory string, select
 	var rolledBack bool
 	var project *realize.ProjectClaim
 	if mode == realize.ModeApply {
-		project, err = realize.ClaimRootProject(root)
+		project, err = realize.ClaimRootProjectContext(ctx, root)
 		if err != nil {
 			return Result{}, err
 		}
@@ -305,7 +305,7 @@ func (service *Service) ApplyReconciled(ctx context.Context, root *os.Root, stat
 		ctx = realize.WithoutGitExclusion(ctx)
 	}
 	ctx = dependency.WithPackageCache(ctx, root, false)
-	project, err := realize.ClaimRootProject(root)
+	project, err := realize.ClaimRootProjectContext(ctx, root)
 	if err != nil {
 		return Result{}, err
 	}

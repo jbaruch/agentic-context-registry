@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 )
 
 func TestCanceledRealizationDoesNotPublishJournal(t *testing.T) {
@@ -485,9 +486,9 @@ func TestClaimSetupMutationInspectsDisjointRecoveryWithoutApplyingIt(t *testing.
 					}
 					return setTransactionLock(fd, acquire)
 				}
-				_, release, err = claimSetupMutation(root, test.track, &ops)
+				_, release, err = claimSetupMutation(t.Context(), root, test.track, &ops)
 			} else {
-				_, release, err = ClaimSetupMutation(root, test.track)
+				_, release, err = ClaimSetupMutation(t.Context(), root, test.track)
 			}
 			if test.refuse {
 				if release != nil {
@@ -545,7 +546,7 @@ func TestUnsupportedJournalVersionFailsClosed(t *testing.T) {
 			before := hostileHashTree(t, project)
 			var err error
 			if fixture.mode == "" {
-				_, _, err = ClaimSetupMutation(project, false)
+				_, _, err = ClaimSetupMutation(t.Context(), project, false)
 			} else {
 				_, err = hostileEngine().RunStateFiles(t.Context(), project, testLedger(), Ledger{}, hostileTargets(), fixture.mode, bindStateFinalizer(project, hostileStateFinalizer))
 			}
@@ -612,18 +613,20 @@ func TestTransactionLockUnavailableFailsClosed(t *testing.T) {
 			ops.lock = func(uintptr, bool) error { return test.err }
 			engine := NewEngine()
 			engine.claimOps = &ops
-			_, err := engine.Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
-			if test.busy {
-				var busy *TransactionBusyError
-				if !errors.As(err, &busy) {
-					t.Fatalf("error = %v, want TransactionBusyError", err)
+			synctest.Test(t, func(t *testing.T) {
+				_, err := engine.RunStateFiles(contentionContext(t), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, nil)
+				if test.busy {
+					var busy *TransactionBusyError
+					if !errors.As(err, &busy) {
+						t.Fatalf("error = %v, want TransactionBusyError", err)
+					}
+				} else {
+					var unavailable *TransactionLockUnavailableError
+					if !errors.As(err, &unavailable) {
+						t.Fatalf("error = %v, want TransactionLockUnavailableError", err)
+					}
 				}
-			} else {
-				var unavailable *TransactionLockUnavailableError
-				if !errors.As(err, &unavailable) {
-					t.Fatalf("error = %v, want TransactionLockUnavailableError", err)
-				}
-			}
+			})
 			// A failed claimant cannot retire its lock. A later mutator can
 			// reuse it but must preserve it as pre-existing state.
 			before := treeSnapshot(t, project)
@@ -650,11 +653,13 @@ func TestConcurrentRecoveryIsSerializedByJournalClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, nil, ModeApply, func(Ledger) error { return nil })
-	var busy *TransactionBusyError
-	if !errors.As(err, &busy) {
-		t.Fatalf("contender error = %v, want TransactionBusyError", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		_, err := NewEngine().RunStateFiles(contentionContext(t), project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, Ledger{}, nil, ModeApply, nil)
+		var busy *TransactionBusyError
+		if !errors.As(err, &busy) {
+			t.Fatalf("contender error = %v, want TransactionBusyError", err)
+		}
+	})
 	after, err := os.ReadFile(filepath.Join(project, transactionLockPath))
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("contender changed claim = %q, %v", after, err)

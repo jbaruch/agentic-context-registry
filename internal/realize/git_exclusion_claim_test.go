@@ -45,7 +45,7 @@ func TestGitExclusionFencePublicationVersions(t *testing.T) {
 				t.Fatal(err)
 			}
 			var claim gitExclusionClaim
-			if err := claim.lock(project, layout); err != nil {
+			if err := claim.lock(t.Context(), project, layout); err != nil {
 				t.Fatal(err)
 			}
 			defer claim.close()

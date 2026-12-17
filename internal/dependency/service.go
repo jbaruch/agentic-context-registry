@@ -252,7 +252,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 				return ChangeResult{}, err
 			}
 		} else if !dryRun {
-			if err := checkClaimedState(project, beforeFiles); err != nil {
+			if err := checkClaimedState(ctx, project, beforeFiles); err != nil {
 				return ChangeResult{}, err
 			}
 		}
@@ -282,7 +282,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			if local {
 				return writeExpectedLocalState(ctx, project, beforeFiles, state)
 			}
-			_, err := WriteRootStateFrom(project, beforeFiles, state)
+			_, err := WriteRootStateFrom(ctx, project, beforeFiles, state)
 			return err
 		}
 		previousIndex, previouslyDeclared := findDeclaration(before.Project.Dependencies, source)
@@ -297,7 +297,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 	} else if !dryRun {
 		// An unchanged install still acknowledges the lock. Do not acknowledge
 		// an image from a pending transaction that could roll it back.
-		if err := checkClaimedState(project, beforeFiles); err != nil {
+		if err := checkClaimedState(ctx, project, beforeFiles); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -359,14 +359,14 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			}
 			err = writeExpectedLocalState(ctx, project, beforeFiles, state)
 		} else {
-			_, err = WriteRootStateFrom(project, beforeFiles, state)
+			_, err = WriteRootStateFrom(ctx, project, beforeFiles, state)
 		}
 		if err != nil {
 			return ChangeResult{}, err
 		}
 	} else if !dryRun {
 		// Unchanged results also acknowledge the pair observed before resolution.
-		if err := checkClaimedState(project, beforeFiles); err != nil {
+		if err := checkClaimedState(ctx, project, beforeFiles); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -418,7 +418,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
+		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}
@@ -486,7 +486,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	}
 	changed := !reflect.DeepEqual(before, state)
 	if changed && !dryRun {
-		if _, err := WriteRootStateFrom(project, beforeFiles, state); err != nil {
+		if _, err := WriteRootStateFrom(ctx, project, beforeFiles, state); err != nil {
 			return ChangeResult{}, err
 		}
 	}

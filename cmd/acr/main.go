@@ -51,13 +51,17 @@ func runWith(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer
 // deliberately unobserved, because a version check that could fail a command
 // would be worse than no version check.
 func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer, args []string, freshnessOptions []freshnessapp.Option, versionOptions []versioncheck.Option) int {
+	return runComposedContext(context.Background(), remote, stdin, stdout, stderr, args, freshnessOptions, versionOptions)
+}
+
+func runComposedContext(parent context.Context, remote dependency.Remote, stdin io.Reader, stdout, stderr io.Writer, args []string, freshnessOptions []freshnessapp.Option, versionOptions []versioncheck.Option) int {
 	info, _ := debug.ReadBuildInfo()
 	build := buildinfo.Resolve(version, commit, info)
 	if runtime.GOOS == "windows" {
 		if runtime.GOARCH != "amd64" {
 			return cli.New(stdout, stderr, nil, build).Run(context.Background(), args)
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(parent, os.Interrupt)
 		defer stop()
 		return cli.New(stdout, stderr, realizeapp.NewWindowsApplication(remote), build).Run(ctx, args)
 	}
@@ -78,7 +82,7 @@ func runComposed(remote dependency.Remote, stdin io.Reader, stdout, stderr io.Wr
 	}
 	inner := migrateapp.NewApplication(remote, build.Version, freshnessOptions...)
 	prompter := setupapp.NewTerminalPrompter(stdin, stderr, interactiveStdin(stdin))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	app := skillquality.NewApplication(lockpolicy.NewApplication(setupapp.NewApplication(inner, prompter, setup.LocalHost())))
 	exitCode := cli.New(stdout, stderr, app, build).Run(ctx, args)

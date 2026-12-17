@@ -87,7 +87,7 @@ func (application *Application) setupFirstInstall(ctx context.Context, invocatio
 		// Install persists this selection with the dependency only after resolution.
 		return selection, nil
 	}
-	if _, err := setup.Apply(invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
+	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, selection, invocation.DryRun); err != nil {
 		return setup.Selection{}, err
 	}
 	if invocation.DryRun {
