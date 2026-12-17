@@ -37,7 +37,8 @@ For skills distributed through npm, use `acr install npm:scope/package@VERSION`.
 | `codex` | `1.1.1` | Yes | Yes | Yes | Yes |
 | `cursor` | `1.1.1` | Yes | Yes | Yes | Yes |
 | `grok` | `1.1.0` | Yes | Yes | No | Five events |
-| `copilot` (CLI tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
+| GitHub Copilot CLI (`copilot`, tested with 1.0.125) | `1.0.0` | Yes | Yes | No | Six events, with Claude Code hook reuse |
+| Antigravity (`antigravity`) | `1.0.0` | Shared root `AGENTS.md` from Codex or Claude Code | Shared `.agents/skills/` with `sharedSkills: true` | Shared from a script-producing adapter | Four events |
 
 The last four columns are the kinds of content a package can carry. Claude Code, Codex, and Cursor take all four. Grok and Copilot do not support package scripts. **Version** tracks changes to the file formats each adapter writes. ACR's CLI has its own release version. See [How ACR writes each agent's files](docs/adapters.md).
 

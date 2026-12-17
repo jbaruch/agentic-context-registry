@@ -7,8 +7,9 @@ import { GlassButton, GlassCard, GlassLens, GlassTabs } from '@/components/liqui
 
 const agents = [
   ['Claude Code', '.claude/skills/'],
-  ['Codex', '.codex/skills/'],
   ['Cursor', '.cursor/skills/'],
+  ['Codex', '.codex/skills/'],
+  ['Grok, GitHub Copilot CLI and Antigravity', '.agents/skills/'],
 ]
 const modes = [
   { value: 'manual', label: 'Without ACR' },
@@ -77,7 +78,7 @@ function Demo() {
     <div key={step} className={'flow ' + state}>
       <GlassCard className="source px-2 py-4" tint={0.64}>
         <div className="caption">{packaged ? 'Agentic UniFi · v0.1.1' : 'Agentic UniFi · unifi-doctor'}</div>
-        <code>{packaged ? 'acr install jbaruch/agentic-unifi' : 'Copy SKILL.md × 3'}</code>
+        <code>{packaged ? 'acr install jbaruch/agentic-unifi' : 'Copy SKILL.md'}</code>
       </GlassCard>
       <div className="files">
         {agents.map(([name, path]) =>
@@ -88,7 +89,10 @@ function Demo() {
           </div>
         )}
       </div>
-      <p>{packaged ? 'Each agent gets doctor.py and the reference files along with all four skills.' : 'SKILL.md tells the agent to run doctor.py, a script in another skill.'}</p>
+      <p>{packaged ? <>
+        The install includes support files for all four skills. One project uses Claude Code and Cursor.
+        The other uses Codex and enables <code>sharedSkills: true</code> for the shared tree.
+      </> : 'SKILL.md tells the agent to run doctor.py, a script in another skill.'}</p>
       {progress}
     </div>
     <div className="local"><a href="#support">Supported agents and hook events ↓</a></div>
@@ -228,13 +232,13 @@ const community = [
   {
     label: 'Install', actor: 1, action: 'installing all four skills',
     command: 'acr install jbaruch/agentic-unifi',
-    outcome: '4 skills per agent · Claude Code, Codex and Cursor',
-    caption: 'Vik reviews the plugin, then chooses his agents during installation.',
+    outcome: '4 skills installed · support files included',
+    caption: 'Vik reviews the plugin, then installs it for the agents configured in his project.',
   },
   {
     label: 'Check', actor: 1, action: 'checking the installed files against the lockfile',
     command: 'acr check',
-    outcome: 'All three agents have the expected files.',
+    outcome: 'The installed skills have the expected files.',
     caption: 'Vik checks the installed files against the lockfile without connecting to a UniFi controller.',
     local: true,
   },

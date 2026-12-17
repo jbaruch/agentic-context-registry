@@ -60,11 +60,11 @@ code span { white-space: nowrap }
 .files { position: relative; padding: 32px 0 0 29px }
 .files:before { content: ''; position: absolute; left: 9px; top: 15px; bottom: 36px; right: 50%; border: solid #9dbaff85; border-width: 2px 0 0 2px; border-radius: 12px 0 0 }
 .files:after { content: ''; position: absolute; left: 50%; top: 0; height: 17px; width: 2px; background: #9dbaff85 }
-.file { position: relative; height: 72px; padding: 0 17px; background: #0b1329; border: 1px solid #c1d7ff33; border-radius: 14px; font-size: 16px }
+.file { position: relative; min-height: 72px; gap: 6px; padding: 0 17px; background: #0b1329; border: 1px solid #c1d7ff33; border-radius: 14px; font-size: 16px }
 .file + .file { margin-top: 8px }
 .file:before { content: ''; position: absolute; left: -20px; width: 20px; height: 2px; background: #a9bbeb }
 .file code { display: block; color: var(--muted); font-size: 12px }
-.file span { font: 600 15px ui-monospace, monospace; gap: 6px; color: var(--mint) }
+.file span { font: 600 15px ui-monospace, monospace; gap: 6px; color: var(--mint); white-space: nowrap }
 .stale span { color: #ffbc9f }
 .file svg { width: 17px }
 .flow p { min-height: 3.1em; margin: 20px 0 12px; color: #e0e7ff; font-size: 15px }
@@ -72,14 +72,16 @@ code span { white-space: nowrap }
 .progress { height: 2px; background: var(--mint); transform-origin: left }
 @keyframes timer { from { transform: scaleX(0) } to { transform: scaleX(1) } }
 @keyframes arrive { from { opacity: .65; transform: translateX(-10px) } to { opacity: 1; transform: none } }
+@keyframes reveal { from { opacity: .65 } }
 @keyframes travel-dot { from { left: -20px } to { left: -3px } }
 @media (prefers-reduced-motion: no-preference) {
   .flow:not(.finished) .progress { animation: timer 4.5s linear both }
-  .flow:not(.finished) .file span { animation: arrive .5s var(--delay) both }
+  .flow:not(.finished) .file span { animation: reveal .5s var(--delay) both }
   .flow:not(.finished) .file:after { content: ''; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 10px var(--mint); animation: travel-dot .45s calc(var(--delay) - .4s) both }
   .file { --delay: .5s }
   .file:nth-child(2) { --delay: .95s }
   .file:nth-child(3) { --delay: 1.4s }
+  .file:nth-child(4) { --delay: 1.85s }
   .flow.paused:not(.finished) .progress, .flow.paused:not(.finished) .file span, .flow.paused:not(.finished) .file:after { animation-play-state: paused }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -84,7 +84,7 @@ func testRegistrationChange(t *testing.T, replace bool) {
 			t.Fatal(err)
 		}
 		begin, end := ownedExcludeMarkers(layout.worktreeID, "")
-		before += string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+		before += string(begin) + "\n" + encodeWorktreeOwner(layout.worktreeID, "", layout.exclusionRepositoryID()) + "\n/generated.txt\n" + string(end) + "\n"
 	}
 	writeFile(t, dir, gitExcludePath, before)
 	original := transactionID
@@ -223,5 +223,92 @@ func TestLegacyWorktreeLayoutIgnoresRepositoryOverrides(t *testing.T) {
 	layout, err := legacyWorktreeLayout(t.Context(), dir)
 	if err != nil || filepath.Base(filepath.Dir(layout.private.Path)) != filepath.Base(dir) {
 		t.Fatalf("private directory = %s, %v", layout.private.Path, err)
+	}
+}
+
+func TestLegacyRetirementDropsStalePatterns(t *testing.T) {
+	repo := t.TempDir()
+	initGit(t, repo)
+	gcTestGit(t, repo, "-c", "user.name=ACR Test", "-c", "user.email=acr@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "seed")
+	peer := filepath.Join(t.TempDir(), "peer")
+	gcTestGit(t, repo, "worktree", "add", "-q", "--detach", peer)
+	writeFile(t, repo, gitExcludePath, excludeBegin+"\n/generated.txt\n/obsolete.txt\n"+excludeEnd+"\n")
+
+	apply := func(project string) Plan {
+		t.Helper()
+		intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+		plan, err := NewEngine().Run(project, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	apply(peer)
+	if got := readFile(t, repo, gitExcludePath); !strings.Contains(got, "/obsolete.txt\n") {
+		t.Fatalf("legacy block retired before the primary worktree had an owned block: %q", got)
+	}
+	withOwner := readFile(t, repo, gitExcludePath)
+	_, peerBlock, _ := strings.Cut(withOwner, worktreeExcludeBegin)
+	owner := gcTestOwnerLine(t, peerBlock, "/generated.txt")
+	writeFile(t, repo, gitExcludePath, strings.Replace(withOwner, owner+"\n", "", 1))
+	plan := apply(repo)
+	if !strings.Contains(readFile(t, repo, gitExcludePath), "/obsolete.txt\n") || len(plan.TransactionNotes) == 0 {
+		t.Fatal("retired the legacy block using a peer block without its v2 owner")
+	}
+	if got := readFile(t, repo, gitExcludePath); strings.Contains(got, worktreeOwnerComment) {
+		t.Fatalf("primary wrote an owner record: %q", got)
+	}
+	plan = apply(peer)
+	if got := readFile(t, repo, gitExcludePath); strings.Contains(got, "/obsolete.txt\n") || strings.Count(got, "/generated.txt\n") != 2 {
+		t.Fatalf("expected only the two worktree blocks, got %q", got)
+	}
+	if len(plan.TransactionNotes) != 0 {
+		t.Fatalf("unexpected retirement notes: %v", plan.TransactionNotes)
+	}
+	// Git recognizes a negation after the initial UTF-8 BOM.
+	before := "\ufeff!/generated.txt\n" + legacyGenerated + readFile(t, repo, gitExcludePath)
+	writeFile(t, repo, gitExcludePath, before)
+	plan = apply(repo)
+	if readFile(t, repo, gitExcludePath) != before || len(plan.TransactionNotes) == 0 {
+		t.Fatal("retired the legacy block in an exclude file with a negation")
+	}
+}
+
+func TestRetainExclusionsWhenOwnedRewriteRemovesNegation(t *testing.T) {
+	repo := t.TempDir()
+	initGit(t, repo)
+	gcTestGit(t, repo, "-c", "user.name=ACR Test", "-c", "user.email=acr@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "seed")
+	peer := filepath.Join(t.TempDir(), "peer")
+	gcTestGit(t, repo, "worktree", "add", "-q", "--detach", peer)
+	linked, err := legacyWorktreeLayout(t.Context(), peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcTestGit(t, repo, "worktree", "remove", peer)
+	primary, err := legacyWorktreeLayout(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleBegin, staleEnd := ownedExcludeMarkers(linked.worktreeID, "")
+	stale := string(staleBegin) + "\n/stale.txt\n" + string(staleEnd) + "\n"
+	begin, end := ownedExcludeMarkers(primary.worktreeID, "")
+	want := legacyGenerated + stale + string(begin) + "\n/generated.txt\n" + string(end) + "\n"
+	before := strings.Replace(want, string(begin)+"\n", string(begin)+"\n!/user-local.txt\n", 1)
+	writeFile(t, repo, gitExcludePath, before)
+
+	intent := testIntent("generated.txt", "managed\n", OwnershipGenerated)
+	plan, err := NewEngine().Run(repo, Ledger{SchemaVersion: CurrentLedgerSchemaVersion}, []Intent{intent}, ModeApply, func(Ledger) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, repo, gitExcludePath); got != want {
+		t.Errorf("expected both stale blocks retained and the primary block rewritten, got %q", got)
+	}
+	for _, marker := range []string{excludeBegin, string(staleBegin)} {
+		if !slices.ContainsFunc(plan.TransactionNotes, func(note TransactionNote) bool {
+			return note.Code == "ambiguous_legacy_git_exclusion" && strings.Contains(note.Message, "'"+marker+"'")
+		}) {
+			t.Errorf("missing retention warning for %s: %v", marker, plan.TransactionNotes)
+		}
 	}
 }
