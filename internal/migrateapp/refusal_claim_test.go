@@ -85,7 +85,7 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 								if exit != cli.ExitOperational || stdout != "" {
 									t.Fatalf("wrong refusal: %d %s %s", exit, stdout, stderr)
 								}
-								diagnostic := stderr
+								diagnostic, want := unwrapDiagnostic(stderr), strings.ReplaceAll(message, "; ", "\n")
 								if format == "json" {
 									var envelope struct {
 										Error struct{ Code, Message string }
@@ -96,9 +96,9 @@ func TestMigrationRefusalPreservesClaimTree(t *testing.T) {
 									if envelope.Error.Code != code {
 										t.Fatalf("wrong code: %s", stderr)
 									}
-									diagnostic = envelope.Error.Message
+									diagnostic, want = envelope.Error.Message, message
 								}
-								if !strings.Contains(diagnostic, message) {
+								if !strings.Contains(diagnostic, want) {
 									t.Fatalf("wrong diagnostic: %s", diagnostic)
 								}
 							}

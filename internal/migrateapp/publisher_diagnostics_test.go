@@ -60,8 +60,8 @@ func hostileRelease(t *testing.T, tag string, files map[string]string, metadata 
 	return transport
 }
 
-// runDiagnostic runs the CLI and returns the message exactly as the selected
-// output mode printed it, with the error the application handed to the runner.
+// runDiagnostic checks that the CLI escaped untrusted operands and returns
+// comparable diagnostic prose along with the original application error.
 func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...string) (string, error) {
 	t.Helper()
 	var cause error
@@ -81,11 +81,13 @@ func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...s
 		t.Fatalf("diagnostic is unbounded: %d bytes, prefix=%.300q", len(stderr), stderr)
 	}
 	line, terminated := strings.CutSuffix(stderr, "\n")
-	if !terminated || strings.ContainsAny(line, "\n\r\x1b\u202e") {
-		t.Fatalf("diagnostic is not one escaped line: %q", stderr)
+	if !terminated || strings.ContainsAny(line, "\r\x1b\u202e") || strings.Contains(line, "\nFAKE-GUIDANCE") {
+		t.Fatalf("diagnostic contains unescaped input: %q", stderr)
 	}
 	if !jsonOutput {
-		return strings.TrimPrefix(line, "acr "+args[0]+": "), cause
+		const report = "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues"
+		message := strings.ReplaceAll(unwrapDiagnostic(line), report, operandRetry)
+		return strings.ReplaceAll(strings.TrimPrefix(message, "acr "+args[0]+": "), "\n", "; "), cause
 	}
 	var envelope struct {
 		Error struct {

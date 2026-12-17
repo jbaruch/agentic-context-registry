@@ -1732,7 +1732,7 @@ func TestFinalizeSummarizesUntrackedVendorFiles(t *testing.T) {
 				}
 				for _, jsonOutput := range []bool{false, true} {
 					invocation := append([]string(nil), args...)
-					want := migrationDiagnostic(message) + strings.ReplaceAll(migrate.FormatCoexistenceText(report), "; ", "\n")
+					want := migrationDiagnostic(message) + migrate.FormatCoexistenceText(report)
 					if jsonOutput {
 						invocation = append(invocation, "--json")
 						var encoded bytes.Buffer

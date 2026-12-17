@@ -75,7 +75,7 @@ func TestRemigrationNamesRemainingRequestConflict(t *testing.T) {
 				}
 				diagnostic := envelope.Error.Message + " " + envelope.Error.Remedy
 				for _, want := range []string{"github:example/alpha", "v1.0.0", "latest", "agents.yaml", `to keep the existing request, rerun acr migrate tessl with a --map value using the original Tessl package identity, the complete source from the conflicting agents.yaml dependency, and that dependency’s existing requested value; keep the other original migration options`} {
-					if !strings.Contains(diagnostic, want) {
+					if !strings.Contains(unwrapDiagnostic(diagnostic), want) {
 						t.Errorf("diagnostic missing %q: %s", want, diagnostic)
 					}
 				}
@@ -134,7 +134,7 @@ func TestRemigrationDroppedVendorRecoveryUsesSupportedCommand(t *testing.T) {
 				diagnostic = envelope.Error.Message
 			}
 			for _, want := range []string{"vendor:example/orphan", "vendored", "github:example/orphan", "v1.0.0", `acr uninstall using the complete source value from the conflicting agents.yaml dependency`} {
-				if !strings.Contains(diagnostic, want) {
+				if !strings.Contains(unwrapDiagnostic(diagnostic), want) {
 					t.Errorf("missing %q: %s", want, diagnostic)
 				}
 			}

@@ -225,7 +225,12 @@ func TestOpaqueDetailsEscapeThroughMigrationConsumer(t *testing.T) {
 			}
 			message = envelope.Error.Message
 		}
-		if exit != cli.ExitOperational || stdout != "" || message != want || strings.ContainsAny(message, "\n\x1b\u202e") {
+		expected := want
+		if !jsonOutput {
+			message = unwrapDiagnostic(message)
+			expected = strings.ReplaceAll(want, "; ", "\n")
+		}
+		if exit != cli.ExitOperational || stdout != "" || message != expected || strings.ContainsAny(message, "\x1b\u202e") {
 			t.Fatal("CLI changed or failed to escape the complete diagnostic")
 		}
 	}
