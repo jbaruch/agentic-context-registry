@@ -675,6 +675,21 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 			inserted.Write(document.eol)
 		}
 		for _, entry := range nativeAdditions {
+			// An empty inline array means "no hooks" for the event, so the
+			// managed [[hooks.E]] group takes its place; TOML forbids both.
+			for _, field := range document.fields {
+				location := field.location
+				if location.managed || location.key != entry.Container[1] || !sameContainer(location.container, entry.Container[:1]) {
+					continue
+				}
+				if field.array == nil || len(field.array.members) != 0 {
+					return nil, nil, conflict(CodeConfigConflict, document.path, fmt.Sprintf("TOML key %q already holds a value that cannot coexist with a managed hook group", strings.Join(entry.Container, ".")))
+				}
+				if !removedFields[field] {
+					removedFields[field] = true
+					edits = append(edits, configEdit{start: location.removeStart, end: location.removeEnd})
+				}
+			}
 			raw, renderErr := renderNativeTOMLHookEntry(entry, document.eol)
 			if renderErr != nil {
 				return nil, nil, conflict(CodeConfigConflict, document.path, renderErr.Error())

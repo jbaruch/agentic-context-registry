@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // A managed native hook, as the Codex adapter realizes one.
@@ -158,5 +159,35 @@ func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 				t.Fatalf("duplicate TOML error = %v", err)
 			}
 		})
+	}
+}
+
+// Issue #475: an empty inline array under [hooks] means "no hooks" for that
+// event, so the managed [[hooks.E]] group may take its place.
+func TestTOMLEmptyHookArrayYieldsToManagedGroup(t *testing.T) {
+	t.Parallel()
+
+	content := "[hooks]\nSessionStart = []\nUserPromptSubmit = []\n\n[[hooks.SessionEnd]]\n[[hooks.SessionEnd.hooks]]\ntype = \"command\"\ncommand = \"x\"\n"
+	compiled, err := compileObservedTOML([]byte(content))
+	if err != nil {
+		t.Fatalf("empty hook array refused: %v", err)
+	}
+	got := compiled.Candidate.Content
+	for _, want := range []string{"UserPromptSubmit = []\n", "[[hooks.SessionEnd]]\n[[hooks.SessionEnd.hooks]]\ntype = \"command\"\ncommand = \"x\"\n", "[[hooks.SessionStart]]", "command = \"echo ready\""} {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Fatalf("candidate lacks %q:\n%s", want, got)
+		}
+	}
+	if bytes.Contains(got, []byte("SessionStart = []")) {
+		t.Fatalf("empty array left beside the managed group:\n%s", got)
+	}
+	var decoded map[string]any
+	if err := toml.Unmarshal(got, &decoded); err != nil {
+		t.Fatalf("candidate is invalid TOML: %v\n%s", err, got)
+	}
+
+	// Non-empty inline arrays still refuse.
+	if _, err := compileObservedTOML([]byte("[hooks]\nSessionStart = [{ hooks = [] }]\n")); err == nil {
+		t.Fatal("non-empty inline hook array accepted")
 	}
 }
