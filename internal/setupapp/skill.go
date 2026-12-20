@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,8 +140,8 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				message.WriteString(diagnostic.Textf("%s: failed (%s)\n", agent, path))
 				finish()
 				err = diagnostic.WithContext(fmt.Sprintf("%s skill at %s", agent, path), err)
-				if advice := diagnostic.AdviceText(err); advice != "" {
-					return result, cli.NewActionableError(cli.Error{Message: err.Error(), TextMessage: advice, Cause: err})
+				if diagnostic.AdviceText(err) != "" {
+					return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
 				}
 				return result, err
 			}
@@ -193,12 +192,6 @@ func manageSkill(base, path string, invocation cli.Invocation, markdown, referen
 		return "", skillSymlink(filepath.Join(base, parent))
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		// Project paths still have to resolve within the project root.
-		if agentDir := filepath.Dir(parent); agentDir != "." {
-			if info, statErr := root.Lstat(agentDir); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				return "", diagnostic.WithAdvice(err, fmt.Sprintf("replace the symlink at %s with a directory inside the project", filepath.Join(base, agentDir)))
-			}
-		}
 		return "", err
 	}
 
@@ -266,12 +259,7 @@ func inspectSkill(root *os.Root, path, markdown, reference string) (string, erro
 		return "", err
 	}
 	defer installed.Close()
-	if err := fs.WalkDir(installed.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Type()&os.ModeSymlink != 0 {
-			return skillSymlink(filepath.Join(root.Name(), path, filepath.FromSlash(name)))
-		}
-		return err
-	}); err != nil {
+	if err := checkSkillTree(installed, "."); err != nil {
 		return "", err
 	}
 	info, err = installed.Lstat("SKILL.md")
@@ -315,6 +303,31 @@ func inspectSkill(root *os.Root, path, markdown, reference string) (string, erro
 		return "outdated", nil
 	}
 	return "current", nil
+}
+
+// Use native names because fs.FS paths must be valid UTF-8.
+func checkSkillTree(root *os.Root, dir string) error {
+	f, err := root.Open(dir)
+	if err != nil {
+		return err
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 {
+			return skillSymlink(filepath.Join(root.Name(), path))
+		}
+		if entry.IsDir() {
+			if err := checkSkillTree(root, path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func skillSymlink(path string) error {

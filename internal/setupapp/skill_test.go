@@ -2,12 +2,15 @@ package setupapp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -129,6 +132,63 @@ func TestSkillProjectRefusesSymlinkedAgentsFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(project, ".codex", "skills", "acr", "SKILL.md")); err != nil {
 		t.Fatalf("remove deleted the codex copy: %v", err)
+	}
+}
+
+func TestSkillProjectReportsPermissionDeniedThroughAgentLink(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions enforced for the test user")
+	}
+	project := t.TempDir()
+	skillProject(t, project)
+	target := filepath.Join(project, "private")
+	if err := os.Mkdir(target, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(target, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Symlink("private", filepath.Join(project, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runSkill(t, "status", "codex")
+	if !errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "replace the symlink") {
+		t.Fatalf("status through an inaccessible directory: %v, want the permission error", err)
+	}
+}
+
+func TestSkillLifecycleWithNonUTF8Directory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires byte-oriented filenames")
+	}
+	project := t.TempDir()
+	skillProject(t, project)
+	if _, err := runSkill(t, "setup", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(project, ".codex", "skills", "acr")
+	if err := os.Mkdir(filepath.Join(skill, "extra-\xff"), 0o755); errors.Is(err, syscall.EILSEQ) {
+		t.Skipf("filesystem rejects non-UTF-8 filenames: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct{ command, status string }{
+		{"status", "current"},
+		{"remove", "removed"},
+		{"status", "missing"},
+	} {
+		result, err := runSkill(t, step.command, "codex")
+		if err != nil {
+			t.Errorf("%s: %v", step.command, err)
+			continue
+		}
+		if items := skillItems(t, result); len(items) != 1 || items[0].Status != step.status {
+			t.Errorf("%s: items=%+v, want %s", step.command, items, step.status)
+		}
 	}
 }
 
