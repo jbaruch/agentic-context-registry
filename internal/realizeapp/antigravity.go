@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -117,7 +118,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 		}
 		artifacts := p.Manifest.Artifacts
 		if temporarySelection && !nativeAntigravity && len(artifacts.Rules)+len(artifacts.Skills)+len(artifacts.Scripts) > 0 {
-			return fmt.Errorf("temporary Antigravity selection has no native hook ownership to record its delegated artifacts. Add antigravity to agents.yaml and run acr realize without --agent")
+			return errTemporaryAntigravity
 		}
 	}
 	if len(rootRules) != 0 {
@@ -137,11 +138,23 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	}
 	for _, source := range slices.Sorted(maps.Keys(rootRules)) {
 		if cursorRules[source] {
-			return fmt.Errorf("Cursor would load %s rules from AGENTS.md and .cursor/rules; remove Cursor from agents.yaml and run the full configured realization", source)
+			return diagnostic.WithAdvice(fmt.Errorf("Cursor would load %s rules from AGENTS.md and .cursor/rules", source), "remove Cursor from agents.yaml and run the full configured realization")
 		}
 	}
 	if cursorHooks && claudeHooks {
-		return fmt.Errorf("Cursor would read both .cursor/hooks.json and Claude imports from .claude/settings.json; remove Cursor or Claude Code from agents.yaml and run the full configured realization")
+		return diagnostic.WithAdvice(fmt.Errorf("Cursor would read both .cursor/hooks.json and Claude imports from .claude/settings.json"), "remove Cursor or Claude Code from agents.yaml and run the full configured realization")
 	}
 	return nil
 }
+
+const antigravityCause = "temporary Antigravity selection has no native hook ownership to record its delegated artifacts."
+const antigravityFix = "Add antigravity to agents.yaml and run acr realize without --agent"
+
+type temporaryAntigravityError struct{}
+
+func (*temporaryAntigravityError) Error() string { return antigravityCause + " " + antigravityFix }
+func (*temporaryAntigravityError) TextMessage() string {
+	return antigravityCause + "\n" + antigravityFix
+}
+
+var errTemporaryAntigravity = &temporaryAntigravityError{}

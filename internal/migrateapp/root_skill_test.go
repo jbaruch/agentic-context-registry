@@ -94,10 +94,10 @@ func TestRootSkillDiagnosticTokens(t *testing.T) {
 						wantMessage := "Tessl package " + migrate.DiagnosticToken(identity) + " requires manual migration; see Package inventory for the complete inventory and guidance"
 						blockerPath := ".tessl/plugins/" + identity
 						if format == "text" {
-							if len(stderr) > 64<<10 || strings.Contains(stderr, "\nFAKE-TRUSTED-GUIDANCE") || strings.ContainsRune(stderr, '\x1b') || strings.Count(stderr, wantRemedy) != 2 {
+							if len(stderr) > 64<<10 || strings.Contains(stderr, "\nFAKE-TRUSTED-GUIDANCE") || strings.ContainsRune(stderr, '\x1b') || strings.Count(stderr, strings.ReplaceAll(wantRemedy, "; ", "\n")) != 2 {
 								t.Fatalf("unsafe coexistence diagnostic (%d bytes)", len(stderr))
 							}
-							for _, want := range []string{wantMessage, "skill " + payload.artifact + "  unsupported", migrate.ReasonRootSkill + "  " + migrate.DiagnosticToken(blockerPath)} {
+							for _, want := range []string{strings.ReplaceAll(wantMessage, "; ", "\n"), "skill " + payload.artifact + "  unsupported", migrate.ReasonRootSkill + "  " + migrate.DiagnosticToken(blockerPath)} {
 								if !strings.Contains(stderr, want) {
 									t.Errorf("coexistence diagnostic missing %q", want)
 								}

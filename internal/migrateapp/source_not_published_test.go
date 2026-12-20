@@ -203,7 +203,7 @@ func TestReleaseFailureWithoutProber(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := "acr migrate: " + message + "\n"
+					want := opaqueDiagnostic(strings.Replace(message, "; verify the source", "\nverify the source", 1), "")
 					if jsonOutput {
 						args = append(args, "--json")
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q}}\n", test.code, message)

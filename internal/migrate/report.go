@@ -99,6 +99,7 @@ type Blocker struct {
 	// DisplayDetail is composed diagnostic text with its untrusted operands
 	// already bounded and quoted by the producer. Detail remains raw evidence.
 	DisplayDetail string `json:"-"`
+	DisplayRemedy string `json:"-"`
 }
 
 // MigrationReportSchemaVersion is the version of the coexistence and
@@ -272,7 +273,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 	case scanFailed:
 		builder.WriteString("Tessl finalization refused. Stale-reference scan did not complete. No finalization edits were applied.\n")
 	case finalizeMode:
-		fmt.Fprintf(&builder, "Tessl finalization %s. Removed: %d; retained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
+		fmt.Fprintf(&builder, "Tessl finalization %s.\nRemoved: %d\nRetained: %d\n", finalizationState(report), len(report.Removed), len(report.Retained))
 	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
 	}
@@ -303,7 +304,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		for _, pkg := range report.Packages {
 			fmt.Fprintf(&builder, "  %s (%s, %s)\n", DiagnosticToken(pkg.TesslIdentity), DiagnosticToken(pkg.Version), DiagnosticToken(pkg.Manifest))
 			if pkg.Reason != "" {
-				fmt.Fprintf(&builder, "    manual migration: %s\n    remedy: %s\n", pkg.Reason, diagnostic.Escape(pkg.Remedy))
+				fmt.Fprintf(&builder, "    manual migration: %s\n    remedy: %s\n", pkg.Reason, manualRemedy(pkg.Reason, pkg.Remedy))
 			}
 			for _, artifact := range pkg.Artifacts {
 				fmt.Fprintf(&builder, "    %s %s  %s\n", artifact.Kind, DiagnosticToken(artifact.ID), artifact.Classification)
@@ -368,7 +369,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 				fmt.Fprintf(&builder, "    replacement: %s\n", DiagnosticToken(item.Replacement))
 			}
 		}
-		builder.WriteString("  Scan is limited to Git-tracked files; out-of-repository references cannot be detected.\n")
+		builder.WriteString("  The scan only covers Git-tracked files in this repository.\n")
 	}
 	if finalizeMode {
 		writeAcceptanceSections(&builder, report)
@@ -389,9 +390,13 @@ func FormatCoexistenceText(report MigrationReport) string {
 				detail = DiagnosticToken(blocker.Detail)
 			}
 			if detail != "" {
-				fmt.Fprintf(&builder, "    detail: %s\n", diagnostic.Escape(detail))
+				fmt.Fprintf(&builder, "    detail: %s\n", detail)
 			}
-			fmt.Fprintf(&builder, "    remedy: %s\n", diagnostic.Escape(blocker.Remedy))
+			remedy := blocker.DisplayRemedy
+			if remedy == "" {
+				remedy = manualRemedy(blocker.Code, blocker.Remedy)
+			}
+			fmt.Fprintf(&builder, "    remedy: %s\n", remedy)
 		}
 	}
 	writeOwnershipSection(&builder, "Tool-owned", report.ToolOwned)
@@ -441,7 +446,7 @@ func writeCoexistenceNotes(builder *strings.Builder, notes []CoexistenceNote) {
 			}
 			evidence = append(evidence, "paths="+strings.Join(paths, ","))
 		}
-		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "; "))
+		fmt.Fprintf(builder, "NOTE %s: %s\n", note.Code, strings.Join(evidence, "\n    "))
 		if note.Remedy != "" {
 			fmt.Fprintf(builder, "    remedy: %s\n", diagnostic.Escape(note.Remedy))
 		}
@@ -602,7 +607,7 @@ func sortPathRecords(records []PathRecord) {
 // FormatText renders the inventory grouped by package and classification.
 func FormatText(report Report) string {
 	var builder strings.Builder
-	builder.WriteString("Tessl inventory (dry-run; no files written)\n")
+	builder.WriteString("Tessl inventory (dry-run, no files written)\n")
 	builder.WriteString("\nAgents\n")
 	if len(report.Agents) == 0 {
 		builder.WriteString("  (none)\n")
@@ -621,7 +626,7 @@ func FormatText(report Report) string {
 		}
 		builder.WriteString(")\n")
 		if pkg.Reason != "" {
-			fmt.Fprintf(&builder, "  manual migration: %s\n  remedy: %s\n", pkg.Reason, pkg.Remedy)
+			fmt.Fprintf(&builder, "  manual migration: %s\n  remedy: %s\n", pkg.Reason, manualRemedy(pkg.Reason, pkg.Remedy))
 		}
 		groups := map[string][]ArtifactReport{}
 		for _, artifact := range pkg.Artifacts {
@@ -718,4 +723,11 @@ func appendUnique(records []PathRecord, record PathRecord) []PathRecord {
 		}
 	}
 	return append(records, record)
+}
+
+func manualRemedy(code, remedy string) string {
+	if code == ReasonRootSkill {
+		return rootSkillGuidance
+	}
+	return diagnostic.Escape(remedy)
 }

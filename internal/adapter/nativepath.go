@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -296,7 +297,7 @@ func (snapshot *RootSnapshot) observedInstructionSpelling(filename string, expec
 			}
 		}
 		if matches != 1 {
-			return "", fmt.Errorf("path %q has no unique on-disk spelling for %q; use the exact directory-entry name", filename, component)
+			return "", diagnostic.WithAdvice(fmt.Errorf("path %q has no unique on-disk spelling for %q", filename, component), "use the exact directory-entry name")
 		}
 		actual := path.Join(directory, stored)
 		info, err := snapshot.root.Lstat(actual)
@@ -316,7 +317,7 @@ func (snapshot *RootSnapshot) observedInstructionSpelling(filename string, expec
 				return "", err
 			}
 			if !os.SameFile(written, info) {
-				return "", fmt.Errorf("path %q does not match the on-disk entry %q; use its exact spelling", filename, actual)
+				return "", diagnostic.WithAdvice(fmt.Errorf("path %q does not match the on-disk entry %q", filename, actual), "use its exact spelling")
 			}
 		}
 		directory = actual

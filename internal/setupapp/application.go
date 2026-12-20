@@ -58,7 +58,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
 	if (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandCheck) && (err == nil || reportsDrift(err)) {
-		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory)...)
+		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
 }
@@ -108,12 +108,7 @@ func (application *Application) chooseDowngrade(ctx context.Context, invocation 
 		return cli.Result{}, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 {
-		return cli.Result{}, &cli.Error{
-			ExitCode: cli.ExitUsage,
-			Code:     "downgrade_cancelled",
-			Message: "rollback cancelled; nothing was installed; rerun 'acr install " + invocation.Source + "@" + invocation.RequestedVersion +
-				"' with --hold to roll back temporarily or --pin to replace latest with a permanent pin",
-		}
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "downgrade_cancelled"}.WithMessage("rollback cancelled\nnothing was installed\nrerun 'acr install %s@%s' with --hold to roll back temporarily or --pin to replace latest with a permanent pin", invocation.Source, invocation.RequestedVersion)
 	}
 	invocation.Downgrade = cli.DowngradeChoice(answer.Values[0])
 	return application.inner.Execute(ctx, invocation)

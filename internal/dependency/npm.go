@@ -127,7 +127,7 @@ func npmGet(ctx context.Context, endpoint, accept string, limit int64) ([]byte, 
 	}}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("request public npm registry: %w; check network access and retry", diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("request public npm registry: %w", diagnostic.OpaqueError(err)), "check network access and retry")
 	}
 	defer response.Body.Close()
 	switch {
@@ -136,14 +136,14 @@ func npmGet(ctx context.Context, endpoint, accept string, limit int64) ([]byte, 
 	case response.StatusCode == http.StatusNotFound:
 		return nil, errors.New("package or version not found on the public npm registry; verify it is still published")
 	case response.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("public npm registry returned HTTP %d; check registry availability and retry", response.StatusCode)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("public npm registry returned HTTP %d", response.StatusCode), "check registry availability and retry")
 	}
 	contents, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("read public npm response: %w; retry the download", diagnostic.OpaqueError(err))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("read public npm response: %w", diagnostic.OpaqueError(err)), "retry the download")
 	}
 	if int64(len(contents)) > limit {
-		return nil, fmt.Errorf("public npm response exceeds %d MiB; use a smaller distribution", limit>>20)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("public npm response exceeds %d MiB", limit>>20), "use a smaller distribution")
 	}
 	return contents, nil
 }
@@ -214,7 +214,7 @@ func npmManifest(root, source string, identity npmIdentity) (manifest.Manifest, 
 		return manifest.Manifest{}, fmt.Errorf("archived package.json name and version must match %s@%s", source, identity.Version)
 	}
 	if slices.ContainsFunc(rootEntries, func(entry os.DirEntry) bool { return entry.Name() == manifest.Filename }) {
-		return manifest.Manifest{}, errors.New("an authored agent-plugin.yaml is not supported in npm packages; use the GitHub package or publish a skills-only npm distribution")
+		return manifest.Manifest{}, diagnostic.WithAdvice(errors.New("an authored agent-plugin.yaml is not supported in npm packages"), "use the GitHub package or publish a skills-only npm distribution")
 	}
 	if !hasNPMEntry(rootEntries, "skills", true) {
 		return manifest.Manifest{}, errors.New("npm package must contain skills/<id>/SKILL.md")

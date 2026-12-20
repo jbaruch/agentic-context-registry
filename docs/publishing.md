@@ -10,7 +10,8 @@ Prepare a clean repository whose `HEAD` has exactly one tag. The manifest versio
 $ acr publish --dry-run
 # fixture: publisher
 # exit: 0
-Release v1.0.0 is publishable with 3 assets; rerun without --dry-run to upload it.
+Release v1.0.0 is publishable with 3 assets.
+Rerun without --dry-run to upload it.
 ```
 
 `PATH` defaults to `.` in the selected `--project`, or the current directory when no project is supplied. Relative package paths resolve under that project; relative project paths resolve from the current directory. The selected project must exist and permit directory read and search access; after that check, an absolute package path selects the package independently of the project. This selection applies to both dry-run and publication. The command runs these stages in order:

@@ -69,7 +69,7 @@ func verifyLockedVendorTree(root string, locked LockedDependency) error {
 		return fmt.Errorf("verify vendored package %s: %w", locked.Source, err)
 	}
 	if contentHash != locked.ContentHash {
-		return fmt.Errorf("content hash mismatch for %s: expected %s, found %s; restore the vendored tree from version control or rerun 'acr migrate tessl --vendor-unmapped'", locked.Source, locked.ContentHash, contentHash)
+		return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s: expected %s, found %s", locked.Source, locked.ContentHash, contentHash), "restore the vendored tree from version control or rerun 'acr migrate tessl --vendor-unmapped'")
 	}
 	return nil
 }

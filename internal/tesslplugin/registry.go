@@ -11,6 +11,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"go.yaml.in/yaml/v4"
 )
@@ -20,7 +21,7 @@ import (
 func RegistryManifest(packageRoot, identity, version string, files []string) (_ manifest.Manifest, err error) {
 	root, err := os.OpenRoot(packageRoot)
 	if err != nil {
-		return manifest.Manifest{}, fmt.Errorf("open staged Tessl package: %w; check temporary storage and retry", err)
+		return manifest.Manifest{}, diagnostic.WithAdvice(fmt.Errorf("open staged Tessl package: %w", err), "check temporary storage and retry")
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	for _, file := range files {
@@ -166,7 +167,7 @@ func discoverRegistryArtifacts(plugin *PluginManifest, files []string) {
 func registryRuleActivation(root *os.Root, relative string) (manifest.RuleActivation, error) {
 	content, err := root.ReadFile(relative)
 	if err != nil {
-		return manifest.RuleActivation{}, fmt.Errorf("read Tessl rule %s: %w; check the package and retry", cli.DiagnosticToken(relative), err)
+		return manifest.RuleActivation{}, diagnostic.WithAdvice(fmt.Errorf("read Tessl rule %s: %w", cli.DiagnosticToken(relative), err), "check the package and retry")
 	}
 	if _, err := adapter.StripLeadingFrontmatter(content); err != nil {
 		return manifest.RuleActivation{}, err
@@ -179,7 +180,7 @@ func registryRuleActivation(root *os.Root, relative string) (manifest.RuleActiva
 	decoder := yaml.NewDecoder(bytes.NewReader(metadata))
 	decoder.KnownFields(true)
 	if decoder.Decode(&fields) != nil {
-		return manifest.RuleActivation{}, fmt.Errorf("Tessl rule %s has unsupported activation metadata; use supported rule frontmatter", cli.DiagnosticToken(relative))
+		return manifest.RuleActivation{}, diagnostic.WithAdvice(fmt.Errorf("Tessl rule %s has unsupported activation metadata", cli.DiagnosticToken(relative)), "use supported rule frontmatter")
 	}
 	activation, err := activationFromFrontmatter(relative, fields)
 	if err != nil {

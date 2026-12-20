@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // DowngradeChoice records how an install below the locked release resolves.
@@ -28,9 +29,11 @@ type DowngradeRequiredError struct {
 	RequestedRef string
 }
 
-func (err *DowngradeRequiredError) Error() string {
-	return fmt.Sprintf("%s@%s is a rollback from the locked %s; pass --hold to roll back temporarily until a newer stable release exists, or --pin to replace latest with a permanent pin",
-		err.Source, err.RequestedRef, cli.DiagnosticToken(err.CurrentTag))
+func (err *DowngradeRequiredError) Error() string       { return err.message(false) }
+func (err *DowngradeRequiredError) TextMessage() string { return err.message(true) }
+func (err *DowngradeRequiredError) message(human bool) string {
+	const format = "%s@%s is a rollback from the locked %s\npass --hold to roll back temporarily until a newer stable release exists, or --pin to replace latest with a permanent pin"
+	return diagnostic.Messagef(human, format, err.Source, err.RequestedRef, cli.DiagnosticToken(err.CurrentTag))
 }
 
 // requiresDowngradeChoice reports whether an explicit reference over a latest
@@ -69,8 +72,7 @@ func applyDowngradeChoice(previous Declaration, existing *LockedDependency, decl
 	}
 	if !requiresDowngradeChoice(previous, existing, declaration.Requested) {
 		if choice != DowngradeUnset {
-			return Declaration{}, false, fmt.Errorf("--%s applies only to a rollback, and %s@%s does not roll %s back from its current resolution; rerun without --%s",
-				choice, declaration.Source, declaration.Requested, declaration.Source, choice)
+			return Declaration{}, false, diagnostic.WithAdvice(fmt.Errorf("--%s applies only to a rollback, and %s@%s does not roll %s back from its current resolution", choice, declaration.Source, declaration.Requested, declaration.Source), fmt.Sprintf("rerun without --%s", choice))
 		}
 		// Re-declaring latest re-affirms the policy a hold already carries; it
 		// is acr resume, and only acr resume, that resumes latest.
@@ -91,12 +93,10 @@ func applyDowngradeChoice(previous Declaration, existing *LockedDependency, decl
 	}
 	rejected := advanceBarrier(previous.Hold, existing)
 	if rejected == "" {
-		return Declaration{}, false, fmt.Errorf("cannot roll %s back temporarily: its lock records no release tag to reject; rerun with --pin to pin %s permanently",
-			declaration.Source, declaration.Requested)
+		return Declaration{}, false, diagnostic.WithAdvice(fmt.Errorf("cannot roll %s back temporarily: its lock records no release tag to reject", declaration.Source), fmt.Sprintf("rerun with --pin to pin %s permanently", declaration.Requested))
 	}
 	if rejectsRequestedRelease(existing, declaration.Requested, rejected) {
-		return Declaration{}, false, fmt.Errorf("cannot roll %s back to %s: it is the release the barrier would reject, so the rollback has nothing to pin; rerun with --pin to stop tracking latest at %s",
-			declaration.Source, declaration.Requested, declaration.Requested)
+		return Declaration{}, false, diagnostic.WithAdvice(fmt.Errorf("cannot roll %s back to %s: it is the release the barrier would reject, so the rollback has nothing to pin", declaration.Source, declaration.Requested), fmt.Sprintf("rerun with --pin to stop tracking latest at %s", declaration.Requested))
 	}
 	held := Declaration{Source: declaration.Source, Requested: previous.Requested, Hold: &Hold{Pin: declaration.Requested, Rejected: rejected}}
 	// A reason written against an earlier barrier does not describe a new one.

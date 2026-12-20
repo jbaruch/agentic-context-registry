@@ -15,6 +15,23 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestConsumerValidationTextBoundsFirstIssue(t *testing.T) {
+	t.Parallel()
+
+	first := validationErrorf(CodeRequired, "name", "first issue\n%s", strings.Repeat("é", 16384))
+	err := ConsumerError(&ValidationErrors{Issues: []ValidationError{
+		first,
+		{Code: CodeRequired, Field: "version", Message: "second issue"},
+		{Code: CodeRequired, Field: "artifacts", Message: "third issue"},
+	}})
+	text := err.(interface{ TextMessage() string }).TextMessage()
+	if !strings.HasPrefix(text, "manifest validation failed: required at name: first issue\n") ||
+		!strings.HasSuffix(text, "...[truncated]\nand 2 more") ||
+		len(text) > len("manifest validation failed: ")+16384+len("...[truncated]\nand 2 more") {
+		t.Fatalf("unexpected consumer summary of %d bytes", len(text))
+	}
+}
+
 func TestCheckedInManifestsValidate(t *testing.T) {
 	t.Parallel()
 

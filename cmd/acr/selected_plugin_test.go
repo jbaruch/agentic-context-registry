@@ -325,8 +325,8 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 	for _, test := range []struct {
 		name, path, from, to, diagnostic string
 	}{
-		{"project", dependency.ProjectFilename, "schemaVersion: 9\n", "schemaVersion: 8\n", "under schemaVersion 8; set schemaVersion 9"},
-		{"lock", dependency.LockFilename, "schemaVersion: 7\n", "schemaVersion: 6\n", "under schemaVersion 6; set schemaVersion 7"},
+		{"project", dependency.ProjectFilename, "schemaVersion: 9\n", "schemaVersion: 8\n", "under schemaVersion 8\nset schemaVersion 9"},
+		{"lock", dependency.LockFilename, "schemaVersion: 7\n", "schemaVersion: 6\n", "under schemaVersion 6\nset schemaVersion 7"},
 		{"ledger", dependency.LockFilename, "    schemaVersion: 3\n", "    schemaVersion: 2\n", "set schemaVersion 3 in the realization ledger"},
 	} {
 		for _, marker := range []string{"", ".lock", ".staging-fixture/marker"} {
@@ -941,7 +941,7 @@ func TestSelectedGitHubPluginMissingRootAndCommitPin(t *testing.T) {
 		if failure["code"] != "dependency_operation_failed" || !strings.Contains(message, want) {
 			t.Fatalf("JSON error = %v, want dependency_operation_failed with %q", failure, want)
 		}
-		if plain.stderr != "acr install: "+message+"\n" {
+		if plain.stderr != humanDiagnostic("install", message) {
 			t.Fatalf("text diagnostic %q differs from JSON message %q", plain.stderr, message)
 		}
 	}

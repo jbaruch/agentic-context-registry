@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // maxPromptAttempts bounds how many unparsable answers one question tolerates
@@ -59,7 +61,7 @@ func (prompter *TerminalPrompter) Ask(ctx context.Context, question Question) (A
 			return Answer{Cancelled: true}, nil
 		}
 		if readErr != nil {
-			return Answer{}, fmt.Errorf("read the answer to %q: %w; rerun with --non-interactive and pass the selection as flags", question.ID, readErr)
+			return Answer{}, diagnostic.WithAdvice(fmt.Errorf("read the answer to %q: %w", question.ID, readErr), "rerun with --non-interactive and pass the selection as flags")
 		}
 		answer, parsed := question.parse(line)
 		if parsed {

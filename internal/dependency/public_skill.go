@@ -37,11 +37,11 @@ func (client *GitHubClient) PublicDefaultCommit(ctx context.Context, repository 
 	}
 	if json.Unmarshal(body, &metadata) != nil || metadata.Private == nil || *metadata.Private ||
 		(metadata.Visibility != "" && metadata.Visibility != "public") || strings.TrimSpace(metadata.Branch) == "" {
-		return "", fmt.Errorf("cannot identify a public default branch for %s; check the repository visibility and default branch", repository.String())
+		return "", diagnostic.WithAdvice(fmt.Errorf("cannot identify a public default branch for %s", repository.String()), "check the repository visibility and default branch")
 	}
 	for component := range strings.SplitSeq(metadata.Branch, "/") {
 		if component == "" || component == "." || component == ".." {
-			return "", fmt.Errorf("invalid default branch for %s; check the public repository metadata", repository.String())
+			return "", diagnostic.WithAdvice(fmt.Errorf("invalid default branch for %s", repository.String()), "check the public repository metadata")
 		}
 	}
 	body, err = client.publicGet(ctx, repository, "/git/ref/heads/"+url.PathEscape(metadata.Branch), false)
@@ -99,8 +99,8 @@ func (client *GitHubClient) publicGet(ctx context.Context, repository Repository
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		message := fmt.Sprintf("public GitHub resource %s unavailable (HTTP %d); check public access and retry", cli.DiagnosticToken(resource), response.StatusCode)
-		api := &GitHubAPIError{StatusCode: response.StatusCode, Message: message, RateLimited: gitHubRateLimited(response, "")}
+		failure := diagnostic.WithAdvice(fmt.Errorf("public GitHub resource %s unavailable (HTTP %d)", cli.DiagnosticToken(resource), response.StatusCode), "check public access and retry")
+		api := &GitHubAPIError{StatusCode: response.StatusCode, Message: failure.Error(), text: diagnostic.AdviceText(failure), RateLimited: gitHubRateLimited(response, "")}
 		return nil, &RemoteError{StatusCode: response.StatusCode, Err: api}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/pythonref"
@@ -118,7 +119,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	if _, err := root.Lstat(transactionPath); err == nil {
-		return plan, refuse("transaction_conflict", transactionPath, "another migration or interrupted transaction exists; inspect its backups before retrying")
+		return plan, refuse("transaction_conflict", transactionPath, "another migration or interrupted transaction exists", "inspect its backups before retrying")
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return plan, err
 	}
@@ -161,13 +162,13 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	for _, name := range sortedPaths(plan.before) {
 		state := plan.before[name]
 		if path.Base(name) == manifest.Filename {
-			plan.block(name, "existing ACR manifest competes with root output; use the original source checkout")
+			plan.block(name, "existing ACR manifest competes with root output", "use the original source checkout")
 		}
 		if state.Directory {
 			continue
 		}
 		if state.Link != "" && (within(selected, name) || strings.HasPrefix(name, ".github/")) {
-			return plan, refuse("unsafe_path", name, "selected producer and workflow paths must be regular files; symlink traversal is unsupported")
+			return plan, refuse("unsafe_path", name, "selected producer and workflow paths must be regular files", "symlink traversal is unsupported")
 		}
 		if (strings.HasSuffix(name, "/.tessl-plugin/plugin.json") || name == ".tessl-plugin/plugin.json" || path.Base(name) == "tile.json") && name != path.Join(selected, ".tessl-plugin/plugin.json") && name != path.Join(selected, "tile.json") {
 			plan.block(name, "another authored Tessl package makes root distribution ambiguous; select a repository with one producer package")
@@ -309,7 +310,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	plan.Report.Package, plan.Report.Version = value.Name, value.Version
 	if fleetWorkflow != "" && mappingErr == nil {
 		if released := fleetReleased(plan.Report.SourceVersion, plan.before); !semver.IsValid("v"+released) || semver.Compare("v"+value.Version, "v"+released) <= 0 {
-			plan.block(fleetWorkflow, fmt.Sprintf("the first ACR release %s would reuse Tessl-released version %s: the fleet commits each published version back to the manifest and auto-bumps past it; rerun with --package-version above the latest version Tessl published", value.Version, released))
+			plan.block(fleetWorkflow, fmt.Sprintf("the first ACR release %s would reuse Tessl-released version %s: the fleet commits each published version back to the manifest and auto-bumps past it", value.Version, released), "rerun with --package-version above the latest version Tessl published")
 		}
 	}
 	original := value
@@ -903,19 +904,19 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		return plan, err
 	}
 	if !matches(plan.before, current) {
-		return plan, refuse("source_changed", boundary, "source changed during planning; rerun the dry-run")
+		return plan, refuse("source_changed", boundary, "source changed during planning", "rerun the dry-run")
 	}
 	return plan, plan.verifyCheckoutProofs(root, current)
 }
 
 func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (Plan, error) {
-	const invalidReceipt = "invalid receipt; restore the original receipt or source checkout"
+	invalidReceipt := refuse("receipt_conflict", ReceiptPath, "invalid receipt", "restore the original receipt or source checkout")
 	var header struct {
 		SchemaVersion *int           `json:"schemaVersion"`
 		InputDigest   jsontext.Value `json:"conversionInputSha256"`
 	}
 	if err := jsonv2.Unmarshal(state.Content, &header); err != nil || header.SchemaVersion == nil {
-		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
+		return plan, invalidReceipt
 	}
 	version := *header.SchemaVersion
 	// Released deterministic schema-2 receipts included zero-valued agent
@@ -941,17 +942,22 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 	case currentReceiptVersion:
 		target = &current
 	default:
-		return plan, refuse("receipt_conflict", ReceiptPath, fmt.Sprintf("receipt schema version %d is not supported; current schema version is %d. Restore the original receipt or source checkout.", version, currentReceiptVersion))
+		const fix = "Restore the original receipt or source checkout."
+		cause := fmt.Sprintf("receipt schema version %d is not supported", version)
+		current := fmt.Sprintf("current schema version is %d.", currentReceiptVersion)
+		failure := refuse("receipt_conflict", ReceiptPath, cause, current+" "+fix)
+		failure.TextReason = cause + "\n" + current + "\n" + fix
+		return plan, failure
 	}
 	if err := jsonv2.Unmarshal(state.Content, target, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
+		return plan, invalidReceipt
 	}
 	// Only omission means unbound. A present null or empty digest is invalid.
 	if version == currentReceiptVersion && len(header.InputDigest) != 0 && current.InputDigest == "" {
-		return plan, refuse("receipt_conflict", ReceiptPath, invalidReceipt)
+		return plan, invalidReceipt
 	}
 	if legacy.Options.Agent != "" || legacy.Options.AcceptAgentWidening || len(legacy.AgentRuns) != 0 || len(legacy.PolicyChanges) != 0 {
-		return plan, refuse("receipt_conflict", ReceiptPath, "receipt came from the removed agent path; restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion")
+		return plan, refuse("receipt_conflict", ReceiptPath, "receipt came from the removed agent path", "restart from the original source checkout and migrate the remaining files manually before rerunning deterministic conversion")
 	}
 	if version == 2 {
 		*rec = legacy.receipt
@@ -959,12 +965,12 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 	}
 	if current.InputDigest != plan.inputDigest {
 		if current.InputDigest == "" {
-			return plan, refuse("receipt_conflict", ReceiptPath, "receipt has no conversion input binding; omit --conversion-input or restore the original source for a different migration")
+			return plan, refuse("receipt_conflict", ReceiptPath, "receipt has no conversion input binding", "omit --conversion-input or restore the original source for a different migration")
 		}
-		return plan, refuse("receipt_conflict", ReceiptPath, "conversion input differs; rerun with the same --conversion-input bytes or restore the original source for a different migration")
+		return plan, refuse("receipt_conflict", ReceiptPath, "conversion input differs", "rerun with the same --conversion-input bytes or restore the original source for a different migration")
 	}
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
-		return plan, refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ; restore the original source for a different migration")
+		return plan, refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ", "restore the original source for a different migration")
 	}
 	if excludedSelection {
 		selected := plan.options.PackageRoot
@@ -976,7 +982,7 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 		_, tileRemains := rec.Output[tile]
 		hasSource := rec.Source[plugin].regularFingerprint() || rec.Source[tile].regularFingerprint()
 		if current.InputDigest != "" || !rec.Output[manifest.Filename].regularFingerprint() || !hasSource || pluginRemains || tileRemains {
-			return plan, refuse("receipt_conflict", ReceiptPath, "receipt does not record a historical conversion of the selected producer; restore the original receipt and source selection")
+			return plan, refuse("receipt_conflict", ReceiptPath, "receipt does not record a historical conversion of the selected producer", "restore the original receipt and source selection")
 		}
 		if err := verifyHistoricalSelection(root, selected); err != nil {
 			return plan, err
@@ -994,7 +1000,7 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 		}
 	}
 	if !matches(rec.Output, receiptFingerprints(plan.before)) {
-		return plan, refuse("receipt_conflict", ReceiptPath, "converted output was edited, added or removed; restore it before rerunning this migration")
+		return plan, refuse("receipt_conflict", ReceiptPath, "converted output was edited, added or removed", "restore it before rerunning this migration")
 	}
 	plan.Report.Current = true
 	plan.Report.SourcePackage, plan.Report.SourceVersion = rec.SourcePackage, rec.SourceVersion
@@ -1015,7 +1021,7 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 	return plan, nil
 }
 
-func (p *Plan) block(name, reason string) {
+func (p *Plan) block(name, reason string, advice ...string) {
 	remedy := "Reviewed input cannot resolve this structural or metadata issue; address the reported issue separately before converting."
 	var lines []int
 	if strings.HasPrefix(name, ".github/") {
@@ -1030,7 +1036,15 @@ func (p *Plan) block(name, reason string) {
 			lines = slices.Compact(lines)
 		}
 	}
-	p.recordBlocker(Blocker{Path: name, Reason: reason, Lines: lines, Remedy: remedy})
+	parts := append([]string{reason}, advice...)
+	blocker := Blocker{Path: name, Reason: strings.Join(parts, "; "), Lines: lines, Remedy: remedy}
+	if len(advice) > 0 {
+		for i, part := range parts {
+			parts[i] = diagnostic.Escape(part)
+		}
+		blocker.textReason = strings.Join(parts, "\n")
+	}
+	p.recordBlocker(blocker)
 }
 
 const replacementRemedy = "Record a reviewed replacement in a JSON file outside the checkout, then rerun with --conversion-input PATH --dry-run."
@@ -1088,7 +1102,7 @@ func (p *Plan) blocked() error {
 			files++
 		}
 	}
-	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion; see each file's next action", files))
+	return refuse("unsupported_semantic_conversion", p.Report.Blockers[0].Path, fmt.Sprintf("%d file(s) block conversion", files), "see each file's next action")
 }
 func (p *Plan) change(name string, data []byte, mode uint32) {
 	p.recordChange(name, data, mode, false)

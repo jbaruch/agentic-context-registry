@@ -10,6 +10,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -142,7 +144,7 @@ func ReadRoot(root *os.Root) (sources Sources, err error) {
 	}
 
 	if sources.Plugin == nil && sources.Tile == nil {
-		return Sources{}, fmt.Errorf("no Tessl plugin manifest found in %s; add %s or %s", root.Name(), pluginManifestRel, tileManifestName)
+		return Sources{}, diagnostic.WithAdvice(fmt.Errorf("no Tessl plugin manifest found in %s", root.Name()), fmt.Sprintf("add %s or %s", pluginManifestRel, tileManifestName))
 	}
 	return sources, nil
 }
@@ -295,7 +297,7 @@ func decodeClosedJSON(data []byte, dest any, source string) error {
 		return classifyJSONError(err, source)
 	}
 	if decoder.More() {
-		return conversionError(CodeUnknownField, source, "trailing JSON in %s is not supported; keep a single manifest object", source)
+		return conversionError(CodeUnknownField, source, "trailing JSON in %s is not supported\nkeep a single manifest object", source)
 	}
 	return nil
 }
@@ -305,7 +307,7 @@ func classifyJSONError(err error, source string) error {
 	const prefix = "json: unknown field "
 	if strings.HasPrefix(message, prefix) {
 		field := strings.Trim(strings.TrimPrefix(message, prefix), `"`)
-		return conversionError(CodeUnknownField, field, "unknown field %q in %s; remove it or map it before converting", field, source)
+		return conversionError(CodeUnknownField, field, "unknown field %q in %s\nremove it or map it before converting", field, source)
 	}
 	cause := fmt.Errorf("decode %s: %w", source, err)
 	if source == pluginManifestRel {

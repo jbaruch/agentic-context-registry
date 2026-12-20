@@ -96,9 +96,16 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				}
 				var refusal *producerconvert.Error
 				if errors.As(err, &refusal) {
-					failure := cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Field: refusal.Path, Message: refusal.Reason, Cause: err}
+					failure := cli.Error{ExitCode: cli.ExitOperational, Code: refusal.Code, Field: refusal.Path, TextMessage: refusal.TextReason, Message: refusal.Reason, Cause: err}
 					if refusal.InputField != "" {
 						failure.Message = refusal.Error()
+						if refusal.TextReason != "" {
+							location := diagnostic.Escape(refusal.Path)
+							if refusal.Path != refusal.InputField {
+								location += " (" + diagnostic.Escape(refusal.InputField) + ")"
+							}
+							failure.TextMessage = location + ": " + refusal.TextReason
+						}
 						return result, cli.NewActionableError(failure)
 					}
 					if refusal.Code == "unsupported_semantic_conversion" {
@@ -119,11 +126,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err != nil {
 			if input, ok := err.(*tesslplugin.InputError); ok {
 				return cli.Result{}, cli.NewActionableError(cli.Error{
-					ExitCode: cli.ExitOperational,
-					Code:     input.Code,
-					Message:  diagnostic.Escape(input.Error()) + "; " + input.Remedy,
-					Field:    diagnostic.Escape(input.Field),
-					Cause:    err,
+					ExitCode:    cli.ExitOperational,
+					Code:        input.Code,
+					Message:     diagnostic.Escape(input.Error()) + "; " + input.Remedy,
+					TextMessage: diagnostic.Escape(input.Error()) + "\n" + input.Remedy,
+					Field:       diagnostic.Escape(input.Field),
+					Cause:       err,
 				})
 			}
 			result := cli.Result{Message: tesslplugin.FormatFailureText(report)}
@@ -144,12 +152,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 			return cli.Result{Message: migrate.FormatText(report), Value: report}, nil
 		}
-		return cli.Result{}, &cli.Error{
-			ExitCode:   cli.ExitOperational,
-			Code:       "not_implemented",
-			Message:    "acr migrate tessl apply is not implemented yet; rerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2",
-			Actionable: true,
-		}
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("acr migrate tessl apply is not implemented yet\nrerun with --dry-run to inventory the Tessl installation without writing files, or see https://github.com/jbaruch/agentic-context-registry/issues/2")
 	}
 	fileMappings, err := readMappingFile(invocation.ProjectDirectory, invocation.MappingFile)
 	if err != nil {
@@ -157,7 +160,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	cliMappings, err := migrate.ParseInlineMappings(invocation.Mappings)
 	if err != nil {
-		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), Cause: err}
+		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: err.Error(), TextMessage: diagnostic.AdviceText(err), Cause: err}
 	}
 	report, err := application.service.Migrate(ctx, invocation.ProjectDirectory, Options{
 		DryRun: invocation.DryRun, Finalize: invocation.Finalize, VendorUnmapped: invocation.VendorUnmapped, FileMappings: fileMappings, CLIMappings: cliMappings,
@@ -197,7 +200,7 @@ func readMappingFile(projectDirectory, mappingFile string) ([]migrate.Mapping, e
 		if errors.As(err, &pathErr) {
 			detail = fmt.Sprintf("%s %s: %s", diagnostic.Escape(pathErr.Op), migrate.DiagnosticToken(pathErr.Path), diagnostic.Escape(diagnostic.OpaqueError(pathErr.Err).Error()))
 		}
-		return nil, &Error{Code: "mapping_file_invalid", Message: fmt.Sprintf("read migration mapping file %s: %s; create or correct the mapping file and ensure it is readable, then rerun with the same --mapping-file value", migrate.DiagnosticToken(mappingFile), detail), Cause: err, Actionable: true}
+		return nil, mappingFileError("mapping_file_invalid", fmt.Sprintf("read migration mapping file %s: %s", migrate.DiagnosticToken(mappingFile), detail), "create or correct the mapping file and ensure it is readable, then rerun with the same --mapping-file value", err)
 	}
 	mappings, err := migrate.DecodeMappingFile(content)
 	if err != nil {
@@ -208,17 +211,21 @@ func readMappingFile(projectDirectory, mappingFile string) ([]migrate.Mapping, e
 			return nil, err
 		}
 		var conflict *migrate.MappingConflictError
-		code := "mapping_file_invalid"
-		message := diagnostic.Escape(err.Error())
+
 		if errors.As(err, &conflict) {
-			code = cli.CodeMappingConflict
-			message = fmt.Sprintf("mapping %s is declared more than once with different values in %s; keep one mapping for that package", migrate.DiagnosticToken(conflict.From), conflict.Origin)
-		} else {
-			message += "; correct the mapping file to use schemaVersion: 1 with a packages list, workspace/package identities, and valid github:owner/repository sources, then rerun with the same --mapping-file value"
+			return nil, mappingFileError(cli.CodeMappingConflict, fmt.Sprintf("mapping %s is declared more than once with different values in %s", migrate.DiagnosticToken(conflict.From), conflict.Origin), "keep one mapping for that package", err)
 		}
-		return nil, &Error{Code: code, Message: message, Cause: err, Actionable: true}
+		return nil, mappingFileError("mapping_file_invalid", diagnostic.Escape(err.Error()), "correct the mapping file to use schemaVersion: 1 with a packages list, workspace/package identities, and valid github:owner/repository sources, then rerun with the same --mapping-file value", err)
 	}
 	return mappings, nil
+}
+
+func mappingFileError(code, cause, fix string, err error) error {
+	text := diagnostic.AdviceText(err)
+	if text == "" {
+		text = cause
+	}
+	return &Error{Code: code, Message: cause + "; " + fix, TextMessage: text + "\n" + fix, Cause: err, Actionable: true}
 }
 
 func migrateCLIError(err error) error {
@@ -228,7 +235,7 @@ func migrateCLIError(err error) error {
 	// manifest, and that failure stays operational.
 	var operator *migrate.OperatorSourceError
 	if errors.As(err, &operator) {
-		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: operator.Error(), Cause: err}
+		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: operator.Error(), TextMessage: operator.TextMessage(), Cause: err}
 	}
 	var conversionErr *tesslplugin.Error
 	if errors.As(err, &conversionErr) {
@@ -236,7 +243,7 @@ func migrateCLIError(err error) error {
 		// publisher's text. Producer conversion reports through migrateError.
 		// The field names a location, so it takes the token without its quotes.
 		field := cli.DiagnosticToken(conversionErr.Field)
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: conversionErr.Code, Message: diagnostic.Escape(conversionErr.Message), Field: field[1 : len(field)-1], Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: conversionErr.Code, TextMessage: conversionErr.TextMessage(), Message: diagnostic.Escape(conversionErr.Message), Field: field[1 : len(field)-1], Cause: err}
 	}
 	var migrationErr *Error
 	if errors.As(err, &migrationErr) {
@@ -244,7 +251,7 @@ func migrateCLIError(err error) error {
 		if migrationErr.Code == "finalization_blocked" || migrationErr.Code == cli.CodeFinalizationConflict || migrationErr.Code == cli.CodeEffectiveMismatch || migrationErr.Code == cli.CodeVendorCollision {
 			exitCode = cli.ExitConflict
 		}
-		return &cli.Error{ExitCode: exitCode, Code: migrationErr.Code, Message: diagnostic.Escape(migrationErr.Message), Cause: err, Remedy: diagnostic.Escape(migrationErr.Remedy), Actionable: migrationErr.Actionable}
+		return &cli.Error{TextMessage: migrationErr.TextMessage, ExitCode: exitCode, Code: migrationErr.Code, Message: diagnostic.Escape(migrationErr.Message), Cause: err, Remedy: diagnostic.Escape(migrationErr.Remedy), Actionable: migrationErr.Actionable}
 	}
 	if transaction := dependency.StateTransactionCLIError(err); transaction != nil {
 		transaction.Message = diagnostic.Escape(transaction.Message)
@@ -254,13 +261,13 @@ func migrateCLIError(err error) error {
 	if errors.As(err, &tesslTarget) {
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "tessl_owned_target", Message: diagnostic.Escape(err.Error()), Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", Message: diagnostic.Escape(err.Error()), Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "migrate_failed", TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
 func migrateError(err error) *cli.Error {
 	var conv *tesslplugin.Error
 	if errors.As(err, &conv) {
-		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, Message: conv.Message, Field: conv.Field, Cause: err}
+		return &cli.Error{ExitCode: cli.ExitOperational, Code: conv.Code, TextMessage: conv.TextMessage(), Message: conv.Message, Field: conv.Field, Cause: err}
 	}
 	var validation *manifest.ValidationErrors
 	if errors.As(err, &validation) && len(validation.Issues) != 0 {

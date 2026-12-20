@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -55,7 +56,7 @@ func mapPluginHooks(plugin *PluginManifest) ([]mappedHook, error) {
 	add := func(eventName, agent string, group HookGroup) error {
 		if group.Matcher != "" {
 			findings = append(findings, conversionError(CodeUnmappedField, "matcher",
-				"hook matcher %s has no agent-plugin.yaml field; move the restriction into the hook script or drop the matcher", cli.DiagnosticToken(group.Matcher)))
+				"hook matcher %s has no agent-plugin.yaml field\nmove the restriction into the hook script or drop the matcher", cli.DiagnosticToken(group.Matcher)))
 		}
 		event, ok := tesslEvents[eventName]
 		if !ok {
@@ -135,7 +136,7 @@ func mapPluginHooks(plugin *PluginManifest) ([]mappedHook, error) {
 		}
 		if widening {
 			findings = append(findings, conversionError(CodeAgentWidening, collapsed.Path,
-				"nativeHooks for %s on %s run on %s; converting would also fire on %s. Move the entry into consensus hooks before conversion",
+				"nativeHooks for %s on %s run on %s\nconverting would also fire on %s. Move the entry into consensus hooks before conversion",
 				collapsed.Path, strings.Join(collapsed.Agents, ", "), strings.Join(collapsed.Agents, ", "), strings.Join(acrAdapterIDs, ", ")))
 		}
 		result = append(result, collapsed)
@@ -145,12 +146,12 @@ func mapPluginHooks(plugin *PluginManifest) ([]mappedHook, error) {
 
 func unsupportedHookEventError(eventName string) *Error {
 	return conversionError(CodeUnmappedField, eventName,
-		"hook event %s is outside the v1 vocabulary; use a v1 Tessl event or drop the hook", cli.DiagnosticToken(eventName))
+		"hook event %s is outside the v1 vocabulary\nuse a v1 Tessl event or drop the hook", cli.DiagnosticToken(eventName))
 }
 
 func unsupportedHookTypeError(hookType string) *Error {
 	return conversionError(CodeUnmappedField, "type",
-		"hook type %s is not supported; only type \"command\" maps onto agent-plugin.yaml", cli.DiagnosticToken(hookType))
+		"hook type %s is not supported\nonly type \"command\" maps onto agent-plugin.yaml", cli.DiagnosticToken(hookType))
 }
 
 func collapseHookGroup(hooks []mappedHook) (mappedHook, bool, error) {
@@ -163,7 +164,7 @@ func collapseHookGroup(hooks []mappedHook) (mappedHook, bool, error) {
 	for _, hook := range hooks {
 		if hook.Path != canonical.Path || hook.Event != canonical.Event || !stringSlicesEqual(hook.Args, canonical.Args) {
 			return mappedHook{}, false, conversionError(CodeUnmappedField, hook.Path,
-				"hook command bodies for %s on %s diverge; keep one command form or move the consensus into hooks", hook.Path, hook.Event)
+				"hook command bodies for %s on %s diverge\nkeep one command form or move the consensus into hooks", hook.Path, hook.Event)
 		}
 		if hook.Consensus {
 			consensus = true
@@ -207,7 +208,7 @@ func ParseHookCommand(command string, args []string) (ParsedHookCommand, error) 
 }
 
 func invalidHookCommand(command string) error {
-	return fmt.Errorf("hook command %s is outside the closed Tessl grammar; use bash with ${TESSL_PLUGIN_DIR}/ or drop the hook", cli.DiagnosticToken(command))
+	return diagnostic.WithAdvice(fmt.Errorf("hook command %s is outside the closed Tessl grammar", cli.DiagnosticToken(command)), "use bash with ${TESSL_PLUGIN_DIR}/ or drop the hook")
 }
 
 // ValidPluginRelPath reports whether a path is a non-empty relative POSIX path.
@@ -226,12 +227,12 @@ func ValidPluginRelPath(relpath string) bool {
 func validateEmittedPath(relative string) error {
 	if relative == "" || strings.HasPrefix(relative, "/") || strings.Contains(relative, "\\") {
 		return conversionError(string(manifest.CodeInvalidPath), relative,
-			"path %s is absolute or uses a backslash; use a package-relative POSIX path", cli.DiagnosticToken(relative))
+			"path %s is absolute or uses a backslash\nuse a package-relative POSIX path", cli.DiagnosticToken(relative))
 	}
 	for _, segment := range strings.Split(relative, "/") {
 		if segment == ".." {
 			return conversionError(string(manifest.CodeInvalidPath), relative,
-				"path %s contains a parent directory segment; use a package-relative POSIX path", cli.DiagnosticToken(relative))
+				"path %s contains a parent directory segment\nuse a package-relative POSIX path", cli.DiagnosticToken(relative))
 		}
 	}
 	return nil

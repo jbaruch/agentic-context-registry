@@ -38,7 +38,7 @@ func LocalCLIError(err error) *cli.Error {
 }
 
 func localError(code string, declaration Declaration, err error) error {
-	return &LocalSourceError{Code: code, Err: fmt.Errorf("%s at %q: %w; run 'acr install %s' to authorize and refresh, 'acr install %s' to use a release, or 'acr uninstall %s'", declaration.Source, declaration.Path, err, localInstallArgument(declaration.Path), declaration.Source, declaration.Source)}
+	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), fmt.Sprintf("run 'acr install %s' to authorize and refresh, 'acr install %s' to use a release, or 'acr uninstall %s'", localInstallArgument(declaration.Path), declaration.Source, declaration.Source))}
 }
 
 func localInstallArgument(value string) string { return "file:" + value }
@@ -51,7 +51,7 @@ func validateLocalPath(requested, value string) error {
 		return nil
 	}
 	if value == "" || path.Clean(value) != value || strings.HasPrefix(value, "//") || strings.ContainsAny(value, "\\\x00\r\n") {
-		return errors.New("local path must be a nonempty normalized directory path; run explicit path install to refresh")
+		return diagnostic.WithAdvice(errors.New("local path must be a nonempty normalized directory path"), "run explicit path install to refresh")
 	}
 	return nil
 }
@@ -119,7 +119,7 @@ func snapshotLocalBounded(root string, entries int, byteLimit int64) (pkg Materi
 		return pkg, locked, nil, manifest.ConsumerError(err)
 	}
 	if !reflect.DeepEqual(value, copied) {
-		return pkg, locked, nil, errors.New("manifest changed while snapshotting; retry with a stable source")
+		return pkg, locked, nil, diagnostic.WithAdvice(errors.New("manifest changed while snapshotting"), "retry with a stable source")
 	}
 	digest, err := HashPackageFiles(temporary, copied)
 	if err != nil {
@@ -160,7 +160,7 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 		return 0, err
 	}
 	if !current.Mode().IsRegular() || !os.SameFile(before, opened) || !os.SameFile(opened, current) {
-		return 0, errors.New("source changed while opening; retry with a stable source")
+		return 0, diagnostic.WithAdvice(errors.New("source changed while opening"), "retry with a stable source")
 	}
 	target := filepath.Join(destination, filepath.FromSlash(relative))
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
@@ -277,7 +277,7 @@ func (service *Service) InstallLocal(ctx context.Context, project, localPath str
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
 			if previous.Hold != nil {
-				return fmt.Errorf("%s has a rollback hold; run 'acr resume %s' or install its pin with --pin first", locked.Source, locked.Source)
+				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run 'acr resume %s' or install its pin with --pin first", locked.Source))
 			}
 			declaration.Extra = previous.Extra
 			state.Project.Dependencies[index] = declaration

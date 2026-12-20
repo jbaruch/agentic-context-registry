@@ -267,7 +267,7 @@ func TestFinalizeMCPDiagnosticPreservesFullDigest(t *testing.T) {
 
 			stdout, stderr, exit := runCLI(t, application, args...)
 			if exit != cli.ExitConflict || stdout != "" || len(stderr) > 16384 || strings.ContainsRune(stderr, '\x1b') ||
-				strings.Contains(stderr, tc.secret) || !strings.Contains(stderr, tc.text) || !strings.Contains(stderr, "sha256:") {
+				strings.Contains(stderr, tc.secret) || !strings.Contains(stderr, strings.ReplaceAll(tc.text, "; ", "\n")) || !strings.Contains(stderr, "sha256:") {
 				t.Errorf("unexpected text diagnostic: exit=%d stdout=%d bytes stderr=%d bytes", exit, len(stdout), len(stderr))
 			}
 			stdout, stderr, exit = runCLI(t, application, append(args, "--json")...)

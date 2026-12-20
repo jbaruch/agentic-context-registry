@@ -348,7 +348,7 @@ func TestLossyDriftedRuleBlocksFinalization(t *testing.T) {
 			`lossy-artifact  "` + ruleID + `"`,
 			`ambiguous-artifact  "` + ruleID + `"`,
 			`effective-diff  "` + ruleID + `"` + "\n" + `    detail: "lossy"` + "\n" +
-				"    remedy: ACR's realization differs from Tessl's for this artifact; reconcile the difference before finalizing\n",
+				"    remedy: ACR's realization differs from Tessl's for this artifact\nreconcile the difference before finalizing\n",
 			"The token accepts only the listed changes. Blockers outside that acceptance still prevent finalization.",
 		} {
 			if !strings.Contains(stderr, row) {

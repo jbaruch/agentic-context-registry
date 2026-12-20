@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
@@ -253,7 +254,9 @@ type ChangesError struct {
 // no more actionable than a bare count.
 const maxReportedChangePaths = 5
 
-func (err *ChangesError) Error() string {
+func (err *ChangesError) Error() string       { return err.message(false) }
+func (err *ChangesError) TextMessage() string { return err.message(true) }
+func (err *ChangesError) message(human bool) string {
 	changes := 0
 	if err.Plan.LedgerChanged {
 		changes++
@@ -281,6 +284,15 @@ func (err *ChangesError) Error() string {
 	// list it is followed by.
 	if err.Plan.LedgerChanged {
 		suffix += " and the ownership ledger"
+	}
+	if human {
+		for i, path := range named {
+			named[i] = diagnostic.Escape(path)
+		}
+		if suffix != "" {
+			suffix = "\n" + strings.TrimPrefix(suffix, " and ")
+		}
+		return message + ":\n" + strings.Join(named, "\n") + suffix
 	}
 	return message + " for " + strings.Join(named, ", ") + suffix
 }
@@ -358,18 +370,18 @@ func ValidateLedger(ledger Ledger) error {
 	}
 	if required := ledger.RequiredSchemaVersion(); ledger.SchemaVersion < required {
 		if required == TesslLedgerSchemaVersion {
-			return fmt.Errorf("realization records a Tessl source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+			return diagnostic.WithAdvice(fmt.Errorf("realization records a Tessl source under schemaVersion %d", ledger.SchemaVersion), fmt.Sprintf("set schemaVersion %d in the realization ledger", required))
 		}
 		if required == SkillsSHLedgerSchemaVersion {
-			return fmt.Errorf("realization records a skills-sh source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+			return diagnostic.WithAdvice(fmt.Errorf("realization records a skills-sh source under schemaVersion %d", ledger.SchemaVersion), fmt.Sprintf("set schemaVersion %d in the realization ledger", required))
 		}
 		if required == NPMLedgerSchemaVersion {
-			return fmt.Errorf("realization records an npm source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+			return diagnostic.WithAdvice(fmt.Errorf("realization records an npm source under schemaVersion %d", ledger.SchemaVersion), fmt.Sprintf("set schemaVersion %d in the realization ledger", required))
 		}
 		if required == SelectedSourceLedgerSchemaVersion {
-			return fmt.Errorf("realization records a selected plugin source under schemaVersion %d; set schemaVersion %d in the realization ledger", ledger.SchemaVersion, required)
+			return diagnostic.WithAdvice(fmt.Errorf("realization records a selected plugin source under schemaVersion %d", ledger.SchemaVersion), fmt.Sprintf("set schemaVersion %d in the realization ledger", required))
 		}
-		return fmt.Errorf("realization records a coordinator-owned target under schemaVersion %d, which has no target owner; use schemaVersion %d so an older ACR refuses the ledger instead of realizing the shared surface as an adapter target", ledger.SchemaVersion, required)
+		return diagnostic.WithAdvice(fmt.Errorf("realization records a coordinator-owned target under schemaVersion %d, which has no target owner", ledger.SchemaVersion), fmt.Sprintf("use schemaVersion %d so an older ACR refuses the ledger instead of realizing the shared surface as an adapter target", required))
 	}
 	seenTargets := make(map[string]struct{}, len(ledger.Targets))
 	for index, target := range ledger.Targets {
@@ -384,7 +396,7 @@ func ValidateLedger(ledger Ledger) error {
 		}
 		seenTargets[target.Path] = struct{}{}
 		if target.Mode == 0 || target.Mode > 0o777 {
-			return fmt.Errorf("realization target %q has invalid mode %04o; use file permission bits only", target.Path, target.Mode)
+			return diagnostic.WithAdvice(fmt.Errorf("realization target %q has invalid mode %04o", target.Path, target.Mode), "use file permission bits only")
 		}
 		if target.Ownership != OwnershipGenerated && target.Ownership != OwnershipShared {
 			return fmt.Errorf("realization target %q has unsupported ownership %q", target.Path, target.Ownership)
@@ -396,7 +408,7 @@ func ValidateLedger(ledger Ledger) error {
 			return fmt.Errorf("realization target %q has invalid output hash %q", target.Path, target.OutputHash)
 		}
 		if len(target.Entries) == 0 {
-			return fmt.Errorf("realization target %q has no owned entries; remove the unmanaged target from the ledger", target.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("realization target %q has no owned entries", target.Path), "remove the unmanaged target from the ledger")
 		}
 		seenEntries := make(map[string]struct{}, len(target.Entries))
 		for entryIndex, entry := range target.Entries {
@@ -478,7 +490,7 @@ func validateTargetOwner(target Target) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("target %q has unsupported owner %q; use %q or leave it unset", target.Path, target.Owner, OwnerCoordinator)
+		return diagnostic.WithAdvice(fmt.Errorf("target %q has unsupported owner %q", target.Path, target.Owner), fmt.Sprintf("use %q or leave it unset", OwnerCoordinator))
 	}
 }
 

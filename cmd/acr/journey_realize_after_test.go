@@ -25,7 +25,7 @@ func realizeAfterJourneys() []journeyCase {
 	}
 }
 
-const realizeFollowUp = "run 'acr realize' to materialize locked artifacts"
+const realizeFollowUp = "Run 'acr realize' to materialize locked artifacts"
 
 func journeyInstallRealizes(t *testing.T) int {
 	github := newJourneyGitHub(t)
@@ -381,7 +381,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	}
 	reverify2Put(t, emptied.root, "agents.yaml", cleared, 0o644)
 	stranded := emptied.run(0, "uninstall", alpha.source, "--lock-only")
-	const followUp = "run 'acr realize --agent codex'"
+	const followUp = "Run 'acr realize --agent codex'"
 	if !strings.Contains(stranded.stdout, followUp) {
 		t.Fatalf("uninstall --lock-only without selected agents = %q, want %q", stranded.stdout, followUp)
 	}

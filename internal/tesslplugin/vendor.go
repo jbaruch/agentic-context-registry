@@ -330,7 +330,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 		for _, conversion := range ManualMigrationErrors(err) {
 			if conversion.Code == CodeAgentWidening {
 				return conversionError(CodeAgentWidening, conversion.Field,
-					"native hook %s would widen across agents; move it into hooks or declare it identically for %s", cli.DiagnosticToken(conversion.Field), strings.Join(acrAdapterIDs, ", "))
+					"native hook %s would widen across agents\nmove it into hooks or declare it identically for %s", cli.DiagnosticToken(conversion.Field), strings.Join(acrAdapterIDs, ", "))
 			}
 		}
 		return err
