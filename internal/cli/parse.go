@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -279,8 +278,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	if len(spec.subcommands) != 0 && !acceptsSubcommand(spec, positionals[0]) {
-		err := usageError("unsupported %s %q\nusage: %s", spec.subcommandNoun, positionals[0], spec.usage)
-		err.TextMessage = diagnostic.Textf("unsupported %s %q\nusage: ", spec.subcommandNoun, positionals[0]) + spec.usage
+		err := usageError("unsupported %s %q\nusage: ", spec.subcommandNoun, positionals[0])
+		err.Message += spec.usage
+		err.TextMessage += spec.usage
 		return Invocation{}, false, err
 	}
 
