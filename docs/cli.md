@@ -321,6 +321,8 @@ Validation resolves a relative `PATH` (default `.`) against `--project`; a relat
 
 On macOS and Linux, `acr skill setup`, `status`, and `remove` default to user scope and select agents detected on the machine. Pass `--project` to use the current directory, as `acr list` and `acr check` do, and its `agents.yaml` selection. A symlinked or invalid `agents.yaml` is refused. Only a project without `agents.yaml` uses machine detection. Repeated `--agent NAME` flags override that selection. Codex, Copilot, and Antigravity share one user copy in `~/.agents/skills/acr` by default. Setting `CODEX_HOME` selects `$CODEX_HOME/skills/acr` for Codex, and `CLAUDE_CONFIG_DIR` selects `$CLAUDE_CONFIG_DIR/skills/acr` for Claude Code. An agent whose user skill directory cannot be determined is skipped with a notice.
 
+User-scope commands follow a symlinked agent configuration directory, such as `~/.claude` linked to a dotfiles checkout. All three commands use the link target. They refuse a symlink at `skills/`, at `skills/acr`, or anywhere within the skill directory. Move the reported link aside to use that location, including when running setup with `--force`. Project-scope commands stay within the project directory.
+
 Preview a project install for Codex:
 
 ```console
