@@ -28,6 +28,7 @@ type EffectiveKey struct {
 
 // EffectiveItem is the behaviorally relevant form of one package artifact.
 type EffectiveItem struct {
+	ArtifactID string `json:"-"`
 	EffectiveKey
 	Digest     string                  `json:"digest,omitempty"`
 	Activation manifest.RuleActivation `json:"activation,omitempty"`
@@ -106,7 +107,8 @@ func FromPackage(packageName string, pkg adapter.Package) (EffectiveSet, error) 
 			return nil, fmt.Errorf("read hook %q: %w", hook.Path, err)
 		}
 		result = append(result, EffectiveItem{
-			EffectiveKey: EffectiveKey{Package: packageName, Kind: kindHook, ID: hook.ID},
+			EffectiveKey: EffectiveKey{Package: packageName, Kind: kindHook, ID: hookInvocation(hook.Event, hook.Path, hook.Args)},
+			ArtifactID:   hook.ID,
 			Digest:       hookDigest(content, hook.Args),
 			Event:        hook.Event,
 		})

@@ -691,6 +691,11 @@ func migrationPackageArchive(t *testing.T) []byte {
 func migrationPackageArchiveWithRule(t *testing.T, ruleBody string) []byte {
 	t.Helper()
 	manifest := "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/alpha\nartifacts:\n  rules:\n    - id: always-rule\n      path: rules/always-rule.md\n      activation:\n        mode: always\n  skills:\n    - id: review-change\n      path: skills/review-change\n  hooks:\n    - id: session-start\n      event: session-start\n      path: hooks/session-start.sh\n"
+	return migrationArchiveWithHook(t, ruleBody, manifest, "hooks/session-start.sh")
+}
+
+func migrationArchiveWithHook(t *testing.T, ruleBody, manifest, scriptPath string) []byte {
+	t.Helper()
 	files := map[string]struct {
 		content string
 		mode    int64
@@ -698,7 +703,7 @@ func migrationPackageArchiveWithRule(t *testing.T, ruleBody string) []byte {
 		"agent-plugin.yaml":             {manifest, 0o644},
 		"rules/always-rule.md":          {"---\nalwaysApply: true\n---\n" + ruleBody, 0o644},
 		"skills/review-change/SKILL.md": {"# Review\n", 0o644},
-		"hooks/session-start.sh":        {"#!/bin/sh\necho start\n", 0o755},
+		scriptPath:                      {"#!/bin/sh\necho start\n", 0o755},
 	}
 	var encoded bytes.Buffer
 	gzipWriter := gzip.NewWriter(&encoded)
@@ -742,5 +747,81 @@ func assertFileBytes(t *testing.T, filename string, want []byte) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("%s changed\ngot=%q\nwant=%q", filename, got, want)
+	}
+}
+
+func TestFinalizeHookInvocation(t *testing.T) {
+	const script = "skills/release/native-hook.sh"
+	for _, arg := range []string{"session-end", "different"} {
+		t.Run(arg, func(t *testing.T) {
+			project := seedConsumer(t)
+			selectReviewedMigrationPolicy(t, project)
+			base := ".tessl/plugins/example/alpha/"
+			writeFile(t, project, base+script, []byte("#!/bin/sh\necho start\n"), 0755)
+			writeFile(t, project, base+".tessl-plugin/plugin.json", []byte(`{
+  "name":"example/alpha", "version":"1.0.0",
+  "rules":["rules/always-rule.md"], "skills":["skills/review-change"],
+  "hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh","session-start"]}]}]},
+  "nativeHooks":{
+    "claude-code":{
+      "SessionStart":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-start"}]}],
+      "SessionEnd":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-end"}]}]
+    },
+    "cursor":{"sessionEnd":[{"command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-end"}]}
+  }
+}`), 0644)
+			manifest := `schemaVersion: 1
+name: example/alpha
+version: 1.0.0
+source:
+  repository: https://github.com/example/alpha
+artifacts:
+  rules:
+    - id: always-rule
+      path: rules/always-rule.md
+      activation: {mode: always}
+  skills:
+    - id: review-change
+      path: skills/review-change
+  hooks:
+    - id: coding-session-start
+      path: ` + script + `
+      event: session-start
+      args: [session-start]
+    - id: coding-session-end
+      path: ` + script + `
+      event: session-end
+      args: [` + arg + `]
+`
+			if arg == "different" {
+				// A colliding basename must not hide the changed argument.
+				manifest = strings.Replace(manifest, "id: coding-session-end", "id: native-hook", 1)
+			}
+			github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40), archive: migrationArchiveWithHook(t, "# Always\n", manifest, script)}
+			app := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
+			if _, stderr, code := runCLI(t, app, reviewedArgs(project)...); code != 0 {
+				t.Fatal(stderr)
+			}
+			_, stderr, code := runCLI(t, app, reviewedArgs(project, "--finalize")...)
+			if arg == "session-end" {
+				if code != 0 {
+					t.Fatal(stderr)
+				}
+				return
+			}
+			report := decodeAcceptanceEnvelope(t, stderr).Result
+			if code != cli.ExitConflict || len(report.EffectiveDiffs) != 2 {
+				t.Fatalf("different invocation: %+v", report.EffectiveDiffs)
+			}
+			for _, diff := range report.EffectiveDiffs {
+				want := migrate.DiffMissingInACR
+				if strings.Contains(diff.ID, `"different"`) {
+					want = migrate.DiffMissingInTessl
+				}
+				if !strings.Contains(diff.ID, script) || diff.Reason != want {
+					t.Fatalf("difference: %+v", diff)
+				}
+			}
+		})
 	}
 }

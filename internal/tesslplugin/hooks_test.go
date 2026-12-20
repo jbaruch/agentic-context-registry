@@ -133,3 +133,18 @@ func TestNativeHooksForEveryAdapterAreNotWidening(t *testing.T) {
 		t.Fatalf("all supported adapters plus a foreign adapter: hooks = %#v, err = %v", hooks, err)
 	}
 }
+
+func TestFlatCursorCommand(t *testing.T) {
+	plugin, err := decodePlugin([]byte(`{"nativeHooks":{"cursor":{"sessionEnd":[{"command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-end"}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := plugin.NativeHooks["cursor"]["sessionEnd"][0].Hooks
+	if len(commands) != 1 {
+		t.Fatal(commands)
+	}
+	parsed, err := ParseHookCommand(commands[0].Command, commands[0].Args)
+	if err != nil || parsed.Path != "skills/release/native-hook.sh" || len(parsed.Args) != 1 || parsed.Args[0] != "session-end" {
+		t.Fatalf("%+v, %v", parsed, err)
+	}
+}

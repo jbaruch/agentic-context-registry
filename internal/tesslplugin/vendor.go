@@ -23,15 +23,8 @@ type vendorPluginDocument struct {
 	Native map[string]map[string][]vendorPluginGroup `json:"nativeHooks"`
 }
 
-type vendorPluginGroup struct {
-	Hooks []vendorPluginCommand `json:"hooks"`
-}
-
-type vendorPluginCommand struct {
-	Type    string   `json:"type"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-}
+type vendorPluginGroup = CommandGroup
+type vendorPluginCommand = HookCommand
 
 type vendorTileDocument struct {
 	Rules map[string]struct {
@@ -283,7 +276,7 @@ func appendVendorHooks(value *manifest.Manifest, events map[string][]vendorPlugi
 			return unsupportedHookEventError(nativeEvent)
 		}
 		for _, group := range events[nativeEvent] {
-			for _, command := range group.Hooks {
+			for _, command := range group.Commands() {
 				if command.Type != "" && command.Type != "command" {
 					return unsupportedHookTypeError(command.Type)
 				}
@@ -313,7 +306,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 			groups := make([]HookGroup, 0, len(native[agent][nativeEvent]))
 			for _, group := range native[agent][nativeEvent] {
 				commands := make([]HookCommand, 0, len(group.Hooks))
-				for _, command := range group.Hooks {
+				for _, command := range group.Commands() {
 					hookType := command.Type
 					if hookType == "" {
 						hookType = "command"

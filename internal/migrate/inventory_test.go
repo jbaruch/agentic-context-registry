@@ -54,8 +54,8 @@ func TestInventoryClassifiesByPackage(t *testing.T) {
 	if seen["example/alpha:skill:review-change"] != classMigratable {
 		t.Fatalf("alpha skill = %s", seen["example/alpha:skill:review-change"])
 	}
-	if seen["example/alpha:hook:session-start"] != classMigratable {
-		t.Fatalf("alpha hook = %s", seen["example/alpha:hook:session-start"])
+	if seen[`example/alpha:hook:session-start "hooks/session-start.sh" []`] != classMigratable {
+		t.Fatalf("alpha hook = %s", seen[`example/alpha:hook:session-start "hooks/session-start.sh" []`])
 	}
 	if seen["example/beta:rule:legacy-rule"] != classMigratable {
 		t.Fatalf("beta rule = %s", seen["example/beta:rule:legacy-rule"])

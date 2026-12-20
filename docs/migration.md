@@ -251,9 +251,9 @@ The same `.mdc` is a drift detector: strip exactly one frontmatter document plus
 
 Skills are directory artifacts. The digest is `sha256` over the sorted `(relative POSIX path, exec bit, content hash)` triples of the plugin-tree files. Sibling scripts stay inside the skill directory. Tessl has no standalone script class, so `artifacts.scripts` from this inventory is empty.
 
-Hooks come from `plugin.json` `hooks` and `nativeHooks`, never from native dispatcher entries. Command parsing is a closed two-form grammar: `{command, args[]}` whose `args[0]` is `${TESSL_PLUGIN_DIR}/<relpath>`, or `bash "${TESSL_PLUGIN_DIR}/<relpath>"`. Native event spellings map through the [adapter vocabulary](adapters.md). Entries identical across agents collapse to one logical hook. IDs are the script basename minus extension.
+Hooks come from `plugin.json` `hooks` and `nativeHooks`, never from native dispatcher entries. Command parsing is a closed two-form grammar: `{command, args[]}` whose `args[0]` is `${TESSL_PLUGIN_DIR}/<relpath>`, or `bash "${TESSL_PLUGIN_DIR}/<relpath>"` optionally followed by whitespace-separated literal arguments (for example, `session-end`). Native event spellings map through the [adapter vocabulary](adapters.md). Entries identical across agents collapse to one logical hook. Migration identifies each invocation by its package-relative script path, normalized event, and argument list, regardless of its ACR manifest ID.
 
-The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename. The v2 package OS allowlist does not change a hook's effective identity. Hooks with the same event, arguments, and content compare the same across both manifest versions.
+The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename. The v2 package OS allowlist does not change a hook's effective identity. Hooks with the same script path, event, arguments, and content compare the same across both manifest versions.
 
 ## Classification
 

@@ -80,15 +80,8 @@ type pluginDocument struct {
 	NativeHooks map[string]map[string][]pluginGroup `json:"nativeHooks"`
 }
 
-type pluginGroup struct {
-	Hooks []pluginCommand `json:"hooks"`
-}
-
-type pluginCommand struct {
-	Type    string   `json:"type"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-}
+type pluginGroup = tesslplugin.CommandGroup
+type pluginCommand = tesslplugin.HookCommand
 
 type tileDocument struct {
 	Name    string               `json:"name"`
@@ -532,7 +525,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 	sort.Strings(events)
 	for _, event := range events {
 		for _, group := range plugin.Hooks[event] {
-			for _, command := range group.Hooks {
+			for _, command := range group.Commands() {
 				hooks = append(hooks, DeclaredHook{
 					ID:          hookID(command),
 					NativeEvent: event,
@@ -555,7 +548,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 		sort.Strings(events)
 		for _, event := range events {
 			for _, group := range plugin.NativeHooks[agent][event] {
-				for _, command := range group.Hooks {
+				for _, command := range group.Commands() {
 					hooks = append(hooks, DeclaredHook{
 						ID:          hookID(command),
 						NativeEvent: event,
@@ -573,7 +566,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 func hookID(command pluginCommand) string {
 	relpath, ok := hookRelPath(command.Command, command.Args)
 	if !ok {
-		if command.Command != "" {
+		if command.Command != "" && !strings.ContainsAny(command.Command, " \t\r\n\"'") {
 			return sanitizeID(path.Base(command.Command))
 		}
 		return "hook"

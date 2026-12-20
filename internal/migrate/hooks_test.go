@@ -52,7 +52,7 @@ func TestHookCommandGrammar(t *testing.T) {
 				t.Fatalf("NormalizeHooks() = %+v, %v; want one hook", hooks, err)
 			}
 			hook := hooks[0]
-			if hook.ID != "stop" || hook.Reason != tc.reason || hook.Unsupported != tc.unsupported {
+			if hook.Reason != tc.reason || hook.Unsupported != tc.unsupported {
 				t.Fatalf("hook = %+v, want %q with unsupported=%t", hook, tc.reason, tc.unsupported)
 			}
 			if tc.reason == "" && (hook.Ambiguous || hook.Event != manifest.HookStop || hook.Digest == "") {

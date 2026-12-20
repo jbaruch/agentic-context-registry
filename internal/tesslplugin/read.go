@@ -175,30 +175,36 @@ type jsonAuthor struct {
 	URL   string `json:"url"`
 }
 
-type jsonHookCommand struct {
-	Type    string   `json:"type"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
+// CommandGroup accepts grouped command hooks and Cursor's flat command.
+type CommandGroup struct {
+	Matcher string `json:"matcher"`
+	HookCommand
+	Hooks []HookCommand `json:"hooks"`
 }
 
-type jsonHookGroup struct {
-	Matcher string            `json:"matcher"`
-	Hooks   []jsonHookCommand `json:"hooks"`
+func (group CommandGroup) Commands() []HookCommand {
+	if group.Command == "" {
+		return group.Hooks
+	}
+	if group.Type == "" {
+		group.Type = "command"
+	}
+	return append([]HookCommand{group.HookCommand}, group.Hooks...)
 }
 
 type jsonPlugin struct {
-	Name        string                                `json:"name"`
-	Version     string                                `json:"version"`
-	Description string                                `json:"description"`
-	Repository  json.RawMessage                       `json:"repository"`
-	Homepage    string                                `json:"homepage"`
-	License     string                                `json:"license"`
-	Author      *jsonAuthor                           `json:"author"`
-	Private     *bool                                 `json:"private"`
-	Rules       json.RawMessage                       `json:"rules"`
-	Skills      json.RawMessage                       `json:"skills"`
-	Hooks       map[string][]jsonHookGroup            `json:"hooks"`
-	NativeHooks map[string]map[string][]jsonHookGroup `json:"nativeHooks"`
+	Name        string                               `json:"name"`
+	Version     string                               `json:"version"`
+	Description string                               `json:"description"`
+	Repository  json.RawMessage                      `json:"repository"`
+	Homepage    string                               `json:"homepage"`
+	License     string                               `json:"license"`
+	Author      *jsonAuthor                          `json:"author"`
+	Private     *bool                                `json:"private"`
+	Rules       json.RawMessage                      `json:"rules"`
+	Skills      json.RawMessage                      `json:"skills"`
+	Hooks       map[string][]CommandGroup            `json:"hooks"`
+	NativeHooks map[string]map[string][]CommandGroup `json:"nativeHooks"`
 }
 
 type jsonTile struct {
@@ -410,7 +416,7 @@ func namedSkillSpec(named map[string]jsonTileSkill) PathSpec {
 	return result
 }
 
-func decodeHookMap(raw map[string][]jsonHookGroup) map[string][]HookGroup {
+func decodeHookMap(raw map[string][]CommandGroup) map[string][]HookGroup {
 	if raw == nil {
 		return nil
 	}
@@ -421,7 +427,7 @@ func decodeHookMap(raw map[string][]jsonHookGroup) map[string][]HookGroup {
 	return result
 }
 
-func decodeNativeHookMap(raw map[string]map[string][]jsonHookGroup) map[string]map[string][]HookGroup {
+func decodeNativeHookMap(raw map[string]map[string][]CommandGroup) map[string]map[string][]HookGroup {
 	if raw == nil {
 		return nil
 	}
@@ -436,18 +442,10 @@ func decodeNativeHookMap(raw map[string]map[string][]jsonHookGroup) map[string]m
 	return result
 }
 
-func decodeHookGroups(groups []jsonHookGroup) []HookGroup {
+func decodeHookGroups(groups []CommandGroup) []HookGroup {
 	result := make([]HookGroup, 0, len(groups))
 	for _, group := range groups {
-		converted := HookGroup{Matcher: group.Matcher, Hooks: make([]HookCommand, 0, len(group.Hooks))}
-		for _, command := range group.Hooks {
-			converted.Hooks = append(converted.Hooks, HookCommand{
-				Type:    command.Type,
-				Command: command.Command,
-				Args:    append([]string(nil), command.Args...),
-			})
-		}
-		result = append(result, converted)
+		result = append(result, HookGroup{Matcher: group.Matcher, Hooks: group.Commands()})
 	}
 	return result
 }

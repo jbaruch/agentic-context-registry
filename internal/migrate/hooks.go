@@ -3,6 +3,7 @@ package migrate
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -41,7 +42,6 @@ type NormalizedHook struct {
 	Event       manifest.HookEvent
 	Digest      string
 	RelPath     string
-	Argv        []string
 	Natives     []string
 	Ambiguous   bool
 	Unsupported bool
@@ -61,7 +61,11 @@ func NormalizeHooks(snapshot adapter.Snapshot, install PackageInstall) ([]Normal
 		if err != nil {
 			return nil, err
 		}
-		grouped[key{id: hook.ID, event: hook.Event}] = append(grouped[key{id: hook.ID, event: hook.Event}], hook)
+		k := key{id: hook.ID, event: hook.Event}
+		if hook.Digest != "" {
+			k.id = hook.RelPath
+		}
+		grouped[k] = append(grouped[k], hook)
 	}
 	keys := make([]key, 0, len(grouped))
 	for k := range grouped {
@@ -97,7 +101,6 @@ func normalizeDeclaredHook(snapshot adapter.Snapshot, install PackageInstall, de
 		return hook, nil
 	}
 	hook.RelPath = parsed.Path
-	hook.Argv = parsed.Argv
 	if hook.ID == "" || hook.ID == "hook" {
 		hook.ID = sanitizeID(strings.TrimSuffix(path.Base(parsed.Path), path.Ext(parsed.Path)))
 	}
@@ -116,6 +119,7 @@ func normalizeDeclaredHook(snapshot adapter.Snapshot, install PackageInstall, de
 		hook.Reason = reasonMissingHook
 		return hook, nil
 	}
+	hook.ID = hookInvocation(event, parsed.Path, parsed.Args)
 	hook.Digest = hookDigest(script, parsed.Args)
 	return hook, nil
 }
@@ -158,4 +162,8 @@ func hookDigest(script []byte, argv []string) string {
 	buffer.WriteByte(0)
 	buffer.WriteString(strings.Join(argv, "\x00"))
 	return contentDigest(buffer.Bytes())
+}
+
+func hookInvocation(event manifest.HookEvent, path string, args []string) string {
+	return fmt.Sprintf("%s %q %q", event, path, args)
 }

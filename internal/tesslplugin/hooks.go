@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -14,14 +15,8 @@ import (
 
 const tesslPluginDirPrefix = "${TESSL_PLUGIN_DIR}/"
 
-var tesslEvents = map[string]manifest.HookEvent{
-	"SessionStart":     manifest.HookSessionStart,
-	"SessionEnd":       manifest.HookSessionEnd,
-	"UserPromptSubmit": manifest.HookUserPromptSubmit,
-	"PreToolUse":       manifest.HookPreToolUse,
-	"PostToolUse":      manifest.HookPostToolUse,
-	"Stop":             manifest.HookStop,
-}
+// Only unquoted literal operands are portable between shell and argv forms.
+var literalHookArgs = regexp.MustCompile(`^([ \t]+[a-zA-Z0-9_./:=+@%,-]+)*[ \t]*$`)
 
 var acrAdapterIDs = []string{"claude-code", "codex", "cursor"}
 
@@ -38,7 +33,6 @@ type mappedHook struct {
 type ParsedHookCommand struct {
 	Path string
 	Args []string
-	Argv []string
 }
 
 type hookKey struct {
@@ -58,7 +52,7 @@ func mapPluginHooks(plugin *PluginManifest) ([]mappedHook, error) {
 			findings = append(findings, conversionError(CodeUnmappedField, "matcher",
 				"hook matcher %s has no agent-plugin.yaml field\nmove the restriction into the hook script or drop the matcher", cli.DiagnosticToken(group.Matcher)))
 		}
-		event, ok := tesslEvents[eventName]
+		event, ok := vendorHookEvent(eventName)
 		if !ok {
 			return unsupportedHookEventError(eventName)
 		}
@@ -194,15 +188,14 @@ func ParseHookCommand(command string, args []string) (ParsedHookCommand, error) 
 			return ParsedHookCommand{}, invalidHookCommand(command)
 		}
 		extra := append([]string(nil), args[1:]...)
-		return ParsedHookCommand{Path: relpath, Args: extra, Argv: append([]string{command}, args...)}, nil
+		return ParsedHookCommand{Path: relpath, Args: extra}, nil
 	}
 	const prefix = `bash "${TESSL_PLUGIN_DIR}/`
-	if strings.HasPrefix(command, prefix) && strings.HasSuffix(command, `"`) {
-		relpath := strings.TrimSuffix(strings.TrimPrefix(command, prefix), `"`)
-		if !ValidPluginRelPath(relpath) {
-			return ParsedHookCommand{}, invalidHookCommand(command)
+	if rest, ok := strings.CutPrefix(command, prefix); ok {
+		relative, suffix, closed := strings.Cut(rest, `"`)
+		if closed && ValidPluginRelPath(relative) && !strings.ContainsAny(relative, "$`\n\r") && literalHookArgs.MatchString(suffix) {
+			return ParsedHookCommand{Path: relative, Args: append([]string(nil), strings.Fields(suffix)...)}, nil
 		}
-		return ParsedHookCommand{Path: relpath, Argv: []string{"bash", tesslPluginDirPrefix + relpath}}, nil
 	}
 	return ParsedHookCommand{}, invalidHookCommand(command)
 }
