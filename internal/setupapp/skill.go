@@ -312,8 +312,7 @@ func checkSkillTree(root *os.Root, dir string) error {
 		return err
 	}
 	entries, err := f.ReadDir(-1)
-	f.Close()
-	if err != nil {
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	for _, entry := range entries {
