@@ -204,6 +204,10 @@ func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
 func TestCodexProjectSourceShadowed(t *testing.T) {
 	project, _, app := freshCheckout(t, nil)
 	gitFixtureCommand(t, project, "init", "-q")
+	hostPath := filepath.Join(project, "AGENTS.md")
+	if err := os.Remove(hostPath); err != nil {
+		t.Fatal(err)
+	}
 	source := filepath.Join(project, "AGENTS.source.md")
 	override := filepath.Join(project, "AGENTS.override.md")
 	const overrideText = "# Codex project instructions\n"
@@ -220,7 +224,7 @@ func TestCodexProjectSourceShadowed(t *testing.T) {
 	if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
 		t.Fatal(msg)
 	}
-	host := string(readFile(t, filepath.Join(project, "AGENTS.md")))
+	host := string(readFile(t, hostPath))
 	if !strings.Contains(host, committedProjectText+"\n"+overrideText) {
 		t.Fatalf("generated host is missing merged project instructions: %q", host)
 	}
