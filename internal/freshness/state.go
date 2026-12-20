@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -54,7 +56,7 @@ func DefaultStore() (Store, error) {
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return Store{}, fmt.Errorf("resolve user cache directory: %w; set ACR_STATE_HOME to a writable directory", err)
+		return Store{}, diagnostic.WithAdvice(fmt.Errorf("resolve user cache directory: %w", err), "set ACR_STATE_HOME to a writable directory")
 	}
 	return Store{BaseDirectory: filepath.Join(cache, "acr")}, nil
 }

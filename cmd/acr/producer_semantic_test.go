@@ -262,7 +262,11 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 		writeInput("README.md", readme, tc.before, tc.after)
 		for _, mode := range [][]string{args, append(slices.Clone(args), "--json")} {
 			refused := project.runBinary(binary, 1, mode...)
-			if refused.stdout != "" || !strings.Contains(refused.stderr, "README.md (edits[0].replace[0].before)") || !strings.Contains(refused.stderr, tc.want) || strings.Contains(refused.stderr, tc.before) || strings.Contains(refused.stderr, tc.after) || strings.Contains(refused.stderr, "retry the command") {
+			want := tc.want
+			if !slices.Contains(mode, "--json") {
+				want = strings.ReplaceAll(want, "; ", "\n")
+			}
+			if refused.stdout != "" || !strings.Contains(refused.stderr, "README.md (edits[0].replace[0].before)") || !strings.Contains(refused.stderr, want) || strings.Contains(refused.stderr, tc.before) || strings.Contains(refused.stderr, tc.after) || strings.Contains(refused.stderr, "retry the command") {
 				t.Fatalf("invalid replacement diagnostic = %s", refused.stderr)
 			}
 			if slices.Contains(mode, "--json") && journeyError(t, refused.stderr)["code"] != "invalid_options" {
@@ -384,14 +388,18 @@ func TestReviewedConversionDiagnostics(t *testing.T) {
 			if raw.stdout != "" || text.stdout != "" || report.Wrote || len(report.Changes) != 0 || len(report.Blockers) != len(want) {
 				t.Fatalf("unexpected refusal: %+v", report.Blockers)
 			}
-			entries := strings.Split(strings.TrimSuffix(text.stderr, "\n"), "\n")
+			const headline = "1 file(s) block conversion; see each file's next action"
+			wantText := humanDiagnostic("migrate", headline) + producerconvert.FormatText(report)
+			if text.stderr != wantText {
+				t.Fatalf("mismatched text diagnostic: %s", text.stderr)
+			}
 			for i, expected := range want {
 				got := report.Blockers[i]
+				if !strings.Contains(text.stderr, "  "+name+expected.text+":") {
+					t.Fatalf("missing text location for %s: %s", name, text.stderr)
+				}
 				if got.Path != name || !slices.Equal(got.Lines, expected.lines) || !slices.Equal(got.InputFields, expected.fields) || !strings.Contains(got.Remedy, expected.remedy) {
 					t.Fatalf("unexpected %s diagnostic: %+v", name, got)
-				}
-				if !strings.Contains(entries[2+i*2], name+expected.text+":") || !strings.Contains(entries[3+i*2], expected.remedy) {
-					t.Fatalf("mismatched text diagnostic: %s", text.stderr)
 				}
 			}
 			assertTreeUnchanged(t, before, source, "location refusal")

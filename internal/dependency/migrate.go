@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -51,16 +52,16 @@ func migrateSchemaVersion(filename string, version *int, maximum, required int, 
 		return err
 	}
 	if feature == "local" && *version < LocalSchemaVersion {
-		return fmt.Errorf("%s records a local dependency under schemaVersion %d; set schemaVersion %d so an older ACR refuses the file", filename, *version, LocalSchemaVersion)
+		return diagnostic.WithAdvice(fmt.Errorf("%s records a local dependency under schemaVersion %d", filename, *version), fmt.Sprintf("set schemaVersion %d so an older ACR refuses the file", LocalSchemaVersion))
 	}
 	if feature == "hold" && *version < HoldSchemaVersion {
-		return fmt.Errorf("%s records a rollback hold under schemaVersion %d, which has no holds; set schemaVersion %d in %s so an older ACR refuses the file instead of reinstalling the rejected release", filename, *version, HoldSchemaVersion, filename)
+		return diagnostic.WithAdvice(fmt.Errorf("%s records a rollback hold under schemaVersion %d, which has no holds", filename, *version), fmt.Sprintf("set schemaVersion %d in %s so an older ACR refuses the file instead of reinstalling the rejected release", HoldSchemaVersion, filename))
 	}
 	if feature == "sharedSkills" && *version < SharedSkillsSchemaVersion {
-		return fmt.Errorf("%s declares the shared skill surface under schemaVersion %d, which has no sharedSkills field; set schemaVersion %d in %s so an older ACR refuses the file instead of silently dropping the surface", filename, *version, SharedSkillsSchemaVersion, filename)
+		return diagnostic.WithAdvice(fmt.Errorf("%s declares the shared skill surface under schemaVersion %d, which has no sharedSkills field", filename, *version), fmt.Sprintf("set schemaVersion %d in %s so an older ACR refuses the file instead of silently dropping the surface", SharedSkillsSchemaVersion, filename))
 	}
 	if feature == "vendor" && *version < VendorSchemaVersion {
-		return fmt.Errorf("%s records a vendored dependency under schemaVersion %d, which has no vendor sources; set schemaVersion %d in %s so an older ACR refuses the file instead of treating it as a GitHub dependency", filename, *version, VendorSchemaVersion, filename)
+		return diagnostic.WithAdvice(fmt.Errorf("%s records a vendored dependency under schemaVersion %d, which has no vendor sources", filename, *version), fmt.Sprintf("set schemaVersion %d in %s so an older ACR refuses the file instead of treating it as a GitHub dependency", VendorSchemaVersion, filename))
 	}
 	*version = required
 	return nil
@@ -86,7 +87,7 @@ func checkSchemaVersion(filename string, version, maximum int) error {
 		return fmt.Errorf("unsupported %s schemaVersion %d; upgrade acr to a version that supports it", filename, version)
 	}
 	if version < MinimumSchemaVersion {
-		return fmt.Errorf("unsupported %s schemaVersion %d; run 'acr install' with a supported project file", filename, version)
+		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "run 'acr install' with a supported project file")
 	}
 	return nil
 }

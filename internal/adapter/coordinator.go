@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -123,7 +124,7 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	}
 	ruleBundles, err := buildRuleBundles(project, packages, coordinator.adapters, coordinator.visible, coordinator.configured, coordinator.compiler, coordinator.ProjectInstructions)
 	if err != nil {
-		return nil, nil, fmt.Errorf("plan shared instruction hosts: %w", err)
+		return nil, nil, diagnostic.WithContext("plan shared instruction hosts", err)
 	}
 
 	runs := make([]adapterRun, 0, len(coordinator.adapters))

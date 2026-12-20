@@ -101,7 +101,7 @@ func skillArchivePath(header *tar.Header) (string, string, error) {
 		name = strings.TrimSuffix(name, "/")
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\x00\\") {
-		return "", "", fmt.Errorf("unsafe skill archive path %s; use normalized relative paths", cli.DiagnosticToken(name))
+		return "", "", diagnostic.WithAdvice(fmt.Errorf("unsafe skill archive path %s", cli.DiagnosticToken(name)), "use normalized relative paths")
 	}
 	if _, err := filepath.Localize(name); err != nil {
 		return "", "", fmt.Errorf("skill archive path %s cannot be staged on this system", cli.DiagnosticToken(name))
@@ -194,7 +194,7 @@ func selectedSkillFiles(entries []skillArchiveEntry, directory string) ([]skillA
 		seen[entry.path] = true
 		isDir := entry.kind == tar.TypeDir
 		if !isDir && (!entry.regular() || remainder == "") {
-			return nil, fmt.Errorf("invalid entry type at %s; use directories and regular skill files", cli.DiagnosticToken(entry.path))
+			return nil, diagnostic.WithAdvice(fmt.Errorf("invalid entry type at %s", cli.DiagnosticToken(entry.path)), "use directories and regular skill files")
 		}
 		if err := occupied.Add(entry.path, isDir); err != nil {
 			return nil, manifest.ConsumerError(err)

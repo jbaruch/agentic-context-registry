@@ -73,16 +73,16 @@ func (gate *Gate) validateArchive(ctx context.Context, assets ReleaseAssets, wor
 	// Check released consumer platforms, not the OS running this gate.
 	if manifest.CheckCompatibility(value, pkg.Source, "darwin") != nil &&
 		manifest.CheckCompatibility(value, pkg.Source, "linux") != nil {
-		return publishError(CodeAdapterRealization, "%s has no supported consumer target; include darwin or linux in os, or omit os if the package is unrestricted", pkg.Source)
+		return publishError(CodeAdapterRealization, "%s has no supported consumer target\ninclude darwin or linux in os, or omit os if the package is unrestricted", pkg.Source)
 	}
 	for _, candidate := range gate.standalone {
 		if err := runAdapterGate(ctx, pkg, candidate); err != nil {
-			return publishError(CodeAdapterRealization, "adapter %q failed the publication realization gate: %v; fix the package for every supported adapter before publishing", candidate.Descriptor().ID, err)
+			return publishError(CodeAdapterRealization, "adapter %q failed the publication realization gate: %v\nfix the package for every supported adapter before publishing", candidate.Descriptor().ID, err)
 		}
 	}
 	archive := extractedPackage{Root: packageRoot, Manifest: value}
 	if err := archive.checkAntigravity(ctx, filepath.Join(workspace, "project"), assets.Evidence); err != nil {
-		return publishError(CodeAdapterRealization, "codex and antigravity failed the publication realization gate: %v; fix the package before publishing", err)
+		return publishError(CodeAdapterRealization, "codex and antigravity failed the publication realization gate: %v\nfix the package before publishing", err)
 	}
 	return nil
 }

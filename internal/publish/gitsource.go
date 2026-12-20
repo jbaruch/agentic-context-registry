@@ -249,7 +249,7 @@ func gitCommandFailure(ctx context.Context, action, advice string, err error) er
 	if errors.As(err, &unreadable) {
 		advice = "Git could not read the paths it named, so its file listing, worktree status or ignore decision is incomplete; give the user running acr read access to them (a directory, including each one above a named file, also needs execute permission; relative paths start at the repository root), then retry"
 	}
-	return publishError(CodeGitAccess, "%s: %v; %s", action, err, advice)
+	return publishError(CodeGitAccess, "%s: %v\n%s", action, err, advice)
 }
 
 func readTreeFiles(ctx context.Context, root string, identity Identity, value manifest.Manifest, source gitSource) ([]File, error) {
@@ -295,7 +295,7 @@ func readTreeFiles(ctx context.Context, root string, identity Identity, value ma
 		}
 		entry := entries[0]
 		if entry.Path != relative {
-			return nil, publishError(CodeUnpublishable, "agent-plugin.yaml declares %+q but Git stores %+q; correct the declaration in agent-plugin.yaml to Git's exact spelling, commit and retag before publication", relative, entry.Path)
+			return nil, publishError(CodeUnpublishable, "agent-plugin.yaml declares %+q but Git stores %+q\ncorrect the declaration in agent-plugin.yaml to Git's exact spelling, commit and retag before publication", relative, entry.Path)
 		}
 		if directory {
 			if entry.Mode != "040000" {
@@ -366,7 +366,7 @@ func unsupportedEntry(entry treeEntry, directory bool) error {
 	if directory {
 		replacement = "directory containing regular files"
 	}
-	return publishError(CodeUnpublishable, "Git tree path %q has unsupported %s mode %s; replace it with a %s committed to the tagged tree, or stop declaring it in agent-plugin.yaml", entry.Path, kind, entry.Mode, replacement)
+	return publishError(CodeUnpublishable, "Git tree path %q has unsupported %s mode %s\nreplace it with a %s committed to the tagged tree, or stop declaring it in agent-plugin.yaml", entry.Path, kind, entry.Mode, replacement)
 }
 
 // gitError is a failed git invocation. It keeps the exit status and Git's own

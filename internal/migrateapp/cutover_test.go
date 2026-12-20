@@ -267,7 +267,7 @@ func TestFinalizeMCPDiagnosticPreservesFullDigest(t *testing.T) {
 
 			stdout, stderr, exit := runCLI(t, application, args...)
 			if exit != cli.ExitConflict || stdout != "" || len(stderr) > 16384 || strings.ContainsRune(stderr, '\x1b') ||
-				strings.Contains(stderr, tc.secret) || !strings.Contains(stderr, tc.text) || !strings.Contains(stderr, "sha256:") {
+				strings.Contains(stderr, tc.secret) || !strings.Contains(stderr, strings.ReplaceAll(tc.text, "; ", "\n")) || !strings.Contains(stderr, "sha256:") {
 				t.Errorf("unexpected text diagnostic: exit=%d stdout=%d bytes stderr=%d bytes", exit, len(stdout), len(stderr))
 			}
 			stdout, stderr, exit = runCLI(t, application, append(args, "--json")...)
@@ -2016,20 +2016,6 @@ func TestFinalizeSynchronizesGitExclusionForADemotedHost(t *testing.T) {
 				t.Fatalf("host = %q, want the user prefix followed by ACR's own block unchanged", after)
 			}
 
-			// The promised post-finalization state: clean immediately, with no
-			// repair realization in between.
-			realizer := newService(vendorPanicRemote{}).realizer
-			if _, err := realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
-				t.Fatalf("acr check immediately after finalize: %v", err)
-			}
-			result, err := realizer.Run(context.Background(), root, nil, realize.ModeApply)
-			if err != nil {
-				t.Fatalf("acr realize after finalize: %v", err)
-			}
-			if result.Plan.HasChanges() {
-				t.Fatalf("realize after finalize planned changes: %#v", result.Plan.Operations)
-			}
-
 			// Only a host the splice leaves wholly ACR-owned is demoted, and
 			// only an untracked generated-only target belongs in the exclusion
 			// block. A host that keeps user content stays shared, and a shared
@@ -2057,6 +2043,24 @@ func TestFinalizeSynchronizesGitExclusionForADemotedHost(t *testing.T) {
 			}
 			if wantExcluded && !strings.Contains(migrate.FormatCoexistenceText(preview), "git-exclusion") {
 				t.Fatalf("the dry run did not name the exclusion edit:\n%s", migrate.FormatCoexistenceText(preview))
+			}
+
+			// Finalization already synchronized the owned block. Realization
+			// can retire the legacy block without changing anything else.
+			realizer := newService(vendorPanicRemote{}).realizer
+			if _, err := realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
+				t.Fatalf("acr check immediately after finalize: %v", err)
+			}
+			result, err := realizer.Run(context.Background(), root, nil, realize.ModeApply)
+			if err != nil {
+				t.Fatalf("acr realize after finalize: %v", err)
+			}
+			ops := result.Plan.Operations
+			if len(ops) != 1 || ops[0].Kind != realize.OperationMerge || ops[0].Path != excludePath {
+				t.Fatalf("expected only the legacy exclusion edit: %#v", ops)
+			}
+			if got, want := readProjectFile(t, root, excludePath), strings.Replace(exclude, legacy, "", 1); got != want {
+				t.Fatalf("realization changed exclusion bytes beyond the legacy block: got %q, want %q", got, want)
 			}
 		})
 	}

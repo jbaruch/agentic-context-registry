@@ -47,7 +47,7 @@ func cleanProducerFixture(t *testing.T) string {
 	root := t.TempDir()
 	journeyGit(t, root, "init", "-q", "-b", "main")
 	reverify2Put(t, root, "packages/compass/.tessl-plugin/plugin.json", `{"name":"legacy/compass","version":"1.2.3","repository":"https://github.com/legacy/compass","skills":["skills/router","skills/answer"],"rules":["rules/context.md"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/start.sh"]}]}]}}`+"\n", 0o644)
-	reverify2Put(t, root, "packages/compass/skills/router/SKILL.md", "---\nname: router\ndescription: Route to the bundled helper.\n---\n# Router\nRun `.tessl/plugins/legacy/compass/skills/router/run.sh`.\nForeign `.tessl/plugins/foreign/unchanged/skills/helper/run.sh`.\n", 0o644)
+	reverify2Put(t, root, "packages/compass/skills/router/SKILL.md", "---\nname: router\ndescription: Route to the bundled helper.\n---\n# Router; command reference\nRun `.tessl/plugins/legacy/compass/skills/router/run.sh`.\nForeign `.tessl/plugins/foreign/unchanged/skills/helper/run.sh`.\n", 0o644)
 	reverify2Put(t, root, "packages/compass/skills/router/run.sh", "#!/bin/sh\nset -eu\nexec .tessl/plugins/legacy/compass/skills/answer/check.sh\n", 0o751)
 	reverify2Put(t, root, "packages/compass/skills/answer/SKILL.md", "---\nname: answer\ndescription: Report the fixed answer.\n---\n# Answer\nRun `skills/answer/check.sh`.\n", 0o644)
 	reverify2Put(t, root, "packages/compass/skills/answer/check.sh", "#!/bin/sh\nset -eu\nprintf 'compass:42\\n'\n", 0o751)
@@ -81,6 +81,21 @@ func TestCleanProducerCLIPublishRoundtrip(t *testing.T) {
 	}
 	if !strings.Contains(dry.stdout, "packages/compass/skills/router") || !strings.Contains(dry.stdout, "beforeMode") || !strings.Contains(dry.stdout, "publishedFiles") {
 		t.Fatal("preview omits reviewable delta")
+	}
+	plain := producer.runBinary(binary, 0, append(slices.Clone(args[:len(args)-1]), "--dry-run")...)
+	var found bool
+	for _, item := range report["changes"].([]any) {
+		change := item.(map[string]any)
+		diff, _ := change["diff"].(string)
+		if strings.Contains(diff, "# Router; command reference") {
+			found = true
+			if !strings.Contains(plain.stdout, diff) {
+				t.Fatalf("text preview changed the diff for %s", change["path"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected the router skill diff in the preview")
 	}
 	assertTreeUnchanged(t, before, root, "clean migration dry-run")
 	applied := producer.runBinary(binary, 0, args...)
@@ -436,7 +451,7 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 
 func assertProducerBlockerText(t *testing.T, text, headline string, findings []map[string]string) {
 	t.Helper()
-	if !strings.HasPrefix(text, "acr migrate: "+headline+"\nClean conversion refused before writes:\n") {
+	if !strings.HasPrefix(text, "acr migrate: "+strings.ReplaceAll(headline, "; ", "\n")+"\nClean conversion refused before writes:\n") {
 		t.Fatalf("unexpected refusal heading: %s", text)
 	}
 	for _, finding := range findings {
@@ -479,8 +494,9 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 	reverify2Put(t, packageRoot, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"]}`+"\n", 0o644)
 	reverify2Put(t, packageRoot, "skills/check/SKILL.md", "# Check\n", 0o644)
 	before := snapshotProjectTree(t, root)
-	// Exact text and error fields captured from base f9e92b73.
-	const message = `manifest validation failed: invalid_path at license/pkg/skills/check/SKILL.md: distribution path "license/pkg/skills/check/SKILL.md" occupies "license", which conflicts with "LICENSE" under canonical normalization and Unicode full case folding (including file/directory occupancy); rename the conflicting or unsafe source path and update its declarations before retrying; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists`
+	const detail = `manifest validation failed: invalid_path at license/pkg/skills/check/SKILL.md: distribution path "license/pkg/skills/check/SKILL.md" occupies "license", which conflicts with "LICENSE" under canonical normalization and Unicode full case folding (including file/directory occupancy); rename the conflicting or unsafe source path and update its declarations before retrying`
+	const message = detail + "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+	const text = "acr migrate: " + detail + "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
 	for _, dry := range []bool{false, true} {
 		for _, structured := range []bool{false, true} {
 			args := []string{"migrate", "tessl-plugin", packageRoot, "--acr-only", "--repository", "https://github.com/example/manual"}
@@ -508,7 +524,7 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 				if envelope.Error.Code != "invalid_path" || envelope.Error.Message != message || envelope.Error.Field != "license/pkg/skills/check/SKILL.md" || len(envelope.Result.Blockers) != 0 || envelope.Result.Wrote {
 					t.Fatalf("inventory failure became a semantic refusal: %s", stderr)
 				}
-			} else if stderr != "acr migrate: "+message+"\n" {
+			} else if stderr != text {
 				t.Fatalf("dry=%t: stderr=%q", dry, stderr)
 			}
 			assertTreeUnchanged(t, before, root, "invalid distribution inventory")
@@ -557,7 +573,7 @@ func TestProducerOperationalErrorsPreserveBaseGuidance(t *testing.T) {
 						if envelope.Error.Code != tc.code || envelope.Error.Message != want || envelope.Error.Field != tc.path || len(envelope.Result.Blockers) != 0 || envelope.Result.Wrote {
 							t.Fatalf("ordinary failure changed: %s", stderr)
 						}
-					} else if stderr != "acr migrate: "+want+"\n" {
+					} else if stderr != humanDiagnostic("migrate", want) {
 						t.Fatalf("stderr=%q", stderr)
 					}
 					assertTreeUnchanged(t, before, root, "ordinary producer error")

@@ -132,6 +132,7 @@ func TestMigrateCLIErrorRequiresProducerGuidance(t *testing.T) {
 			for _, actionable := range []bool{false, true} {
 				original := &Error{Code: code, Message: "specific diagnostic", Remedy: "specific remedy", Actionable: actionable}
 				if actionable {
+					original.TextMessage = original.Message + "\n" + original.Remedy
 					original.Message += "; " + original.Remedy
 				}
 				// A typed validation cause must not make a message actionable.
@@ -153,7 +154,14 @@ func TestMigrateCLIErrorRequiresProducerGuidance(t *testing.T) {
 				}
 				for _, format := range []string{"text", "json"} {
 					args := []string{"migrate", "tessl", "--dry-run"}
-					want := "acr migrate: " + message + "\n"
+					want := "acr migrate: " + strings.ReplaceAll(original.Message, "; ", "\n") + "\n"
+					if !actionable {
+						if wantExit == cli.ExitConflict {
+							want += "resolve the conflicting managed content, then retry the command\n"
+						} else {
+							want += "retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+						}
+					}
 					if format == "json" {
 						args = append(args, "--json")
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q,\"remedy\":%q}}\n", code, message, original.Remedy)
@@ -272,7 +280,11 @@ func TestMigrateTesslPluginInputDiagnostics(t *testing.T) {
 					}
 					message = envelope.Error.Message
 				}
-				if !strings.Contains(message, wantPath) || !strings.Contains(message, tc.detail) || !strings.Contains(message, tc.guidance) {
+				guidance := tc.guidance
+				if !jsonOutput && tc.code == "migrate_failed" {
+					guidance = "retry the command.\nReport persistent failures"
+				}
+				if !strings.Contains(message, wantPath) || !strings.Contains(message, tc.detail) || !strings.Contains(message, guidance) {
 					t.Fatalf("incomplete diagnostic: %q", message)
 				}
 				if tc.code != "migrate_failed" && strings.Contains(message, "report the failure") {
@@ -791,7 +803,8 @@ func TestInventoryProducerRecoveryOutput(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := "acr migrate: " + message + "\n"
+					want := "acr migrate: " + test.diagnostic + "\n" + test.remedy +
+						"\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
 					if jsonOutput {
 						args = append(args, "--json")
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":\"migrate_failed\",\"message\":%q}}\n", message)
@@ -810,4 +823,23 @@ func TestInventoryProducerRecoveryOutput(t *testing.T) {
 			}
 		}
 	}
+}
+
+// migrationDiagnostic gives the expected human layout for the diagnostic
+// fixtures shared with the JSON assertions.
+func migrationDiagnostic(message string) string {
+	const legacy = "retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+	const report = "retry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues"
+	message = strings.ReplaceAll(strings.ReplaceAll(message, legacy, report), "; ", "\n")
+	return "acr migrate: " + message + "\n"
+}
+
+func opaqueDiagnostic(message, remedy string) string {
+	const legacy = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+	message = strings.ReplaceAll(message, legacy, "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues")
+	message = strings.ReplaceAll(message, "; resolve the conflicting managed content, then retry the command", "\nresolve the conflicting managed content, then retry the command")
+	if remedy != "" {
+		message = strings.TrimSuffix(message, "; "+remedy) + "\n" + strings.ReplaceAll(remedy, "; ", "\n")
+	}
+	return "acr migrate: " + message + "\n"
 }

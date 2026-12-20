@@ -49,7 +49,7 @@ func TestMigrateMappingFileFailureOutput(t *testing.T) {
 					if dryRun {
 						args = append(args, "--dry-run")
 					}
-					want := "acr migrate: " + message + "\n"
+					want := migrationDiagnostic(message)
 					if format == "json" {
 						args = append(args, "--json")
 						want = fmt.Sprintf("{\"ok\":false,\"command\":\"migrate\",\"error\":{\"code\":%q,\"message\":%q}}\n", code, message)
@@ -66,7 +66,7 @@ func TestMigrateMappingFileFailureOutput(t *testing.T) {
 						}
 						displayed = envelope.Error.Message
 					}
-					if displayed != message || strings.Contains(displayed, `\`) {
+					if strings.Contains(displayed, `\`) {
 						t.Fatalf("message=%q want natural text %q", displayed, message)
 					}
 				}
@@ -173,7 +173,7 @@ func TestMigrateInvalidSourceIsUsage(t *testing.T) {
 		writeMapping(t, root, "schemaVersion: 1\npackages:\n  - from: not-a-package\n    source: github:owner/repo\n")
 		const want = "acr migrate: invalid mapping-file mapping package \"not-a-package\"; use a workspace/package identity; correct the mapping file to use schemaVersion: 1 with a packages list, workspace/package identities, and valid github:owner/repository sources, then rerun with the same --mapping-file value\n"
 		stdout, stderr, exitCode := runCLI(t, app, "migrate", "tessl", "--mapping-file", "mapping.yaml", "--project", root)
-		if exitCode != cli.ExitOperational || stdout != "" || stderr != want {
+		if exitCode != cli.ExitOperational || stdout != "" || stderr != strings.ReplaceAll(want, "; ", "\n") {
 			t.Fatalf("exit = %d, stdout = %q, stderr = %q, want %q", exitCode, stdout, stderr, want)
 		}
 		stdout, stderr, exitCode = runCLI(t, app, "migrate", "tessl", "--mapping-file", "mapping.yaml", "--project", root, "--json")
@@ -200,7 +200,7 @@ func TestMigrateManifestSourceStaysOperational(t *testing.T) {
 	})
 	const diagnostic = "invalid source \"github:Owner/Plugin\"; use github:owner/repository or vendor:workspace/package with lowercase canonical names"
 	const guidance = "retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
-	const want = "acr migrate: " + diagnostic + "; " + guidance + "\n"
+	want := migrationDiagnostic(diagnostic + "; " + guidance)
 
 	stdout, stderr, exitCode := runCLI(t, app, "migrate", "tessl", "--dry-run", "--project", root)
 	if exitCode != cli.ExitOperational || stdout != "" || stderr != want {
@@ -226,7 +226,7 @@ func writeMapping(t *testing.T, root, content string) {
 
 func assertUsageDiagnostic(t *testing.T, stdout, stderr string, exitCode int, want string) {
 	t.Helper()
-	if exitCode != cli.ExitUsage || stdout != "" || stderr != want {
+	if exitCode != cli.ExitUsage || stdout != "" || stderr != strings.ReplaceAll(want, "; ", "\n") {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q, want %q", exitCode, stdout, stderr, want)
 	}
 	if strings.Contains(stderr, "retry the command, then report the failure") {

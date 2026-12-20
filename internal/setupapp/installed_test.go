@@ -242,8 +242,11 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 		absent   string
 	}{
 		"init, installed conflict with an alternative": {
-			command: []string{"init"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{"--agent all would select claude-code, codex, grok", "once a package ships a hook", "--agent claude-code --agent codex"},
+			command: []string{"init", "--non-interactive", "--dry-run"}, commands: []string{"claude", "codex", "grok"},
+			want: []string{
+				"--agent all would select claude-code, codex, grok\ngrok also loads",
+				"once a package ships a hook\nnothing was written\nName the agents instead, for example --agent claude-code --agent codex",
+			},
 		},
 		"install, installed conflict with an alternative": {
 			command: []string{"install", "github:example/team-plugins"}, commands: []string{"claude", "codex", "grok"},
@@ -342,15 +345,14 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 
 // The notice wording shared by the rows below.
 const (
-	noticeLead       = "installed_agent_not_selected: installed on this machine but not selected in agents.yaml: %s; 'acr realize' and 'acr check' cover only the selected agents unless --agent names others."
-	noticeAdd        = " To add %s, run 'acr init %s' and then 'acr realize' in the project directory."
-	noticeGrok       = " Not offered: %s, because grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook."
-	noticeAgy        = " Not offered: antigravity, because antigravity loads package skills only with 'sharedSkills: true' in agents.yaml and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor."
-	noticeAgyContent = " Not offered: antigravity, because root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified."
-	noticeCursor     = " Not offered: cursor, because cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule."
-
+	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
+	noticeAdd           = "\nIn the project directory, run:\nacr init %s\nacr realize"
+	noticeGrok          = "\n%s: grok conflicts with claude-code and cursor."
+	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
+	noticeAgyContent    = "\nantigravity: root AGENTS.md exceeds or cannot verify Antigravity's rule limit."
+	noticeCursor        = "\ncursor: would load package rules twice beside antigravity."
 	sharedSkillsProject = "schemaVersion: 6\nagents:\n  - codex\nsharedSkills: true\nfreshness: outdated\n"
-	noticeHeldEnd       = " To select one anyway, name the whole selection with 'acr init --agent' in the project directory.\n"
+	noticeHeldEnd       = "\n"
 )
 
 // Every installed agent the project omits is named. The ones one acr init can
@@ -368,11 +370,11 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	}{
 		"one installed agent missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "codex"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code", "claude-code", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code", "--agent claude-code --agent codex"),
 		},
 		"several installed agents missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "--agent claude-code --agent codex --agent cursor"),
 		},
 		"everything installed is selected": {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"codex"}},
 		"nothing installed":                {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"},
@@ -382,24 +384,24 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		},
 		"claude-code and cursor are named but not offered beside a selected grok": {
 			stored: "schemaVersion: 7\nagents:\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent", "grok"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeGrok+noticeHeldEnd, "claude-code, cursor", "claude-code, cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeGrok+noticeGrok+noticeHeldEnd, "claude-code, cursor", "claude-code", "cursor"),
 		},
 		"missing grok and claude-code offer claude-code only": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "grok"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrok+noticeHeldEnd, "claude-code, grok", "claude-code", "--agent claude-code --agent codex", "grok"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrok+noticeHeldEnd, "claude-code, grok", "--agent claude-code --agent codex", "grok"),
 		},
 		"antigravity is named with its layout requirements": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "agy"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, claude-code", "claude-code", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, claude-code", "--agent claude-code --agent codex"),
 		},
 		"antigravity is offered where the layout has sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "--agent antigravity --agent codex"),
 		},
 		"cursor is offered when the override layout withholds antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy", "cursor-agent"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, cursor", "cursor", "--agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, cursor", "--agent codex --agent cursor"),
 		},
 		"oversized root withholds antigravity even with sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
@@ -414,7 +416,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		"inline include in a replaceable managed block allows antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Read @[guide](guide.md).\n",
 			files:      map[string]string{"AGENTS.md": "Project notes.\n", "guide.md": "Project guide.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "--agent antigravity --agent codex"),
 		},
 		"cursor is not offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},
@@ -423,13 +425,13 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		"no command is suggested where realization would refuse the whole selection": {
 			stored: "schemaVersion: 7\nagents:\n  - claude-code\n  - grok\nfreshness: outdated\n", commands: []string{"claude", "grok", "codex"},
 			files:      map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "Project notes.\n"},
-			wantReason: "once a package ships a hook",
+			wantReason: "grok conflicts with claude-code and cursor",
 		},
 		// realize --agent codex succeeds here, and every installed agent is
 		// missing from the stored selection.
 		"an agents.yaml that selects nothing": {
 			stored: "schemaVersion: 2\nagents: []\nfreshness: outdated\n", commands: []string{"claude", "codex"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, codex", "claude-code, codex", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, codex", "--agent claude-code --agent codex"),
 		},
 	}
 	for name, test := range tests {
@@ -469,7 +471,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q; a notice must not fail the command", command, exitCode, stdout, stderr)
 				}
 				if test.wantReason != "" {
-					lead := fmt.Sprintf(noticeLead+" No 'acr init --agent' command is suggested to add codex, because realization would refuse that selection in this project layout: ", "codex")
+					lead := fmt.Sprintf(noticeLead+"\nCannot add codex: ", "codex")
 					if !strings.HasPrefix(stderr, lead) || !strings.Contains(stderr, test.wantReason) || strings.Contains(stderr, "run 'acr init") {
 						t.Fatalf("%s stderr = %q, want the refusal %q and no command", command, stderr, test.wantReason)
 					}

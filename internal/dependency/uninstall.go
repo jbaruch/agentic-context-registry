@@ -1,6 +1,10 @@
 package dependency
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+)
 
 // NotDeclaredError reports a SOURCE argument naming a dependency that
 // agents.yaml does not declare. An undeclared source is an invalid argument,
@@ -10,8 +14,11 @@ type NotDeclaredError struct {
 }
 
 // Error names the command that lists what is declared.
-func (err *NotDeclaredError) Error() string {
-	return fmt.Sprintf("dependency %s is not declared; run 'acr list' to see the declared dependencies", err.Source)
+func (err *NotDeclaredError) Error() string       { return err.message(false) }
+func (err *NotDeclaredError) TextMessage() string { return err.message(true) }
+func (err *NotDeclaredError) message(human bool) string {
+	const format = "dependency %s is not declared\nrun 'acr list' to see the declared dependencies"
+	return diagnostic.Messagef(human, format, err.Source)
 }
 
 // PruneDependency removes one declaration, its rollback hold, its lock row, and
@@ -36,7 +43,7 @@ func PruneDependency(state State, source string) (State, *LockedDependency, erro
 		pruned.Lock.Dependencies = append(pruned.Lock.Dependencies[:lockIndex], pruned.Lock.Dependencies[lockIndex+1:]...)
 	}
 	if err := validateState(pruned.Project, pruned.Lock); err != nil {
-		return State{}, nil, fmt.Errorf("pruning %s leaves invalid dependency state: %w; run 'acr install' to regenerate %s", source, err, LockFilename)
+		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("pruning %s leaves invalid dependency state: %w", source, err), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 	}
 	return pruned, removed, nil
 }

@@ -225,21 +225,21 @@ func CheckRootLicense(name string, modeOf func(string) (fs.FileMode, error)) (bo
 	}
 	mode, err := modeOf(name)
 	code := CodeInvalidArtifactType
-	var message string
+	var issue ValidationError
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		code = CodePathNotFound
-		message = fmt.Sprintf("root license %q is missing; ACR automatically includes root license files; restore the file or commit its deletion before retrying", name)
+		issue = validationErrorf(code, name, "root license %q is missing\nACR automatically includes root license files\nrestore the file or commit its deletion before retrying", name)
 	case err != nil:
-		message = fmt.Sprintf("cannot inspect root license %q: %v; ACR automatically includes root license files; make the file accessible before retrying", name, err)
+		issue = validationErrorf(code, name, "cannot inspect root license %q: %v\nACR automatically includes root license files\nmake the file accessible before retrying", name, err)
 	case mode&fs.ModeSymlink != 0:
-		message = fmt.Sprintf("root license %q is a symbolic link; ACR automatically includes root license files; replace it with a regular-file copy or rename it to a name outside the supported root license allowlist", name)
+		issue = validationErrorf(code, name, "root license %q is a symbolic link\nACR automatically includes root license files\nreplace it with a regular-file copy or rename it to a name outside the supported root license allowlist", name)
 	case !mode.IsRegular():
-		message = fmt.Sprintf("root license %q is not a regular file; ACR automatically includes root license files; replace it with a regular file or rename it to a name outside the supported root license allowlist", name)
+		issue = validationErrorf(code, name, "root license %q is not a regular file\nACR automatically includes root license files\nreplace it with a regular file or rename it to a name outside the supported root license allowlist", name)
 	default:
 		return true, nil
 	}
-	return false, &ValidationErrors{Issues: []ValidationError{{Code: code, Field: name, Message: message}}}
+	return false, &ValidationErrors{Issues: []ValidationError{issue}}
 }
 
 // ValidateDistributionPaths rejects lexical violations and collisions under

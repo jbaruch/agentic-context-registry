@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -92,7 +93,7 @@ func isolate(root string) error {
 		}
 	}
 	if leaked := setup.Installed(setup.LocalHost()); len(leaked) != 0 {
-		return fmt.Errorf("isolated machine still shows installed agents %v; add their commands to setuptest.agentCommands", leaked)
+		return diagnostic.WithAdvice(fmt.Errorf("isolated machine still shows installed agents %v", leaked), "add their commands to setuptest.agentCommands")
 	}
 	return nil
 }

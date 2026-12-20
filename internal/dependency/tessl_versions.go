@@ -54,7 +54,7 @@ func latestTesslVersion(ctx context.Context, source string) (string, error) {
 		for _, record := range page.Data {
 			attributes := record.Attributes
 			if attributes.Archived == nil || attributes.Version == "" {
-				return "", fmt.Errorf("public Tessl version listing for %s is missing version attributes; retry or install an exact version", source)
+				return "", diagnostic.WithAdvice(fmt.Errorf("public Tessl version listing for %s is missing version attributes", source), "retry or install an exact version")
 			}
 			if *attributes.Archived || attributes.Prerelease != nil && *attributes.Prerelease != "" || !isStableTesslVersion(attributes.Version) {
 				continue
@@ -69,10 +69,10 @@ func latestTesslVersion(ctx context.Context, source string) (string, error) {
 		}
 		cursor, err := tesslNextCursor(endpoint, page.Links.Next)
 		if err != nil {
-			return "", fmt.Errorf("public Tessl version listing for %s has invalid pagination: %w; retry or install an exact version", source, err)
+			return "", diagnostic.WithAdvice(fmt.Errorf("public Tessl version listing for %s has invalid pagination: %w", source, err), "retry or install an exact version")
 		}
 		if seen[cursor] {
-			return "", fmt.Errorf("public Tessl version listing for %s has invalid pagination (repeated cursor); retry or install an exact version", source)
+			return "", diagnostic.WithAdvice(fmt.Errorf("public Tessl version listing for %s has invalid pagination (repeated cursor)", source), "retry or install an exact version")
 		}
 		if cursor == "" {
 			if selected == "" {
@@ -117,29 +117,29 @@ func readTesslVersionPage(ctx context.Context, client *http.Client, endpoint url
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return page, fmt.Errorf("request metadata: %w; check network access and retry", diagnostic.OpaqueError(err))
+		return page, diagnostic.WithAdvice(fmt.Errorf("request metadata: %w", diagnostic.OpaqueError(err)), "check network access and retry")
 	}
 	defer func() {
 		if closeErr := response.Body.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close version listing response: %w; retry the lookup", diagnostic.OpaqueError(closeErr)))
+			err = errors.Join(err, diagnostic.WithAdvice(fmt.Errorf("close version listing response: %w", diagnostic.OpaqueError(closeErr)), "retry the lookup"))
 		}
 	}()
 	if response.StatusCode != http.StatusOK {
-		return page, fmt.Errorf("HTTP %d; check that the package is public and the registry is available", response.StatusCode)
+		return page, diagnostic.WithAdvice(fmt.Errorf("HTTP %d", response.StatusCode), "check that the package is public and the registry is available")
 	}
 	kind, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || kind != "application/json" {
-		return page, fmt.Errorf("expected JSON metadata; retry or report the registry response")
+		return page, diagnostic.WithAdvice(fmt.Errorf("expected JSON metadata"), "retry or report the registry response")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, tesslPageBytes+1))
 	if err != nil {
-		return page, fmt.Errorf("read metadata: %w; retry the lookup", diagnostic.OpaqueError(err))
+		return page, diagnostic.WithAdvice(fmt.Errorf("read metadata: %w", diagnostic.OpaqueError(err)), "retry the lookup")
 	}
 	if len(data) > tesslPageBytes {
 		return page, fmt.Errorf("metadata exceeds %d MiB per page; install an exact version", tesslPageBytes>>20)
 	}
 	if err := json.Unmarshal(data, &page); err != nil || page.Data == nil {
-		return page, fmt.Errorf("invalid JSON version listing; retry or report the registry response")
+		return page, diagnostic.WithAdvice(fmt.Errorf("invalid JSON version listing"), "retry or report the registry response")
 	}
 	return page, nil
 }

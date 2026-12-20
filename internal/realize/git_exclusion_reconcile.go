@@ -290,7 +290,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		}
 		switch {
 		case pending != "" && (fence.Retirement != "" || staged):
-			return claim.fenceBusy(original, "live journal contradicts retirement evidence; preserve the journal and fence and restore the original records before retrying")
+			return claim.fenceBusy(original, "live journal contradicts retirement evidence", "preserve the journal and fence and restore the original records before retrying")
 		case pending != "":
 			if !reconcile && owner == selected && recoveryID == fence.Journal {
 				claim.hasJournal = true
@@ -302,7 +302,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		case fence.Retirement != "" || staged:
 			return claim.fenceBusy(original, "run 'acr prepare-exclusion' in the verified owning project before removing its worktree with Git")
 		case reconcile:
-			return claim.fenceBusy(original, "the owning project is still live; retry the interrupted mutating command only in the verified owning project")
+			return claim.fenceBusy(original, "the owning project is still live", "retry the interrupted mutating command only in the verified owning project")
 		default:
 			// Normal commit/rollback can have retired its journal
 			// before retiring its fence. Confirm and sync in the live owner.
@@ -342,13 +342,13 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		return claim.fenceBusy(original, "the recorded Git registration still exists; "+registeredOwner)
 	}
 	if fence.Retirement == "" {
-		return claim.fenceBusy(original, "the recorded Git registration is absent and ACR has no terminal retirement proof; preserve the journal and fence. Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup. Retry the interrupted mutating command only in the verified owning project")
+		return claim.fenceBusy(original, "the recorded Git registration is absent and ACR has no terminal retirement proof", "preserve the journal and fence. Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup. Retry the interrupted mutating command only in the verified owning project")
 	}
 	if !reconcile {
 		if _, err := claim.verifyFenceBefore(fence, false); err != nil {
 			return busy(err)
 		}
-		return claim.fenceBusy(original, fmt.Sprintf("the owner was prepared and its Git registration is absent; run 'acr reconcile-exclusion %s' from this surviving worktree", original.hash))
+		return claim.fenceBusy(original, "the owner was prepared and its Git registration is absent", fmt.Sprintf("run 'acr reconcile-exclusion %s' from this surviving worktree", original.hash))
 	}
 	before, err := claim.verifyFenceBefore(fence, true)
 	if err != nil {
@@ -380,7 +380,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 	}
 	for i := range before {
 		if !matchesGitSnapshot(before[i], after[i]) {
-			return claim.fenceBusy(original, "the shared files changed during reconciliation; keep them stable and retry")
+			return claim.fenceBusy(original, "the shared files changed during reconciliation", "keep them stable and retry")
 		}
 	}
 	if err := claim.checkExactFence(original); err != nil {
@@ -446,7 +446,7 @@ func ReconcileGitExclusion(ctx context.Context, projectDirectory, fenceHash stri
 		return errors.New("no Git exclusion fence matches the supplied digest; review the current fence before retrying")
 	}
 	if original.hash != fenceHash {
-		return claim.fenceBusy(original, "no Git exclusion fence matches the supplied digest; review the current fence before retrying")
+		return claim.fenceBusy(original, "no Git exclusion fence matches the supplied digest", "review the current fence before retrying")
 	}
 	return claim.decideFence(ctx, project, "", fence, original, true)
 }

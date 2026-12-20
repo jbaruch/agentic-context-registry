@@ -18,12 +18,31 @@ import (
 )
 
 type fixtureLoader struct {
-	root     string
-	manifest manifest.Manifest
+	root       string
+	manifest   manifest.Manifest
+	cleanupErr error
 }
 
 func (loader fixtureLoader) MaterializeLocked(context.Context, dependency.LockedDependency) (dependency.MaterializedPackage, func() error, error) {
-	return dependency.MaterializedPackage{Root: loader.root, Manifest: loader.manifest}, func() error { return nil }, nil
+	return dependency.MaterializedPackage{Root: loader.root, Manifest: loader.manifest}, func() error { return loader.cleanupErr }, nil
+}
+
+func TestCheckReportsChangesAndPackageCleanupFailure(t *testing.T) {
+	t.Parallel()
+
+	projectRoot, packageRoot, state, value := realizationFixture(t)
+	state.Project.Agents = []string{"codex"}
+	if err := dependency.WriteState(projectRoot, state); err != nil {
+		t.Fatal(err)
+	}
+	loader := fixtureLoader{root: packageRoot, manifest: value, cleanupErr: errors.New("test package cleanup failed")}
+	application := &Application{service: NewService(loader)}
+
+	_, stderr, code := runCLI(t, application, "check", "--project", projectRoot)
+	if code != cli.ExitChanges || !strings.Contains(stderr, "unapplied change(s):\n") ||
+		!strings.Contains(stderr, "\ntest package cleanup failed\n") {
+		t.Fatalf("check exit = %d, stderr = %q", code, stderr)
+	}
 }
 
 func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
@@ -394,7 +413,7 @@ func TestApplicationMixedIncludeGuidance(t *testing.T) {
 			wantMessage += ", then run 'acr check'"
 			args := append([]string{test.command, "--project", projectRoot, "--agent", "codex"}, test.flags...)
 			stdout, stderr, exitCode := runCLI(t, application, args...)
-			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr "+test.command+": "+wantMessage+"\n" {
+			if exitCode != cli.ExitConflict || stdout != "" || stderr != "acr "+test.command+": "+strings.ReplaceAll(wantMessage, "; ", "\n")+"\n" {
 				t.Errorf("text conflict exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 			}
 

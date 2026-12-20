@@ -367,7 +367,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 		return MaterializedPackage{}, nil, err
 	}
 	if len(locked.Commit) != 40 || !isCommitRequest(locked.Commit) {
-		return MaterializedPackage{}, nil, fmt.Errorf("locked commit %q for %s is invalid; run 'acr install' to regenerate %s", locked.Commit, locked.Source, LockFilename)
+		return MaterializedPackage{}, nil, diagnostic.WithAdvice(fmt.Errorf("locked commit %q for %s is invalid", locked.Commit, locked.Source), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
 	}
 	cache, enabled := ctx.Value(archiveCacheContextKey{}).(*archiveCache)
 	access, canCheck := resolver.github.(interface {
@@ -385,8 +385,10 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 				err = bindingErr
 			} else {
 				cache.warnOnce.Do(func() {
-					message := diagnostic.Escape(cacheErr.Error()) + "; check cache permissions or set ACR_STATE_HOME to a writable directory outside the project"
-					if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeArchiveCacheUnavailable, Message: message}) {
+					const fix = "check cache permissions or set ACR_STATE_HOME to a writable directory outside the project"
+					cause := diagnostic.Escape(cacheErr.Error())
+					message := cause + "; " + fix
+					if cli.ReportNotice(ctx, cli.Notice{Code: cli.CodeArchiveCacheUnavailable, Message: message, TextMessage: cause + "\n" + fix}) {
 						return
 					}
 					if _, writeErr := fmt.Fprintf(resolver.warningWriter, "warning: package archive cache: %s\n", message); writeErr != nil {
@@ -425,7 +427,7 @@ func materializeVerifiedLock(ctx context.Context, archive []byte, repository Rep
 		return MaterializedPackage{}, nil, err
 	}
 	if pkg.Manifest.Version != locked.PackageVersion {
-		mismatch := fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s; remove %s and run 'acr install'", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version), LockFilename)
+		mismatch := diagnostic.WithAdvice(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("remove %s and run 'acr install'", LockFilename))
 		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	if contentHash != locked.ContentHash {

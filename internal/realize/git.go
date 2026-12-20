@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -355,14 +357,15 @@ func inspectionGitOutput(ctx context.Context, command *exec.Cmd, drain func(stdo
 
 // separator is a validated byte offset plus one. Zero means no proof.
 func (state gitContext) rewriteExclude(content []byte, targets []string, separator int) ([]byte, int, *TransactionNote, error) {
-	legacyStart, _, err := state.legacyExcludeBlock(content)
+	legacyBegin, legacyEnd := state.legacyExcludeMarkers()
+	legacyStart, _, err := gitExcludeBlock(content, legacyBegin, legacyEnd)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	var note *TransactionNote
 	if legacyStart >= 0 {
-		note = &TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
-			Message: "ACR kept legacy Git exclusions whose owner is unknown. Re-realize affected projects in all worktrees and recover any pending journals so ACR can verify coverage and retire the block."}
+		retained := state.retainedExclusionNote(string(legacyBegin), string(legacyEnd))
+		note = &retained
 	}
 	begin, end := ownedExcludeMarkers(state.layout.worktreeID, state.layout.prefix)
 	blockStart, blockEnd, err := gitExcludeBlock(content, begin, end)
@@ -410,12 +413,23 @@ func encodeWorktreeOwner(id, prefix, repository string) string {
 }
 
 func (state gitContext) legacyExcludeBlock(content []byte) (int, int, error) {
+	begin, end := state.legacyExcludeMarkers()
+	return gitExcludeBlock(content, begin, end)
+}
+
+func (state gitContext) legacyExcludeMarkers() ([]byte, []byte) {
 	begin, end := excludeBegin, excludeEnd
 	if state.layout.prefix != "" {
 		scope := "[" + url.PathEscape(state.layout.prefix) + "]"
 		begin, end = nestedExcludeBegin+scope, nestedExcludeEnd+scope
 	}
-	return gitExcludeBlock(content, []byte(begin), []byte(end))
+	return []byte(begin), []byte(end)
+}
+
+func (state gitContext) retainedExclusionNote(begin, end string) TransactionNote {
+	filename := filepath.Join(state.layout.info.Path, gitExcludeName)
+	return TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
+		Message: fmt.Sprintf("Recover pending journals in their owning projects.\nRun 'acr realize' in every registered worktree and nested project that may own this block.\nOnly if no registered owner remains and no ACR command is running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
 }
 
 func ownedExcludeMarkers(worktreeID, prefix string) ([]byte, []byte) {
@@ -443,20 +457,20 @@ func gitExcludeBlock(content, begin, end []byte) (int, int, error) {
 	beginIndex := bytes.Index(content, begin)
 	endIndex := bytes.Index(content, end)
 	if beginIndex >= 0 && bytes.Contains(content[beginIndex+len(begin):], begin) || endIndex >= 0 && bytes.Contains(content[endIndex+len(end):], end) {
-		return 0, 0, &gitExcludeMarkerError{"duplicate ACR marker blocks; keep one block and retry"}
+		return 0, 0, &gitExcludeMarkerError{"duplicate ACR marker blocks", "keep one block and retry"}
 	}
 	if beginIndex < 0 && endIndex < 0 {
 		return -1, -1, nil
 	}
 	if beginIndex < 0 || endIndex < beginIndex+len(begin) {
-		return 0, 0, &gitExcludeMarkerError{"an incomplete ACR marker block; repair or remove the markers and retry"}
+		return 0, 0, &gitExcludeMarkerError{"an incomplete ACR marker block", "repair or remove the markers and retry"}
 	}
 	if !completeMarkerLine(content, beginIndex, len(begin)) || !completeMarkerLine(content, endIndex, len(end)) {
-		return 0, 0, &gitExcludeMarkerError{"ACR marker text outside complete lines; remove the ambiguous text and retry"}
+		return 0, 0, &gitExcludeMarkerError{"ACR marker text outside complete lines", "remove the ambiguous text and retry"}
 	}
 	body := content[beginIndex+len(begin) : endIndex]
 	if bytes.Contains(body, []byte("\n# BEGIN ACR ")) || bytes.Contains(body, []byte("\n# END ACR ")) {
-		return 0, 0, &gitExcludeMarkerError{"overlapping ACR marker blocks; separate the blocks and retry"}
+		return 0, 0, &gitExcludeMarkerError{"overlapping ACR marker blocks", "separate the blocks and retry"}
 	}
 	blockEnd := endIndex + len(end)
 	if blockEnd < len(content) && content[blockEnd] == '\r' {

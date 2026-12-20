@@ -314,7 +314,7 @@ func checkVendorCleanupAccess(root *os.Root, directory string) error {
 	// Access is advisory, not proof that a later unlink will succeed. Only
 	// the rooted fingerprint checks below authorize moving and removing a tree.
 	if err := checkDirectoryRemovalAccess(root, directory); err != nil {
-		return fmt.Errorf("check removal access to vendor directory %q: %w; restore write and search access before retrying", directory, diagnostic.FilesystemCause(err))
+		return diagnostic.WithAdvice(fmt.Errorf("check removal access to vendor directory %q: %w", directory, diagnostic.FilesystemCause(err)), "restore write and search access before retrying")
 	}
 	for _, child := range children {
 		if child.IsDir() {

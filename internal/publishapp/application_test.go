@@ -321,7 +321,7 @@ func TestPublishProjectPathSelection(t *testing.T) {
 					} else {
 						message := fmt.Sprintf("Published immutable release %s with 3 assets.\n", want.tag)
 						if dryRun {
-							message = fmt.Sprintf("Release %s is publishable with 3 assets; rerun without --dry-run to upload it.\n", want.tag)
+							message = fmt.Sprintf("Release %s is publishable with 3 assets.\nRerun without --dry-run to upload it.\n", want.tag)
 						}
 						if stdout.String() != message {
 							t.Fatalf("publication text = %q, want %q", stdout.String(), message)

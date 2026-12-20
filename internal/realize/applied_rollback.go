@@ -1,6 +1,8 @@
 package realize
 
 import (
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,7 +144,7 @@ func restoreAppliedReceipt(owner *transactionClaim, journal *os.Root, manifest j
 	}
 	// A checkpoint rename may be visible after its directory sync failed.
 	if err := syncRootDirectory(journal, "."); err != nil {
-		return fmt.Errorf("sync restored file identities before completing rollback; retry in the owning project: %w", err)
+		return fmt.Errorf("%w: %w", diagnostic.WithAdvice(errors.New("sync restored file identities before completing rollback"), "retry in the owning project"), err)
 	}
 	forwardUnchanged := func() (bool, error) {
 		info, err := root.Lstat(appliedReceiptPath)

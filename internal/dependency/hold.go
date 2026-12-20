@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -29,7 +30,7 @@ func validateHold(hold *Hold, requested string, scheme Scheme) error {
 		return nil
 	}
 	if requested != "latest" {
-		return fmt.Errorf("hold is only valid on a latest declaration, not %q; run 'acr install SOURCE@%s --pin' for a permanent pin", requested, requested)
+		return diagnostic.WithAdvice(fmt.Errorf("hold is only valid on a latest declaration, not %q", requested), fmt.Sprintf("run 'acr install SOURCE@%s --pin' for a permanent pin", requested))
 	}
 	if scheme == SchemeNPM && (!isNPMVersion(hold.Pin) || !isNPMVersion(hold.Rejected) || !tagStrictlyNewer(hold.Rejected, hold.Pin)) {
 		return fmt.Errorf("npm hold.pin and hold.rejected must be exact stable versions and hold.pin must precede hold.rejected")
@@ -70,7 +71,7 @@ func validateHeldReference(field, value string) error {
 func validateLockHold(source string, hold *Hold, lockHold *LockHold) error {
 	if hold == nil {
 		if lockHold != nil {
-			return fmt.Errorf("locked dependency %q records rejected release %q that %s does not declare; restore the hold in %s, or delete the lock entry and run 'acr install' to accept that release", source, lockHold.RejectedTag, ProjectFilename, ProjectFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q records rejected release %q that %s does not declare", source, lockHold.RejectedTag, ProjectFilename), fmt.Sprintf("restore the hold in %s, or delete the lock entry and run 'acr install' to accept that release", ProjectFilename))
 		}
 		return nil
 	}

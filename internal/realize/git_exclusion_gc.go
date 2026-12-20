@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const worktreeOwnerComment = "# ACR WORKTREE OWNER v2 "
@@ -93,10 +95,21 @@ func (layout gitLayout) exclusionCollectionAllowed() bool {
 	return verified && id == layout.worktreeID
 }
 
-func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int) ([]byte, int) {
-	if !state.layout.exclusionCollectionAllowed() {
-		return content, separator
-	}
+// Layout discovery resolves both directories. snapshotFile rejects an exclude
+// file that is itself a symlink before cleanup is planned.
+func (layout gitLayout) localExclusionDirectory() bool {
+	relative, err := filepath.Rel(layout.common.Path, layout.info.Path)
+	return err == nil && filepath.IsLocal(relative)
+}
+
+func hasExcludeNegation(content []byte) bool {
+	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
+	return bytes.HasPrefix(content, []byte("!")) || bytes.Contains(content, []byte("\n!"))
+}
+
+func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, content []byte, separator int, notes []TransactionNote, hasNegation bool) ([]byte, int, []TransactionNote) {
+	allowed := state.layout.exclusionCollectionAllowed()
+	ownerlessAllowed := allowed && state.layout.localExclusionDirectory() && !hasNegation
 	type removal struct {
 		start, end   int
 		registration string
@@ -104,13 +117,57 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 	}
 	repository := state.layout.exclusionRepositoryID()
 	var removals []removal
+	var primary string
+	var registered []string
+	var sampled, verified, removedOwnerless bool
 	offset := 0
 	for line := range bytes.Lines(content) {
 		lineStart := offset
 		offset += len(line)
-		stored := string(bytes.TrimSuffix(line, []byte("\n")))
+		marker, ok := strings.CutPrefix(strings.TrimRight(string(line), "\r\n"), worktreeExcludeBegin)
+		if !ok || !strings.HasPrefix(marker, "[") || !strings.HasSuffix(marker, "]") || !validHash(marker[1:len(marker)-1]) {
+			continue
+		}
+		begin, end := worktreeExcludeBegin+marker, worktreeExcludeEnd+marker
+		start, stop, err := gitExcludeBlock(content, []byte(begin), []byte(end))
+		if err != nil || start != lineStart {
+			continue
+		}
+		patterns := exclusionBlockPatterns(content[start:stop])
+		if len(patterns) == 0 {
+			notes = append(notes, state.retainedExclusionNote(begin, end))
+			continue
+		}
+		stored := patterns[0]
 		encoded, found := strings.CutPrefix(stored, worktreeOwnerComment)
 		if !found {
+			if !sampled {
+				primary, registered, verified = state.layout.exclusionWorktreeIDs()
+				sampled = true
+			}
+			scopes := ownerlessExclusionScopes(patterns)
+			matches := func(id string) bool {
+				return id != "" && slices.ContainsFunc(scopes, func(scope string) bool {
+					expected, _ := ownedExcludeMarkers(id, scope)
+					return string(expected) == begin
+				})
+			}
+			if matches(primary) {
+				continue // Primary blocks use only the scoped markers.
+			}
+			// The pattern writer can replace invalid UTF-8 in a project
+			// path with U+FFFD. Such a path cannot prove owner absence.
+			if ownerlessAllowed && verified && len(scopes) > 0 && !strings.ContainsRune(patterns[0], '\uFFFD') &&
+				!slices.ContainsFunc(registered, matches) &&
+				(start != 0 || !bytes.HasPrefix(content[stop:], []byte("\xef\xbb\xbf"))) {
+				removals = append(removals, removal{start: start, end: stop})
+				removedOwnerless = true
+			} else {
+				notes = append(notes, state.retainedExclusionNote(begin, end))
+			}
+			continue
+		}
+		if !allowed || !bytes.HasPrefix(content[offset:stop], []byte(stored+"\n")) {
 			continue
 		}
 		owner, err := base64.RawStdEncoding.Strict().DecodeString(encoded)
@@ -127,12 +184,10 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			!validGitProjectPrefix(prefix) || encodeWorktreeOwner(canonicalID, prefix, repository) != stored {
 			continue
 		}
-		begin, end := ownedExcludeMarkers(id, prefix)
-		start, stop, err := gitExcludeBlock(content, begin, end)
-		if err != nil || start < 0 || start >= lineStart || !bytes.Equal(bytes.TrimRight(content[start:lineStart], "\r\n"), begin) {
+		expected, _ := ownedExcludeMarkers(id, prefix)
+		if string(expected) != begin {
 			continue
 		}
-		patterns := exclusionBlockPatterns(content[start:stop])
 		anchor := gitExcludePattern(prefix)
 		if len(patterns) < 2 ||
 			slices.ContainsFunc(patterns[1:], func(pattern string) bool { return !strings.HasPrefix(pattern, anchor) }) {
@@ -144,9 +199,10 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 		}
 	}
 	if len(removals) == 0 {
-		return content, separator
+		return content, separator, notes
 	}
 	prior := claim.checkWorktrees
+	changed := diagnostic.WithAdvice(errors.New("Git worktree registrations changed during exclusion cleanup"), "retry 'acr realize'")
 	claim.checkWorktrees = func() error {
 		if prior != nil {
 			if err := prior(); err != nil {
@@ -154,12 +210,21 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			}
 		}
 		if !state.layout.exclusionCollectionAllowed() {
-			return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+			return changed
+		}
+		if removedOwnerless {
+			currentPrimary, current, verified := state.layout.exclusionWorktreeIDs()
+			if !verified || currentPrimary != primary || !slices.Equal(current, registered) {
+				return changed
+			}
 		}
 		for _, block := range removals {
+			if block.registration == "" {
+				continue
+			}
 			current, verified := state.layout.exclusionRegistration(block.registration)
 			if !verified || current != block.observedID {
-				return errors.New("Git worktree registrations changed during exclusion cleanup; retry 'acr realize'")
+				return changed
 			}
 		}
 		return nil
@@ -170,7 +235,71 @@ func (state gitContext) collectWorktreeExclusions(claim *gitExclusionClaim, cont
 			content, separator = spliceExcludeBlock(content, nil, block.start, block.end, separator)
 		}
 	}
-	return content, separator
+	return content, separator, notes
+}
+
+// Read the slots directly because Git can omit unreadable registrations.
+func (layout gitLayout) exclusionWorktreeIDs() (primary string, linked []string, verified bool) {
+	common, err := namedTransactionLstat(layout.common.Path)
+	if err != nil || !layout.common.matches(common) {
+		return "", nil, false
+	}
+	primary, err = gitWorktreeIdentity(layout.common.Path, false, common)
+	if err != nil {
+		return "", nil, false
+	}
+	dir := filepath.Join(layout.common.Path, "worktrees")
+	info, err := namedTransactionLstat(dir)
+	if err != nil || !info.IsDir() {
+		return primary, nil, errors.Is(err, os.ErrNotExist)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return primary, nil, false
+	}
+	for _, entry := range entries {
+		id, verified := layout.exclusionRegistration(entry.Name())
+		if !verified || id == "" {
+			return primary, nil, false
+		}
+		linked = append(linked, id)
+	}
+	return primary, linked, true
+}
+
+func ownerlessExclusionScopes(patterns []string) []string {
+	if len(patterns) == 0 || slices.ContainsFunc(patterns, func(pattern string) bool { return !strings.HasPrefix(pattern, "/") }) {
+		return nil
+	}
+	// Each possible project scope is a directory prefix of the first
+	// output. Use the stored path so a missing directory stays a candidate.
+	var target strings.Builder
+	escaped := false
+	for _, character := range patterns[0][1:] {
+		if character == '\\' && !escaped {
+			escaped = true
+			continue
+		}
+		target.WriteRune(character)
+		escaped = false
+	}
+	name := target.String()
+	if name == "" || gitExcludePattern(name) != patterns[0] {
+		return nil
+	}
+	scopes := []string{""}
+	for index, character := range name {
+		if character == '/' {
+			scope := name[:index+1]
+			anchor := gitExcludePattern(scope)
+			if validGitProjectPrefix(scope) && !slices.ContainsFunc(patterns, func(pattern string) bool {
+				return !strings.HasPrefix(pattern, anchor) || len(pattern) == len(anchor)
+			}) {
+				scopes = append(scopes, scope)
+			}
+		}
+	}
+	return scopes
 }
 
 func parseLinkedWorktreeIdentity(id string) (name, canonical string, ok bool) {

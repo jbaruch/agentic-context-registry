@@ -2,6 +2,7 @@ package migrateapp
 
 import (
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -128,16 +129,19 @@ func mcpBlockerDetail(entry migrate.MCPEntry) (string, string) {
 	if entry.Detail != "" {
 		detail += "; " + entry.Detail
 	}
-	display := detail
+	display := diagnostic.Escape(entry.Reason)
+	if entry.Detail != "" {
+		display += "\n" + diagnostic.Escape(entry.Detail)
+	}
 	if len(entry.Fields) != 0 {
 		fields := strings.Join(entry.Fields, ", ")
 		detail += "; fields present: " + fields
-		display += "; fields present: " + migrate.DiagnosticToken(fields)
+		display += "\nfields present: " + migrate.DiagnosticToken(fields)
 	}
 	if entry.Digest != "" {
 		entryDigest := "; entry " + entry.Digest
 		detail += entryDigest
-		display += entryDigest
+		display += "\nentry " + entry.Digest
 	}
 	return detail, display
 }

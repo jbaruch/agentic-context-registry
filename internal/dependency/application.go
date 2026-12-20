@@ -182,10 +182,7 @@ func downgradeChoice(choice cli.DowngradeChoice) (DowngradeChoice, error) {
 	case cli.DowngradePin:
 		return DowngradePin, nil
 	default:
-		return DowngradeUnset, &cli.Error{
-			ExitCode: cli.ExitUsage, Code: "usage",
-			Message: fmt.Sprintf("unsupported downgrade choice %q; use --hold or --pin", choice),
-		}
+		return DowngradeUnset, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("unsupported downgrade choice %q\nuse --hold or --pin", choice)
 	}
 }
 
@@ -227,9 +224,9 @@ func dependencyError(err error) error {
 	// hint are appended by the runner.
 	var invalid *invalidSourceError
 	if errors.As(err, &invalid) {
-		return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
+		return &cli.Error{TextMessage: diagnostic.AdviceText(err), ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", Message: message, Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", TextMessage: diagnostic.AdviceText(err), Message: message, Cause: err}
 }
 
 // StateTransactionCLIError preserves typed refusals shared by setup and
@@ -269,7 +266,7 @@ func NotDeclaredCLIError(err error) *cli.Error {
 	if !errors.As(err, &notDeclared) {
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitUsage, Code: cli.CodeDependencyNotDeclared, Message: diagnostic.Escape(err.Error()), Cause: err}
+	return &cli.Error{ExitCode: cli.ExitUsage, Code: cli.CodeDependencyNotDeclared, TextMessage: diagnostic.AdviceText(err), Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
 // outdatedMessage counts the rows an ordinary reconcile would act on and lists
@@ -303,11 +300,11 @@ func outdatedMessage(report OutdatedReport) string {
 		case OutdatedHeld:
 			held = append(held, fmt.Sprintf("%s (pin %s, barrier %s)", item.Source, item.Hold.Pin, item.Hold.Rejected))
 		case OutdatedBeyondBarrier:
-			barriers = append(barriers, fmt.Sprintf("%s (barrier %s, candidate %s; run '%s')", item.Source, item.Hold.Rejected, item.LatestTag, item.ResumeCommand))
+			barriers = append(barriers, fmt.Sprintf("%s (barrier %s, candidate %s)\nrun '%s'", item.Source, item.Hold.Rejected, item.LatestTag, item.ResumeCommand))
 		case OutdatedLocal:
 			local = append(local, item.Notice)
 		case OutdatedVendored:
-			vendored = append(vendored, fmt.Sprintf("%s (%s, %s; run 'acr migrate tessl --map <ws>/<pkg>=github:owner/repo')", item.Source, item.CurrentTag, item.CurrentContentHash))
+			vendored = append(vendored, fmt.Sprintf("%s (%s, %s)\nrun 'acr migrate tessl --map <ws>/<pkg>=github:owner/repo'", item.Source, item.CurrentTag, item.CurrentContentHash))
 		}
 	}
 	message := "All dependencies tracking 'latest' are current."
@@ -317,11 +314,11 @@ func outdatedMessage(report OutdatedReport) string {
 	case actionable > 1:
 		message = fmt.Sprintf("%d dependencies tracking 'latest' are outdated.", actionable)
 	case report.Declared == 0:
-		message = "No dependencies declared; nothing to check."
+		message = "No dependencies declared.\nNothing to check."
 	case report.LatestTracked == 0 && len(local) != 0:
-		message = "No dependencies track 'latest'; local paths are not tracked upstream."
+		message = "No dependencies track 'latest'.\nLocal paths are not tracked upstream."
 	case report.LatestTracked == 0:
-		message = "No dependencies track 'latest'; every declaration is pinned or vendored."
+		message = "No dependencies track 'latest'.\nEvery declaration is pinned or vendored."
 	}
 	if len(updates) != 0 {
 		message += "\n" + strings.Join(updates, "\n")
@@ -343,14 +340,14 @@ func outdatedMessage(report OutdatedReport) string {
 
 // RealizeFollowUp ends the message of a command that wrote dependency state
 // without realizing it.
-const RealizeFollowUp = "; run 'acr realize' to materialize locked artifacts."
+const RealizeFollowUp = ".\nRun 'acr realize' to materialize locked artifacts."
 
 func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	message := "Dependency state is already current"
 	if result.Changed {
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
 		if invocation.DryRun {
-			message = fmt.Sprintf("%s would update dependency state; rerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
+			message = fmt.Sprintf("%s would update dependency state.\nRerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
 		}
 	}
 	if !invocation.DryRun && (invocation.LockOnly || invocation.Command == cli.CommandResume && result.Changed) {
@@ -365,7 +362,7 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 		if invocation.DryRun {
 			message += fmt.Sprintf("\nWould resume latest for %s and retire its rollback barrier.", strings.Join(result.Resumed, ", "))
 		} else {
-			message += fmt.Sprintf("\nResumed latest for %s; its rollback barrier is retired.", strings.Join(result.Resumed, ", "))
+			message += fmt.Sprintf("\nResumed latest for %s and retired its rollback barrier.", strings.Join(result.Resumed, ", "))
 		}
 	}
 	if len(result.Held) != 0 {
@@ -403,7 +400,7 @@ func listMessage(statuses []DependencyStatus) string {
 			fmt.Fprintf(&builder, " [held %s, barrier %s]", hold.Pin, hold.Rejected)
 		}
 		if status.Locked == nil {
-			builder.WriteString(" (not locked; run 'acr install')")
+			builder.WriteString(" (not locked)\nrun 'acr install'")
 			continue
 		}
 		builder.WriteString(" -> ")

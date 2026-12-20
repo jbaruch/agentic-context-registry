@@ -267,12 +267,12 @@ func resolveRepository(declared, flag, name string) (string, error) {
 	}
 	if repository == "" {
 		return "", conversionError(string(manifest.CodeRequired), "source.repository",
-			"source.repository is required; pass --repository https://github.com/<owner>/<package> rather than guessing from %q", name)
+			"source.repository is required\npass --repository https://github.com/<owner>/<package> rather than guessing from %q", name)
 	}
 	want := "https://github.com/" + name
 	if repository != want {
 		return "", conversionError(string(manifest.CodeInvalidSource), "source.repository",
-			"repository %q must equal %s; never synthesize it from the Tessl name", repository, want)
+			"repository %q must equal %s\nnever synthesize it from the Tessl name", repository, want)
 	}
 	return repository, nil
 }
@@ -476,12 +476,12 @@ func rejectUnpublishable(files []string) error {
 			switch segment {
 			case "__pycache__", "node_modules", ".git", ".DS_Store":
 				return conversionError(CodeUnpublishableContent, relative,
-					"published path %s contains unpublishable segment %q; rename or remove it before converting", relative, segment)
+					"published path %s contains unpublishable segment %q\nrename or remove it before converting", relative, segment)
 			}
 		}
 		if strings.HasSuffix(relative, ".pyc") || strings.HasSuffix(relative, ".pyo") {
 			return conversionError(CodeUnpublishableContent, relative,
-				"published path %s has a bytecode suffix; rename or remove it before converting", relative)
+				"published path %s has a bytecode suffix\nrename or remove it before converting", relative)
 		}
 	}
 	return nil
@@ -542,12 +542,12 @@ func checkAmbiguous(root *os.Root, sources Sources) error {
 	} {
 		if pair.plugin != "" && pair.tile != "" && pair.plugin != pair.tile {
 			return conversionError(CodeAmbiguousManifest, pair.field,
-				"plugin.json %s disagrees with tile.json %s; make them match or keep one manifest", pair.field, pair.field)
+				"plugin.json %s disagrees with tile.json %s\nmake them match or keep one manifest", pair.field, pair.field)
 		}
 	}
 	if plugin.Private != nil && tile.Private != nil && *plugin.Private != *tile.Private {
 		return conversionError(CodeAmbiguousManifest, "private",
-			"plugin.json private disagrees with tile.json private; make them match or keep one manifest")
+			"plugin.json private disagrees with tile.json private\nmake them match or keep one manifest")
 	}
 	pluginRules, err := comparableRulePaths(root, plugin.Rules)
 	if err != nil {
@@ -677,12 +677,12 @@ func comparePathSets(field string, pluginPaths, tilePaths []string) error {
 	}
 	if len(pluginPaths) == 0 || len(tilePaths) == 0 || len(pluginSet) != len(tileSet) {
 		return conversionError(CodeAmbiguousManifest, field,
-			"plugin.json %s paths disagree with tile.json; make them match or keep one manifest", field)
+			"plugin.json %s paths disagree with tile.json\nmake them match or keep one manifest", field)
 	}
 	for relative := range pluginSet {
 		if _, ok := tileSet[relative]; !ok {
 			return conversionError(CodeAmbiguousManifest, field,
-				"plugin.json %s path %q is missing from tile.json; make them match or keep one manifest", field, relative)
+				"plugin.json %s path %q is missing from tile.json\nmake them match or keep one manifest", field, relative)
 		}
 	}
 	return nil

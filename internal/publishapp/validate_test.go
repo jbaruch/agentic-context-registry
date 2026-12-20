@@ -36,7 +36,8 @@ func TestValidateListsEveryInvalidDeclaration(t *testing.T) {
 	const retry = "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
 	for _, jsonOutput := range []bool{false, true} {
 		args := []string{"validate", "--project", root}
-		expected := "acr validate: " + want + retry + "\n"
+		expected := "acr validate: " + strings.ReplaceAll(want, "; ", "\n") +
+			"\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
 		if jsonOutput {
 			args = append(args, "--json")
 			expected = fmt.Sprintf("{\"ok\":false,\"command\":\"validate\",\"error\":{\"code\":\"invalid_artifact_id\",\"message\":%q,\"field\":\"artifacts.rules[0].id\"}}\n", want+retry)

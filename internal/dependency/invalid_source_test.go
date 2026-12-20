@@ -38,7 +38,7 @@ func TestInvalidDependencySourceIsUsage(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			remote := &fakeGitHub{err: errors.New("remote must not be called")}
-			assertCommandDiagnostic(t, NewApplication(remote), test.args, cli.ExitUsage, test.want)
+			assertCommandDiagnostic(t, NewApplication(remote), test.args, cli.ExitUsage, strings.ReplaceAll(test.want, "; ", "\n"))
 			if remote.latestCalls != 0 || remote.releaseCalls != 0 || remote.resolveCalls != 0 || remote.downloadCalls != 0 {
 				t.Fatalf("invalid source reached GitHub: %+v", remote)
 			}

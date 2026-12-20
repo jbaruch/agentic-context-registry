@@ -2,10 +2,10 @@ package publish
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -24,9 +24,10 @@ const (
 
 // Error is a stable publisher refusal with a machine-readable code.
 type Error struct {
-	Code    string
-	Message string
-	Cause   error
+	TextMessage string
+	Code        string
+	Message     string
+	Cause       error
 }
 
 func (err *Error) Error() string { return err.Message }
@@ -46,7 +47,7 @@ func resolveIdentity(ctx context.Context, root, version string, source gitSource
 		return Identity{}, gitCommandFailure(ctx, "inspect Git worktree", "verify Git can read the package repository and retry", err)
 	}
 	if !clean {
-		return Identity{}, publishError(CodeDirtyWorktree, "Git worktree has uncommitted changes; commit or remove every change before publishing")
+		return Identity{}, publishError(CodeDirtyWorktree, "Git worktree has uncommitted changes\ncommit or remove every change before publishing")
 	}
 	commit, err := source.Head(ctx, root)
 	if err != nil {
@@ -58,19 +59,19 @@ func resolveIdentity(ctx context.Context, root, version string, source gitSource
 	}
 	switch len(tags) {
 	case 0:
-		return Identity{}, publishError(CodeNoPublishableTag, "HEAD %s has no publishable tag; create tag v%s at HEAD and retry", commit, version)
+		return Identity{}, publishError(CodeNoPublishableTag, "HEAD %s has no publishable tag\ncreate tag v%s at HEAD and retry", commit, version)
 	case 1:
 	default:
-		return Identity{}, publishError(CodeAmbiguousTag, "HEAD %s has multiple tags (%s); leave exactly one package version tag at HEAD", commit, strings.Join(tags, ", "))
+		return Identity{}, publishError(CodeAmbiguousTag, "HEAD %s has multiple tags (%s)\nleave exactly one package version tag at HEAD", commit, strings.Join(tags, ", "))
 	}
 	if !dependency.TagMatchesVersion(tags[0], version) {
-		return Identity{}, publishError(CodeTagVersion, "Git tag %q does not match manifest version %q; use %s or v%s", tags[0], version, version, version)
+		return Identity{}, publishError(CodeTagVersion, "Git tag %q does not match manifest version %q\nuse %s or v%s", tags[0], version, version, version)
 	}
 	return Identity{Tag: tags[0], Commit: commit}, nil
 }
 
 func publishError(code, format string, args ...any) *Error {
-	message := fmt.Sprintf(format, args...)
+	message := diagnostic.Messagef(false, format, args...)
 	var cause error
 	for _, arg := range args {
 		if err, ok := arg.(error); ok {
@@ -78,5 +79,5 @@ func publishError(code, format string, args ...any) *Error {
 			break
 		}
 	}
-	return &Error{Code: code, Message: message, Cause: cause}
+	return &Error{Code: code, Message: message, TextMessage: diagnostic.Textf(format, args...), Cause: cause}
 }

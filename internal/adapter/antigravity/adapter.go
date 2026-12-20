@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -197,7 +198,7 @@ func (a Adapter) Plan(_ context.Context, req adapter.PlanRequest) (adapter.Nativ
 			}
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(file.Content, &fields); err != nil {
-				return plan, fmt.Errorf("Antigravity hook config %s: %w; use a JSON object or null and rerun acr realize --dry-run", alias, err)
+				return plan, diagnostic.WithAdvice(fmt.Errorf("Antigravity hook config %s: %w", alias, err), "use a JSON object or null and rerun acr realize --dry-run")
 			}
 			for _, h := range hs {
 				if _, exists := fields[h.name]; exists {

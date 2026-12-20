@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"path"
 	"sort"
 	"strings"
@@ -262,7 +263,7 @@ func rulesIndexByPackage(snapshot adapter.Snapshot) (map[string][]string, error)
 			continue
 		}
 		if !validPluginRelPath(relative) || !strings.HasPrefix(relative, "rules/") {
-			return nil, fmt.Errorf("RULES.md include %s is not a package-relative rules path; correct the source rule declarations if needed, regenerate the rule index through Tessl, then rerun migration", DiagnosticToken(token))
+			return nil, diagnostic.WithAdvice(fmt.Errorf("RULES.md include %s is not a package-relative rules path", DiagnosticToken(token)), "correct the source rule declarations if needed, regenerate the rule index through Tessl, then rerun migration")
 		}
 		result[identity] = append(result[identity], relative)
 	}

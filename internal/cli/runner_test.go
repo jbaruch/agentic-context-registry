@@ -805,7 +805,7 @@ func TestRunnerProjectAccessBeforeDispatch(t *testing.T) {
 			}
 		})
 	}
-	missing := filepath.Join(t.TempDir(), "missing")
+	missing := filepath.Join(t.TempDir(), "missing; project")
 	for _, args := range [][]string{
 		{"list", "--project", missing},
 		{"list", "--project", missing, "--help"},
@@ -818,6 +818,9 @@ func TestRunnerProjectAccessBeforeDispatch(t *testing.T) {
 			want = ExitSuccess
 		} else if args[len(args)-1] == "--unknown" {
 			want = ExitUsage
+		}
+		if want == ExitOperational && !strings.Contains(stderr.String(), missing) {
+			t.Fatalf("path changed: %q", stderr.String())
 		}
 		if exit != want {
 			t.Fatalf("args=%v exit=%d want=%d stderr=%q", args, exit, want, stderr.String())
@@ -912,5 +915,28 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 	entries, err := os.ReadDir(directory)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("refusals changed directory inventory: %v, %v", entries, err)
+	}
+}
+
+func TestProjectAccessDiagnostic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing\nuntrusted")
+	_, cause := os.OpenRoot(path + string(os.PathSeparator) + ".")
+	const fix = "restore directory access or verify --project"
+	legacy := fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", path, fix, cause)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"check", "--project", path}, fmt.Sprintf("acr check: validate project directory: %v\n%s\nretry the command.\nReport persistent failures at %s\n", strings.ReplaceAll(cause.Error(), "\n", `\u000a`), fix, issueURL)},
+		{[]string{"check", "--project", path, "--json"}, fmt.Sprintf("{\"ok\":false,\"command\":\"check\",\"error\":{\"code\":\"project_access_failed\",\"message\":%q}}\n", legacy)},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := New(&stdout, &stderr, rejectingApplication(t), Build{}).Run(t.Context(), tc.args)
+		if len(tc.args) == 3 && strings.Count(stderr.String(), "\n") != 4 {
+			t.Fatalf("unexpected lines: %q", stderr.String())
+		}
+		if exit != ExitOperational || stdout.Len() != 0 || stderr.String() != tc.want {
+			t.Fatalf("exit=%d stdout=%q stderr=%q want=%q", exit, stdout.String(), stderr.String(), tc.want)
+		}
 	}
 }

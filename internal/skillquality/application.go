@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const maxSkillBytes = 256 << 10
@@ -35,7 +36,7 @@ func (app application) Execute(ctx context.Context, invocation cli.Invocation) (
 			return listReviewRunners(), nil
 		case "claude":
 		default:
-			return cli.Result{}, refusal(cli.ExitUsage, "usage", "unsupported review runner; use --runner claude", nil)
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unsupported review runner\nuse --runner claude")
 		}
 	case cli.CommandLint:
 	default:
@@ -161,7 +162,7 @@ func readSkill(root *os.Root, path string) ([]byte, error) {
 		return nil, err
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return nil, errors.New("SKILL.md changed while opening; retry with a stable input file")
+		return nil, diagnostic.WithAdvice(errors.New("SKILL.md changed while opening"), "retry with a stable input file")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxSkillBytes+1))
 	if err != nil {

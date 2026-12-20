@@ -30,7 +30,7 @@ func TestFormatTextGroupsByPackage(t *testing.T) {
 
 	text := FormatText(inventoryProject(t, root))
 	for _, want := range []string{
-		"Tessl inventory (dry-run; no files written)",
+		"Tessl inventory (dry-run, no files written)",
 		"Agents",
 		"claude-code",
 		"covered",
@@ -119,9 +119,9 @@ func TestCoexistenceReportBoundsTextAndPreservesJSON(t *testing.T) {
 		"Tessl-owned (frozen)\n  " + shown + "  rule " + shown,
 		"Unmanaged (preserved)\n  " + shown + "  rule " + shown,
 		"Effective differences\n  " + shown + " skill " + shown + "  body",
-		"NOTE uncovered-agent: " + shown + "; agent=" + shown + "; artifacts=2; ignored by " + shown + "; " + shown + "; paths=" + shown + `,"second,path"`,
-		`NOTE gitignored_state: ".agents/registry.lock"; ignored by ".gitignore:36"`,
-		`NOTE ambiguous: "AGENTS.md"; "managed span changed"`,
+		"NOTE uncovered-agent: " + shown + "\n    agent=" + shown + "\n    artifacts=2\n    ignored by " + shown + "\n    " + shown + "\n    paths=" + shown + `,"second,path"`,
+		"NOTE gitignored_state: \".agents/registry.lock\"\n    ignored by \".gitignore:36\"",
+		"NOTE ambiguous: \"AGENTS.md\"\n    \"managed span changed\"",
 		"WARNING duplicate-effect stop: tessl hook run --event=stop + " + shown,
 	} {
 		if !strings.Contains(text, want+"\n") {

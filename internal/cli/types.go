@@ -4,7 +4,8 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // Command identifies a top-level acr command.
@@ -132,8 +133,9 @@ type Result struct {
 // Notice is one non-fatal diagnostic rendered on stderr and echoed in a JSON
 // result envelope.
 type Notice struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	TextMessage string `json:"-"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
 }
 
 // Application owns domain behavior outside command parsing and rendering.
@@ -171,12 +173,15 @@ const (
 
 // Error carries a machine-readable code and stable process exit code.
 type Error struct {
-	ExitCode int
-	Code     string
-	Message  string
-	Field    string
-	Cause    error
-	Remedy   string
+	ExitCode    int
+	Code        string
+	Message     string
+	Field       string
+	Cause       error
+	Remedy      string
+	TextMessage string
+	hint        string
+	recovery    bool
 	// Actionable preserves a deterministic refusal's own recovery guidance.
 	Actionable bool
 }
@@ -197,32 +202,36 @@ func (e *Error) Unwrap() error {
 	return e.Cause
 }
 
+func (e *Error) humanMessage() string {
+	if e.TextMessage != "" {
+		return e.TextMessage
+	}
+	return e.Message
+}
+
 func commandError(err error) *Error {
-	var commandErr *Error
-	if errors.As(err, &commandErr) {
-		enriched := *commandErr
-		if !isFailureExitCode(enriched.ExitCode) {
-			enriched.ExitCode = ExitOperational
-		}
-		if enriched.Code == "" {
-			enriched.Code = "operation_failed"
-		}
-		if enriched.Message == "" {
-			enriched.Message = "operation failed"
-		}
-		if !enriched.Actionable {
-			enriched.Message += "; " + recoveryGuidance(enriched.ExitCode)
-			enriched.Actionable = true
-		}
-		return &enriched
+	var original *Error
+	if !errors.As(err, &original) {
+		original = &Error{Message: err.Error(), Cause: err}
 	}
-	return &Error{
-		ExitCode:   ExitOperational,
-		Code:       "operation_failed",
-		Message:    fmt.Sprintf("%v; %s", err, recoveryGuidance(ExitOperational)),
-		Cause:      err,
-		Actionable: true,
+	result := *original
+	if result.TextMessage == "" && result.Cause != nil {
+		cause := result.Cause.Error()
+		if result.Message == cause || result.Message == diagnostic.Escape(cause) {
+			result.TextMessage = diagnostic.AdviceText(result.Cause)
+		}
 	}
+	if !isFailureExitCode(result.ExitCode) {
+		result.ExitCode = ExitOperational
+	}
+	if result.Code == "" {
+		result.Code = "operation_failed"
+	}
+	if result.Message == "" {
+		result.Message = "operation failed"
+	}
+	result.recovery = !result.Actionable
+	return &result
 }
 
 func isFailureExitCode(exitCode int) bool {
@@ -234,6 +243,9 @@ func isFailureExitCode(exitCode int) bool {
 	}
 }
 
+const issueURL = "https://github.com/jbaruch/agentic-context-registry/issues"
+const operationalRecovery = "retry the command, then report the failure at " + issueURL + " if it persists"
+
 func recoveryGuidance(exitCode int) string {
 	switch exitCode {
 	case ExitUsage:
@@ -243,17 +255,19 @@ func recoveryGuidance(exitCode int) string {
 	case ExitConflict:
 		return "resolve the conflicting managed content, then retry the command"
 	default:
-		return "retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
+		return operationalRecovery
 	}
 }
 
+// WithMessage formats a diagnostic with producer-specified line breaks.
+func (e Error) WithMessage(format string, args ...any) *Error {
+	e.Message = diagnostic.Messagef(false, format, args...)
+	e.TextMessage = diagnostic.Textf(format, args...)
+	return &e
+}
+
 func usageError(format string, args ...any) *Error {
-	return &Error{
-		ExitCode:   ExitUsage,
-		Code:       "usage",
-		Message:    fmt.Sprintf(format, args...),
-		Actionable: true,
-	}
+	return Error{ExitCode: ExitUsage, Code: "usage", Actionable: true}.WithMessage(format, args...)
 }
 
 // UnavailableApplication keeps the command surface executable until domain
@@ -262,10 +276,5 @@ type UnavailableApplication struct{}
 
 // Execute reports that the selected command has not been wired yet.
 func (UnavailableApplication) Execute(_ context.Context, invocation Invocation) (Result, error) {
-	return Result{}, &Error{
-		ExitCode:   ExitOperational,
-		Code:       "not_implemented",
-		Message:    fmt.Sprintf("%s is not implemented yet; see https://github.com/jbaruch/agentic-context-registry/issues for implementation status", invocation.Command),
-		Actionable: true,
-	}
+	return Result{}, Error{ExitCode: ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("%s is not implemented yet\nsee https://github.com/jbaruch/agentic-context-registry/issues for implementation status", invocation.Command)
 }

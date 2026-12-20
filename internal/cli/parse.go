@@ -249,10 +249,10 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		return Invocation{}, false, usageError("usage: %s", spec.usage)
 	}
 	if len(flags.agents) > 1 && slices.Contains(flags.agents, AllAgents) {
-		return Invocation{}, false, usageError("--agent all selects every detected agent and cannot be combined with another --agent; pass --agent all alone or name each agent")
+		return Invocation{}, false, usageError("--agent all selects every detected agent and cannot be combined with another --agent\npass --agent all alone or name each agent")
 	}
 	if command == CommandRealize && flags.track && len(flags.agents) != 0 {
-		return Invocation{}, false, usageError("--track requires a full realization; remove --agent")
+		return Invocation{}, false, usageError("--track requires a full realization\nremove --agent")
 	}
 
 	invocation := Invocation{
@@ -276,7 +276,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	if len(spec.subcommands) != 0 && !acceptsSubcommand(spec, positionals[0]) {
-		return Invocation{}, false, usageError("unsupported %s %q; usage: %s", spec.subcommandNoun, positionals[0], spec.usage)
+		return Invocation{}, false, usageError("unsupported %s %q\nusage: %s", spec.subcommandNoun, positionals[0], spec.usage)
 	}
 
 	switch command {
@@ -309,7 +309,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		}
 		if len(positionals) == 0 {
 			if flags.downgrade != DowngradeUnset {
-				return Invocation{}, false, usageError("--%s requires an explicit SOURCE@VERSION; usage: %s", flags.downgrade, spec.usage)
+				return Invocation{}, false, usageError("--%s requires an explicit SOURCE@VERSION\nusage: %s", flags.downgrade, spec.usage)
 			}
 			invocation.Reconcile = true
 			break
@@ -330,10 +330,10 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			return Invocation{}, false, err
 		}
 		if flags.downgrade == DowngradeHold && packageref.SkillsSHSource.MatchString(invocation.Source) {
-			return Invocation{}, false, &Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage, Message: "skills-sh commits are unordered; use --pin with a full commit"}
+			return Invocation{}, false, Error{Code: CodeHoldUnsupported, ExitCode: ExitUsage}.WithMessage("skills-sh commits are unordered\nuse --pin with a full commit")
 		}
 		if flags.downgrade != DowngradeUnset && invocation.RequestedVersion == "latest" {
-			return Invocation{}, false, usageError("--%s requires an explicit version; SOURCE without @VERSION requests latest", flags.downgrade)
+			return Invocation{}, false, usageError("--%s requires an explicit version\nSOURCE without @VERSION requests latest", flags.downgrade)
 		}
 		invocation.Downgrade = flags.downgrade
 	case CommandUpdate, CommandResume, CommandUninstall:
@@ -355,10 +355,10 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	case CommandMigrate:
 		if len(flags.agents) > 0 {
 			if positionals[0] == "tessl" {
-				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent; after migration, select realization agents in agents.yaml or with acr init --agent NAME.")
+				return Invocation{}, false, usageError("--agent is not supported by acr migrate tessl: consumer migration selects agents from existing Tessl native output. Rerun without --agent\nafter migration, select realization agents in agents.yaml or with acr init --agent NAME.")
 			}
 			if len(flags.agents) == 1 && (flags.agents[0] == "codex" || flags.agents[0] == "claude") {
-				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent; files that need manual migration are listed in the refusal.")
+				return Invocation{}, false, usageError("--agent is no longer supported by acr migrate tessl-plugin: ACR no longer runs agents. Rerun without --agent\nfiles that need manual migration are listed in the refusal.")
 			}
 			return Invocation{}, false, unsupportedFlagError(spec, "--agent")
 		}
@@ -379,7 +379,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			// Acceptance authorizes removal, so it is meaningless — and must
 			// never look meaningful — without the removal it authorizes.
 			if flags.acceptReviewed != "" && !flags.finalize {
-				return Invocation{}, false, usageError("--accept-reviewed-changes requires --finalize; it accepts reviewed differences for finalization only")
+				return Invocation{}, false, usageError("--accept-reviewed-changes requires --finalize\nit accepts reviewed differences for finalization only")
 			}
 			invocation.Subcommand = "tessl"
 		case "tessl-plugin":
@@ -387,7 +387,7 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 				return Invocation{}, false, usageError("--freshness is only supported by acr migrate tessl")
 			}
 			if flags.nonInteractive {
-				return Invocation{}, false, usageError("--non-interactive is not supported by acr migrate tessl-plugin; remove the flag")
+				return Invocation{}, false, usageError("--non-interactive is not supported by acr migrate tessl-plugin\nremove the flag")
 			}
 			if flags.mappingFile != "" || len(flags.mappings) != 0 || flags.finalize || flags.vendorUnmapped || flags.acceptReviewed != "" {
 				return Invocation{}, false, usageError("--mapping-file, --map, --vendor-unmapped, --finalize, and --accept-reviewed-changes are only supported by acr migrate tessl")
@@ -516,12 +516,12 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		switch name {
 		case "--help", "-h":
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("%s does not accept a value; remove the value", name)
+				return parsedFlags{}, nil, usageError("%s does not accept a value\nremove the value", name)
 			}
 			flags.help = true
 		case "--json":
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--json does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--json does not accept a value\nremove the value")
 			}
 			flags.output = OutputJSON
 		case "--project":
@@ -559,7 +559,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				flags.skillMaxLines = limit
 			case "--runner":
 				if value != "claude" {
-					return parsedFlags{}, nil, usageError("unsupported review runner %q; use --runner claude", value)
+					return parsedFlags{}, nil, usageError("unsupported review runner %q\nuse --runner claude", value)
 				}
 				flags.skillReviewRunner = value
 			}
@@ -568,7 +568,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--dry-run does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--dry-run does not accept a value\nremove the value")
 			}
 			flags.dryRun = true
 		case "--lock-only":
@@ -576,7 +576,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--lock-only does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--lock-only does not accept a value\nremove the value")
 			}
 			flags.lockOnly = true
 		case "--track":
@@ -584,7 +584,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--track does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--track does not accept a value\nremove the value")
 			}
 			flags.track = true
 		case "--non-interactive":
@@ -592,7 +592,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--non-interactive does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--non-interactive does not accept a value\nremove the value")
 			}
 			flags.nonInteractive = true
 		case "--mapping-file":
@@ -619,7 +619,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			index = next
 			from, _, found := strings.Cut(value, "=")
 			if !found || from == "" {
-				return parsedFlags{}, nil, usageError("invalid --map %q; use FROM=github:owner/repository[@REQUESTED]", value)
+				return parsedFlags{}, nil, usageError("invalid --map %q\nuse FROM=github:owner/repository[@REQUESTED]", value)
 			}
 			for _, prior := range flags.mappings {
 				priorFrom, _, _ := strings.Cut(prior, "=")
@@ -633,7 +633,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--finalize does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--finalize does not accept a value\nremove the value")
 			}
 			flags.finalize = true
 		case "--accept-reviewed-changes":
@@ -654,7 +654,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--vendor-unmapped does not accept a value; remove the value")
+				return parsedFlags{}, nil, usageError("--vendor-unmapped does not accept a value\nremove the value")
 			}
 			flags.vendorUnmapped = true
 		case "--hold", "--pin":
@@ -662,11 +662,11 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("%s does not accept a value; remove the value", name)
+				return parsedFlags{}, nil, usageError("%s does not accept a value\nremove the value", name)
 			}
 			choice := DowngradeChoice(strings.TrimPrefix(name, "--"))
 			if flags.downgrade != DowngradeUnset && flags.downgrade != choice {
-				return parsedFlags{}, nil, usageError("--hold and --pin are mutually exclusive; choose a temporary rollback or a permanent pin")
+				return parsedFlags{}, nil, usageError("--hold and --pin are mutually exclusive\nchoose a temporary rollback or a permanent pin")
 			}
 			flags.downgrade = choice
 		case "--if-missing":
@@ -768,7 +768,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				flags.skillForce = true
 				continue
 			}
-			return parsedFlags{}, nil, usageError("unknown flag %q for %s; run 'acr %s --help' for supported options", name, spec.command, spec.command)
+			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 		}
 	}
 
@@ -776,7 +776,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 }
 
 func unsupportedFlagError(spec commandSpec, name string) error {
-	return usageError("%s is not supported by %s; run 'acr %s --help' for supported options", name, spec.command, spec.command)
+	return usageError("%s is not supported by %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 }
 
 func flagValue(args []string, index int, inlineValue string, hasInlineValue bool, name string) (string, int, error) {
@@ -801,7 +801,7 @@ func parseFreshness(value string) (FreshnessPolicy, error) {
 	case FreshnessOutdated, FreshnessInstall, FreshnessNone:
 		return policy, nil
 	default:
-		return "", usageError("invalid freshness policy %q; use outdated, install, or none", value)
+		return "", usageError("invalid freshness policy %q\nuse outdated, install, or none", value)
 	}
 }
 
@@ -818,7 +818,7 @@ func defaultDependencySource(source string) string {
 
 func parseInstallSource(value string) (string, string, error) {
 	if value == "" {
-		return "", "", usageError("install source must not be empty; provide SOURCE or omit SOURCE to reconcile declared dependencies")
+		return "", "", usageError("install source must not be empty\nprovide SOURCE or omit SOURCE to reconcile declared dependencies")
 	}
 	if strings.Count(value, "@") > 1 {
 		return "", "", usageError("install source must use SOURCE@VERSION and VERSION must not contain @")
@@ -832,7 +832,7 @@ func parseInstallSource(value string) (string, string, error) {
 	}
 	source, requested := value[:separator], value[separator+1:]
 	if strings.HasPrefix(source, "skills-sh:") && !packageref.FullCommit.MatchString(requested) {
-		return "", "", usageError("skills-sh requires a full lowercase commit after @; omit the suffix to track the default branch")
+		return "", "", usageError("skills-sh requires a full lowercase commit after @\nomit the suffix to track the default branch")
 	}
 	if strings.HasPrefix(source, "tessl:") && requested != "latest" && !packageref.TesslVersion.MatchString(requested) {
 		return "", "", usageError("Tessl requires latest or an exact semantic version, for example tessl:workspace/package@1.2.3")
@@ -889,7 +889,7 @@ func helpFor(command Command) string {
 		builder.WriteString("  --non-interactive   Never prompt for input\n")
 	}
 	if spec.allowAgents {
-		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, grok, or copilot; repeat for multiple agents, or pass all alone for every detected agent\n")
+		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, grok, or copilot\n                      Repeat for multiple agents.\n                      Pass all alone for every detected agent\n")
 	}
 	if spec.command == CommandMigrate {
 		builder.WriteString("  --freshness install  Resolve migrated Tessl versions as latest (consumer only)\n")
@@ -932,7 +932,7 @@ func parseLocalPath(value string) (bool, string, error) {
 		return false, "", nil
 	}
 	if raw == "" || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\x00\r\n") {
-		return true, "", usageError("local path must name a directory; use ./my-plugin or file:/absolute/path, not file://")
+		return true, "", usageError("local path must name a directory\nuse ./my-plugin or file:/absolute/path, not file://")
 	}
 	return true, path.Clean(raw), nil
 }

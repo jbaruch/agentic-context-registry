@@ -45,10 +45,15 @@ func verify(projectDirectory string) (cli.Result, error) {
 	}
 	if !files[0].BeforeExists || !files[1].BeforeExists || !state.Project.TrackRealized ||
 		state.Lock.Realization == nil || state.Lock.RealizationHash == "" {
-		return cli.Result{}, verifyError("no complete tracked realization was recorded; use a checkout containing agents.yaml, .agents/registry.lock and the realized files, or run 'acr realize --track'", nil)
+		const cause = "no complete tracked realization was recorded"
+		const checkout = "use a checkout containing agents.yaml, .agents/registry.lock and the realized files"
+		const trackCommand = "or run 'acr realize --track'"
+		failure := verifyError(nil, cause+"\n"+checkout+", "+trackCommand)
+		failure.TextMessage = cause + "\n" + checkout + "\n" + trackCommand
+		return cli.Result{}, failure
 	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
-		return cli.Result{}, verifyError("not every declared dependency is locked; restore the reviewed state or run 'acr install' and then 'acr realize'", nil)
+		return cli.Result{}, verifyError(nil, "not every declared dependency is locked\nrestore the reviewed state or run 'acr install' and then 'acr realize'")
 	}
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
 	if err != nil {
@@ -59,10 +64,10 @@ func verify(projectDirectory string) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if recorded != state.Lock.RealizationHash {
-		return cli.Result{}, verifyError("tracked realization evidence is stale or invalid for the current project settings, locked dependencies or inventory; restore the reviewed state or run a full 'acr realize'", nil)
+		return cli.Result{}, verifyError(nil, "tracked realization evidence is stale or invalid for the current project settings, locked dependencies or inventory\nrestore the reviewed state or run a full 'acr realize'")
 	}
 	if err := realize.VerifyLedgerFiles(projectDirectory, ledger); err != nil {
-		return cli.Result{}, verifyError(fmt.Sprintf("%v; restore the reviewed file or run a full 'acr realize' after reviewing local edits", err), err)
+		return cli.Result{}, verifyError(err, "%v\nrestore the reviewed file or run a full 'acr realize' after reviewing local edits", err)
 	}
 	paths := make([]string, 0, len(ledger.Targets))
 	for _, target := range ledger.Targets {
@@ -76,6 +81,6 @@ func verify(projectDirectory string) (cli.Result, error) {
 	}, nil
 }
 
-func verifyError(message string, cause error) error {
-	return cli.NewActionableError(cli.Error{Code: "tracked_realization_unverified", ExitCode: cli.ExitChanges, Message: message, Cause: cause})
+func verifyError(cause error, format string, args ...any) *cli.Error {
+	return cli.Error{Code: "tracked_realization_unverified", ExitCode: cli.ExitChanges, Cause: cause, Actionable: true}.WithMessage(format, args...)
 }
