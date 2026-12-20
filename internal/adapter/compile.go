@@ -197,7 +197,7 @@ func CompilePackageRemoval(ctx context.Context, project Snapshot, compiler Share
 // resolveTargetOptions extracts the caller's single optional per-target
 // options map from a variadic argument. Passing more than one map is a
 // caller error: silently keeping the first and dropping the rest would hide
-// overrides (Force, ConfigFormat, ExplicitDemotion) the caller intended to
+// overrides (Force, ConfigFormat) the caller intended to
 // apply, so this rejects the call outright instead.
 func resolveTargetOptions(variadic []map[string]TargetOptions) (map[string]TargetOptions, error) {
 	switch len(variadic) {
@@ -442,7 +442,7 @@ func compileConfig(ctx context.Context, project Snapshot, compiler SharedCompile
 
 // buildSharedTarget reads the observed native file, if any, and assembles
 // the trusted SharedTarget compileOutputs hands to a SharedCompiler.
-// ExplicitDemotion and Force come only from the caller's own TargetOptions
+// Force comes only from the caller's own TargetOptions
 // (see compileOutputs's targetOptions parameter and
 // Coordinator.Realize's), keyed by this target's path — never from adapter
 // data, which has no field to carry them in the first place.
@@ -451,7 +451,7 @@ func buildSharedTarget(project Snapshot, target string, previousTarget *realize.
 	if err != nil {
 		return SharedTarget{}, err
 	}
-	sharedTarget := SharedTarget{Path: target, Previous: previousTarget, ExplicitDemotion: options.ExplicitDemotion, Force: options.Force}
+	sharedTarget := SharedTarget{Path: target, Previous: previousTarget, Force: options.Force}
 	if exists {
 		sharedTarget.Observed = &observed
 	}
@@ -461,7 +461,6 @@ func buildSharedTarget(project Snapshot, target string, previousTarget *realize.
 func intentFromCompilation(target string, sharedTarget SharedTarget, compilation SharedCompilation, entries []realize.Entry) realize.Intent {
 	intent := realize.Intent{
 		Action: compilation.Action, Path: target, Entries: entries,
-		ExplicitDemotion: sharedTarget.ExplicitDemotion,
 		ObservedHash:     compilation.Proof.ObservedHash,
 		ManagedIntact:    compilation.Proof.ManagedIntact,
 		PreservedContent: compilation.Proof.PreservedContent,

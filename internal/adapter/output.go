@@ -112,8 +112,7 @@ type GeneratedFile struct {
 }
 
 // TargetOptions carries coordinator/user-facing, per-target options for
-// shared compilation: ExplicitDemotion, requesting that a target move back
-// to generated-only ownership; Force, per the SharedCompiler contract (it
+// shared compilation: Force, per the SharedCompiler contract (it
 // cannot weaken ownership or preservation checks); and ConfigFormat, the
 // trusted structured-config encoding for a target compileOutputs must
 // revisit with no current adapter output at all (Desired empty). A target's
@@ -124,24 +123,21 @@ type GeneratedFile struct {
 // path. Callers pass TargetOptions into Coordinator.Realize/compileOutputs
 // keyed by native target path; it is never derived from adapter output.
 type TargetOptions struct {
-	ExplicitDemotion bool
-	Force            bool
-	ConfigFormat     ConfigFormat
+	Force        bool
+	ConfigFormat ConfigFormat
 }
 
 // SharedTarget is the trusted state of one native target compileOutputs asks
 // a SharedCompiler to reconcile. Observed and Previous are nil when the
-// native file or the ledger target is absent, respectively. ExplicitDemotion
-// and Force are coordinator/user options compileOutputs sets from its own
-// caller-facing surface (TargetOptions), never from adapter-supplied data.
+// native file or the ledger target is absent, respectively. compileOutputs sets
+// Force from the coordinator's TargetOptions.
 type SharedTarget struct {
 	Path     string
 	Observed *ObservedFile
 	Previous *realize.Target
 	// Retained keeps these previous contributions verbatim during removal.
-	Retained         []realize.Entry
-	ExplicitDemotion bool
-	Force            bool
+	Retained []realize.Entry
+	Force    bool
 }
 
 // MarkdownCompileRequest is the input to SharedCompiler.CompileMarkdown.

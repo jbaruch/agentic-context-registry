@@ -30,10 +30,7 @@ func classifyTarget(target adapter.SharedTarget, unmanaged [][]byte) (realize.Ow
 		}
 		return realize.OwnershipGenerated, false, nil
 	case realize.OwnershipShared:
-		if target.ExplicitDemotion {
-			if hasUnmanaged {
-				return "", false, conflict(CodeOwnershipConflict, target.Path, "explicit demotion requires zero unmanaged bytes or entries")
-			}
+		if !hasUnmanaged {
 			return realize.OwnershipGenerated, false, nil
 		}
 		return realize.OwnershipShared, false, nil

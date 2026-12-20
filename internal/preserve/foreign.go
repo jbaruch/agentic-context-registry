@@ -106,7 +106,7 @@ func ConfigRetainsUnmanagedContent(format adapter.ConfigFormat, filename string,
 			location.managed = true
 		}
 	}
-	for _, fragment := range document.unmanagedFragments(nil, nil) {
+	for _, fragment := range document.unmanagedFragments(nil, false) {
 		// Byte presence, exactly as the planner's own preservation guard
 		// measures it.
 		if len(fragment) != 0 {

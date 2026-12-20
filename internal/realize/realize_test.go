@@ -495,7 +495,7 @@ func TestPlannerProtectsUnmanagedAndModifiedOutput(t *testing.T) {
 	})
 }
 
-func TestPlannerPromotesAndKeepsSharedOwnershipSticky(t *testing.T) {
+func TestPlannerPromotesAndValidatesSharedDemotion(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -519,49 +519,24 @@ func TestPlannerPromotesAndKeepsSharedOwnershipSticky(t *testing.T) {
 		t.Fatalf("promotion result = %#v, %q", promoted, readFile(t, root, "AGENTS.md"))
 	}
 
-	for _, fixture := range []struct {
-		name                        string
-		explicit, leftover, tracked bool
-	}{
-		{"implicit demotion", false, false, false},
-		{"explicit demotion", true, false, false},
-		{"explicit demotion with leftover content", true, true, false},
-		{"unchanged tracked shared target", false, false, true},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			content := readFile(t, root, "AGENTS.md")
-			if fixture.tracked {
-				tracked := testIntent("AGENTS.md", content, OwnershipShared)
-				tracked.ObservedHash = promoted.Targets[0].OutputHash
-				tracked.ManagedIntact = true
-				tracked.PreservedContent = intent.PreservedContent
-				git := fakeGitInspector{state: gitContext{enabled: true, tracked: map[string]bool{"AGENTS.md": true}}}
-				plan, err := newPlanner(git).Plan(root, promoted, []Intent{tracked})
-				if err != nil || plan.HasChanges() || plan.NextLedger.Targets[0].Ownership != OwnershipShared {
-					t.Fatalf("tracked shared plan = %#v, %v", plan, err)
-				}
-				return
-			}
-			demotion := testIntent("AGENTS.md", "managed v3\n", OwnershipGenerated)
-			demotion.ObservedHash = promoted.Targets[0].OutputHash
-			demotion.ManagedIntact = true
-			demotion.ExplicitDemotion = fixture.explicit
-			if fixture.leftover {
-				demotion.Content = []byte(content)
-				demotion.PreservedContent = intent.PreservedContent
-			}
-			plan, err := engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
-			if !fixture.explicit || fixture.leftover {
-				if err == nil || !plan.HasConflicts() {
-					t.Fatalf("demotion = %#v, %v; want conflict", plan, err)
-				}
-			} else if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Kind != OperationDemote {
-				t.Fatalf("explicit demotion = %#v, %v", plan, err)
-			}
-			if got := readFile(t, root, "AGENTS.md"); got != content {
-				t.Fatalf("dry run changed content to %q", got)
-			}
-		})
+	content := readFile(t, root, "AGENTS.md")
+	tracked := testIntent("AGENTS.md", content, OwnershipShared)
+	tracked.ObservedHash = promoted.Targets[0].OutputHash
+	tracked.ManagedIntact = true
+	tracked.PreservedContent = intent.PreservedContent
+	git := fakeGitInspector{state: gitContext{enabled: true, tracked: map[string]bool{"AGENTS.md": true}}}
+	plan, err = newPlanner(git).Plan(root, promoted, []Intent{tracked})
+	if err != nil || plan.HasChanges() || plan.NextLedger.Targets[0].Ownership != OwnershipShared {
+		t.Fatalf("tracked shared plan = %#v, %v", plan, err)
+	}
+
+	demotion := testIntent("AGENTS.md", content, OwnershipGenerated)
+	demotion.ObservedHash = promoted.Targets[0].OutputHash
+	demotion.ManagedIntact = true
+	demotion.PreservedContent = intent.PreservedContent
+	plan, err = engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
+	if err == nil || !plan.HasConflicts() {
+		t.Fatalf("demotion with preserved content = %#v, %v; want conflict", plan, err)
 	}
 }
 

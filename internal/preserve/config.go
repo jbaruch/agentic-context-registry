@@ -46,7 +46,7 @@ type configDocument interface {
 	// written returns the bytes apply stores for a desired entry, which is
 	// what an entry ACR wrote earlier still reads as.
 	written(adapter.ConfigEntry) ([]byte, error)
-	unmanagedFragments(previous map[string]*configLocation, desired []adapter.ConfigEntry) [][]byte
+	unmanagedFragments(desired []adapter.ConfigEntry, wasShared bool) [][]byte
 	// tableSpan reports the disjoint byte ranges covering one whole named
 	// table and the field locations inside it. Only TOML has tables: a JSON
 	// object member is already one removable field, so the JSON document
@@ -104,11 +104,20 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 			return adapter.SharedCompilation{}, err
 		}
 	}
-	unmanaged := document.unmanagedFragments(previous, request.Desired)
+	wasShared := request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipShared
+	unmanaged := document.unmanagedFragments(request.Desired, wasShared)
 	managedIntact := true
 	if request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
 		request.Target.Observed != nil && request.Target.Observed.Hash != request.Target.Previous.OutputHash && !nonEmptyFragments(unmanaged) {
 		managedIntact = false
+	}
+	if jsonDoc, ok := document.(*jsonDocument); ok && jsonDoc.root != nil && !nonEmptyFragments(unmanaged) &&
+		(wasShared && len(request.Desired) == 0 && len(retained) == 0 ||
+			request.Target.Path == ".agent/hooks.json" && (request.Target.Previous == nil || wasShared)) {
+		// Retain the JSON object when releasing shared ownership or merging
+		// into Antigravity's pre-existing empty hook configuration.
+		root := jsonDoc.root
+		unmanaged = [][]byte{content[root.start:root.openEnd], content[root.closeStart:root.end]}
 	}
 	ownership, promoted, err := classifyTarget(request.Target, unmanaged)
 	if err != nil {
@@ -129,11 +138,6 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	proofFragments := unmanaged
 	if ownership == realize.OwnershipGenerated {
 		proofFragments = nil
-	} else if jsonDoc, ok := document.(*jsonDocument); ok && request.Target.Path == ".agent/hooks.json" && !nonEmptyFragments(proofFragments) && jsonDoc.root.kind == jsonObject {
-		// Antigravity accepts a pre-existing object with zero hook fields.
-		// Keep the owner's object delimiters through insertion and removal.
-		root := jsonDoc.root
-		proofFragments = [][]byte{content[root.start:root.openEnd], content[root.closeStart:root.end]}
 	}
 	if err := verifyPreservedOrder(candidate, proofFragments); err != nil {
 		return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, err.Error())
@@ -167,6 +171,10 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	candidateOwnership := ownership
 	if action == realize.ActionRemove {
 		candidateOwnership = realize.OwnershipUnmanaged
+		if wasShared && ownership == realize.OwnershipGenerated {
+			// No unmanaged TOML entries remain.
+			candidate = nil
+		}
 	}
 	var candidateFile *adapter.CandidateFile
 	if action != realize.ActionRemove || len(candidate) != 0 {
@@ -279,7 +287,7 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
 		if len(matches) == 0 {
-			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: no entry matches its recorded content, even ignoring JSON whitespace%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
+			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
 		}
 		if len(matches) > 1 {
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches managed hash %s", entry.ManagedHash))

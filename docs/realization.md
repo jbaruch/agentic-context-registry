@@ -47,7 +47,7 @@ The planner's own `preserves()` check is vacuously true for an empty `PreservedC
 - `shared`: ACR owns only the ledger entries; unmanaged content remains authoritative project source and is never locally excluded.
 - `unmanaged`: ACR has no deletion or overwrite authority. Unmanaged targets are not written to the ledger.
 
-Generated-only output that gains unmanaged content must move through an explicit `promote` plan. The adapter binds its merge to the exact observed file hash, confirms that managed content is intact, and supplies unmanaged byte fragments that the rendered result must preserve. Shared ownership is sticky: a plan cannot move back to generated-only without `ExplicitDemotion`.
+Generated-only output that gains unmanaged content must move through an explicit `promote` plan. The adapter binds its merge to the exact observed file hash, confirms that managed content is intact, and supplies unmanaged byte fragments that the rendered result must preserve. When all unmanaged content disappears, a hash-bound plan demotes shared output to generated-only if its managed entries are intact.
 
 `acr realize` recreates a missing generated-only Markdown file such as `AGENTS.md` from the current package contributions. If the file exists, ACR still verifies the ledger-owned markers and their content.
 
@@ -76,7 +76,7 @@ Plans use the following stable operation names:
 | `merge` | Change only adapter-rendered ownership inside a shared target |
 | `preserve` | Explicitly retain an unchanged target |
 | `promote` | Move generated-only output to shared ownership |
-| `demote` | Explicitly move shared output to generated-only ownership |
+| `demote` | Move shared output with intact managed entries and no unmanaged content to generated-only ownership |
 | `conflict` | Refuse a write or removal because authority or preconditions are insufficient |
 | `remove` | Delete proven wholly owned output, or remove final managed entries while retaining a shared file |
 

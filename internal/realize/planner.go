@@ -336,18 +336,13 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
 		}
-		if next.Ownership == OwnershipGenerated && !intent.ExplicitDemotion {
-			plan.addConflict(intent.Path, previous.Ownership, "shared ownership is sticky; request explicit demotion only after confirming no unmanaged content remains")
-			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
-			return
-		}
 		if next.Ownership == OwnershipGenerated && hasNonEmptyFragment(intent.PreservedContent) {
-			plan.addConflict(intent.Path, previous.Ownership, "explicit demotion requires zero unmanaged content")
+			plan.addConflict(intent.Path, previous.Ownership, "shared target still has unmanaged content; preserve it in the merge")
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
 		}
 		if next.Ownership == OwnershipShared && hasUnpreservedContent(snapshot, intent) {
-			plan.addConflict(intent.Path, previous.Ownership, "shared merge must preserve at least one fragment of the observed unmanaged content")
+			plan.addConflict(intent.Path, previous.Ownership, "shared merge lacks a valid preservation proof for the observed unmanaged content")
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
 		}
@@ -373,7 +368,7 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		reason = "promote generated-only output after unmanaged content was detected"
 	case previous.Ownership == OwnershipShared && next.Ownership == OwnershipGenerated:
 		operationKind = OperationDemote
-		reason = "explicitly demote shared output after unmanaged content was removed"
+		reason = "demote shared output after unmanaged content was removed"
 	case previous.Ownership == OwnershipShared:
 		operationKind = OperationMerge
 		reason = "merge managed entries while preserving unmanaged content"

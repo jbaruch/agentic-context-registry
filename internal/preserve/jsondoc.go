@@ -195,7 +195,7 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 	return candidate, rawByIdentity, nil
 }
 
-func (document *jsonDocument) unmanagedFragments(previous map[string]*configLocation, desired []adapter.ConfigEntry) [][]byte {
+func (document *jsonDocument) unmanagedFragments(desired []adapter.ConfigEntry, _ bool) [][]byte {
 	if document.root == nil {
 		return nil
 	}

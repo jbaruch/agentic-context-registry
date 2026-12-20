@@ -136,7 +136,6 @@ type Intent struct {
 	Entries          []Entry
 	ObservedHash     string
 	ManagedIntact    bool
-	ExplicitDemotion bool
 	PreservedContent [][]byte
 }
 

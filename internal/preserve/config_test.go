@@ -141,23 +141,6 @@ func TestGeneratedJSONPromotionPreservesUserEntry(t *testing.T) {
 	if len(promoted.Proof.PreservedContent) != 1 || len(promoted.Proof.PreservedContent[0]) < len(unmanagedSpan) || !bytes.Equal(promoted.Proof.PreservedContent[0], unmanagedSpan) {
 		t.Fatalf("promotion proof = %q, want exact unmanaged value span %q", promoted.Proof.PreservedContent, unmanagedSpan)
 	}
-
-	shared := configTarget("settings.json", promoted.Candidate.Content, realize.OwnershipShared, promoted.Managed)
-	withoutUser := []byte(`{"managed":1}` + "\n")
-	sticky, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: ptrObserved("settings.json", withoutUser), Previous: &shared},
-		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sticky.Candidate == nil || sticky.Candidate.Ownership != realize.OwnershipShared {
-		t.Fatalf("sticky compilation = %#v, want shared ownership", sticky)
-	}
-	if len(sticky.Proof.PreservedContent) != 0 || len(sticky.Notices) != 0 {
-		t.Fatalf("sticky proof/notices = %q/%#v, want no synthesized fragment or promotion", sticky.Proof.PreservedContent, sticky.Notices)
-	}
-	assertConfigCompilationConflictsWithoutWrite(t, "settings.json", withoutUser, shared, sticky)
 }
 
 func TestGeneratedConfigReformatWithoutUnmanagedContentConflicts(t *testing.T) {
@@ -197,34 +180,14 @@ func TestGeneratedConfigReformatWithoutUnmanagedContentConflicts(t *testing.T) {
 	}
 }
 
-func TestStructuredConfigDemotionAndForcePreserveOwnershipChecks(t *testing.T) {
+func TestStructuredConfigForcePreservesOwnershipChecks(t *testing.T) {
 	t.Parallel()
 	entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "managed", `1`)
 	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
 	shared := configTarget("settings.json", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
-	cleanObserved := observedFile("settings.json", initial.Candidate.Content)
-	demoted, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: &cleanObserved, Previous: &shared, ExplicitDemotion: true},
-		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
-	})
-	if err != nil || demoted.Candidate.Ownership != realize.OwnershipGenerated {
-		t.Fatalf("clean config demotion = %#v, %v", demoted, err)
-	}
-
-	withUser := []byte(`{"managed":1,"user":2}` + "\n")
-	withUserTarget := configTarget("settings.json", withUser, realize.OwnershipShared, initial.Managed)
-	withUserObserved := observedFile("settings.json", withUser)
-	_, err = NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: &withUserObserved, Previous: &withUserTarget, ExplicitDemotion: true, Force: true},
-		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
-	})
-	if err == nil || !strings.Contains(err.Error(), "zero unmanaged") {
-		t.Fatalf("forced demotion error = %v", err)
-	}
-
 	edited := []byte(`{"managed":9}` + "\n")
 	editedObserved := observedFile("settings.json", edited)
-	_, err = NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
 		Target: adapter.SharedTarget{Path: "settings.json", Observed: &editedObserved, Previous: &shared, Force: true},
 		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
 	})

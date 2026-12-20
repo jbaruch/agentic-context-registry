@@ -165,14 +165,14 @@ func TestMarkdownPromotionIsStickyAndReportsCommit(t *testing.T) {
 	}
 }
 
-func TestExplicitMarkdownDemotionRequiresNoUnmanagedBytes(t *testing.T) {
+func TestMarkdownDemotionRequiresNoUnmanagedBytes(t *testing.T) {
 	t.Parallel()
 	insertion := testMarkdownInsertion("rule-a", "managed\n")
 	initial := compileMissingMarkdown(t, insertion)
 	clean := markdownTarget("AGENTS.md", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
 	cleanObserved := observedFile("AGENTS.md", initial.Candidate.Content)
 	demoted, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &cleanObserved, Previous: &clean, ExplicitDemotion: true},
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &cleanObserved, Previous: &clean},
 		Desired: []adapter.MarkdownInsertion{insertion},
 	})
 	if err != nil || demoted.Candidate.Ownership != realize.OwnershipGenerated {
@@ -182,12 +182,12 @@ func TestExplicitMarkdownDemotionRequiresNoUnmanagedBytes(t *testing.T) {
 	leftover := append(append([]byte(nil), initial.Candidate.Content...), []byte("user\n")...)
 	leftoverTarget := markdownTarget("AGENTS.md", leftover, realize.OwnershipShared, initial.Managed)
 	leftoverObserved := observedFile("AGENTS.md", leftover)
-	_, err = NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &leftoverObserved, Previous: &leftoverTarget, ExplicitDemotion: true},
+	merged, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &leftoverObserved, Previous: &leftoverTarget},
 		Desired: []adapter.MarkdownInsertion{insertion},
 	})
-	if err == nil || !strings.Contains(err.Error(), CodeOwnershipConflict) {
-		t.Fatalf("leftover demotion error = %v", err)
+	if err != nil || merged.Candidate.Ownership != realize.OwnershipShared || !bytes.Equal(merged.Candidate.Content, leftover) {
+		t.Fatalf("merge with unmanaged bytes = %#v, %v", merged, err)
 	}
 }
 
