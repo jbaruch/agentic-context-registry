@@ -20,6 +20,10 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr uninstall SOURCE [--lock-only] [--dry-run]` | Remove a dependency and its owned artifacts | Available |
 | `acr check [--agent NAME]` | Report native-layout drift without applying changes | Available |
 | `acr validate [PATH]` | Validate the authored manifest and complete distribution file inventory locally | Available |
+| `acr skill show [reference]` | Print the bundled skill or its complete CLI reference | Available |
+| `acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--json]` | Install or update the bundled skill | Available |
+| `acr skill status [--agent NAME]... [--project] [--json]` | Inspect installed copies of the bundled skill | Available |
+| `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
@@ -28,7 +32,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr prepare-exclusion` | Roll back and record retirement in the owning linked worktree [before Git removal](realization.md#retire-a-linked-worktree-with-a-pending-exclusion-fence) | Available |
 | `acr reconcile-exclusion FENCE_DIGEST` | Retire the exact prepared fence after the linked worktree is removed | Available |
 
-Every domain command supports `--help`, `--json`, and `--project PATH`. Except for help and usage handling, the selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
+Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) support `--help`, `--json`, and `--project PATH`. Except for help and usage handling, their selected project must exist and permit directory read and search access before the command runs, even with an absolute package `PATH`. Mutating commands support `--dry-run` except `prepare-exclusion` and `reconcile-exclusion`, which operate on interrupted transactions. `install` accepts the mutually exclusive `--hold` and `--pin` rollback choices described under [rollback holds](#rollback-holds). `init`, `install`, and `migrate tessl` support `--non-interactive`, which selects the default answer and never stands in for an approval. `migrate tessl --finalize` accepts `--accept-reviewed-changes TOKEN`.
 
 `init` saves the `--agent` selection. `install SOURCE|PATH` uses it only when `agents.yaml` is absent.
 `realize` and `check` use it for one invocation. Repeat the flag to select multiple agents. Supported values
@@ -311,6 +315,24 @@ Rollback semantics and the `agents.yaml` shape are documented in [dependency dec
 
 Validation resolves a relative `PATH` (default `.`) against `--project`; a relative project is resolved from the process working directory. After the project access check, an absolute `PATH` selects the package independently of `--project`. With neither argument, validation uses the working directory. For example, `acr validate nested --project ../producer` validates `../producer/nested`.
 
+## Bundled agent skill
+
+`acr skill show` prints the route-first `SKILL.md`. `acr skill show reference` prints the complete CLI reference rendered from ACR's help definitions. The native Windows build supports only `acr skill show`; setup, status, and remove return `not_implemented` there.
+
+On macOS and Linux, `acr skill setup`, `status`, and `remove` default to user scope and select agents detected on the machine. Pass `--project` to use the current directory, as `acr list` and `acr check` do, and its `agents.yaml` selection. A symlinked or invalid `agents.yaml` is refused. Only a project without `agents.yaml` uses machine detection. Repeated `--agent NAME` flags override that selection. Codex, Copilot, and Antigravity share one user copy in `~/.agents/skills/acr` by default. Setting `CODEX_HOME` selects `$CODEX_HOME/skills/acr` for Codex, and `CLAUDE_CONFIG_DIR` selects `$CLAUDE_CONFIG_DIR/skills/acr` for Claude Code. An agent whose user skill directory cannot be determined is skipped with a notice.
+
+Preview a project install for Codex:
+
+```console
+$ acr skill setup --project --agent codex --dry-run
+# fixture: bare
+# exit: 0
+codex: installed (PROJECT/.codex/skills/acr)
+Dry run.
+```
+
+Setup reports `installed`, `updated`, `unchanged`, or `foreign` for each agent. A foreign copy lacks ACR's ownership marker. Setup leaves it in place and exits `4`. `--force` replaces a foreign directory, but never a file named `acr`. Status reports `current`, `outdated`, `missing`, or `foreign`. A copy is outdated when the version or either bundled file differs. Remove deletes only a marked skill directory and reports `removed`, `missing`, or `foreign`. Setup and remove accept `--dry-run` to preview the same actions. An agent whose skill operation fails reports `failed`. The command then stops with an error whose `result.agents[]` also lists the outcomes of the agents before it. The lifecycle commands support `--json` for per-agent results. A setup refusal returns those results on stdout with `"ok":false`.
+
 ## Skill quality
 
 Omit `PATH` to select all skills in the current project, or set
@@ -557,7 +579,7 @@ Producer conversion refusals include `field` on the error object when the named 
 | `1` | Operational failure, including producer conversion refusals (`unknown_field`, `unmapped_field`, `agent_widening`, `ambiguous_manifest`, `manifest_conflict`, `unpublishable_content`, and #4 validation codes) |
 | `2` | Invalid command, flag, argument, or dependency source |
 | `3` | `check` found unapplied changes, or `verify` could not confirm the recorded realization |
-| `4` | A refusal listed below |
+| `4` | A refusal listed below or a foreign copy during [skill setup](#bundled-agent-skill) |
 
 ### Exit-4 refusal codes
 

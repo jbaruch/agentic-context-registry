@@ -69,7 +69,7 @@ func injections() []injection {
 			},
 			pkg:   "./cmd/acr",
 			test:  "TestDocumentedCommands",
-			names: []string{"console fence cannot be non-executable", "docs/cli.md:68"},
+			names: []string{"console fence cannot be non-executable", "docs/cli.md:72"},
 		},
 		{
 			name: "undocumented parsed flag",

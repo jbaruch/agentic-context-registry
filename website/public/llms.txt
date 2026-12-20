@@ -1,0 +1,18 @@
+# Agentic Context Registry
+
+> ACR installs and updates packages of instructions for AI coding agents.
+
+Install ACR with one of these methods.
+
+- Homebrew: `brew install jbaruch/agentic-context-registry/acr`
+- Scoop (PowerShell): `scoop bucket add acr https://github.com/jbaruch/scoop-acr`, then `scoop install acr/acr`
+- Go: `go install github.com/jbaruch/agentic-context-registry/cmd/acr@latest`
+
+Read the bundled skill first with `acr skill show`, and every command with `acr skill show reference`. On macOS or Linux, run `acr skill setup` for your user account or `acr skill setup --project` in a repository. On Windows, use `acr skill show`.
+
+## Docs
+
+- [README](https://github.com/jbaruch/agentic-context-registry/blob/main/README.md)
+- [CLI reference](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/cli.md)
+- [Adapter support](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md)
+- [Plugin authoring](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md)

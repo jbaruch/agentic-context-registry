@@ -868,7 +868,7 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 		{name: "text refusal", args: []string{"realize"}, exit: ExitOperational, want: "project commands are not available"},
 	}
 	for _, leaf := range Leaves() {
-		if metaCommandFor(leaf.Command) != metaNone {
+		if metaCommandFor(leaf.Command) != metaNone || leaf.String() == "skill show" {
 			continue
 		}
 		args := leaf.Args()
@@ -878,7 +878,10 @@ func TestRunnerWithoutApplicationRefusesEveryProjectCommandBeforeAccess(t *testi
 		case CommandReconcileExclusion:
 			args = append(args, "fixture-fence")
 		}
-		args = append(args, "--project", missing, "--json")
+		if Command(leaf.Command) != CommandSkill {
+			args = append(args, "--project", missing)
+		}
+		args = append(args, "--json")
 		tests = append(tests, invocationCase{name: leaf.String(), command: leaf.Command, args: args, exit: ExitOperational})
 	}
 	for _, test := range tests {

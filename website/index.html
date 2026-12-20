@@ -227,7 +227,17 @@ scoop install acr/acr</code></pre>
     <h3>Remove the plugin</h3>
     <pre><code>acr uninstall jbaruch/agentic-unifi</code></pre>
   </section>
-  <aside class="wrap status">Maintained by <a href="https://github.com/jbaruch">Baruch Sadogursky</a> · Beta · <a href="https://github.com/jbaruch/agentic-context-registry/releases/tag/v0.18.0">v0.18.0 release notes</a> · <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/compatibility.md">1.0 compatibility plan</a></aside>
+  <section class="wrap" id="for-agents" aria-labelledby="for-agents-heading">
+    <h2 id="for-agents-heading">For agents</h2>
+    <p>Install ACR with Homebrew, Scoop in PowerShell, or Go.</p>
+    <pre><code>brew install jbaruch/agentic-context-registry/acr</code></pre>
+    <pre><code>scoop bucket add acr https://github.com/jbaruch/scoop-acr
+scoop install acr/acr</code></pre>
+    <pre><code>go install github.com/jbaruch/agentic-context-registry/cmd/acr@latest</code></pre>
+    <p>Read the bundled skill first with <code>acr skill show</code>. On macOS or Linux, run <code>acr skill setup</code> for your user account or <code>acr skill setup --project</code> in a repository. On Windows, use <code>acr skill show</code>.</p>
+    <a class="more" href="./llms.txt">llms.txt</a>
+  </section>
+  <aside class="wrap status">Maintained by <a href="https://github.com/jbaruch">Baruch Sadogursky</a> · Beta · <a href="https://github.com/jbaruch/agentic-context-registry/releases/latest">Latest release notes</a> · <a href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/compatibility.md">1.0 compatibility plan</a></aside>
   </main>
   <footer class="wrap"><a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Share feedback on GitHub ↗</a> <a href="./liquid-glass-license.txt">Liquid Glass UI · MIT</a></footer>
   <script type="module" src="./main.jsx"></script>

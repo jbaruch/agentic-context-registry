@@ -48,6 +48,7 @@ var commandOrder = []Command{
 	CommandUninstall,
 	CommandCheck,
 	CommandValidate,
+	CommandSkill,
 	CommandLint,
 	CommandReview,
 	CommandPublish,
@@ -161,6 +162,17 @@ var commandSpecs = map[Command]commandSpec{
 		summary:          "Validate an authored package and its distribution files",
 		maximumArguments: 1,
 	},
+	CommandSkill: {
+		command:          CommandSkill,
+		usage:            "acr skill show [reference]\n  acr skill setup [--agent NAME]... [--project] [--dry-run] [--force] [--json]\n  acr skill status [--agent NAME]... [--project] [--json]\n  acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]",
+		summary:          "Print or manage the bundled ACR agent skill",
+		minimumArguments: 1,
+		maximumArguments: 2,
+		allowAgents:      true,
+		allowDryRun:      true,
+		subcommands:      []string{"show", "setup", "status", "remove"},
+		subcommandNoun:   "skill subcommand",
+	},
 	CommandLint: {
 		command:          CommandLint,
 		usage:            "acr lint [PATH] [--root PATH] [--max-lines N] [--json]",
@@ -217,6 +229,8 @@ type parsedFlags struct {
 	vendorUnmapped    bool
 	acceptReviewed    string
 	ifMissing         bool
+	skillProject      bool
+	skillForce        bool
 	skillPackageRoot  string
 	skillMaxLines     int
 	skillReviewRunner string
@@ -232,7 +246,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		return Invocation{}, true, nil
 	}
 	if len(positionals) < spec.minimumArguments || len(positionals) > spec.maximumArguments {
-		return Invocation{}, false, usageError("usage: %s", spec.usage)
+		err := usageError("usage: %s", spec.usage)
+		err.TextMessage = "usage: " + spec.usage
+		return Invocation{}, false, err
 	}
 	if len(flags.agents) > 1 && slices.Contains(flags.agents, AllAgents) {
 		return Invocation{}, false, usageError("--agent all selects every detected agent and cannot be combined with another --agent\npass --agent all alone or name each agent")
@@ -262,10 +278,28 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	if len(spec.subcommands) != 0 && !acceptsSubcommand(spec, positionals[0]) {
-		return Invocation{}, false, usageError("unsupported %s %q\nusage: %s", spec.subcommandNoun, positionals[0], spec.usage)
+		err := usageError("unsupported %s %q\nusage: ", spec.subcommandNoun, positionals[0])
+		err.Message += spec.usage
+		err.TextMessage += spec.usage
+		return Invocation{}, false, err
 	}
 
 	switch command {
+	case CommandSkill:
+		invocation.Subcommand = positionals[0]
+		show := invocation.Subcommand == "show"
+		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
+			show && (flags.skillProject || len(flags.agents) != 0 || flags.output == OutputJSON) ||
+			flags.skillForce && invocation.Subcommand != "setup" ||
+			flags.dryRun && (show || invocation.Subcommand == "status") ||
+			slices.Contains(flags.agents, AllAgents) {
+			err := usageError("usage: %s", spec.usage)
+			err.TextMessage = "unsupported arguments for acr skill " + invocation.Subcommand + "\nusage: " + spec.usage
+			return Invocation{}, false, err
+		}
+		invocation.SkillReference = len(positionals) == 2
+		invocation.SkillProject = flags.skillProject
+		invocation.SkillForce = flags.skillForce
 	case CommandLint, CommandReview:
 		if len(positionals) != 0 {
 			if positionals[0] == "" {
@@ -498,6 +532,15 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			flags.output = OutputJSON
 		case "--project":
+			if spec.command == CommandSkill {
+				if hasInlineValue {
+					err := usageError("--project does not accept a value for acr skill")
+					err.TextMessage += "\npass --project alone from the project directory"
+					return parsedFlags{}, nil, err
+				}
+				flags.skillProject = true
+				continue
+			}
 			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
 			if err != nil {
 				return parsedFlags{}, nil, err
@@ -727,6 +770,13 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			index = next
 			flags.repository = value
 		default:
+			if spec.command == CommandSkill && name == "--force" {
+				if hasInlineValue {
+					return parsedFlags{}, nil, usageError("--force does not accept a value\nremove the value")
+				}
+				flags.skillForce = true
+				continue
+			}
 			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
 		}
 	}
@@ -809,6 +859,15 @@ func helpFor(command Command) string {
 	spec := commandSpecs[command]
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "Usage:\n  %s\n\n%s.\n\nOptions:\n", spec.usage, spec.summary)
+	if command == CommandSkill {
+		builder.WriteString("  --agent NAME        Select an agent (repeatable; default: detected agents or project selection)\n")
+		builder.WriteString("  --project           Use the current project instead of the user account\n")
+		builder.WriteString("  --dry-run           Preview setup or removal without writing\n")
+		builder.WriteString("  --force             Let setup replace a foreign skill directory named acr\n")
+		builder.WriteString("  --json              Emit machine-readable lifecycle results\n")
+		builder.WriteString("  -h, --help          Show command help\n")
+		return builder.String()
+	}
 	builder.WriteString("  --json              Emit machine-readable JSON\n")
 	builder.WriteString("  --project PATH      Use PATH as the project directory (default .)\n")
 	if command == CommandLint {

@@ -57,21 +57,29 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 	if help {
 		return r.renderText(helpFor(command))
 	}
+	if command == CommandSkill && invocation.Subcommand == "show" {
+		if invocation.SkillReference {
+			return r.renderText(SkillCLIReference())
+		}
+		return r.renderText(BundledSkill(r.build.Version))
+	}
 	if r.app == nil {
 		return r.renderError(string(command), invocation.Output == OutputJSON, Error{ExitCode: ExitOperational, Code: "not_implemented"}.WithMessage("project commands are not available in this build\nrun this command on a supported Unix host"))
 	}
 
-	root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
-	if err == nil {
-		err = root.Close()
-	}
-	if err != nil {
-		const fix = "restore directory access or verify --project"
-		return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
-			ExitCode: ExitOperational, Code: "project_access_failed", Cause: err, recovery: invocation.Output != OutputJSON,
-			Message:     fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", invocation.ProjectDirectory, fix, err),
-			TextMessage: fmt.Sprintf("validate project directory: %v\n%s", diagnostic.Escape(err.Error()), fix),
-		})
+	if command != CommandSkill {
+		root, err := os.OpenRoot(invocation.ProjectDirectory + string(os.PathSeparator) + ".")
+		if err == nil {
+			err = root.Close()
+		}
+		if err != nil {
+			const fix = "restore directory access or verify --project"
+			return r.renderError(string(command), invocation.Output == OutputJSON, &Error{
+				ExitCode: ExitOperational, Code: "project_access_failed", Cause: err, recovery: invocation.Output != OutputJSON,
+				Message:     fmt.Sprintf("validate project directory in project %q; %s, then retry: %v", invocation.ProjectDirectory, fix, err),
+				TextMessage: fmt.Sprintf("validate project directory: %v\n%s", diagnostic.Escape(err.Error()), fix),
+			})
+		}
 	}
 
 	var notices []Notice
