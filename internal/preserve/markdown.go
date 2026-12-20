@@ -167,6 +167,10 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	candidateOwnership := ownership
 	if action == realize.ActionRemove {
 		candidateOwnership = realize.OwnershipUnmanaged
+		if proof.ManagedOnly {
+			// The planner retains tracked hosts, which must be readable on reinstall.
+			candidate.Write(eol)
+		}
 	}
 	var candidateFile *adapter.CandidateFile
 	if action != realize.ActionRemove || candidate.Len() != 0 {

@@ -120,3 +120,36 @@ func requireSharedAgentsLedger(t *testing.T, project string) {
 		t.Fatalf("ownership ledger = %+v, %v; want shared AGENTS.md only", ledger.Targets, err)
 	}
 }
+
+func TestReinstallTrackedMarkdownAfterProseRemoval(t *testing.T) {
+	t.Parallel()
+	project, _, application := uninstallFixture(t, []string{"codex"}, firstSource)
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initRepository(t, project)
+	path := filepath.Join(project, "AGENTS.md")
+	realizeProject(t, application, project)
+	managed := readFile(t, path)
+	writeFixture(t, path, append([]byte(committedProjectText), managed...), 0o644)
+	requireRealizedAndCurrent(t, application, project)
+	gitFixtureCommand(t, project, "add", "AGENTS.md")
+	writeFixture(t, path, managed, 0o644)
+	requireRealizedAndCurrent(t, application, project)
+	requireLedgerOwnership(t, project, "AGENTS.md", realize.OwnershipShared)
+
+	if _, err := application.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); len(bytes.TrimSpace(got)) != 0 {
+		t.Fatalf("uninstall retained instructions: %q", got)
+	}
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	requireRealizedAndCurrent(t, application, project)
+	if got := readFile(t, path); !bytes.Contains(got, managed) {
+		t.Fatalf("reinstall did not restore the managed block: %q", got)
+	}
+}
