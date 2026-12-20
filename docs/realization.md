@@ -313,8 +313,11 @@ opts into generated Markdown hosts when tracked realization is disabled. ACR
 generates `AGENTS.md` and, when Claude Code is selected, a `CLAUDE.md` that imports
 it. Source mode refuses either generated destination if it is tracked, even
 when `CLAUDE.md` contains only `@AGENTS.md`. It also refuses extra prose in a
-generated host. The worktree exclusion covers the generated hosts even with
-zero packages. See [manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source).
+generated host. ACR adds the generated hosts to `info/exclude` even with zero
+packages. Before staging changes, run `git check-ignore AGENTS.md CLAUDE.md`
+and verify that it lists each generated host. Remove any conflicting `.gitignore`
+negations, such as `!/AGENTS.md`, and recheck. See
+[manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source).
 
 ## Safe removal
 

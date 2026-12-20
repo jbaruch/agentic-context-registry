@@ -20,21 +20,20 @@ If `acr version` differs from this skill's version, run `acr skill setup` (with 
 
 ## Step 1 — Set Up a Project
 
-Run `acr init` to choose the project's agents.
+On macOS, Linux, or WSL, run `acr init` to choose the project's agents.
 
 In a Git worktree, use a nonempty regular `AGENTS.source.md` at the project root
 when you want to commit project instructions and have ACR generate the agent
 hosts. Leave `track_realized` unset. For an existing project, follow the
 [migration steps](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/preservation.md#migrate-project-instructions-to-a-tracked-source).
-Source mode refuses tracked `AGENTS.md` and, when Claude Code is selected,
-tracked `CLAUDE.md`, even a file containing only `@AGENTS.md`. Preserve the
-project prose, untrack the hosts with `git rm --cached`, and remove the reviewed
-working copies before rebuilding.
 
-Run `acr install` to build the hosts, then commit the source, `agents.yaml`,
-and `.agents/.gitignore`. Follow the [lockfile policy](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#committing-the-lockfile)
-for your freshness setting. ACR excludes the generated hosts via
-[Git's local exclude file](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/realization.md#git-behavior).
+Run `acr install` to build the hosts. Before staging, run
+`git check-ignore AGENTS.md CLAUDE.md` and verify that it lists each generated
+host. Remove conflicting [`.gitignore` negations](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/realization.md#git-behavior)
+and recheck. Commit the source,
+`agents.yaml`, and `.agents/.gitignore`. Follow the
+[lockfile policy](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#committing-the-lockfile)
+for your freshness setting.
 
 ## Step 2 — Add a Package
 

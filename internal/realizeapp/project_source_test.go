@@ -204,11 +204,25 @@ func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
 func TestCodexProjectSourceShadowed(t *testing.T) {
 	project, _, app := freshCheckout(t, nil)
 	gitFixtureCommand(t, project, "init", "-q")
-	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0644)
-	writeFixture(t, filepath.Join(project, "AGENTS.override.md"), []byte("@AGENTS.md\n"), 0644)
+	source := filepath.Join(project, "AGENTS.source.md")
+	override := filepath.Join(project, "AGENTS.override.md")
+	const overrideText = "# Codex project instructions\n"
+	writeFixture(t, source, []byte(committedProjectText), 0644)
+	writeFixture(t, override, []byte(overrideText), 0644)
 	before := hashProjectTree(t, project)
 	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "AGENTS.override.md") || !maps.Equal(before, hashProjectTree(t, project)) {
 		t.Fatal(msg)
+	}
+	writeFixture(t, source, []byte(committedProjectText+"\n"+overrideText), 0644)
+	if err := os.Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
+		t.Fatal(msg)
+	}
+	host := string(readFile(t, filepath.Join(project, "AGENTS.md")))
+	if !strings.Contains(host, committedProjectText+"\n"+overrideText) {
+		t.Fatalf("generated host is missing merged project instructions: %q", host)
 	}
 }
 
