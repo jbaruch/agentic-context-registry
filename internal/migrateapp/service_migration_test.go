@@ -752,24 +752,47 @@ func assertFileBytes(t *testing.T, filename string, want []byte) {
 
 func TestFinalizeHookInvocation(t *testing.T) {
 	const script = "skills/release/native-hook.sh"
-	for _, arg := range []string{"session-end", "different"} {
-		t.Run(arg, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, endArg, extraTesslArg, extraACRArg, matcher string
+		omitClaudeEnd                                     bool
+		want                                              string
+	}{
+		{name: "equivalent", endArg: "session-end"},
+		{name: "different argument", endArg: "different", want: "argument"},
+		{name: "two invocations", endArg: "session-end", extraTesslArg: "format", extraACRArg: "format"},
+		{name: "missing on selected agent", endArg: "session-end", omitClaudeEnd: true, want: "ambiguous-artifact"},
+		{name: "restricted matcher", endArg: "session-end", matcher: "compact", want: "unsupported-artifact"},
+		{name: "duplicate registration", endArg: "session-end", extraACRArg: "session-start", want: "registration-count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			project := seedConsumer(t)
 			selectReviewedMigrationPolicy(t, project)
 			base := ".tessl/plugins/example/alpha/"
 			writeFile(t, project, base+script, []byte("#!/bin/sh\necho start\n"), 0755)
-			writeFile(t, project, base+".tessl-plugin/plugin.json", []byte(`{
-  "name":"example/alpha", "version":"1.0.0",
-  "rules":["rules/always-rule.md"], "skills":["skills/review-change"],
-  "hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh","session-start"]}]}]},
-  "nativeHooks":{
-    "claude-code":{
-      "SessionStart":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-start"}]}],
-      "SessionEnd":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-end"}]}]
-    },
-    "cursor":{"sessionEnd":[{"command":"bash \"${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh\" session-end"}]}
-  }
-}`), 0644)
+			command := func(arg string) map[string]any {
+				return map[string]any{"type": "command", "command": "bash", "args": []string{"${TESSL_PLUGIN_DIR}/" + script, arg}}
+			}
+			start := []any{command("session-start")}
+			if tc.extraTesslArg != "" {
+				start = append(start, command(tc.extraTesslArg))
+			}
+			nativeGroup := func(arg string) []any {
+				return []any{map[string]any{"hooks": []any{map[string]any{
+					"type": "command", "command": `bash "${TESSL_PLUGIN_DIR}/` + script + `" ` + arg,
+				}}}}
+			}
+			claude := map[string]any{"SessionStart": nativeGroup("session-start")}
+			if !tc.omitClaudeEnd {
+				claude["SessionEnd"] = nativeGroup("session-end")
+			}
+			writeJSON(t, project, base+".tessl-plugin/plugin.json", map[string]any{
+				"name": "example/alpha", "version": "1.0.0",
+				"rules": []string{"rules/always-rule.md"}, "skills": []string{"skills/review-change"},
+				"hooks": map[string]any{"SessionStart": []any{map[string]any{"matcher": tc.matcher, "hooks": start}}},
+				"nativeHooks": map[string]any{"claude-code": claude, "cursor": map[string]any{
+					"sessionEnd": []any{map[string]any{"command": `bash "${TESSL_PLUGIN_DIR}/skills/release/native-hook.sh" session-end`}},
+				}},
+			})
 			manifest := `schemaVersion: 1
 name: example/alpha
 version: 1.0.0
@@ -788,14 +811,13 @@ artifacts:
       path: ` + script + `
       event: session-start
       args: [session-start]
-    - id: coding-session-end
+    - id: native-hook
       path: ` + script + `
       event: session-end
-      args: [` + arg + `]
+      args: [` + tc.endArg + `]
 `
-			if arg == "different" {
-				// A colliding basename must not hide the changed argument.
-				manifest = strings.Replace(manifest, "id: coding-session-end", "id: native-hook", 1)
+			if tc.extraACRArg != "" {
+				manifest += "    - id: second-start\n      path: " + script + "\n      event: session-start\n      args: [" + tc.extraACRArg + "]\n"
 			}
 			github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40), archive: migrationArchiveWithHook(t, "# Always\n", manifest, script)}
 			app := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
@@ -803,14 +825,31 @@ artifacts:
 				t.Fatal(stderr)
 			}
 			_, stderr, code := runCLI(t, app, reviewedArgs(project, "--finalize")...)
-			if arg == "session-end" {
+			if tc.want == "" {
 				if code != 0 {
 					t.Fatal(stderr)
 				}
 				return
 			}
+			if code != cli.ExitConflict {
+				t.Fatalf("finalize exit %d, want conflict: %s", code, stderr)
+			}
 			report := decodeAcceptanceEnvelope(t, stderr).Result
-			if code != cli.ExitConflict || len(report.EffectiveDiffs) != 2 {
+			switch tc.want {
+			case "registration-count":
+				if len(report.EffectiveDiffs) != 1 || report.EffectiveDiffs[0].Reason != tc.want {
+					t.Fatalf("differences: %+v", report.EffectiveDiffs)
+				}
+				return
+			case "ambiguous-artifact", "unsupported-artifact":
+				for _, blocker := range report.Blockers {
+					if blocker.Code == tc.want && blocker.Kind == "hook" {
+						return
+					}
+				}
+				t.Fatalf("blockers: %+v", report.Blockers)
+			}
+			if len(report.EffectiveDiffs) != 2 {
 				t.Fatalf("different invocation: %+v", report.EffectiveDiffs)
 			}
 			for _, diff := range report.EffectiveDiffs {

@@ -82,9 +82,6 @@ var nativeConfigFiles = []string{
 }
 
 func classifyProject(snapshot adapter.Snapshot, installs []PackageInstall, extras []string, report *Report) error {
-	if err := classifyAgents(snapshot, report); err != nil {
-		return err
-	}
 	if err := classifyInstructionFiles(snapshot, installs, report); err != nil {
 		return err
 	}

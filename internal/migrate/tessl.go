@@ -54,6 +54,7 @@ type DeclaredPath struct {
 type DeclaredHook struct {
 	ID          string
 	NativeEvent string
+	Matcher     string
 	Agent       string
 	Command     string
 	Args        []string
@@ -529,6 +530,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 				hooks = append(hooks, DeclaredHook{
 					ID:          hookID(command),
 					NativeEvent: event,
+					Matcher:     group.Matcher,
 					Command:     command.Command,
 					Args:        append([]string(nil), command.Args...),
 				})
@@ -552,6 +554,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 					hooks = append(hooks, DeclaredHook{
 						ID:          hookID(command),
 						NativeEvent: event,
+						Matcher:     group.Matcher,
 						Agent:       agent,
 						Command:     command.Command,
 						Args:        append([]string(nil), command.Args...),

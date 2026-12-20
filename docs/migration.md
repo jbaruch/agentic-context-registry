@@ -251,9 +251,9 @@ The same `.mdc` is a drift detector: strip exactly one frontmatter document plus
 
 Skills are directory artifacts. The digest is `sha256` over the sorted `(relative POSIX path, exec bit, content hash)` triples of the plugin-tree files. Sibling scripts stay inside the skill directory. Tessl has no standalone script class, so `artifacts.scripts` from this inventory is empty.
 
-Hooks come from `plugin.json` `hooks` and `nativeHooks`, never from native dispatcher entries. Command parsing is a closed two-form grammar: `{command, args[]}` whose `args[0]` is `${TESSL_PLUGIN_DIR}/<relpath>`, or `bash "${TESSL_PLUGIN_DIR}/<relpath>"` optionally followed by whitespace-separated literal arguments (for example, `session-end`). Native event spellings map through the [adapter vocabulary](adapters.md). Entries identical across agents collapse to one logical hook. Migration identifies each invocation by its package-relative script path, normalized event, and argument list, regardless of its ACR manifest ID.
+Hooks come from `plugin.json` `hooks` and `nativeHooks`, never from native dispatcher entries. Command parsing is a closed two-form grammar: `{command, args[]}` whose `args[0]` is `${TESSL_PLUGIN_DIR}/<relpath>`, or `bash "${TESSL_PLUGIN_DIR}/<relpath>"` optionally followed by whitespace-separated literal arguments (for example, `session-end`). Native event spellings map through the [adapter vocabulary](adapters.md). A consensus declaration covers every selected agent. A native invocation must be declared for each selected agent to finalize. Matching declarations collapse to one logical hook. Migration identifies each invocation by its package-relative script path, normalized event, and argument list, regardless of its ACR manifest ID.
 
-The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename. The v2 package OS allowlist does not change a hook's effective identity. Hooks with the same script path, event, arguments, and content compare the same across both manifest versions.
+The comparable object for #2 and #8 is the sorted list of `(package, kind, id, activation, event, digest)`. It contains no native filename. The v2 package OS allowlist does not change a hook's effective identity. Hooks with the same script path, event, arguments, and content compare the same across both manifest versions. Multiple ACR IDs registering one Tessl invocation produce a `registration-count` difference.
 
 ## Classification
 
@@ -263,7 +263,7 @@ Package `packageMapping` is `github-mapped` only when the plugin manifest states
 | --- | --- | --- | --- |
 | rule | declared, readable, activation parses | manifests disagree on path; `.mdc` drift; `applyTo:` with no parsable glob half; RULES.md names a missing file | — |
 | skill | declared, `SKILL.md` present, tree readable | two packages claim one `tessl__<id>`; native copy diverges from the plugin tree; declared with `SKILL.md` absent (`missing-skill`) | tree escapes the project root. A skill that is both unsupported and duplicated stays unsupported. |
-| hook | command matches the grammar, event in v1 | per-agent entries differ in command body, not just spelling | event outside v1; command outside the grammar |
+| hook | command matches the grammar, event in v1 | a selected agent lacks the invocation | event outside v1; command outside the grammar; nonempty group matcher |
 
 A declared `SKILL.md` that exists but cannot be read fails the inventory. `missing-skill` is the absent-file case. A declared rule or skill path that is not a package-relative POSIX path, and a native JSON or TOML config that cannot be decoded, also fail the inventory.
 

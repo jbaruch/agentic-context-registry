@@ -299,8 +299,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 	for _, agent := range sortedVendorKeys(native) {
 		plugin.NativeHooks[agent] = make(map[string][]HookGroup, len(native[agent]))
 		for _, nativeEvent := range sortedVendorKeys(native[agent]) {
-			eventName, ok := canonicalVendorHookEvent(nativeEvent)
-			if !ok {
+			if _, ok := vendorHookEvent(nativeEvent); !ok {
 				return unsupportedHookEventError(nativeEvent)
 			}
 			groups := make([]HookGroup, 0, len(native[agent][nativeEvent]))
@@ -315,7 +314,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 				}
 				groups = append(groups, HookGroup{Hooks: commands})
 			}
-			plugin.NativeHooks[agent][eventName] = append(plugin.NativeHooks[agent][eventName], groups...)
+			plugin.NativeHooks[agent][nativeEvent] = groups
 		}
 	}
 	hooks, err := mapPluginHooks(plugin)
@@ -332,29 +331,6 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 		value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: vendorArtifactID(hook.Path), Path: hook.Path, Event: hook.Event, Args: hook.Args})
 	}
 	return nil
-}
-
-func canonicalVendorHookEvent(value string) (string, bool) {
-	event, ok := vendorHookEvent(value)
-	if !ok {
-		return "", false
-	}
-	switch event {
-	case manifest.HookSessionStart:
-		return "SessionStart", true
-	case manifest.HookSessionEnd:
-		return "SessionEnd", true
-	case manifest.HookUserPromptSubmit:
-		return "UserPromptSubmit", true
-	case manifest.HookPreToolUse:
-		return "PreToolUse", true
-	case manifest.HookPostToolUse:
-		return "PostToolUse", true
-	case manifest.HookStop:
-		return "Stop", true
-	default:
-		return "", false
-	}
 }
 
 func vendorHookEvent(value string) (manifest.HookEvent, bool) {
