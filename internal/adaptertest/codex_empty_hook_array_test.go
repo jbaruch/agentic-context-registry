@@ -29,6 +29,7 @@ func TestCodexEmptyHookArrayYieldsToManagedGroup(t *testing.T) {
 		config  string
 		refused bool
 	}{
+		"minimal":   {config: "[hooks]\nSessionStart = []\n"},
 		"empty":     {config: "[hooks]\nSessionStart = []\nUserPromptSubmit = []\n\n" + sessionEnd},
 		"non-empty": {config: "[hooks]\nSessionStart = [{ hooks = [] }]\n\n" + sessionEnd, refused: true},
 	}
@@ -80,7 +81,7 @@ func TestCodexEmptyHookArrayYieldsToManagedGroup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"UserPromptSubmit = []\n", sessionEnd, "[[hooks.SessionStart]]"} {
+			for _, want := range []string{strings.Replace(test.config, "SessionStart = []", "", 1), "[[hooks.SessionStart]]", "freshness-session-start/session-start.sh"} {
 				if !strings.Contains(string(realized), want) {
 					t.Fatalf("realized config lacks %q:\n%s", want, realized)
 				}
@@ -103,7 +104,7 @@ func TestCodexEmptyHookArrayYieldsToManagedGroup(t *testing.T) {
 			if err := toml.Unmarshal(removed, &decoded); err != nil {
 				t.Fatalf("uninstalled config is invalid TOML: %v\n%s", err, removed)
 			}
-			if strings.Contains(string(removed), "SessionStart") || !strings.Contains(string(removed), "UserPromptSubmit = []\n") || !strings.Contains(string(removed), sessionEnd) {
+			if strings.TrimSpace(string(removed)) != strings.TrimSpace(strings.Replace(test.config, "SessionStart = []", "", 1)) {
 				t.Fatalf("uninstalled config = %s", removed)
 			}
 		})

@@ -311,6 +311,9 @@ func parseTOMLDocument(path string, content []byte, missing bool) (*tomlDocument
 		return nil, conflict(CodeConfigConflict, path, fmt.Sprintf("invalid TOML: %v", err))
 	}
 	for _, group := range nativeGroups {
+		if seenKeys[tomlPathKey(tomlIdentityKeys(group.location.container))] {
+			return nil, conflict(CodeDuplicateConfigEntry, path, fmt.Sprintf("TOML key %q also defines a hook group", strings.Join(group.location.container, ".")))
+		}
 		document.entries = append(document.entries, group.location)
 	}
 	return document, nil
@@ -682,8 +685,10 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 				if location.managed || location.key != entry.Container[1] || !sameContainer(location.container, entry.Container[:1]) {
 					continue
 				}
-				if field.array == nil || len(field.array.members) != 0 {
-					return nil, nil, conflict(CodeConfigConflict, document.path, fmt.Sprintf("TOML key %q already holds a value that cannot coexist with a managed hook group", strings.Join(entry.Container, ".")))
+				if field.array == nil || len(bytes.TrimSpace(document.content[field.array.openStart+1:field.array.closeStart])) != 0 {
+					key := strings.Join(entry.Container, ".")
+					err := conflict(CodeConfigConflict, document.path, fmt.Sprintf("TOML key %q already holds a value that cannot coexist with a managed hook group", key))
+					return nil, nil, diagnostic.WithAdvice(err, fmt.Sprintf("convert the existing handlers to [[%s]] array-of-tables form, preserve any comments, and retry", key))
 				}
 				if !removedFields[field] {
 					removedFields[field] = true
@@ -718,6 +723,9 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 	}
 	var located []tomlUnmanagedFragment
 	located = append(located, document.comments...)
+	if section := document.sections[tomlPathKey([]string{"hooks"})]; section != nil {
+		located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
+	}
 	for _, field := range document.fields {
 		if field.location.managed {
 			continue
