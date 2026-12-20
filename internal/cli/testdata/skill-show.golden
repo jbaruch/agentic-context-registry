@@ -20,6 +20,8 @@ If `acr version` differs from this skill's version, run `acr skill setup` (with 
 
 ## Step 1 — Set Up a Project
 
+On native Windows, report that this setup flow is unavailable. Finish here.
+
 On macOS, Linux, or WSL, run `acr init` to choose the project's agents.
 
 In a Git worktree, use a nonempty regular `AGENTS.source.md` at the project root
