@@ -174,7 +174,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 				continue
 			}
 			if previous.Ownership == OwnershipShared {
-				planner.planSharedRemoval(&plan, previous, intent, snapshot)
+				planner.planSharedRemoval(&plan, previous, intent, snapshot, gitState.tracked[targetPath])
 			} else {
 				planner.planRemoval(&plan, previous, intent, snapshot, gitState.tracked[targetPath], unmodified)
 			}
@@ -300,8 +300,8 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		return
 	}
 	if !snapshot.exists {
-		if next.Ownership == OwnershipShared {
-			plan.addConflict(intent.Path, ownershipBefore(owned, previous), "a missing target has no unmanaged content and must be generated-only")
+		if next.Ownership == OwnershipShared || intent.ObservedHash != "" {
+			plan.addConflict(intent.Path, ownershipBefore(owned, previous), "target is missing; review the deletion before retrying realization")
 			if owned {
 				plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			}
@@ -336,12 +336,7 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
 		}
-		if next.Ownership == OwnershipGenerated && hasNonEmptyFragment(intent.PreservedContent) {
-			plan.addConflict(intent.Path, previous.Ownership, "shared target still has unmanaged content; preserve it in the merge")
-			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
-			return
-		}
-		if next.Ownership == OwnershipShared && hasUnpreservedContent(snapshot, intent) {
+		if next.Ownership != OwnershipShared || !validSharedFragments(snapshot, intent) {
 			plan.addConflict(intent.Path, previous.Ownership, "shared merge lacks a valid preservation proof for the observed unmanaged content")
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
@@ -366,9 +361,6 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 	case previous.Ownership == OwnershipGenerated && next.Ownership == OwnershipShared:
 		operationKind = OperationPromote
 		reason = "promote generated-only output after unmanaged content was detected"
-	case previous.Ownership == OwnershipShared && next.Ownership == OwnershipGenerated:
-		operationKind = OperationDemote
-		reason = "demote shared output after unmanaged content was removed"
 	case previous.Ownership == OwnershipShared:
 		operationKind = OperationMerge
 		reason = "merge managed entries while preserving unmanaged content"
@@ -469,7 +461,7 @@ func modifiedRemovalReason(previous Target, snapshot fileSnapshot) string {
 	return fmt.Sprintf("refusing to remove modified managed output: %s no longer matches its recorded %s %s; review it, then restore the recorded content or delete the file yourself and retry", previous.Path, label, recorded)
 }
 
-func (planner *Planner) planSharedRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot) {
+func (planner *Planner) planSharedRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked bool) {
 	conflict := func(reason string) {
 		plan.addConflict(previous.Path, previous.Ownership, reason)
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
@@ -495,8 +487,16 @@ func (planner *Planner) planSharedRemoval(plan *Plan, previous Target, intent In
 		conflict("final shared-target removal cannot change unmanaged file permissions")
 		return
 	}
-	if !intent.ManagedIntact || intent.ObservedHash != snapshot.hash || !preserves(intent.Content, intent.PreservedContent) || !preserves(snapshot.content, intent.PreservedContent) || (len(intent.Content) != 0 && !hasNonEmptyFragment(intent.PreservedContent)) {
+	if !intent.ManagedIntact || intent.ObservedHash != snapshot.hash || !preserves(intent.Content, intent.PreservedContent) || !validSharedFragments(snapshot, intent) {
 		conflict("shared target removal must be bound to the exact observed file, intact managed entries, and preserved unmanaged content")
+		return
+	}
+	if intent.ManagedOnly && !tracked && len(bytes.TrimSpace(intent.Content)) == 0 {
+		plan.Operations = append(plan.Operations, Operation{
+			Kind: OperationRemove, Path: previous.Path, OwnershipBefore: previous.Ownership,
+			OwnershipAfter: OwnershipUnmanaged, BeforeHash: snapshot.hash, Reason: "remove empty untracked shared target",
+			remove: true, beforeExists: true, beforeMode: mode,
+		})
 		return
 	}
 	plan.Operations = append(plan.Operations, Operation{
@@ -622,6 +622,15 @@ func preserves(rendered []byte, fragments [][]byte) bool {
 		}
 	}
 	return true
+}
+
+// Only the compiler can distinguish an intact managed-only shared file
+// from a missing preservation proof. Adoption and promotion need fragments.
+func validSharedFragments(snapshot fileSnapshot, intent Intent) bool {
+	if intent.ManagedOnly {
+		return len(intent.PreservedContent) == 0
+	}
+	return !hasUnpreservedContent(snapshot, intent)
 }
 
 // hasUnpreservedContent closes the gaps where preserves is vacuously true for

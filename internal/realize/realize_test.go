@@ -495,7 +495,7 @@ func TestPlannerProtectsUnmanagedAndModifiedOutput(t *testing.T) {
 	})
 }
 
-func TestPlannerPromotesAndValidatesSharedDemotion(t *testing.T) {
+func TestPlannerPromotesAndKeepsSharedOwnership(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -533,10 +533,17 @@ func TestPlannerPromotesAndValidatesSharedDemotion(t *testing.T) {
 	demotion := testIntent("AGENTS.md", content, OwnershipGenerated)
 	demotion.ObservedHash = promoted.Targets[0].OutputHash
 	demotion.ManagedIntact = true
-	demotion.PreservedContent = intent.PreservedContent
+	demotion.ManagedOnly = true
 	plan, err = engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
 	if err == nil || !plan.HasConflicts() {
-		t.Fatalf("demotion with preserved content = %#v, %v; want conflict", plan, err)
+		t.Errorf("demotion without preserved content = %#v, %v; want conflict", plan, err)
+	}
+	if err := os.Remove(filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = engine.Run(root, promoted, []Intent{demotion}, ModeDryRun, nil)
+	if err == nil || !plan.HasConflicts() {
+		t.Fatalf("deleted after observation = %#v, %v; want conflict", plan, err)
 	}
 }
 
@@ -549,7 +556,7 @@ func TestSharedRemovalRequiresRenderedMerge(t *testing.T) {
 	target := testTarget("config.txt", content, OwnershipShared)
 	target.Entries = []Entry{testEntry("github:owner/a", "a", "managed-a\n"), testEntry("github:owner/b", "b", "managed-b\n")}
 	current := testLedger(target)
-	planner := newPlanner(fakeGitInspector{})
+	planner := newPlanner(fakeGitInspector{state: gitContext{enabled: true, tracked: map[string]bool{target.Path: true}}})
 
 	blocked, err := planner.Plan(root, current, nil)
 	if err != nil {
@@ -584,6 +591,7 @@ func TestSharedRemovalRequiresRenderedMerge(t *testing.T) {
 	vacuous.PreservedContent = nil
 	empty := remove
 	empty.Content, empty.PreservedContent = nil, nil
+	empty.ManagedOnly = true
 	const managedOnly = "managed-a\nmanaged-b\n"
 	empty.ObservedHash = contentHash([]byte(managedOnly))
 	for _, fixture := range []struct {

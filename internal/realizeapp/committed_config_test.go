@@ -3,6 +3,7 @@ package realizeapp
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -156,7 +157,7 @@ func TestFreshCheckoutRealizesCommittedSharedConfig(t *testing.T) {
 
 func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"realize", "uninstall", "partial removal", "empty TOML table", "managed edit", "managed removal"} {
+	for _, action := range []string{"realize", "uninstall", "tracked uninstall", "partial removal", "empty TOML table", "managed edit", "managed removal"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			project, state, application := hookCheckout(t)
@@ -185,6 +186,10 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 				}
 			}
 			requireRealizedAndCurrent(t, application, project)
+			if action == "tracked uninstall" {
+				initRepository(t, project)
+				gitFixtureCommand(t, project, "add", ".claude/settings.json", ".codex/config.toml")
+			}
 			for _, config := range configs {
 				requireLedgerOwnership(t, project, config.name, realize.OwnershipShared)
 				observed := config.managed
@@ -204,10 +209,9 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 
 			switch action {
 			case "realize", "partial removal", "empty TOML table":
-				wantOwnership := realize.OwnershipGenerated
 				if action == "realize" {
 					if _, stderr, code := runCLI(t, application, "check", "--project", project); code != cli.ExitChanges {
-						t.Fatalf("check before demotion exit = %d, stderr = %q; want pending changes", code, stderr)
+						t.Fatalf("check before merge exit = %d, stderr = %q; want pending changes", code, stderr)
 					}
 					stdout, stderr, code := runCLI(t, application, "realize", "--dry-run", "--json", "--project", project)
 					if code != cli.ExitSuccess {
@@ -219,23 +223,21 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 					if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
 						t.Fatal(err)
 					}
-					demoted := make(map[string]bool)
+					merged := make(map[string]bool)
 					for _, operation := range payload.Result.Plan.Operations {
-						if operation.Kind == realize.OperationDemote {
-							demoted[operation.Path] = true
+						if operation.Kind == realize.OperationMerge {
+							merged[operation.Path] = true
 						}
 					}
 					for _, config := range configs {
-						if !demoted[config.name] {
-							t.Fatalf("dry-run omitted demotion of %s: %s", config.name, stdout)
+						if !merged[config.name] {
+							t.Fatalf("dry-run omitted merge of %s: %s", config.name, stdout)
 						}
 					}
-				} else {
-					wantOwnership = realize.OwnershipShared
 				}
 				requireRealizedAndCurrent(t, application, project)
 				for _, config := range configs {
-					requireLedgerOwnership(t, project, config.name, wantOwnership)
+					requireLedgerOwnership(t, project, config.name, realize.OwnershipShared)
 					want := config.managed
 					if action != "realize" {
 						want = config.partial
@@ -244,7 +246,10 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 						t.Fatalf("%s = %q, want %q", config.name, got, want)
 					}
 				}
-			case "uninstall":
+			case "uninstall", "tracked uninstall":
+				if action == "tracked uninstall" {
+					requireRealizedAndCurrent(t, application, project)
+				}
 				stdout, stderr, code := runCLI(t, application, "uninstall", state.Project.Dependencies[0].Source, "--project", project)
 				if code != cli.ExitSuccess {
 					t.Fatalf("uninstall exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
@@ -254,10 +259,25 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 					if _, owned := remaining[config.name]; owned {
 						t.Fatalf("uninstall retained ledger ownership of %s", config.name)
 					}
+					if action == "uninstall" && config.name == ".codex/config.toml" {
+						if _, err := os.Stat(filepath.Join(project, config.name)); !os.IsNotExist(err) {
+							t.Errorf("untracked Codex config still present after uninstall: %v", err)
+						}
+						continue
+					}
 					got := readFile(t, filepath.Join(project, config.name))
 					if bytes.Contains(got, []byte("/start.sh")) ||
 						(config.name == ".claude/settings.json" && !json.Valid(got)) {
-						t.Fatalf("uninstall left %s = %q", config.name, got)
+						t.Errorf("uninstall left %s = %q", config.name, got)
+					}
+				}
+				if err := dependency.WriteState(project, state); err != nil {
+					t.Fatal(err)
+				}
+				requireRealizedAndCurrent(t, application, project)
+				for _, config := range configs {
+					if !bytes.Contains(readFile(t, filepath.Join(project, config.name)), []byte("/start.sh")) {
+						t.Errorf("reinstall did not restore hook in %s", config.name)
 					}
 				}
 			case "managed edit", "managed removal":
@@ -273,5 +293,39 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPartialUninstallAfterUnmanagedRemoval(t *testing.T) {
+	t.Parallel()
+	project, _, application := uninstallFixtureWithHooks(t, []string{"claude-code", "codex"}, firstSource, secondSource)
+	realizeProject(t, application, project)
+	managed := make(map[string][]byte)
+	for _, name := range []string{".claude/settings.json", ".codex/config.toml"} {
+		path := filepath.Join(project, name)
+		managed[name] = readFile(t, path)
+		foreign := append([]byte("drop = true\n"), managed[name]...)
+		if name == ".claude/settings.json" {
+			foreign = append([]byte(`{"drop":true,`), managed[name][1:]...)
+		}
+		writeFixture(t, path, foreign, 0o644)
+	}
+	requireRealizedAndCurrent(t, application, project)
+	for name, content := range managed {
+		requireLedgerOwnership(t, project, name, realize.OwnershipShared)
+		writeFixture(t, filepath.Join(project, name), content, 0o644)
+	}
+	if _, err := application.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
+		t.Fatal(err)
+	}
+	for name := range managed {
+		requireLedgerOwnership(t, project, name, realize.OwnershipShared)
+		got := readFile(t, filepath.Join(project, name))
+		if bytes.Contains(got, []byte("acr__example__first__session")) || !bytes.Contains(got, []byte("acr__example__second__session")) {
+			t.Fatalf("%s did not retain just the second hook: %s", name, got)
+		}
+	}
+	if _, stderr, code := runCLI(t, application, "check", "--project", project); code != cli.ExitSuccess {
+		t.Fatalf("check after partial uninstall exit = %d, stderr = %q", code, stderr)
 	}
 }

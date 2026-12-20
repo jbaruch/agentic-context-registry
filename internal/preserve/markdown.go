@@ -147,7 +147,10 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 	if err := verifyPreservedOrder(candidate.Bytes(), fragments); err != nil {
 		return adapter.SharedCompilation{}, conflict(CodeOwnershipConflict, target.Path, err.Error())
 	}
-	proof := adapter.PreservationProof{ManagedIntact: true, PreservedContent: cloneFragments(fragments)}
+	proof := adapter.PreservationProof{
+		ManagedIntact: true, PreservedContent: cloneFragments(fragments),
+		ManagedOnly: ownership == realize.OwnershipShared && len(fragments) == 0,
+	}
 	mode := uint32(0o644)
 	if target.Observed != nil {
 		proof.ObservedHash = target.Observed.Hash
@@ -232,12 +235,6 @@ func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, 
 
 // MarkdownRetainsUnmanagedContent reports whether content carries any byte
 // outside the ACR-managed blocks named by managedHashes.
-//
-// Finalization asks this after removing a Tessl-managed span. A host is shared
-// because it held content ACR does not own; once the splice takes the last of
-// it, the host is wholly ACR-owned and a ledger left at shared ownership makes
-// every later realization refuse the merge for want of unmanaged content to
-// preserve.
 //
 // A block that carries ACR's markers but no ledger hash is not ACR's, so it
 // counts as unmanaged content and keeps the host shared. The emptiness test is

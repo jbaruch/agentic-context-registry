@@ -702,18 +702,14 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 		return nil
 	}
 	var located []tomlUnmanagedFragment
-	managedSections := make(map[string]bool)
 	located = append(located, document.comments...)
 	for _, field := range document.fields {
 		if field.location.managed {
-			markTOMLSectionAncestors(managedSections, field.location.container)
 			continue
 		}
 		if field.array != nil && (!wasShared || len(field.array.members) != 0) {
 			for _, member := range field.array.members {
-				if member.location.managed {
-					markTOMLSectionAncestors(managedSections, field.location.container)
-				} else {
+				if !member.location.managed {
 					located = append(located, tomlUnmanagedFragment{offset: member.location.valueStart, raw: append([]byte(nil), member.location.raw...)})
 				}
 			}
@@ -726,10 +722,12 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 			located = append(located, tomlUnmanagedFragment{offset: group.start, raw: append([]byte(nil), group.location.raw...)})
 		}
 	}
-	// Table headers outside managed containers can represent empty user tables.
-	for key, section := range document.sections {
-		if wasShared && section.headerStart >= 0 && !managedSections[key] {
-			located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
+	// Shared table headers survive field edits, including empty user tables.
+	if wasShared {
+		for _, section := range document.sections {
+			if section.headerStart >= 0 {
+				located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
+			}
 		}
 	}
 	sort.SliceStable(located, func(left, right int) bool { return located[left].offset < located[right].offset })
@@ -738,12 +736,6 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 		fragments[index] = fragment.raw
 	}
 	return fragments
-}
-
-func markTOMLSectionAncestors(sections map[string]bool, container []string) {
-	for i := 1; i <= len(container); i++ {
-		sections[tomlPathKey(container[:i])] = true
-	}
 }
 
 func (document *tomlDocument) indexTOMLArray(parser *unstable.Parser, container []string, start, end int, node *unstable.Node) (*tomlArray, error) {

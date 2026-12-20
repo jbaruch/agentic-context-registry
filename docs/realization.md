@@ -37,9 +37,9 @@ journal without recovering it.
 
 ## Adapter boundary
 
-`internal/adapter` (issue #10) is the versioned boundary adapters render through; it defines the `Adapter` interface, the data-only `Output` kinds, and `compileOutputs`, the sole trusted bridge that turns adapter output into the `Intent` values this document describes. Adapters never construct `Intent` directly and never set its merge-binding fields (`ObservedHash`, `ManagedIntact`, `PreservedContent`) themselves; `compileOutputs` derives them from a registered `SharedCompiler`'s proof, and both kinds needing one fail closed without it. See [`docs/adapters.md`](adapters.md) for the full contract, the capability preflight (`unsupported_adapter_capability`), and the golden-fixture harness.
+`internal/adapter` (issue #10) is the versioned boundary adapters render through; it defines the `Adapter` interface, the data-only `Output` kinds, and `compileOutputs`, the sole trusted bridge that turns adapter output into the `Intent` values this document describes. Adapters never construct `Intent` directly and never set its merge-binding fields (`ObservedHash`, `ManagedIntact`, `ManagedOnly`, `PreservedContent`) themselves; `compileOutputs` derives them from a registered `SharedCompiler`'s proof, and both kinds needing one fail closed without it. See [`docs/adapters.md`](adapters.md) for the full contract, the capability preflight (`unsupported_adapter_capability`), and the golden-fixture harness.
 
-The planner's own `preserves()` check is vacuously true for an empty `PreservedContent`; independently of the adapter boundary, a shared `ensure`/`promote` whose observed file is non-empty conflicts unless it carries at least one non-empty preserved fragment and every non-empty fragment occurs byte-for-byte in the hash-bound observed file.
+The planner verifies the observed hash, the integrity of managed entries and the presence of each preserved fragment in both the observed and rendered bytes. Merging into an unowned file or promoting a generated file requires a nonempty fragment. For an already shared target, the compiler can instead certify `ManagedOnly` when the file contains only verified managed entries and structural syntax. Missing proof still conflicts.
 
 ## Ownership states
 
@@ -47,7 +47,7 @@ The planner's own `preserves()` check is vacuously true for an empty `PreservedC
 - `shared`: ACR owns only the ledger entries; unmanaged content remains authoritative project source and is never locally excluded.
 - `unmanaged`: ACR has no deletion or overwrite authority. Unmanaged targets are not written to the ledger.
 
-Generated-only output that gains unmanaged content must move through an explicit `promote` plan. The adapter binds its merge to the exact observed file hash, confirms that managed content is intact, and supplies unmanaged byte fragments that the rendered result must preserve. When all unmanaged content disappears, a hash-bound plan demotes shared output to generated-only if its managed entries are intact.
+Generated-only output that gains unmanaged content moves through a `promote` plan. A shared target stays shared during realization, even after the last unmanaged entry disappears. ACR reports a `merge` to update the ledger and keeps the file visible to Git. If the observed file disappears before planning, the merge conflicts.
 
 `acr realize` recreates a missing generated-only Markdown file such as `AGENTS.md` from the current package contributions. If the file exists, ACR still verifies the ledger-owned markers and their content.
 
@@ -76,7 +76,6 @@ Plans use the following stable operation names:
 | `merge` | Change only adapter-rendered ownership inside a shared target |
 | `preserve` | Explicitly retain an unchanged target |
 | `promote` | Move generated-only output to shared ownership |
-| `demote` | Move shared output with intact managed entries and no unmanaged content to generated-only ownership |
 | `conflict` | Refuse a write or removal because authority or preconditions are insufficient |
 | `remove` | Delete proven wholly owned output, or remove final managed entries while retaining a shared file |
 
@@ -316,7 +315,7 @@ hosts even with zero packages. See [manual migration](preservation.md#migrate-pr
 
 An omitted or explicitly removed generated-only target is deleted only when its current hash and mode match the ledger and Git does not track it. Explicit uninstall or retirement of an output surface retains tracked generated-only bytes and releases ledger ownership. The same ownership release applies to unchanged tracked standalone scripts dropped by a still-installed package; modified dropped scripts remain conflicts. When a still-desired dependency drops any other generated-only whole file on an enabled surface, including Cursor rules and native or shared skills, realization instead refuses a tracked file before any ledger write, naming the path and recorded `managedHash` with guidance to review the file, remove it from Git and the working tree, and retry. This preserves ownership evidence until the file is removed. An already-missing indexed file does not block realization. Changed generated output normally conflicts; a compiler-rendered removal may retain newly added unmanaged bytes when it is bound to the exact observed hash, confirms intact managed regions, and provides a nonempty preservation proof. The same transaction removes its local Git exclusion.
 
-A shared target can be changed only through a compiler-rendered intent bound to the exact observed hash with intact recorded entries and preserved unmanaged content. Removing its final managed entry writes back the unmanaged content and drops the target from the ledger. Omitting a shared target never authorizes whole-file deletion.
+Removing the last managed entry from a shared target drops its ledger record. The compiler removes the recorded entries even from tracked files. ACR preserves user content and JSON object structure. If only managed content was present and removal leaves an empty or whitespace-only result, ACR deletes the untracked file. It retains a tracked path and leaves a line ending in an otherwise empty TOML file so the next realization can merge into it. Omitting a shared target always conflicts.
 
 Native skill-tree validation tolerates a real directory named exactly `__pycache__` when its direct children are all regular files with a case-sensitive `.pyc` suffix, including an empty cache. Empty directory scaffolding and historical managed files retain their existing validation behavior; other unexpected files, symlinks, and special entries remain refused.
 

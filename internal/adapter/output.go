@@ -111,33 +111,21 @@ type GeneratedFile struct {
 	Content []byte
 }
 
-// TargetOptions carries coordinator/user-facing, per-target options for
-// shared compilation: Force, per the SharedCompiler contract (it
-// cannot weaken ownership or preservation checks); and ConfigFormat, the
-// trusted structured-config encoding for a target compileOutputs must
-// revisit with no current adapter output at all (Desired empty). A target's
-// on-disk file extension is not trustworthy evidence of its format — a
-// caller that already compiled the target once knows the real format and
-// must supply it here for a later run that revisits it with nothing left
-// contributing; compileOutputs fails closed rather than guessing from the
-// path. Callers pass TargetOptions into Coordinator.Realize/compileOutputs
-// keyed by native target path; it is never derived from adapter output.
+// TargetOptions supplies the trusted config format for a target with no
+// current adapter output. The ledger does not record the encoding.
 type TargetOptions struct {
-	Force        bool
 	ConfigFormat ConfigFormat
 }
 
 // SharedTarget is the trusted state of one native target compileOutputs asks
 // a SharedCompiler to reconcile. Observed and Previous are nil when the
-// native file or the ledger target is absent, respectively. compileOutputs sets
-// Force from the coordinator's TargetOptions.
+// native file or the ledger target is absent, respectively.
 type SharedTarget struct {
 	Path     string
 	Observed *ObservedFile
 	Previous *realize.Target
 	// Retained keeps these previous contributions verbatim during removal.
 	Retained []realize.Entry
-	Force    bool
 }
 
 // MarkdownCompileRequest is the input to SharedCompiler.CompileMarkdown.
@@ -182,11 +170,13 @@ type ManagedResult struct {
 
 // PreservationProof is a SharedCompiler's evidence that a merge or removal
 // is safe. compileOutputs copies it verbatim onto realize.Intent's
-// ObservedHash, ManagedIntact, and PreservedContent; adapters never see this
+// ObservedHash, ManagedIntact, ManagedOnly, and PreservedContent; adapters never see this
 // type and cannot set those authority fields themselves.
 type PreservationProof struct {
-	ObservedHash     string
-	ManagedIntact    bool
+	ObservedHash  string
+	ManagedIntact bool
+	// ManagedOnly certifies a shared input contains only verified entries and structural syntax.
+	ManagedOnly      bool
 	PreservedContent [][]byte
 }
 
@@ -219,7 +209,7 @@ type SharedCompilation struct {
 // is registered. The compiler receives trusted snapshot/ledger state, not
 // adapter assertions, and alone computes every PreservationProof field;
 // adapters cannot supply a candidate document, hashes, intactness,
-// preservation fragments, demotion, or force.
+// or preservation fragments.
 type SharedCompiler interface {
 	CompileMarkdown(ctx context.Context, request MarkdownCompileRequest) (SharedCompilation, error)
 	CompileConfig(ctx context.Context, request ConfigCompileRequest) (SharedCompilation, error)

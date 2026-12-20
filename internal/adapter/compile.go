@@ -55,7 +55,7 @@ type taggedOutput struct {
 // values to realize.Intent. It groups every adapter's outputs by native
 // target, rejects malformed tagged unions and duplicate managed identifiers,
 // and derives every realize.Intent merge-binding field (ObservedHash,
-// ManagedIntact, PreservedContent) from the project snapshot, the previous
+// ManagedIntact, ManagedOnly, PreservedContent) from the project snapshot, the previous
 // ledger, and a registered SharedCompiler's proof — never from adapter
 // payload data. Markdown and config-merge outputs fail closed when no
 // SharedCompiler is registered.
@@ -148,7 +148,7 @@ func compileOutputsAndNotices(ctx context.Context, project Snapshot, previous re
 		case OutputGeneratedFile:
 			intent, err = compileGeneratedFile(project, previous, target, group)
 		case OutputMarkdownInclude:
-			intent, notices, err = compileMarkdown(ctx, project, compiler, target, group, previousTargetPtr, options[target])
+			intent, notices, err = compileMarkdown(ctx, project, compiler, target, group, previousTargetPtr)
 		case OutputConfigMerge:
 			intent, notices, err = compileConfig(ctx, project, compiler, target, group, previousTargetPtr, options[target])
 		default:
@@ -175,7 +175,7 @@ func CompilePackageRemoval(ctx context.Context, project Snapshot, compiler Share
 	if err != nil {
 		return nil, nil, err
 	}
-	target, err := buildSharedTarget(project, previous.Path, &previous, options)
+	target, err := buildSharedTarget(project, previous.Path, &previous)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -197,8 +197,7 @@ func CompilePackageRemoval(ctx context.Context, project Snapshot, compiler Share
 // resolveTargetOptions extracts the caller's single optional per-target
 // options map from a variadic argument. Passing more than one map is a
 // caller error: silently keeping the first and dropping the rest would hide
-// overrides (Force, ConfigFormat) the caller intended to
-// apply, so this rejects the call outright instead.
+// config formats the caller intended to apply, so this rejects the call outright instead.
 func resolveTargetOptions(variadic []map[string]TargetOptions) (map[string]TargetOptions, error) {
 	switch len(variadic) {
 	case 0:
@@ -345,7 +344,7 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 	}, nil
 }
 
-func compileMarkdown(ctx context.Context, project Snapshot, compiler SharedCompiler, target string, group []taggedOutput, previousTarget *realize.Target, options TargetOptions) (realize.Intent, []Notice, error) {
+func compileMarkdown(ctx context.Context, project Snapshot, compiler SharedCompiler, target string, group []taggedOutput, previousTarget *realize.Target) (realize.Intent, []Notice, error) {
 	if compiler == nil {
 		return realize.Intent{}, nil, fmt.Errorf("target %q needs a markdown-include SharedCompiler but none is registered", target)
 	}
@@ -365,7 +364,7 @@ func compileMarkdown(ctx context.Context, project Snapshot, compiler SharedCompi
 	}
 	sort.Slice(desired, func(left, right int) bool { return desired[left].BlockID < desired[right].BlockID })
 
-	sharedTarget, err := buildSharedTarget(project, target, previousTarget, options)
+	sharedTarget, err := buildSharedTarget(project, target, previousTarget)
 	if err != nil {
 		return realize.Intent{}, nil, err
 	}
@@ -425,7 +424,7 @@ func compileConfig(ctx context.Context, project Snapshot, compiler SharedCompile
 			CanonicalEntryKey(desired[right].Container, desired[right].Kind, desired[right].Key)
 	})
 
-	sharedTarget, err := buildSharedTarget(project, target, previousTarget, options)
+	sharedTarget, err := buildSharedTarget(project, target, previousTarget)
 	if err != nil {
 		return realize.Intent{}, nil, err
 	}
@@ -442,16 +441,12 @@ func compileConfig(ctx context.Context, project Snapshot, compiler SharedCompile
 
 // buildSharedTarget reads the observed native file, if any, and assembles
 // the trusted SharedTarget compileOutputs hands to a SharedCompiler.
-// Force comes only from the caller's own TargetOptions
-// (see compileOutputs's targetOptions parameter and
-// Coordinator.Realize's), keyed by this target's path — never from adapter
-// data, which has no field to carry them in the first place.
-func buildSharedTarget(project Snapshot, target string, previousTarget *realize.Target, options TargetOptions) (SharedTarget, error) {
+func buildSharedTarget(project Snapshot, target string, previousTarget *realize.Target) (SharedTarget, error) {
 	observed, exists, err := readOptional(project, target)
 	if err != nil {
 		return SharedTarget{}, err
 	}
-	sharedTarget := SharedTarget{Path: target, Previous: previousTarget, Force: options.Force}
+	sharedTarget := SharedTarget{Path: target, Previous: previousTarget}
 	if exists {
 		sharedTarget.Observed = &observed
 	}
@@ -463,6 +458,7 @@ func intentFromCompilation(target string, sharedTarget SharedTarget, compilation
 		Action: compilation.Action, Path: target, Entries: entries,
 		ObservedHash:     compilation.Proof.ObservedHash,
 		ManagedIntact:    compilation.Proof.ManagedIntact,
+		ManagedOnly:      compilation.Proof.ManagedOnly,
 		PreservedContent: compilation.Proof.PreservedContent,
 	}
 	if compilation.Candidate != nil {

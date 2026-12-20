@@ -30,9 +30,6 @@ func classifyTarget(target adapter.SharedTarget, unmanaged [][]byte) (realize.Ow
 		}
 		return realize.OwnershipGenerated, false, nil
 	case realize.OwnershipShared:
-		if !hasUnmanaged {
-			return realize.OwnershipGenerated, false, nil
-		}
 		return realize.OwnershipShared, false, nil
 	default:
 		return "", false, fmt.Errorf("%s: %s: unsupported previous ownership %q", CodeOwnershipConflict, target.Path, target.Previous.Ownership)

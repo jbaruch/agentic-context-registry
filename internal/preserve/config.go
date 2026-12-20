@@ -104,20 +104,16 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 			return adapter.SharedCompilation{}, err
 		}
 	}
+	action := realize.ActionEnsure
+	if len(request.Desired) == 0 && len(retained) == 0 && request.Target.Previous != nil {
+		action = realize.ActionRemove
+	}
 	wasShared := request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipShared
 	unmanaged := document.unmanagedFragments(request.Desired, wasShared)
 	managedIntact := true
 	if request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
 		request.Target.Observed != nil && request.Target.Observed.Hash != request.Target.Previous.OutputHash && !nonEmptyFragments(unmanaged) {
 		managedIntact = false
-	}
-	if jsonDoc, ok := document.(*jsonDocument); ok && jsonDoc.root != nil && !nonEmptyFragments(unmanaged) &&
-		(wasShared && len(request.Desired) == 0 && len(retained) == 0 ||
-			request.Target.Path == ".agent/hooks.json" && (request.Target.Previous == nil || wasShared)) {
-		// Retain the JSON object when releasing shared ownership or merging
-		// into Antigravity's pre-existing empty hook configuration.
-		root := jsonDoc.root
-		unmanaged = [][]byte{content[root.start:root.openEnd], content[root.closeStart:root.end]}
 	}
 	ownership, promoted, err := classifyTarget(request.Target, unmanaged)
 	if err != nil {
@@ -138,6 +134,22 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	proofFragments := unmanaged
 	if ownership == realize.OwnershipGenerated {
 		proofFragments = nil
+	} else if !nonEmptyFragments(unmanaged) {
+		switch doc := document.(type) {
+		case *jsonDocument:
+			// Preserve the object around empty hook arrays across uninstall and reinstall.
+			if request.Target.Previous == nil || action == realize.ActionRemove {
+				root := doc.root
+				proofFragments = [][]byte{content[root.start:root.openEnd], content[root.closeStart:root.end]}
+			}
+		case *tomlDocument:
+			if action == realize.ActionRemove && len(candidate) == 0 {
+				// A tracked file must remain a usable input on reinstall.
+				candidate = doc.eol
+			} else if len(bytes.TrimSpace(content)) == 0 {
+				proofFragments = [][]byte{content}
+			}
+		}
 	}
 	if err := verifyPreservedOrder(candidate, proofFragments); err != nil {
 		return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, err.Error())
@@ -158,11 +170,10 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	}
 	sort.Slice(managed, func(left, right int) bool { return managed[left].Identity < managed[right].Identity })
 
-	action := realize.ActionEnsure
-	if len(request.Desired) == 0 && len(retained) == 0 && request.Target.Previous != nil {
-		action = realize.ActionRemove
+	proof := adapter.PreservationProof{
+		ManagedIntact: managedIntact, PreservedContent: cloneFragments(proofFragments),
+		ManagedOnly: wasShared && len(proofFragments) == 0,
 	}
-	proof := adapter.PreservationProof{ManagedIntact: managedIntact, PreservedContent: cloneFragments(proofFragments)}
 	mode := fs.FileMode(0o644)
 	if request.Target.Observed != nil {
 		proof.ObservedHash = request.Target.Observed.Hash
@@ -171,10 +182,6 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	candidateOwnership := ownership
 	if action == realize.ActionRemove {
 		candidateOwnership = realize.OwnershipUnmanaged
-		if wasShared && ownership == realize.OwnershipGenerated {
-			// No unmanaged TOML entries remain.
-			candidate = nil
-		}
 	}
 	var candidateFile *adapter.CandidateFile
 	if action != realize.ActionRemove || len(candidate) != 0 {

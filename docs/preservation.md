@@ -11,9 +11,7 @@ Shared compilation uses the observed bytes, the ownership ledger and validated c
 - Intact generated output that gains an unowned byte or structural entry is promoted to `shared`.
 - Existing nonempty content without a ledger starts as `shared`. [Recovery](realization.md#adopting-output-after-a-lost-ledger) can establish generated ownership for a complete set of managed blocks or a config consisting entirely of recognized handlers.
 - Existing zero-byte targets fail closed; they cannot produce a non-vacuous preservation proof.
-- Shared targets return to generated-only ownership when the compiler verifies that managed content is intact and no unmanaged bytes or entries remain. The proof is bound to the observed file hash.
-
-Force mode does not change these rules. It cannot adopt marker text no current insertion claims, ignore a damaged managed hash, or replace unmanaged content.
+- A shared target stays shared during realization. If the compiler verifies every recorded entry and finds only managed content and structural syntax, it can certify `ManagedOnly` against the observed hash. A shared merge can then proceed with zero preserved fragments. A missing or changed managed entry still conflicts.
 
 ## Markdown blocks
 
@@ -69,13 +67,15 @@ The TOML dependency is pinned to v2.4.3. Weekly Go module Renovate updates are t
 
 Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file. Other checkouts of the commit adopt its managed blocks and config entries without a ledger, as described in [Markdown blocks](#markdown-blocks) and [JSON and TOML](#json-and-toml).
 
-Removing the final package from a shared target drops the ledger target and retains unmanaged content. A shared JSON config keeps its object structure when the last managed entry is removed. A changed generated-only target can take the same path when the compiler proves the exact observed hash, intact managed regions, and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged untracked generated-only target can still be deleted as wholly owned. A tracked target is retained when ownership is dropped, regardless of its former ownership state.
+A partial uninstall removes the departing package's entries and retains the other entries and shared ownership. Removing the final package releases ownership and preserves unmanaged content, including empty TOML arrays and table headers. JSON keeps its object structure. When a verified managed-only file would be empty apart from whitespace, ACR deletes it if untracked. Tracked paths remain in place. ACR leaves a line ending in an otherwise empty tracked TOML file so reinstall can preserve it.
 
-Dry-run reports `promote`, `demote`, `remove`, and Git-exclusion changes without writing. Apply performs the file, ledger, and exclusion changes in one rollback-capable transaction.
+A changed generated-only target can also retain newly added unmanaged content on removal when the compiler proves the exact observed hash, intact managed regions and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged untracked generated-only target can still be deleted as wholly owned.
+
+Dry-run reports `promote`, `merge`, `remove`, and Git-exclusion changes without writing. Apply performs the file, ledger, and exclusion changes in one rollback-capable transaction.
 
 ## Tests
 
-Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown updates, JSON/TOML structural updates and removals, promotion, shared merges, automatic demotion, hostile force, and hash-based array lookup. Text-only goldens live under `internal/preserve/testdata` and run through `adaptertest.RunGolden`; `-update` rewrites only each case's `want/` directory.
+Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown updates, JSON/TOML structural updates and removals, promotion, shared merges, uninstall and reinstall, and hash-based array lookup. Text-only goldens live under `internal/preserve/testdata` and run through `adaptertest.RunGolden`; `-update` rewrites only each case's `want/` directory.
 
 ## Migrate project instructions to a tracked source
 

@@ -180,7 +180,7 @@ func TestGeneratedConfigReformatWithoutUnmanagedContentConflicts(t *testing.T) {
 	}
 }
 
-func TestStructuredConfigForcePreservesOwnershipChecks(t *testing.T) {
+func TestSharedConfigRejectsEditedField(t *testing.T) {
 	t.Parallel()
 	entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "managed", `1`)
 	initial := compileMissingConfig(t, adapter.ConfigJSON, entry)
@@ -188,11 +188,11 @@ func TestStructuredConfigForcePreservesOwnershipChecks(t *testing.T) {
 	edited := []byte(`{"managed":9}` + "\n")
 	editedObserved := observedFile("settings.json", edited)
 	_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.json", Observed: &editedObserved, Previous: &shared, Force: true},
+		Target: adapter.SharedTarget{Path: "settings.json", Observed: &editedObserved, Previous: &shared},
 		Format: adapter.ConfigJSON, Desired: []adapter.ConfigEntry{entry},
 	})
 	if err == nil || !strings.Contains(err.Error(), "was edited or removed") {
-		t.Fatalf("forced edited-entry error = %v", err)
+		t.Fatalf("edited-entry error = %v", err)
 	}
 }
 
@@ -224,7 +224,7 @@ func TestTOMLConfigMergePreservesCommentsKeysAndOrder(t *testing.T) {
 	edited := []byte("[hooks]\nmanaged = { event = \"Other\" }\n")
 	editedObserved := observedFile("settings.toml", edited)
 	_, err = NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &editedObserved, Previous: &previous, Force: true},
+		Target: adapter.SharedTarget{Path: "settings.toml", Observed: &editedObserved, Previous: &previous},
 		Format: adapter.ConfigTOML, Desired: []adapter.ConfigEntry{entry},
 	})
 	if err == nil || !strings.Contains(err.Error(), "was edited or removed") {
@@ -611,16 +611,16 @@ func TestConfigAdoptionLeavesOtherValuesUnmanaged(t *testing.T) {
 		}
 	})
 
-	t.Run("force cannot absorb an unowned field", func(t *testing.T) {
+	t.Run("unowned field conflicts", func(t *testing.T) {
 		t.Parallel()
 		entry := testConfigEntry(adapter.ConfigJSON, nil, adapter.ConfigField, "user", `2`)
 		observed := observedFile("settings.json", []byte(`{"user":1}`+"\n"))
 		_, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
-			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed, Force: true}, Format: adapter.ConfigJSON,
+			Target: adapter.SharedTarget{Path: "settings.json", Observed: &observed}, Format: adapter.ConfigJSON,
 			Desired: []adapter.ConfigEntry{entry},
 		})
 		if err == nil || !strings.Contains(err.Error(), "already exists without matching ownership") {
-			t.Fatalf("force-absorb JSON error = %v", err)
+			t.Fatalf("unowned JSON field error = %v", err)
 		}
 	})
 
