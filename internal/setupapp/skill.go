@@ -140,7 +140,11 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				items = append(items, skillItem{Agent: agent, Path: path, Status: "failed"})
 				message.WriteString(diagnostic.Textf("%s: failed (%s)\n", agent, path))
 				finish()
-				return result, diagnostic.WithContext(fmt.Sprintf("%s skill at %s", agent, path), err)
+				err = diagnostic.WithContext(fmt.Sprintf("%s skill at %s", agent, path), err)
+				if advice := diagnostic.AdviceText(err); advice != "" {
+					return result, cli.NewActionableError(cli.Error{Message: err.Error(), TextMessage: advice, Cause: err})
+				}
+				return result, err
 			}
 			results[path] = status
 		}

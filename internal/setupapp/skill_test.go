@@ -2,6 +2,7 @@ package setupapp
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -226,11 +226,19 @@ func TestSkillLifecycleRefusesLinksBelowAgentRoot(t *testing.T) {
 					if err := os.Symlink(target, link); err != nil {
 						t.Fatal(err)
 					}
-					invocation := cli.Invocation{Command: cli.CommandSkill, Subcommand: command, SkillForce: command == "setup", Agents: []string{"claude-code"}}
-					_, err := RunSkill(context.Background(), invocation, host, "1.0.0")
-					advice := diagnostic.AdviceText(err)
-					if !strings.Contains(advice, link) || !strings.Contains(advice, "move the symlink aside") {
-						t.Errorf("%s: err=%v, want advice naming %s and how to repair it", command, err, link)
+					args := []string{"skill", command, "--agent", "claude-code"}
+					if command == "setup" {
+						args = append(args, "--force")
+					}
+					var stderr strings.Builder
+					app := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+						return RunSkill(ctx, invocation, host, "1.0.0")
+					})
+					exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(context.Background(), args)
+					advice := stderr.String()
+					if exit != cli.ExitOperational || !strings.Contains(advice, link) ||
+						!strings.Contains(advice, "move the symlink aside") || strings.Contains(advice, "retry the command") {
+						t.Errorf("%s: exit=%d, stderr=%q, want a refusal naming %s and how to repair it", command, exit, advice, link)
 					}
 					if got, err := os.Readlink(link); err != nil || got != target {
 						t.Errorf("%s changed the symlink: target=%q, err=%v", command, got, err)
