@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -246,7 +247,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		return Invocation{}, true, nil
 	}
 	if len(positionals) < spec.minimumArguments || len(positionals) > spec.maximumArguments {
-		return Invocation{}, false, usageError("usage: %s", spec.usage)
+		err := usageError("usage: %s", spec.usage)
+		err.TextMessage = "usage: " + spec.usage
+		return Invocation{}, false, err
 	}
 	if len(flags.agents) > 1 && slices.Contains(flags.agents, AllAgents) {
 		return Invocation{}, false, usageError("--agent all selects every detected agent and cannot be combined with another --agent\npass --agent all alone or name each agent")
@@ -276,7 +279,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	}
 
 	if len(spec.subcommands) != 0 && !acceptsSubcommand(spec, positionals[0]) {
-		return Invocation{}, false, usageError("unsupported %s %q\nusage: %s", spec.subcommandNoun, positionals[0], spec.usage)
+		err := usageError("unsupported %s %q\nusage: %s", spec.subcommandNoun, positionals[0], spec.usage)
+		err.TextMessage = diagnostic.Textf("unsupported %s %q\nusage: ", spec.subcommandNoun, positionals[0]) + spec.usage
+		return Invocation{}, false, err
 	}
 
 	switch command {
@@ -288,7 +293,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 			flags.skillForce && invocation.Subcommand != "setup" ||
 			flags.dryRun && (show || invocation.Subcommand == "status") ||
 			slices.Contains(flags.agents, AllAgents) {
-			return Invocation{}, false, usageError("usage: %s", spec.usage)
+			err := usageError("usage: %s", spec.usage)
+			err.TextMessage = "unsupported arguments for acr skill " + invocation.Subcommand + "\nusage: " + spec.usage
+			return Invocation{}, false, err
 		}
 		invocation.SkillReference = len(positionals) == 2
 		invocation.SkillProject = flags.skillProject
@@ -527,7 +534,9 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		case "--project":
 			if spec.command == CommandSkill {
 				if hasInlineValue {
-					return parsedFlags{}, nil, usageError("--project does not accept a value for acr skill")
+					err := usageError("--project does not accept a value for acr skill")
+					err.TextMessage += "\npass --project alone from the project directory"
+					return parsedFlags{}, nil, err
 				}
 				flags.skillProject = true
 				continue
@@ -763,7 +772,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		default:
 			if spec.command == CommandSkill && name == "--force" {
 				if hasInlineValue {
-					return parsedFlags{}, nil, usageError("--force does not accept a value; remove the value")
+					return parsedFlags{}, nil, usageError("--force does not accept a value\nremove the value")
 				}
 				flags.skillForce = true
 				continue

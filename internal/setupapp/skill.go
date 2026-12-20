@@ -17,6 +17,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
@@ -119,7 +120,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			root, directory = override, "skills"
 		}
 		if directory == "" || root == "" {
-			result.Notices = append(result.Notices, cli.Notice{Code: "skill_path_unknown", Message: fmt.Sprintf("Skipped %s because its skill directory could not be determined.", agent)})
+			result.Notices = append(result.Notices, cli.Notice{Code: "skill_path_unknown", TextMessage: diagnostic.Textf("Skipped %s because its skill directory could not be determined.\nSet the home directory and retry.", agent), Message: fmt.Sprintf("Skipped %s because its skill directory could not be determined.", agent)})
 			continue
 		}
 		root, err := filepath.Abs(root)
@@ -132,7 +133,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			status, err = manageSkill(root, filepath.Join(directory, "acr"), invocation, markdown, reference)
 			if err != nil {
 				items = append(items, skillItem{Agent: agent, Path: path, Status: "failed"})
-				fmt.Fprintf(&message, "%s: failed (%s)\n", agent, path)
+				message.WriteString(diagnostic.Textf("%s: failed (%s)\n", agent, path))
 				finish()
 				return result, fmt.Errorf("%s skill at %s: %w", agent, path, err)
 			}
@@ -142,7 +143,10 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			result.ExitCode = cli.ExitConflict
 		}
 		items = append(items, skillItem{Agent: agent, Path: path, Status: status})
-		fmt.Fprintf(&message, "%s: %s (%s)\n", agent, status, path)
+		message.WriteString(diagnostic.Textf("%s: %s (%s)\n", agent, status, path))
+		if status == "foreign" && invocation.Subcommand == "setup" {
+			message.WriteString("Move the existing entry aside and retry setup.\n")
+		}
 	}
 	finish()
 	return result, nil
@@ -205,7 +209,7 @@ func manageSkill(base, path string, invocation cli.Invocation, markdown, referen
 				return "", err
 			}
 			if err := root.RemoveAll(aside); err != nil {
-				return "", fmt.Errorf("delete the removed skill; delete %s manually: %w", filepath.Join(root.Name(), aside), err)
+				return "", skillCleanupError("delete the removed skill", filepath.Join(root.Name(), aside), err)
 			}
 			return "removed", nil
 		}
@@ -288,7 +292,7 @@ func retireSkill(root *os.Root, path, status, markdown, reference string) (strin
 		var current string
 		current, err = inspectSkill(root, aside, markdown, reference)
 		if err == nil && current != status {
-			err = errors.New("skill changed during the operation; retry")
+			err = diagnostic.WithAdvice(errors.New("skill changed during the operation"), "retry")
 		}
 	}
 	if err != nil {
@@ -313,7 +317,7 @@ func writeSkill(root *os.Root, path, status, markdown, reference string) (err er
 	defer func() {
 		// The payload is gone once it replaces the copy.
 		if removeErr := root.RemoveAll(payload); removeErr != nil {
-			err = errors.Join(err, fmt.Errorf("delete staged skill; delete %s manually: %w", filepath.Join(root.Name(), payload), removeErr))
+			err = errors.Join(err, skillCleanupError("delete staged skill", filepath.Join(root.Name(), payload), removeErr))
 		}
 	}()
 	if err := root.Mkdir(filepath.Join(payload, "references"), 0o755); err != nil {
@@ -339,7 +343,24 @@ func writeSkill(root *os.Root, path, status, markdown, reference string) (err er
 		return err
 	}
 	if err := root.RemoveAll(backup); err != nil {
-		return fmt.Errorf("delete the previous skill; delete %s manually: %w", filepath.Join(root.Name(), backup), err)
+		return skillCleanupError("delete the previous skill", filepath.Join(root.Name(), backup), err)
 	}
 	return nil
 }
+
+// skillCleanupError preserves the legacy JSON wording while showing the cause first.
+func skillCleanupError(operation, path string, cause error) error {
+	remedy := fmt.Sprintf("delete %s manually", path)
+	return &skillCleanupFailure{
+		error: fmt.Errorf("%s; %s: %w", operation, remedy, cause),
+		text:  diagnostic.Textf("%s: %v\n%s", operation, cause, remedy),
+	}
+}
+
+type skillCleanupFailure struct {
+	error
+	text string
+}
+
+func (e *skillCleanupFailure) TextMessage() string { return e.text }
+func (e *skillCleanupFailure) Unwrap() error       { return e.error }
