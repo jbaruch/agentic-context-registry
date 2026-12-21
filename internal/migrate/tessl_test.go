@@ -221,6 +221,7 @@ func TestConsumerRejectsInvalidCommandGroups(t *testing.T) {
 		want     string
 	}{
 		{"flat consensus", map[string]any{"hooks": map[string]any{"Stop": []any{map[string]string{"command": "bash"}}}}, "flat command"},
+		{"grouped Cursor", map[string]any{"nativeHooks": map[string]any{"cursor": map[string]any{"sessionEnd": []any{map[string]any{"hooks": []any{}}}}}}, "requires a flat command"},
 		{"mixed Cursor", map[string]any{"nativeHooks": map[string]any{"cursor": map[string]any{"sessionEnd": []any{map[string]any{"command": "bash", "hooks": []any{}}}}}}, "combine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

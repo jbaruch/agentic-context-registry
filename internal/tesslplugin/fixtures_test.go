@@ -123,9 +123,7 @@ func alphaPlugin(hooks bool) map[string]any {
 			"codex": map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{
 				"type": "command", "command": `bash "${TESSL_PLUGIN_DIR}/hooks/stop.sh"`,
 			}}}}},
-			"cursor": map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{
-				"type": "command", "command": "bash", "args": []string{"${TESSL_PLUGIN_DIR}/hooks/stop.sh"},
-			}}}}},
+			"cursor": map[string]any{"Stop": []any{map[string]any{"command": `bash "${TESSL_PLUGIN_DIR}/hooks/stop.sh"`}}},
 		}
 	}
 	return value

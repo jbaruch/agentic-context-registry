@@ -155,6 +155,7 @@ func TestRejectInvalidCommandGroups(t *testing.T) {
 		{`{"hooks":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\""}]}}`, "flat command"},
 		{`{"nativeHooks":{"claude-code":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\""}]}}}`, "flat command"},
 		{`{"nativeHooks":{"codex":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\""}]}}}`, "flat command"},
+		{`{"nativeHooks":{"cursor":{"sessionEnd":[{"hooks":[]}]}}}`, "requires a flat command"},
 		{`{"nativeHooks":{"cursor":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\"","hooks":[]}]}}}`, "combine"},
 	} {
 		_, conversionErr := decodePlugin([]byte(tc.manifest))

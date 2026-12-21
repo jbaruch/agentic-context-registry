@@ -476,6 +476,9 @@ func decodeHookGroup(data []byte, agent string, decodeGroup func([]byte, any) er
 		result.Hooks = []HookCommand{{Type: "command", Command: flat.Command}}
 		return result, nil
 	}
+	if agent == "cursor" {
+		return result, errors.New("nativeHooks.cursor requires a flat command entry")
+	}
 	if len(fields.Hooks) == 0 || string(fields.Hooks) == "null" {
 		return result, errors.New("hook group requires a nested hooks array")
 	}

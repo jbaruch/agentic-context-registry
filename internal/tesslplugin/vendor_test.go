@@ -79,7 +79,7 @@ func TestSynthesizeVendorManifestForms(t *testing.T) {
 					"nativeHooks":{
 						"claude-code":{"PostToolUse":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/hooks/after.sh\""}]}]},
 						"codex":{"PostToolUse":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/hooks/after.sh\""}]}]},
-						"cursor":{"PostToolUse":[{"hooks":[{"type":"command","command":"bash \"${TESSL_PLUGIN_DIR}/hooks/after.sh\""}]}]}
+						"cursor":{"PostToolUse":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/after.sh\""}]}
 					}
 				}`)},
 			},
