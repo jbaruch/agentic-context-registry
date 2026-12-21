@@ -17,13 +17,12 @@ import (
 )
 
 type vendorPluginDocument struct {
-	Rules  json.RawMessage                           `json:"rules"`
-	Skills json.RawMessage                           `json:"skills"`
-	Hooks  map[string][]vendorPluginGroup            `json:"hooks"`
-	Native map[string]map[string][]vendorPluginGroup `json:"nativeHooks"`
+	Rules  json.RawMessage `json:"rules"`
+	Skills json.RawMessage `json:"skills"`
+	HookDeclarations
 }
 
-type vendorPluginGroup = CommandGroup
+type vendorPluginGroup = HookGroup
 type vendorPluginCommand = HookCommand
 
 type vendorTileDocument struct {
@@ -96,10 +95,14 @@ func SynthesizeVendorManifest(packageFS fs.FS, identity, version string) (manife
 		for _, relative := range expandedSkills {
 			value.Artifacts.Skills = append(value.Artifacts.Skills, manifest.SkillArtifact{ID: vendorArtifactID(relative), Path: relative})
 		}
-		if err := appendVendorHooks(&value, document.Hooks); err != nil {
+		hooks, err := document.HookDeclarations.Decode(json.Unmarshal)
+		if err != nil {
 			return manifest.Manifest{}, err
 		}
-		if err := appendVendorNativeHooks(&value, document.Native); err != nil {
+		if err := appendVendorHooks(&value, hooks.Hooks); err != nil {
+			return manifest.Manifest{}, err
+		}
+		if err := appendVendorNativeHooks(&value, hooks.NativeHooks); err != nil {
 			return manifest.Manifest{}, err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -276,7 +279,7 @@ func appendVendorHooks(value *manifest.Manifest, events map[string][]vendorPlugi
 			return unsupportedHookEventError(nativeEvent)
 		}
 		for _, group := range events[nativeEvent] {
-			for _, command := range group.Commands() {
+			for _, command := range group.Hooks {
 				if command.Type != "" && command.Type != "command" {
 					return unsupportedHookTypeError(command.Type)
 				}
@@ -305,7 +308,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 			groups := make([]HookGroup, 0, len(native[agent][nativeEvent]))
 			for _, group := range native[agent][nativeEvent] {
 				commands := make([]HookCommand, 0, len(group.Hooks))
-				for _, command := range group.Commands() {
+				for _, command := range group.Hooks {
 					hookType := command.Type
 					if hookType == "" {
 						hookType = "command"

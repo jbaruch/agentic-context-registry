@@ -71,17 +71,15 @@ type tesslDependency struct {
 }
 
 type pluginDocument struct {
-	Name        string                              `json:"name"`
-	Version     string                              `json:"version"`
-	Description string                              `json:"description"`
-	Repository  json.RawMessage                     `json:"repository"`
-	Skills      json.RawMessage                     `json:"skills"`
-	Rules       json.RawMessage                     `json:"rules"`
-	Hooks       map[string][]pluginGroup            `json:"hooks"`
-	NativeHooks map[string]map[string][]pluginGroup `json:"nativeHooks"`
+	Name        string          `json:"name"`
+	Version     string          `json:"version"`
+	Description string          `json:"description"`
+	Repository  json.RawMessage `json:"repository"`
+	Skills      json.RawMessage `json:"skills"`
+	Rules       json.RawMessage `json:"rules"`
+	tesslplugin.HookDeclarations
 }
 
-type pluginGroup = tesslplugin.CommandGroup
 type pluginCommand = tesslplugin.HookCommand
 
 type tileDocument struct {
@@ -263,7 +261,11 @@ func loadInstall(snapshot adapter.DirectorySnapshot, identity string) (PackageIn
 	install.Rules = mergeDeclared(pluginRules, tileRules)
 	install.Skills = mergeDeclared(pluginSkills, tileSkills)
 	if hasPlugin {
-		install.Hooks = pluginHooks(plugin)
+		hooks, err := plugin.HookDeclarations.Decode(json.Unmarshal)
+		if err != nil {
+			return PackageInstall{}, false, diagnostic.WithAdvice(fmt.Errorf("decode %s: %w", DiagnosticToken(pluginPath), diagnostic.OpaqueError(err)), SourcePackageRepairRemedy)
+		}
+		install.Hooks = pluginHooks(hooks)
 	}
 	return install, true, nil
 }
@@ -517,7 +519,7 @@ func mergeDeclared(pluginItems, tileItems []DeclaredPath) []DeclaredPath {
 	return result
 }
 
-func pluginHooks(plugin pluginDocument) []DeclaredHook {
+func pluginHooks(plugin tesslplugin.PluginManifest) []DeclaredHook {
 	var hooks []DeclaredHook
 	events := make([]string, 0, len(plugin.Hooks))
 	for event := range plugin.Hooks {
@@ -526,7 +528,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 	sort.Strings(events)
 	for _, event := range events {
 		for _, group := range plugin.Hooks[event] {
-			for _, command := range group.Commands() {
+			for _, command := range group.Hooks {
 				hooks = append(hooks, DeclaredHook{
 					ID:          hookID(command),
 					NativeEvent: event,
@@ -550,7 +552,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 		sort.Strings(events)
 		for _, event := range events {
 			for _, group := range plugin.NativeHooks[agent][event] {
-				for _, command := range group.Commands() {
+				for _, command := range group.Hooks {
 					hooks = append(hooks, DeclaredHook{
 						ID:          hookID(command),
 						NativeEvent: event,

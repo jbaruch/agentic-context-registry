@@ -175,36 +175,44 @@ type jsonAuthor struct {
 	URL   string `json:"url"`
 }
 
-// CommandGroup accepts grouped command hooks and Cursor's flat command.
-type CommandGroup struct {
-	Matcher string `json:"matcher"`
-	HookCommand
-	Hooks []HookCommand `json:"hooks"`
+// HookDeclarations holds the consensus and agent-specific Tessl hook surfaces.
+type HookDeclarations struct {
+	Hooks       map[string][]json.RawMessage            `json:"hooks"`
+	NativeHooks map[string]map[string][]json.RawMessage `json:"nativeHooks"`
 }
 
-func (group CommandGroup) Commands() []HookCommand {
-	if group.Command == "" {
-		return group.Hooks
+// Decode validates command shapes before exposing hooks to any migration path.
+func (raw HookDeclarations) Decode(decodeGroup func([]byte, any) error) (PluginManifest, error) {
+	var result PluginManifest
+	var err error
+	result.Hooks, err = decodeHookMap(raw.Hooks, "", decodeGroup)
+	if err != nil {
+		return PluginManifest{}, err
 	}
-	if group.Type == "" {
-		group.Type = "command"
+	if raw.NativeHooks != nil {
+		result.NativeHooks = make(map[string]map[string][]HookGroup, len(raw.NativeHooks))
 	}
-	return append([]HookCommand{group.HookCommand}, group.Hooks...)
+	for _, agent := range sortedKeys(raw.NativeHooks) {
+		result.NativeHooks[agent], err = decodeHookMap(raw.NativeHooks[agent], agent, decodeGroup)
+		if err != nil {
+			return PluginManifest{}, err
+		}
+	}
+	return result, nil
 }
 
 type jsonPlugin struct {
-	Name        string                               `json:"name"`
-	Version     string                               `json:"version"`
-	Description string                               `json:"description"`
-	Repository  json.RawMessage                      `json:"repository"`
-	Homepage    string                               `json:"homepage"`
-	License     string                               `json:"license"`
-	Author      *jsonAuthor                          `json:"author"`
-	Private     *bool                                `json:"private"`
-	Rules       json.RawMessage                      `json:"rules"`
-	Skills      json.RawMessage                      `json:"skills"`
-	Hooks       map[string][]CommandGroup            `json:"hooks"`
-	NativeHooks map[string]map[string][]CommandGroup `json:"nativeHooks"`
+	Name        string          `json:"name"`
+	Version     string          `json:"version"`
+	Description string          `json:"description"`
+	Repository  json.RawMessage `json:"repository"`
+	Homepage    string          `json:"homepage"`
+	License     string          `json:"license"`
+	Author      *jsonAuthor     `json:"author"`
+	Private     *bool           `json:"private"`
+	Rules       json.RawMessage `json:"rules"`
+	Skills      json.RawMessage `json:"skills"`
+	HookDeclarations
 }
 
 type jsonTile struct {
@@ -249,6 +257,10 @@ func decodePlugin(data []byte) (PluginManifest, error) {
 	if err != nil {
 		return PluginManifest{}, err
 	}
+	hooks, err := raw.HookDeclarations.Decode(decodeClosedValue)
+	if err != nil {
+		return PluginManifest{}, classifyJSONError(err, pluginManifestRel)
+	}
 	return PluginManifest{
 		Name:        raw.Name,
 		Version:     raw.Version,
@@ -260,8 +272,8 @@ func decodePlugin(data []byte) (PluginManifest, error) {
 		Private:     raw.Private,
 		Rules:       rules,
 		Skills:      skills,
-		Hooks:       decodeHookMap(raw.Hooks),
-		NativeHooks: decodeNativeHookMap(raw.NativeHooks),
+		Hooks:       hooks.Hooks,
+		NativeHooks: hooks.NativeHooks,
 	}, nil
 }
 
@@ -350,12 +362,16 @@ func decodeRepository(raw json.RawMessage, source string) (string, error) {
 }
 
 func unmarshalClosed(raw json.RawMessage, dest any, field string) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dest); err != nil {
+	if err := decodeClosedValue(raw, dest); err != nil {
 		return classifyJSONError(err, field)
 	}
 	return nil
+}
+
+func decodeClosedValue(data []byte, dest any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dest)
 }
 
 func decodePathSpec(raw json.RawMessage, field, source string, rules bool) (PathSpec, error) {
@@ -416,36 +432,53 @@ func namedSkillSpec(named map[string]jsonTileSkill) PathSpec {
 	return result
 }
 
-func decodeHookMap(raw map[string][]CommandGroup) map[string][]HookGroup {
+func decodeHookMap(raw map[string][]json.RawMessage, agent string, decodeGroup func([]byte, any) error) (map[string][]HookGroup, error) {
 	if raw == nil {
-		return nil
+		return nil, nil
 	}
 	result := make(map[string][]HookGroup, len(raw))
-	for event, groups := range raw {
-		result[event] = decodeHookGroups(groups)
-	}
-	return result
-}
-
-func decodeNativeHookMap(raw map[string]map[string][]CommandGroup) map[string]map[string][]HookGroup {
-	if raw == nil {
-		return nil
-	}
-	result := make(map[string]map[string][]HookGroup, len(raw))
-	for agent, events := range raw {
-		copied := make(map[string][]HookGroup, len(events))
-		for event, groups := range events {
-			copied[event] = decodeHookGroups(groups)
+	for _, event := range sortedKeys(raw) {
+		result[event] = make([]HookGroup, 0, len(raw[event]))
+		for _, group := range raw[event] {
+			decoded, err := decodeHookGroup(group, agent, decodeGroup)
+			if err != nil {
+				return nil, err
+			}
+			result[event] = append(result[event], decoded)
 		}
-		result[agent] = copied
 	}
-	return result
+	return result, nil
 }
 
-func decodeHookGroups(groups []CommandGroup) []HookGroup {
-	result := make([]HookGroup, 0, len(groups))
-	for _, group := range groups {
-		result = append(result, HookGroup{Matcher: group.Matcher, Hooks: group.Commands()})
+func decodeHookGroup(data []byte, agent string, decodeGroup func([]byte, any) error) (HookGroup, error) {
+	var fields struct {
+		Command json.RawMessage
+		Hooks   json.RawMessage
 	}
-	return result
+	var result HookGroup
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return result, err
+	}
+	if fields.Command != nil {
+		if fields.Hooks != nil {
+			return result, errors.New("cannot combine a flat command with a nested hooks array")
+		}
+		if agent != "cursor" {
+			return result, errors.New("flat command is only valid in nativeHooks.cursor; use a nested hooks array")
+		}
+		var flat struct{ Command string }
+		if err := decodeClosedValue(data, &flat); err != nil {
+			return result, err
+		}
+		if flat.Command == "" {
+			return result, errors.New("nativeHooks.cursor command must be a non-empty string")
+		}
+		result.Hooks = []HookCommand{{Type: "command", Command: flat.Command}}
+		return result, nil
+	}
+	if len(fields.Hooks) == 0 || string(fields.Hooks) == "null" {
+		return result, errors.New("hook group requires a nested hooks array")
+	}
+	err := decodeGroup(data, &result)
+	return result, err
 }

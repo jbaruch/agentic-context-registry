@@ -2,6 +2,7 @@ package tesslplugin
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -146,5 +147,22 @@ func TestFlatCursorCommand(t *testing.T) {
 	parsed, err := ParseHookCommand(commands[0].Command, commands[0].Args)
 	if err != nil || parsed.Path != "skills/release/native-hook.sh" || len(parsed.Args) != 1 || parsed.Args[0] != "session-end" {
 		t.Fatalf("%+v, %v", parsed, err)
+	}
+}
+
+func TestRejectInvalidCommandGroups(t *testing.T) {
+	for _, tc := range []struct{ manifest, want string }{
+		{`{"hooks":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\""}]}}`, "flat command"},
+		{`{"nativeHooks":{"claude-code":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\""}]}}}`, "flat command"},
+		{`{"nativeHooks":{"codex":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\""}]}}}`, "flat command"},
+		{`{"nativeHooks":{"cursor":{"Stop":[{"command":"bash \"${TESSL_PLUGIN_DIR}/hooks/stop.sh\"","hooks":[]}]}}}`, "combine"},
+	} {
+		_, conversionErr := decodePlugin([]byte(tc.manifest))
+		_, vendorErr := SynthesizeVendorManifest(fstest.MapFS{pluginManifestRel: &fstest.MapFile{Data: []byte(tc.manifest)}}, "example/demo", "1.0.0")
+		for reader, err := range map[string]error{"conversion": conversionErr, "vendor": vendorErr} {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s read %s: got %v, want %q", reader, tc.manifest, err, tc.want)
+			}
+		}
 	}
 }
