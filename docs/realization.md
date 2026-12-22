@@ -308,9 +308,16 @@ Recovery resolves the same `info/exclude` file when the project is opened throug
 
 Each Git inspection command has a five-second deadline. ACR stops Git and its helpers on timeout, interruption, or terminal hangup, including while draining output after Git exits. Cancellation detected before journaling starts leaves the planned changes unapplied. ACR disables `core.fsmonitor` during inspection. If inspection times out, check for blocked reads of Git metadata or ignore files before retrying.
 
-In a Git worktree, a nonempty regular root `AGENTS.source.md` opts into generated Markdown
-hosts when `track_realized` is unset. The worktree exclusion covers these
-hosts even with zero packages. See [manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source).
+In a Git worktree, a nonempty regular `AGENTS.source.md` at the project root
+opts into generated Markdown hosts when tracked realization is disabled. ACR
+generates `AGENTS.md` and, when Claude Code is selected, a `CLAUDE.md` that imports
+it. Source mode refuses either generated destination if it is tracked, even
+when `CLAUDE.md` contains only `@AGENTS.md`. It also refuses extra prose in a
+generated host. ACR adds the generated hosts to `info/exclude` even with zero
+packages. Before staging changes, run `git check-ignore AGENTS.md CLAUDE.md`
+and verify that it lists each generated host. Remove any conflicting `.gitignore`
+negations, such as `!/AGENTS.md`, and recheck. See
+[manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source).
 
 ## Safe removal
 

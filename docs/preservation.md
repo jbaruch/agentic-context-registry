@@ -29,7 +29,7 @@ The ID is `hex(sha256("acr-block-v1\x00" + source + "\x00" + artifactID + "\x00"
 
 The scanner records byte offsets and splices only spans the ledger owns or the current run writes. Malformed, unmatched, nested, duplicate, or attribution-mismatched ACR-looking markers conflict. A ledger-owned block whose bytes differ from its recorded hash conflicts as edited. Existing marker line endings remain unchanged. New blocks use the host's first line ending, defaulting to LF.
 
-A well-formed block with no ledger entry is adopted when a current insertion has the same ID, and conflicts otherwise. This is how another checkout realizes a committed shared file: the ledger lives in an uncommitted `.agents/registry.lock`, so a fresh clone or linked worktree has none. The ID binds the source, artifact, and adapter, so the block names the exact contribution the run writes. Its body may come from an older package release, and without a ledger hash ACR cannot tell older content from an edit inside the markers. Adoption therefore rewrites the whole span to the current output. Text outside the markers is preserved byte for byte. A block for a package, artifact, or adapter the run does not write still conflicts.
+A well-formed block with no ledger entry is adopted when a current insertion has the same ID, and conflicts otherwise. This is how a fresh clone or linked worktree realizes a committed shared file when the [lockfile policy](dependencies.md#committing-the-lockfile) leaves `.agents/registry.lock` uncommitted. The ID binds the source, artifact, and adapter, so the block names the exact contribution the run writes. Its body may come from an older package release, and without a ledger hash ACR cannot tell older content from an edit inside the markers. Adoption therefore rewrites the whole span to the current output. Text outside the markers is preserved byte for byte. A block for a package, artifact, or adapter the run does not write still conflicts.
 
 `prefix` records a separator inserted before an opening marker. The separator belongs to the managed span. Removing a block from a host that originally lacked a final newline therefore restores the original bytes without leaving an extra newline. BOMs, CRLF, mixed line endings, missing final newlines, and every other unmanaged span remain byte-identical.
 
@@ -57,7 +57,7 @@ Existing key order, whitespace, comments, and unowned raw values remain in place
 
 A structured managed hash binds a domain separator, format, decoded container path, entry kind, field key where applicable, and exact raw value. Array elements are found by this hash instead of their position, so reordering unowned siblings does not transfer ownership. A JSON entry also matches when its whitespace-compacted value carries the hash: ACR writes entries compact, and another tool that rewrites a shared file, such as a formatter re-indenting `.claude/settings.json`, changes only their whitespace. An owned value that differs from the desired one only in whitespace stays in that tool's layout, while the ledger keeps the compact value's hash, so a later layout change still matches. Finalization uses the same matcher, so a re-indented ACR entry is never counted as unmanaged content or removed as foreign. Any other change to an owned entry still conflicts, and the conflict names the container and the value ACR would write.
 
-A desired entry with no ledger entry is adopted when exactly one unowned entry sits in the container the run writes to and already holds the value the run writes. This is how another checkout realizes a committed `.claude/settings.json`, `.codex/config.toml`, or `.cursor/hooks.json`: the ledger lives in an uncommitted `.agents/registry.lock`, so a fresh clone or linked worktree has none. Adoption uses the managed-hash matcher above, so a re-indented JSON entry is adopted in its layout and a Codex hook is matched as the array tables ACR renders. The file's bytes do not change; only the ledger gains the entry.
+A desired entry with no ledger entry is adopted when exactly one unowned entry sits in the container the run writes to and already holds the value the run writes. This lets a fresh clone or linked worktree without a committed lockfile realize a committed `.claude/settings.json`, `.codex/config.toml`, or `.cursor/hooks.json`. Adoption uses the managed-hash matcher above, so a re-indented JSON entry is adopted in its layout and a Codex hook is matched as the array tables ACR renders. The file's bytes do not change; only the ledger gains the entry.
 
 When the target has no ledger record, ACR also recognizes a hook by its native command in the same event and container. The executable must point into the exact `acr__` hook directory for the adapter, package and hook ID. ACR can update the executable name and literal arguments. The surrounding handler and translator wrapper must match. For paired Codex commands the encoded Windows arguments and executable must agree with the POSIX invocation. A path mentioned in a shell command, an extra handler, or an added project field grants no ownership. Multiple matches conflict as `duplicate_config_entry`.
 
@@ -98,13 +98,17 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
    Review the source and either keep it to skip extraction on the next run or
    delete it before rerunning to try extraction again.
 
-   To migrate manually, copy the project-authored text into root
-   `AGENTS.source.md` in the order agents should read it. Reconcile it with any
-   existing source, omit ACR blocks and Claude's forwarding import, and review
-   the source before removing any host.
-2. Untrack the hosts. For a project using both hosts, run
-   `git rm --cached -- AGENTS.md CLAUDE.md`. Include only tracked hosts.
-3. Delete the reviewed working copies and run `acr install` to lock dependencies and rebuild the hosts.
+   To migrate manually, copy the project-authored text into a nonempty regular
+   `AGENTS.source.md` at the project root in the order agents should read it.
+   Reconcile it with any existing source, omit ACR blocks and Claude's
+   forwarding import, and review the source before removing any host.
+2. Untrack the hosts, including a tracked Claude forwarding wrapper. For a
+   project using both hosts, run `git rm --cached -- AGENTS.md CLAUDE.md`.
+   Include only tracked hosts.
+3. Delete the reviewed working copies. If Codex is selected and the root
+   `AGENTS.override.md` is nonempty, move its project instructions into
+   `AGENTS.source.md`, review the merged source, and remove the override.
+   Run `acr install` to lock dependencies and rebuild the hosts.
 4. Inspect the generated hosts. If the root ignore file excludes the whole
    `.agents/` directory, replace that rule with `/.agents/*`. After any rule
    ignoring `.agents/*`, add `!/.agents/.gitignore`. Add `!/.agents/registry.lock` there too
@@ -116,5 +120,6 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
    Review the staged changes and run `git commit`. See the
    [lockfile policy](dependencies.md#committing-the-lockfile).
 
-Make subsequent project edits in `AGENTS.source.md`. Realization refuses a
-tracked destination or extra prose in a generated host.
+Make subsequent project edits in `AGENTS.source.md`. See
+[source-mode Git behavior](realization.md#git-behavior) for tracked-host
+refusals and exclusions.

@@ -14,13 +14,28 @@ Read the [CLI reference](references/cli.md) for usage, supported flags, and exit
 
 Read the exit status and the diagnostic code on stderr. In JSON, inspect `error.code` and follow `error.remedy` when present. Exit 4 means a refusal, such as an ownership conflict. One exception: `acr skill setup` over a foreign copy exits 4 with `"ok":false` and no `error`; look for `result.agents[].status` set to `foreign`.
 
-Leave generated agent files, the managed blocks in instruction files, and the ownership ledger in `.agents/registry.lock` to ACR. Edit `AGENTS.source.md` for project instructions.
+Leave generated agent files, the managed blocks in instruction files, and the ownership ledger in `.agents/registry.lock` to ACR.
 
 If `acr version` differs from this skill's version, run `acr skill setup` (with `--project` for a project copy) on macOS or Linux, or use `acr skill show reference`.
 
 ## Step 1 — Set Up a Project
 
-Run `acr init` to choose the project's agents.
+On native Windows, report that this setup flow is unavailable. Finish here.
+
+On macOS, Linux, or WSL, run `acr init` to choose the project's agents.
+
+In a Git worktree, use a nonempty regular `AGENTS.source.md` at the project root
+when you want to commit project instructions and have ACR generate the agent
+hosts. Leave `track_realized` unset. For an existing project, follow the
+[migration steps](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/preservation.md#migrate-project-instructions-to-a-tracked-source).
+
+Run `acr install` to build the hosts. Before staging, run
+`git check-ignore AGENTS.md CLAUDE.md` and verify that it lists each generated
+host. Remove conflicting [`.gitignore` negations](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/realization.md#git-behavior)
+and recheck. Commit the source,
+`agents.yaml`, and `.agents/.gitignore`. Follow the
+[lockfile policy](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/dependencies.md#committing-the-lockfile)
+for your freshness setting.
 
 ## Step 2 — Add a Package
 
