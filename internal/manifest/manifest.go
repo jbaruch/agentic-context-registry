@@ -46,6 +46,7 @@ const (
 	CodeInvalidSkillTree        ErrorCode = "invalid_skill_tree"
 	CodeInvalidRuleActivation   ErrorCode = "invalid_rule_activation"
 	CodeUnsupportedHookEvent    ErrorCode = "unsupported_hook_event"
+	CodeInvalidHookTool         ErrorCode = "invalid_hook_tool"
 	CodeInvalidOS               ErrorCode = "invalid_os"
 	CodeDuplicateActivationPath ErrorCode = "duplicate_activation_path"
 )
@@ -61,6 +62,9 @@ const (
 	HookPostToolUse      HookEvent = "post-tool-use"
 	HookStop             HookEvent = "stop"
 )
+
+// HookToolShell restricts a pre-tool-use hook to shell command tool calls.
+const HookToolShell = "shell"
 
 // ActivationMode controls when an agent should load a rule.
 type ActivationMode string
@@ -135,6 +139,8 @@ type HookArtifact struct {
 	Event HookEvent `json:"event" yaml:"event"`
 	Path  string    `json:"path" yaml:"path"`
 	Args  []string  `json:"args,omitempty" yaml:"args,omitempty"`
+	// Tool limits a pre-tool-use hook to one tool class; empty means every tool.
+	Tool string `json:"tool,omitempty" yaml:"tool,omitempty"`
 }
 
 // ValidationError is one actionable failure at a stable manifest field.
@@ -829,6 +835,9 @@ func validateArtifacts(
 		validateID(hook.ID, field+".id", hook.Path)
 		if _, supported := supportedEvents[hook.Event]; !supported {
 			add(CodeUnsupportedHookEvent, field+".event", fmt.Sprintf("event %s is not in the v1 hook vocabulary", cli.DiagnosticToken(string(hook.Event))))
+		}
+		if hook.Tool != "" && (hook.Tool != HookToolShell || hook.Event != HookPreToolUse) {
+			add(CodeInvalidHookTool, field+".tool", "use tool: shell on a pre-tool-use hook or omit tool")
 		}
 		if validateRelativePath(hook.Path, field+".path", add) {
 			validatePath(hook.Path, field+".path", false)

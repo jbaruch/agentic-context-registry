@@ -74,14 +74,14 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
 			command := codexHookCommand(hook.Event, target, hook.Args)
 			timeout := adapter.HookTimeoutSeconds(adapterID, hook.Event)
-			value := adapter.TOMLCommandHookValueWithTimeout(command, timeout)
+			value := adapter.TOMLCommandHookValueWithTimeout(nativeToolMatcher(hook.Tool), command, timeout)
 			if manifest.SupportsWindowsCodexHook(pkg.Manifest, hook.Event, hook.Path) {
 				windowsCommand, err := checkedWindowsHookCommand(pkg.Source, hook.ID, target, hook.Args, timeout)
 				if err != nil {
 					return nil, err
 				}
 				windowsHooks = true
-				value = windowsHookValue(command, windowsCommand, timeout)
+				value = windowsHookValue(nativeToolMatcher(hook.Tool), command, windowsCommand, timeout)
 			}
 			entries = append(entries, adapter.ConfigEntry{
 				Owner: owner, Container: []string{"hooks", event}, Kind: adapter.ConfigElement,
@@ -126,4 +126,14 @@ func codexHookCommand(event manifest.HookEvent, hookPath string, args []string) 
 		"done\n"
 
 	return locator + adapter.TranslatedHookCommand("\"$acr_root/.codex/hooks/"+adapter.HookTranslatorBasename+"\"", adapterID, event, hookPath, args)
+}
+
+// nativeToolMatcher spells a hook's tool restriction as the Codex hook tool
+// name, which shell and unified exec calls share:
+// https://learn.chatgpt.com/docs/hooks#matcher-patterns
+func nativeToolMatcher(tool string) string {
+	if tool == manifest.HookToolShell {
+		return "Bash"
+	}
+	return ""
 }

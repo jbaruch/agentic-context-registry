@@ -207,6 +207,19 @@
           "items": {
             "type": "string"
           }
+        },
+        "tool": {
+          "const": "shell"
+        }
+      },
+      "if": {
+        "required": ["tool"]
+      },
+      "then": {
+        "properties": {
+          "event": {
+            "const": "pre-tool-use"
+          }
         }
       }
     },

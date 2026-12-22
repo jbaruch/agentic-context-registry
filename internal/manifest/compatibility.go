@@ -58,7 +58,7 @@ func projectV2ActivationPaths(document *yaml.Node, manifestPath string) ([][]str
 				}
 				rulePaths = append(rulePaths, paths)
 			case "hooks":
-				if err := validateArtifactStrings(artifact, field, "event"); err != nil {
+				if err := validateArtifactStrings(artifact, field, "event", "tool"); err != nil {
 					return nil, err
 				}
 				if _, err := projectArtifactStringList(artifact, field, "args"); err != nil {

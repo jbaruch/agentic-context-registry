@@ -56,9 +56,9 @@ func checkedWindowsHookCommand(source, id, target string, args []string, timeout
 	return command, nil
 }
 
-func windowsHookValue(command, windowsCommand string, timeout int) []byte {
-	return []byte(fmt.Sprintf("{ hooks = [{ type = \"command\", timeout = %d, command = %s, command_windows = %s }] }",
-		timeout, strconv.Quote(command), strconv.Quote(windowsCommand)))
+func windowsHookValue(matcher, command, windowsCommand string, timeout int) []byte {
+	return []byte(fmt.Sprintf("{ %shooks = [{ type = \"command\", timeout = %d, command = %s, command_windows = %s }] }",
+		adapter.TOMLMatcherMember(matcher), timeout, strconv.Quote(command), strconv.Quote(windowsCommand)))
 }
 
 func windowsHookCommand(hookPath string, args []string, timeout int) string {

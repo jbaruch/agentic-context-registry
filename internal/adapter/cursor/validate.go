@@ -54,7 +54,8 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		target := strings.Join([]string{".cursor/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
-		wantCommand := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, adapter.PlannedHookArgs(request, owner))
+		planned := adapter.PlannedHook(request, owner)
+		wantCommand := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, planned.Args)
 		matches := 0
 		for event, hooks := range document.Hooks {
 			for _, rawHook := range hooks {
@@ -78,6 +79,12 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 					wantFields = 3
 					if string(rawHook["failClosed"]) != "true" {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q requires failClosed", owner.ArtifactID)
+					}
+				}
+				if matcher := nativeToolMatcher(planned.Tool); matcher != "" {
+					wantFields++
+					if string(rawHook["matcher"]) != `"`+matcher+`"` {
+						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q requires matcher %q", owner.ArtifactID, matcher)
 					}
 				}
 				if len(rawHook) != wantFields {

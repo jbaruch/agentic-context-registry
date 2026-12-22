@@ -391,6 +391,42 @@ func TestSourceRepositoryValidationMatchesJSONSchema(t *testing.T) {
 	}
 }
 
+func TestHookToolValidationMatchesJSONSchema(t *testing.T) {
+	t.Parallel()
+
+	schema := compileManifestSchema(t)
+	root := writeTestPackage(t, validManifest)
+	base, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load(valid manifest): %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		event HookEvent
+		tool  string
+		want  bool
+	}{
+		{name: "pre-tool-use shell", event: HookPreToolUse, tool: HookToolShell, want: true},
+		{name: "pre-tool-use every tool", event: HookPreToolUse, want: true},
+		{name: "native tool name", event: HookPreToolUse, tool: "Bash", want: false},
+		{name: "post-tool-use shell", event: HookPostToolUse, tool: HookToolShell, want: false},
+		{name: "session-start shell", event: HookSessionStart, tool: HookToolShell, want: false},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			value := base
+			value.Artifacts.Hooks = []HookArtifact{{ID: "guard", Event: test.event, Path: "hooks/check.sh", Tool: test.tool}}
+			assertManifestValidity(t, schema, root, value, test.name, test.want)
+			var problems *ValidationErrors
+			if err := Validate(root, value); !test.want && (!errors.As(err, &problems) || !problems.Has(CodeInvalidHookTool)) {
+				t.Fatalf("Validate() = %v, want %q", err, CodeInvalidHookTool)
+			}
+		})
+	}
+}
+
 // TestDeclaredIdentityParity holds `manifest.Load` and the shipped JSON
 // Schema to the same answer for `source.tesslIdentity`, over the document
 // bytes a producer actually writes.

@@ -105,6 +105,9 @@ func (coordinator *Coordinator) realize(ctx context.Context, project Snapshot, p
 	var combinations []UnsupportedCombination
 	for _, c := range unsupportedCombinations(coordinator.adapters, packages) {
 		switch {
+		case c.Tool != "" && !(c.AdapterID == "copilot" && claudeHooks):
+			// Skipping would drop the hook; running it natively would widen it to every tool.
+			combinations = append(combinations, c)
 		case c.AdapterID == "copilot" && c.Kind == ArtifactHook:
 			if claudeHooks {
 				continue

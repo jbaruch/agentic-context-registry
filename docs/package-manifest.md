@@ -31,7 +31,7 @@ In v2, a written artifact list must be a sequence of mappings, not `null`. Artif
 | `rules` | One regular file | Required activation policy |
 | `skills` | Directory containing `SKILL.md` | The complete directory is one artifact |
 | `scripts` | One regular file | None |
-| `hooks` | One regular file | Canonical event and optional arguments |
+| `hooks` | One regular file | Canonical event, optional arguments and optional tool restriction |
 
 Paths use normalized, package-relative POSIX syntax. Absolute paths, Windows drive prefixes, parent traversal, backslashes, symbolic links, missing paths, and special files are invalid. A skill path names a directory rather than only its `SKILL.md`; sibling scripts, references, and assets remain part of that skill.
 
@@ -44,7 +44,7 @@ Rule activation has two modes:
 
 V2 accepts an optional top-level `os` allowlist. If present, it must be a non-empty list of unique values from `darwin`, `linux`, and `windows`. Omit it for no package-level OS restriction. WSL is a Linux target, not native Windows.
 
-Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field. For Codex, a v2 package that explicitly lists `windows` gets a native Windows command override for `pre-tool-use` hooks ending in `.ps1`. The override requires a PowerShell-backed Codex session and invokes Windows PowerShell under the machine's existing execution policy. The `cmd.exe` fallback is unsupported. No other hooks receive a Windows override.
+Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args` and `tool`. The manifest does not accept a `runtime` field. `tool: shell` runs a `pre-tool-use` hook only on shell command tool calls; omit it to run the hook on every tool call. It is valid only on `pre-tool-use`, and `shell` is its only value. Each adapter renders it as a native matcher or refuses the package, as described in [adapter behavior](adapters.md#hook-delivery). For Codex, a v2 package that explicitly lists `windows` gets a native Windows command override for `pre-tool-use` hooks ending in `.ps1`. The override requires a PowerShell-backed Codex session and invokes Windows PowerShell under the machine's existing execution policy. The `cmd.exe` fallback is unsupported. No other hooks receive a Windows override.
 
 ACR passes leading `~` and `#` in hook arguments literally. Quote tokens such as `"~"`, `"~/literal"`, and `"#literal"` in YAML so they are read as strings.
 
@@ -140,6 +140,7 @@ Validation failures carry stable codes:
 | `invalid_artifact_type` | A declared path has the wrong kind or crosses a symbolic link; an implicit root license has a nonregular type or cannot be inspected |
 | `invalid_skill_tree` | A skill contains a symbolic link or special file |
 | `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
+| `invalid_hook_tool` | A hook `tool` is not `shell` or is set on an event other than `pre-tool-use` |
 | `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.

@@ -29,7 +29,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	}
 	directory := root + "/hooks/" + name + "/"
 	target := directory + SourceBasename(entry.Owner.SourcePath)
-	want, old := string(current), string(observed)
+	want, old := withoutToolMatcher(string(current)), withoutToolMatcher(string(observed))
 	if entry.AdapterID == "claude-code" {
 		// Require a single handler and a literal invocation in either supported form.
 		const prefix = `{"hooks":[{"type":"command","command":`
@@ -172,6 +172,25 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		return false, stale()
 	}
 	return true, nil
+}
+
+// A handler gaining or losing its shell restriction is still the same handler.
+// Claude and Cursor render the matcher as the first JSON member and Codex as
+// the line after the group header.
+func withoutToolMatcher(value string) string {
+	for _, member := range []string{`"matcher":"Bash",`, `"matcher":"Shell",`} {
+		if rest, ok := strings.CutPrefix(value, "{"+member); ok {
+			return "{" + rest
+		}
+	}
+	if header, rest, ok := strings.Cut(value, "\n"); ok && strings.HasPrefix(header, "[[hooks.") {
+		for _, line := range []string{"matcher = \"Bash\"\n", "matcher = \"Bash\"\r\n"} {
+			if rest, ok := strings.CutPrefix(rest, line); ok {
+				return header + "\n" + rest
+			}
+		}
+	}
+	return value
 }
 
 func hookLeaf(name string) bool {

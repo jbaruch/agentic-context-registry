@@ -39,7 +39,8 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		target := strings.Join([]string{".codex/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
-		args := adapter.PlannedHookArgs(request, owner)
+		planned := adapter.PlannedHook(request, owner)
+		args := planned.Args
 		wantCommand := codexHookCommand(owner.Event, target, args)
 		wantWindowsCommand := ""
 		for _, pkg := range request.Packages {
@@ -59,7 +60,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 					if event != wantEvent {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q uses native event %q, want %q", owner.ArtifactID, event, wantEvent)
 					}
-					if hook.Type != "command" {
+					if hook.Type != "command" || group.Matcher != nativeToolMatcher(planned.Tool) {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid Codex command handler shape", owner.ArtifactID)
 					}
 					if hook.CommandWindows != wantWindowsCommand {
@@ -86,7 +87,8 @@ type codexDocument struct {
 }
 
 type codexMatcherGroup struct {
-	Hooks []codexCommandHook `toml:"hooks"`
+	Matcher string             `toml:"matcher"`
+	Hooks   []codexCommandHook `toml:"hooks"`
 }
 
 type codexCommandHook struct {
