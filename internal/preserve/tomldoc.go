@@ -697,7 +697,7 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 	return candidate, rawByIdentity, nil
 }
 
-func (document *tomlDocument) unmanagedFragments(previous map[string]*configLocation, _ []adapter.ConfigEntry) [][]byte {
+func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasShared bool) [][]byte {
 	if document.missing {
 		return nil
 	}
@@ -707,7 +707,7 @@ func (document *tomlDocument) unmanagedFragments(previous map[string]*configLoca
 		if field.location.managed {
 			continue
 		}
-		if field.array != nil {
+		if field.array != nil && (!wasShared || len(field.array.members) != 0) {
 			for _, member := range field.array.members {
 				if !member.location.managed {
 					located = append(located, tomlUnmanagedFragment{offset: member.location.valueStart, raw: append([]byte(nil), member.location.raw...)})
@@ -720,6 +720,14 @@ func (document *tomlDocument) unmanagedFragments(previous map[string]*configLoca
 	for _, group := range document.nativeHookGroups {
 		if !group.location.managed {
 			located = append(located, tomlUnmanagedFragment{offset: group.start, raw: append([]byte(nil), group.location.raw...)})
+		}
+	}
+	// Shared table headers survive field edits, including empty user tables.
+	if wasShared {
+		for _, section := range document.sections {
+			if section.headerStart >= 0 {
+				located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
+			}
 		}
 	}
 	sort.SliceStable(located, func(left, right int) bool { return located[left].offset < located[right].offset })

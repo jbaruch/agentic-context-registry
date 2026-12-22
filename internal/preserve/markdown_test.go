@@ -165,33 +165,33 @@ func TestMarkdownPromotionIsStickyAndReportsCommit(t *testing.T) {
 	}
 }
 
-func TestExplicitMarkdownDemotionRequiresNoUnmanagedBytes(t *testing.T) {
+func TestMarkdownKeepsSharedOwnershipAfterProseRemoval(t *testing.T) {
 	t.Parallel()
 	insertion := testMarkdownInsertion("rule-a", "managed\n")
 	initial := compileMissingMarkdown(t, insertion)
 	clean := markdownTarget("AGENTS.md", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
 	cleanObserved := observedFile("AGENTS.md", initial.Candidate.Content)
-	demoted, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &cleanObserved, Previous: &clean, ExplicitDemotion: true},
+	cleanMerge, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &cleanObserved, Previous: &clean},
 		Desired: []adapter.MarkdownInsertion{insertion},
 	})
-	if err != nil || demoted.Candidate.Ownership != realize.OwnershipGenerated {
-		t.Fatalf("clean demotion = %#v, %v", demoted, err)
+	if err != nil || cleanMerge.Candidate.Ownership != realize.OwnershipShared || !cleanMerge.Proof.ManagedOnly {
+		t.Fatalf("clean merge = %#v, %v", cleanMerge, err)
 	}
 
 	leftover := append(append([]byte(nil), initial.Candidate.Content...), []byte("user\n")...)
 	leftoverTarget := markdownTarget("AGENTS.md", leftover, realize.OwnershipShared, initial.Managed)
 	leftoverObserved := observedFile("AGENTS.md", leftover)
-	_, err = NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &leftoverObserved, Previous: &leftoverTarget, ExplicitDemotion: true},
+	merged, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &leftoverObserved, Previous: &leftoverTarget},
 		Desired: []adapter.MarkdownInsertion{insertion},
 	})
-	if err == nil || !strings.Contains(err.Error(), CodeOwnershipConflict) {
-		t.Fatalf("leftover demotion error = %v", err)
+	if err != nil || merged.Candidate.Ownership != realize.OwnershipShared || !bytes.Equal(merged.Candidate.Content, leftover) {
+		t.Fatalf("merge with unmanaged bytes = %#v, %v", merged, err)
 	}
 }
 
-func TestMarkdownRejectsEditedOwnedAndAmbiguousMarkersEvenWithForce(t *testing.T) {
+func TestMarkdownRejectsEditedOwnedAndAmbiguousMarkers(t *testing.T) {
 	t.Parallel()
 	insertion := testMarkdownInsertion("rule-a", "managed\n")
 	initial := compileMissingMarkdown(t, insertion)
@@ -199,7 +199,7 @@ func TestMarkdownRejectsEditedOwnedAndAmbiguousMarkersEvenWithForce(t *testing.T
 	edited := bytes.Replace(initial.Candidate.Content, []byte("managed"), []byte("edited"), 1)
 	editedObserved := observedFile("AGENTS.md", edited)
 	_, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &editedObserved, Previous: &previous, Force: true},
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &editedObserved, Previous: &previous},
 		Desired: []adapter.MarkdownInsertion{insertion},
 	})
 	if err == nil || !strings.Contains(err.Error(), "was edited") {
@@ -209,7 +209,7 @@ func TestMarkdownRejectsEditedOwnedAndAmbiguousMarkersEvenWithForce(t *testing.T
 	ambiguous := []byte("<!-- acr:begin copied by user -->\n")
 	ambiguousObserved := observedFile("AGENTS.md", ambiguous)
 	_, err = NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &ambiguousObserved, Force: true},
+		Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &ambiguousObserved},
 		Desired: []adapter.MarkdownInsertion{insertion},
 	})
 	if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) {
@@ -279,7 +279,7 @@ func TestMarkdownRefusesUnclaimedBlockWithoutLedger(t *testing.T) {
 	head, block, tail := committedSharedMarkdown(t, committed)
 	content := bytes.Join([][]byte{head, block, tail}, nil)
 	cases := map[string]adapter.SharedTarget{
-		"no ledger": {Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content), Force: true},
+		"no ledger": {Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content)},
 		"ledger lacks the block": {
 			Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", content),
 			Previous: ptrTarget(markdownTarget("AGENTS.md", content, realize.OwnershipShared, nil)),
@@ -304,7 +304,7 @@ func TestMarkdownRefusesUnclaimedBlockWithoutLedger(t *testing.T) {
 		// ID, so the span cannot be the contribution it names.
 		forged := bytes.Replace(content, []byte("artifact=rule-a"), []byte("artifact=rule-b"), 1)
 		_, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-			Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", forged), Force: true},
+			Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: ptrObserved("AGENTS.md", forged)},
 			Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-b", "other\n")},
 		})
 		if err == nil || !strings.Contains(err.Error(), CodeMarkerConflict) || !strings.Contains(err.Error(), "does not match its source, artifact, and adapter attribution") {

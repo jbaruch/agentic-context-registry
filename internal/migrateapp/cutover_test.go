@@ -782,70 +782,57 @@ func TestRepeatFinalizeStaysCleanAndIdempotent(t *testing.T) {
 	}
 }
 
-// TestFinalizeLeavesRealizationCurrentForAWhollyOwnedConfig is the D17
-// contract at the point it is easiest to break: retiring the MCP entry can
-// remove the last content ACR does not own from a shared config, and a ledger
-// still recording shared ownership makes every later check and realize refuse
-// the merge for want of unmanaged content to preserve.
-func TestFinalizeLeavesRealizationCurrentForAWhollyOwnedConfig(t *testing.T) {
-	root := writeSharedSurfaceConsumer(t)
-	// ACR's own Codex session-start hook plus the Tessl MCP table, and nothing
-	// else: the config is shared before finalization and wholly ACR-owned after.
-	writeProjectFile(t, root, ".codex/config.toml", "[mcp_servers.tessl]\ntype = \"stdio\"\ncommand = \"tessl\"\nargs = [ \"mcp\", \"start\" ]\n")
-	coexist(t, root)
-	gitCommitFixture(t, root)
+func TestFinalizeKeepsSharedConfigCurrent(t *testing.T) {
+	for _, user := range []string{"", "keep = []\n", "[user_table]\n"} {
+		t.Run("remaining "+user, func(t *testing.T) {
+			root := writeSharedSurfaceConsumer(t)
+			writeProjectFile(t, root, ".codex/config.toml", user+"[mcp_servers.tessl]\ntype = \"stdio\"\ncommand = \"tessl\"\nargs = [ \"mcp\", \"start\" ]\n")
+			coexist(t, root)
+			gitCommitFixture(t, root)
 
-	shared := false
-	for _, target := range finalizeLedger(t, root).Targets {
-		if target.Path == ".codex/config.toml" && target.Ownership == realize.OwnershipShared {
-			shared = true
-		}
-	}
-	if !shared {
-		t.Fatal("fixture does not produce a shared .codex/config.toml; the regression it guards cannot occur")
-	}
-	receiptBefore := readProjectFile(t, root, ".agents/.acr-applied.json")
+			requireShared := func() {
+				t.Helper()
+				for _, target := range finalizeLedger(t, root).Targets {
+					if target.Path == ".codex/config.toml" && target.Ownership == realize.OwnershipShared {
+						return
+					}
+				}
+				t.Fatalf("expected shared Codex config with %q remaining", user)
+			}
+			requireShared()
+			receiptBefore := readProjectFile(t, root, ".agents/.acr-applied.json")
 
-	report, err := finalize(t, root, false)
-	if err != nil {
-		t.Fatalf("finalize: %v (blockers %v)", err, blockerCodes(report))
-	}
-	demoted := false
-	for _, record := range report.Reanchored {
-		if record.Path == ".codex/config.toml" && record.OwnershipAfter == string(realize.OwnershipGenerated) {
-			demoted = true
-		}
-	}
-	if !demoted {
-		t.Fatalf("reanchored = %#v, want the demotion reported", report.Reanchored)
-	}
-	if got := readProjectFile(t, root, ".agents/.acr-applied.json"); got != receiptBefore {
-		t.Fatal("migration finalization rewrote auxiliary evidence")
-	}
+			report, err := finalize(t, root, false)
+			if err != nil {
+				t.Fatalf("finalize: %v (blockers %v)", err, blockerCodes(report))
+			}
+			requireShared()
+			if got := readProjectFile(t, root, ".codex/config.toml"); !strings.HasPrefix(got, user) || strings.Contains(got, "[mcp_servers.tessl]") {
+				t.Fatalf("finalized config = %q, want %q and no Tessl table", got, user)
+			}
+			if got := readProjectFile(t, root, ".agents/.acr-applied.json"); got != receiptBefore {
+				t.Fatal("migration finalization rewrote auxiliary evidence")
+			}
 
-	realizer := newService(vendorPanicRemote{}).realizer
-	beforeCheck := hashTreeWithModes(t, root)
-	if _, err := realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
-		t.Fatalf("acr check after finalize: %v", err)
-	}
-	if !mapsEqual(beforeCheck, hashTreeWithModes(t, root)) {
-		t.Fatal("immediate post-finalization check wrote files")
-	}
-	result, err := realizer.Run(context.Background(), root, nil, realize.ModeApply)
-	if err != nil {
-		t.Fatalf("acr realize after finalize: %v", err)
-	}
-	if result.Plan.HasChanges() {
-		t.Fatalf("realize after finalize planned changes: %#v", result.Plan.Operations)
-	}
-	afterApply := hashTreeWithModes(t, root)
-	if got := readProjectFile(t, root, ".agents/.acr-applied.json"); got == receiptBefore {
-		t.Fatal("successful apply did not refresh evidence for the demoted target")
-	}
-	delete(beforeCheck, ".agents/.acr-applied.json")
-	delete(afterApply, ".agents/.acr-applied.json")
-	if !mapsEqual(beforeCheck, afterApply) {
-		t.Fatal("converged apply changed more than auxiliary evidence")
+			realizer := newService(vendorPanicRemote{}).realizer
+			beforeCheck := hashTreeWithModes(t, root)
+			if _, err := realizer.Run(context.Background(), root, nil, realize.ModeCheck); err != nil {
+				t.Fatalf("acr check after finalize: %v", err)
+			}
+			if !mapsEqual(beforeCheck, hashTreeWithModes(t, root)) {
+				t.Fatal("immediate post-finalization check wrote files")
+			}
+			result, err := realizer.Run(context.Background(), root, nil, realize.ModeApply)
+			if err != nil {
+				t.Fatalf("acr realize after finalize: %v", err)
+			}
+			if result.Plan.HasChanges() {
+				t.Fatalf("realize after finalize planned changes: %#v", result.Plan.Operations)
+			}
+			if !mapsEqual(beforeCheck, hashTreeWithModes(t, root)) {
+				t.Fatal("converged apply changed the project or its generated-only receipt")
+			}
+		})
 	}
 }
 

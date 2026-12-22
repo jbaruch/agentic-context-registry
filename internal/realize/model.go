@@ -136,7 +136,7 @@ type Intent struct {
 	Entries          []Entry
 	ObservedHash     string
 	ManagedIntact    bool
-	ExplicitDemotion bool
+	ManagedOnly      bool // Compiler verified that a shared target has no unmanaged content.
 	PreservedContent [][]byte
 }
 
@@ -149,7 +149,6 @@ const (
 	OperationMerge    OperationKind = "merge"
 	OperationPreserve OperationKind = "preserve"
 	OperationPromote  OperationKind = "promote"
-	OperationDemote   OperationKind = "demote"
 	OperationConflict OperationKind = "conflict"
 	OperationRemove   OperationKind = "remove"
 )

@@ -46,7 +46,7 @@ type configDocument interface {
 	// written returns the bytes apply stores for a desired entry, which is
 	// what an entry ACR wrote earlier still reads as.
 	written(adapter.ConfigEntry) ([]byte, error)
-	unmanagedFragments(previous map[string]*configLocation, desired []adapter.ConfigEntry) [][]byte
+	unmanagedFragments(desired []adapter.ConfigEntry, wasShared bool) [][]byte
 	// tableSpan reports the disjoint byte ranges covering one whole named
 	// table and the field locations inside it. Only TOML has tables: a JSON
 	// object member is already one removable field, so the JSON document
@@ -104,7 +104,12 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 			return adapter.SharedCompilation{}, err
 		}
 	}
-	unmanaged := document.unmanagedFragments(previous, request.Desired)
+	action := realize.ActionEnsure
+	if len(request.Desired) == 0 && len(retained) == 0 && request.Target.Previous != nil {
+		action = realize.ActionRemove
+	}
+	wasShared := request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipShared
+	unmanaged := document.unmanagedFragments(request.Desired, wasShared)
 	managedIntact := true
 	if request.Target.Previous != nil && request.Target.Previous.Ownership == realize.OwnershipGenerated &&
 		request.Target.Observed != nil && request.Target.Observed.Hash != request.Target.Previous.OutputHash && !nonEmptyFragments(unmanaged) {
@@ -129,11 +134,22 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	proofFragments := unmanaged
 	if ownership == realize.OwnershipGenerated {
 		proofFragments = nil
-	} else if jsonDoc, ok := document.(*jsonDocument); ok && request.Target.Path == ".agent/hooks.json" && !nonEmptyFragments(proofFragments) && jsonDoc.root.kind == jsonObject {
-		// Antigravity accepts a pre-existing object with zero hook fields.
-		// Keep the owner's object delimiters through insertion and removal.
-		root := jsonDoc.root
-		proofFragments = [][]byte{content[root.start:root.openEnd], content[root.closeStart:root.end]}
+	} else if !nonEmptyFragments(unmanaged) {
+		switch doc := document.(type) {
+		case *jsonDocument:
+			// Preserve the object around empty hook arrays across uninstall and reinstall.
+			if request.Target.Previous == nil || action == realize.ActionRemove {
+				root := doc.root
+				proofFragments = [][]byte{content[root.start:root.openEnd], content[root.closeStart:root.end]}
+			}
+		case *tomlDocument:
+			if action == realize.ActionRemove && len(candidate) == 0 {
+				// A tracked file must remain a usable input on reinstall.
+				candidate = doc.eol
+			} else if len(bytes.TrimSpace(content)) == 0 {
+				proofFragments = [][]byte{content}
+			}
+		}
 	}
 	if err := verifyPreservedOrder(candidate, proofFragments); err != nil {
 		return adapter.SharedCompilation{}, conflict(CodeConfigConflict, request.Target.Path, err.Error())
@@ -154,11 +170,10 @@ func compileConfig(request adapter.ConfigCompileRequest) (adapter.SharedCompilat
 	}
 	sort.Slice(managed, func(left, right int) bool { return managed[left].Identity < managed[right].Identity })
 
-	action := realize.ActionEnsure
-	if len(request.Desired) == 0 && len(retained) == 0 && request.Target.Previous != nil {
-		action = realize.ActionRemove
+	proof := adapter.PreservationProof{
+		ManagedIntact: managedIntact, PreservedContent: cloneFragments(proofFragments),
+		ManagedOnly: wasShared && len(proofFragments) == 0,
 	}
-	proof := adapter.PreservationProof{ManagedIntact: managedIntact, PreservedContent: cloneFragments(proofFragments)}
 	mode := fs.FileMode(0o644)
 	if request.Target.Observed != nil {
 		proof.ObservedHash = request.Target.Observed.Hash
@@ -279,7 +294,7 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 		}
 		ownerKey := configOwnerKey(entry.Source, entry.ArtifactID, entry.Adapter)
 		if len(matches) == 0 {
-			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: no entry matches its recorded content, even ignoring JSON whitespace%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
+			return nil, conflict(CodeConfigConflict, target.Path, fmt.Sprintf("ledger-owned structured entry %s was edited or removed: restore the managed entry so it matches the recorded content%s", entry.ArtifactID, expectedEntry(desired, ownerKey)))
 		}
 		if len(matches) > 1 {
 			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("more than one current entry matches managed hash %s", entry.ManagedHash))

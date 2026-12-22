@@ -84,38 +84,6 @@ func FindForeignConfigElementsContaining(format adapter.ConfigFormat, filename s
 	return result, nil
 }
 
-// ConfigRetainsUnmanagedContent reports whether content still carries any
-// entry, element or comment outside the supplied ACR-managed hashes.
-//
-// Finalization asks this after a splice. A shared target is shared because it
-// held content ACR does not own; once the splice removes the last of it the
-// target is wholly ACR-owned, and leaving the ledger at shared ownership makes
-// every later realization refuse the merge for want of unmanaged content to
-// preserve.
-func ConfigRetainsUnmanagedContent(format adapter.ConfigFormat, filename string, content []byte, managedHashes []string) (bool, error) {
-	document, err := parseConfigDocument(format, filename, content, false)
-	if err != nil {
-		return false, err
-	}
-	managed := make(map[string]struct{}, len(managedHashes))
-	for _, digest := range managedHashes {
-		managed[digest] = struct{}{}
-	}
-	for _, location := range document.locations() {
-		if ownedByAny(format, location, managed) {
-			location.managed = true
-		}
-	}
-	for _, fragment := range document.unmanagedFragments(nil, nil) {
-		// Byte presence, exactly as the planner's own preservation guard
-		// measures it.
-		if len(fragment) != 0 {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // ConfigTableAddressable reports whether container is written as its own TOML
 // table header, the only representation a table removal can address.
 //

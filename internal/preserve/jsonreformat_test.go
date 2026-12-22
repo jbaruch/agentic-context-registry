@@ -148,17 +148,11 @@ func TestSharedJSONEntryReindentedByAnotherToolStaysOwnedAndKeepsItsLayout(t *te
 }
 
 // Finalization must agree with realization about which entries ACR owns, or a
-// re-indented ACR entry reads as unmanaged content or becomes removable.
+// re-indented ACR entry becomes removable.
 func TestFinalizationTreatsAReindentedACREntryAsManaged(t *testing.T) {
 	t.Parallel()
 	entry, initial := coexistenceSettings(t)
 	compactHash := initial.Managed[0].ManagedHash
-
-	onlyACR := reindent(t, []byte(`{"hooks":{"SessionStart":[`+string(entry.EncodedValue)+`]}}`))
-	retains, err := ConfigRetainsUnmanagedContent(adapter.ConfigJSON, "settings.json", onlyACR, []string{compactHash})
-	if err != nil || retains {
-		t.Fatalf("re-indented ACR-only file retains unmanaged content = %v, %v; want false", retains, err)
-	}
 
 	reindented := reindent(t, initial.Candidate.Content)
 	document, err := parseConfigDocument(adapter.ConfigJSON, "settings.json", reindented, false)

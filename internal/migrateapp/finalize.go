@@ -406,7 +406,7 @@ func reanchorLedger(ledger realize.Ledger, plan migrate.FinalizePlan) (realize.L
 			beforeOwnership := target.Ownership
 			target.OutputHash = migrate.HashFinalizationContent(edit.After)
 			target.Mode = uint32(edit.Mode.Perm())
-			demoted, err := demoteWhollyOwnedTarget(*target, edit)
+			demoted, err := demoteMarkdownHost(*target, edit)
 			if err != nil {
 				return realize.Ledger{}, nil, err
 			}
@@ -519,57 +519,21 @@ func plannedReanchors(ctx context.Context, projectDirectory string, ledger reali
 	return reanchored, exclusion != nil, note, nil
 }
 
-// demoteWhollyOwnedTarget reports whether one splice leaves a shared target
-// holding nothing but ACR's own entries.
-//
-// A shared target is shared because it carried content ACR does not own.
-// Retiring the last of that content — the Tessl MCP entry is the ordinary case
-// — makes the target wholly ACR-owned, and a ledger still recording shared
-// ownership makes every later 'acr realize' and 'acr check' refuse the merge
-// for want of unmanaged content to preserve. Finalization is the explicit act
-// that removed it, so it is the run that records the demotion.
-//
-// A Markdown host is decided the same way, through its own ownership parser: a
-// host ACR generated can hold nothing but ACR's block once a later Tessl span
-// is retired.
-func demoteWhollyOwnedTarget(target realize.Target, edit migrate.FinalizeEdit) (bool, error) {
-	if target.Ownership != realize.OwnershipShared {
+// Finalization can restore a generated Markdown host after removing a Tessl span.
+// Structured configs stay shared so uninstall always removes their managed entries.
+func demoteMarkdownHost(target realize.Target, edit migrate.FinalizeEdit) (bool, error) {
+	if target.Ownership != realize.OwnershipShared || edit.Kind != "managed-span" || edit.ID != "tessl-managed" {
 		return false, nil
 	}
 	managedHashes := make([]string, 0, len(target.Entries))
 	for _, entry := range target.Entries {
 		managedHashes = append(managedHashes, entry.ManagedHash)
 	}
-	if format, known := finalizationConfigFormat(edit.Path); known {
-		retains, err := preserve.ConfigRetainsUnmanagedContent(format, edit.Path, edit.After, managedHashes)
-		if err != nil {
-			return false, err
-		}
-		return !retains, nil
-	}
-	if edit.Kind != "managed-span" || edit.ID != "tessl-managed" {
-		return false, nil
-	}
 	retains, err := preserve.MarkdownRetainsUnmanagedContent(edit.Path, edit.After, managedHashes)
 	if err != nil {
 		return false, err
 	}
 	return !retains, nil
-}
-
-// finalizationConfigFormat names the structured-configuration encoding of a
-// host finalization may splice. A path with no entry is not a structured
-// config.
-func finalizationConfigFormat(filename string) (adapter.ConfigFormat, bool) {
-	for _, candidate := range finalizationConfigs() {
-		if candidate.path == filename {
-			return candidate.format, true
-		}
-	}
-	if config, known := migrate.MCPRetirementConfig(filename); known {
-		return config.Format, true
-	}
-	return "", false
 }
 
 func removeEmptyTesslDirectories(projectDirectory string) error {

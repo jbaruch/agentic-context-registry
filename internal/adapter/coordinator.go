@@ -62,8 +62,7 @@ type adapterRun struct {
 // targetOptions is variadic so every existing caller keeps compiling
 // unchanged: omit it for the default (no per-target overrides), or pass
 // exactly one map keyed by native target path to request, for example,
-// explicit demotion of a specific shared target. It is forwarded verbatim
-// to compileOutputs; see TargetOptions. Passing more than one map is
+// a config format for a target with no current contributor. See TargetOptions. Passing more than one map is
 // rejected with an error before any adapter runs, rather than silently
 // discarding every map after the first.
 //

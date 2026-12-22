@@ -90,31 +90,31 @@ func TestMarkdownFinalRemovalTransitionsToUnmanaged(t *testing.T) {
 		}
 	})
 
-	t.Run("forced insert and removal keep a restrictive mode", func(t *testing.T) {
+	t.Run("insert and removal keep a restrictive mode", func(t *testing.T) {
 		original := []byte("user-owned\n")
 		restricted := observedFile("AGENTS.md", original)
 		restricted.Mode = 0o600
 		inserted, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-			Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &restricted, Force: true},
+			Target:  adapter.SharedTarget{Path: "AGENTS.md", Observed: &restricted},
 			Desired: []adapter.MarkdownInsertion{testMarkdownInsertion("rule-a", "managed\n")},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.HasPrefix(inserted.Candidate.Content, original) || inserted.Candidate.Ownership != realize.OwnershipShared || inserted.Candidate.Mode.Perm() != 0o600 {
-			t.Fatalf("forced insert = %#v", inserted.Candidate)
+			t.Fatalf("insert = %#v", inserted.Candidate)
 		}
 		sharedPrevious := markdownTarget("AGENTS.md", inserted.Candidate.Content, realize.OwnershipShared, inserted.Managed)
 		withBlock := observedFile("AGENTS.md", inserted.Candidate.Content)
 		withBlock.Mode = 0o600
 		gone, err := NewCompiler().CompileMarkdown(context.Background(), adapter.MarkdownCompileRequest{
-			Target: adapter.SharedTarget{Path: "AGENTS.md", Observed: &withBlock, Previous: &sharedPrevious, Force: true},
+			Target: adapter.SharedTarget{Path: "AGENTS.md", Observed: &withBlock, Previous: &sharedPrevious},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if gone.Action != realize.ActionRemove || gone.Candidate == nil || !bytes.Equal(gone.Candidate.Content, original) || gone.Candidate.Mode.Perm() != 0o600 {
-			t.Fatalf("forced removal = %#v", gone)
+			t.Fatalf("removal = %#v", gone)
 		}
 	})
 }
