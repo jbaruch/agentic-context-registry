@@ -167,3 +167,40 @@ func TestRejectInvalidCommandGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestBashMatcherMapsToShellTool(t *testing.T) {
+	const guard = `"${TESSL_PLUGIN_DIR}/skills/release/hooks/merge-guard.py"`
+	group := func(matcher string) []HookGroup {
+		return []HookGroup{{Matcher: matcher, Hooks: []HookCommand{{Type: "command", Command: guard}}}}
+	}
+	want := manifest.HookArtifact{Event: manifest.HookPreToolUse, Path: "skills/release/hooks/merge-guard.py", Tool: manifest.HookToolShell}
+
+	mapped, err := mapPluginHooks(&PluginManifest{Hooks: map[string][]HookGroup{"PreToolUse": group("Bash")}})
+	if err != nil || len(mapped) != 1 || mapped[0].Path != want.Path || mapped[0].Event != want.Event || mapped[0].Tool != want.Tool {
+		t.Fatalf("mapped Bash matcher = %+v (%v), want %+v", mapped, err, want)
+	}
+	var vendored manifest.Manifest
+	if err := appendVendorHooks(&vendored, map[string][]vendorPluginGroup{"PreToolUse": group("Bash")}); err != nil ||
+		len(vendored.Artifacts.Hooks) != 1 || vendored.Artifacts.Hooks[0].Tool != want.Tool || vendored.Artifacts.Hooks[0].Path != want.Path {
+		t.Fatalf("vendored Bash matcher = %+v (%v), want %+v", vendored.Artifacts.Hooks, err, want)
+	}
+	vendored = manifest.Manifest{}
+	native := map[string]map[string][]vendorPluginGroup{}
+	for _, agent := range acrAdapterIDs {
+		native[agent] = map[string][]vendorPluginGroup{"PreToolUse": group("Bash")}
+	}
+	if err := appendVendorNativeHooks(&vendored, native); err != nil || len(vendored.Artifacts.Hooks) != 1 || vendored.Artifacts.Hooks[0].Tool != want.Tool {
+		t.Fatalf("vendored native Bash matcher = %+v (%v), want %+v", vendored.Artifacts.Hooks, err, want)
+	}
+
+	for event, matcher := range map[string]string{"PreToolUse": "Edit", "PostToolUse": "Bash"} {
+		_, err := mapPluginHooks(&PluginManifest{Hooks: map[string][]HookGroup{event: group(matcher)}})
+		if findings := ManualMigrationErrors(err); len(findings) != 1 || findings[0].Field != "matcher" {
+			t.Fatalf("%s matcher %s mapped: %v", event, matcher, err)
+		}
+		vendored = manifest.Manifest{}
+		if err := appendVendorHooks(&vendored, map[string][]vendorPluginGroup{event: group(matcher)}); err == nil || len(vendored.Artifacts.Hooks) != 0 {
+			t.Fatalf("%s matcher %s vendored: %+v", event, matcher, vendored.Artifacts.Hooks)
+		}
+	}
+}

@@ -257,7 +257,7 @@ Both modes resolve that destination before mapping `private: true`, then read it
 | `rules` / `skills` | `artifacts.rules` / `artifacts.skills` | Paths preserved; directory form expands; tile `SKILL.md` paths become skill directories |
 | — | `artifacts.scripts` | Always empty; Tessl siblings stay inside the skill |
 | `hooks` / `nativeHooks` | `artifacts.hooks` | Event de-spelled onto the v1 vocabulary; `${TESSL_PLUGIN_DIR}/` stripped |
-| `hooks[].matcher` | — | Unmapped, blocking |
+| `hooks[].matcher` | `artifacts.hooks[].tool` | `Bash` on `PreToolUse` becomes `tool: shell`; any other matcher is unmapped and blocking |
 | `.tesslignore` / `.tileignore` | — | Reported verbatim, never interpreted or copied |
 | unknown keys | — | `unknown_field`, blocking |
 
@@ -303,7 +303,7 @@ Both modes use exit `0` for a complete/current result, `1` for refusal and `2` f
 
 For default conversion, `--json` success writes one envelope to stdout. Failures write one error envelope to stderr; when conversion identifies unmapped input, its partial report is included as `result` with the populated `unmapped` entries. Text failures print the same unmapped entries after the diagnostic. Exit `0` means written or already current, `1` is a named refusal, and `2` is usage. Conversion never uses exit `3` or `4`.
 
-Blocking refusals (`unmapped`, no write): `private: true` when the destination repository is public or its visibility cannot be read, `matcher`, an event outside v1, a command outside the closed hook grammar, diverging `nativeHooks` bodies, `unknown_field`, and `agent_widening`.
+Blocking refusals (`unmapped`, no write): `private: true` when the destination repository is public or its visibility cannot be read, a `matcher` other than `Bash` on `PreToolUse`, an event outside v1, a command outside the closed hook grammar, diverging `nativeHooks` bodies, `unknown_field`, and `agent_widening`.
 
 Lossy (exit 0, written): `author`, `license`, `homepage`, rule `description:`, the `applyTo:` glob and prose halves, and a tile key that differs from its basename.
 

@@ -864,3 +864,94 @@ artifacts:
 		})
 	}
 }
+
+// The merge guard of coding-policy v0.10.118 in direct command form: Claude
+// Code and Codex declare it with a Bash matcher, and the ACR package with
+// tool: shell.
+func TestFinalizeShellToolHook(t *testing.T) {
+	const script = "skills/release/hooks/merge-guard.py"
+	for _, tc := range []struct {
+		name, matcher, tool string
+		want                string
+	}{
+		{name: "Bash matcher and shell tool", matcher: "Bash", tool: "\n      tool: shell"},
+		{name: "Bash matcher without tool", matcher: "Bash", want: "different"},
+		{name: "other matcher", matcher: "Edit", tool: "\n      tool: shell", want: "unsupported-artifact"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := seedConsumer(t)
+			selectReviewedMigrationPolicy(t, project)
+			base := ".tessl/plugins/example/alpha/"
+			writeFile(t, project, base+script, []byte("#!/bin/sh\necho start\n"), 0755)
+			guard := []any{map[string]any{"matcher": tc.matcher, "hooks": []any{map[string]any{
+				"type": "command", "command": `"${TESSL_PLUGIN_DIR}/` + script + `"`,
+			}}}}
+			writeJSON(t, project, base+".tessl-plugin/plugin.json", map[string]any{
+				"name": "example/alpha", "version": "1.0.0",
+				"rules": []string{"rules/always-rule.md"}, "skills": []string{"skills/review-change"},
+				"nativeHooks": map[string]any{
+					"claude-code": map[string]any{"PreToolUse": guard},
+					"codex":       map[string]any{"PreToolUse": guard},
+				},
+			})
+			manifest := `schemaVersion: 1
+name: example/alpha
+version: 1.0.0
+source:
+  repository: https://github.com/example/alpha
+artifacts:
+  rules:
+    - id: always-rule
+      path: rules/always-rule.md
+      activation: {mode: always}
+  skills:
+    - id: review-change
+      path: skills/review-change
+  hooks:
+    - id: coding-merge-guard
+      path: ` + script + `
+      event: pre-tool-use` + tc.tool + `
+`
+			github := &integrationGitHub{release: dependency.Release{ID: 42, Tag: "v1.0.0"}, commit: strings.Repeat("a", 40), archive: migrationArchiveWithHook(t, "# Always\n", manifest, script)}
+			app := &Application{service: newService(github), fallback: cli.UnavailableApplication{}}
+			stdout, stderr, code := runCLI(t, app, reviewedArgs(project)...)
+			if code != 0 {
+				t.Fatal(stderr)
+			}
+			if tc.want == "" && strings.Contains(stdout, `"id":"hook"`) {
+				t.Fatalf("report labels the guard as hook: %s", stdout)
+			}
+			_, stderr, code = runCLI(t, app, reviewedArgs(project, "--finalize")...)
+			if tc.want == "" {
+				if code != 0 {
+					t.Fatal(stderr)
+				}
+				return
+			}
+			if code != cli.ExitConflict {
+				t.Fatalf("finalize exit %d, want conflict: %s", code, stderr)
+			}
+			report := decodeAcceptanceEnvelope(t, stderr).Result
+			if tc.want == "unsupported-artifact" {
+				for _, blocker := range report.Blockers {
+					if blocker.Code == tc.want && blocker.Kind == "hook" && strings.Contains(blocker.ID, "merge-guard") {
+						return
+					}
+				}
+				t.Fatalf("blockers: %+v", report.Blockers)
+			}
+			if len(report.EffectiveDiffs) != 2 {
+				t.Fatalf("differences: %+v", report.EffectiveDiffs)
+			}
+			for _, diff := range report.EffectiveDiffs {
+				want := migrate.DiffMissingInTessl
+				if strings.HasSuffix(diff.ID, " tool=shell") {
+					want = migrate.DiffMissingInACR
+				}
+				if !strings.Contains(diff.ID, script) || diff.Reason != want {
+					t.Fatalf("difference: %+v", diff)
+				}
+			}
+		})
+	}
+}

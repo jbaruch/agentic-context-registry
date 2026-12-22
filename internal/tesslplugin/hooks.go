@@ -24,6 +24,7 @@ type mappedHook struct {
 	Path      string
 	Event     manifest.HookEvent
 	Args      []string
+	Tool      string
 	Consensus bool
 	Agents    []string
 }
@@ -48,13 +49,13 @@ func mapPluginHooks(plugin *PluginManifest) ([]mappedHook, error) {
 	var findings []error
 
 	add := func(eventName, agent string, group HookGroup) error {
-		if group.Matcher != "" {
-			findings = append(findings, conversionError(CodeUnmappedField, "matcher",
-				"hook matcher %s has no agent-plugin.yaml field\nmove the restriction into the hook script or drop the matcher", cli.DiagnosticToken(group.Matcher)))
-		}
 		event, ok := vendorHookEvent(eventName)
 		if !ok {
 			return unsupportedHookEventError(eventName)
+		}
+		tool, err := hookTool(event, group.Matcher)
+		if err != nil {
+			findings = append(findings, err)
 		}
 		for _, command := range group.Hooks {
 			if command.Type != "command" {
@@ -69,7 +70,7 @@ func mapPluginHooks(plugin *PluginManifest) ([]mappedHook, error) {
 			if err := validateEmittedPath(parsed.Path); err != nil {
 				return err
 			}
-			hook := mappedHook{Path: parsed.Path, Event: event, Args: parsed.Args, Agents: nil}
+			hook := mappedHook{Path: parsed.Path, Event: event, Args: parsed.Args, Tool: tool, Agents: nil}
 			if agent == "" {
 				hook.Consensus = true
 			} else {
@@ -143,6 +144,18 @@ func unsupportedHookEventError(eventName string) *Error {
 		"hook event %s is outside the v1 vocabulary\nuse a v1 Tessl event or drop the hook", cli.DiagnosticToken(eventName))
 }
 
+// hookTool maps a Tessl group matcher onto the manifest's tool restriction.
+func hookTool(event manifest.HookEvent, matcher string) (string, error) {
+	if matcher == "" {
+		return "", nil
+	}
+	if matcher == "Bash" && event == manifest.HookPreToolUse {
+		return manifest.HookToolShell, nil
+	}
+	return "", conversionError(CodeUnmappedField, "matcher",
+		"hook matcher %s has no agent-plugin.yaml field\nuse matcher Bash on PreToolUse, move the restriction into the hook script, or drop the matcher", cli.DiagnosticToken(matcher))
+}
+
 func unsupportedHookTypeError(hookType string) *Error {
 	return conversionError(CodeUnmappedField, "type",
 		"hook type %s is not supported\nonly type \"command\" maps onto agent-plugin.yaml", cli.DiagnosticToken(hookType))
@@ -156,7 +169,7 @@ func collapseHookGroup(hooks []mappedHook) (mappedHook, bool, error) {
 	agents := map[string]struct{}{}
 	consensus := canonical.Consensus
 	for _, hook := range hooks {
-		if hook.Path != canonical.Path || hook.Event != canonical.Event || !stringSlicesEqual(hook.Args, canonical.Args) {
+		if hook.Path != canonical.Path || hook.Event != canonical.Event || hook.Tool != canonical.Tool || !stringSlicesEqual(hook.Args, canonical.Args) {
 			return mappedHook{}, false, conversionError(CodeUnmappedField, hook.Path,
 				"hook command bodies for %s on %s diverge\nkeep one command form or move the consensus into hooks", hook.Path, hook.Event)
 		}
@@ -190,11 +203,13 @@ func ParseHookCommand(command string, args []string) (ParsedHookCommand, error) 
 		extra := append([]string(nil), args[1:]...)
 		return ParsedHookCommand{Path: relpath, Args: extra}, nil
 	}
-	const prefix = `bash "${TESSL_PLUGIN_DIR}/`
-	if rest, ok := strings.CutPrefix(command, prefix); ok {
-		relative, suffix, closed := strings.Cut(rest, `"`)
-		if closed && ValidPluginRelPath(relative) && !strings.ContainsAny(relative, "$`\n\r") && literalHookArgs.MatchString(suffix) {
-			return ParsedHookCommand{Path: relative, Args: append([]string(nil), strings.Fields(suffix)...)}, nil
+	// The script runs through bash or directly through its shebang.
+	for _, prefix := range []string{`bash "${TESSL_PLUGIN_DIR}/`, `"${TESSL_PLUGIN_DIR}/`} {
+		if rest, ok := strings.CutPrefix(command, prefix); ok {
+			relative, suffix, closed := strings.Cut(rest, `"`)
+			if closed && ValidPluginRelPath(relative) && !strings.ContainsAny(relative, "$`\n\r") && literalHookArgs.MatchString(suffix) {
+				return ParsedHookCommand{Path: relative, Args: append([]string(nil), strings.Fields(suffix)...)}, nil
+			}
 		}
 	}
 	return ParsedHookCommand{}, invalidHookCommand(command)
