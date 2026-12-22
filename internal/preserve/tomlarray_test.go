@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // A managed native hook, as the Codex adapter realizes one.
@@ -158,5 +160,51 @@ func TestTOMLStillRefusesDuplicatesAroundArraysOfTables(t *testing.T) {
 				t.Fatalf("duplicate TOML error = %v", err)
 			}
 		})
+	}
+}
+
+func TestTOMLRefusesHookArrayConflicts(t *testing.T) {
+	for name, input := range map[string]string{
+		"comments":  "[hooks]\nSessionStart = [\n# keep\n]\n\"# keep\" = 1\n",
+		"duplicate": "[hooks]\nSessionStart = []\n[[hooks.SessionStart]]\n",
+		"handlers":  "[hooks]\nSessionStart = [{ hooks = [] }]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := compileObservedTOML([]byte(input))
+			if err == nil {
+				t.Fatal("accepted conflicting hook array")
+			}
+			if name == "handlers" && !strings.Contains(diagnostic.AdviceText(err), "[[hooks.SessionStart]]") {
+				t.Fatalf("missing conversion advice: %v", err)
+			}
+		})
+	}
+}
+
+// A shared target can gain a hook event whose empty array the user added
+// later; the replaced array leaves the proof, untouched ones stay in it.
+func TestSharedTOMLReplacesOnlyTheConsumedEmptyHookArray(t *testing.T) {
+	t.Parallel()
+	initial, err := compileObservedTOML([]byte("[hooks]\nUserPromptSubmit = []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := configTarget("config.toml", initial.Candidate.Content, realize.OwnershipShared, initial.Managed)
+	observed := bytes.Replace(initial.Candidate.Content, []byte("UserPromptSubmit = []\n"), []byte("UserPromptSubmit = []\nStop = []\n"), 1)
+	stop := testConfigEntry(adapter.ConfigTOML, []string{"hooks", "Stop"}, adapter.ConfigElement, "stop-key", `{ hooks = [{ type = "command", command = "echo stop" }] }`)
+	stop.Representation = adapter.ConfigEntryTOMLHookTables
+	compiled, err := NewCompiler().CompileConfig(context.Background(), adapter.ConfigCompileRequest{
+		Target: adapter.SharedTarget{Path: "config.toml", Observed: ptrObserved("config.toml", observed), Previous: &previous},
+		Format: adapter.ConfigTOML, Desired: []adapter.ConfigEntry{managedTOMLHook(), stop},
+	})
+	if err != nil {
+		t.Fatalf("consumed empty hook array refused: %v", err)
+	}
+	got := string(compiled.Candidate.Content)
+	if strings.Contains(got, "Stop = []") || !strings.Contains(got, "[[hooks.Stop]]") || !strings.Contains(got, "UserPromptSubmit = []") {
+		t.Fatalf("candidate =\n%s", got)
+	}
+	if proof := compiled.Proof.PreservedContent; len(proof) != 2 || string(proof[0]) != "[hooks]" || string(proof[1]) != "[]" {
+		t.Fatalf("proof = %q, want the header and only the untouched empty array", proof)
 	}
 }

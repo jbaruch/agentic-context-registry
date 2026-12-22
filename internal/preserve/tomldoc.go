@@ -311,6 +311,9 @@ func parseTOMLDocument(path string, content []byte, missing bool) (*tomlDocument
 		return nil, conflict(CodeConfigConflict, path, fmt.Sprintf("invalid TOML: %v", err))
 	}
 	for _, group := range nativeGroups {
+		if seenKeys[tomlPathKey(tomlIdentityKeys(group.location.container))] {
+			return nil, conflict(CodeDuplicateConfigEntry, path, fmt.Sprintf("TOML key %q also defines a hook group", strings.Join(group.location.container, ".")))
+		}
 		document.entries = append(document.entries, group.location)
 	}
 	return document, nil
@@ -675,6 +678,23 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 			inserted.Write(document.eol)
 		}
 		for _, entry := range nativeAdditions {
+			// An empty inline array means "no hooks" for the event, so the
+			// managed [[hooks.E]] group takes its place; TOML forbids both.
+			for _, field := range document.fields {
+				location := field.location
+				if location.managed || location.key != entry.Container[1] || !sameContainer(location.container, entry.Container[:1]) {
+					continue
+				}
+				if field.array == nil || len(bytes.TrimSpace(document.content[field.array.openStart+1:field.array.closeStart])) != 0 {
+					key := strings.Join(entry.Container, ".")
+					err := conflict(CodeConfigConflict, document.path, fmt.Sprintf("TOML key %q already holds a value that cannot coexist with a managed hook group", key))
+					return nil, nil, diagnostic.WithAdvice(err, fmt.Sprintf("convert the existing handlers to [[%s]] array-of-tables form, preserve any comments, and retry", key))
+				}
+				if !removedFields[field] {
+					removedFields[field] = true
+					edits = append(edits, configEdit{start: location.removeStart, end: location.removeEnd})
+				}
+			}
 			raw, renderErr := renderNativeTOMLHookEntry(entry, document.eol)
 			if renderErr != nil {
 				return nil, nil, conflict(CodeConfigConflict, document.path, renderErr.Error())
@@ -697,9 +717,16 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 	return candidate, rawByIdentity, nil
 }
 
-func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasShared bool) [][]byte {
+func (document *tomlDocument) unmanagedFragments(desired []adapter.ConfigEntry, wasShared bool) [][]byte {
 	if document.missing {
 		return nil
+	}
+	// apply replaces an empty [hooks] array with its event's managed group.
+	replaced := map[string]bool{}
+	for _, entry := range desired {
+		if isNativeTOMLHookEntry(entry) {
+			replaced[entry.Container[1]] = true
+		}
 	}
 	var located []tomlUnmanagedFragment
 	located = append(located, document.comments...)
@@ -707,7 +734,8 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 		if field.location.managed {
 			continue
 		}
-		if field.array != nil && (!wasShared || len(field.array.members) != 0) {
+		consumed := replaced[field.location.key] && sameContainer(field.location.container, []string{"hooks"})
+		if field.array != nil && (!wasShared || len(field.array.members) != 0 || consumed) {
 			for _, member := range field.array.members {
 				if !member.location.managed {
 					located = append(located, tomlUnmanagedFragment{offset: member.location.valueStart, raw: append([]byte(nil), member.location.raw...)})
@@ -729,6 +757,9 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 				located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
 			}
 		}
+	} else if section := document.sections[tomlPathKey([]string{"hooks"})]; section != nil {
+		// A [hooks] table whose only fields are empty arrays is still user content.
+		located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
 	}
 	sort.SliceStable(located, func(left, right int) bool { return located[left].offset < located[right].offset })
 	fragments := make([][]byte, len(located))
