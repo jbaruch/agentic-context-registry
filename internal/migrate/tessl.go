@@ -54,6 +54,7 @@ type DeclaredPath struct {
 type DeclaredHook struct {
 	ID          string
 	NativeEvent string
+	Matcher     string
 	Agent       string
 	Command     string
 	Args        []string
@@ -70,25 +71,16 @@ type tesslDependency struct {
 }
 
 type pluginDocument struct {
-	Name        string                              `json:"name"`
-	Version     string                              `json:"version"`
-	Description string                              `json:"description"`
-	Repository  json.RawMessage                     `json:"repository"`
-	Skills      json.RawMessage                     `json:"skills"`
-	Rules       json.RawMessage                     `json:"rules"`
-	Hooks       map[string][]pluginGroup            `json:"hooks"`
-	NativeHooks map[string]map[string][]pluginGroup `json:"nativeHooks"`
+	Name        string          `json:"name"`
+	Version     string          `json:"version"`
+	Description string          `json:"description"`
+	Repository  json.RawMessage `json:"repository"`
+	Skills      json.RawMessage `json:"skills"`
+	Rules       json.RawMessage `json:"rules"`
+	tesslplugin.HookDeclarations
 }
 
-type pluginGroup struct {
-	Hooks []pluginCommand `json:"hooks"`
-}
-
-type pluginCommand struct {
-	Type    string   `json:"type"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-}
+type pluginCommand = tesslplugin.HookCommand
 
 type tileDocument struct {
 	Name    string               `json:"name"`
@@ -269,7 +261,11 @@ func loadInstall(snapshot adapter.DirectorySnapshot, identity string) (PackageIn
 	install.Rules = mergeDeclared(pluginRules, tileRules)
 	install.Skills = mergeDeclared(pluginSkills, tileSkills)
 	if hasPlugin {
-		install.Hooks = pluginHooks(plugin)
+		hooks, err := plugin.HookDeclarations.Decode(json.Unmarshal)
+		if err != nil {
+			return PackageInstall{}, false, diagnostic.WithAdvice(fmt.Errorf("decode %s: %w", DiagnosticToken(pluginPath), diagnostic.OpaqueError(err)), SourcePackageRepairRemedy)
+		}
+		install.Hooks = pluginHooks(hooks)
 	}
 	return install, true, nil
 }
@@ -523,7 +519,7 @@ func mergeDeclared(pluginItems, tileItems []DeclaredPath) []DeclaredPath {
 	return result
 }
 
-func pluginHooks(plugin pluginDocument) []DeclaredHook {
+func pluginHooks(plugin tesslplugin.PluginManifest) []DeclaredHook {
 	var hooks []DeclaredHook
 	events := make([]string, 0, len(plugin.Hooks))
 	for event := range plugin.Hooks {
@@ -536,6 +532,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 				hooks = append(hooks, DeclaredHook{
 					ID:          hookID(command),
 					NativeEvent: event,
+					Matcher:     group.Matcher,
 					Command:     command.Command,
 					Args:        append([]string(nil), command.Args...),
 				})
@@ -559,6 +556,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 					hooks = append(hooks, DeclaredHook{
 						ID:          hookID(command),
 						NativeEvent: event,
+						Matcher:     group.Matcher,
 						Agent:       agent,
 						Command:     command.Command,
 						Args:        append([]string(nil), command.Args...),
@@ -573,7 +571,7 @@ func pluginHooks(plugin pluginDocument) []DeclaredHook {
 func hookID(command pluginCommand) string {
 	relpath, ok := hookRelPath(command.Command, command.Args)
 	if !ok {
-		if command.Command != "" {
+		if command.Command != "" && !strings.ContainsAny(command.Command, " \t\r\n\"'") {
 			return sanitizeID(path.Base(command.Command))
 		}
 		return "hook"

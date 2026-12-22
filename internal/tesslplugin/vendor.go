@@ -17,21 +17,13 @@ import (
 )
 
 type vendorPluginDocument struct {
-	Rules  json.RawMessage                           `json:"rules"`
-	Skills json.RawMessage                           `json:"skills"`
-	Hooks  map[string][]vendorPluginGroup            `json:"hooks"`
-	Native map[string]map[string][]vendorPluginGroup `json:"nativeHooks"`
+	Rules  json.RawMessage `json:"rules"`
+	Skills json.RawMessage `json:"skills"`
+	HookDeclarations
 }
 
-type vendorPluginGroup struct {
-	Hooks []vendorPluginCommand `json:"hooks"`
-}
-
-type vendorPluginCommand struct {
-	Type    string   `json:"type"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-}
+type vendorPluginGroup = HookGroup
+type vendorPluginCommand = HookCommand
 
 type vendorTileDocument struct {
 	Rules map[string]struct {
@@ -103,10 +95,14 @@ func SynthesizeVendorManifest(packageFS fs.FS, identity, version string) (manife
 		for _, relative := range expandedSkills {
 			value.Artifacts.Skills = append(value.Artifacts.Skills, manifest.SkillArtifact{ID: vendorArtifactID(relative), Path: relative})
 		}
-		if err := appendVendorHooks(&value, document.Hooks); err != nil {
+		hooks, err := document.HookDeclarations.Decode(json.Unmarshal)
+		if err != nil {
 			return manifest.Manifest{}, err
 		}
-		if err := appendVendorNativeHooks(&value, document.Native); err != nil {
+		if err := appendVendorHooks(&value, hooks.Hooks); err != nil {
+			return manifest.Manifest{}, err
+		}
+		if err := appendVendorNativeHooks(&value, hooks.NativeHooks); err != nil {
 			return manifest.Manifest{}, err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -306,8 +302,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 	for _, agent := range sortedVendorKeys(native) {
 		plugin.NativeHooks[agent] = make(map[string][]HookGroup, len(native[agent]))
 		for _, nativeEvent := range sortedVendorKeys(native[agent]) {
-			eventName, ok := canonicalVendorHookEvent(nativeEvent)
-			if !ok {
+			if _, ok := vendorHookEvent(nativeEvent); !ok {
 				return unsupportedHookEventError(nativeEvent)
 			}
 			groups := make([]HookGroup, 0, len(native[agent][nativeEvent]))
@@ -322,7 +317,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 				}
 				groups = append(groups, HookGroup{Hooks: commands})
 			}
-			plugin.NativeHooks[agent][eventName] = append(plugin.NativeHooks[agent][eventName], groups...)
+			plugin.NativeHooks[agent][nativeEvent] = groups
 		}
 	}
 	hooks, err := mapPluginHooks(plugin)
@@ -339,29 +334,6 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 		value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: vendorArtifactID(hook.Path), Path: hook.Path, Event: hook.Event, Args: hook.Args})
 	}
 	return nil
-}
-
-func canonicalVendorHookEvent(value string) (string, bool) {
-	event, ok := vendorHookEvent(value)
-	if !ok {
-		return "", false
-	}
-	switch event {
-	case manifest.HookSessionStart:
-		return "SessionStart", true
-	case manifest.HookSessionEnd:
-		return "SessionEnd", true
-	case manifest.HookUserPromptSubmit:
-		return "UserPromptSubmit", true
-	case manifest.HookPreToolUse:
-		return "PreToolUse", true
-	case manifest.HookPostToolUse:
-		return "PostToolUse", true
-	case manifest.HookStop:
-		return "Stop", true
-	default:
-		return "", false
-	}
 }
 
 func vendorHookEvent(value string) (manifest.HookEvent, bool) {

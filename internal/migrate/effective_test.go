@@ -25,7 +25,7 @@ func TestWrapperDifferenceIsNotEffectiveDiff(t *testing.T) {
 	}
 	tessl := EffectiveSet{
 		{EffectiveKey: EffectiveKey{Package: "example/pkg", Kind: kindRule, ID: "always"}, Digest: contentDigest([]byte("Same body\n")), Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}},
-		{EffectiveKey: EffectiveKey{Package: "example/pkg", Kind: kindHook, ID: "start"}, Digest: hookDigest([]byte("#!/bin/sh\necho ready\n"), []string{"--check"}), Event: manifest.HookSessionStart},
+		{EffectiveKey: EffectiveKey{Package: "example/pkg", Kind: kindHook, ID: `session-start "hooks/start.sh" ["--check"]`}, Digest: hookDigest([]byte("#!/bin/sh\necho ready\n"), []string{"--check"}), Event: manifest.HookSessionStart},
 	}
 	if diffs := CompareEffective(tessl, acr); len(diffs) != 0 {
 		t.Fatalf("wrapper-only differences = %#v, want none", diffs)

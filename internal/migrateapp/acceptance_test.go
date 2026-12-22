@@ -777,12 +777,8 @@ func writeScopedRule(t *testing.T, root, scope string) {
 		append([]byte("---\nalwaysApply: true\n---\n\n"), source...), 0o644)
 }
 
-// TestUnsupportedArtifactIsNeverAccepted covers an artifact ACR does not
-// understand. An unknown hook event records no supported event and no old
-// digest, so the comparison reports a body difference against the supported
-// replacement — a difference with nothing behind it. Acceptance must not
-// answer it, and the refusal must name the classification rather than the
-// comparison.
+// An unknown event cannot establish an equivalent invocation. Accepting the
+// separately identified ACR addition must leave the unsupported Tessl hook blocked.
 func TestUnsupportedArtifactIsNeverAccepted(t *testing.T) {
 	project := reviewedConsumer(t)
 	name := ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json"
@@ -808,7 +804,7 @@ func TestUnsupportedArtifactIsNeverAccepted(t *testing.T) {
 
 	report := reviewedPreview(t, application, project)
 	for _, change := range report.Acceptance.Changes {
-		if change.Kind == "hook" {
+		if change.Kind == "hook" && (change.ID == "session-start" || change.Reason != migrate.DiffMissingInTessl) {
 			t.Fatalf("an unsupported artifact was offered for acceptance: %+v", change)
 		}
 	}

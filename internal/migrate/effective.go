@@ -11,12 +11,13 @@ import (
 )
 
 const (
-	DiffMissingInACR   = "missing-in-acr"
-	DiffMissingInTessl = "missing-in-tessl"
-	DiffBody           = "body"
-	DiffActivation     = "activation"
-	DiffEvent          = "event"
-	DiffLossy          = "lossy"
+	DiffMissingInACR      = "missing-in-acr"
+	DiffMissingInTessl    = "missing-in-tessl"
+	DiffBody              = "body"
+	DiffActivation        = "activation"
+	DiffRegistrationCount = "registration-count"
+	DiffEvent             = "event"
+	DiffLossy             = "lossy"
 )
 
 // EffectiveKey is the native-filename-independent identity of an artifact.
@@ -28,6 +29,8 @@ type EffectiveKey struct {
 
 // EffectiveItem is the behaviorally relevant form of one package artifact.
 type EffectiveItem struct {
+	registrations int
+	ArtifactID    string `json:"-"`
 	EffectiveKey
 	Digest     string                  `json:"digest,omitempty"`
 	Activation manifest.RuleActivation `json:"activation,omitempty"`
@@ -106,7 +109,8 @@ func FromPackage(packageName string, pkg adapter.Package) (EffectiveSet, error) 
 			return nil, fmt.Errorf("read hook %q: %w", hook.Path, err)
 		}
 		result = append(result, EffectiveItem{
-			EffectiveKey: EffectiveKey{Package: packageName, Kind: kindHook, ID: hook.ID},
+			EffectiveKey: EffectiveKey{Package: packageName, Kind: kindHook, ID: hookInvocation(hook.Event, hook.Path, hook.Args)},
+			ArtifactID:   hook.ID,
 			Digest:       hookDigest(content, hook.Args),
 			Event:        hook.Event,
 		})
@@ -148,6 +152,8 @@ func CompareEffective(tessl, acr EffectiveSet) []EffectiveDiff {
 		right, hasRight := acrByKey[key]
 		reason := ""
 		switch {
+		case key.Kind == kindHook && right.registrations > 1 && right.registrations != left.registrations:
+			reason = DiffRegistrationCount
 		case !hasRight:
 			reason = DiffMissingInACR
 		case !hasLeft:
@@ -236,6 +242,7 @@ func activationEqual(left, right manifest.RuleActivation) bool {
 func effectiveByKey(set EffectiveSet) map[EffectiveKey]EffectiveItem {
 	result := make(map[EffectiveKey]EffectiveItem, len(set))
 	for _, item := range set {
+		item.registrations = result[item.EffectiveKey].registrations + 1
 		result[item.EffectiveKey] = item
 	}
 	return result

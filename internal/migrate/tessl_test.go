@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -210,5 +211,27 @@ func TestPackageMappingNeverGuessedFromName(t *testing.T) {
 	mapped := installByIdentity(t, installs, "tessl-labs/mapped")
 	if mapped.PackageMapping != mappingGitHub || mapped.Name != "tesslio/mapped" || mapped.MappingCandidate != "github:tesslio/mapped" {
 		t.Fatalf("explicit repository mapping = %+v", mapped)
+	}
+}
+
+func TestConsumerRejectsInvalidCommandGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest map[string]any
+		want     string
+	}{
+		{"flat consensus", map[string]any{"hooks": map[string]any{"Stop": []any{map[string]string{"command": "bash"}}}}, "flat command"},
+		{"grouped Cursor", map[string]any{"nativeHooks": map[string]any{"cursor": map[string]any{"sessionEnd": []any{map[string]any{"hooks": []any{}}}}}}, "requires a flat command"},
+		{"mixed Cursor", map[string]any{"nativeHooks": map[string]any{"cursor": map[string]any{"sessionEnd": []any{map[string]any{"command": "bash", "hooks": []any{}}}}}}, "combine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTesslJSON(t, root, map[string]string{"example/alpha": "1.0.0"})
+			writePluginJSON(t, root, "example/alpha", tc.manifest)
+			_, err := LoadInstalls(openSnapshot(t, root))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

@@ -130,10 +130,7 @@ func hostileAlphaTree(t *testing.T) string {
 			"codex": map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{
 				"type": "command", "command": `bash "${TESSL_PLUGIN_DIR}/hooks/handoff.sh"`,
 			}}}}},
-			"cursor": map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{
-				"type": "command", "command": "bash",
-				"args": []string{"${TESSL_PLUGIN_DIR}/hooks/handoff.sh"},
-			}}}}},
+			"cursor": map[string]any{"Stop": []any{map[string]any{"command": `bash "${TESSL_PLUGIN_DIR}/hooks/handoff.sh"`}}},
 		},
 	})
 	writeRuleFile(t, root, "rules/always.md", "alwaysApply: true\n", "# Always\n")
@@ -534,9 +531,7 @@ func TestHostileUnmappedConceptsFailClosed(t *testing.T) {
 					"codex": map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{
 						"type": "command", "command": "bash",
 						"args": []string{"${TESSL_PLUGIN_DIR}/hooks/handoff.sh"}}}}}},
-					"cursor": map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{
-						"type": "command", "command": "bash",
-						"args": []string{"${TESSL_PLUGIN_DIR}/hooks/handoff.sh"}}}}}},
+					"cursor": map[string]any{"Stop": []any{map[string]any{"command": `bash "${TESSL_PLUGIN_DIR}/hooks/handoff.sh"`}}},
 				}
 			},
 			wantCode: CodeUnmappedField,

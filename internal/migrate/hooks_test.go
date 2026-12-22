@@ -47,12 +47,16 @@ func TestHookCommandGrammar(t *testing.T) {
 		{name: "nonregular then missing script", hooks: []DeclaredHook{directory, missing}, reason: reasonHookScriptType, unsupported: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hooks, err := NormalizeHooks(openSnapshot(t, root), PackageInstall{Root: pkgRoot, TesslIdentity: "example/alpha", Hooks: tc.hooks})
-			if err != nil || len(hooks) != 1 {
-				t.Fatalf("NormalizeHooks() = %+v, %v; want one hook", hooks, err)
+			hooks, err := NormalizeHooks(openSnapshot(t, root), PackageInstall{Root: pkgRoot, TesslIdentity: "example/alpha", Hooks: tc.hooks}, []AgentCoverage{{ID: "codex", Covered: true}, {ID: "claude-code", Covered: true}})
+			wantCount := 1
+			if tc.reason == reasonHookDivergence {
+				wantCount = 2
+			}
+			if err != nil || len(hooks) != wantCount {
+				t.Fatalf("NormalizeHooks() = %+v, %v; want %d hooks", hooks, err, wantCount)
 			}
 			hook := hooks[0]
-			if hook.ID != "stop" || hook.Reason != tc.reason || hook.Unsupported != tc.unsupported {
+			if hook.Reason != tc.reason || hook.Unsupported != tc.unsupported {
 				t.Fatalf("hook = %+v, want %q with unsupported=%t", hook, tc.reason, tc.unsupported)
 			}
 			if tc.reason == "" && (hook.Ambiguous || hook.Event != manifest.HookStop || hook.Digest == "") {

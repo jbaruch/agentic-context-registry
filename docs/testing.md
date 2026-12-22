@@ -236,6 +236,11 @@ generating an ACR manifest for publication. This is the documented decision for
   conversion. See the [reader fixtures](../internal/tesslplugin/read_test.go)
   and [conversion fixtures](../internal/tesslplugin/convert_test.go).
 
+Consumer inventory, producer conversion, and vendor synthesis accept flat
+`{ "command": "..." }` entries only under `nativeHooks.cursor`, which requires that form. Consensus hooks
+and Claude Code and Codex native hooks require a nested `hooks` array. An entry
+combining the two forms fails on every surface.
+
 ### Check both readers when the Tessl schema changes
 
 1. Review the changed field or value shape against both models above. Decide

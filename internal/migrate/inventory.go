@@ -22,9 +22,12 @@ func Inventory(snapshot adapter.Snapshot) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	if err := classifyAgents(snapshot, &report); err != nil {
+		return Report{}, err
+	}
 	var extraFiles []string
 	for _, install := range installs {
-		pkg, extras, err := inventoryPackage(snapshot, install)
+		pkg, extras, err := inventoryPackage(snapshot, install, report.Agents)
 		if err != nil {
 			return Report{}, err
 		}
@@ -39,7 +42,7 @@ func Inventory(snapshot adapter.Snapshot) (Report, error) {
 	return report, nil
 }
 
-func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall) (PackageReport, []string, error) {
+func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall, agents []AgentCoverage) (PackageReport, []string, error) {
 	pkg := PackageReport{
 		Name:             install.Name,
 		TesslIdentity:    install.TesslIdentity,
@@ -57,7 +60,7 @@ func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall) (Packag
 	if err != nil {
 		return PackageReport{}, nil, err
 	}
-	hooks, err := NormalizeHooks(snapshot, install)
+	hooks, err := NormalizeHooks(snapshot, install, agents)
 	if err != nil {
 		return PackageReport{}, nil, err
 	}
@@ -116,6 +119,7 @@ func inventoryPackage(snapshot adapter.Snapshot, install PackageInstall) (Packag
 			artifact.Remedy = hookUnsupportedRemedy(hook.Reason)
 		case hook.Ambiguous:
 			artifact.Classification = classAmbiguous
+			artifact.Reason = hook.Reason
 		}
 		if hook.Event == manifest.HookEvent("") {
 			artifact.Event = ""
@@ -131,6 +135,8 @@ func hookUnsupportedRemedy(reason string) string {
 	switch reason {
 	case reasonBadEvent:
 		return "update the hook event name in plugin.json to a supported value (SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, Stop)"
+	case reasonMatcher:
+		return "move the hook matcher restriction into the script before migrating"
 	case reasonBadGrammar:
 		return "fix the hook command in plugin.json to use the ${TESSL_PLUGIN_DIR}/path form"
 	case reasonHookScriptType:

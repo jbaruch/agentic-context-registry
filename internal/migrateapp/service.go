@@ -1096,12 +1096,16 @@ func (service *Service) buildReport(ctx context.Context, projectDirectory string
 		}
 		acrEffective = append(acrEffective, set...)
 		for _, item := range set {
+			artifactID := item.ID
+			if item.Kind == "hook" {
+				artifactID = item.ArtifactID
+			}
 			for _, target := range result.Plan.NextLedger.Targets {
 				for _, entry := range target.Entries {
 					if entry.Source != mapping.Source {
 						continue
 					}
-					if (item.Kind == "rule" && entry.ArtifactKind == realize.ArtifactManagedBlock) || (item.Kind != "rule" && entry.ArtifactID == item.ID) {
+					if (item.Kind == "rule" && entry.ArtifactKind == realize.ArtifactManagedBlock) || (item.Kind != "rule" && entry.ArtifactID == artifactID) {
 						acrNatives[item.EffectiveKey] = appendUniqueString(acrNatives[item.EffectiveKey], target.Path)
 					}
 				}
