@@ -379,13 +379,13 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 					{"path": ".github/workflows/review.yml", "reason": "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration"},
 				}
 			case "matcher-hooks":
-				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"],"nativeHooks":{"claude-code":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/one.sh","tessl.json"]},{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/two.sh","tessl.json"]}]}],"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/three.sh","--one"]}]}]},"codex":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/three.sh","--two"]}]}]}}}`+"\n", 0o644)
+				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"],"nativeHooks":{"claude-code":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/one.sh","tessl.json"]},{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/two.sh","tessl.json"]}]}],"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/three.sh","--one"]}]}]},"codex":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/three.sh","--two"]}]}]}}}`+"\n", 0o644)
 				reverify2Put(t, root, "skills/check/SKILL.md", "# Check\n", 0o644)
 				for _, hook := range []string{"one", "two", "three"} {
 					reverify2Put(t, root, "hooks/"+hook+".sh", "#!/bin/sh\nexit 0\n", 0o755)
 				}
 				findings = []map[string]string{
-					{"path": ".tessl-plugin/plugin.json", "reason": `hook matcher "Bash" has no agent-plugin.yaml field; move the restriction into the hook script or drop the matcher`},
+					{"path": ".tessl-plugin/plugin.json", "reason": `hook matcher "Edit" has no agent-plugin.yaml field; use matcher Bash on PreToolUse, move the restriction into the hook script, or drop the matcher`},
 					{"path": "hooks/one.sh", "reason": "nativeHooks for hooks/one.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"},
 					{"path": "hooks/two.sh", "reason": "nativeHooks for hooks/two.sh on claude-code run on claude-code; converting would also fire on claude-code, codex, cursor. Move the entry into consensus hooks before conversion"},
 					{"path": "hooks/three.sh", "reason": "hook command bodies for hooks/three.sh on stop diverge; keep one command form or move the consensus into hooks"},
