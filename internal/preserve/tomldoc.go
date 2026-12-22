@@ -717,20 +717,25 @@ func (document *tomlDocument) apply(desired []adapter.ConfigEntry, previous map[
 	return candidate, rawByIdentity, nil
 }
 
-func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasShared bool) [][]byte {
+func (document *tomlDocument) unmanagedFragments(desired []adapter.ConfigEntry, wasShared bool) [][]byte {
 	if document.missing {
 		return nil
 	}
+	// apply replaces an empty [hooks] array with its event's managed group.
+	replaced := map[string]bool{}
+	for _, entry := range desired {
+		if isNativeTOMLHookEntry(entry) {
+			replaced[entry.Container[1]] = true
+		}
+	}
 	var located []tomlUnmanagedFragment
 	located = append(located, document.comments...)
-	if section := document.sections[tomlPathKey([]string{"hooks"})]; section != nil {
-		located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
-	}
 	for _, field := range document.fields {
 		if field.location.managed {
 			continue
 		}
-		if field.array != nil && (!wasShared || len(field.array.members) != 0) {
+		consumed := replaced[field.location.key] && sameContainer(field.location.container, []string{"hooks"})
+		if field.array != nil && (!wasShared || len(field.array.members) != 0 || consumed) {
 			for _, member := range field.array.members {
 				if !member.location.managed {
 					located = append(located, tomlUnmanagedFragment{offset: member.location.valueStart, raw: append([]byte(nil), member.location.raw...)})
@@ -752,6 +757,9 @@ func (document *tomlDocument) unmanagedFragments(_ []adapter.ConfigEntry, wasSha
 				located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
 			}
 		}
+	} else if section := document.sections[tomlPathKey([]string{"hooks"})]; section != nil {
+		// A [hooks] table whose only fields are empty arrays is still user content.
+		located = append(located, tomlUnmanagedFragment{offset: section.headerStart, raw: document.content[section.headerStart:section.headerEnd]})
 	}
 	sort.SliceStable(located, func(left, right int) bool { return located[left].offset < located[right].offset })
 	fragments := make([][]byte, len(located))
