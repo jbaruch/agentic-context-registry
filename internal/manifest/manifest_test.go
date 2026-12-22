@@ -112,7 +112,7 @@ func TestLoadRejectsSemanticFailures(t *testing.T) {
 	}{
 		{
 			name:         "unsupported schema version",
-			manifestYAML: strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 3", 1),
+			manifestYAML: strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 4", 1),
 			code:         CodeUnsupportedSchema,
 		},
 		{
@@ -182,7 +182,7 @@ artifacts:
 func TestLoadReportsNewerSchemaBeforeUnknownFields(t *testing.T) {
 	t.Parallel()
 
-	manifestYAML := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 3\nfutureField: true", 1)
+	manifestYAML := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 4\nfutureField: true", 1)
 	root := writeTestPackage(t, manifestYAML)
 	_, err := Load(root)
 	if err == nil {
@@ -402,21 +402,25 @@ func TestHookToolValidationMatchesJSONSchema(t *testing.T) {
 	}
 
 	tests := []struct {
-		name  string
-		event HookEvent
-		tool  string
-		want  bool
+		name    string
+		version int
+		event   HookEvent
+		tool    string
+		want    bool
 	}{
-		{name: "pre-tool-use shell", event: HookPreToolUse, tool: HookToolShell, want: true},
-		{name: "pre-tool-use every tool", event: HookPreToolUse, want: true},
-		{name: "native tool name", event: HookPreToolUse, tool: "Bash", want: false},
-		{name: "post-tool-use shell", event: HookPostToolUse, tool: HookToolShell, want: false},
-		{name: "session-start shell", event: HookSessionStart, tool: HookToolShell, want: false},
+		{name: "pre-tool-use shell", version: SchemaVersionHookTool, event: HookPreToolUse, tool: HookToolShell, want: true},
+		{name: "pre-tool-use every tool", version: SchemaVersionHookTool, event: HookPreToolUse, want: true},
+		{name: "native tool name", version: SchemaVersionHookTool, event: HookPreToolUse, tool: "Bash", want: false},
+		{name: "post-tool-use shell", version: SchemaVersionHookTool, event: HookPostToolUse, tool: HookToolShell, want: false},
+		{name: "session-start shell", version: SchemaVersionHookTool, event: HookSessionStart, tool: HookToolShell, want: false},
+		{name: "shell before version 3", version: CurrentSchemaVersion, event: HookPreToolUse, tool: HookToolShell, want: false},
+		{name: "shell in version 1", version: SchemaVersionV1, event: HookPreToolUse, tool: HookToolShell, want: false},
 	}
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			value := base
+			value.SchemaVersion = test.version
 			value.Artifacts.Hooks = []HookArtifact{{ID: "guard", Event: test.event, Path: "hooks/check.sh", Tool: test.tool}}
 			assertManifestValidity(t, schema, root, value, test.name, test.want)
 			var problems *ValidationErrors

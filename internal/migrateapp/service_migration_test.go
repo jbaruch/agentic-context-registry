@@ -894,7 +894,7 @@ func TestFinalizeShellToolHook(t *testing.T) {
 					"codex":       map[string]any{"PreToolUse": guard},
 				},
 			})
-			manifest := `schemaVersion: 1
+			manifest := `schemaVersion: 3
 name: example/alpha
 version: 1.0.0
 source:

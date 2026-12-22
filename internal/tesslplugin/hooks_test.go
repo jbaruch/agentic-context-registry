@@ -184,6 +184,13 @@ func TestBashMatcherMapsToShellTool(t *testing.T) {
 		len(vendored.Artifacts.Hooks) != 1 || vendored.Artifacts.Hooks[0].Tool != want.Tool || vendored.Artifacts.Hooks[0].Path != want.Path {
 		t.Fatalf("vendored Bash matcher = %+v (%v), want %+v", vendored.Artifacts.Hooks, err, want)
 	}
+	synthesized, err := SynthesizeVendorManifest(fstest.MapFS{
+		pluginManifestRel: {Data: []byte(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${TESSL_PLUGIN_DIR}/` + want.Path + `\""}]}]}}`)},
+		want.Path:         {Data: []byte("#!/bin/sh\n"), Mode: 0o755},
+	}, "example/guard", "1.0.0")
+	if err != nil || synthesized.SchemaVersion != manifest.SchemaVersionHookTool || len(synthesized.Artifacts.Hooks) != 1 || synthesized.Artifacts.Hooks[0].Tool != want.Tool {
+		t.Fatalf("synthesized vendor manifest = %+v (%v), want schemaVersion %d with %+v", synthesized, err, manifest.SchemaVersionHookTool, want)
+	}
 	vendored = manifest.Manifest{}
 	native := map[string]map[string][]vendorPluginGroup{}
 	for _, agent := range acrAdapterIDs {

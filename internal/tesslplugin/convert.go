@@ -157,6 +157,7 @@ func buildManifest(root *os.Root, sources Sources, opts Options, targetRepositor
 			Hooks:  assignHookIDs(mapped),
 		},
 	}
+	value.SchemaVersion = hookSchemaVersion(value)
 	return value, report, errors.Join(findings...)
 }
 

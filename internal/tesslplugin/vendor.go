@@ -131,6 +131,7 @@ func SynthesizeVendorManifest(packageFS fs.FS, identity, version string) (manife
 		right := value.Artifacts.Hooks[j]
 		return left.ID+"\x00"+string(left.Event) < right.ID+"\x00"+string(right.Event)
 	})
+	value.SchemaVersion = hookSchemaVersion(value)
 	return value, nil
 }
 

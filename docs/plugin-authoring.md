@@ -154,7 +154,7 @@ itself has the intended `SKILL.md`.
 
 - Require one regular `agent-plugin.yaml` at the selected root, with one YAML
   document and only fields allowed by its schema version.
-- Require integer `schemaVersion: 1` or `2`, lowercase `name: owner/repository`, a valid
+- Require integer `schemaVersion: 1`, `2` or `3`, lowercase `name: owner/repository`, a valid
   semantic `version` such as `1.0.0` (no leading `v`), `source.repository`, and
   `artifacts` containing at least one rule, skill, script, or hook.
 - Require `source.repository` to equal `https://github.com/` plus `name` exactly;
@@ -166,8 +166,9 @@ itself has the intended `SKILL.md`.
   identity. Do not add unsupported fields such as `license`, `dependencies`, or
   agent-native configuration to the manifest. Document those needs in content.
 - Use v1 for packages that do not need an OS allowlist. Use v2 to declare
-  `os` as shown in the complete example. Hooks execute directly in both
-  versions and do not accept a `runtime` field. See
+  `os` as shown in the complete example. Use v3 to restrict a `pre-tool-use`
+  hook to shell calls with `tool: shell`. Hooks execute directly in every
+  version and do not accept a `runtime` field. See
   [OS compatibility](package-manifest.md#os-compatibility) for accepted values
   and publication requirements.
 - IDs are lowercase kebab case, start with a letter, and are unique across all
@@ -180,7 +181,7 @@ itself has the intended `SKILL.md`.
 | Rule | Regular file, normally Markdown prose | `activation.mode: always` with no path filters, or `mode: paths` with one or more unique relative POSIX globs in `activation.paths` |
 | Skill | Directory containing a regular, case-sensitive `SKILL.md` | None in the manifest; include useful skill instructions and discovery metadata in the file |
 | Script | Regular file | None |
-| Hook | Regular entrypoint file | Canonical `event` and optional `args` array of strings |
+| Hook | Regular entrypoint file | Canonical `event`, optional `args` array of strings, and in v3 optional `tool: shell` on `pre-tool-use` |
 
 Hook events are `session-start`, `session-end`, `user-prompt-submit`,
 `pre-tool-use`, `post-tool-use`, and `stop`. Native names such as `SessionStart`

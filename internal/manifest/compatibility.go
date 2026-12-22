@@ -225,6 +225,6 @@ func CheckCompatibility(value Manifest, source, targetOS string) error {
 // SupportsWindowsCodexHook reports whether Codex can render a native Windows
 // override for the hook. It does not imply support in other adapters.
 func SupportsWindowsCodexHook(value Manifest, event HookEvent, hookPath string) bool {
-	return value.SchemaVersion == 2 && slices.Contains(value.OS, "windows") &&
+	return value.SchemaVersion >= 2 && slices.Contains(value.OS, "windows") &&
 		event == HookPreToolUse && strings.EqualFold(path.Ext(hookPath), ".ps1")
 }

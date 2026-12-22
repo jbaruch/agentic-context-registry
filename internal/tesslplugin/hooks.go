@@ -144,6 +144,16 @@ func unsupportedHookEventError(eventName string) *Error {
 		"hook event %s is outside the v1 vocabulary\nuse a v1 Tessl event or drop the hook", cli.DiagnosticToken(eventName))
 }
 
+// hookSchemaVersion keeps the v1 contract unless a hook needs the tool field.
+func hookSchemaVersion(value manifest.Manifest) int {
+	for _, hook := range value.Artifacts.Hooks {
+		if hook.Tool != "" {
+			return manifest.SchemaVersionHookTool
+		}
+	}
+	return value.SchemaVersion
+}
+
 // hookTool maps a Tessl group matcher onto the manifest's tool restriction.
 func hookTool(event manifest.HookEvent, matcher string) (string, error) {
 	if matcher == "" {
