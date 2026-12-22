@@ -574,6 +574,12 @@ func hookID(command pluginCommand) string {
 		if command.Command != "" && !strings.ContainsAny(command.Command, " \t\r\n\"'") {
 			return sanitizeID(path.Base(command.Command))
 		}
+		// Name the plugin script in a command outside the grammar, such as an interpreter form.
+		for _, word := range strings.Fields(command.Command) {
+			if _, script, ok := strings.Cut(strings.Trim(word, `"'`), "${TESSL_PLUGIN_DIR}/"); ok && script != "" {
+				return sanitizeID(strings.TrimSuffix(path.Base(script), path.Ext(script)))
+			}
+		}
 		return "hook"
 	}
 	return sanitizeID(strings.TrimSuffix(path.Base(relpath), path.Ext(relpath)))
