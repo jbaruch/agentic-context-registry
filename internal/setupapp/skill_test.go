@@ -2,11 +2,15 @@ package setupapp
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -131,6 +135,63 @@ func TestSkillProjectRefusesSymlinkedAgentsFile(t *testing.T) {
 	}
 }
 
+func TestSkillProjectReportsPermissionDeniedThroughAgentLink(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions enforced for the test user")
+	}
+	project := t.TempDir()
+	skillProject(t, project)
+	target := filepath.Join(project, "private")
+	if err := os.Mkdir(target, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(target, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Symlink("private", filepath.Join(project, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runSkill(t, "status", "codex")
+	if !errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "replace the symlink") {
+		t.Fatalf("status through an inaccessible directory: %v, want the permission error", err)
+	}
+}
+
+func TestSkillLifecycleWithNonUTF8Directory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires byte-oriented filenames")
+	}
+	project := t.TempDir()
+	skillProject(t, project)
+	if _, err := runSkill(t, "setup", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(project, ".codex", "skills", "acr")
+	if err := os.Mkdir(filepath.Join(skill, "extra-\xff"), 0o755); errors.Is(err, syscall.EILSEQ) {
+		t.Skipf("filesystem rejects non-UTF-8 filenames: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, step := range []struct{ command, status string }{
+		{"status", "current"},
+		{"remove", "removed"},
+		{"status", "missing"},
+	} {
+		result, err := runSkill(t, step.command, "codex")
+		if err != nil {
+			t.Errorf("%s: %v", step.command, err)
+			continue
+		}
+		if items := skillItems(t, result); len(items) != 1 || items[0].Status != step.status {
+			t.Errorf("%s: items=%+v, want %s", step.command, items, step.status)
+		}
+	}
+}
+
 func TestSkillReportsEarlierAgentsOnFailure(t *testing.T) {
 	project := t.TempDir()
 	skillProject(t, project)
@@ -168,6 +229,83 @@ func TestSkillForceRefusesFile(t *testing.T) {
 	}
 	if body, err := os.ReadFile(path); err != nil || string(body) != "personal notes" {
 		t.Fatalf("file replaced: %q, %v", body, err)
+	}
+}
+
+func TestSkillLifecycleFollowsUserAgentRoot(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	host := machineWith("claude")
+	host.Home = t.TempDir()
+	target := t.TempDir()
+	link := filepath.Join(host.Home, ".claude")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(target, "skills", "acr")
+	for _, step := range []struct{ command, status string }{
+		{"setup", "installed"},
+		{"status", "current"},
+		{"remove", "removed"},
+		{"status", "missing"},
+	} {
+		invocation := cli.Invocation{Command: cli.CommandSkill, Subcommand: step.command, Agents: []string{"claude-code"}}
+		result, err := RunSkill(context.Background(), invocation, host, "1.0.0")
+		if err != nil {
+			t.Fatalf("%s: %v", step.command, err)
+		}
+		if got := skillItems(t, result); len(got) != 1 || got[0].Status != step.status {
+			t.Fatalf("%s: items=%+v, want %s", step.command, got, step.status)
+		}
+		if step.command == "setup" {
+			if body, err := os.ReadFile(filepath.Join(skill, "SKILL.md")); err != nil || string(body) != cli.BundledSkill("1.0.0") {
+				t.Fatalf("read installed skill in link target: %v, bundled content matched=%t", err, string(body) == cli.BundledSkill("1.0.0"))
+			}
+		}
+	}
+	if _, err := os.Lstat(skill); !os.IsNotExist(err) {
+		t.Fatalf("skill directory after remove: %v, want absent", err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Fatalf("agent root link after remove: %q, %v, want %q", got, err, target)
+	}
+}
+
+func TestSkillLifecycleRefusesLinksBelowAgentRoot(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	for _, relative := range []string{"skills", "skills/acr", "skills/acr/SKILL.md"} {
+		t.Run(relative, func(t *testing.T) {
+			for _, command := range []string{"setup", "status", "remove"} {
+				t.Run(command, func(t *testing.T) {
+					host := machineWith("claude")
+					host.Home = t.TempDir()
+					link := filepath.Join(host.Home, ".claude", relative)
+					if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					target := t.TempDir()
+					if err := os.Symlink(target, link); err != nil {
+						t.Fatal(err)
+					}
+					args := []string{"skill", command, "--agent", "claude-code"}
+					if command == "setup" {
+						args = append(args, "--force")
+					}
+					var stderr strings.Builder
+					app := cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+						return RunSkill(ctx, invocation, host, "1.0.0")
+					})
+					exit := cli.New(io.Discard, &stderr, app, cli.Build{Version: "1.0.0"}).Run(context.Background(), args)
+					advice := stderr.String()
+					if exit != cli.ExitOperational || !strings.Contains(advice, link) ||
+						!strings.Contains(advice, "move the symlink aside") || strings.Contains(advice, "retry the command") {
+						t.Errorf("%s: exit=%d, stderr=%q, want a refusal naming %s and how to repair it", command, exit, advice, link)
+					}
+					if got, err := os.Readlink(link); err != nil || got != target {
+						t.Errorf("%s changed the symlink: target=%q, err=%v", command, got, err)
+					}
+				})
+			}
+		})
 	}
 }
 

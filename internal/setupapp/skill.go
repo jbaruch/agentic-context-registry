@@ -123,6 +123,10 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			result.Notices = append(result.Notices, cli.Notice{Code: "skill_path_unknown", TextMessage: diagnostic.Textf("Skipped %s because its skill directory could not be determined.\nSet the home directory and retry.", agent), Message: fmt.Sprintf("Skipped %s because its skill directory could not be determined.", agent)})
 			continue
 		}
+		if !invocation.SkillProject {
+			root = filepath.Join(root, filepath.Dir(directory))
+			directory = filepath.Base(directory)
+		}
 		root, err := filepath.Abs(root)
 		if err != nil {
 			return result, err
@@ -135,7 +139,11 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 				items = append(items, skillItem{Agent: agent, Path: path, Status: "failed"})
 				message.WriteString(diagnostic.Textf("%s: failed (%s)\n", agent, path))
 				finish()
-				return result, fmt.Errorf("%s skill at %s: %w", agent, path, err)
+				err = diagnostic.WithContext(fmt.Sprintf("%s skill at %s", agent, path), err)
+				if diagnostic.AdviceText(err) != "" {
+					return result, cli.NewActionableError(cli.Error{Message: err.Error(), Cause: err})
+				}
+				return result, err
 			}
 			results[path] = status
 		}
@@ -153,9 +161,15 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 }
 
 func manageSkill(base, path string, invocation cli.Invocation, markdown, reference string) (string, error) {
+	// OpenRoot follows the user agent directory link once and pins its target.
 	root, err := os.OpenRoot(base)
 	// A configured agent home may not exist until its first setup.
 	if errors.Is(err, os.ErrNotExist) {
+		if info, statErr := os.Lstat(base); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", diagnostic.WithAdvice(err, fmt.Sprintf("repair the symlink at %s so it points to an existing directory", base))
+		} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return "", statErr
+		}
 		if invocation.Subcommand != "setup" {
 			return "missing", nil
 		}
@@ -168,9 +182,18 @@ func manageSkill(base, path string, invocation cli.Invocation, markdown, referen
 		root, err = os.OpenRoot(base)
 	}
 	if err != nil {
-		return "", err
+		return "", diagnostic.WithAdvice(err, fmt.Sprintf("ensure %s points to an accessible directory", base))
 	}
 	defer root.Close()
+
+	parent := filepath.Dir(path)
+	info, err := root.Lstat(parent)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", skillSymlink(filepath.Join(base, parent))
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
 
 	status, err := inspectSkill(root, path, markdown, reference)
 	if err != nil {
@@ -225,6 +248,9 @@ func inspectSkill(root *os.Root, path, markdown, reference string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", skillSymlink(filepath.Join(root.Name(), path))
+	}
 	if !info.IsDir() {
 		return "foreign", nil
 	}
@@ -233,6 +259,9 @@ func inspectSkill(root *os.Root, path, markdown, reference string) (string, erro
 		return "", err
 	}
 	defer installed.Close()
+	if err := checkSkillTree(installed, "."); err != nil {
+		return "", err
+	}
 	info, err = installed.Lstat("SKILL.md")
 	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
 		return "foreign", nil
@@ -274,6 +303,34 @@ func inspectSkill(root *os.Root, path, markdown, reference string) (string, erro
 		return "outdated", nil
 	}
 	return "current", nil
+}
+
+// Use native names because fs.FS paths must be valid UTF-8.
+func checkSkillTree(root *os.Root, dir string) error {
+	f, err := root.Open(dir)
+	if err != nil {
+		return err
+	}
+	entries, err := f.ReadDir(-1)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 {
+			return skillSymlink(filepath.Join(root.Name(), path))
+		}
+		if entry.IsDir() {
+			if err := checkSkillTree(root, path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func skillSymlink(path string) error {
+	return diagnostic.WithAdvice(fmt.Errorf("skill path contains a symlink at %s", path), "move the symlink aside to use this skill location")
 }
 
 // retireSkill moves the copy at path aside within its directory and verifies
