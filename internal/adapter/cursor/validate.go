@@ -81,7 +81,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q requires failClosed", owner.ArtifactID)
 					}
 				}
-				if matcher := nativeToolMatcher(planned.Tool); matcher != "" {
+				if matcher := adapter.HookToolMatcher(adapterID, planned.Tool); matcher != "" {
 					wantFields++
 					if string(rawHook["matcher"]) != `"`+matcher+`"` {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q requires matcher %q", owner.ArtifactID, matcher)

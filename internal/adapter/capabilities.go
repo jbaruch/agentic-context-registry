@@ -23,18 +23,14 @@ func IsBuiltinFreshnessHook(source, id, path string) bool {
 
 // UnsupportedCombination names one (adapter, source, artifact, event)
 // pairing a selected adapter cannot realize. Event is empty for non-hook
-// artifact classes. Tool names a hook restriction the adapter cannot express.
+// artifact classes.
 type UnsupportedCombination struct {
 	AdapterID  string
 	Source     string
 	ArtifactID string
 	Kind       ArtifactKind
 	Event      manifest.HookEvent
-	Tool       string
 }
-
-// shellToolAdapters render a hook's shell restriction as a native matcher.
-var shellToolAdapters = map[string]bool{"claude-code": true, "codex": true, "cursor": true}
 
 // UnsupportedError reports every unsupported combination found during the
 // coordinator's capability preflight, before any adapter's Plan runs.
@@ -45,11 +41,6 @@ type UnsupportedError struct {
 func (err *UnsupportedError) Error() string {
 	parts := make([]string, 0, len(err.Combinations))
 	for _, combination := range err.Combinations {
-		if combination.Tool != "" {
-			parts = append(parts, fmt.Sprintf("%s: adapter %q cannot restrict %s %q event %q from %s to %s tool calls; deselect %s or use a package release without tool: %s on the hook",
-				CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Event, combination.Source, combination.Tool, combination.AdapterID, combination.Tool))
-			continue
-		}
 		if combination.Event != "" {
 			parts = append(parts, fmt.Sprintf("%s: adapter %q cannot realize %s %q event %q from %s",
 				CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Event, combination.Source))
@@ -100,8 +91,6 @@ func unsupportedCombinations(adapters []Adapter, packages []Package) []Unsupport
 				if !artifacts[ArtifactHook] || !events[hook.Event] ||
 					(descriptor.ID == "grok" || descriptor.ID == "copilot") && IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 					found = append(found, UnsupportedCombination{AdapterID: descriptor.ID, Source: pkg.Source, ArtifactID: hook.ID, Kind: ArtifactHook, Event: hook.Event})
-				} else if hook.Tool != "" && !shellToolAdapters[descriptor.ID] {
-					found = append(found, UnsupportedCombination{AdapterID: descriptor.ID, Source: pkg.Source, ArtifactID: hook.ID, Kind: ArtifactHook, Event: hook.Event, Tool: hook.Tool})
 				}
 			}
 		}
@@ -115,7 +104,7 @@ func unsupportedCombinations(adapters []Adapter, packages []Package) []Unsupport
 func combinationKey(combination UnsupportedCombination) string {
 	return strings.Join([]string{
 		combination.AdapterID, combination.Source, combination.ArtifactID,
-		string(combination.Kind), string(combination.Event), combination.Tool,
+		string(combination.Kind), string(combination.Event),
 	}, "\x00")
 }
 
