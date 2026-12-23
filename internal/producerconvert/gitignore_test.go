@@ -740,6 +740,9 @@ func expectManagedIgnoreRefusal(t *testing.T, root string, opts Options, pathnam
 		if len(report.Blockers) != 1 || report.Blockers[0].Path != pathname || !strings.Contains(report.Blockers[0].Reason, reason) {
 			t.Fatalf("wanted diagnostic for %s mentioning %q, got %v", pathname, reason, report.Blockers)
 		}
+		if blocker := report.Blockers[0]; strings.Contains(blocker.Reason, "; ") && strings.ReplaceAll(blocker.textReason, "\n", "; ") != blocker.Reason {
+			t.Fatalf("text reason %q does not split %q into cause and fix lines", blocker.textReason, blocker.Reason)
+		}
 		if dry {
 			preview = report
 		} else if !reflect.DeepEqual(preview.Blockers, report.Blockers) ||

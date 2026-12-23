@@ -56,8 +56,8 @@ func (executor installExecutor) execute(ctx context.Context, root string) (Resul
 		}
 	}
 	result := Result{Agents: append([]string(nil), realized.Agents...), Outdated: []dependency.OutdatedDependency{}}
-	for _, notice := range reconciled.Notices {
-		result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: notice})
+	for i, notice := range reconciled.Notices {
+		result.Notices = append(result.Notices, Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: reconciled.NoticeText(i)})
 	}
 	for _, notice := range realized.Notices {
 		// Successful apply already repaired auxiliary evidence. It is not

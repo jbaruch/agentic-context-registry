@@ -83,7 +83,7 @@ func (p *Plan) planGitignore(root *os.Root, name string, state fileState) error 
 	}
 	if conflict.Path != "" {
 		if conflict.Remedy == "" {
-			p.block(conflict.Path, conflict.Reason)
+			p.addBlocker(conflict)
 		} else {
 			p.block(conflict.Path, conflict.Reason, conflict.Remedy)
 		}

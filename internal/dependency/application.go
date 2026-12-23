@@ -160,7 +160,7 @@ func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
 	result := make([]cli.Notice, 0, len(change.Notices)+len(change.tesslPins))
 	for i, notice := range change.Notices {
-		result = append(result, cli.Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: change.noticeTexts[i]})
+		result = append(result, cli.Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: change.NoticeText(i)})
 	}
 	action := "Pinned"
 	if dryRun {

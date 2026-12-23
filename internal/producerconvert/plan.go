@@ -237,7 +237,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				case fleetPublisher:
 					next, notes, binding, e := translateFleet(state.Content, selected, plan.before)
 					if e != nil {
-						plan.block(name, "unsupported fleet publication workflow: "+e.Error())
+						plan.blockError(name, "unsupported fleet publication workflow: ", e)
 						continue
 					}
 					if workflowSemantic(next) {
@@ -255,7 +255,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				}
 				next, binding, e := translateWorkflow(state.Content, selected)
 				if e != nil {
-					plan.block(name, "unsupported Tessl workflow/review policy: "+e.Error())
+					plan.blockError(name, "unsupported Tessl workflow/review policy: ", e)
 					continue
 				}
 				if len(next) > 0 && workflowSemantic(next) {
@@ -304,7 +304,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			if _, exists := plan.before[path.Join(selected, conversion.Field)]; exists {
 				name = path.Join(selected, conversion.Field)
 			}
-			plan.block(name, conversion.Error())
+			plan.blockError(name, "", conversion)
 		}
 	}
 	plan.Report.Package, plan.Report.Version = value.Name, value.Version
@@ -733,7 +733,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				if errors.As(err, &problem) {
 					plan.blockText(name, reviewed, problem, restriction, originalSpans)
 				} else {
-					plan.block(name, err.Error())
+					plan.blockError(name, "", err)
 				}
 			}
 			continue
@@ -1022,6 +1022,21 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 }
 
 func (p *Plan) block(name, reason string, advice ...string) {
+	p.addBlocker(adviceBlocker(name, reason, advice...))
+}
+
+// blockError keeps the JSON reason err.Error() and the text form of its advice.
+func (p *Plan) blockError(name, prefix string, err error) {
+	blocker := Blocker{Path: name, Reason: prefix + err.Error()}
+	if text := diagnostic.AdviceText(err); text != "" {
+		blocker.textReason = diagnostic.Escape(prefix) + text
+	}
+	p.addBlocker(blocker)
+}
+
+// addBlocker attaches the path's default remedy and source lines.
+func (p *Plan) addBlocker(blocker Blocker) {
+	name := blocker.Path
 	remedy := "Reviewed input cannot resolve this structural or metadata issue; address the reported issue separately before converting."
 	var lines []int
 	if strings.HasPrefix(name, ".github/") {
@@ -1036,7 +1051,6 @@ func (p *Plan) block(name, reason string, advice ...string) {
 			lines = slices.Compact(lines)
 		}
 	}
-	blocker := adviceBlocker(name, reason, advice...)
 	blocker.Lines, blocker.Remedy = lines, remedy
 	p.recordBlocker(blocker)
 }

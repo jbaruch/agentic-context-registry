@@ -78,6 +78,14 @@ type ChangeResult struct {
 	localPreview *localPreview
 }
 
+// NoticeText is the text form of Notices[i], with its advice on separate lines.
+func (result ChangeResult) NoticeText(i int) string {
+	if i < len(result.noticeTexts) {
+		return result.noticeTexts[i]
+	}
+	return ""
+}
+
 // Proposed returns the dependency state this change wrote, or would write
 // under --dry-run, so a caller can preview realization of that exact state.
 func (result ChangeResult) Proposed() (State, bool) {
@@ -140,6 +148,9 @@ type OutdatedDependency struct {
 
 	noticeText string
 }
+
+// NoticeText is the text form of Notice, with its advice on separate lines.
+func (item OutdatedDependency) NoticeText() string { return item.noticeText }
 
 // Actionable reports whether an ordinary reconcile would act on this row. A
 // held steady state is reported when the operator asks, and stays silent at
@@ -603,7 +614,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
 					item.ResumeCommand = "acr resume " + declaration.Source
-					item.Notice, _ = resumeSuggestion(declaration.Source, hold, version)
+					item.Notice, item.noticeText = resumeSuggestion(declaration.Source, hold, version)
 				}
 			} else {
 				if err := checkVersionRegression(existing, version); err != nil {
@@ -640,7 +651,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			if decision.Notice != "" {
 				outdated.Status = OutdatedBeyondBarrier
 				outdated.ResumeCommand = "acr resume " + declaration.Source
-				outdated.Notice = decision.Notice
+				outdated.Notice, outdated.noticeText = decision.Notice, decision.NoticeText
 			}
 			result = append(result, outdated)
 			continue
