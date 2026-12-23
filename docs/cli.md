@@ -256,7 +256,7 @@ Stable migration outcomes include:
 
 | Code | Exit | Meaning |
 | --- | --- | --- |
-| `tessl_not_installed` | `0` | Finalization skips removal when the `.tessl` tree is absent. JSON reports `ok: true` and omits unread `project` and `lock` fields. Coexistence reports a notice when only `tessl.json` remains. |
+| `tessl_not_installed` | `0` | Finalization skips removal when the `.tessl` tree is absent. JSON reports `ok: true` and omits `project` and `lock` because planning did not run. An apply can still recover an interrupted transaction before checking for Tessl. Coexistence reports a notice when only `tessl.json` remains. |
 | `unmapped_package` | `1` | Under `outdated` or `none`, a package needs an explicit mapping or `--vendor-unmapped` |
 | `root_skill_requires_manual_migration` | `1` | A package-root skill needs a source-package fix or manual project installation; other packages can migrate. See [Package mappings](migration.md#package-mappings) |
 | `no_artifacts` | `1` | A synthesized vendor manifest declares no rule, skill, script, or hook |

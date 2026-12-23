@@ -141,7 +141,7 @@ type MigrationReport struct {
 	Packages []PackageReport `json:"packages,omitempty"`
 }
 
-// MarshalJSON omits unread ACR state from finalization no-op reports.
+// MarshalJSON omits ACR state when finalization skipped planning.
 func (report MigrationReport) MarshalJSON() ([]byte, error) {
 	type wireReport MigrationReport
 	if !report.finalizationSkipped() {
