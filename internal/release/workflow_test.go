@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -141,7 +142,7 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		"cancel-in-progress: false",
 		"cosign sign-blob --yes",
 		"cosign verify-blob",
-		"# Renovate proposes this release weekly with the GitHub Actions pins.\n          cosign-release: v3.1.6",
+		"# Renovate proposes this release weekly with the GitHub Actions pins.\n          cosign-release: v",
 		"actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
 		"gh attestation verify",
 		"brew test acr",
@@ -152,6 +153,9 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		if !strings.Contains(source, required) {
 			t.Errorf("workflow omits required contract %q", required)
 		}
+	}
+	if !regexp.MustCompile(`(?m)^ +cosign-release: v\d+\.\d+\.\d+$`).MatchString(source) {
+		t.Error("workflow must pin cosign-release to an exact vX.Y.Z version")
 	}
 	tapSteps := workflow.Jobs["tap"].Steps
 	var tapSSHKey string
