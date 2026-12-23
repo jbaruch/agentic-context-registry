@@ -186,6 +186,25 @@ func posixClass(class string, b byte, folded bool) (bool, bool) {
 	}
 }
 
+// TrimTrailingSpaces removes the trailing spaces Git ignores on a pattern
+// line, keeping a backslash-escaped space and any leading spaces.
+func TrimTrailingSpaces(s string) string {
+	end := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' {
+			continue
+		}
+		if s[i] == '\\' {
+			i++
+			if i == len(s) {
+				return s
+			}
+		}
+		end = i + 1
+	}
+	return s[:end]
+}
+
 // ClassWidth returns the byte width of the bracket expression at the start of
 // pattern, or zero for an invalid expression.
 func ClassWidth(pattern string) int {

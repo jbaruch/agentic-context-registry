@@ -24,7 +24,7 @@ func parseIgnoreRules(source, body string) []ignoreRule {
 	for raw := range strings.SplitSeq(body, "\n") {
 		line++
 		raw, _, _ = strings.Cut(strings.TrimSuffix(raw, "\r"), "\x00")
-		raw = trimIgnoreSpaces(raw)
+		raw = gitpattern.TrimTrailingSpaces(raw)
 		if raw == "" || raw[0] == '#' {
 			continue
 		}
@@ -35,23 +35,6 @@ func parseIgnoreRules(source, body string) []ignoreRule {
 		rules = append(rules, ignoreRule{pattern, source, line, negated, dirOnly, base})
 	}
 	return rules
-}
-
-func trimIgnoreSpaces(s string) string {
-	end := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == ' ' {
-			continue
-		}
-		if s[i] == '\\' {
-			i++
-			if i == len(s) {
-				return s
-			}
-		}
-		end = i + 1
-	}
-	return s[:end]
 }
 
 func ignoreWinner(rules []ignoreRule, name string, dir, folded bool) ignoreRule {
