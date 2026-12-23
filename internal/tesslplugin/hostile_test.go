@@ -635,8 +635,8 @@ func TestHostileMissingDeclaredPathFails(t *testing.T) {
 	})
 }
 
-// Row: .tesslignore / .tileignore carry-over — echoed, never interpreted, never
-// copied into the manifest.
+// Row: .tesslignore / .tileignore carry-over — entries outside declared skills
+// are echoed and never copied into the manifest.
 func TestHostileIgnoreFilesAreEchoedNotInterpreted(t *testing.T) {
 	t.Parallel()
 

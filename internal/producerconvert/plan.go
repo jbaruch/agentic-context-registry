@@ -848,7 +848,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 	if err != nil {
 		return plan, err
 	}
-	plan.Report.Notes = append(plan.Report.Notes, ignoreRetirementNotes(compat.Ignored, published)...)
+	plan.Report.Notes = append(plan.Report.Notes, ignoreRetirementNotes(compat.Ignored, original.Exclude, published)...)
 	// Preserve attribution encoded only in the retired manifests as YAML comments
 	// in the distributed root manifest. JSON quoting preserves literal newlines.
 	var provenance strings.Builder
@@ -1204,6 +1204,22 @@ func prefixArtifacts(m *manifest.Manifest, prefix string) {
 	for i := range m.Artifacts.Scripts {
 		m.Artifacts.Scripts[i].Path = path.Join(prefix, m.Artifacts.Scripts[i].Path)
 	}
+	// Unanchored patterns match at any depth and need no prefix. A new slice
+	// keeps callers' copies of the manifest unprefixed.
+	if prefix == "." || m.Exclude == nil {
+		return
+	}
+	exclude := make([]string, len(m.Exclude))
+	for i, pattern := range m.Exclude {
+		exclude[i] = pattern
+		if body, directory := strings.CutSuffix(pattern, "/"); strings.Contains(body, "/") {
+			exclude[i] = prefix + "/" + strings.TrimPrefix(body, "/")
+			if directory {
+				exclude[i] += "/"
+			}
+		}
+	}
+	m.Exclude = exclude
 }
 func artifactRecords(m manifest.Manifest) []tesslplugin.ArtifactRecord {
 	result := []tesslplugin.ArtifactRecord{}
@@ -1219,9 +1235,13 @@ func artifactRecords(m manifest.Manifest) []tesslplugin.ArtifactRecord {
 	return result
 }
 
-func ignoreRetirementNotes(ignored []tesslplugin.IgnoredItem, published []string) []string {
+func ignoreRetirementNotes(ignored []tesslplugin.IgnoredItem, exclude, published []string) []string {
 	var notes []string
 	for _, item := range ignored {
+		if slices.Contains(exclude, item.Path) {
+			notes = append(notes, fmt.Sprintf("Retired .%s entry %q is now an exclude pattern in %s.", item.Reason, item.Path, manifest.Filename))
+			continue
+		}
 		var matches []string
 		pattern := strings.TrimPrefix(item.Path, "/")
 		for _, name := range published {
