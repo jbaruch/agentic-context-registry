@@ -8,6 +8,17 @@ go run ./cmd/acr install
 
 If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` and the generated agent files, including `AGENTS.md` and `CLAUDE.md`, are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup. Edit project instructions in `AGENTS.source.md`.
 
+## Agent parity
+
+- Every ACR feature, fix, and diagnostic works on every adapter under
+  `internal/adapter/`: Claude Code, Codex, Cursor, Antigravity, Grok, and
+  Copilot.
+- Refuse an agent only when its current official docs or source show it cannot
+  express the feature, and cite that evidence in the PR. "No current consumer
+  selects it" is not a reason, and adapter parity is not YAGNI.
+- Tests and docs cover each adapter the change touches.
+- Reviewers treat a missing adapter as a blocker.
+
 ## Author or audit an ACR plugin
 
 When asked to create an ACR plugin from an existing repository, or assess whether
