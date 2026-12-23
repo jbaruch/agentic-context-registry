@@ -131,6 +131,7 @@ func SynthesizeVendorManifest(packageFS fs.FS, identity, version string) (manife
 		right := value.Artifacts.Hooks[j]
 		return left.ID+"\x00"+string(left.Event) < right.ID+"\x00"+string(right.Event)
 	})
+	value.SchemaVersion = hookSchemaVersion(value)
 	return value, nil
 }
 
@@ -279,6 +280,10 @@ func appendVendorHooks(value *manifest.Manifest, events map[string][]vendorPlugi
 			return unsupportedHookEventError(nativeEvent)
 		}
 		for _, group := range events[nativeEvent] {
+			tool, err := hookTool(event, group.Matcher)
+			if err != nil {
+				return err
+			}
 			for _, command := range group.Hooks {
 				if command.Type != "" && command.Type != "command" {
 					return unsupportedHookTypeError(command.Type)
@@ -287,7 +292,7 @@ func appendVendorHooks(value *manifest.Manifest, events map[string][]vendorPlugi
 				if err != nil {
 					return err
 				}
-				value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: vendorArtifactID(parsed.Path), Path: parsed.Path, Event: event, Args: parsed.Args})
+				value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: vendorArtifactID(parsed.Path), Path: parsed.Path, Event: event, Args: parsed.Args, Tool: tool})
 			}
 		}
 	}
@@ -315,7 +320,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 					}
 					commands = append(commands, HookCommand{Type: hookType, Command: command.Command, Args: append([]string(nil), command.Args...)})
 				}
-				groups = append(groups, HookGroup{Hooks: commands})
+				groups = append(groups, HookGroup{Matcher: group.Matcher, Hooks: commands})
 			}
 			plugin.NativeHooks[agent][nativeEvent] = groups
 		}
@@ -331,7 +336,7 @@ func appendVendorNativeHooks(value *manifest.Manifest, native map[string]map[str
 		return err
 	}
 	for _, hook := range hooks {
-		value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: vendorArtifactID(hook.Path), Path: hook.Path, Event: hook.Event, Args: hook.Args})
+		value.Artifacts.Hooks = append(value.Artifacts.Hooks, manifest.HookArtifact{ID: vendorArtifactID(hook.Path), Path: hook.Path, Event: hook.Event, Args: hook.Args, Tool: hook.Tool})
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 // ClaudeHookProjectPrefix anchors a shell command to Claude's project directory
@@ -29,7 +30,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	}
 	directory := root + "/hooks/" + name + "/"
 	target := directory + SourceBasename(entry.Owner.SourcePath)
-	want, old := string(current), string(observed)
+	want, old := withoutToolMatcher(entry, string(current)), withoutToolMatcher(entry, string(observed))
 	if entry.AdapterID == "claude-code" {
 		// Require a single handler and a literal invocation in either supported form.
 		const prefix = `{"hooks":[{"type":"command","command":`
@@ -172,6 +173,34 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		return false, stale()
 	}
 	return true, nil
+}
+
+// A handler gaining or losing its shell restriction is still the same handler.
+// Strip only the matcher the entry's adapter renders for pre-tool-use: Claude
+// and Cursor as the first JSON member, Codex as the line after the group header.
+func withoutToolMatcher(entry ConfigEntry, value string) string {
+	if entry.Owner.Event != manifest.HookPreToolUse {
+		return value
+	}
+	switch entry.AdapterID {
+	case "claude-code", "cursor":
+		member := `{"matcher":"Bash",`
+		if entry.AdapterID == "cursor" {
+			member = `{"matcher":"Shell",`
+		}
+		if rest, ok := strings.CutPrefix(value, member); ok {
+			return "{" + rest
+		}
+	case "codex":
+		if header, rest, ok := strings.Cut(value, "\n"); ok && strings.HasPrefix(header, "[[hooks.") {
+			for _, line := range []string{"matcher = \"Bash\"\n", "matcher = \"Bash\"\r\n"} {
+				if rest, ok := strings.CutPrefix(rest, line); ok {
+					return header + "\n" + rest
+				}
+			}
+		}
+	}
+	return value
 }
 
 func hookLeaf(name string) bool {

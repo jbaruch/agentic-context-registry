@@ -461,3 +461,37 @@ func TestCorrection14MapOpenedRootSurvivesPathReplacement(t *testing.T) {
 		t.Fatalf("opened-root inventory: %v %v", files, err)
 	}
 }
+
+func TestShellGuardConvertsToSchemaVersion3(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writePluginJSON(t, root, map[string]any{
+		"name":       "example/guard",
+		"version":    "1.0.0",
+		"repository": "https://github.com/example/guard",
+		"skills":     []string{"skills/review-change"},
+		"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash", "hooks": []any{map[string]any{
+			"type": "command", "command": `"${TESSL_PLUGIN_DIR}/hooks/guard.py"`,
+		}}}}},
+	})
+	writeSkillDir(t, root, "skills/review-change")
+	if err := os.MkdirAll(filepath.Join(root, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hooks", "guard.py"), []byte("#!/usr/bin/env python3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Convert(Options{PackageRoot: root}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := manifest.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []manifest.HookArtifact{{ID: "guard", Event: manifest.HookPreToolUse, Path: "hooks/guard.py", Tool: manifest.HookToolShell}}
+	if loaded.SchemaVersion != manifest.SchemaVersionHookTool || !reflect.DeepEqual(loaded.Artifacts.Hooks, want) {
+		t.Fatalf("converted manifest = schemaVersion %d hooks %+v, want %d %+v", loaded.SchemaVersion, loaded.Artifacts.Hooks, manifest.SchemaVersionHookTool, want)
+	}
+}

@@ -99,7 +99,10 @@ func normalizeDeclaredHook(snapshot adapter.Snapshot, install PackageInstall, de
 		hook.Reason = reasonBadGrammar
 		return hook, nil
 	}
-	if declared.Matcher != "" {
+	var tool string
+	if declared.Matcher == "Bash" && event == manifest.HookPreToolUse {
+		tool = manifest.HookToolShell
+	} else if declared.Matcher != "" {
 		hook.Unsupported = true
 		hook.Reason = reasonMatcher
 		return hook, nil
@@ -122,7 +125,7 @@ func normalizeDeclaredHook(snapshot adapter.Snapshot, install PackageInstall, de
 		hook.Reason = reasonMissingHook
 		return hook, nil
 	}
-	hook.ID = hookInvocation(event, parsed.Path, parsed.Args)
+	hook.ID = hookInvocation(event, tool, parsed.Path, parsed.Args)
 	hook.Digest = hookDigest(script, parsed.Args)
 	return hook, nil
 }
@@ -159,6 +162,10 @@ func hookDigest(script []byte, argv []string) string {
 	return contentDigest(buffer.Bytes())
 }
 
-func hookInvocation(event manifest.HookEvent, path string, args []string) string {
-	return fmt.Sprintf("%s %q %q", event, path, args)
+func hookInvocation(event manifest.HookEvent, tool, path string, args []string) string {
+	invocation := fmt.Sprintf("%s %q %q", event, path, args)
+	if tool != "" {
+		invocation += " tool=" + tool
+	}
+	return invocation
 }

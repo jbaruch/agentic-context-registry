@@ -58,20 +58,20 @@ func CandidateByPath(files []CandidateFile, target string) (CandidateFile, bool)
 	return CandidateFile{}, false
 }
 
-// PlannedHookArgs returns the hook's argument list from the request packages,
-// or nil when the hook carries no arguments.
-func PlannedHookArgs(request ValidateRequest, owner OwnerRef) []string {
+// PlannedHook returns the owner's hook declaration from the request packages,
+// or the zero declaration when no package declares it.
+func PlannedHook(request ValidateRequest, owner OwnerRef) manifest.HookArtifact {
 	for _, pkg := range request.Packages {
 		if pkg.Source != owner.Source {
 			continue
 		}
 		for _, hook := range pkg.Manifest.Artifacts.Hooks {
 			if hook.ID == owner.ArtifactID {
-				return append([]string(nil), hook.Args...)
+				return hook
 			}
 		}
 	}
-	return nil
+	return manifest.HookArtifact{}
 }
 
 // PlannedConfigMergeOwners returns the OwnerRefs of plan items that target the

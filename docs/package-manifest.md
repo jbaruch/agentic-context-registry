@@ -14,7 +14,7 @@ For `plugin.json` packages, ACR warns about unknown fields and skips invalid ski
 
 ## Identity and Versioning
 
-`schemaVersion` is the integer version of this contract. ACR reads versions 1 and 2 and rejects unknown fields in either version. Use v1 if the package does not need an OS allowlist. Only v2 accepts `os`, and consumers that only understand v1 reject v2.
+`schemaVersion` is the integer version of this contract. ACR reads versions 1, 2 and 3 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist or a hook tool restriction. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. Consumers reject versions newer than they understand.
 
 `name` is the stable lowercase `owner/package` identity. `version` is the package's semantic version. Publishing must verify that `version` matches the Git tag; the publishing workflow is outside this contract.
 
@@ -24,14 +24,14 @@ For `plugin.json` packages, ACR warns about unknown fields and skips invalid ski
 
 Artifact IDs use lowercase kebab case and are unique across the whole package. IDs remain stable when an adapter changes a destination filename.
 
-In v2, a written artifact list must be a sequence of mappings, not `null`. Artifact IDs, paths, rule activation modes and patterns, hook events, and hook arguments must be strings. Quote strings that YAML would otherwise read as numbers or booleans.
+In v2 and v3, a written artifact list must be a sequence of mappings, not `null`. Artifact IDs, paths, rule activation modes and patterns, hook events, hook arguments and hook tools must be strings. Quote strings that YAML would otherwise read as numbers or booleans.
 
 | Class | Source shape | Additional metadata |
 | --- | --- | --- |
 | `rules` | One regular file | Required activation policy |
 | `skills` | Directory containing `SKILL.md` | The complete directory is one artifact |
 | `scripts` | One regular file | None |
-| `hooks` | One regular file | Canonical event and optional arguments |
+| `hooks` | One regular file | Canonical event, optional arguments and optional tool restriction |
 
 Paths use normalized, package-relative POSIX syntax. Absolute paths, Windows drive prefixes, parent traversal, backslashes, symbolic links, missing paths, and special files are invalid. A skill path names a directory rather than only its `SKILL.md`; sibling scripts, references, and assets remain part of that skill.
 
@@ -44,7 +44,7 @@ Rule activation has two modes:
 
 V2 accepts an optional top-level `os` allowlist. If present, it must be a non-empty list of unique values from `darwin`, `linux`, and `windows`. Omit it for no package-level OS restriction. WSL is a Linux target, not native Windows.
 
-Hooks execute directly on macOS and Linux in both versions. A hook's fields are `id`, `event`, `path`, and optional `args`. The manifest does not accept a `runtime` field. For Codex, a v2 package that explicitly lists `windows` gets a native Windows command override for `pre-tool-use` hooks ending in `.ps1`. The override requires a PowerShell-backed Codex session and invokes Windows PowerShell under the machine's existing execution policy. The `cmd.exe` fallback is unsupported. No other hooks receive a Windows override.
+Hooks execute directly on macOS and Linux in every version. A hook's fields are `id`, `event`, `path`, and optional `args`, plus optional `tool` in v3. The manifest does not accept a `runtime` field. `tool: shell` runs a `pre-tool-use` hook only on shell command tool calls; omit it to run the hook on every tool call. It is valid only on `pre-tool-use`, and `shell` is its only value. Each adapter renders it as a native matcher or refuses the package, as described in [adapter behavior](adapters.md#hook-delivery). For Codex, a v2 or v3 package that explicitly lists `windows` gets a native Windows command override for `pre-tool-use` hooks ending in `.ps1`. The override requires a PowerShell-backed Codex session and invokes Windows PowerShell under the machine's existing execution policy. The `cmd.exe` fallback is unsupported. No other hooks receive a Windows override.
 
 ACR passes leading `~` and `#` in hook arguments literally. Quote tokens such as `"~"`, `"~/literal"`, and `"#literal"` in YAML so they are read as strings.
 
@@ -140,6 +140,7 @@ Validation failures carry stable codes:
 | `invalid_artifact_type` | A declared path has the wrong kind or crosses a symbolic link; an implicit root license has a nonregular type or cannot be inspected |
 | `invalid_skill_tree` | A skill contains a symbolic link or special file |
 | `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
+| `invalid_hook_tool` | A hook `tool` appears before v3, is not `shell`, or is set on an event other than `pre-tool-use` |
 | `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.
@@ -190,6 +191,6 @@ Content and modes come from the tagged Git tree rather than the working tree. Ch
 
 Schema versions fail closed. A consumer does not guess how to interpret a newer version or ignore fields it does not understand. Any contract change that adds, removes, or changes a field increments `schemaVersion`; older schemas remain available so consumers can report an actionable upgrade path.
 
-An existing v1 manifest does not need migration. To add an OS allowlist, set `schemaVersion: 2` and add top-level `os`. Leave existing hooks unchanged. Upgrade v1-only consumers before distributing the v2 manifest.
+An existing v1 manifest does not need migration. To add an OS allowlist, set `schemaVersion: 2` and add top-level `os`. Leave existing hooks unchanged. Upgrade v1-only consumers before distributing the v2 manifest. To restrict a `pre-tool-use` hook to shell calls, set `schemaVersion: 3` and add `tool: shell` to the hook. Consumers that only understand v1 or v2 reject v3, so upgrade them before distributing it.
 
 Package semantic versions and schema versions are independent. A package can publish many semantic versions using schema version 1.

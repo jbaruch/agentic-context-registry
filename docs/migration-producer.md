@@ -237,7 +237,7 @@ The converter reads `tile.json` and `.tessl-plugin/plugin.json`. It writes exact
 
 When both Tessl manifests are present, `plugin.json` is authoritative. A scalar field only one manifest declares is used; a scalar both declare differently is `ambiguous_manifest`. A `rules` or `skills` set declared on only one side is also `ambiguous_manifest`, and directory forms are expanded before comparison. `tile.json` cannot declare hooks, so silence on hooks is not disagreement. See the [manifest reader contracts](testing.md#tessl-manifest-reader-contracts) for how conversion differs from consumer inventory.
 
-The converted document is a v1 `agent-plugin.yaml` as validated by `internal/manifest`. Artifact IDs come from the tile.json key when tile.json declares that path; otherwise they are the path basename. Two hooks that share a basename at different events both become `<basename>-<event>`. Any other ID collision is `duplicate_artifact_id` from self-validation.
+The converted document is a v1 `agent-plugin.yaml` as validated by `internal/manifest`, or v3 when a hook carries `tool: shell`. Artifact IDs come from the tile.json key when tile.json declares that path; otherwise they are the path basename. Two hooks that share a basename at different events both become `<basename>-<event>`. Any other ID collision is `duplicate_artifact_id` from self-validation.
 
 `source.repository` must equal `https://github.com/<name>`. An omitted Tessl `repository` is filled from `--repository`. The converter never synthesizes the URL from `name`.
 
@@ -257,7 +257,7 @@ Both modes resolve that destination before mapping `private: true`, then read it
 | `rules` / `skills` | `artifacts.rules` / `artifacts.skills` | Paths preserved; directory form expands; tile `SKILL.md` paths become skill directories |
 | — | `artifacts.scripts` | Always empty; Tessl siblings stay inside the skill |
 | `hooks` / `nativeHooks` | `artifacts.hooks` | Event de-spelled onto the v1 vocabulary; `${TESSL_PLUGIN_DIR}/` stripped |
-| `hooks[].matcher` | — | Unmapped, blocking |
+| `hooks[].matcher` | `artifacts.hooks[].tool` | `Bash` on `PreToolUse` becomes `tool: shell`; any other matcher is unmapped and blocking |
 | `.tesslignore` / `.tileignore` | — | Reported verbatim, never interpreted or copied |
 | unknown keys | — | `unknown_field`, blocking |
 
@@ -283,7 +283,7 @@ The following manual identity/version steps apply only to default dual-distribut
 
 `TestRenamedProducerPublishRoundtrip` in `cmd/acr/producer_rename_test.go` runs both branches through the production commands against a local fake remote. The renamed publication subtest covers the `invalid_source` refusal in step 2. The same-name republication subtest publishes an old version first, then republishes over it. It verifies that the earlier tag and release survive, the new version installs, and the commands in the realized skills and rules execute.
 
-The converter still emits `schemaVersion: 1`. Consumers on an ACR release older than `source.tesslIdentity` reject that field as unknown. Ship the CLI release before the package.
+The converter still emits `schemaVersion: 1` unless a hook needs v3. Consumers on an ACR release older than `source.tesslIdentity` reject that field as unknown. Ship the CLI release before the package.
 
 ## Path preservation
 
@@ -303,7 +303,7 @@ Both modes use exit `0` for a complete/current result, `1` for refusal and `2` f
 
 For default conversion, `--json` success writes one envelope to stdout. Failures write one error envelope to stderr; when conversion identifies unmapped input, its partial report is included as `result` with the populated `unmapped` entries. Text failures print the same unmapped entries after the diagnostic. Exit `0` means written or already current, `1` is a named refusal, and `2` is usage. Conversion never uses exit `3` or `4`.
 
-Blocking refusals (`unmapped`, no write): `private: true` when the destination repository is public or its visibility cannot be read, `matcher`, an event outside v1, a command outside the closed hook grammar, diverging `nativeHooks` bodies, `unknown_field`, and `agent_widening`.
+Blocking refusals (`unmapped`, no write): `private: true` when the destination repository is public or its visibility cannot be read, a `matcher` other than `Bash` on `PreToolUse`, an event outside v1, a command outside the closed hook grammar, diverging `nativeHooks` bodies, `unknown_field`, and `agent_widening`.
 
 Lossy (exit 0, written): `author`, `license`, `homepage`, rule `description:`, the `applyTo:` glob and prose halves, and a tile key that differs from its basename.
 

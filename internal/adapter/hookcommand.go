@@ -53,9 +53,18 @@ func TOMLCommandHookValue(command string) []byte {
 }
 
 // TOMLCommandHookValueWithTimeout encodes a native Codex matcher group with
-// an explicit timeout in seconds as exactly one TOML inline-table value.
-func TOMLCommandHookValueWithTimeout(command string, timeout int) []byte {
-	return []byte("{ hooks = [{ type = \"command\", timeout = " + strconv.Itoa(timeout) + ", command = " + strconv.Quote(command) + " }] }")
+// an explicit timeout in seconds as exactly one TOML inline-table value. An
+// empty matcher matches every tool.
+func TOMLCommandHookValueWithTimeout(matcher, command string, timeout int) []byte {
+	return []byte("{ " + TOMLMatcherMember(matcher) + "hooks = [{ type = \"command\", timeout = " + strconv.Itoa(timeout) + ", command = " + strconv.Quote(command) + " }] }")
+}
+
+// TOMLMatcherMember renders a Codex group's optional matcher inline-table member.
+func TOMLMatcherMember(matcher string) string {
+	if matcher == "" {
+		return ""
+	}
+	return "matcher = " + strconv.Quote(matcher) + ", "
 }
 
 // SortedEvents returns the complete neutral v1 hook vocabulary in lexical

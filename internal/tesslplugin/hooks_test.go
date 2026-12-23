@@ -167,3 +167,49 @@ func TestRejectInvalidCommandGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestBashMatcherMapsToShellTool(t *testing.T) {
+	const guard = `"${TESSL_PLUGIN_DIR}/skills/release/hooks/merge-guard.py"`
+	group := func(matcher string) []HookGroup {
+		return []HookGroup{{Matcher: matcher, Hooks: []HookCommand{{Type: "command", Command: guard}}}}
+	}
+	want := manifest.HookArtifact{Event: manifest.HookPreToolUse, Path: "skills/release/hooks/merge-guard.py", Tool: manifest.HookToolShell}
+
+	mapped, err := mapPluginHooks(&PluginManifest{Hooks: map[string][]HookGroup{"PreToolUse": group("Bash")}})
+	if err != nil || len(mapped) != 1 || mapped[0].Path != want.Path || mapped[0].Event != want.Event || mapped[0].Tool != want.Tool {
+		t.Fatalf("mapped Bash matcher = %+v (%v), want %+v", mapped, err, want)
+	}
+	var vendored manifest.Manifest
+	if err := appendVendorHooks(&vendored, map[string][]vendorPluginGroup{"PreToolUse": group("Bash")}); err != nil ||
+		len(vendored.Artifacts.Hooks) != 1 || vendored.Artifacts.Hooks[0].Tool != want.Tool || vendored.Artifacts.Hooks[0].Path != want.Path {
+		t.Fatalf("vendored Bash matcher = %+v (%v), want %+v", vendored.Artifacts.Hooks, err, want)
+	}
+	synthesized, err := SynthesizeVendorManifest(fstest.MapFS{
+		pluginManifestRel: {Data: []byte(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${TESSL_PLUGIN_DIR}/` + want.Path + `\""}]}]}}`)},
+		want.Path:         {Data: []byte("#!/bin/sh\n"), Mode: 0o755},
+	}, "example/guard", "1.0.0")
+	if err != nil || synthesized.SchemaVersion != manifest.SchemaVersionHookTool || len(synthesized.Artifacts.Hooks) != 1 || synthesized.Artifacts.Hooks[0].Tool != want.Tool {
+		t.Fatalf("synthesized vendor manifest = %+v (%v), want schemaVersion %d with %+v", synthesized, err, manifest.SchemaVersionHookTool, want)
+	}
+	// coding-policy declares the guard natively for Claude Code and Codex only.
+	nativeGuard := `[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${TESSL_PLUGIN_DIR}/` + want.Path + `\""}]}]`
+	synthesized, err = SynthesizeVendorManifest(fstest.MapFS{
+		pluginManifestRel: {Data: []byte(`{"nativeHooks":{"claude-code":{"PreToolUse":` + nativeGuard + `},"codex":{"PreToolUse":` + nativeGuard + `}}}`)},
+		want.Path:         {Data: []byte("#!/bin/sh\n"), Mode: 0o755},
+	}, "example/guard", "1.0.0")
+	var conversion *Error
+	if !errors.As(err, &conversion) || conversion.Code != CodeAgentWidening || conversion.Field != want.Path || len(synthesized.Artifacts.Hooks) != 0 {
+		t.Fatalf("native Claude/Codex Bash matcher = %+v (%v), want agent-widening refusal", synthesized.Artifacts.Hooks, err)
+	}
+
+	for event, matcher := range map[string]string{"PreToolUse": "Edit", "PostToolUse": "Bash"} {
+		_, err := mapPluginHooks(&PluginManifest{Hooks: map[string][]HookGroup{event: group(matcher)}})
+		if findings := ManualMigrationErrors(err); len(findings) != 1 || findings[0].Field != "matcher" {
+			t.Fatalf("%s matcher %s mapped: %v", event, matcher, err)
+		}
+		vendored = manifest.Manifest{}
+		if err := appendVendorHooks(&vendored, map[string][]vendorPluginGroup{event: group(matcher)}); err == nil || len(vendored.Artifacts.Hooks) != 0 {
+			t.Fatalf("%s matcher %s vendored: %+v", event, matcher, vendored.Artifacts.Hooks)
+		}
+	}
+}

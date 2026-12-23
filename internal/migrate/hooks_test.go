@@ -7,6 +7,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/tesslplugin"
 )
 
 func TestHookCommandGrammar(t *testing.T) {
@@ -69,5 +70,22 @@ func TestHookCommandGrammar(t *testing.T) {
 				t.Error("different arguments did not mark the hook ambiguous")
 			}
 		})
+	}
+}
+
+func TestHookOutsideGrammarNamesItsScript(t *testing.T) {
+	t.Parallel()
+
+	plugin := tesslplugin.PluginManifest{Hooks: map[string][]tesslplugin.HookGroup{"PreToolUse": {{Matcher: "Bash", Hooks: []tesslplugin.HookCommand{
+		{Type: "command", Command: `python3 "${TESSL_PLUGIN_DIR}/skills/release/hooks/merge-guard.py"`},
+		{Type: "command", Command: `python3 -c 'print(1)'`},
+	}}}}}
+	hooks := pluginHooks(plugin)
+	if len(hooks) != 2 || hooks[0].ID != "merge-guard" || hooks[1].ID != "hook" {
+		t.Fatalf("pluginHooks() = %+v, want merge-guard and the generic label", hooks)
+	}
+	normalized, err := NormalizeHooks(openSnapshot(t, t.TempDir()), PackageInstall{Root: ".tessl/plugins/example/alpha", Hooks: hooks[:1]}, nil)
+	if err != nil || len(normalized) != 1 || normalized[0].ID != "merge-guard" || normalized[0].Reason != reasonBadGrammar {
+		t.Fatalf("NormalizeHooks() = %+v, %v; want merge-guard outside the grammar", normalized, err)
 	}
 }

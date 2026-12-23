@@ -109,7 +109,7 @@ func FromPackage(packageName string, pkg adapter.Package) (EffectiveSet, error) 
 			return nil, fmt.Errorf("read hook %q: %w", hook.Path, err)
 		}
 		result = append(result, EffectiveItem{
-			EffectiveKey: EffectiveKey{Package: packageName, Kind: kindHook, ID: hookInvocation(hook.Event, hook.Path, hook.Args)},
+			EffectiveKey: EffectiveKey{Package: packageName, Kind: kindHook, ID: hookInvocation(hook.Event, hook.Tool, hook.Path, hook.Args)},
 			ArtifactID:   hook.ID,
 			Digest:       hookDigest(content, hook.Args),
 			Event:        hook.Event,

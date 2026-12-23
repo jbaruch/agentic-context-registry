@@ -165,7 +165,8 @@ func renderNativeTOMLHookEntry(entry adapter.ConfigEntry, eol []byte) ([]byte, e
 	}
 	var wrapper struct {
 		Value struct {
-			Hooks []struct {
+			Matcher string `toml:"matcher"`
+			Hooks   []struct {
 				Type           string `toml:"type"`
 				Command        string `toml:"command"`
 				CommandWindows string `toml:"command_windows"`
@@ -186,6 +187,11 @@ func renderNativeTOMLHookEntry(entry adapter.ConfigEntry, eol []byte) ([]byte, e
 	out.WriteString(encodeTOMLPath(entry.Container))
 	out.WriteString("]]")
 	out.Write(eol)
+	if wrapper.Value.Matcher != "" {
+		out.WriteString("matcher = ")
+		out.WriteString(strconv.Quote(wrapper.Value.Matcher))
+		out.Write(eol)
+	}
 	out.WriteString("[[")
 	out.WriteString(encodeTOMLPath(append(append([]string(nil), entry.Container...), "hooks")))
 	out.WriteString("]]")

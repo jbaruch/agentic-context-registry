@@ -58,7 +58,7 @@ func projectV2ActivationPaths(document *yaml.Node, manifestPath string) ([][]str
 				}
 				rulePaths = append(rulePaths, paths)
 			case "hooks":
-				if err := validateArtifactStrings(artifact, field, "event"); err != nil {
+				if err := validateArtifactStrings(artifact, field, "event", "tool"); err != nil {
 					return nil, err
 				}
 				if _, err := projectArtifactStringList(artifact, field, "args"); err != nil {
@@ -216,7 +216,7 @@ func CheckCompatibility(value Manifest, source, targetOS string) error {
 			}
 			return &CompatibilityError{Source: source, TargetOS: targetOS, Field: fmt.Sprintf("artifacts.hooks[%d]", i),
 				HookID: hook.ID, Reason: "direct-exec hooks are Unix-only",
-				Remedy: "Use macOS or Linux, or select a v2 package explicitly listing windows with only PowerShell pre-tool-use hooks"}
+				Remedy: "Use macOS or Linux, or select a v2 or v3 package explicitly listing windows with only PowerShell pre-tool-use hooks"}
 		}
 	}
 	return nil
@@ -225,6 +225,6 @@ func CheckCompatibility(value Manifest, source, targetOS string) error {
 // SupportsWindowsCodexHook reports whether Codex can render a native Windows
 // override for the hook. It does not imply support in other adapters.
 func SupportsWindowsCodexHook(value Manifest, event HookEvent, hookPath string) bool {
-	return value.SchemaVersion == 2 && slices.Contains(value.OS, "windows") &&
+	return value.SchemaVersion >= 2 && slices.Contains(value.OS, "windows") &&
 		event == HookPreToolUse && strings.EqualFold(path.Ext(hookPath), ".ps1")
 }

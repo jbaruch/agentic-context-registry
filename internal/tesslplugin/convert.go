@@ -157,6 +157,7 @@ func buildManifest(root *os.Root, sources Sources, opts Options, targetRepositor
 			Hooks:  assignHookIDs(mapped),
 		},
 	}
+	value.SchemaVersion = hookSchemaVersion(value)
 	return value, report, errors.Join(findings...)
 }
 
@@ -399,7 +400,7 @@ func assignHookIDs(hooks []mappedHook) []manifest.HookArtifact {
 		if len(args) == 0 {
 			args = nil
 		}
-		result = append(result, manifest.HookArtifact{ID: id, Event: hook.Event, Path: hook.Path, Args: args})
+		result = append(result, manifest.HookArtifact{ID: id, Event: hook.Event, Path: hook.Path, Args: args, Tool: hook.Tool})
 	}
 	return result
 }

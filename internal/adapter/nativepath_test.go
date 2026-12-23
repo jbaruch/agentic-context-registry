@@ -457,3 +457,25 @@ func TestHookSignatureRequiresStringArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestHookSignatureStripsOnlyTheRenderedToolMatcher(t *testing.T) {
+	const target = ".claude/hooks/acr__example__pkg__guard/guard.sh"
+	group := func(matcher string) []byte {
+		return []byte(`{` + matcher + `"hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/` + target + `","args":[]}]}`)
+	}
+	for _, tc := range []struct {
+		event   manifest.HookEvent
+		matcher string
+		adopt   bool
+	}{
+		{manifest.HookPreToolUse, `"matcher":"Bash",`, true},
+		{manifest.HookPreToolUse, `"matcher":"Shell",`, false},
+		{manifest.HookSessionStart, `"matcher":"Bash",`, false},
+	} {
+		owner := OwnerRef{Source: "github:example/pkg", ArtifactID: "guard", Kind: ArtifactHook, SourcePath: "hooks/guard.sh", Event: tc.event}
+		entry := ConfigEntry{AdapterID: "claude-code", Owner: owner}
+		if matched, err := MatchesHookSignature(entry, group(""), group(tc.matcher)); matched != tc.adopt || err != nil {
+			t.Errorf("%s %s adopted = %t, %v; want %t", tc.event, tc.matcher, matched, err, tc.adopt)
+		}
+	}
+}

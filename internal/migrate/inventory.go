@@ -136,7 +136,7 @@ func hookUnsupportedRemedy(reason string) string {
 	case reasonBadEvent:
 		return "update the hook event name in plugin.json to a supported value (SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, Stop)"
 	case reasonMatcher:
-		return "move the hook matcher restriction into the script before migrating"
+		return "use matcher Bash on PreToolUse, or move the matcher restriction into the script, before migrating"
 	case reasonBadGrammar:
 		return "fix the hook command in plugin.json to use the ${TESSL_PLUGIN_DIR}/path form"
 	case reasonHookScriptType:
