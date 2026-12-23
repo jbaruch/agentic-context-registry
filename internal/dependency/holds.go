@@ -15,15 +15,16 @@ import (
 type HoldPolicy interface {
 	// Resolve returns the action for one latest candidate. Skip preserves the
 	// existing lock, Pin substitutes a held known-good lock, and Notice is
-	// surfaced verbatim by the caller.
+	// surfaced verbatim by the caller, with NoticeText as its text form.
 	Resolve(context.Context, Declaration, *LockedDependency, Release) (HoldDecision, error)
 }
 
 // HoldDecision controls one latest-candidate resolution.
 type HoldDecision struct {
-	Skip   bool
-	Pin    *LockedDependency
-	Notice string
+	Skip       bool
+	Pin        *LockedDependency
+	Notice     string
+	NoticeText string
 }
 
 type noHolds struct{}
@@ -58,7 +59,7 @@ func (policy projectHolds) resolve(ctx context.Context, declaration Declaration,
 	hold := declaration.Hold
 	decision := HoldDecision{}
 	if newer {
-		decision.Notice = resumeSuggestion(declaration.Source, hold, reference)
+		decision.Notice, decision.NoticeText = resumeSuggestion(declaration.Source, hold, reference)
 	}
 	if existing != nil && lockMatchesReference(*existing, hold.Pin) {
 		repaired, needsRewrite := repairHeldLock(declaration, *existing)
@@ -182,7 +183,7 @@ func tagProvenNotNewer(left, right string) bool {
 
 func checkVersionRegression(existing *LockedDependency, latest string) error {
 	if existing != nil && semver.Compare(semverForm(existing.PackageVersion), semverForm(latest)) > 0 {
-		return fmt.Errorf("%s latest available version %s is older than locked %s; keep the lock or explicitly install a known-good version", existing.Source, latest, existing.PackageVersion)
+		return diagnostic.WithAdvice(fmt.Errorf("%s latest available version %s is older than locked %s", existing.Source, latest, existing.PackageVersion), "keep the lock or explicitly install a known-good version")
 	}
 	return nil
 }
@@ -199,7 +200,11 @@ func semverForm(tag string) string {
 	return "v" + strings.TrimPrefix(tag, "v")
 }
 
-func resumeSuggestion(source string, hold *Hold, candidateTag string) string {
-	return fmt.Sprintf("%s is held at %s after %s was rejected; %s is newer than the barrier. Review it, then run 'acr resume %s' to resume latest.",
-		source, hold.Pin, cli.DiagnosticToken(hold.Rejected), cli.DiagnosticToken(candidateTag), source)
+// resumeSuggestion returns the notice and its text form, which puts the
+// advice on its own line.
+func resumeSuggestion(source string, hold *Hold, candidateTag string) (message, text string) {
+	held := fmt.Sprintf("%s is held at %s after %s was rejected", source, hold.Pin, cli.DiagnosticToken(hold.Rejected))
+	newer := cli.DiagnosticToken(candidateTag) + " is newer than the barrier."
+	advice := fmt.Sprintf("Review it, then run 'acr resume %s' to resume latest.", source)
+	return held + "; " + newer + " " + advice, held + "\n" + newer + "\n" + advice
 }

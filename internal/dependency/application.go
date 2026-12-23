@@ -78,11 +78,12 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		notices := dependencyNotices(result, invocation.DryRun)
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal {
-				message := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
+				message, text := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
 				if invocation.DryRun && invocation.LocalPath != "" {
-					message = "Would authorize local directory " + invocation.LocalPath + " on this machine. " + message
+					prefix := "Would authorize local directory %s on this machine. "
+					message, text = fmt.Sprintf(prefix, invocation.LocalPath)+message, fmt.Sprintf(prefix, diagnostic.Escape(invocation.LocalPath))+text
 				}
-				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message})
+				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message, TextMessage: text})
 			}
 		}
 		return cli.Result{Message: changeMessage(invocation, result), Value: result, Notices: notices}, nil
@@ -94,7 +95,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		var notices []cli.Notice
 		for _, status := range statuses {
 			if status.LocalAuthorization != "" {
-				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: status.LocalAuthorization})
+				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: status.LocalAuthorization, TextMessage: status.localAuthorizationText})
 			}
 		}
 		return cli.Result{Message: listMessage(statuses), Value: map[string]any{"dependencies": statuses}, Notices: notices}, nil
@@ -158,8 +159,8 @@ func (project *Project) applyInstallPolicy(invocation *cli.Invocation) {
 
 func dependencyNotices(change ChangeResult, dryRun bool) []cli.Notice {
 	result := make([]cli.Notice, 0, len(change.Notices)+len(change.tesslPins))
-	for _, notice := range change.Notices {
-		result = append(result, cli.Notice{Code: cli.CodeDependencyHoldResumable, Message: notice})
+	for i, notice := range change.Notices {
+		result = append(result, cli.Notice{Code: cli.CodeDependencyHoldResumable, Message: notice, TextMessage: change.NoticeText(i)})
 	}
 	action := "Pinned"
 	if dryRun {
@@ -302,7 +303,7 @@ func outdatedMessage(report OutdatedReport) string {
 		case OutdatedBeyondBarrier:
 			barriers = append(barriers, fmt.Sprintf("%s (barrier %s, candidate %s)\nrun '%s'", item.Source, item.Hold.Rejected, item.LatestTag, item.ResumeCommand))
 		case OutdatedLocal:
-			local = append(local, item.Notice)
+			local = append(local, item.noticeText)
 		case OutdatedVendored:
 			vendored = append(vendored, fmt.Sprintf("%s (%s, %s)\nrun 'acr migrate tessl --map <ws>/<pkg>=github:owner/repo'", item.Source, item.CurrentTag, item.CurrentContentHash))
 		}

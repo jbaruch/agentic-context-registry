@@ -2,6 +2,7 @@ package producerconvert
 
 import (
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"reflect"
 	"strings"
 
@@ -94,7 +95,7 @@ func translateWorkflow(data []byte, selected string) ([]byte, publisherBinding, 
 	}
 	job := jobs.Content[found+1]
 	if !keysOnly(job, "name", "runs-on", "steps") || scalar(job, "runs-on") != "ubuntu-latest" {
-		return nil, publisherBinding{}, fmt.Errorf("mixed or unknown Tessl job; review and custom logic require manual migration")
+		return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("mixed or unknown Tessl job"), "review and custom logic require manual migration")
 	}
 	steps := member(job, "steps")
 	if steps == nil || steps.Kind != yaml.SequenceNode || len(steps.Content) != 2 {
@@ -102,10 +103,10 @@ func translateWorkflow(data []byte, selected string) ([]byte, publisherBinding, 
 	}
 	checkout, publish := steps.Content[0], steps.Content[1]
 	if !keysOnly(checkout, "name", "uses") || scalar(checkout, "uses") != "actions/checkout@v4" {
-		return nil, publisherBinding{}, fmt.Errorf("unrecognized checkout step; supported form is actions/checkout@v4 without options")
+		return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("unrecognized checkout step"), "supported form is actions/checkout@v4 without options")
 	}
 	if !keysOnly(publish, "name", "uses", "with") || scalar(publish, "uses") != "tesslio/patch-version-publish@v1" {
-		return nil, publisherBinding{}, fmt.Errorf("unrecognized publisher; supported form is tesslio/patch-version-publish@v1")
+		return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("unrecognized publisher"), "supported form is tesslio/patch-version-publish@v1")
 	}
 	inputs := member(publish, "with")
 	if !keysOnly(inputs, "path", "token") || scalar(inputs, "token") != publisherTokenExpression {
@@ -123,7 +124,7 @@ func translateWorkflow(data []byte, selected string) ([]byte, publisherBinding, 
 			continue
 		}
 		if member(jobs.Content[i+1], "needs") != nil {
-			return nil, publisherBinding{}, fmt.Errorf("job %s has dependencies; the file requires manual migration to preserve its policy", jobs.Content[i].Value)
+			return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("job %s has dependencies", jobs.Content[i].Value), "the file requires manual migration to preserve its policy")
 		}
 	}
 	binding := publisherBinding{job: jobs.Content[found].Value, field: "with.token"}
@@ -131,7 +132,7 @@ func translateWorkflow(data []byte, selected string) ([]byte, publisherBinding, 
 		return nil, binding, nil
 	}
 	if name := member(job, "name"); name != nil && (name.Kind != yaml.ScalarNode || name.Tag != "!!str") {
-		return nil, publisherBinding{}, fmt.Errorf("publisher job name must be a string; the file requires manual migration")
+		return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("publisher job name must be a string"), "the file requires manual migration")
 	}
 	// yaml.Node line numbers let us remove just this job without reformatting
 	// any independent test job. Comments are retained with the surrounding file.
@@ -162,7 +163,7 @@ func translateWorkflow(data []byte, selected string) ([]byte, publisherBinding, 
 		return nil, publisherBinding{}, err
 	}
 	if jobReferences(remaining.Content[0], member(remaining.Content[0], "jobs"), jobs.Content[found].Value) {
-		return nil, publisherBinding{}, fmt.Errorf("referenced publisher job %q must remain unchanged; migrate this workflow manually", jobs.Content[found].Value)
+		return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("referenced publisher job %q must remain unchanged", jobs.Content[found].Value), "migrate this workflow manually")
 	}
 	// Line removal is proven only when the retained file decodes to the input
 	// without the publisher job; flow-style maps and shared lines fail here.
@@ -175,7 +176,7 @@ func translateWorkflow(data []byte, selected string) ([]byte, publisherBinding, 
 	}
 	delete(before["jobs"].(map[string]any), jobs.Content[found].Value)
 	if !reflect.DeepEqual(before, after) {
-		return nil, publisherBinding{}, fmt.Errorf("removing the publisher job would change independent jobs; migrate this workflow manually")
+		return nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("removing the publisher job would change independent jobs"), "migrate this workflow manually")
 	}
 	return retained, binding, nil
 }

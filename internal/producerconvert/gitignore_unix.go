@@ -88,7 +88,7 @@ func runGitIgnoreQueryWithEnv(root *os.Root, env []string, args ...string) ([]by
 	}
 	err := cmd.Wait()
 	if overflow {
-		return nil, errors.Join(fmt.Errorf("Git %s output reached the 100 MiB limit; reduce the ignore source before retrying", command), killErr)
+		return nil, errors.Join(diagnostic.WithAdvice(fmt.Errorf("Git %s output reached the 100 MiB limit", command), "reduce the ignore source before retrying"), killErr)
 	}
 	if ctx.Err() != nil || errors.Is(readErr, os.ErrDeadlineExceeded) || errors.Is(stderrErr, os.ErrDeadlineExceeded) {
 		return nil, fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("Git %s timed out checking .gitignore", command), "check the checkout's configuration and index"), errors.Join(context.DeadlineExceeded, killErr))

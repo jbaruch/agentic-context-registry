@@ -11,6 +11,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -44,8 +45,10 @@ type RemainingPackagesError struct {
 }
 
 // Error names the sources the operator has to reach and the command to retry.
-func (err *RemainingPackagesError) Error() string {
-	return fmt.Sprintf("cannot re-render the %d package(s) that remain after uninstalling %s: %v; re-run 'acr uninstall %s' with access to those sources",
+func (err *RemainingPackagesError) Error() string       { return err.message(false) }
+func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
+func (err *RemainingPackagesError) message(human bool) string {
+	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run 'acr uninstall %s' with access to those sources",
 		err.Remaining, err.Source, err.Err, err.Source)
 }
 

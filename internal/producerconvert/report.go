@@ -128,7 +128,7 @@ func FormatText(r Report) string {
 			if reason == "" {
 				reason = diagnostic.Escape(v.Reason)
 			}
-			fmt.Fprintf(&b, ": %s\n    %s\n", reason, diagnostic.Escape(v.Remedy))
+			fmt.Fprintf(&b, ": %s\n    %s\n", strings.ReplaceAll(reason, "\n", "\n    "), diagnostic.Escape(v.Remedy))
 		}
 		return b.String()
 	}

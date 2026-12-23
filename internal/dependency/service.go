@@ -73,8 +73,17 @@ type ChangeResult struct {
 	Versions []VersionChange `json:"versions,omitempty"`
 
 	tesslPins    []LockedDependency
+	noticeTexts  []string
 	proposed     *State
 	localPreview *localPreview
+}
+
+// NoticeText is the text form of Notices[i], with its advice on separate lines.
+func (result ChangeResult) NoticeText(i int) string {
+	if i < len(result.noticeTexts) {
+		return result.noticeTexts[i]
+	}
+	return ""
 }
 
 // Proposed returns the dependency state this change wrote, or would write
@@ -103,6 +112,8 @@ type DependencyStatus struct {
 	Declaration        Declaration       `json:"declaration"`
 	LocalAuthorization string            `json:"localAuthorization,omitempty"`
 	Locked             *LockedDependency `json:"locked,omitempty"`
+
+	localAuthorizationText string
 }
 
 // OutdatedStatus classifies one reported latest declaration.
@@ -134,7 +145,12 @@ type OutdatedDependency struct {
 	Hold               *Hold          `json:"hold,omitempty"`
 	ResumeCommand      string         `json:"resumeCommand,omitempty"`
 	Notice             string         `json:"notice,omitempty"`
+
+	noticeText string
 }
+
+// NoticeText is the text form of Notice, with its advice on separate lines.
+func (item OutdatedDependency) NoticeText() string { return item.noticeText }
 
 // Actionable reports whether an ordinary reconcile would act on this row. A
 // held steady state is reported when the operator asks, and stays silent at
@@ -260,7 +276,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 				return ChangeResult{}, err
 			}
 		}
-		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, proposed: &state}, nil
+		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
 	}
 	if selectedSetup != nil && !dryRun {
 		edits, err := stateFileEdits(beforeFiles, state)
@@ -305,7 +321,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, tesslPins: outcome.tesslPins, proposed: &state}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
 // Reconcile refreshes latest declarations and reuses existing Tessl snapshots.
@@ -374,7 +390,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, proposed: &state}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
 }
 
 // Update refreshes one or all latest declarations without changing pins.
@@ -426,7 +442,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins, proposed: &state}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, Versions: versionChanges(before, state, source), tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
 // versionChanges compares each resulting lock row with the row it replaced. A
@@ -494,7 +510,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, tesslPins: outcome.tesslPins}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins}, nil
 }
 
 // List returns stable declaration and lock status without network access.
@@ -507,7 +523,7 @@ func (service *Service) List(root string) ([]DependencyStatus, error) {
 	for _, declaration := range state.Project.Dependencies {
 		status := DependencyStatus{Declaration: declaration}
 		if declaration.Requested == RequestedLocal {
-			status.LocalAuthorization = LocalNotice(root, declaration)
+			status.LocalAuthorization, status.localAuthorizationText = LocalNotice(root, declaration)
 		}
 		if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
 			locked := state.Lock.Dependencies[index]
@@ -550,7 +566,8 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 	var result []OutdatedDependency
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == RequestedLocal {
-			item := OutdatedDependency{Source: declaration.Source, Path: declaration.Path, Status: OutdatedLocal, Notice: LocalNotice(root, declaration)}
+			item := OutdatedDependency{Source: declaration.Source, Path: declaration.Path, Status: OutdatedLocal}
+			item.Notice, item.noticeText = LocalNotice(root, declaration)
 			if locked := lockFor(state, declaration.Source); locked != nil {
 				item.CurrentTag = locked.PackageVersion
 				item.CurrentContentHash = locked.ContentHash
@@ -597,7 +614,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
 					item.ResumeCommand = "acr resume " + declaration.Source
-					item.Notice = resumeSuggestion(declaration.Source, hold, version)
+					item.Notice, item.noticeText = resumeSuggestion(declaration.Source, hold, version)
 				}
 			} else {
 				if err := checkVersionRegression(existing, version); err != nil {
@@ -634,7 +651,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			if decision.Notice != "" {
 				outdated.Status = OutdatedBeyondBarrier
 				outdated.ResumeCommand = "acr resume " + declaration.Source
-				outdated.Notice = decision.Notice
+				outdated.Notice, outdated.noticeText = decision.Notice, decision.NoticeText
 			}
 			result = append(result, outdated)
 			continue
@@ -682,9 +699,10 @@ func (service *Service) ResolveMissingTessl(ctx context.Context, state *State) e
 
 // resolveOutcome reports what one resolution pass did beyond the state itself.
 type resolveOutcome struct {
-	notices   []string
-	held      []string
-	tesslPins []LockedDependency
+	notices     []string
+	noticeTexts []string
+	held        []string
+	tesslPins   []LockedDependency
 }
 
 type resolveSelection struct {
@@ -803,6 +821,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				}
 				if decision.Notice != "" {
 					outcome.notices = append(outcome.notices, decision.Notice)
+					outcome.noticeTexts = append(outcome.noticeTexts, decision.NoticeText)
 				}
 				if err == nil {
 					if decision.Skip && decision.Pin != nil {

@@ -211,7 +211,7 @@ func readVendorHashDirectory(root *os.Root, directory string) (entries []fs.DirE
 		return nil, fmt.Errorf("inspect vendor directory %q after opening: %w", directory, diagnostic.OpaqueError(err))
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() || !os.SameFile(opened, current) {
-		return nil, fmt.Errorf("vendor directory %q changed while being opened; keep it stable and retry", directory)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("vendor directory %q changed while being opened", directory), "keep it stable and retry")
 	}
 	entries, err = dir.ReadDir(-1)
 	if err != nil {
@@ -226,7 +226,7 @@ func readVendorHashDirectory(root *os.Root, directory string) (entries []fs.DirE
 		return nil, fmt.Errorf("inspect vendor directory %q after reading: %w", directory, diagnostic.OpaqueError(err))
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() || !os.SameFile(openedAfter, current) || vendorMetadataChanged(opened, openedAfter) || vendorMetadataChanged(openedAfter, current) {
-		return nil, fmt.Errorf("vendor directory %q changed while being read; keep it stable and retry", directory)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("vendor directory %q changed while being read", directory), "keep it stable and retry")
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	return entries, nil
@@ -262,7 +262,7 @@ func hashVendorFile(root *os.Root, relative string) (record vendorFileRecord, er
 		return vendorFileRecord{}, fmt.Errorf("inspect vendor file %q after opening: %w", relative, diagnostic.OpaqueError(err))
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
-		return vendorFileRecord{}, fmt.Errorf("vendor file %q changed while being opened; keep it stable and retry", relative)
+		return vendorFileRecord{}, diagnostic.WithAdvice(fmt.Errorf("vendor file %q changed while being opened", relative), "keep it stable and retry")
 	}
 	digest := sha256.New()
 	if _, err := io.Copy(digest, file); err != nil {
@@ -277,7 +277,7 @@ func hashVendorFile(root *os.Root, relative string) (record vendorFileRecord, er
 		return vendorFileRecord{}, fmt.Errorf("inspect vendor file %q after hashing: %w", relative, diagnostic.OpaqueError(err))
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(openedAfter, current) || vendorMetadataChanged(opened, openedAfter) || vendorMetadataChanged(openedAfter, current) {
-		return vendorFileRecord{}, fmt.Errorf("vendor file %q changed while being hashed; keep it stable and retry", relative)
+		return vendorFileRecord{}, diagnostic.WithAdvice(fmt.Errorf("vendor file %q changed while being hashed", relative), "keep it stable and retry")
 	}
 	mode := packagemode.Normalize(current.Mode())
 	return vendorFileRecord{path: relative, mode: mode, size: current.Size(), hash: hex.EncodeToString(digest.Sum(nil))}, nil
@@ -298,7 +298,7 @@ func verifyVendorHashRoot(rootName string, root *os.Root, expected fs.FileInfo) 
 		return fmt.Errorf("inspect vendor root after opening: %w", diagnostic.OpaqueError(err))
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() || !os.SameFile(expected, openedInfo) || !os.SameFile(openedInfo, current) {
-		return fmt.Errorf("vendor root %q changed while being read; keep it stable and retry", rootName)
+		return diagnostic.WithAdvice(fmt.Errorf("vendor root %q changed while being read", rootName), "keep it stable and retry")
 	}
 	return nil
 }

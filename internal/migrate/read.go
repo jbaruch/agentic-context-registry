@@ -15,7 +15,7 @@ import (
 func directorySnapshot(snapshot adapter.Snapshot) (adapter.DirectorySnapshot, error) {
 	directories, ok := snapshot.(adapter.DirectorySnapshot)
 	if !ok {
-		return nil, fmt.Errorf("project snapshot does not support directory inspection; inventory a real project tree")
+		return nil, diagnostic.WithAdvice(fmt.Errorf("project snapshot does not support directory inspection"), "inventory a real project tree")
 	}
 	return directories, nil
 }

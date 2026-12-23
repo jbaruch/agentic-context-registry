@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"os"
 	"path"
@@ -79,7 +80,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 			}
 		}
 		if _, exists := intentByPath[intent.Path]; exists {
-			return Plan{}, fmt.Errorf("adapter emitted target %q more than once; combine its owned entries before planning", intent.Path)
+			return Plan{}, diagnostic.WithAdvice(fmt.Errorf("adapter emitted target %q more than once", intent.Path), "combine its owned entries before planning")
 		}
 		intentByPath[intent.Path] = intent
 		paths = append(paths, intent.Path)
@@ -104,10 +105,10 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 			}
 		}
 		if _, planned := intentByPath[target.Path]; planned {
-			return Plan{}, fmt.Errorf("retained target %q is also an adapter intent; scope the ledger before planning", target.Path)
+			return Plan{}, diagnostic.WithAdvice(fmt.Errorf("retained target %q is also an adapter intent", target.Path), "scope the ledger before planning")
 		}
 		if _, owned := currentByPath[target.Path]; owned {
-			return Plan{}, fmt.Errorf("retained target %q is also in the compared ownership ledger; scope the ledger before planning", target.Path)
+			return Plan{}, diagnostic.WithAdvice(fmt.Errorf("retained target %q is also in the compared ownership ledger", target.Path), "scope the ledger before planning")
 		}
 		retainedPaths = append(retainedPaths, target.Path)
 	}
@@ -193,7 +194,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 					return Plan{}, err
 				}
 				if !exact {
-					plan.addConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling; move the conflicting file before running 'acr realize'")
+					plan.addAdvisedConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling", "move the conflicting file before running 'acr realize'")
 					continue
 				}
 			}
@@ -301,7 +302,7 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 	}
 	if !snapshot.exists {
 		if next.Ownership == OwnershipShared || intent.ObservedHash != "" {
-			plan.addConflict(intent.Path, ownershipBefore(owned, previous), "target is missing; review the deletion before retrying realization")
+			plan.addAdvisedConflict(intent.Path, ownershipBefore(owned, previous), "target is missing", "review the deletion before retrying realization")
 			if owned {
 				plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			}
@@ -344,7 +345,7 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 	}
 	if previous.Ownership == OwnershipGenerated && currentChanged {
 		if !intent.ManagedIntact {
-			plan.addConflict(intent.Path, previous.Ownership, "managed generated output was modified; resolve the conflict before realizing")
+			plan.addAdvisedConflict(intent.Path, previous.Ownership, "managed generated output was modified", "resolve the conflict before realizing")
 			plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 			return
 		}
@@ -390,7 +391,7 @@ func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, 
 	}
 	if previous.Ownership == OwnershipGenerated && len(previous.Entries) == 1 && previous.Entries[0].ArtifactKind == ArtifactFile &&
 		previous.OutputHash != previous.Entries[0].ManagedHash {
-		plan.addConflict(previous.Path, previous.Ownership, fmt.Sprintf("refusing to remove managed output %s: its recorded managedHash %s disagrees with its recorded outputHash %s; review the file and its recorded ownership, or delete the file yourself, and retry", previous.Path, previous.Entries[0].ManagedHash, previous.OutputHash))
+		plan.addAdvisedConflict(previous.Path, previous.Ownership, fmt.Sprintf("refusing to remove managed output %s: its recorded managedHash %s disagrees with its recorded outputHash %s", previous.Path, previous.Entries[0].ManagedHash, previous.OutputHash), "review the file and its recorded ownership, or delete the file yourself, and retry")
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 		return
 	}
@@ -434,7 +435,8 @@ func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, 
 			})
 			return
 		}
-		plan.addConflict(previous.Path, previous.Ownership, modifiedRemovalReason(previous, snapshot))
+		cause, advice := modifiedRemovalReason(previous, snapshot)
+		plan.addAdvisedConflict(previous.Path, previous.Ownership, cause, advice)
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 		return
 	}
@@ -449,16 +451,16 @@ func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, 
 // be removed, naming the hash the ledger recorded for it. When only the mode
 // changed it says so and how to restore it, because restoring the content
 // would not clear the refusal.
-func modifiedRemovalReason(previous Target, snapshot fileSnapshot) string {
+func modifiedRemovalReason(previous Target, snapshot fileSnapshot) (cause, advice string) {
 	label, recorded := "outputHash", previous.OutputHash
 	if previous.Ownership == OwnershipGenerated && len(previous.Entries) == 1 &&
 		previous.Entries[0].ArtifactKind == ArtifactFile && previous.Entries[0].ManagedHash != "" {
 		label, recorded = "managedHash", previous.Entries[0].ManagedHash
 	}
 	if snapshot.hash == previous.OutputHash && uint32(snapshot.mode.Perm()) != previous.Mode {
-		return fmt.Sprintf("refusing to remove managed output with a changed mode: %q still matches its recorded %s %s, but its mode changed from %04o to %04o; restore the recorded mode or delete the file yourself, and retry", previous.Path, label, recorded, previous.Mode, uint32(snapshot.mode.Perm()))
+		return fmt.Sprintf("refusing to remove managed output with a changed mode: %q still matches its recorded %s %s, but its mode changed from %04o to %04o", previous.Path, label, recorded, previous.Mode, uint32(snapshot.mode.Perm())), "restore the recorded mode or delete the file yourself, and retry"
 	}
-	return fmt.Sprintf("refusing to remove modified managed output: %s no longer matches its recorded %s %s; review it, then restore the recorded content or delete the file yourself and retry", previous.Path, label, recorded)
+	return fmt.Sprintf("refusing to remove modified managed output: %s no longer matches its recorded %s %s", previous.Path, label, recorded), "review it, then restore the recorded content or delete the file yourself and retry"
 }
 
 func (planner *Planner) planSharedRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked bool) {
@@ -528,6 +530,11 @@ func (plan *Plan) addConflict(targetPath string, before Ownership, reason string
 		Kind: OperationConflict, Path: targetPath, OwnershipBefore: before,
 		OwnershipAfter: before, Reason: reason,
 	})
+}
+
+func (plan *Plan) addAdvisedConflict(targetPath string, before Ownership, cause, advice string) {
+	plan.addConflict(targetPath, before, cause+"; "+advice)
+	plan.Operations[len(plan.Operations)-1].Advice = advice
 }
 
 func (planner *Planner) planGitExclusions(ctx context.Context, root *os.Root, gitState gitContext, plan *Plan, retained Ledger, claim *gitExclusionClaim) error {

@@ -137,7 +137,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 	if strings.HasPrefix(declaration.Source, "tessl:") {
 		version := candidate.tesslVersion
 		if declaration.Requested == "latest" && !isStableTesslVersion(version) || declaration.Requested != "latest" && declaration.Requested != version {
-			return LockedDependency{}, fmt.Errorf("invalid Tessl version candidate for %s; resolve the declared version again", declaration.Source)
+			return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("invalid Tessl version candidate for %s", declaration.Source), "resolve the declared version again")
 		}
 		_, digest, cleanup, err := materializeTessl(ctx, declaration.Source, version)
 		if err != nil {
@@ -172,7 +172,7 @@ func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration
 	if name, ok := npmPackageName(declaration.Source); ok {
 		version := candidate.npm
 		if version.Name != name || !isNPMVersion(version.Version) || declaration.Requested != "latest" && declaration.Requested != version.Version {
-			return LockedDependency{}, fmt.Errorf("invalid npm version candidate for %s; resolve the declared version again", declaration.Source)
+			return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("invalid npm version candidate for %s", declaration.Source), "resolve the declared version again")
 		}
 		_, digest, cleanup, err := materializeNPM(ctx, declaration.Source, version)
 		if err != nil {
@@ -205,7 +205,7 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 		return resolver.finishResolution(ctx, repository, plugin, locked)
 	}
 	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
-		return LockedDependency{}, fmt.Errorf("release candidate for %s is not stable; publish a stable GitHub Release and retry", declaration.Source)
+		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, release.Tag)
 	if err != nil {
@@ -235,7 +235,7 @@ func (resolver *Resolver) finishResolution(ctx context.Context, repository Repos
 		return LockedDependency{}, err
 	}
 	if locked.Kind == ResolutionRelease && !TagMatchesVersion(locked.Tag, verified.Version) {
-		return LockedDependency{}, fmt.Errorf("release tag %s does not match package version %s; publish matching %s metadata and retry", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version), verified.ManifestFilename)
+		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("release tag %s does not match package version %s", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version)), fmt.Sprintf("publish matching %s metadata and retry", verified.ManifestFilename))
 	}
 	locked.PackageVersion = verified.Version
 	locked.ContentHash = verified.ContentHash
@@ -273,11 +273,11 @@ func (resolver *Resolver) verifyReleaseMetadata(ctx context.Context, repository 
 		return resolver.warnIgnoredReleaseMetadata(release.Tag, fmt.Sprintf("unsupported metadataVersion %d", metadata.MetadataVersion))
 	}
 	if metadata.Commit != locked.Commit {
-		return fmt.Errorf("release metadata commit mismatch for %s tag %s: metadata records %s, resolved tag points to %s; do not use the package and restore the immutable tag", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.Commit), locked.Commit)
+		return diagnostic.WithAdvice(fmt.Errorf("release metadata commit mismatch for %s tag %s: metadata records %s, resolved tag points to %s", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.Commit), locked.Commit), "do not use the package and restore the immutable tag")
 	}
 	// The repository release asset describes the root package, not a selected plugin.
 	if plugin == "" && metadata.ContentHash != locked.ContentHash {
-		return fmt.Errorf("release metadata content hash mismatch for %s tag %s: metadata records %s, source tree verifies as %s; do not use the package and inspect the release", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.ContentHash), locked.ContentHash)
+		return diagnostic.WithAdvice(fmt.Errorf("release metadata content hash mismatch for %s tag %s: metadata records %s, source tree verifies as %s", repository.String(), cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(metadata.ContentHash), locked.ContentHash), "do not use the package and inspect the release")
 	}
 	return nil
 }
@@ -343,7 +343,7 @@ func (resolver *Resolver) MaterializeLocked(ctx context.Context, locked LockedDe
 		return MaterializedPackage{}, nil, fmt.Errorf("local dependency %s requires its owning project root", locked.Source)
 	}
 	if locked.Kind == ResolutionVendor {
-		return MaterializedPackage{}, nil, fmt.Errorf("vendored dependency %s requires a project root; realize it from the owning project", locked.Source)
+		return MaterializedPackage{}, nil, diagnostic.WithAdvice(fmt.Errorf("vendored dependency %s requires a project root", locked.Source), "realize it from the owning project")
 	}
 	if _, ok := npmPackageName(locked.Source); ok {
 		if err := validateNPMResolution(locked, locked.Requested); err != nil {
@@ -431,7 +431,7 @@ func materializeVerifiedLock(ctx context.Context, archive []byte, repository Rep
 		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	if contentHash != locked.ContentHash {
-		mismatch := fmt.Errorf("content hash mismatch for %s at %s: expected %s, downloaded %s; do not use the package and verify the repository contents", locked.Source, locked.Commit, cli.DiagnosticToken(locked.ContentHash), contentHash)
+		mismatch := diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s at %s: expected %s, downloaded %s", locked.Source, locked.Commit, cli.DiagnosticToken(locked.ContentHash), contentHash), "do not use the package and verify the repository contents")
 		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	return pkg, remove, nil
@@ -500,7 +500,7 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 }
 
 func skillsSHDigestMismatch(lock LockedDependency) error {
-	return fmt.Errorf("content hash mismatch for %s at immutable commit %s; inspect the selected skill before retrying", lock.Source, lock.Commit)
+	return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s at immutable commit %s", lock.Source, lock.Commit), "inspect the selected skill before retrying")
 }
 
 // TagMatchesVersion reports whether tag names version with at most one

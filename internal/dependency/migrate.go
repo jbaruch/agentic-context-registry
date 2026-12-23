@@ -84,7 +84,7 @@ func requiredAdapterSchema(agents []string) (int, string) {
 
 func checkSchemaVersion(filename string, version, maximum int) error {
 	if version > maximum {
-		return fmt.Errorf("unsupported %s schemaVersion %d; upgrade acr to a version that supports it", filename, version)
+		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "upgrade acr to a version that supports it")
 	}
 	if version < MinimumSchemaVersion {
 		return diagnostic.WithAdvice(fmt.Errorf("unsupported %s schemaVersion %d", filename, version), "run 'acr install' with a supported project file")

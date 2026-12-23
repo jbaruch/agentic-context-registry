@@ -44,18 +44,18 @@ func (m agentsIgnoreMode) lock(rules []ignoreRule, dir bool) ignoreRule {
 func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocker, error) {
 	start, end, reason := managedGitignoreBlock(before)
 	if reason != "" {
-		return "", Blocker{Path: name, Reason: reason}, nil
+		return "", adviceBlocker(name, reason, managedBlockAdvice), nil
 	}
 	if start < 0 {
 		return before, Blocker{}, nil
 	}
-	const sizeReason = ".gitignore reaches Git's 100 MiB pattern-file limit; split or reduce its rules and remove the Tessl markers before retrying"
+	size := adviceBlocker(name, ".gitignore reaches Git's 100 MiB pattern-file limit", "split or reduce its rules and remove the Tessl markers before retrying")
 	if len(before) >= gitPatternFileLimit {
-		return "", Blocker{Path: name, Reason: sizeReason}, nil
+		return "", size, nil
 	}
 	if nul := strings.IndexByte(before, 0); nul >= 0 {
-		reason := fmt.Sprintf("line %d contains a NUL byte; reconcile the .agents rules and remove the Tessl markers before retrying", strings.Count(before[:nul], "\n")+1)
-		return "", Blocker{Path: name, Reason: reason}, nil
+		reason := fmt.Sprintf("line %d contains a NUL byte", strings.Count(before[:nul], "\n")+1)
+		return "", adviceBlocker(name, reason, "reconcile the .agents rules and remove the Tessl markers before retrying"), nil
 	}
 
 	block := before[start:end]
@@ -114,7 +114,7 @@ func rewriteManagedGitignore(root *os.Root, name, before string) (string, Blocke
 	tail := renderIgnoreTail(rules, modes)
 	after := appendIgnoreLines(retained.String(), tail, eol)
 	if len(after) >= gitPatternFileLimit {
-		return "", Blocker{Path: name, Reason: sizeReason}, nil
+		return "", size, nil
 	}
 	if conflict, err := facts.lockSpellingBlocker(root, rules, modes[len(modes)-1], len(tail) != 0); err != nil || conflict.Path != "" {
 		return "", conflict, err

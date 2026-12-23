@@ -268,8 +268,8 @@ type DistributionPaths map[string]distributionEntry
 // Add checks an entry and its implicit parent directories against earlier entries.
 func (occupied DistributionPaths) Add(leaf string, directory bool) error {
 	invalid := func(reason string) error {
-		return &ValidationErrors{Issues: []ValidationError{{Code: CodeInvalidPath, Field: leaf,
-			Message: fmt.Sprintf("distribution path %q %s; rename the conflicting or unsafe source path and update its declarations before retrying", leaf, reason)}}}
+		return &ValidationErrors{Issues: []ValidationError{validationErrorf(CodeInvalidPath, leaf,
+			"distribution path %q %s\nrename the conflicting or unsafe source path and update its declarations before retrying", leaf, reason)}}
 	}
 	if err := tarball.ValidateName(leaf); err != nil {
 		return invalid(err.Error())
@@ -355,7 +355,7 @@ func collectSkillFilesFS(packageFS fs.FS, relative string) ([]string, error) {
 			return fmt.Errorf("walk skill directory %s: %w", diagnostic.Token(current), diagnostic.PathCause(walkErr))
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("skill %s contains symbolic link %s; replace it with a regular file or directory", diagnostic.Token(relative), diagnostic.Token(current))
+			return diagnostic.WithAdvice(fmt.Errorf("skill %s contains symbolic link %s", diagnostic.Token(relative), diagnostic.Token(current)), "replace it with a regular file or directory")
 		}
 		if entry.IsDir() {
 			return nil
@@ -365,7 +365,7 @@ func collectSkillFilesFS(packageFS fs.FS, relative string) ([]string, error) {
 			return fmt.Errorf("inspect skill entry %s: %w", diagnostic.Token(current), diagnostic.PathCause(err))
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("skill %s contains non-regular file %s; keep only regular files and directories", diagnostic.Token(relative), diagnostic.Token(current))
+			return diagnostic.WithAdvice(fmt.Errorf("skill %s contains non-regular file %s", diagnostic.Token(relative), diagnostic.Token(current)), "keep only regular files and directories")
 		}
 		files = append(files, current)
 		return nil

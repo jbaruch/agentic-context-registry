@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -505,4 +506,18 @@ func TestLocalReplacementRevokesAuthorizationWithoutLockRow(t *testing.T) {
 	}
 	_, err = authorizeLocal(project, declaration)
 	requireLocalCode(t, err, cli.CodeLocalSourceUnauthorized)
+}
+
+func TestDryRunLocalNoticeEscapesPathInText(t *testing.T) {
+	project, source, _, remote := localFixture(t)
+	hostile := filepath.Join(t.TempDir(), "src\x1b[31m")
+	if err := os.Rename(source, hostile); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	exitCode := cli.New(&stdout, &stderr, NewApplication(remote), cli.Build{Version: "test"}).Run(context.Background(), []string{"install", "file:" + hostile, "--project", project, "--dry-run"})
+	output := stdout.String() + stderr.String()
+	if exitCode != cli.ExitSuccess || strings.Contains(output, "\x1b") || !strings.Contains(output, `Would authorize local directory `+filepath.Dir(hostile)+`/src\u001b[31m on this machine.`) {
+		t.Fatalf("Run(install --dry-run) exit = %d, output = %q", exitCode, output)
+	}
 }

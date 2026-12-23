@@ -2,6 +2,7 @@ package realize
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -174,6 +175,10 @@ func TestReadStateFileSizeBoundary(t *testing.T) {
 	var oversized *FileTooLargeError
 	if !errors.As(err, &oversized) || oversized.Path != name || !strings.Contains(err.Error(), "exceeds 32 MiB") {
 		t.Fatalf("32 MiB+1 boundary error = %v", err)
+	}
+	want := fmt.Sprintf("target %q exceeds 32 MiB", name)
+	if oversized.Error() != want+"; reduce the file size and retry" || oversized.TextMessage() != want+"\nreduce the file size and retry" {
+		t.Fatalf("JSON %q and text %q forms differ from the cause and remedy split", oversized.Error(), oversized.TextMessage())
 	}
 }
 

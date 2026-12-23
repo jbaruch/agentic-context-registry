@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -60,7 +62,9 @@ type GitMetadataError struct {
 
 func (err *GitMetadataError) Unwrap() error { return err.cause }
 
-func (err *GitMetadataError) Error() string {
+func (err *GitMetadataError) Error() string       { return err.message(false) }
+func (err *GitMetadataError) TextMessage() string { return err.message(true) }
+func (err *GitMetadataError) message(human bool) string {
 	action := "repair the worktree metadata and retry"
 	switch err.reason {
 	case gitDenied:
@@ -97,7 +101,7 @@ func (err *GitMetadataError) Error() string {
 	if errors.As(err.cause, &exitErr) && exitErr.ExitCode() >= 0 {
 		detail += fmt.Sprintf(" (exit status %d)", exitErr.ExitCode())
 	}
-	return fmt.Sprintf("%s (%s): %s; %s", err.operation, err.component, detail, action)
+	return diagnostic.Messagef(human, "%s (%s): %s\n%s", err.operation, err.component, detail, action)
 }
 
 func gitMetadata(operation string, component gitComponent, reason gitMetadataReason, cause error) *GitMetadataError {

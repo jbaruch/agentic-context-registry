@@ -332,7 +332,7 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 				const config = "line 2: Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"
 				findings = []map[string]string{
 					{"path": ".github/CODEOWNERS", "reason": first},
-					{"path": ".github/workflows/review.yml", "reason": workflow},
+					{"path": ".github/workflows/review.yml", "reason": workflow, "text": strings.Replace(workflow, "; ", "\n", 1)},
 					{"path": "skills/check/SKILL.md", "reason": login},
 					{"path": "skills/check/config.py", "reason": config},
 					{"path": "skills/check/install.sh", "reason": install},
@@ -376,7 +376,7 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 				reverify2Put(t, root, ".github/workflows/review.yml", "name: Review\njobs:\n  review:\n    steps:\n      - run: tessl review\n", 0o644)
 				findings = []map[string]string{
 					{"path": ".github/workflows/publish.yml", "reason": "unsupported Tessl workflow/review policy: job test has dependencies; the file requires manual migration to preserve its policy"},
-					{"path": ".github/workflows/review.yml", "reason": "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration"},
+					{"path": ".github/workflows/review.yml", "reason": "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration", "text": "Tessl-dependent workflow is not the recognized standalone publisher\nits commands and policy require manual migration"},
 				}
 			case "matcher-hooks":
 				reverify2Put(t, root, ".tessl-plugin/plugin.json", `{"name":"example/manual","version":"1.2.3","skills":["skills/check"],"nativeHooks":{"claude-code":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/one.sh","tessl.json"]},{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/two.sh","tessl.json"]}]}],"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/three.sh","--one"]}]}]},"codex":{"Stop":[{"hooks":[{"type":"command","command":"bash","args":["${TESSL_PLUGIN_DIR}/hooks/three.sh","--two"]}]}]}}}`+"\n", 0o644)
@@ -396,7 +396,8 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 				reverify2Put(t, selected, "skills/check/SKILL.md", "# Check\nRun **skills/check/missing.sh**.\n", 0o644)
 				reverify2Put(t, selected, "rules/scoped.md", "---\nalwaysApply: false\napplyTo: tessl.json — Tessl config\n---\n# Scoped\n", 0o644)
 				findings = []map[string]string{
-					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`},
+					{"path": "plugins/orbit/.tessl-plugin/plugin.json", "reason": `private: true cannot be honored because visibility of "https://github.com/example/manual" could not be read; GitHub could not be reached or failed to answer; check network access and retry`,
+						"text": "private: true cannot be honored because visibility of \"https://github.com/example/manual\" could not be read\nGitHub could not be reached or failed to answer\ncheck network access and retry"},
 					{"path": "plugins/orbit/skills/check/SKILL.md", "reason": `owned reference is in an unsupported context; the file requires manual migration`},
 					{"path": "plugins/orbit/rules/scoped.md", "reason": "Tessl configuration or manifest access has an unresolved state dependency (including pins and rollback)"},
 				}
@@ -409,7 +410,8 @@ func TestProducerRefusalListsEveryFileBeforeWrites(t *testing.T) {
 				}
 				for _, file := range []string{"NOTICE", "plugins/orbit/LICENSE"} {
 					reverify2Put(t, root, file, "Preserve this notice.\n", 0o644)
-					findings = append(findings, map[string]string{"path": file, "reason": "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion"})
+					findings = append(findings, map[string]string{"path": file, "reason": "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion",
+						"text": "required license/notice file is outside the published inventory\nplace it at a supported root license path or inside a declared artifact before clean conversion"})
 				}
 			}
 			sort.Slice(findings, func(i, j int) bool { return findings[i]["path"] < findings[j]["path"] })
@@ -455,7 +457,11 @@ func assertProducerBlockerText(t *testing.T, text, headline string, findings []m
 		t.Fatalf("unexpected refusal heading: %s", text)
 	}
 	for _, finding := range findings {
-		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(finding["reason"]) + `\n    [^\n]+\n`)
+		reason := finding["reason"]
+		if text, split := finding["text"]; split {
+			reason = strings.ReplaceAll(text, "\n", "\n    ")
+		}
+		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(reason) + `\n    [^\n]+\n`)
 		match := line.FindStringIndex(text)
 		if match == nil {
 			t.Fatalf("missing ordered blocker %v in %s", finding, text)
@@ -496,7 +502,8 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 	before := snapshotProjectTree(t, root)
 	const detail = `manifest validation failed: invalid_path at license/pkg/skills/check/SKILL.md: distribution path "license/pkg/skills/check/SKILL.md" occupies "license", which conflicts with "LICENSE" under canonical normalization and Unicode full case folding (including file/directory occupancy); rename the conflicting or unsafe source path and update its declarations before retrying`
 	const message = detail + "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
-	const text = "acr migrate: " + detail + "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+	textDetail := strings.Replace(detail, "; rename", "\nrename", 1)
+	text := "acr migrate: " + textDetail + "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
 	for _, dry := range []bool{false, true} {
 		for _, structured := range []bool{false, true} {
 			args := []string{"migrate", "tessl-plugin", packageRoot, "--acr-only", "--repository", "https://github.com/example/manual"}

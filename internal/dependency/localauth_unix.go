@@ -22,7 +22,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 			return
 		}
 		if completed {
-			err = fmt.Errorf("project operation and authorization completed, but coordination cleanup failed: %w; inspect current state before retrying", err)
+			err = diagnostic.WithAdvice(fmt.Errorf("project operation and authorization completed, but coordination cleanup failed: %w", err), "inspect current state before retrying")
 		}
 		var local *LocalSourceError
 		if authFailure && !errors.As(err, &local) {
@@ -47,7 +47,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 				}
 				if _, inspectErr := os.Lstat(parent); !errors.Is(inspectErr, os.ErrNotExist) {
 					return &LocalSourceError{Code: cli.CodeLocalAuthorizationUnwritable, Err: errors.Join(
-						errors.New("project operation completed but authorization directory appeared concurrently or could not be checked; retained concurrent authorization; inspect project and ACR_STATE_HOME before retrying"), inspectErr)}
+						diagnostic.WithAdvice(diagnostic.WithAdvice(errors.New("project operation completed but authorization directory appeared concurrently or could not be checked"), "retained concurrent authorization"), "inspect project and ACR_STATE_HOME before retrying"), inspectErr)}
 				}
 				return nil
 			} else if parentErr != nil {
@@ -84,7 +84,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 		return err
 	}
 	if !current.Mode().IsRegular() || !os.SameFile(opened, current) || current.Mode().Perm() != 0o600 {
-		return errors.New("local authorization lock is unsafe; repair ACR_STATE_HOME")
+		return diagnostic.WithAdvice(errors.New("local authorization lock is unsafe"), "repair ACR_STATE_HOME")
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("%w: %w", diagnostic.WithAdvice(errors.New("local authorization is busy"), "retry"), err)
@@ -137,7 +137,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 		live, readErr := directory.read(name)
 		ownershipErr := pendingOwnership()
 		if readErr != nil || !bytes.Equal(live, staged) || ownershipErr != nil {
-			return errors.Join(cause, readErr, ownershipErr, errors.New("authorization changed concurrently; retained current record; inspect ACR_STATE_HOME and rerun explicit install"))
+			return errors.Join(cause, readErr, ownershipErr, diagnostic.WithAdvice(diagnostic.WithAdvice(errors.New("authorization changed concurrently"), "retained current record"), "inspect ACR_STATE_HOME and rerun explicit install"))
 		}
 		var restoreErr error
 		if absent {
@@ -146,7 +146,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 			restoreErr = write(directory, name, before)
 		}
 		if restoreErr != nil {
-			return errors.Join(cause, diagnostic.WithAdvice(fmt.Errorf("restore authorization failed: %w; pending record grants no new access", restoreErr), "rerun explicit install"))
+			return errors.Join(cause, diagnostic.WithAdvice(diagnostic.WithAdvice(fmt.Errorf("restore authorization failed: %w", restoreErr), "pending record grants no new access"), "rerun explicit install"))
 		}
 		return cause
 	}
@@ -160,7 +160,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 	live, err := directory.read(name)
 	ownershipErr := pendingOwnership()
 	if err != nil || !bytes.Equal(live, staged) || ownershipErr != nil {
-		return errors.Join(err, ownershipErr, errors.New("project operation completed but authorization changed concurrently; kept concurrent record; inspect state before retrying"))
+		return errors.Join(err, ownershipErr, diagnostic.WithAdvice(diagnostic.WithAdvice(errors.New("project operation completed but authorization changed concurrently"), "kept concurrent record"), "inspect state before retrying"))
 	}
 	if next == nil {
 		err = directory.remove(name)
@@ -173,7 +173,7 @@ func changeLocalAuthorizationWith(project, source string, next *localAuthorizati
 		}
 	}
 	if err != nil {
-		return restore(&LocalSourceError{Code: cli.CodeLocalAuthorizationUnwritable, Err: fmt.Errorf("project operation completed but authorization could not be finalized: %w; project state may have changed; inspect it and rerun explicit install", err)})
+		return restore(&LocalSourceError{Code: cli.CodeLocalAuthorizationUnwritable, Err: diagnostic.WithAdvice(diagnostic.WithAdvice(fmt.Errorf("project operation completed but authorization could not be finalized: %w", err), "project state may have changed"), "inspect it and rerun explicit install")})
 	}
 	completed = true
 	return nil

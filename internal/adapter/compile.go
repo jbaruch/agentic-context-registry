@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -32,10 +33,24 @@ func (err *DuplicateEntryError) Error() string {
 type MalformedOutputError struct {
 	Target string
 	Reason string
+	advice string
 }
 
 func (err *MalformedOutputError) Error() string {
 	return fmt.Sprintf("malformed adapter output for %q: %s", err.Target, err.Reason)
+}
+
+// TextMessage puts the remedy that ends Reason on its own line.
+func (err *MalformedOutputError) TextMessage() string {
+	if err.advice == "" {
+		return ""
+	}
+	cause := fmt.Sprintf("malformed adapter output for %q: %s", err.Target, strings.TrimSuffix(err.Reason, "; "+err.advice))
+	return diagnostic.Escape(cause) + "\n" + diagnostic.Escape(err.advice)
+}
+
+func malformedOutput(target, cause, advice string) *MalformedOutputError {
+	return &MalformedOutputError{Target: target, Reason: cause + "; " + advice, advice: advice}
 }
 
 // adapterRender pairs one adapter's rendered outputs with its descriptor, so
@@ -286,7 +301,7 @@ func validateOutputShape(output Output) error {
 			// compileOutputs as a real, unvalidated contribution to
 			// whatever target it names. An adapter with nothing to
 			// contribute must omit the output entirely.
-			return &MalformedOutputError{Target: output.Target, Reason: "config-merge output must declare at least one entry; omit the output entirely when there is nothing to contribute"}
+			return malformedOutput(output.Target, "config-merge output must declare at least one entry", "omit the output entirely when there is nothing to contribute")
 		}
 	case OutputGeneratedFile:
 		if markdown || config || !file {
@@ -325,10 +340,8 @@ func compileGeneratedFile(project Snapshot, previous realize.Ledger, target stri
 		recoverGenerated = !owned && namespacedOutput(tagged.descriptor.ID, target, file.Owner)
 		adoptable := recoverGenerated || (!owned && bytes.Equal(observed.Content, file.Content))
 		if !adoptable && (!owned || ledgerTarget.Ownership != realize.OwnershipGenerated) {
-			return realize.Intent{}, &MalformedOutputError{
-				Target: target,
-				Reason: "a whole-file generated-file output can never replace shared or unproven content; render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run 'acr realize'",
-			}
+			return realize.Intent{}, malformedOutput(target, "a whole-file generated-file output can never replace shared or unproven content",
+				"render it through a markdown-include or config-merge output instead. If ACR generated this file before the checkout lost its ledger, review it, delete it, and run 'acr realize'")
 		}
 	}
 

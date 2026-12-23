@@ -53,7 +53,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 			return err
 		}
 		if !fence.Project.matches(layout.project.info) || repo.registration != fence.Registration {
-			return errors.New("preparation requires the matching owner and its original Git registration; locate or restore them before retrying")
+			return diagnostic.WithAdvice(errors.New("preparation requires the matching owner and its original Git registration"), "locate or restore them before retrying")
 		}
 		return nil
 	}
@@ -102,7 +102,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 		return claim.fenceBusy(original, fmt.Sprintf("the matching journal is missing at %q and %q", canonicalDir, retiredDir), "restore it before preparing this worktree for removal")
 	}
 	if !canonical && !staged && fence.draftRetirement {
-		return claim.fenceBusy(original, fmt.Sprintf("%s (matching journal absent at %q and %q)", draftRetirementGuidance, canonicalDir, retiredDir))
+		return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice+fmt.Sprintf(" (matching journal absent at %q and %q)", canonicalDir, retiredDir))
 	}
 	if canonical || staged {
 		journalDir := retiredDir
@@ -112,7 +112,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 		manifestPath := filepath.Join(journalDir, journalManifestFilename)
 		manifest, err := loadJournalAt(manifestPath, fence.Journal)
 		if err != nil {
-			return fmt.Errorf("read journal evidence at %q; preserve the owner, its Git registration, journal and fence and refer to the Factory judge if original journal evidence is unavailable: %w", manifestPath, err)
+			return fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("read journal evidence at %q", manifestPath), "preserve the owner, its Git registration, journal and fence and refer to the Factory judge if original journal evidence is unavailable"), err)
 		}
 		if !fence.matchesJournal(manifest) {
 			return claim.fenceBusy(original, fmt.Sprintf("journal %q does not agree with the fence before-images", manifestPath), "restore the original records before retrying")
@@ -186,7 +186,7 @@ func PrepareGitExclusion(ctx context.Context, projectDirectory string, authorize
 			return fmt.Errorf("encode Git exclusion retirement proof: %w", err)
 		}
 		if len(encoded) > maxGitExclusionFenceBytes {
-			return errors.New("Git exclusion retirement proof exceeds the fence size limit; preserve the original fence")
+			return diagnostic.WithAdvice(errors.New("Git exclusion retirement proof exceeds the fence size limit"), "preserve the original fence")
 		}
 		if err := replaceFileAtomic(claim.root, gitExclusionJournal, encoded, 0o600, revalidate, nil); err != nil {
 			return claim.fenceBusy(original, fmt.Sprintf("publish Git exclusion retirement proof: %v", err))

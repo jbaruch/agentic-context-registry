@@ -1,8 +1,7 @@
 package realizeapp
 
 import (
-	"fmt"
-
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -15,8 +14,10 @@ type MixedAdapterTargetError struct {
 }
 
 // Error names the invocation that plans the whole ledger instead.
-func (err *MixedAdapterTargetError) Error() string {
-	return fmt.Sprintf("realization target %q is owned by both the selected and the omitted agents; re-run without --agent", err.Path)
+func (err *MixedAdapterTargetError) Error() string       { return err.message(false) }
+func (err *MixedAdapterTargetError) TextMessage() string { return err.message(true) }
+func (err *MixedAdapterTargetError) message(human bool) string {
+	return diagnostic.Messagef(human, "realization target %q is owned by both the selected and the omitted agents\nre-run without --agent", err.Path)
 }
 
 // splitLedger partitions previous into the targets the selected agents own and

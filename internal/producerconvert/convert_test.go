@@ -1850,6 +1850,14 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		if !errors.As(err, &refusal) || refusal.Code != "unsupported_semantic_conversion" || !match {
 			t.Fatalf("dry=%t: blockers=%+v error=%v; want %+v", dry, report.Blockers, err, want)
 		}
+		text := FormatText(report)
+		for _, blocker := range report.Blockers {
+			if blocker.Path == "plugins/orbit/.tessl-plugin/plugin.json" || blocker.Reason == noticeReason {
+				if split := strings.ReplaceAll(blocker.Reason, "; ", "\n    "); !strings.Contains(text, blocker.Path+": "+split+"\n") {
+					t.Fatalf("dry=%t: text report lacks %q split into cause and fix lines:\n%s", dry, blocker.Reason, text)
+				}
+			}
+		}
 		if report.Wrote || !reflect.DeepEqual(before, treeAt(t, root)) {
 			t.Fatal("combined mapping refusal wrote state")
 		}

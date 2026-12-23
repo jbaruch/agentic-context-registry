@@ -157,7 +157,7 @@ func hooks(packages []adapter.Package) ([]projection, error) {
 			}
 			for index, arg := range h.Args {
 				if strings.ContainsRune(arg, 0) || !utf8.ValidString(arg) {
-					return nil, fmt.Errorf("Antigravity hook %q from %s: args[%d] must be valid UTF-8 without NUL for native command execution; edit args in agent-plugin.yaml", h.ID, pkg.Source, index)
+					return nil, diagnostic.WithAdvice(fmt.Errorf("Antigravity hook %q from %s: args[%d] must be valid UTF-8 without NUL for native command execution", h.ID, pkg.Source, index), "edit args in agent-plugin.yaml")
 				}
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: h.ID, SourcePath: h.Path, Kind: adapter.ArtifactHook, Event: h.Event}
@@ -203,7 +203,7 @@ func (a Adapter) Plan(_ context.Context, req adapter.PlanRequest) (adapter.Nativ
 			}
 			for _, h := range hs {
 				if _, exists := fields[h.name]; exists {
-					return plan, fmt.Errorf("Antigravity hook %q in %s conflicts with the managed hook in %s; rename the user hook in %s and rerun acr realize --dry-run", h.name, alias, configPath, alias)
+					return plan, diagnostic.WithAdvice(fmt.Errorf("Antigravity hook %q in %s conflicts with the managed hook in %s", h.name, alias, configPath), fmt.Sprintf("rename the user hook in %s and rerun acr realize --dry-run", alias))
 				}
 			}
 		}

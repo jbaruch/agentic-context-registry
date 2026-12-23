@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 const (
@@ -269,9 +271,9 @@ func runPreparedInspectionGit(ctx context.Context, command *exec.Cmd, action str
 func runInspectionGitCommand(ctx context.Context, command *exec.Cmd, action string, drain func(stdout, stderr *os.File, diagnosticReady <-chan struct{}) error, args ...string) ([]byte, error) {
 	command.Env = append(command.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	configureInspectionGit(command)
-	output, diagnostic, err := inspectionGitOutput(ctx, command, drain)
-	if err == nil && len(args) > 0 && args[0] == "check-ignore" && len(diagnostic) != 0 {
-		return nil, errors.New("git check-ignore wrote to stderr: " + string(bytes.TrimSpace(diagnostic)) + "; resolve the Git warning above and retry")
+	output, stderr, err := inspectionGitOutput(ctx, command, drain)
+	if err == nil && len(args) > 0 && args[0] == "check-ignore" && len(stderr) != 0 {
+		return nil, diagnostic.WithAdvice(errors.New("git check-ignore wrote to stderr: "+string(bytes.TrimSpace(stderr))), "resolve the Git warning above and retry")
 	}
 	if err == nil {
 		return output, nil

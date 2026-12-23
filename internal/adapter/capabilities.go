@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -38,11 +39,13 @@ type UnsupportedError struct {
 	Combinations []UnsupportedCombination
 }
 
-func (err *UnsupportedError) Error() string {
+func (err *UnsupportedError) Error() string       { return err.message("; ", fmt.Sprintf) }
+func (err *UnsupportedError) TextMessage() string { return err.message("\n", diagnostic.Textf) }
+func (err *UnsupportedError) message(separator string, sprintf func(string, ...any) string) string {
 	parts := make([]string, 0, len(err.Combinations))
 	for _, combination := range err.Combinations {
 		if combination.Event != "" {
-			parts = append(parts, fmt.Sprintf("%s: adapter %q cannot realize %s %q event %q from %s",
+			parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q event %q from %s",
 				CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Event, combination.Source))
 			continue
 		}
@@ -50,15 +53,15 @@ func (err *UnsupportedError) Error() string {
 		if combination.AdapterID == "antigravity" {
 			switch combination.Kind {
 			case ArtifactRule:
-				guidance = "; select Codex with a root AGENTS.md host, or configure Claude to share that host"
+				guidance = separator + "select Codex with a root AGENTS.md host, or configure Claude to share that host"
 			case ArtifactScript:
-				guidance = "; also select Claude Code, Codex or Cursor to deliver scripts"
+				guidance = separator + "also select Claude Code, Codex or Cursor to deliver scripts"
 			}
 		}
-		parts = append(parts, fmt.Sprintf("%s: adapter %q cannot realize %s %q from %s%s",
-			CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Source, guidance))
+		parts = append(parts, sprintf("%s: adapter %q cannot realize %s %q from %s",
+			CodeUnsupportedAdapterCapability, combination.AdapterID, combination.Kind, combination.ArtifactID, combination.Source)+guidance)
 	}
-	return "unsupported adapter capabilities: " + strings.Join(parts, "; ")
+	return "unsupported adapter capabilities: " + strings.Join(parts, separator)
 }
 
 // unsupportedCombinations checks every (adapter, source, artifact ID,

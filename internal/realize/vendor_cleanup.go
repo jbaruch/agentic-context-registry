@@ -353,7 +353,7 @@ func requireVendorCleanupTree(root *os.Root, filename, hash string) error {
 		return err
 	}
 	if location != "" {
-		return fmt.Errorf("vendor tree %q appeared after uninstall planning; preserve it and inspect the transaction before retrying", filename)
+		return diagnostic.WithAdvice(fmt.Errorf("vendor tree %q appeared after uninstall planning", filename), "preserve it and inspect the transaction before retrying")
 	}
 	return nil
 }
@@ -401,7 +401,7 @@ func relocateVendorCleanup(owner *transactionClaim, journal string, entries []jo
 				return err
 			}
 			if other != "" {
-				return fmt.Errorf("both %q and %q exist; preserve both vendor trees", from, to)
+				return diagnostic.WithAdvice(fmt.Errorf("both %q and %q exist", from, to), "preserve both vendor trees")
 			}
 			// An interrupted move may not have synced both parents yet.
 			for _, directory := range []string{path.Dir(to), path.Dir(from)} {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"sort"
 	"strings"
@@ -348,7 +349,7 @@ func requireJSONEOF(decoder *json.Decoder, content []byte) error {
 	}
 	offset := decoder.InputOffset()
 	if err == nil {
-		return fmt.Errorf("trailing JSON value at byte offset %d; the config must hold one document", offset)
+		return diagnostic.WithAdvice(fmt.Errorf("trailing JSON value at byte offset %d", offset), "the config must hold one document")
 	}
 	var syntax *json.SyntaxError
 	if errors.As(err, &syntax) {
@@ -357,7 +358,7 @@ func requireJSONEOF(decoder *json.Decoder, content []byte) error {
 	if offset < 0 || offset > int64(len(content)) {
 		offset = int64(len(content))
 	}
-	return fmt.Errorf("trailing content at byte offset %d; the config must hold one document", offset)
+	return diagnostic.WithAdvice(fmt.Errorf("trailing content at byte offset %d", offset), "the config must hold one document")
 }
 
 // jsonParseDetail reports where the decoder stopped, in bytes from the start

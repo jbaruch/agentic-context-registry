@@ -146,7 +146,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		return plan, err
 	}
 	if hidden {
-		plan.block(".gitignore", indexOnlyRootIgnoreReason)
+		plan.block(".gitignore", indexOnlyRootIgnoreReason, indexOnlyRootIgnoreAdvice)
 		return plan, plan.blocked()
 	}
 	plan.rootIgnore = rootIgnore
@@ -171,7 +171,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			return plan, refuse("unsafe_path", name, "selected producer and workflow paths must be regular files", "symlink traversal is unsupported")
 		}
 		if (strings.HasSuffix(name, "/.tessl-plugin/plugin.json") || name == ".tessl-plugin/plugin.json" || path.Base(name) == "tile.json") && name != path.Join(selected, ".tessl-plugin/plugin.json") && name != path.Join(selected, "tile.json") {
-			plan.block(name, "another authored Tessl package makes root distribution ambiguous; select a repository with one producer package")
+			plan.block(name, "another authored Tessl package makes root distribution ambiguous", "select a repository with one producer package")
 		}
 	}
 	packageRoot := filepath.Join(boundary, filepath.FromSlash(selected))
@@ -237,11 +237,11 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				case fleetPublisher:
 					next, notes, binding, e := translateFleet(state.Content, selected, plan.before)
 					if e != nil {
-						plan.block(name, "unsupported fleet publication workflow: "+e.Error())
+						plan.blockError(name, "unsupported fleet publication workflow: ", e)
 						continue
 					}
 					if workflowSemantic(next) {
-						plan.block(name, "translated fleet workflow still contains Tessl operations; migrate this file manually with your own agent while preserving independent jobs")
+						plan.block(name, "translated fleet workflow still contains Tessl operations", "migrate this file manually with your own agent while preserving independent jobs")
 						continue
 					}
 					plan.change(name, next, state.Mode)
@@ -250,16 +250,16 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 					plan.Report.Notes = append(plan.Report.Notes, append([]string{"Fleet publication moves to ACR publish-from-branch.yml with the original triggers, permissions, CHANGELOG stamping and auto-bump commit-back. Versions continue from the highest vX.Y.Z tag; the first ACR release uses the --package-version you chose above every Tessl release. Tessl plugin lint and skill review are not carried over; acr validate runs before every release."}, notes...)...)
 					continue
 				default:
-					plan.block(name, "Tessl-dependent workflow is not the recognized standalone publisher; its commands and policy require manual migration")
+					plan.block(name, "Tessl-dependent workflow is not the recognized standalone publisher", "its commands and policy require manual migration")
 					continue
 				}
 				next, binding, e := translateWorkflow(state.Content, selected)
 				if e != nil {
-					plan.block(name, "unsupported Tessl workflow/review policy: "+e.Error())
+					plan.blockError(name, "unsupported Tessl workflow/review policy: ", e)
 					continue
 				}
 				if len(next) > 0 && workflowSemantic(next) {
-					plan.block(name, "retained publisher workflow still contains Tessl operations; migrate this file manually with your own agent while preserving independent jobs")
+					plan.block(name, "retained publisher workflow still contains Tessl operations", "migrate this file manually with your own agent while preserving independent jobs")
 					continue
 				}
 				if _, exists := plan.after[publishWorkflowPath]; exists {
@@ -304,7 +304,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			if _, exists := plan.before[path.Join(selected, conversion.Field)]; exists {
 				name = path.Join(selected, conversion.Field)
 			}
-			plan.block(name, conversion.Error())
+			plan.blockError(name, "", conversion)
 		}
 	}
 	plan.Report.Package, plan.Report.Version = value.Name, value.Version
@@ -733,7 +733,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 				if errors.As(err, &problem) {
 					plan.blockText(name, reviewed, problem, restriction, originalSpans)
 				} else {
-					plan.block(name, err.Error())
+					plan.blockError(name, "", err)
 				}
 			}
 			continue
@@ -763,7 +763,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 		for _, arg := range hook.Args {
 			updated, e := packageref.RewriteFiles([]byte(arg), files, roots)
 			if e != nil || string(updated) != arg || runtimeSemanticOperation([]byte(arg)) {
-				plan.block(path.Join(selected, hook.Path), "hook argument contains an owned or Tessl-dependent path; native argument-path translation requires manual migration")
+				plan.block(path.Join(selected, hook.Path), "hook argument contains an owned or Tessl-dependent path", "native argument-path translation requires manual migration")
 			}
 		}
 	}
@@ -812,7 +812,7 @@ func prepare(options Options, destination tesslplugin.PrivateDestination) (plan 
 			return plan, err
 		}
 		if notice && !publishedSet[name] {
-			plan.block(name, "required license/notice file is outside the published inventory; place it at a supported root license path or inside a declared artifact before clean conversion")
+			plan.block(name, "required license/notice file is outside the published inventory", "place it at a supported root license path or inside a declared artifact before clean conversion")
 		}
 	}
 	if err := validateOutputModes(plan.changes); err != nil {
@@ -1022,6 +1022,21 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 }
 
 func (p *Plan) block(name, reason string, advice ...string) {
+	p.addBlocker(adviceBlocker(name, reason, advice...))
+}
+
+// blockError keeps the JSON reason err.Error() and the text form of its advice.
+func (p *Plan) blockError(name, prefix string, err error) {
+	blocker := Blocker{Path: name, Reason: prefix + err.Error()}
+	if text := diagnostic.AdviceText(err); text != "" {
+		blocker.textReason = diagnostic.Escape(prefix) + text
+	}
+	p.addBlocker(blocker)
+}
+
+// addBlocker attaches the path's default remedy and source lines.
+func (p *Plan) addBlocker(blocker Blocker) {
+	name := blocker.Path
 	remedy := "Reviewed input cannot resolve this structural or metadata issue; address the reported issue separately before converting."
 	var lines []int
 	if strings.HasPrefix(name, ".github/") {
@@ -1036,15 +1051,21 @@ func (p *Plan) block(name, reason string, advice ...string) {
 			lines = slices.Compact(lines)
 		}
 	}
+	blocker.Lines, blocker.Remedy = lines, remedy
+	p.recordBlocker(blocker)
+}
+
+// adviceBlocker joins reason and advice with "; " and puts each on its own text line.
+func adviceBlocker(name, reason string, advice ...string) Blocker {
 	parts := append([]string{reason}, advice...)
-	blocker := Blocker{Path: name, Reason: strings.Join(parts, "; "), Lines: lines, Remedy: remedy}
+	blocker := Blocker{Path: name, Reason: strings.Join(parts, "; ")}
 	if len(advice) > 0 {
 		for i, part := range parts {
 			parts[i] = diagnostic.Escape(part)
 		}
 		blocker.textReason = strings.Join(parts, "\n")
 	}
-	p.recordBlocker(blocker)
+	return blocker
 }
 
 const replacementRemedy = "Record a reviewed replacement in a JSON file outside the checkout, then rerun with --conversion-input PATH --dry-run."

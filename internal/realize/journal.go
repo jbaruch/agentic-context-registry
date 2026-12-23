@@ -154,14 +154,16 @@ type TransactionBusyError struct {
 
 func (err *TransactionBusyError) Unwrap() error { return err.cause }
 
-func (err *TransactionBusyError) Error() string {
+func (err *TransactionBusyError) Error() string       { return err.message(false) }
+func (err *TransactionBusyError) TextMessage() string { return err.message(true) }
+func (err *TransactionBusyError) message(human bool) string {
 	if err.fence {
-		return fmt.Sprintf("transaction_busy: a persistent fence blocks mutations to %s", err.Path)
+		return diagnostic.Messagef(human, "transaction_busy: a persistent fence blocks mutations to %s", err.Path)
 	}
 	if err.cause != nil {
-		return fmt.Sprintf("transaction_busy: another ACR mutation holds %s; waiting was interrupted, rerun the command to wait again", err.Path)
+		return diagnostic.Messagef(human, "transaction_busy: another ACR mutation holds %s\nwaiting was interrupted, rerun the command to wait again", err.Path)
 	}
-	return fmt.Sprintf("transaction_busy: another ACR mutation holds %s", err.Path)
+	return diagnostic.Messagef(human, "transaction_busy: another ACR mutation holds %s", err.Path)
 }
 
 // TransactionLockUnavailableError reports a claim whose lock cannot be taken.
@@ -463,7 +465,7 @@ func WriteSetupFile(project *os.Root, state StateFile) error {
 		}
 		if exists != state.BeforeExists || exists &&
 			(current.Mode != state.BeforeMode || !bytes.Equal(current.Content, state.BeforeContent)) {
-			return fmt.Errorf("setup file %q changed before replacement; keep it stable and retry", state.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("setup file %q changed before replacement", state.Path), "keep it stable and retry")
 		}
 		return nil
 	}, nil)
@@ -809,7 +811,7 @@ func claimError(operation, filename string, err error) error {
 	if errors.Is(err, os.ErrNotExist) {
 		guidance = "restore the project directory or verify --project, then retry after other mutations finish"
 	}
-	return fmt.Errorf("%s transaction claim %s: %w; %s", operation, filename, diagnostic.FilesystemCause(err), guidance)
+	return diagnostic.WithAdvice(fmt.Errorf("%s transaction claim %s: %w", operation, filename, diagnostic.FilesystemCause(err)), guidance)
 }
 
 func (ops transactionClaimOps) ensureDirectory(root *os.Root, relative string, mode os.FileMode) (os.FileInfo, bool, error) {
@@ -1216,7 +1218,8 @@ func recoverJournal(ctx context.Context, owner *transactionClaim, id string) err
 					reason = "has the journal after-state but a different file generation"
 				}
 				if reason != "" {
-					return &RecoveryConflictError{ID: id, Detail: gitExclusionRecoveryDetail(gitExcludePath, journalDir, reason)}
+					detail, advice := gitExclusionRecoveryDetail(gitExcludePath, journalDir, reason)
+					return RecoveryConflictError{ID: id}.withDetail("%s\n%s", detail, advice)
 				}
 			}
 			if edit == nil {
@@ -1407,7 +1410,7 @@ func applyPlanJournaled(ctx context.Context, plan Plan, current Ledger, finalize
 			if operation.OwnershipAfter == OwnershipGenerated {
 				match := selectedNativeComponent.FindStringSubmatch(operation.Path)
 				if match != nil && len(match[1]) > MaxNativeComponentBytes {
-					return fmt.Errorf("generated name in %q exceeds %d bytes; regenerate the target using its compact plugin name", operation.Path, MaxNativeComponentBytes)
+					return diagnostic.WithAdvice(fmt.Errorf("generated name in %q exceeds %d bytes", operation.Path, MaxNativeComponentBytes), "regenerate the target using its compact plugin name")
 				}
 			}
 		}
@@ -1667,7 +1670,7 @@ func stageRealizationRemoval(root, journal *os.Root, id string, index int, prepa
 		return err
 	}
 	if err := verifyRealizationRemovalStreams(root, entry.Path, current); err != nil {
-		return fmt.Errorf("cannot remove realization file %s: %w; preserve or move any named streams before retrying", diagnostic.Token(entry.Path), err)
+		return diagnostic.WithAdvice(fmt.Errorf("cannot remove realization file %s: %w", diagnostic.Token(entry.Path), err), "preserve or move any named streams before retrying")
 	}
 	to := path.Join(transactionDirectory, id, entry.RemovedImage)
 	if err := fileTransactionRename(root, entry.Path, to); err != nil {
@@ -1682,7 +1685,7 @@ func stageRealizationRemoval(root, journal *os.Root, id string, index int, prepa
 		return &FileTransactionConflictError{Path: entry.Path}
 	}
 	if err := verifyRealizationRemovalStreams(journal, entry.RemovedImage, staged); err != nil {
-		return fmt.Errorf("cannot remove realization file %s: %w; preserve or move any named streams before retrying", diagnostic.Token(entry.Path), err)
+		return diagnostic.WithAdvice(fmt.Errorf("cannot remove realization file %s: %w", diagnostic.Token(entry.Path), err), "preserve or move any named streams before retrying")
 	}
 	return errors.Join(syncRootDirectory(journal, "removed"), syncRootDirectory(root, path.Dir(entry.Path)))
 }
@@ -1752,7 +1755,7 @@ func recoverApplyFailure(claim *transactionClaim, id string, applyErr error) err
 		incomplete.RecoveryErr = err
 		return incomplete
 	}
-	return fmt.Errorf("%w; the transaction's recorded changes were rolled back", applyErr)
+	return diagnostic.WithAdvice(applyErr, "the transaction's recorded changes were rolled back")
 }
 
 // IncompleteRecoveryError reports an apply failure whose automatic recovery
@@ -1764,12 +1767,14 @@ type IncompleteRecoveryError struct {
 	JournalDir  string
 }
 
-func (err *IncompleteRecoveryError) Error() string {
+func (err *IncompleteRecoveryError) Error() string       { return err.message(false) }
+func (err *IncompleteRecoveryError) TextMessage() string { return err.message(true) }
+func (err *IncompleteRecoveryError) message(human bool) string {
 	detail := fmt.Sprintf("automatic rollback was not confirmed for journal %s", diagnostic.Token(err.JournalDir))
 	if err.RecoveryErr != nil {
 		detail = fmt.Sprintf("%s: %v", detail, err.RecoveryErr)
 	}
-	return fmt.Sprintf("%v; %s; follow the recovery diagnostic and retry in the owning project", err.ApplyErr, detail)
+	return diagnostic.Messagef(human, "%v\n%s\nfollow the recovery diagnostic and retry in the owning project", err.ApplyErr, detail)
 }
 
 // Unwrap exposes the original apply failure, so a caller inspecting for a
@@ -2312,11 +2317,11 @@ func (fields *journalEntryFields) UnmarshalJSON(data []byte) error {
 	}
 	for _, entry := range entries {
 		if fields.version < exclusionJournalSchemaVersion && entry.ExclusionEdit != nil {
-			return errors.New("exclusionEdit requires schemaVersion 3; drain draft journals with their matching safe ACR build")
+			return diagnostic.WithAdvice(errors.New("exclusionEdit requires schemaVersion 3"), "drain draft journals with their matching safe ACR build")
 		}
 		if entry.OriginalRemoval != nil {
 			if fields.version != originalRemovalJournalSchemaVersion {
-				return errors.New("originalRemoval requires schemaVersion 6; drain draft journals with their matching ACR build")
+				return diagnostic.WithAdvice(errors.New("originalRemoval requires schemaVersion 6"), "drain draft journals with their matching ACR build")
 			}
 			if !isFileTransactionRemoval(entry.Operation) {
 				return errors.New("originalRemoval is only valid for file removal")
@@ -2389,7 +2394,7 @@ func recoveryGitExclusion(ctx context.Context, projectRoot *os.Root, manifest jo
 		}
 	}
 	if tracked {
-		return gitLayout{}, errors.New("a pending transaction may restore the Git exclusion file or ACR's local ignore rule; finish its recovery with tracked mode disabled before retrying tracked realization")
+		return gitLayout{}, diagnostic.WithAdvice(errors.New("a pending transaction may restore the Git exclusion file or ACR's local ignore rule"), "finish its recovery with tracked mode disabled before retrying tracked realization")
 	}
 	if !usesGitExclusion {
 		return gitLayout{}, nil

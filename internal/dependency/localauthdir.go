@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,7 @@ func (directory *localAuthorizationDirectory) checkRecord(name string) error {
 		if err != nil {
 			return err
 		}
-		return errors.New("authorization record appeared concurrently; retained current record")
+		return diagnostic.WithAdvice(errors.New("authorization record appeared concurrently"), "retained current record")
 	}
 	if err != nil {
 		return fmt.Errorf("authorization record changed concurrently: %w", err)
@@ -50,7 +51,7 @@ func (directory *localAuthorizationDirectory) checkRecord(name string) error {
 		return err
 	}
 	if !os.SameFile(info, after) || !os.SameFile(info, directory.record.info) || !bytes.Equal(data, directory.record.data) {
-		return errors.New("authorization record changed concurrently; retained current record")
+		return diagnostic.WithAdvice(errors.New("authorization record changed concurrently"), "retained current record")
 	}
 	return nil
 }
@@ -128,7 +129,7 @@ func (directory *localAuthorizationDirectory) verify() error {
 			return fmt.Errorf("authorization directory changed concurrently: %w", err)
 		}
 		if !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(child.info, current) || child.private && current.Mode().Perm() != 0o700 {
-			return errors.New("authorization directory changed concurrently; retained current record; repair ACR_STATE_HOME")
+			return diagnostic.WithAdvice(diagnostic.WithAdvice(errors.New("authorization directory changed concurrently"), "retained current record"), "repair ACR_STATE_HOME")
 		}
 	}
 	return nil
@@ -165,7 +166,7 @@ func (directory *localAuthorizationDirectory) remove(name string) error {
 	return directory.root().Remove(name)
 }
 
-var errAuthorizationStageChanged = errors.New("authorization staging file changed concurrently; retained current file")
+var errAuthorizationStageChanged = diagnostic.WithAdvice(errors.New("authorization staging file changed concurrently"), "retained current file")
 
 func writeAuthorization(directory *localAuthorizationDirectory, name string, data []byte) error {
 	return writeAuthorizationWithStageHook(directory, name, data, nil)

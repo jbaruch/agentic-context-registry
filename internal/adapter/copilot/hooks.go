@@ -3,6 +3,7 @@ package copilot
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -58,12 +59,12 @@ func (candidate Adapter) renderHooks(packages []adapter.Package) ([]adapter.Outp
 			}
 			for i, arg := range hook.Args {
 				if !utf8.ValidString(arg) || strings.ContainsRune(arg, 0) {
-					return nil, fmt.Errorf("Copilot hook %q from %s: args[%d] must be valid UTF-8 without NUL; edit args in agent-plugin.yaml", hook.ID, pkg.Source, i)
+					return nil, diagnostic.WithAdvice(fmt.Errorf("Copilot hook %q from %s: args[%d] must be valid UTF-8 without NUL", hook.ID, pkg.Source, i), "edit args in agent-plugin.yaml")
 				}
 			}
 			target := path.Join(hooksRoot, name, adapter.SourceBasename(hook.Path))
 			if !utf8.ValidString(target) {
-				return nil, fmt.Errorf("Copilot hook %q requires a UTF-8 path; rename the hook and retry", hook.ID)
+				return nil, diagnostic.WithAdvice(fmt.Errorf("Copilot hook %q requires a UTF-8 path", hook.ID), "rename the hook and retry")
 			}
 			file, err := adapter.ReadPackageFile(pkg, hook.Path)
 			if err != nil {

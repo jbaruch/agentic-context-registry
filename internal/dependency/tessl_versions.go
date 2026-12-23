@@ -76,14 +76,14 @@ func latestTesslVersion(ctx context.Context, source string) (string, error) {
 		}
 		if cursor == "" {
 			if selected == "" {
-				return "", fmt.Errorf("public Tessl version listing for %s contains no stable version; explicitly install a known public version", source)
+				return "", diagnostic.WithAdvice(fmt.Errorf("public Tessl version listing for %s contains no stable version", source), "explicitly install a known public version")
 			}
 			return selected, nil
 		}
 		seen[cursor] = true
 		query.Set("page[after]", cursor)
 	}
-	return "", fmt.Errorf("public Tessl version listing for %s exceeds %d pages; install an exact version", source, tesslVersionPages)
+	return "", diagnostic.WithAdvice(fmt.Errorf("public Tessl version listing for %s exceeds %d pages", source, tesslVersionPages), "install an exact version")
 }
 
 // Consume only the cursor from the link. The next request keeps the original
@@ -136,7 +136,7 @@ func readTesslVersionPage(ctx context.Context, client *http.Client, endpoint url
 		return page, diagnostic.WithAdvice(fmt.Errorf("read metadata: %w", diagnostic.OpaqueError(err)), "retry the lookup")
 	}
 	if len(data) > tesslPageBytes {
-		return page, fmt.Errorf("metadata exceeds %d MiB per page; install an exact version", tesslPageBytes>>20)
+		return page, diagnostic.WithAdvice(fmt.Errorf("metadata exceeds %d MiB per page", tesslPageBytes>>20), "install an exact version")
 	}
 	if err := json.Unmarshal(data, &page); err != nil || page.Data == nil {
 		return page, diagnostic.WithAdvice(fmt.Errorf("invalid JSON version listing"), "retry or report the registry response")

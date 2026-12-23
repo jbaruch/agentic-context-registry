@@ -429,7 +429,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 		if mode != realize.ModeCheck && mode != realize.ModeDryRun {
-			return Result{}, fmt.Errorf("%w; back up/remove the named local receipt and retry 'acr realize'; preserve .agents/registry.lock", err)
+			return Result{}, diagnostic.WithAdvice(diagnostic.WithAdvice(err, "back up/remove the named local receipt and retry 'acr realize'"), "preserve .agents/registry.lock")
 		}
 		receiptProblem = fmt.Sprintf("%s is unusable last-applied evidence (%v)", appliedPath, err)
 	}
@@ -454,15 +454,16 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	} else if receiptProblem == "" {
 		receiptProblem = appliedPath + " is missing last-applied evidence"
 	}
-	if receiptProblem != "" {
-		receiptProblem += "; after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'; preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)"
+	receiptAdvice := []string{
+		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run 'acr realize'",
+		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
 	}
 	defer func() {
 		var conflict *realize.ConflictError
 		if receiptProblem != "" && errors.As(err, &conflict) {
 			for _, operation := range conflict.Operations {
 				if operation.OwnershipBefore == realize.OwnershipGenerated {
-					err = fmt.Errorf("%w; %s", err, receiptProblem)
+					err = diagnostic.WithAdvice(diagnostic.WithAdvice(diagnostic.WithAdvice(err, receiptProblem), receiptAdvice[0]), receiptAdvice[1])
 					break
 				}
 			}
@@ -606,7 +607,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == dependency.RequestedLocal {
-			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: dependency.LocalNotice(projectDirectory, declaration)})
+			message, text := dependency.LocalNotice(projectDirectory, declaration)
+			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: message, TextMessage: text})
 		}
 	}
 	if err != nil {
@@ -747,9 +749,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		var conflicts []realize.Operation
 		for _, target := range candidates {
 			if tracked[target.Path] {
+				const advice = "review the file, remove it from Git and the working tree, and retry"
 				conflicts = append(conflicts, realize.Operation{
 					Kind: realize.OperationConflict, Path: target.Path,
-					Reason: fmt.Sprintf("%q is tracked by Git and was dropped by an upgraded package; its recorded managedHash is %s; review the file, remove it from Git and the working tree, and retry", target.Path, target.Entries[0].ManagedHash),
+					Reason: fmt.Sprintf("%q is tracked by Git and was dropped by an upgraded package; its recorded managedHash is %s; %s", target.Path, target.Entries[0].ManagedHash, advice),
+					Advice: advice,
 				})
 			}
 		}
@@ -856,7 +860,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	plan.Operations = operations
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedExists {
-		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: receiptProblem})
+		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
 	if mode == realize.ModeApply && runErr == nil && tracked && len(selected) == 0 && plan.HasChanges() {
 		notices = append(notices, adapter.Notice{Code: "stage_tracked_realization", Message: "Review the paths in .agents/registry.lock (or 'acr verify --json') and stage the intended files and state. For reviewed files Git already ignores, use 'git --literal-pathspecs add -f -- PATH' for each exact path or change your own ignore rules. ACR did not stage anything or edit Git exclusions."})
@@ -1035,7 +1039,7 @@ func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string
 	}
 	paths = slices.DeleteFunc(paths, func(p string) bool { return !indexed[p] })
 	if len(paths) > 0 {
-		return nil, fmt.Errorf("source-mode hosts are tracked; preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " "))
+		return nil, diagnostic.WithAdvice(fmt.Errorf("source-mode hosts are tracked"), fmt.Sprintf("preserve project prose in AGENTS.source.md, run git rm --cached -- %s, then remove the reviewed working copies and retry", strings.Join(paths, " ")))
 	}
 	return source, nil
 }

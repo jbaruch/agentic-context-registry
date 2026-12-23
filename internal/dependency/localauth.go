@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
 
@@ -139,13 +140,16 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 	return root, nil
 }
 
-// LocalNotice reports authorization without adopting content or accessing a network.
-func LocalNotice(project string, declaration Declaration) string {
+// LocalNotice reports authorization without adopting content or accessing a
+// network. The text form puts the advice on its own line.
+func LocalNotice(project string, declaration Declaration) (message, text string) {
 	status := "authorized on this machine"
 	if _, err := authorizeLocal(project, declaration); err != nil {
 		status = "not authorized on this machine; " + err.Error()
 	}
-	return fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific; do not commit this local row.", declaration.Source, declaration.Path, status)
+	message = fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, declaration.Path, status)
+	const advice = "do not commit this local row."
+	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice
 }
 
 // ChangeLocalRemoval revokes authorization transactionally around a local

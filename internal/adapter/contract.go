@@ -70,8 +70,10 @@ type FileTooLargeError struct {
 	Path string
 }
 
-func (err *FileTooLargeError) Error() string {
-	return fmt.Sprintf("%q exceeds %d MiB; reduce the file size and retry", err.Path, maxSnapshotBytes>>20)
+func (err *FileTooLargeError) Error() string       { return err.message(false) }
+func (err *FileTooLargeError) TextMessage() string { return err.message(true) }
+func (err *FileTooLargeError) message(human bool) string {
+	return diagnostic.Messagef(human, "%q exceeds %d MiB\nreduce the file size and retry", err.Path, maxSnapshotBytes>>20)
 }
 
 // NonRegularFileError reports a non-regular snapshot leaf or a refused symlink.
@@ -482,13 +484,13 @@ func (snapshot *RootSnapshot) withRegularFile(path string, open openSnapshotFile
 	}
 	beforeRead, err := snapshot.root.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil, fmt.Errorf("%q was removed while being opened; keep it stable and retry", path)
+		return 0, nil, diagnostic.WithAdvice(fmt.Errorf("%q was removed while being opened", path), "keep it stable and retry")
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("inspect %q after opening: %w", path, diagnostic.OpaqueError(err))
 	}
 	if !beforeRead.Mode().IsRegular() || !os.SameFile(opened, beforeRead) {
-		return 0, nil, fmt.Errorf("%q changed while being opened; keep it stable and retry", path)
+		return 0, nil, diagnostic.WithAdvice(fmt.Errorf("%q changed while being opened", path), "keep it stable and retry")
 	}
 	if err := consume(borrowedFile{file}); err != nil {
 		return 0, nil, err
@@ -500,7 +502,7 @@ func (snapshot *RootSnapshot) withRegularFile(path string, open openSnapshotFile
 	}
 	current, err := snapshot.root.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil, fmt.Errorf("%q was removed while being read; keep it stable and retry", path)
+		return 0, nil, diagnostic.WithAdvice(fmt.Errorf("%q was removed while being read", path), "keep it stable and retry")
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("inspect %q after reading: %w", path, diagnostic.OpaqueError(err))
@@ -509,7 +511,7 @@ func (snapshot *RootSnapshot) withRegularFile(path string, open openSnapshotFile
 		opened.Size() != current.Size() || opened.Size() != openedAfter.Size() ||
 		!opened.ModTime().Equal(current.ModTime()) || !opened.ModTime().Equal(openedAfter.ModTime()) ||
 		opened.Mode() != openedAfter.Mode() || opened.Mode() != current.Mode() {
-		return 0, nil, fmt.Errorf("%q changed while being read; keep it stable and retry", path)
+		return 0, nil, diagnostic.WithAdvice(fmt.Errorf("%q changed while being read", path), "keep it stable and retry")
 	}
 	return current.Mode(), nil, nil
 }

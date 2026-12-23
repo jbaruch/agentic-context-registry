@@ -44,13 +44,13 @@ func codexHookTarget(name, sourcePath string) string {
 func checkedWindowsHookCommand(source, id, target string, args []string, timeout int) (string, error) {
 	if err := nativepath.Validate(target, "hook target"); err != nil {
 		return "", adapter.NativeError(adapter.CodeInvalidNativeEvent,
-			"hook %q from %s: %v; rename the hook file and update its package declaration", id, source, err)
+			"hook %q from %s: %v\nrename the hook file and update its package declaration", id, source, err)
 	}
 	command := windowsHookCommand(target, args, timeout)
 	// The launcher and its base64 payload are entirely ASCII.
 	if len(command) > maxWindowsHookCommandLength {
 		return "", adapter.NativeError(adapter.CodeInvalidNativeEvent,
-			"hook %q from %s renders a Windows command of %d characters (maximum %d); shorten the hook path or args, or move argument data into package files",
+			"hook %q from %s renders a Windows command of %d characters (maximum %d)\nshorten the hook path or args, or move argument data into package files",
 			id, source, len(command), maxWindowsHookCommandLength)
 	}
 	return command, nil

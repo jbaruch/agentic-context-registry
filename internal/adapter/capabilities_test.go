@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -47,6 +48,38 @@ func TestUnsupportedErrorMessageNamesEveryCombination(t *testing.T) {
 	message := err.Error()
 	if !strings.Contains(message, CodeUnsupportedAdapterCapability) || !strings.Contains(message, "hook-a") || !strings.Contains(message, "rule-a") {
 		t.Fatalf("UnsupportedError.Error() = %q", message)
+	}
+}
+
+func TestUnsupportedErrorPutsGuidanceOnItsOwnLine(t *testing.T) {
+	t.Parallel()
+
+	err := &UnsupportedError{Combinations: []UnsupportedCombination{
+		{AdapterID: "antigravity", Source: "github:owner/pkg", ArtifactID: "rule-a", Kind: ArtifactRule},
+		{AdapterID: "antigravity", Source: "github:owner/pkg", ArtifactID: "script-a", Kind: ArtifactScript},
+	}}
+	const rule = CodeUnsupportedAdapterCapability + `: adapter "antigravity" cannot realize rule "rule-a" from github:owner/pkg`
+	const script = CodeUnsupportedAdapterCapability + `: adapter "antigravity" cannot realize script "script-a" from github:owner/pkg`
+	const ruleFix = "select Codex with a root AGENTS.md host, or configure Claude to share that host"
+	const scriptFix = "also select Claude Code, Codex or Cursor to deliver scripts"
+	if got, want := err.Error(), "unsupported adapter capabilities: "+rule+"; "+ruleFix+"; "+script+"; "+scriptFix; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if got, want := err.TextMessage(), "unsupported adapter capabilities: "+rule+"\n"+ruleFix+"\n"+script+"\n"+scriptFix; got != want {
+		t.Fatalf("TextMessage() = %q, want %q", got, want)
+	}
+}
+
+func TestNativeErrorKeepsMessageAndSplitsText(t *testing.T) {
+	t.Parallel()
+
+	err := NativeError(CodeInvalidNativeEvent, "hook %q is invalid\nrename the hook", "bad\nname")
+	var native *NativeValidationError
+	if !errors.As(err, &native) || native.Message != `hook "bad\nname" is invalid; rename the hook` {
+		t.Fatalf("Message = %q", native.Message)
+	}
+	if got, want := native.TextMessage(), CodeInvalidNativeEvent+`: hook "bad\nname" is invalid`+"\nrename the hook"; got != want {
+		t.Fatalf("TextMessage() = %q, want %q", got, want)
 	}
 }
 

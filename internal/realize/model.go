@@ -162,8 +162,10 @@ type Operation struct {
 	BeforeHash      string        `json:"beforeHash,omitempty"`
 	AfterHash       string        `json:"afterHash,omitempty"`
 	Reason          string        `json:"reason,omitempty"`
-	GitExclusion    bool          `json:"gitExclusion,omitempty"`
-	Mode            uint32        `json:"mode,omitempty"`
+	// Advice is the remedy that ends Reason, printed on its own text line.
+	Advice          string `json:"-"`
+	GitExclusion    bool   `json:"gitExclusion,omitempty"`
+	Mode            uint32 `json:"mode,omitempty"`
 	content         []byte
 	afterApply      func(*os.Root, []directoryBinding) ([]byte, error)
 	remove          bool
@@ -243,6 +245,24 @@ func (err *ConflictError) Error() string {
 	return "realization conflicts: " + strings.Join(paths, "; ")
 }
 
+// TextMessage puts each advised conflict's remedy on its own line.
+func (err *ConflictError) TextMessage() string {
+	lines := make([]string, 0, len(err.Operations))
+	advised := false
+	for _, operation := range err.Operations {
+		cause := strings.TrimSuffix(operation.Reason, "; "+operation.Advice)
+		lines = append(lines, diagnostic.Escape(operation.Path+": "+cause))
+		if operation.Advice != "" {
+			advised = true
+			lines = append(lines, diagnostic.Escape(operation.Advice))
+		}
+	}
+	if !advised {
+		return ""
+	}
+	return "realization conflicts: " + strings.Join(lines, "\n")
+}
+
 // ChangesError is returned by check mode when a conflict-free plan is non-empty.
 type ChangesError struct {
 	Plan Plan
@@ -309,7 +329,7 @@ func DecodeLedger(value map[string]any) (Ledger, error) {
 	decoder.KnownFields(true)
 	var ledger Ledger
 	if err := decoder.Decode(&ledger); err != nil {
-		return Ledger{}, fmt.Errorf("decode realization ledger: %w; delete the invalid realization property and run 'acr realize'", err)
+		return Ledger{}, diagnostic.WithAdvice(fmt.Errorf("decode realization ledger: %w", err), "delete the invalid realization property and run 'acr realize'")
 	}
 	if err := ValidateLedger(ledger); err != nil {
 		return Ledger{}, err
@@ -349,7 +369,7 @@ func MergeLedgers(base, carried Ledger) (Ledger, error) {
 	for _, ledger := range [2]Ledger{base, carried} {
 		for _, target := range ledger.Targets {
 			if _, exists := seen[target.Path]; exists {
-				return Ledger{}, fmt.Errorf("realization target %q is recorded in both merged ownership ledgers; regenerate the ownership ledger", target.Path)
+				return Ledger{}, diagnostic.WithAdvice(fmt.Errorf("realization target %q is recorded in both merged ownership ledgers", target.Path), "regenerate the ownership ledger")
 			}
 			seen[target.Path] = struct{}{}
 			merged.Targets = append(merged.Targets, target)
@@ -365,7 +385,7 @@ func MergeLedgers(base, carried Ledger) (Ledger, error) {
 // ValidateLedger checks persisted ownership metadata before it can authorize writes.
 func ValidateLedger(ledger Ledger) error {
 	if ledger.SchemaVersion < BaselineLedgerSchemaVersion || ledger.SchemaVersion > CurrentLedgerSchemaVersion {
-		return fmt.Errorf("unsupported realization schemaVersion %d; upgrade acr to a version that supports it or restore the reviewed ledger", ledger.SchemaVersion)
+		return diagnostic.WithAdvice(fmt.Errorf("unsupported realization schemaVersion %d", ledger.SchemaVersion), "upgrade acr to a version that supports it or restore the reviewed ledger")
 	}
 	if required := ledger.RequiredSchemaVersion(); ledger.SchemaVersion < required {
 		if required == TesslLedgerSchemaVersion {
@@ -391,7 +411,7 @@ func ValidateLedger(ledger Ledger) error {
 			return fmt.Errorf("realization.targets[%d]: %w", index, err)
 		}
 		if _, exists := seenTargets[target.Path]; exists {
-			return fmt.Errorf("realization target %q is recorded more than once; regenerate the ownership ledger", target.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("realization target %q is recorded more than once", target.Path), "regenerate the ownership ledger")
 		}
 		seenTargets[target.Path] = struct{}{}
 		if target.Mode == 0 || target.Mode > 0o777 {
@@ -401,7 +421,7 @@ func ValidateLedger(ledger Ledger) error {
 			return fmt.Errorf("realization target %q has unsupported ownership %q", target.Path, target.Ownership)
 		}
 		if target.Ownership == OwnershipShared && target.Excluded {
-			return fmt.Errorf("shared realization target %q cannot be locally Git-excluded; regenerate the ownership ledger", target.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("shared realization target %q cannot be locally Git-excluded", target.Path), "regenerate the ownership ledger")
 		}
 		if !validHash(target.OutputHash) {
 			return fmt.Errorf("realization target %q has invalid output hash %q", target.Path, target.OutputHash)
@@ -480,12 +500,12 @@ func validateTargetOwner(target Target) error {
 	switch target.Owner {
 	case "":
 		if shared {
-			return fmt.Errorf("target %q is on the shared skill surface but records no owner; regenerate the ownership ledger", target.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("target %q is on the shared skill surface but records no owner", target.Path), "regenerate the ownership ledger")
 		}
 		return nil
 	case OwnerCoordinator:
 		if !shared {
-			return fmt.Errorf("coordinator-owned target %q is outside %s/%s*; regenerate the ownership ledger", target.Path, SharedSurfaceRoot, SharedSurfacePrefix)
+			return diagnostic.WithAdvice(fmt.Errorf("coordinator-owned target %q is outside %s/%s*", target.Path, SharedSurfaceRoot, SharedSurfacePrefix), "regenerate the ownership ledger")
 		}
 		return nil
 	default:

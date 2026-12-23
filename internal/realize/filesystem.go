@@ -23,8 +23,10 @@ type FileTooLargeError struct {
 	Path string
 }
 
-func (err *FileTooLargeError) Error() string {
-	return fmt.Sprintf("target %q exceeds %d MiB; reduce the file size and retry", err.Path, maxTargetBytes>>20)
+func (err *FileTooLargeError) Error() string       { return err.message(false) }
+func (err *FileTooLargeError) TextMessage() string { return err.message(true) }
+func (err *FileTooLargeError) message(human bool) string {
+	return diagnostic.Messagef(human, "target %q exceeds %d MiB\nreduce the file size and retry", err.Path, maxTargetBytes>>20)
 }
 
 type fileSnapshot struct {
@@ -69,7 +71,7 @@ func WrapProjectAccessError(operation string, cause error) error {
 }
 
 func projectAccessError(operation string, cause error, guidance string) error {
-	return fmt.Errorf("%s in project \".\": %w; %s", operation, diagnostic.FilesystemCause(cause), guidance)
+	return diagnostic.WithAdvice(fmt.Errorf("%s in project \".\": %w", operation, diagnostic.FilesystemCause(cause)), guidance)
 }
 
 // ReadStateFile reads a bounded regular file using the transaction's path and
@@ -90,12 +92,12 @@ func ReadRootStateFile(root *os.Root, filename string) (StateFile, bool, error) 
 		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), err)
 	}
 	if info, err := rootTransactionInfo(root, filename); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o444 == 0 {
-		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), fmt.Errorf("transactional state path %q has mode %03o; deliberately restore readable permissions and retry realization", filename, info.Mode().Perm()))
+		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("inspect transactional state path %q", filename), diagnostic.WithAdvice(fmt.Errorf("transactional state path %q has mode %03o", filename, info.Mode().Perm()), "deliberately restore readable permissions and retry realization"))
 	}
 	snapshot, err := snapshotFile(root, filename)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) {
-			return StateFile{}, false, fmt.Errorf("transactional state path %q is unreadable: %w; deliberately restore readable permissions and retry realization", filename, diagnostic.FilesystemCause(err))
+			return StateFile{}, false, diagnostic.WithAdvice(fmt.Errorf("transactional state path %q is unreadable: %w", filename, diagnostic.FilesystemCause(err)), "deliberately restore readable permissions and retry realization")
 		}
 		return StateFile{}, false, WrapProjectAccessError(fmt.Sprintf("read transactional state path %q", filename), err)
 	}
@@ -141,7 +143,7 @@ func validateReservedLocations(root *os.Root, filename string, reservedPaths ...
 				return fmt.Errorf("inspect target location %q: %w", current, err)
 			}
 			if sameTransactionFile(state, info) {
-				return fmt.Errorf("target %q aliases reserved project state %q; choose a target outside reserved project state", filename, reserved)
+				return diagnostic.WithAdvice(fmt.Errorf("target %q aliases reserved project state %q", filename, reserved), "choose a target outside reserved project state")
 			}
 		}
 	}
@@ -180,7 +182,7 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 		return fileSnapshot{}, fmt.Errorf("inspect %q after opening: %w", filename, err)
 	}
 	if beforeRead.Mode()&os.ModeSymlink != 0 || !beforeRead.Mode().IsRegular() || !sameTransactionFile(opened, beforeRead) {
-		return fileSnapshot{}, fmt.Errorf("target %q changed while being opened; keep it stable and retry", filename)
+		return fileSnapshot{}, diagnostic.WithAdvice(fmt.Errorf("target %q changed while being opened", filename), "keep it stable and retry")
 	}
 	content, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
@@ -204,11 +206,11 @@ func snapshotFileLimit(root *os.Root, filename string, limit int) (fileSnapshot,
 	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() || !sameTransactionFile(openedAfter, current) ||
 		fileGenerationOf(opened) != generation || fileGenerationOf(openedAfter) != generation ||
 		opened.Size() != openedAfter.Size() || !opened.ModTime().Equal(openedAfter.ModTime()) || opened.Mode() != openedAfter.Mode() || openedAfter.Mode() != current.Mode() {
-		return fileSnapshot{}, fmt.Errorf("target %q changed while being read; keep it stable and retry", filename)
+		return fileSnapshot{}, diagnostic.WithAdvice(fmt.Errorf("target %q changed while being read", filename), "keep it stable and retry")
 	}
 	security := transactionSecurity(current)
 	if transactionSecurity(opened) != security || transactionSecurity(openedAfter) != security {
-		return fileSnapshot{}, fmt.Errorf("security metadata for %q changed while being read; keep it stable and retry", filename)
+		return fileSnapshot{}, diagnostic.WithAdvice(fmt.Errorf("security metadata for %q changed while being read", filename), "keep it stable and retry")
 	}
 	return fileSnapshot{exists: true, content: content, mode: current.Mode().Perm(), hash: contentHash(content), generation: generation, security: security}, nil
 }
@@ -272,7 +274,7 @@ func openMatchedFileForSync(root *os.Root, filename string, mode os.FileMode, ge
 	}
 	if !opened.Mode().IsRegular() || opened.Mode().Perm() != mode ||
 		generation == (fileGeneration{}) || fileGenerationOf(opened) != generation || transactionSecurity(opened) != security {
-		return nil, errors.Join(fmt.Errorf("%q changed before syncing; keep it stable and retry", filename), file.Close())
+		return nil, errors.Join(diagnostic.WithAdvice(fmt.Errorf("%q changed before syncing", filename), "keep it stable and retry"), file.Close())
 	}
 	return file, nil
 }
@@ -293,7 +295,7 @@ func syncMatchedFile(root *os.Root, filename string, mode os.FileMode, generatio
 	}
 	if !current.Mode().IsRegular() || current.Mode().Perm() != mode ||
 		fileGenerationOf(current) != generation || transactionSecurity(current) != security {
-		return fmt.Errorf("%q changed during sync; keep it stable and retry", filename)
+		return diagnostic.WithAdvice(fmt.Errorf("%q changed during sync", filename), "keep it stable and retry")
 	}
 	return nil
 }

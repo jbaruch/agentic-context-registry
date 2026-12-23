@@ -2,6 +2,7 @@ package producerconvert
 
 import (
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"reflect"
 	"regexp"
 	"strings"
@@ -155,7 +156,7 @@ func translateFleet(data []byte, selected string, files tree) ([]byte, []string,
 			}
 		case "publish-mode":
 			if value.Value != "auto-bump" {
-				return nil, nil, publisherBinding{}, fmt.Errorf("publish-mode %q has no ACR translation; only the default auto-bump is supported", value.Value)
+				return nil, nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("publish-mode %q has no ACR translation", value.Value), "only the default auto-bump is supported")
 			}
 			dropped[key] = true
 		case "pre-publish-script":
@@ -175,7 +176,7 @@ func translateFleet(data []byte, selected string, files tree) ([]byte, []string,
 		}
 	}
 	if jobReferences(top, jobs, id) {
-		return nil, nil, publisherBinding{}, fmt.Errorf("another job depends on fleet job %s; migrate this workflow manually", id)
+		return nil, nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("another job depends on fleet job %s", id), "migrate this workflow manually")
 	}
 
 	lines := strings.SplitAfter(string(data), "\n")
@@ -224,7 +225,7 @@ func translateFleet(data []byte, selected string, files tree) ([]byte, []string,
 	}
 	with["acr-version"] = fleetPublisherPin
 	if !reflect.DeepEqual(before, after) {
-		return nil, nil, publisherBinding{}, fmt.Errorf("translation would change workflow content beyond the publisher job; migrate this workflow manually")
+		return nil, nil, publisherBinding{}, diagnostic.WithAdvice(fmt.Errorf("translation would change workflow content beyond the publisher job"), "migrate this workflow manually")
 	}
 	return result, notes, binding, nil
 }

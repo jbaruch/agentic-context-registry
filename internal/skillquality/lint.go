@@ -87,8 +87,8 @@ func lintSkill(invocation cli.Invocation, scoped *os.Root) (cli.Result, error) {
 }
 
 func inspectionRootError(path string, err error) error {
-	return refusal(cli.ExitOperational, "skill_root_failed",
-		fmt.Sprintf("cannot open inspection root %s; supply an accessible package directory with --root", cli.DiagnosticToken(path)), err)
+	return adviceRefusal(cli.ExitOperational, "skill_root_failed",
+		fmt.Sprintf("cannot open inspection root %s", cli.DiagnosticToken(path)), "supply an accessible package directory with --root", err)
 }
 
 func splitLines(data string) []string {
