@@ -298,7 +298,7 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           # Renovate proposes this release weekly with the GitHub Actions pins.
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - name: Sign and verify the checksum manifest
         env:
           IDENTITY: https://github.com/jbaruch/agentic-context-registry/.github/workflows/release-cli.yml@refs/tags/${{ github.ref_name }}
@@ -401,7 +401,7 @@ jobs:
           name: acr-formula-${{ github.sha }}
           path: formula
       - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@9938643fc0d849caeb9950072e7d54294e160eb2 # main
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # main
       - name: Install and test the published release
         env:
           COMMIT: ${{ github.sha }}
