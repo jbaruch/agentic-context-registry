@@ -33,6 +33,7 @@ var versionOwner = adapter.OwnerRef{
 }
 
 type commandHook struct {
+	Matcher string `json:"matcher,omitempty"`
 	Type    string `json:"type"`
 	Bash    string `json:"bash"`
 	Cwd     string `json:"cwd"`
@@ -74,7 +75,7 @@ func (candidate Adapter) renderHooks(packages []adapter.Package) ([]adapter.Outp
 				"if [ -L .git ] || { [ ! -d .git ] && [ ! -f .git ]; } || [ -L agents.yaml ] || [ ! -f agents.yaml ] ||\n" +
 				"   [ -L .github ] || [ -L " + hooksRoot + " ] || [ -L " + runtimePath + " ]; then\n" + failure + "\nfi\n" +
 				adapter.TranslatedHookCommand(runtimePath, adapterID, hook.Event, target, hook.Args)
-			value, err := json.Marshal(commandHook{Type: "command", Bash: script, Cwd: ".", Timeout: adapter.HookTimeoutSeconds(adapterID, hook.Event)})
+			value, err := json.Marshal(commandHook{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Type: "command", Bash: script, Cwd: ".", Timeout: adapter.HookTimeoutSeconds(adapterID, hook.Event)})
 			if err != nil {
 				return nil, fmt.Errorf("encode Copilot hook %q: %w", hook.ID, err)
 			}

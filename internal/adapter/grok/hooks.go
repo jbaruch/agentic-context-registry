@@ -32,10 +32,11 @@ func SupportsHookEvent(event manifest.HookEvent) bool {
 }
 
 type hookProjection struct {
-	pkg    adapter.Package
-	owner  adapter.OwnerRef
-	target string
-	args   []string
+	pkg     adapter.Package
+	owner   adapter.OwnerRef
+	target  string
+	matcher string
+	args    []string
 }
 
 func (candidate Adapter) hooks(packages []adapter.Package) ([]hookProjection, error) {
@@ -61,7 +62,10 @@ func (candidate Adapter) hooks(packages []adapter.Package) ([]hookProjection, er
 				return nil, fmt.Errorf("Grok hook %q requires UTF-8 project and hook paths; rename the invalid path and retry", hook.ID)
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
-			result = append(result, hookProjection{pkg, owner, path.Join(hooksRoot, name, adapter.SourceBasename(hook.Path)), hook.Args})
+			result = append(result, hookProjection{
+				pkg: pkg, owner: owner, target: path.Join(hooksRoot, name, adapter.SourceBasename(hook.Path)),
+				matcher: adapter.HookToolMatcher(adapterID, hook.Tool), args: hook.Args,
+			})
 		}
 	}
 	return result, nil
@@ -136,7 +140,7 @@ func (candidate Adapter) renderHooks(packages []adapter.Package) ([]adapter.Outp
 			return nil, fmt.Errorf("read Grok hook %q from %s: %w", hook.owner.ArtifactID, hook.pkg.Source, err)
 		}
 		event := nativeEvents[hook.owner.Event]
-		value, err := json.Marshal(matcherGroup{Hooks: []commandHook{hook.command(*candidate.GitPrefix)}})
+		value, err := json.Marshal(matcherGroup{Matcher: hook.matcher, Hooks: []commandHook{hook.command(*candidate.GitPrefix)}})
 		if err != nil {
 			return nil, fmt.Errorf("encode Grok hook %q: %w", hook.owner.ArtifactID, err)
 		}
@@ -184,7 +188,7 @@ func (candidate Adapter) validateHooks(request adapter.ValidateRequest) error {
 					if command.Command != want.Command {
 						continue
 					}
-					if actualEvent != event || command != want || group.Matcher != "" {
+					if actualEvent != event || command != want || group.Matcher != hook.matcher {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid Grok command handler", hook.owner.ArtifactID)
 					}
 					matches++

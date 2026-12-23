@@ -78,7 +78,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".claude/hooks", name, adapter.SourceBasename(hook.Path))
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
-			encoded, err := json.Marshal(claudeMatcherGroup{Matcher: nativeToolMatcher(hook.Tool), Hooks: []claudeCommandHook{{Type: "command", Command: claudeProjectCommand(target, hook.Args)}}})
+			encoded, err := json.Marshal(claudeMatcherGroup{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Hooks: []claudeCommandHook{{Type: "command", Command: claudeProjectCommand(target, hook.Args)}}})
 			if err != nil {
 				return nil, fmt.Errorf("encode hook %q: %w", hook.ID, err)
 			}
@@ -104,15 +104,6 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 type claudeMatcherGroup struct {
 	Matcher string              `json:"matcher,omitempty"`
 	Hooks   []claudeCommandHook `json:"hooks"`
-}
-
-// nativeToolMatcher spells a hook's tool restriction as Claude's tool name:
-// https://code.claude.com/docs/en/hooks#matcher-patterns
-func nativeToolMatcher(tool string) string {
-	if tool == manifest.HookToolShell {
-		return "Bash"
-	}
-	return ""
 }
 
 type claudeCommandHook struct {

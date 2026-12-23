@@ -140,6 +140,7 @@ type projection struct {
 	pkg          adapter.Package
 	owner        adapter.OwnerRef
 	name, target string
+	tool         string
 	args         []string
 }
 
@@ -160,7 +161,7 @@ func hooks(packages []adapter.Package) ([]projection, error) {
 				}
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: h.ID, SourcePath: h.Path, Kind: adapter.ArtifactHook, Event: h.Event}
-			result = append(result, projection{pkg: pkg, owner: owner, name: name, target: path.Join(".agent/hooks", name, adapter.SourceBasename(h.Path)), args: h.Args})
+			result = append(result, projection{pkg: pkg, owner: owner, name: name, target: path.Join(".agent/hooks", name, adapter.SourceBasename(h.Path)), args: h.Args, tool: h.Tool})
 		}
 	}
 	slices.SortFunc(result, func(a, b projection) int { return strings.Compare(a.name, b.name) })
@@ -172,7 +173,7 @@ func (h projection) config() ([]byte, error) {
 	command := "CDPATH= cd .. || {\n" + cdFailure + "\n}\n" + adapter.TranslatedHookCommand(runtimePath, id, h.owner.Event, h.target, h.args)
 	handlers := []map[string]any{{"type": "command", "command": command, "timeout": adapter.HookTimeoutSeconds(id, h.owner.Event)}}
 	if h.owner.Event == manifest.HookPreToolUse || h.owner.Event == manifest.HookPostToolUse {
-		handlers = []map[string]any{{"matcher": "*", "hooks": handlers}}
+		handlers = []map[string]any{{"matcher": adapter.HookToolMatcher(id, h.tool), "hooks": handlers}}
 	}
 	return json.Marshal(map[string]any{events[h.owner.Event]: handlers})
 }

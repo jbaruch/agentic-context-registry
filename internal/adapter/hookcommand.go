@@ -18,6 +18,27 @@ func CanonicalConfigOwnerKey(owner OwnerRef, adapterID, target, nativeEvent stri
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
+// HookToolMatcher returns the native matcher for a tool hook. Antigravity
+// emits an explicit wildcard for unrestricted tool groups.
+func HookToolMatcher(adapterID, tool string) string {
+	if tool == manifest.HookToolShell {
+		switch adapterID {
+		case "claude-code", "codex", "grok":
+			return "Bash"
+		case "cursor":
+			return "Shell"
+		case "copilot":
+			return "bash"
+		case "antigravity":
+			return "run_command"
+		}
+	}
+	if adapterID == "antigravity" {
+		return "*"
+	}
+	return ""
+}
+
 // ShellQuote quotes one argument for a POSIX shell command string.
 func ShellQuote(value string) string {
 	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {

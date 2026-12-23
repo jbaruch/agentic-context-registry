@@ -176,19 +176,20 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 }
 
 // A handler gaining or losing its shell restriction is still the same handler.
-// Strip only the matcher the entry's adapter renders for pre-tool-use: Claude
-// and Cursor as the first JSON member, Codex as the line after the group header.
+// Normalize only the exact matcher at its rendered position.
 func withoutToolMatcher(entry ConfigEntry, value string) string {
 	if entry.Owner.Event != manifest.HookPreToolUse {
 		return value
 	}
+	matcher := HookToolMatcher(entry.AdapterID, manifest.HookToolShell)
 	switch entry.AdapterID {
-	case "claude-code", "cursor":
-		member := `{"matcher":"Bash",`
-		if entry.AdapterID == "cursor" {
-			member = `{"matcher":"Shell",`
+	case "antigravity":
+		// A named field wraps the group; json.Marshal sorts hooks before matcher.
+		if rest, ok := strings.CutSuffix(value, `,"matcher":"`+matcher+`"}]}`); ok {
+			return rest + `,"matcher":"*"}]}`
 		}
-		if rest, ok := strings.CutPrefix(value, member); ok {
+	case "claude-code", "cursor", "grok", "copilot":
+		if rest, ok := strings.CutPrefix(value, `{"matcher":"`+matcher+`",`); ok {
 			return "{" + rest
 		}
 	case "codex":

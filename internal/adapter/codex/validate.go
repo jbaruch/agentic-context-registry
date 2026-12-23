@@ -60,7 +60,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 					if event != wantEvent {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q uses native event %q, want %q", owner.ArtifactID, event, wantEvent)
 					}
-					if hook.Type != "command" || group.Matcher != nativeToolMatcher(planned.Tool) {
+					if hook.Type != "command" || group.Matcher != adapter.HookToolMatcher(adapterID, planned.Tool) {
 						return adapter.NativeError(adapter.CodeInvalidNativeEvent, "hook %q has an invalid Codex command handler shape", owner.ArtifactID)
 					}
 					if hook.CommandWindows != wantWindowsCommand {

@@ -1,13 +1,14 @@
 package realizeapp
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -48,17 +49,22 @@ func shellGuardGroups(t *testing.T, project, name string) []string {
 		}
 		return matchers
 	}
-	var document struct {
-		Hooks map[string][]struct {
-			Matcher string `json:"matcher"`
-		} `json:"hooks"`
-	}
+	// Antigravity names the root field after the hook. Other JSON adapters use "hooks".
+	var document map[string]json.RawMessage
 	if err := json.Unmarshal(content, &document); err != nil {
-		t.Fatalf("decode %s: %v", name, err)
+		t.Fatal(err)
+	}
+	field := "hooks"
+	if name == ".agent/hooks.json" {
+		field = "acr__example__all-agents__guard"
+	}
+	var events map[string][]struct{ Matcher string }
+	if err := json.Unmarshal(document[field], &events); err != nil {
+		t.Fatalf("decode %s in %s: %v", field, name, err)
 	}
 	var matchers []string
 	for _, event := range []string{"PreToolUse", "preToolUse"} {
-		for _, group := range document.Hooks[event] {
+		for _, group := range events[event] {
 			matchers = append(matchers, group.Matcher)
 		}
 	}
@@ -128,30 +134,96 @@ func TestShellToolGuardReplacesUnrestrictedHook(t *testing.T) {
 	}
 }
 
-func TestShellToolGuardRefusedWithoutNativeMatcher(t *testing.T) {
-	t.Parallel()
-	for _, agent := range []string{"antigravity", "copilot", "grok"} {
-		t.Run(agent, func(t *testing.T) {
-			t.Parallel()
-			project, _, _, shell := shellGuardFixture(t, []string{agent})
-			initRepository(t, project)
-			before := map[string][]byte{}
-			for name := range projectConfig {
-				before[name] = readFile(t, filepath.Join(project, name))
-			}
-			stdout, stderr, code := runCLI(t, shell, "realize", "--project", project)
-			if code == cli.ExitSuccess || !strings.Contains(stderr, adapter.CodeUnsupportedAdapterCapability) ||
-				!strings.Contains(stderr, `cannot restrict hook "guard"`) || !strings.Contains(stderr, "deselect "+agent) {
-				t.Fatalf("realize exit = %d, stdout = %q, stderr = %q; want a shell-restriction refusal", code, stdout, stderr)
-			}
-			for name, content := range before {
-				if got := readFile(t, filepath.Join(project, name)); string(got) != string(content) {
-					t.Fatalf("refused realize changed %s: %q", name, got)
+var nativeShellGuards = []struct {
+	agent, file, matcher, unrestricted, userConfig string
+}{
+	{"antigravity", ".agent/hooks.json", "run_command", "*", `{"user-hook":{"Stop":[{"command":"echo user-hook"}]}}`},
+	{"grok", ".grok/hooks/acr.json", "Bash", "", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user-hook"}]}]}}`},
+	{"copilot", ".github/hooks/acr.json", "bash", "", `{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"echo user-hook"}]}}`},
+}
+
+// Only the native config is committed. Both ownership records are local to the old checkout.
+func checkoutShellGuard(t *testing.T, state dependency.State, file string, content []byte) string {
+	t.Helper()
+	project := t.TempDir()
+	initRepository(t, project)
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(project, file), content, 0o644)
+	return project
+}
+
+func TestNativeShellGuardLifecycle(t *testing.T) {
+	for _, tc := range nativeShellGuards {
+		for _, ledger := range []string{"owned", "lost"} {
+			t.Run(tc.agent+"/"+ledger, func(t *testing.T) {
+				t.Parallel()
+				project, state, every, shell := shellGuardFixture(t, []string{tc.agent})
+				initRepository(t, project)
+				writeFixture(t, filepath.Join(project, tc.file), []byte(tc.userConfig), 0o644)
+				requireRealizedAndCurrent(t, every, project)
+				for _, step := range []struct {
+					app  *Application
+					want string
+				}{{shell, tc.matcher}, {every, tc.unrestricted}, {shell, tc.matcher}} {
+					if ledger == "lost" {
+						project = checkoutShellGuard(t, state, tc.file, readFile(t, filepath.Join(project, tc.file)))
+					}
+					if _, stderr, code := runCLI(t, step.app, "check", "--project", project); code != cli.ExitChanges {
+						t.Fatalf("check before changing matcher to %q = %d: %s", step.want, code, stderr)
+					}
+					requireRealizedAndCurrent(t, step.app, project)
+					if got := shellGuardGroups(t, project, tc.file); !slices.Equal(got, []string{step.want}) {
+						t.Fatalf("%s matchers = %q, want one %q", tc.file, got, step.want)
+					}
 				}
+				if _, stderr, code := runCLI(t, shell, "uninstall", state.Project.Dependencies[0].Source, "--project", project); code != cli.ExitSuccess {
+					t.Fatalf("uninstall = %d: %s", code, stderr)
+				}
+				remaining := readFile(t, filepath.Join(project, tc.file))
+				if !json.Valid(remaining) || !bytes.Contains(remaining, []byte("user-hook")) || bytes.Contains(remaining, []byte("guard.sh")) {
+					t.Fatalf("uninstall left unexpected config in %s: %s", tc.file, remaining)
+				}
+				dir := filepath.Dir(tc.file)
+				if tc.agent == "antigravity" {
+					dir = filepath.Join(dir, "hooks")
+				}
+				for _, path := range []string{"acr-hook.py", "acr__example__all-agents__guard/guard.sh"} {
+					if _, err := os.Stat(filepath.Join(project, dir, path)); !os.IsNotExist(err) {
+						t.Errorf("uninstall left %s: %v", path, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNativeShellGuardPreservesForeignMatcher(t *testing.T) {
+	for _, tc := range nativeShellGuards {
+		t.Run(tc.agent, func(t *testing.T) {
+			t.Parallel()
+			project, state, every, shell := shellGuardFixture(t, []string{tc.agent})
+			initRepository(t, project)
+			requireRealizedAndCurrent(t, shell, project)
+			path := filepath.Join(project, tc.file)
+			original := readFile(t, path)
+			edited := bytes.Replace(original, []byte(`"matcher":"`+tc.matcher+`"`), []byte(`"matcher":"Read"`), 1)
+			if bytes.Equal(original, edited) {
+				t.Fatal("missing shell matcher in generated entry")
 			}
-			for _, native := range []string{".agent/hooks.json", ".github/hooks/acr.json", ".grok/hooks/acr.json"} {
-				if _, err := os.Stat(filepath.Join(project, native)); !os.IsNotExist(err) {
-					t.Fatalf("refused realize wrote %s: %v", native, err)
+			project = checkoutShellGuard(t, state, tc.file, edited)
+			path = filepath.Join(project, tc.file)
+			want := "invalid_native_event"
+			if tc.agent == "antigravity" {
+				want = "config_conflict" // Its named config field is already occupied.
+			}
+			for _, action := range []string{"check", "realize"} {
+				if _, stderr, code := runCLI(t, every, action, "--project", project); code != cli.ExitConflict || !strings.Contains(stderr, want) {
+					t.Fatalf("%s = %d, %s; want a %s conflict", action, code, stderr, want)
+				}
+				if !bytes.Equal(edited, readFile(t, path)) {
+					t.Fatalf("%s overwrote the foreign matcher", action)
 				}
 			}
 		})
