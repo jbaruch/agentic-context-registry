@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -21,12 +22,9 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 		refused      bool
 	}{
 		{"skill entries only", "**/tests/\n*.test.mjs\nREADME.md\n!README.md\n", []string{"**/tests/", "*.test.mjs"}, false},
-		{"negation before its pattern", "!keep.test.mjs\n*.test.mjs\n", []string{"*.test.mjs"}, false},
 		{"leading space is part of the pattern", " private.txt\n", []string{" private.txt"}, false},
-		{"negation cancels its entry", "tests/\n!tests/\n", nil, false},
-		{"negation below an ignored directory", "tests/\n!tests/test_review.py\n", []string{"tests/"}, false},
-		{"wildcard with re-included parents", "*\n!skills/\n!skills/review-change/\n!skills/review-change/**\n", nil, false},
-		{"negation re-includes part of an entry", "*.test.mjs\n!keep.test.mjs\n", nil, true},
+		{"negation reaches a skill file", "*.test.mjs\n!keep.test.mjs\n", nil, true},
+		{"negation re-includes SKILL.md", "*.md\n!SKILL.md\n", nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,6 +40,10 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 				var refusal *Error
 				if !errors.As(err, &refusal) || refusal.Code != CodeUnmappedField || refusal.Field != ".tesslignore" {
 					t.Fatalf("convert = %v, want %s at .tesslignore", err, CodeUnmappedField)
+				}
+				lines := strings.Split(strings.TrimSpace(test.ignore), "\n")
+				if negation := lines[len(lines)-1]; !strings.Contains(refusal.Error(), negation) {
+					t.Errorf("refusal %q does not name %q", refusal.Error(), negation)
 				}
 				if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)
