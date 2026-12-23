@@ -502,7 +502,8 @@ func TestProducerLicenseInventoryCollisionRemainsInvalidPath(t *testing.T) {
 	before := snapshotProjectTree(t, root)
 	const detail = `manifest validation failed: invalid_path at license/pkg/skills/check/SKILL.md: distribution path "license/pkg/skills/check/SKILL.md" occupies "license", which conflicts with "LICENSE" under canonical normalization and Unicode full case folding (including file/directory occupancy); rename the conflicting or unsafe source path and update its declarations before retrying`
 	const message = detail + "; retry the command, then report the failure at https://github.com/jbaruch/agentic-context-registry/issues if it persists"
-	const text = "acr migrate: " + detail + "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
+	textDetail := strings.Replace(detail, "; rename", "\nrename", 1)
+	text := "acr migrate: " + textDetail + "\nretry the command.\nReport persistent failures at https://github.com/jbaruch/agentic-context-registry/issues\n"
 	for _, dry := range []bool{false, true} {
 		for _, structured := range []bool{false, true} {
 			args := []string{"migrate", "tessl-plugin", packageRoot, "--acr-only", "--repository", "https://github.com/example/manual"}
