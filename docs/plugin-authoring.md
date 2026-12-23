@@ -155,7 +155,7 @@ itself has the intended `SKILL.md`.
 
 - Require one regular `agent-plugin.yaml` at the selected root, with one YAML
   document and only fields allowed by its schema version.
-- Require integer `schemaVersion: 1`, `2` or `3`, lowercase `name: owner/repository`, a valid
+- Require integer `schemaVersion: 1`, `2`, `3` or `4`, lowercase `name: owner/repository`, a valid
   semantic `version` such as `1.0.0` (no leading `v`), `source.repository`, and
   `artifacts` containing at least one rule, skill, script, or hook.
 - Require `source.repository` to equal `https://github.com/` plus `name` exactly;

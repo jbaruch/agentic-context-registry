@@ -54,7 +54,7 @@ exclude:
 
 Each entry is a `.gitignore` pattern evaluated from the package root. A pattern with a slash at the start or in the middle is anchored to the package root; otherwise it matches a file or directory name at any depth. A trailing `/` matches directories only, `*` and `?` do not cross `/`, and `**/` matches any number of directories. Matching is case-sensitive. A pattern that matches a directory excludes everything below it. Negation (`!`) is not supported. If present, the list must be non-empty.
 
-Exclusion applies only to files inside declared skills. Validation, publication, the `contentHash` and every adapter's realized skill tree use the files that remain. An entry that matches `agent-plugin.yaml`, a declared rule, script or hook, or a skill's `SKILL.md` is refused with `invalid_exclude`, because the package would ship without it. Git selection still applies first, so an ignored or untracked file needs no entry.
+Exclusion applies only to files inside declared skills. Validation, publication, the `contentHash` and every adapter's realized skill tree use the files that remain. An entry that matches `agent-plugin.yaml`, a declared rule, script or hook, or a skill's `SKILL.md` is refused with `invalid_exclude`, because the package would ship without it. Git selection still applies first, so an ignored or untracked file needs no entry. Excluded files are left out of the package but are still checked, so they must be regular files rather than symbolic links or special files.
 
 ## OS Compatibility
 
