@@ -216,7 +216,7 @@ func CheckCompatibility(value Manifest, source, targetOS string) error {
 			}
 			return &CompatibilityError{Source: source, TargetOS: targetOS, Field: fmt.Sprintf("artifacts.hooks[%d]", i),
 				HookID: hook.ID, Reason: "direct-exec hooks are Unix-only",
-				Remedy: "Use macOS or Linux, or select a v2 package explicitly listing windows with only PowerShell pre-tool-use hooks"}
+				Remedy: "Use macOS or Linux, or select a v2 or v3 package explicitly listing windows with only PowerShell pre-tool-use hooks"}
 		}
 	}
 	return nil
