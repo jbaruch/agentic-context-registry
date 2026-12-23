@@ -865,7 +865,7 @@ artifacts:
 	}
 }
 
-// The merge guard of coding-policy v0.10.118 in direct command form: Claude
+// The merge guard of coding-policy v0.10.121 in direct command form: Claude
 // Code and Codex declare it with a Bash matcher, and the ACR package with
 // tool: shell.
 func TestFinalizeShellToolHook(t *testing.T) {
