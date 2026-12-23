@@ -195,16 +195,33 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	tesslRoot := filepath.Join(projectDirectory, ".tessl")
 	_, manifestErr := os.Lstat(manifestPath)
 	_, rootErr := os.Lstat(tesslRoot)
-	if errors.Is(manifestErr, os.ErrNotExist) && errors.Is(rootErr, os.ErrNotExist) {
-		return emptyMigrationReport(options), nil
+	if errors.Is(rootErr, os.ErrNotExist) && (manifestErr == nil || errors.Is(manifestErr, os.ErrNotExist)) {
+		report := emptyMigrationReport(options)
+		if manifestErr == nil {
+			report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: migrate.CodeTesslNotInstalled, Path: ".tessl"})
+		}
+		if options.Finalize {
+			blocker := migrate.Blocker{
+				Code: migrate.CodeTesslNotInstalled, Detail: "no Tessl manifest or installation found",
+				Remedy: "skip finalization for this project",
+			}
+			if manifestErr == nil {
+				blocker.Path = ".tessl"
+				blocker.Detail = "the .tessl installation is missing"
+				blocker.Remedy = "restore the Tessl installation if you intend to migrate it, then run 'acr migrate tessl' before finalizing"
+			}
+			report.Blockers = append(report.Blockers, blocker)
+			// A remaining tessl.json is unfinished Tessl state, so refuse.
+			if manifestErr == nil {
+				return report, &Error{
+					Code: "finalization_blocked", Message: blockedFinalizationMessage(report.Blockers, "; "), TextMessage: blockedFinalizationMessage(report.Blockers, "\n"), Remedy: blockedFinalizationRemedy(report.Blockers), Actionable: true,
+				}
+			}
+		}
+		return report, nil
 	}
 	if options.Finalize && errors.Is(manifestErr, os.ErrNotExist) && rootErr == nil {
 		return migrate.MigrationReport{}, &Error{Code: "finalization_blocked", Message: "tessl.json is missing while .tessl still exists; restore the manifest before finalization", TextMessage: "tessl.json is missing while .tessl still exists\nrestore the manifest before finalization", Cause: manifestErr, Actionable: true}
-	}
-	if manifestErr == nil && errors.Is(rootErr, os.ErrNotExist) {
-		report := emptyMigrationReport(options)
-		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "tessl_not_installed", Path: ".tessl"})
-		return report, nil
 	}
 	if info, err := os.Lstat(manifestPath); errors.Is(err, os.ErrNotExist) {
 		return migrate.MigrationReport{}, namedError(cli.CodeTesslManifestAbsent, "tessl.json is required to establish live Tessl package ownership", err)
@@ -436,7 +453,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		if staleAcceptance {
 			report.Blockers = append(report.Blockers, staleAcceptanceBlocker(offered))
 		}
-		report.FinalizationReady = finalizationReady(inventory, report.EffectiveDiffs, accepted) && len(planBlockers) == 0 && !staleAcceptance
+		report.FinalizationReady = len(report.Blockers) == 0
 		if !report.FinalizationReady {
 			report.Retained = finalizationRetentions(inventory, accepted, finalizePlan.Retained)
 			migrate.SortMigrationReport(&report)
