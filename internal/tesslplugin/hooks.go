@@ -196,7 +196,7 @@ func collapseHookGroup(hooks []mappedHook) (mappedHook, bool, error) {
 	return canonical, widening, nil
 }
 
-// ParseHookCommand accepts the two forms Tessl emits and refuses every other
+// ParseHookCommand accepts the forms Tessl emits and refuses every other
 // spelling with the shared operator remedy.
 func ParseHookCommand(command string, args []string) (ParsedHookCommand, error) {
 	if len(args) != 0 {
