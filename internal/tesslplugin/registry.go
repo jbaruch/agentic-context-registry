@@ -27,7 +27,7 @@ func RegistryManifest(packageRoot, identity, version string, files []string) (_ 
 	for _, file := range files {
 		for _, reserved := range []string{pluginManifestRel, tileManifestName, manifest.Filename} {
 			if file != reserved && manifest.PortableComponentKey(file) == manifest.PortableComponentKey(reserved) {
-				return manifest.Manifest{}, fmt.Errorf("Tessl archive path %s aliases %s; publish it at the exact canonical path", cli.DiagnosticToken(file), cli.DiagnosticToken(reserved))
+				return manifest.Manifest{}, diagnostic.WithAdvice(fmt.Errorf("Tessl archive path %s aliases %s", cli.DiagnosticToken(file), cli.DiagnosticToken(reserved)), "publish it at the exact canonical path")
 			}
 		}
 	}
@@ -36,17 +36,17 @@ func RegistryManifest(packageRoot, identity, version string, files []string) (_ 
 		return manifest.Manifest{}, err
 	}
 	if slices.Contains(files, manifest.Filename) {
-		return manifest.Manifest{}, errors.New("authored agent-plugin.yaml is not supported in a Tessl registry package; install its ACR distribution directly")
+		return manifest.Manifest{}, diagnostic.WithAdvice(errors.New("authored agent-plugin.yaml is not supported in a Tessl registry package"), "install its ACR distribution directly")
 	}
 	if plugin := sources.Plugin; plugin != nil {
 		if plugin.Name != identity || plugin.Version != version || !slices.Contains(files, pluginManifestRel) {
 			return manifest.Manifest{}, errors.New("archived .tessl-plugin/plugin.json must have the exact requested name, version, and path")
 		}
 		if len(plugin.Hooks) != 0 || len(plugin.NativeHooks) != 0 {
-			return manifest.Manifest{}, errors.New("Tessl registry hooks and nativeHooks are not supported; select a rules-and-skills publication")
+			return manifest.Manifest{}, diagnostic.WithAdvice(errors.New("Tessl registry hooks and nativeHooks are not supported"), "select a rules-and-skills publication")
 		}
 		if slices.Contains(files, ".mcp.json") {
-			return manifest.Manifest{}, errors.New("bundled Tessl MCP servers are not supported; select a rules-and-skills publication")
+			return manifest.Manifest{}, diagnostic.WithAdvice(errors.New("bundled Tessl MCP servers are not supported"), "select a rules-and-skills publication")
 		}
 	}
 	if tile := sources.Tile; tile != nil {
@@ -55,7 +55,7 @@ func RegistryManifest(packageRoot, identity, version string, files []string) (_ 
 		}
 	}
 	if privateTrue(sources.Plugin, sources.Tile) {
-		return manifest.Manifest{}, errors.New("private Tessl registry packages are not supported; choose a public publication")
+		return manifest.Manifest{}, diagnostic.WithAdvice(errors.New("private Tessl registry packages are not supported"), "choose a public publication")
 	}
 	if err := normalizeRegistryPaths(sources); err != nil {
 		return manifest.Manifest{}, err
@@ -76,7 +76,7 @@ func RegistryManifest(packageRoot, identity, version string, files []string) (_ 
 		return manifest.Manifest{}, err
 	}
 	if ruleSpec.Kind == PathSpecDirectory && len(rules) == 0 || skillSpec.Kind == PathSpecDirectory && len(skills) == 0 {
-		return manifest.Manifest{}, errors.New("declared Tessl rule or skill directory has no artifacts; publish the complete directory")
+		return manifest.Manifest{}, diagnostic.WithAdvice(errors.New("declared Tessl rule or skill directory has no artifacts"), "publish the complete directory")
 	}
 	if len(rules)+len(skills) == 0 {
 		return manifest.Manifest{}, errors.New("Tessl registry packages must contain a supported rule or skill")
@@ -84,7 +84,7 @@ func RegistryManifest(packageRoot, identity, version string, files []string) (_ 
 	for index := range skills {
 		skills[index].Path = skillDirectory(skills[index].Path)
 		if !slices.Contains(files, path.Join(skills[index].Path, "SKILL.md")) {
-			return manifest.Manifest{}, fmt.Errorf("Tessl skill %s needs an exact SKILL.md path in the archive; publish the complete skill", cli.DiagnosticToken(skills[index].Path))
+			return manifest.Manifest{}, diagnostic.WithAdvice(fmt.Errorf("Tessl skill %s needs an exact SKILL.md path in the archive", cli.DiagnosticToken(skills[index].Path)), "publish the complete skill")
 		}
 	}
 	assignIDs(rules, tilePathIndex(sources, false))
@@ -98,7 +98,7 @@ func RegistryManifest(packageRoot, identity, version string, files []string) (_ 
 	}
 	for _, rule := range rules {
 		if !slices.Contains(files, rule.Path) {
-			return manifest.Manifest{}, fmt.Errorf("Tessl rule %s is missing at its exact archive path; publish the complete rule", cli.DiagnosticToken(rule.Path))
+			return manifest.Manifest{}, diagnostic.WithAdvice(fmt.Errorf("Tessl rule %s is missing at its exact archive path", cli.DiagnosticToken(rule.Path)), "publish the complete rule")
 		}
 		activation, err := registryRuleActivation(root, rule.Path)
 		if err != nil {
@@ -194,7 +194,7 @@ func registryRuleActivation(root *os.Root, relative string) (manifest.RuleActiva
 	}
 	if scopes > 1 || slices.ContainsFunc(activation.Lossy, func(item LossyItem) bool { return item.Reason != "description" }) ||
 		slices.ContainsFunc(activation.Activation.Paths, tesslOnlyGlob) {
-		return manifest.RuleActivation{}, fmt.Errorf("Tessl rule %s uses activation that ACR cannot preserve; publish a rule with portable activation", cli.DiagnosticToken(relative))
+		return manifest.RuleActivation{}, diagnostic.WithAdvice(fmt.Errorf("Tessl rule %s uses activation that ACR cannot preserve", cli.DiagnosticToken(relative)), "publish a rule with portable activation")
 	}
 	return activation.Activation, nil
 }

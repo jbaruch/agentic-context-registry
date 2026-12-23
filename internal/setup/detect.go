@@ -7,6 +7,7 @@ package setup
 import (
 	"context"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -33,7 +34,7 @@ func Detect(ctx context.Context, project adapter.Snapshot) ([]string, error) {
 		descriptor := candidate.Descriptor()
 		detection, err := candidate.Detect(ctx, adapter.DetectRequest{Project: project})
 		if err != nil {
-			return nil, fmt.Errorf("detect %s: %w; fix the reported project file or pass --agent to select adapters explicitly", descriptor.ID, err)
+			return nil, diagnostic.WithAdvice(fmt.Errorf("detect %s: %w", descriptor.ID, err), "fix the reported project file or pass --agent to select adapters explicitly")
 		}
 		if detection.Detected {
 			detected = append(detected, descriptor.ID)

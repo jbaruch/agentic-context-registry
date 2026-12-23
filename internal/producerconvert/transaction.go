@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"maps"
 	"os"
@@ -32,8 +33,10 @@ type IncompleteRollbackError struct {
 	failures        error
 }
 
-func (e *IncompleteRollbackError) Error() string {
-	return fmt.Sprintf("rollback incomplete for %q; inspect retained backups in %q: %v", e.AffectedOutputs, e.BackupDirectory, e.failures)
+func (e *IncompleteRollbackError) Error() string       { return e.message(false) }
+func (e *IncompleteRollbackError) TextMessage() string { return e.message(true) }
+func (e *IncompleteRollbackError) message(human bool) string {
+	return diagnostic.Messagef(human, "rollback incomplete for %q\ninspect retained backups in %q: %v", e.AffectedOutputs, e.BackupDirectory, e.failures)
 }
 
 func (e *IncompleteRollbackError) Unwrap() error { return e.Cause }
@@ -188,7 +191,7 @@ func (p Plan) apply(hooks transactionHooks) (report Report, err error) {
 			if done.created {
 				current, e := readState(root, c.Path)
 				if e != nil || current.Digest != digest([]byte(c.After)) || current.Mode != c.AfterMode {
-					recordFailure(c.Path, fmt.Errorf("rollback %s: output changed; preserve it and restore its before-image manually (read error: %v)", c.Path, e))
+					recordFailure(c.Path, diagnostic.WithAdvice(fmt.Errorf("rollback %s: output changed", c.Path), fmt.Sprintf("preserve it and restore its before-image manually (read error: %v)", e)))
 					continue
 				}
 				if e := root.Remove(c.Path); e != nil {
@@ -423,7 +426,7 @@ func (p Plan) verifyGitignore(root *os.Root, current tree) error {
 		return err
 	}
 	if hidden {
-		return refuse("source_changed", ".gitignore", indexOnlyRootIgnoreReason)
+		return refuse("source_changed", ".gitignore", indexOnlyRootIgnoreReason, indexOnlyRootIgnoreAdvice)
 	}
 	if name != p.rootIgnore {
 		return refuse("source_changed", ".gitignore", "effective root ignore file changed since planning", "rerun the dry-run")

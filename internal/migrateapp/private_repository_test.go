@@ -99,13 +99,14 @@ func TestPrivateMigrationUsesVerifiedDestinationVisibility(t *testing.T) {
 		internal    = `{"id":7,"private":true,"visibility":"internal"}`
 		publicText  = "cannot be honored for public repository"
 	)
-	var (
-		missing      = visibilityGuidance[dependency.VisibilityCredentialMissing]
-		rejected     = visibilityGuidance[dependency.VisibilityCredentialRejected]
-		rateLimited  = visibilityGuidance[dependency.VisibilityRateLimited]
-		inaccessible = visibilityGuidance[dependency.VisibilityInaccessible]
-		malformed    = visibilityGuidance[dependency.VisibilityMalformed]
-		unreachable  = visibilityGuidance[dependency.VisibilityUnreachable]
+	// The JSON message joins each guidance line with "; ".
+	const (
+		missing      = "no GitHub credential was found; set GH_TOKEN or GITHUB_TOKEN, run 'gh auth login', or configure Git HTTPS credentials for github.com, then retry"
+		rejected     = "GitHub rejected the discovered credential; replace the expired or revoked token (GH_TOKEN and GITHUB_TOKEN take precedence over gh and Git credentials), then retry"
+		rateLimited  = "GitHub rate-limited the request; wait for the limit to reset, then retry"
+		inaccessible = "GitHub did not show the repository to the discovered credential; confirm the repository exists and the credential has read access to it, then retry"
+		malformed    = "GitHub returned incomplete or contradictory repository metadata; retry, and report the response if it persists"
+		unreachable  = "GitHub could not be reached or failed to answer; check network access and retry"
 		unchecked    = "confirm the repository is private or internal on GitHub, then retry"
 	)
 	tests := []struct {

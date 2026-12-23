@@ -28,7 +28,7 @@ type claudeRunner struct {
 func newClaudeRunner() (claudeRunner, error) {
 	path, err := exec.LookPath("claude")
 	if err != nil || !filepath.IsAbs(path) {
-		return claudeRunner{}, errors.New("Claude Code unavailable; install claude on an absolute PATH entry")
+		return claudeRunner{}, diagnostic.WithAdvice(errors.New("Claude Code unavailable"), "install claude on an absolute PATH entry")
 	}
 	return claudeRunner{executable: path}, nil
 }

@@ -3,6 +3,7 @@ package grok
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -55,11 +56,11 @@ func (candidate Adapter) hooks(packages []adapter.Package) ([]hookProjection, er
 			}
 			for i, arg := range hook.Args {
 				if !utf8.ValidString(arg) || strings.ContainsRune(arg, 0) {
-					return nil, fmt.Errorf("Grok hook %q from %s: args[%d] must be valid UTF-8 without NUL; edit args in agent-plugin.yaml", hook.ID, pkg.Source, i)
+					return nil, diagnostic.WithAdvice(fmt.Errorf("Grok hook %q from %s: args[%d] must be valid UTF-8 without NUL", hook.ID, pkg.Source, i), "edit args in agent-plugin.yaml")
 				}
 			}
 			if !utf8.ValidString(*candidate.GitPrefix) || !utf8.ValidString(hook.Path) {
-				return nil, fmt.Errorf("Grok hook %q requires UTF-8 project and hook paths; rename the invalid path and retry", hook.ID)
+				return nil, diagnostic.WithAdvice(fmt.Errorf("Grok hook %q requires UTF-8 project and hook paths", hook.ID), "rename the invalid path and retry")
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			result = append(result, hookProjection{

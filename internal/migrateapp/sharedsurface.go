@@ -264,7 +264,7 @@ func prunedTesslDirectories(root *os.Root, removed map[string]bool) ([]string, e
 	var visit func(directory string, depth int) (bool, error)
 	visit = func(directory string, depth int) (bool, error) {
 		if depth > maxTesslTreeDepth {
-			return false, fmt.Errorf("%s nests deeper than %d directories; shorten the directory structure in the source package and reinstall or update it through Tessl, or remove the affected package through Tessl; then rerun acr migrate tessl --finalize", migrate.DiagnosticToken(directory), maxTesslTreeDepth)
+			return false, diagnostic.WithAdvice(diagnostic.WithAdvice(fmt.Errorf("%s nests deeper than %d directories", migrate.DiagnosticToken(directory), maxTesslTreeDepth), "shorten the directory structure in the source package and reinstall or update it through Tessl, or remove the affected package through Tessl"), "then rerun acr migrate tessl --finalize")
 		}
 		entries, err := readRootDir(root, directory)
 		if err != nil {

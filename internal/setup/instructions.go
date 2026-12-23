@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"regexp"
 	"strings"
@@ -106,7 +107,7 @@ func skipInstructionMigration(reason error) (instructionMigration, error) {
 }
 
 func instructionMigrationError(err error) error {
-	return fmt.Errorf("cannot migrate project instructions: %w; consolidate manually per docs/preservation.md#migrate-project-instructions-to-a-tracked-source", err)
+	return diagnostic.WithAdvice(fmt.Errorf("cannot migrate project instructions: %w", err), "consolidate manually per docs/preservation.md#migrate-project-instructions-to-a-tracked-source")
 }
 
 func instructionSourceCreatedError(err error) error {

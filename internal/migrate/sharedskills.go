@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"path"
 	"path/filepath"
@@ -43,8 +44,10 @@ type SharedSurfaceSymlinkError struct {
 	Path string
 }
 
-func (err *SharedSurfaceSymlinkError) Error() string {
-	return err.Path + " is a symbolic link; replace it with a real directory so ACR can own the shared skill entries it writes there"
+func (err *SharedSurfaceSymlinkError) Error() string       { return err.message(false) }
+func (err *SharedSurfaceSymlinkError) TextMessage() string { return err.message(true) }
+func (err *SharedSurfaceSymlinkError) message(human bool) string {
+	return diagnostic.Messagef(human, "%s is a symbolic link\nreplace it with a real directory so ACR can own the shared skill entries it writes there", err.Path)
 }
 
 // RefuseSymlinkedSharedSurface fails closed before any surface entry is read.
@@ -97,7 +100,7 @@ func classifySharedSkills(snapshot adapter.Snapshot, installs []PackageInstall, 
 	}
 	links, hasLinks := snapshot.(adapter.LinkSnapshot)
 	if !hasLinks {
-		return fmt.Errorf("project snapshot does not support link inspection; inventory a real project tree")
+		return diagnostic.WithAdvice(fmt.Errorf("project snapshot does not support link inspection"), "inventory a real project tree")
 	}
 	entries, err := readDir(directories, SharedSkillsRoot)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -334,7 +335,7 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 			}
 		}
 		if len(matches) > 1 {
-			return nil, conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("%d existing entries match the entry ACR would write for %s; keep one", len(matches), entry.Owner.ArtifactID))
+			return nil, diagnostic.WithAdvice(conflict(CodeDuplicateConfigEntry, target.Path, fmt.Sprintf("%d existing entries match the entry ACR would write for %s", len(matches), entry.Owner.ArtifactID)), "keep one")
 		}
 		if len(matches) == 1 {
 			matches[0].managed = true

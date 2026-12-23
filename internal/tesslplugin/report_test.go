@@ -78,6 +78,7 @@ func TestPrivateDestinationRefusesPublicAndUnverified(t *testing.T) {
 		{name: "public", destination: PrivateDestination{Repository: repository, Visibility: "public"}, want: `private: true cannot be honored for public repository "` + repository + `"`},
 		{name: "unread", destination: PrivateDestination{}, want: `private: true cannot be honored because visibility of "` + repository + `" could not be read; confirm the repository is private or internal on GitHub, then retry`},
 		{name: "guided", destination: PrivateDestination{Repository: repository, Guidance: "fixed guidance"}, want: `visibility of "` + repository + `" could not be read; fixed guidance`},
+		{name: "guided lines", destination: PrivateDestination{Repository: repository, Guidance: "fixed cause\nfixed remedy"}, want: `visibility of "` + repository + `" could not be read; fixed cause; fixed remedy`},
 		{name: "other repository guidance ignored", destination: PrivateDestination{Repository: "https://github.com/other/alpha", Guidance: "fixed guidance"}, want: "could not be read; confirm the repository"},
 		{name: "other repository", destination: PrivateDestination{Repository: "https://github.com/other/alpha", Visibility: "private"}, want: "could not be read"},
 	}
@@ -96,6 +97,9 @@ func TestPrivateDestinationRefusesPublicAndUnverified(t *testing.T) {
 			var conv *Error
 			if !errors.As(err, &conv) || conv.Code != CodeUnmappedField || conv.Field != "private" || !strings.Contains(conv.Message, test.want) {
 				t.Fatalf("err = %v, want %q", err, test.want)
+			}
+			if text := conv.TextMessage(); text != strings.ReplaceAll(conv.Message, "; ", "\n") {
+				t.Fatalf("text = %q, want each cause and remedy of %q on its own line", text, conv.Message)
 			}
 			if len(report.Unmapped) != 1 || !strings.Contains(report.Unmapped[0].Reason, test.want) {
 				t.Fatalf("unmapped = %#v", report.Unmapped)

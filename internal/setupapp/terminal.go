@@ -102,7 +102,7 @@ func (prompter *TerminalPrompter) render(question Question) error {
 
 func (prompter *TerminalPrompter) write(text string) error {
 	if _, err := io.WriteString(prompter.writer, text); err != nil {
-		return fmt.Errorf("write the setup question: %w; verify stderr is writable and retry", err)
+		return diagnostic.WithAdvice(fmt.Errorf("write the setup question: %w", err), "verify stderr is writable and retry")
 	}
 	return nil
 }

@@ -93,8 +93,11 @@ func (p *Plan) planGitignore(root *os.Root, name string, state fileState) error 
 	return nil
 }
 
+const managedBlockAdvice = "reconcile its rules and remove the managed markers manually before retrying"
+
+// managedGitignoreBlock returns a refusal reason whose remedy is managedBlockAdvice.
 func managedGitignoreBlock(body string) (int, int, string) {
-	const reason = "unrecognized or altered Tessl ignore block; reconcile its rules and remove the managed markers manually before retrying"
+	const reason = "unrecognized or altered Tessl ignore block"
 	text := strings.TrimPrefix(body, "\xef\xbb\xbf")
 	start, end, offset := -1, -1, len(body)-len(text)
 	for line := range strings.SplitAfterSeq(text, "\n") {
@@ -130,9 +133,9 @@ func managedGitignoreBlock(body string) (int, int, string) {
 const agentsIgnoreFile = ".agents/.gitignore"
 const agentsLockName = "registry.lock"
 const agentsLockFile = ".agents/" + agentsLockName
-const indexOnlyRootIgnoreReason = "Git can still use this index-only ignore file; materialize .gitignore (adjust the sparse checkout or use a full checkout), then rerun the dry-run"
-const nestedAgentsIgnoreReason = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index; reconcile the .agents rules and remove the Tessl markers before retrying"
-const agentsCaseReason = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path; reconcile the case variants and remove the Tessl markers before retrying"
+const indexOnlyRootIgnoreReason, indexOnlyRootIgnoreAdvice = "Git can still use this index-only ignore file", "materialize .gitignore (adjust the sparse checkout or use a full checkout), then rerun the dry-run"
+const nestedAgentsIgnoreReason, nestedAgentsIgnoreAdvice = "reopening .agents to expose registry.lock could activate this nested ignore file, including from Git's index", "reconcile the .agents rules and remove the Tessl markers before retrying"
+const agentsCaseReason, agentsCaseAdvice = "Git's case-insensitive ignore rules could broaden the registry.lock exception to another path", "reconcile the case variants and remove the Tessl markers before retrying"
 
 // A distinct spelling is still ignore metadata, even if native lookup does
 // not select it as an input. A nested file is not root ignore metadata.

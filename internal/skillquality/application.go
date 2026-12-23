@@ -95,6 +95,11 @@ func refusal(exit int, code, message string, cause error) error {
 	return cli.NewActionableError(cli.Error{ExitCode: exit, Code: code, Message: message, Cause: cause})
 }
 
+// adviceRefusal puts the remedy on its own text line and joins it with "; " in Message.
+func adviceRefusal(exit int, code, message, advice string, cause error) error {
+	return cli.NewActionableError(cli.Error{ExitCode: exit, Code: code, Message: message + "; " + advice, TextMessage: diagnostic.Escape(message) + "\n" + diagnostic.Escape(advice), Cause: cause})
+}
+
 func projectPath(project, path string) string {
 	if filepath.IsAbs(path) {
 		return path
@@ -183,7 +188,7 @@ func skillReadError(path string, err error) error {
 	if errors.As(err, &pathErr) {
 		err = pathErr.Err
 	}
-	return refusal(cli.ExitOperational, "skill_read_failed",
-		fmt.Sprintf("cannot read skill %s (%s); supply an accessible UTF-8 SKILL.md or its directory",
-			cli.DiagnosticToken(path), cli.DiagnosticToken(err.Error())), err)
+	return adviceRefusal(cli.ExitOperational, "skill_read_failed",
+		fmt.Sprintf("cannot read skill %s (%s)", cli.DiagnosticToken(path), cli.DiagnosticToken(err.Error())),
+		"supply an accessible UTF-8 SKILL.md or its directory", err)
 }

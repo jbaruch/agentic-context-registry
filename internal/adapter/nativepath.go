@@ -35,15 +35,25 @@ const (
 type NativeValidationError struct {
 	Code    string
 	Message string
+	text    string
 }
 
 func (err *NativeValidationError) Error() string {
 	return err.Code + ": " + err.Message
 }
 
-// NativeError constructs a stable native validation error.
+// TextMessage keeps the line breaks of the NativeError format.
+func (err *NativeValidationError) TextMessage() string {
+	if err.text == "" {
+		return ""
+	}
+	return diagnostic.Escape(err.Code) + ": " + err.text
+}
+
+// NativeError constructs a stable native validation error. A line break in
+// format separates a cause from its remedy, which Message joins with "; ".
 func NativeError(code, format string, args ...any) error {
-	return &NativeValidationError{Code: code, Message: fmt.Sprintf(format, args...)}
+	return &NativeValidationError{Code: code, Message: diagnostic.Messagef(false, format, args...), text: diagnostic.Textf(format, args...)}
 }
 
 // NativeArtifactName returns the native directory name for one package artifact.
@@ -306,7 +316,7 @@ func (snapshot *RootSnapshot) observedInstructionSpelling(filename string, expec
 		}
 		leaf := index == len(components)-1
 		if (!leaf && !info.IsDir()) || (leaf && !info.Mode().IsRegular()) {
-			return "", fmt.Errorf("path %q needs ordinary directories and a regular file; inspect %q", filename, actual)
+			return "", diagnostic.WithAdvice(fmt.Errorf("path %q needs ordinary directories and a regular file", filename), fmt.Sprintf("inspect %q", actual))
 		}
 		if leaf && expected != nil && (!expected.Mode().IsRegular() || !os.SameFile(expected, info)) {
 			return "", fmt.Errorf("instruction target %q changed during inspection", filename)
@@ -371,7 +381,7 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 			cause = fmt.Errorf("parent %q must be a directory inside the project or a symlink to one: %w", link, cause)
 			remedy = "point .claude to a directory inside the project with a regular CLAUDE.md"
 		}
-		err = fmt.Errorf("%w: %w; %s", &NonRegularFileError{Path: filename, Target: target}, cause, remedy)
+		err = diagnostic.WithAdvice(fmt.Errorf("%w: %w", &NonRegularFileError{Path: filename, Target: target}, cause), fmt.Sprint(remedy))
 	}()
 	raw, err := snapshot.root.Readlink(link)
 	if err != nil {
@@ -505,7 +515,7 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 				}
 			}
 			if !exact {
-				return true, "", fmt.Errorf("case-equivalent instruction destination spellings are unsupported: path %q component %q has no exact on-disk name; align on-disk native-host names and link-target spelling", filename, component)
+				return true, "", diagnostic.WithAdvice(fmt.Errorf("case-equivalent instruction destination spellings are unsupported: path %q component %q has no exact on-disk name", filename, component), "align on-disk native-host names and link-target spelling")
 			}
 			directory = path.Join(directory, component)
 		}

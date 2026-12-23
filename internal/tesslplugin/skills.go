@@ -78,7 +78,7 @@ func expandRuleDirectory(root *os.Root, directory string) ([]NamedPath, error) {
 	for _, entry := range entries {
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil, conversionError("invalid_artifact_type", path.Join(dir, entry.Name()),
-				"rule directory %s contains a symbolic link; replace it with a regular Markdown file", dir)
+				"rule directory %s contains a symbolic link\nreplace it with a regular Markdown file", dir)
 		}
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
@@ -110,7 +110,7 @@ func expandSkillDirectory(root *os.Root, directory string) ([]NamedPath, error) 
 	for _, entry := range entries {
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil, conversionError("invalid_artifact_type", path.Join(dir, entry.Name()),
-				"skill directory %s contains a symbolic link; replace it with a regular directory", dir)
+				"skill directory %s contains a symbolic link\nreplace it with a regular directory", dir)
 		}
 		if !entry.IsDir() {
 			continue

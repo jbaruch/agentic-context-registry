@@ -247,7 +247,9 @@ func gitCommandFailure(ctx context.Context, action, advice string, err error) er
 	}
 	var unreadable *unreadablePathError
 	if errors.As(err, &unreadable) {
-		advice = "Git could not read the paths it named, so its file listing, worktree status or ignore decision is incomplete; give the user running acr read access to them (a directory, including each one above a named file, also needs execute permission; relative paths start at the repository root), then retry"
+		return publishError(CodeGitAccess, "%s: %v\n%s\n%s", action, err,
+			"Git could not read the paths it named, so its file listing, worktree status or ignore decision is incomplete",
+			"give the user running acr read access to them (a directory, including each one above a named file, also needs execute permission; relative paths start at the repository root), then retry")
 	}
 	return publishError(CodeGitAccess, "%s: %v\n%s", action, err, advice)
 }

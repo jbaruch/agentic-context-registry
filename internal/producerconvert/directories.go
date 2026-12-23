@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/publish"
@@ -61,7 +62,7 @@ func publishableSkillFiles(ctx context.Context, packageRoot string, planned []st
 
 func skillInventoryError(root, action string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("Git skill inventory timed out trying to %s in %q; verify Git responds in that checkout, then retry: %w", action, root, err)
+		return fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("Git skill inventory timed out trying to %s in %q", action, root), "verify Git responds in that checkout, then retry"), err)
 	}
 	return err
 }

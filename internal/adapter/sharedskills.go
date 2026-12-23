@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"path"
 	"sort"
@@ -87,7 +88,7 @@ func SharedSkillIntents(packages []Package) ([]realize.Intent, error) {
 	sort.Slice(intents, func(left, right int) bool { return intents[left].Path < intents[right].Path })
 	for index := 1; index < len(intents); index++ {
 		if intents[index].Path == intents[index-1].Path {
-			return nil, fmt.Errorf("shared skill surface target %q is rendered by more than one package skill; rename one skill before realizing", intents[index].Path)
+			return nil, diagnostic.WithAdvice(fmt.Errorf("shared skill surface target %q is rendered by more than one package skill", intents[index].Path), "rename one skill before realizing")
 		}
 	}
 	return intents, nil

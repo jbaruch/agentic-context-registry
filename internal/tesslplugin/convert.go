@@ -20,6 +20,7 @@ type PrivateDestination struct {
 	Repository string
 	Visibility string
 	// Guidance is the caller's fixed remedy when Visibility could not be read.
+	// Each line holds one cause or fix.
 	Guidance string
 }
 
@@ -93,8 +94,12 @@ func buildManifest(root *os.Root, sources Sources, opts Options, targetRepositor
 	report.Package, report.Version = name, version
 	var findings []error
 	if privateTrue(sources.Plugin, sources.Tile) {
-		if reason := privateRefusal(resolvedRepo, opts.PrivateDestination); reason != "" {
-			findings = append(findings, conversionError(CodeUnmappedField, "private", "%s", reason))
+		if lines := privateRefusal(resolvedRepo, opts.PrivateDestination); lines != nil {
+			args := make([]any, len(lines))
+			for i, line := range lines {
+				args[i] = line
+			}
+			findings = append(findings, conversionError(CodeUnmappedField, "private", strings.TrimSuffix(strings.Repeat("%s\n", len(lines)), "\n"), args...))
 		}
 	}
 	appendProvenance(&report, homepage, license, author)
@@ -245,20 +250,21 @@ func resolveDestination(name, version, repository, repositoryFlag, targetReposit
 	return name, version, resolved, nil
 }
 
-func privateRefusal(repository string, destination PrivateDestination) string {
+// privateRefusal returns the refusal's lines, or none when private is honored.
+func privateRefusal(repository string, destination PrivateDestination) []string {
 	guidance := "confirm the repository is private or internal on GitHub, then retry"
 	if destination.Repository == repository {
 		switch destination.Visibility {
 		case "private", "internal":
-			return ""
+			return nil
 		case "public":
-			return fmt.Sprintf("private: true cannot be honored for public repository %s; set private to false or publish from a private or internal repository", diagnostic.Token(repository))
+			return []string{fmt.Sprintf("private: true cannot be honored for public repository %s", diagnostic.Token(repository)), "set private to false or publish from a private or internal repository"}
 		}
 		if destination.Guidance != "" {
 			guidance = destination.Guidance
 		}
 	}
-	return fmt.Sprintf("private: true cannot be honored because visibility of %s could not be read; %s", diagnostic.Token(repository), guidance)
+	return append([]string{fmt.Sprintf("private: true cannot be honored because visibility of %s could not be read", diagnostic.Token(repository))}, strings.Split(guidance, "\n")...)
 }
 
 func resolveRepository(declared, flag, name string) (string, error) {

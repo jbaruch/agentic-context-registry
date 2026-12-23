@@ -126,7 +126,7 @@ func (service *Service) verifiedPrivateDestination(ctx context.Context, packageR
 	}
 	parsed, err := dependency.ParseSource("github:" + strings.TrimPrefix(repository, "https://github.com/"))
 	if err != nil {
-		decision.Guidance = "it is not a valid lowercase GitHub owner/repository, so GitHub was not asked; correct the package name and repository, then retry"
+		decision.Guidance = "it is not a valid lowercase GitHub owner/repository, so GitHub was not asked\ncorrect the package name and repository, then retry"
 		return decision
 	}
 	visibility, err := reader.RepositoryVisibility(ctx, parsed)
@@ -146,15 +146,16 @@ func (service *Service) verifiedPrivateDestination(ctx context.Context, packageR
 	return decision
 }
 
-// visibilityGuidance is the fixed remedy for each failed visibility read. The
-// upstream response is never shown, so it cannot inject or leak text.
+// visibilityGuidance is the fixed remedy for each failed visibility read, one
+// line per cause and fix. The upstream response is never shown, so it cannot
+// inject or leak text.
 var visibilityGuidance = map[dependency.VisibilityFailure]string{
-	dependency.VisibilityCredentialMissing:  "no GitHub credential was found; set GH_TOKEN or GITHUB_TOKEN, run 'gh auth login', or configure Git HTTPS credentials for github.com, then retry",
-	dependency.VisibilityCredentialRejected: "GitHub rejected the discovered credential; replace the expired or revoked token (GH_TOKEN and GITHUB_TOKEN take precedence over gh and Git credentials), then retry",
-	dependency.VisibilityRateLimited:        "GitHub rate-limited the request; wait for the limit to reset, then retry",
-	dependency.VisibilityInaccessible:       "GitHub did not show the repository to the discovered credential; confirm the repository exists and the credential has read access to it, then retry",
-	dependency.VisibilityMalformed:          "GitHub returned incomplete or contradictory repository metadata; retry, and report the response if it persists",
-	dependency.VisibilityUnreachable:        "GitHub could not be reached or failed to answer; check network access and retry",
+	dependency.VisibilityCredentialMissing:  "no GitHub credential was found\nset GH_TOKEN or GITHUB_TOKEN, run 'gh auth login', or configure Git HTTPS credentials for github.com, then retry",
+	dependency.VisibilityCredentialRejected: "GitHub rejected the discovered credential\nreplace the expired or revoked token (GH_TOKEN and GITHUB_TOKEN take precedence over gh and Git credentials), then retry",
+	dependency.VisibilityRateLimited:        "GitHub rate-limited the request\nwait for the limit to reset, then retry",
+	dependency.VisibilityInaccessible:       "GitHub did not show the repository to the discovered credential\nconfirm the repository exists and the credential has read access to it, then retry",
+	dependency.VisibilityMalformed:          "GitHub returned incomplete or contradictory repository metadata\nretry, and report the response if it persists",
+	dependency.VisibilityUnreachable:        "GitHub could not be reached or failed to answer\ncheck network access and retry",
 }
 
 // Migrate resolves mapped packages, plans their ACR-native realization, and
@@ -1008,13 +1009,13 @@ func (service *Service) resolveMapping(ctx context.Context, existing dependency.
 
 func compatibleProjectState(existing, desired dependency.State, mappings ...migrate.Mapping) error {
 	if len(existing.Project.Agents) != 0 && !reflect.DeepEqual(sortedStrings(existing.Project.Agents), sortedStrings(desired.Project.Agents)) {
-		return namedError(cli.CodeProjectStateConflict, "existing agents.yaml selects different agents; reconcile it before migration", nil)
+		return &Error{Code: cli.CodeProjectStateConflict, Message: "existing agents.yaml selects different agents; reconcile it before migration", TextMessage: "existing agents.yaml selects different agents\nreconcile it before migration"}
 	}
 	if err := declarationConflict(existing.Project.Dependencies, desired.Project.Dependencies, mappings); err != nil {
 		return err
 	}
 	if !locksRetained(existing.Lock.Dependencies, desired.Lock.Dependencies) {
-		return namedError(cli.CodeProjectStateConflict, "existing registry.lock disagrees with the Tessl mapping; reconcile it before migration", nil)
+		return &Error{Code: cli.CodeProjectStateConflict, Message: "existing registry.lock disagrees with the Tessl mapping; reconcile it before migration", TextMessage: "existing registry.lock disagrees with the Tessl mapping\nreconcile it before migration"}
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"path"
 	"sort"
@@ -72,7 +73,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			}
 			for i, arg := range hook.Args {
 				if !utf8.ValidString(arg) || strings.ContainsRune(arg, 0) {
-					return nil, fmt.Errorf("Claude Code hook %q from %s: args[%d] must be valid UTF-8 without NUL; edit args in agent-plugin.yaml", hook.ID, pkg.Source, i)
+					return nil, diagnostic.WithAdvice(fmt.Errorf("Claude Code hook %q from %s: args[%d] must be valid UTF-8 without NUL", hook.ID, pkg.Source, i), "edit args in agent-plugin.yaml")
 				}
 			}
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}

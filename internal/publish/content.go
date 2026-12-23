@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"path/filepath"
 	"sort"
@@ -48,15 +49,15 @@ func describeContent(value manifest.Manifest, files []File) (contentHash string,
 		mode := packagemode.Normalize(file.Mode)
 		output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, os.ErrExist) {
-			return "", nil, fmt.Errorf("materialize package file %q for hashing: %w; rename the conflicting source path and update its declarations before retrying", file.Path, err)
+			return "", nil, diagnostic.WithAdvice(fmt.Errorf("materialize package file %q for hashing: %w", file.Path, err), "rename the conflicting source path and update its declarations before retrying")
 		}
 		if err != nil {
-			return "", nil, fmt.Errorf("create package file %q for hashing: %w; verify temporary storage is writable and retry", file.Path, err)
+			return "", nil, diagnostic.WithAdvice(fmt.Errorf("create package file %q for hashing: %w", file.Path, err), "verify temporary storage is writable and retry")
 		}
 		_, writeErr := output.Write(file.Content)
 		modeErr := output.Chmod(mode)
 		if err := errors.Join(writeErr, modeErr, output.Close()); err != nil {
-			return "", nil, fmt.Errorf("materialize package file %q for hashing: %w; verify temporary storage is writable and retry", file.Path, err)
+			return "", nil, diagnostic.WithAdvice(fmt.Errorf("materialize package file %q for hashing: %w", file.Path, err), "verify temporary storage is writable and retry")
 		}
 		digest := sha256.Sum256(file.Content)
 		descriptions = append(descriptions, FileMetadata{

@@ -365,7 +365,7 @@ func includeScanError(operation string, failure scanFailure, from IncludeEdge) e
 			guidance = "restore the missing path or verify --project, then retry"
 		}
 	}
-	return fmt.Errorf("%s: %w; %s", location, diagnostic.FilesystemCause(failure.err), guidance)
+	return diagnostic.WithAdvice(fmt.Errorf("%s: %w", location, diagnostic.FilesystemCause(failure.err)), fmt.Sprint(guidance))
 }
 
 func tesslOwnedInstructionPath(filename string) bool {
@@ -712,7 +712,7 @@ func normalizeIncludePath(realRoot, source, token string, files map[string]proje
 				if filepath.IsAbs(token) {
 					spelling = filepath.Join(realRoot, filepath.FromSlash(stored))
 				}
-				return "", fmt.Errorf("include %q uses a case-only alias for %q; rename or move the target so its path relative to the importing file is a single printable UTF-8 token, then use its exact spelling", token, spelling)
+				return "", diagnostic.WithAdvice(fmt.Errorf("include %q uses a case-only alias for %q", token, spelling), "rename or move the target so its path relative to the importing file is a single printable UTF-8 token, then use its exact spelling")
 			}
 			return stored, nil
 		}

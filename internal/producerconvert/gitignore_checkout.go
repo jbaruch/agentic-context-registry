@@ -230,7 +230,7 @@ func (c ignoreCheckout) mode(root *os.Root, rules []ignoreRule, folded bool) (ag
 	mode := agentsIgnoreMode{folded: folded, nested: c.nested}
 	pruned := mode.parent(rules).ignored()
 	if pruned && c.nestedSource != "" {
-		return mode, Blocker{Path: c.nestedSource, Reason: nestedAgentsIgnoreReason}, nil
+		return mode, adviceBlocker(c.nestedSource, nestedAgentsIgnoreReason, nestedAgentsIgnoreAdvice), nil
 	}
 	if mode.nestedLockBlocker().ignored() {
 		return mode, Blocker{}, nil
@@ -351,7 +351,7 @@ func (c ignoreCheckout) lockSpellingBlocker(root *os.Root, rules []ignoreRule, m
 }
 
 func stagingAliasBlocker(name string) Blocker {
-	return Blocker{Path: name, Reason: "this path can prevent Git from staging .agents/registry.lock under its canonical name; reconcile the path spelling and rerun the dry-run"}
+	return adviceBlocker(name, "this path can prevent Git from staging .agents/registry.lock under its canonical name", "reconcile the path spelling and rerun the dry-run")
 }
 
 // An admitted directory with embedded Git metadata might itself be staged
@@ -497,7 +497,7 @@ func foldedLockAlias(root *os.Root, dirAdmitted bool) (Blocker, error) {
 			}
 			alias := path.Join(path.Dir(target), entry.Name())
 			if entry.IsDir() == (target == agentsDir) {
-				return Blocker{Path: alias, Reason: agentsCaseReason}, nil
+				return adviceBlocker(alias, agentsCaseReason, agentsCaseAdvice), nil
 			}
 			if target == agentsLockFile && dirAdmitted {
 				// The rendered tail preserves directory ignore decisions, but
@@ -552,7 +552,7 @@ func readLowerIgnore(root *os.Root, name string) ([]ignoreRule, error) {
 }
 
 func ignoreFileLimit(name string) error {
-	return fmt.Errorf("cannot evaluate Git exclude source %s; reduce it below Git's 100 MiB pattern limit", name)
+	return diagnostic.WithAdvice(fmt.Errorf("cannot evaluate Git exclude source %s", name), "reduce it below Git's 100 MiB pattern limit")
 }
 
 // The caller selects the path and its expected file. Configured excludes may
