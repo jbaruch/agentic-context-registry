@@ -15,6 +15,18 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestAdviceIssueSplitsOnlyTheTextForm(t *testing.T) {
+	t.Parallel()
+
+	issue := adviceIssue(CodeInvalidArtifactType, "artifacts.skills[0].path", `"a\nb" contains a symbolic link`, "package artifacts must be regular files or directories")
+	if want := `"a\nb" contains a symbolic link; package artifacts must be regular files or directories`; issue.Message != want {
+		t.Fatalf("Message = %q, want %q", issue.Message, want)
+	}
+	if got, want := issue.TextMessage(), `invalid_artifact_type at artifacts.skills[0].path: "a\nb" contains a symbolic link`+"\npackage artifacts must be regular files or directories"; got != want {
+		t.Fatalf("TextMessage() = %q, want %q", got, want)
+	}
+}
+
 func TestConsumerValidationTextBoundsFirstIssue(t *testing.T) {
 	t.Parallel()
 

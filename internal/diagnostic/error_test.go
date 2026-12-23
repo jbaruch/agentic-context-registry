@@ -68,6 +68,17 @@ func TestPathCauseDropsOnlyTheRepeatedPath(t *testing.T) {
 	}
 }
 
+func TestAdviceBeforeWrappedDetail(t *testing.T) {
+	detail := errors.New("bad\ndetail")
+	err := fmt.Errorf("%w: %w", WithAdvice(errors.New("cannot verify"), "keep it intact"), detail)
+	if got, want := err.Error(), "cannot verify; keep it intact: bad\ndetail"; got != want || !errors.Is(err, detail) {
+		t.Fatalf("Error() = %q, want %q with original detail", got, want)
+	}
+	if got, want := AdviceText(err), "cannot verify\nkeep it intact: bad\\u000adetail"; got != want {
+		t.Fatalf("AdviceText() = %q, want %q", got, want)
+	}
+}
+
 func TestNestedAdvice(t *testing.T) {
 	cause := errors.New("bad\nvalue")
 	err := WithAdvice(fmt.Errorf("resolve: %w", errors.Join(WithAdvice(cause, "retry"), errors.New("cleanup\nfailed"))), "restore access")
