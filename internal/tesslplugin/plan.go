@@ -47,6 +47,12 @@ func MapRoot(root *os.Root, opts Options, targetRepository, targetVersion string
 	if err := validateConverted(root, value); err != nil {
 		return manifest.Manifest{}, report, err
 	}
+	if value.Exclude, err = translateIgnored(root, value, report.Ignored); err != nil {
+		return manifest.Manifest{}, report, err
+	}
+	if value.Exclude != nil {
+		value.SchemaVersion = manifest.SchemaVersionExclude
+	}
 	files, err := manifest.PlannedPackageFilesFS(root.FS(), value)
 	if err != nil {
 		return value, report, wrapValidation(err)

@@ -63,7 +63,8 @@ See [selected dependencies](dependencies.md#selecting-a-github-plugin).
    lifecycle hooks. Record licenses/notices and any external runtime dependencies.
    Do not select generated native copies as the source of truth.
 2. **Map content to artifacts.** Give each artifact a stable unique ID, its actual
-   package-relative path, and the metadata below. A skill is its complete directory;
+   package-relative path, and the metadata below. A skill is its complete
+   directory, less any `exclude` matches;
    a rule, standalone script, or hook is one file. Leave application code and
    valid custom folder names in place.
 3. **Describe the package.** For an audit, report a missing or invalid manifest
@@ -154,7 +155,7 @@ itself has the intended `SKILL.md`.
 
 - Require one regular `agent-plugin.yaml` at the selected root, with one YAML
   document and only fields allowed by its schema version.
-- Require integer `schemaVersion: 1`, `2` or `3`, lowercase `name: owner/repository`, a valid
+- Require integer `schemaVersion: 1`, `2`, `3` or `4`, lowercase `name: owner/repository`, a valid
   semantic `version` such as `1.0.0` (no leading `v`), `source.repository`, and
   `artifacts` containing at least one rule, skill, script, or hook.
 - Require `source.repository` to equal `https://github.com/` plus `name` exactly;
@@ -167,7 +168,9 @@ itself has the intended `SKILL.md`.
   agent-native configuration to the manifest. Document those needs in content.
 - Use v1 for packages that do not need an OS allowlist. Use v2 to declare
   `os` as shown in the complete example. Use v3 to restrict a `pre-tool-use`
-  hook to shell calls with `tool: shell`. Hooks execute directly in every
+  hook to shell calls with `tool: shell`. Use v4 to keep tests or caches
+  inside a skill out of the package with top-level `exclude`; see
+  [Excluded files](package-manifest.md#excluded-files). Hooks execute directly in every
   version and do not accept a `runtime` field. See
   [OS compatibility](package-manifest.md#os-compatibility) for accepted values
   and publication requirements.

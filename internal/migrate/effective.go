@@ -94,7 +94,7 @@ func FromPackage(packageName string, pkg adapter.Package) (EffectiveSet, error) 
 		})
 	}
 	for _, skill := range pkg.Manifest.Artifacts.Skills {
-		digest, err := effectiveSkillDigest(pkg.Root, skill.Path)
+		digest, err := effectiveSkillDigest(pkg, skill.Path)
 		if err != nil {
 			return nil, fmt.Errorf("normalize skill %q: %w", skill.Path, err)
 		}
@@ -181,36 +181,19 @@ func CompareEffective(tessl, acr EffectiveSet) []EffectiveDiff {
 	return diffs
 }
 
-func effectiveSkillDigest(root fs.FS, skillRoot string) (string, error) {
-	var records []string
-	err := fs.WalkDir(root, skillRoot, func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("skill contains non-regular path %q", name)
-		}
-		content, err := fs.ReadFile(root, name)
-		if err != nil {
-			return err
-		}
-		executable := 0
-		if info.Mode().Perm()&0o111 != 0 {
-			executable = 1
-		}
-		relative := strings.TrimPrefix(name, strings.TrimSuffix(skillRoot, "/")+"/")
-		records = append(records, fmt.Sprintf("%s\x00%d\x00%s\n", relative, executable, contentDigest(content)))
-		return nil
-	})
+func effectiveSkillDigest(pkg adapter.Package, skillRoot string) (string, error) {
+	files, err := adapter.ReadPackageTree(pkg, skillRoot)
 	if err != nil {
 		return "", err
+	}
+	records := make([]string, 0, len(files))
+	for _, file := range files {
+		executable := 0
+		if file.Mode.Perm()&0o111 != 0 {
+			executable = 1
+		}
+		relative := strings.TrimPrefix(file.Path, strings.TrimSuffix(skillRoot, "/")+"/")
+		records = append(records, fmt.Sprintf("%s\x00%d\x00%s\n", relative, executable, contentDigest(file.Content)))
 	}
 	sort.Strings(records)
 	return contentDigest([]byte(strings.Join(records, ""))), nil

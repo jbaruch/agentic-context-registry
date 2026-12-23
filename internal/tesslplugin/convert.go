@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/gitpattern"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
@@ -457,7 +458,8 @@ func readIgnoreLines(root *os.Root, relative string) ([]string, error) {
 	}
 	var lines []string
 	for _, raw := range bytes.Split(data, []byte("\n")) {
-		line := strings.TrimSpace(string(raw))
+		// Git keeps leading spaces in a pattern, so only its own trailing trim applies.
+		line := gitpattern.TrimTrailingSpaces(strings.TrimSuffix(string(raw), "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

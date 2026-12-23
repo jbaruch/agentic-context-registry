@@ -124,7 +124,7 @@ func TestLoadRejectsSemanticFailures(t *testing.T) {
 	}{
 		{
 			name:         "unsupported schema version",
-			manifestYAML: strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 4", 1),
+			manifestYAML: strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 5", 1),
 			code:         CodeUnsupportedSchema,
 		},
 		{
@@ -194,7 +194,7 @@ artifacts:
 func TestLoadReportsNewerSchemaBeforeUnknownFields(t *testing.T) {
 	t.Parallel()
 
-	manifestYAML := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 4\nfutureField: true", 1)
+	manifestYAML := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 5\nfutureField: true", 1)
 	root := writeTestPackage(t, manifestYAML)
 	_, err := Load(root)
 	if err == nil {

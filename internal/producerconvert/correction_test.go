@@ -231,20 +231,25 @@ func TestCorrectionIgnoreInventoryAndProvenanceAreDisclosed(t *testing.T) {
 	root, opts := fixture(t)
 	plugin := read(t, root, "plugins/orbit/.tessl-plugin/plugin.json")
 	put(t, root, "plugins/orbit/.tessl-plugin/plugin.json", strings.Replace(plugin, `"version":`, `"repository":"https://github.com/upstream/orbit","version":`, 1), 0o644)
-	put(t, root, "plugins/orbit/.tesslignore", "skills/check/data.txt\nskills/check/*.sh\n", 0o644)
+	put(t, root, "plugins/orbit/skills/check/notes.md", "producer notes\n", 0o644)
+	put(t, root, "plugins/orbit/.tesslignore", "skills/check/notes.md\nskills/inspect/SKILL.md\n", 0o644)
 	opts.DryRun = true
 	report, err := Convert(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	notes := strings.Join(report.Notes, "\n")
-	if !strings.Contains(notes, "matches in publishedFiles: [skills/check/data.txt]") || !strings.Contains(notes, "matches in publishedFiles: [skills/check/check.sh]") {
-		t.Fatalf("inventory widening undisclosed: %s", notes)
+	if !strings.Contains(notes, `entry "skills/check/notes.md" is now an exclude pattern`) || !strings.Contains(notes, "matches in publishedFiles: [skills/inspect/SKILL.md]") {
+		t.Fatalf("ignore retirement undisclosed: %s", notes)
 	}
 	for _, change := range report.Changes {
 		if change.Path == "agent-plugin.yaml" {
 			if !strings.Contains(change.After, `# Original name: "upstream/orbit"`) || !strings.Contains(change.After, `# Original repository: "https://github.com/upstream/orbit"`) {
 				t.Fatalf("lost provenance: %s", change.After)
+			}
+			// The root manifest anchors the entry at the moved package path.
+			if !strings.Contains(change.After, "exclude:\n    - plugins/orbit/skills/check/notes.md\n") {
+				t.Fatalf("exclude not carried at the package path: %s", change.After)
 			}
 			return
 		}

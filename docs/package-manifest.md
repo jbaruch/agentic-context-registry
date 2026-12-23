@@ -14,7 +14,7 @@ For `plugin.json` packages, ACR warns about unknown fields and skips invalid ski
 
 ## Identity and Versioning
 
-`schemaVersion` is the integer version of this contract. ACR reads versions 1, 2 and 3 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist or a hook tool restriction. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. Consumers reject versions newer than they understand.
+`schemaVersion` is the integer version of this contract. ACR reads versions 1 to 4 and rejects unknown fields in each version. Use v1 if the package does not need an OS allowlist, a hook tool restriction or excluded files. V2 adds `os`. V3 keeps every v2 rule and adds a hook's `tool`. V4 keeps every v3 rule and adds `exclude`. Consumers reject versions newer than they understand.
 
 `name` is the stable lowercase `owner/package` identity. `version` is the package's semantic version. Publishing must verify that `version` matches the Git tag; the publishing workflow is outside this contract.
 
@@ -24,12 +24,12 @@ For `plugin.json` packages, ACR warns about unknown fields and skips invalid ski
 
 Artifact IDs use lowercase kebab case and are unique across the whole package. IDs remain stable when an adapter changes a destination filename.
 
-In v2 and v3, a written artifact list must be a sequence of mappings, not `null`. Artifact IDs, paths, rule activation modes and patterns, hook events, hook arguments and hook tools must be strings. Quote strings that YAML would otherwise read as numbers or booleans.
+From v2, a written artifact list must be a sequence of mappings, not `null`. Artifact IDs, paths, rule activation modes and patterns, hook events, hook arguments and hook tools must be strings. Quote strings that YAML would otherwise read as numbers or booleans.
 
 | Class | Source shape | Additional metadata |
 | --- | --- | --- |
 | `rules` | One regular file | Required activation policy |
-| `skills` | Directory containing `SKILL.md` | The complete directory is one artifact |
+| `skills` | Directory containing `SKILL.md` | The directory, less [excluded files](#excluded-files), is one artifact |
 | `scripts` | One regular file | None |
 | `hooks` | One regular file | Canonical event, optional arguments and optional tool restriction |
 
@@ -39,6 +39,22 @@ Rule activation has two modes:
 
 - `always` loads the rule without path filtering and has no `paths` entries.
 - `paths` requires one or more unique glob patterns relative to the consuming project. Artifact storage paths do not prefix these activation patterns.
+
+## Excluded Files
+
+V4 accepts an optional top-level `exclude` list that keeps files inside declared skills out of the package, such as tests and caches a producer keeps beside a skill's scripts:
+
+```yaml
+exclude:
+  - "skills/**/tests/"
+  - "*.test.mjs"
+  - "__pycache__/"
+  - "*.pyc"
+```
+
+Each entry is a `.gitignore` pattern evaluated from the package root. A pattern with a slash at the start or in the middle is anchored to the package root; otherwise it matches a file or directory name at any depth. A trailing `/` matches directories only, `*` and `?` do not cross `/`, and `**/` matches any number of directories. Matching is case-sensitive. A pattern that matches a directory excludes everything below it. Each entry is one pattern: no comments (`#` is literal), no negation (`!`), and no leading or trailing spaces. If present, the list must be non-empty.
+
+Exclusion applies only to files inside declared skills. Validation, publication, the `contentHash` and every adapter's realized skill tree use the files that remain. An entry that matches `agent-plugin.yaml`, a declared rule, script or hook, or a skill's `SKILL.md` is refused with `invalid_exclude`, because the package would ship without it. Git selection still applies first, so an ignored or untracked file needs no entry. Excluded files are left out of the package but are still checked, so they must be regular files rather than symbolic links or special files.
 
 ## OS Compatibility
 
@@ -142,6 +158,7 @@ Validation failures carry stable codes:
 | `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
 | `invalid_hook_tool` | A hook `tool` appears before v3, is not `shell`, or is set on an event other than `pre-tool-use` |
 | `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
+| `invalid_exclude` | `exclude` appears before v4, is empty, holds a non-string, empty, negated or space-padded pattern, or matches the manifest or a declared rule, script, hook or `SKILL.md` |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.
 
@@ -151,7 +168,7 @@ A package archive contains only:
 
 1. `agent-plugin.yaml`.
 2. Every declared rule, script, and hook file.
-3. Every regular file recursively contained by a declared skill directory.
+3. Every regular file recursively contained by a declared skill directory, except files that `exclude` matches.
 4. Every regular file directly in the package root with one of these exact, case-sensitive names: `LICENSE`, `LICENSE.md`, `LICENSE.txt`, `LICENCE`, `LICENCE.md`, `LICENCE.txt`, `COPYING`, `COPYING.md`, `COPYING.txt`, `UNLICENSE`, `UNLICENSE.md`, `UNLICENSE.txt`. Original names and bytes are preserved. Matching directories are skipped without traversal; selected symbolic links, gitlinks, and special files are rejected. Other spellings and suffixes are not implicitly included; rename them to a supported literal or carry them through declared content such as a skill support file.
 
 Inside a Git work tree, `acr validate` selects each declaration directly with `git --no-replace-objects --literal-pathspecs ls-files -z --cached --others --exclude-standard`. Skill descendants come from Git's index plus untracked files that no ignore rule excludes. Ignored descendants, such as `__pycache__/*.pyc`, never reach local file inspection. Git supplies the exact path spelling; ACR does not replace Git names with filesystem spellings or rewrite Unicode or case. Every selected local file and its ancestors must be regular files or directories, with no symbolic links. A tracked file deleted locally is still selected and reported as `path_not_found`.
@@ -172,7 +189,7 @@ These distribution checks apply to validation and publication. Local dependency 
 
 Other undeclared files outside skill directories are not published. Exact duplicate references, including overlapping skills or a root license also declared as an artifact, are included once. Distribution paths are sorted lexicographically.
 
-The distribution inventory is larger than the v1 `contentHash` closure. That digest continues to cover only `agent-plugin.yaml` and declared artifacts, so existing locks remain valid even when their source tree already contains an undeclared root license. An explicitly declared license remains hashed. Implicit notices appear in archive checksums and the metadata's full file inventory, but consumers verify commit and `contentHash`, not supplementary files against that inventory. Root notices receive no artifact identity, activation policy, native output, or realization-ledger entry. This archive behavior does not install notices into native agent layouts; licenses within declared skills continue to render as support files.
+The distribution inventory is larger than the v1 `contentHash` closure. That digest continues to cover only `agent-plugin.yaml` and declared artifacts, less excluded skill files, so existing locks remain valid even when their source tree already contains an undeclared root license. An explicitly declared license remains hashed. Implicit notices appear in archive checksums and the metadata's full file inventory, but consumers verify commit and `contentHash`, not supplementary files against that inventory. Root notices receive no artifact identity, activation policy, native output, or realization-ledger entry. This archive behavior does not install notices into native agent layouts; licenses within declared skills continue to render as support files.
 
 The publishing archive normalizes host-dependent metadata:
 
@@ -191,6 +208,6 @@ Content and modes come from the tagged Git tree rather than the working tree. Ch
 
 Schema versions fail closed. A consumer does not guess how to interpret a newer version or ignore fields it does not understand. Any contract change that adds, removes, or changes a field increments `schemaVersion`; older schemas remain available so consumers can report an actionable upgrade path.
 
-An existing v1 manifest does not need migration. To add an OS allowlist, set `schemaVersion: 2` and add top-level `os`. Leave existing hooks unchanged. Upgrade v1-only consumers before distributing the v2 manifest. To restrict a `pre-tool-use` hook to shell calls, set `schemaVersion: 3` and add `tool: shell` to the hook. Consumers that only understand v1 or v2 reject v3, so upgrade them before distributing it.
+An existing v1 manifest does not need migration. To add an OS allowlist, set `schemaVersion: 2` and add top-level `os`. Leave existing hooks unchanged. Upgrade v1-only consumers before distributing the v2 manifest. To restrict a `pre-tool-use` hook to shell calls, set `schemaVersion: 3` and add `tool: shell` to the hook. Consumers that only understand v1 or v2 reject v3, so upgrade them before distributing it. To keep files inside declared skills out of the package, set `schemaVersion: 4` and add top-level `exclude`. Consumers that only understand v1 to v3 reject v4.
 
 Package semantic versions and schema versions are independent. A package can publish many semantic versions using schema version 1.

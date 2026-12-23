@@ -41,6 +41,32 @@ func TestWrapperDifferenceIsNotEffectiveDiff(t *testing.T) {
 	}
 }
 
+// A Tessl tree never held the files an ACR package excludes, so excluded
+// files in the GitHub source tree must not change the skill's identity.
+func TestExcludedSkillFilesAreNotEffectiveDiff(t *testing.T) {
+	skill := manifest.Artifacts{Skills: []manifest.SkillArtifact{{ID: "review", Path: "skills/review"}}}
+	tessl, err := FromPackage("example/pkg", adapter.Package{
+		Root:     fstest.MapFS{"skills/review/SKILL.md": {Data: []byte("# Review\n")}},
+		Manifest: manifest.Manifest{SchemaVersion: manifest.SchemaVersionV1, Artifacts: skill},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acr, err := FromPackage("example/pkg", adapter.Package{
+		Root: fstest.MapFS{
+			"skills/review/SKILL.md":             {Data: []byte("# Review\n")},
+			"skills/review/tests/test_review.py": {Data: []byte("def test(): pass\n")},
+		},
+		Manifest: manifest.Manifest{SchemaVersion: manifest.SchemaVersionExclude, Exclude: []string{"tests/"}, Artifacts: skill},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diffs := CompareEffective(tessl, acr); len(diffs) != 0 {
+		t.Fatalf("excluded files changed effective identity: %#v", diffs)
+	}
+}
+
 func TestCompareEffectiveExhaustiveReasons(t *testing.T) {
 	key := func(id string) EffectiveKey { return EffectiveKey{Package: "example/pkg", Kind: kindRule, ID: id} }
 	tessl := EffectiveSet{

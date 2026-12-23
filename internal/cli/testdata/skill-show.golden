@@ -63,7 +63,7 @@ Run `acr migrate tessl` for a project or `acr migrate tessl-plugin [PATH]` for a
 
 ## Step 8 — Validate a Plugin
 
-Define artifacts in `agent-plugin.yaml`. To restrict a `pre-tool-use` hook to shell commands across adapters, use `schemaVersion: 3` and set `tool: shell` on the hook. Run `acr validate [PATH]`.
+Define artifacts in `agent-plugin.yaml`. To restrict a `pre-tool-use` hook to shell commands across adapters, use `schemaVersion: 3` and set `tool: shell` on the hook. To keep tests or caches inside a skill out of the package, use `schemaVersion: 4` and a top-level `exclude` list. Run `acr validate [PATH]`.
 
 ## Step 9 — Lint a Skill
 
