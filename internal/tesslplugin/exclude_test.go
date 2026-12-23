@@ -37,30 +37,34 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 	for _, test := range []struct {
 		name, ignore string
 		exclude      []string
-		refused      bool
+		refusal      string
 	}{
-		{"skill entries only", "**/tests/\n*.test.mjs\nREADME.md\n!README.md\n", []string{"**/tests/", "*.test.mjs"}, false},
-		{"negation reaches a skill file", "*.test.mjs\n!keep.test.mjs\n", nil, true},
-		{"negation re-includes SKILL.md", "*.md\n!SKILL.md\n", nil, true},
+		{"skill entries only", "**/tests/\n*.test.mjs\nREADME.md\n!README.md\n", []string{"**/tests/", "*.test.mjs"}, ""},
+		{"negation before its pattern", "!keep.test.mjs\n*.test.mjs\n", []string{"*.test.mjs"}, ""},
+		{"negation cancels its entry", "tests/\n!tests/\n", nil, ""},
+		{"negation below an ignored directory", "tests/\n!tests/test_review.py\n", []string{"tests/"}, ""},
+		{"wildcard with re-included parents", "*\n!skills/\n!skills/review-change/\n!skills/review-change/**\n", nil, ""},
+		{"negation re-includes part of an entry", "*.test.mjs\n!keep.test.mjs\n", nil, `"*.test.mjs"`},
+		{"carried entry matches a declared rule", "*.md\n!SKILL.md\n", nil, `"*.md" leaves out skill files but also matches declared file`},
+		{"carried entry matches a kept SKILL.md", "skills/**/*.md\n!SKILL.md\n", nil, `"skills/**/*.md" leaves out skill files but also matches declared file skills/review-change/SKILL.md`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			root := hostileAlphaTree(t)
-			for _, name := range []string{"tests/test_review.py", "scripts/review.test.mjs", "scripts/keep.test.mjs"} {
+			for _, name := range []string{"tests/test_review.py", "scripts/review.test.mjs", "scripts/keep.test.mjs", "notes.md"} {
 				writeFile(t, root, filepath.Join("skills/review-change", name), []byte("content\n"), 0o644)
 			}
 			writeFile(t, root, "README.md", []byte("# Alpha\n"), 0o644)
 			writeFile(t, root, ".tesslignore", []byte(test.ignore), 0o644)
 
 			report, err := Convert(Options{PackageRoot: root})
-			if test.refused {
+			if test.refusal != "" {
 				var refusal *Error
 				if !errors.As(err, &refusal) || refusal.Code != CodeUnmappedField || refusal.Field != ".tesslignore" {
 					t.Fatalf("convert = %v, want %s at .tesslignore", err, CodeUnmappedField)
 				}
-				lines := strings.Split(strings.TrimSpace(test.ignore), "\n")
-				if negation := lines[len(lines)-1]; !strings.Contains(refusal.Error(), negation) {
-					t.Errorf("refusal %q does not name %q", refusal.Error(), negation)
+				if !strings.Contains(refusal.Error(), test.refusal) {
+					t.Errorf("refusal %q does not contain %s", refusal.Error(), test.refusal)
 				}
 				if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)

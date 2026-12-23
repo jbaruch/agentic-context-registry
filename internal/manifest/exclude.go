@@ -54,6 +54,25 @@ func validateExcludeShape(root *yaml.Node, version int) error {
 	return nil
 }
 
+// DeclaredFiles lists the package files the manifest names directly: itself,
+// each rule, script and hook, and each skill's SKILL.md.
+func (value Manifest) DeclaredFiles() []string {
+	declared := []string{Filename}
+	for _, rule := range value.Artifacts.Rules {
+		declared = append(declared, rule.Path)
+	}
+	for _, skill := range value.Artifacts.Skills {
+		declared = append(declared, path.Join(skill.Path, "SKILL.md"))
+	}
+	for _, script := range value.Artifacts.Scripts {
+		declared = append(declared, script.Path)
+	}
+	for _, hook := range value.Artifacts.Hooks {
+		declared = append(declared, hook.Path)
+	}
+	return declared
+}
+
 // validateExclude refuses patterns that would remove a file the manifest
 // declares, since the package would then ship without it.
 func validateExclude(value Manifest, problems *ValidationErrors) {
@@ -68,19 +87,7 @@ func validateExclude(value Manifest, problems *ValidationErrors) {
 		problems.Issues = append(problems.Issues, validationErrorf(CodeInvalidExclude, "exclude", "exclude is empty\nlist at least one pattern or remove exclude"))
 		return
 	}
-	declared := []string{Filename}
-	for _, rule := range value.Artifacts.Rules {
-		declared = append(declared, rule.Path)
-	}
-	for _, skill := range value.Artifacts.Skills {
-		declared = append(declared, path.Join(skill.Path, "SKILL.md"))
-	}
-	for _, script := range value.Artifacts.Scripts {
-		declared = append(declared, script.Path)
-	}
-	for _, hook := range value.Artifacts.Hooks {
-		declared = append(declared, hook.Path)
-	}
+	declared := value.DeclaredFiles()
 	for index, pattern := range value.Exclude {
 		field := fmt.Sprintf("exclude[%d]", index)
 		trimmed := strings.Trim(pattern, "/")
