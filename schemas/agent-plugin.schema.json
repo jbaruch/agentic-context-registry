@@ -36,7 +36,8 @@
       "minItems": 1,
       "items": {
         "type": "string",
-        "pattern": "^([^!/]|/+[^/])"
+        "pattern": "^([^!/ ]|/+[^/])",
+        "not": { "pattern": " $" }
       }
     },
     "artifacts": {

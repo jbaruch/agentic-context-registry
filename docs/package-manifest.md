@@ -52,7 +52,7 @@ exclude:
   - "*.pyc"
 ```
 
-Each entry is a `.gitignore` pattern evaluated from the package root. A pattern with a slash at the start or in the middle is anchored to the package root; otherwise it matches a file or directory name at any depth. A trailing `/` matches directories only, `*` and `?` do not cross `/`, and `**/` matches any number of directories. Matching is case-sensitive. A pattern that matches a directory excludes everything below it. Negation (`!`) is not supported. If present, the list must be non-empty.
+Each entry is a `.gitignore` pattern evaluated from the package root. A pattern with a slash at the start or in the middle is anchored to the package root; otherwise it matches a file or directory name at any depth. A trailing `/` matches directories only, `*` and `?` do not cross `/`, and `**/` matches any number of directories. Matching is case-sensitive. A pattern that matches a directory excludes everything below it. Each entry is one pattern: no comments (`#` is literal), no negation (`!`), and no leading or trailing spaces. If present, the list must be non-empty.
 
 Exclusion applies only to files inside declared skills. Validation, publication, the `contentHash` and every adapter's realized skill tree use the files that remain. An entry that matches `agent-plugin.yaml`, a declared rule, script or hook, or a skill's `SKILL.md` is refused with `invalid_exclude`, because the package would ship without it. Git selection still applies first, so an ignored or untracked file needs no entry. Excluded files are left out of the package but are still checked, so they must be regular files rather than symbolic links or special files.
 
@@ -158,7 +158,7 @@ Validation failures carry stable codes:
 | `unsupported_hook_event` | A hook event is outside the canonical vocabulary |
 | `invalid_hook_tool` | A hook `tool` appears before v3, is not `shell`, or is set on an event other than `pre-tool-use` |
 | `invalid_os` | The OS allowlist is invalid or not permitted by the schema version |
-| `invalid_exclude` | `exclude` appears before v4, is empty, holds a non-string or negated pattern, or matches the manifest or a declared rule, script, hook or `SKILL.md` |
+| `invalid_exclude` | `exclude` appears before v4, is empty, holds a non-string, empty, negated or space-padded pattern, or matches the manifest or a declared rule, script, hook or `SKILL.md` |
 
 Declaration validation reports semantic and filesystem failures in manifest order. ACR checks authored paths for aliases even when one spelling cannot be opened locally. Alias checks sort and exact-deduplicate leaves before checking each leaf and its ancestors, so reordered inventories produce the same diagnostics.
 

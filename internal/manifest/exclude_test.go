@@ -24,6 +24,9 @@ func TestExcludeSchemaAgreement(t *testing.T) {
 		{"v4 with negated pattern", v4 + "exclude: [\"!keep.py\"]\n", false},
 		{"v4 with root-only pattern", v4 + "exclude: [\"/\"]\n", false},
 		{"v4 with anchored pattern", v4 + "exclude: [\"/skills/a/\"]\n", true},
+		{"v4 with leading space", v4 + "exclude: [\" *.pyc\"]\n", false},
+		{"v4 with trailing space", v4 + "exclude: [\"*.pyc \"]\n", false},
+		{"v4 with inner space", v4 + "exclude: [\"my file.txt\"]\n", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertDocumentValidity(t, schema, test.document, test.name, test.valid)
@@ -105,6 +108,27 @@ func TestExcludeRefusesDeclaredFiles(t *testing.T) {
 			if issue.Code != CodeInvalidExclude || issue.Field != "exclude[0]" || !split ||
 				!strings.Contains(cause, test.declared) || !strings.Contains(fix, "narrow the pattern") {
 				t.Fatalf("issue = %+v (text %q), want cause naming %s and a fix line", issue, issue.text, test.declared)
+			}
+		})
+	}
+}
+
+func TestExcludeRefusesSurroundingSpaces(t *testing.T) {
+	t.Parallel()
+	v4 := strings.Replace(validManifest, "schemaVersion: 1", "schemaVersion: 4", 1)
+	for _, pattern := range []string{"*.pyc ", " *.pyc", "/ "} {
+		t.Run(pattern, func(t *testing.T) {
+			root := writeTestPackage(t, v4+"exclude: [\""+pattern+"\"]\n")
+			_, err := Load(root)
+			var problems *ValidationErrors
+			if !errors.As(err, &problems) || len(problems.Issues) != 1 {
+				t.Fatalf("Load() = %v, want one %s refusal", err, CodeInvalidExclude)
+			}
+			issue := problems.Issues[0]
+			cause, fix, split := strings.Cut(issue.text, "\n")
+			if issue.Code != CodeInvalidExclude || issue.Field != "exclude[0]" || !split ||
+				!strings.Contains(cause, "leading or trailing spaces") || !strings.Contains(fix, "remove the spaces") {
+				t.Fatalf("issue = %+v (text %q), want a spaces cause and a fix line", issue, issue.text)
 			}
 		})
 	}

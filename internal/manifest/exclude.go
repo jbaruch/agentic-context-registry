@@ -88,6 +88,10 @@ func validateExclude(value Manifest, problems *ValidationErrors) {
 			problems.Issues = append(problems.Issues, validationErrorf(CodeInvalidExclude, field, "pattern %s is not a supported exclude pattern\nuse a non-empty .gitignore pattern without a leading !", cli.DiagnosticToken(pattern)))
 			continue
 		}
+		if strings.Trim(pattern, " ") != pattern {
+			problems.Issues = append(problems.Issues, validationErrorf(CodeInvalidExclude, field, "pattern %s has leading or trailing spaces\nremove the spaces around the pattern", cli.DiagnosticToken(pattern)))
+			continue
+		}
 		for _, name := range declared {
 			if excludeMatches(pattern, name) {
 				problems.Issues = append(problems.Issues, validationErrorf(CodeInvalidExclude, field, "pattern %s excludes declared file %s\nnarrow the pattern so it matches only files inside declared skills", cli.DiagnosticToken(pattern), cli.DiagnosticToken(name)))

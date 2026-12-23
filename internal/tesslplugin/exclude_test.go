@@ -11,6 +11,24 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+// Git keeps an entry's leading spaces, but exclude refuses them, so such an
+// entry stops conversion instead of carrying a pattern that matches by accident.
+func TestIgnoreEntryWithLeadingSpaceIsRefused(t *testing.T) {
+	t.Parallel()
+	root := hostileAlphaTree(t)
+	writeFile(t, root, "skills/review-change/ private.txt", []byte("content\n"), 0o644)
+	writeFile(t, root, ".tesslignore", []byte(" private.txt\n"), 0o644)
+
+	_, err := Convert(Options{PackageRoot: root})
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Code != string(manifest.CodeInvalidExclude) || refusal.Field != "exclude[0]" {
+		t.Fatalf("convert = %v, want %s at exclude[0]", err, manifest.CodeInvalidExclude)
+	}
+	if _, err := os.Stat(filepath.Join(root, manifest.Filename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused conversion wrote %s: %v", manifest.Filename, err)
+	}
+}
+
 // Tessl left .tesslignore matches out of the package, so conversion carries
 // the entries that reach a declared skill into exclude.
 func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
@@ -22,14 +40,13 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 		refused      bool
 	}{
 		{"skill entries only", "**/tests/\n*.test.mjs\nREADME.md\n!README.md\n", []string{"**/tests/", "*.test.mjs"}, false},
-		{"leading space is part of the pattern", " private.txt\n", []string{" private.txt"}, false},
 		{"negation reaches a skill file", "*.test.mjs\n!keep.test.mjs\n", nil, true},
 		{"negation re-includes SKILL.md", "*.md\n!SKILL.md\n", nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			root := hostileAlphaTree(t)
-			for _, name := range []string{"tests/test_review.py", "scripts/review.test.mjs", "scripts/keep.test.mjs", " private.txt"} {
+			for _, name := range []string{"tests/test_review.py", "scripts/review.test.mjs", "scripts/keep.test.mjs"} {
 				writeFile(t, root, filepath.Join("skills/review-change", name), []byte("content\n"), 0o644)
 			}
 			writeFile(t, root, "README.md", []byte("# Alpha\n"), 0o644)
