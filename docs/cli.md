@@ -569,7 +569,7 @@ Error envelope:
 {"ok":false,"command":"install","error":{"code":"operation_failed","message":"..."}}
 ```
 
-The runner prints its default recovery guidance on a separate line. Its link for reporting persistent failures also appears on a separate line. Diagnostics from dependency resolution, manifest validation, realization, adapters, setup, migration, producer conversion, and publishing print each cause and remedy on its own line. The `--json` message keeps the same text on one line, joined with `; `.
+The runner prints its default recovery guidance on a separate line. Its link for reporting persistent failures also appears on a separate line. Diagnostics from dependency resolution, manifest validation, realization, adapters, setup, migration, producer conversion, and publishing print each separately supplied remedy on its own line; producer-conversion blocker reasons may still carry an inline remedy before the blocker's remedy line. The `--json` message keeps the same text on one line, joined with `; `.
 
 Producer conversion refusals include `field` on the error object when the named code points at a Tessl field. Errors may also carry a `remedy` field; for example, finalization of an untracked manifest returns `"remedy":"git add tessl.json && git commit"`.
 

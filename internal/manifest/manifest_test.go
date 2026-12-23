@@ -229,6 +229,28 @@ func TestLoadRejectsSymlinkedArtifact(t *testing.T) {
 	}
 }
 
+func TestLoadSplitsSkillTreeRemedyOnlyInText(t *testing.T) {
+	t.Parallel()
+
+	root := writeTestPackage(t, validManifest+"  skills:\n    - id: review\n      path: \"8\"\n")
+	if err := os.Symlink("SKILL.md", filepath.Join(root, "8", "link")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	_, err := Load(root)
+	var validationErrors *ValidationErrors
+	if !errors.As(err, &validationErrors) || !validationErrors.Has(CodeInvalidSkillTree) {
+		t.Fatalf("Load() error = %v, want %q", err, CodeInvalidSkillTree)
+	}
+	cause := `invalid_skill_tree at artifacts.skills[0].path: skill "8" contains symbolic link "8/link"`
+	if got, want := err.Error(), "manifest validation failed: "+cause+"; replace it with a regular file or directory"; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if got, want := validationErrors.TextMessage(), "manifest validation failed: "+cause+"\nreplace it with a regular file or directory"; got != want {
+		t.Fatalf("TextMessage() = %q, want %q", got, want)
+	}
+}
+
 func TestLoadRejectsSymlinkedManifestBeforeReadingTarget(t *testing.T) {
 	t.Parallel()
 

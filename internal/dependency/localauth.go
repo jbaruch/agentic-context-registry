@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
 
@@ -148,7 +149,7 @@ func LocalNotice(project string, declaration Declaration) (message, text string)
 	}
 	message = fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, declaration.Path, status)
 	const advice = "do not commit this local row."
-	return message + "; " + advice, message + "\n" + advice
+	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice
 }
 
 // ChangeLocalRemoval revokes authorization transactionally around a local

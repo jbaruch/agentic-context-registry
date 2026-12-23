@@ -80,8 +80,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if locked.Kind == ResolutionLocal {
 				message, text := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
 				if invocation.DryRun && invocation.LocalPath != "" {
-					prefix := "Would authorize local directory " + invocation.LocalPath + " on this machine. "
-					message, text = prefix+message, prefix+text
+					prefix := "Would authorize local directory %s on this machine. "
+					message, text = fmt.Sprintf(prefix, invocation.LocalPath)+message, fmt.Sprintf(prefix, diagnostic.Escape(invocation.LocalPath))+text
 				}
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message, TextMessage: text})
 			}

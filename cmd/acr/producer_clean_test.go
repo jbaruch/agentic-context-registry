@@ -459,7 +459,7 @@ func assertProducerBlockerText(t *testing.T, text, headline string, findings []m
 	for _, finding := range findings {
 		reason := finding["reason"]
 		if text, split := finding["text"]; split {
-			reason = text
+			reason = strings.ReplaceAll(text, "\n", "\n    ")
 		}
 		line := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(finding["path"]) + `(?::[0-9,]+)?: ` + regexp.QuoteMeta(reason) + `\n    [^\n]+\n`)
 		match := line.FindStringIndex(text)

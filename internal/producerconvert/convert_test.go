@@ -1853,7 +1853,7 @@ func TestMappingFailuresCollectRulesHooksAndPrivatePolicy(t *testing.T) {
 		text := FormatText(report)
 		for _, blocker := range report.Blockers {
 			if blocker.Path == "plugins/orbit/.tessl-plugin/plugin.json" || blocker.Reason == noticeReason {
-				if split := strings.ReplaceAll(blocker.Reason, "; ", "\n"); !strings.Contains(text, blocker.Path+": "+split+"\n") {
+				if split := strings.ReplaceAll(blocker.Reason, "; ", "\n    "); !strings.Contains(text, blocker.Path+": "+split+"\n") {
 					t.Fatalf("dry=%t: text report lacks %q split into cause and fix lines:\n%s", dry, blocker.Reason, text)
 				}
 			}
