@@ -47,7 +47,7 @@ func validateTesslResolution(lock LockedDependency) error {
 }
 
 func tesslDrift(lock LockedDependency) error {
-	return fmt.Errorf("same-version Tessl content drift for %s@%s; ACR kept the existing pin. Restore the original publication or install a different exact version", lock.Source, lock.PackageVersion)
+	return diagnostic.WithAdvice(fmt.Errorf("same-version Tessl content drift for %s@%s", lock.Source, lock.PackageVersion), "ACR kept the existing pin. Restore the original publication or install a different exact version")
 }
 
 // TesslPinRequiredError reports that reconciliation had no reviewed snapshot
@@ -89,7 +89,7 @@ func materializeTessl(ctx context.Context, source, version string) (_ Materializ
 	}
 	root, err := os.MkdirTemp("", "acr-tessl-*")
 	if err != nil {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("create Tessl package directory: %w; verify temporary storage is writable", diagnostic.OpaqueError(err))
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("create Tessl package directory: %w", diagnostic.OpaqueError(err)), "verify temporary storage is writable")
 	}
 	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
 	defer func() {

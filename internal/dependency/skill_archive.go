@@ -24,8 +24,10 @@ type skillNotInPackageError struct {
 	slug string
 }
 
-func (err *skillNotInPackageError) Error() string {
-	return fmt.Sprintf("skill %s is missing; select a commit with an exact non-root skill directory", cli.DiagnosticToken(err.slug))
+func (err *skillNotInPackageError) Error() string       { return err.message("; ") }
+func (err *skillNotInPackageError) TextMessage() string { return err.message("\n") }
+func (err *skillNotInPackageError) message(separator string) string {
+	return "skill " + cli.DiagnosticToken(err.slug) + " is missing" + separator + "select a commit with an exact non-root skill directory"
 }
 
 type skillArchiveEntry struct {
@@ -129,7 +131,7 @@ func materializeSkillArchive(contents []byte, source, slug string) (Materialized
 			end := start + len(component)
 			if component == slug && (rest == "SKILL.md" || strings.HasPrefix(rest, "SKILL.md/")) {
 				if directory != "" && directory != relative[:end] {
-					return fmt.Errorf("multiple skill directories match %s; select a commit with one exact match", cli.DiagnosticToken(slug))
+					return diagnostic.WithAdvice(fmt.Errorf("multiple skill directories match %s", cli.DiagnosticToken(slug)), "select a commit with one exact match")
 				}
 				directory = relative[:end]
 				if rest == "SKILL.md" && entry.regular() && header.Size >= 0 && header.Size <= maxSkillDescriptor {

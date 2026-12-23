@@ -47,7 +47,7 @@ func isNPMVersion(version string) bool {
 }
 
 func npmContentHashMismatch(source, version string) error {
-	return fmt.Errorf("content hash mismatch for %s@%s; keep the existing lock and verify the npm publication", source, version)
+	return diagnostic.WithAdvice(fmt.Errorf("content hash mismatch for %s@%s", source, version), "keep the existing lock and verify the npm publication")
 }
 
 type npmIdentity struct {
@@ -85,7 +85,7 @@ func npmCandidate(ctx context.Context, source, requested string) (npmVersion, er
 			Versions map[string]json.RawMessage `json:"versions"`
 		}
 		if err := json.Unmarshal(contents, &metadata); err != nil || metadata.Name != name {
-			return npmVersion{}, fmt.Errorf("npm returned invalid package metadata for %s; verify the package on the public registry", source)
+			return npmVersion{}, diagnostic.WithAdvice(fmt.Errorf("npm returned invalid package metadata for %s", source), "verify the package on the public registry")
 		}
 		version = ""
 		for published := range metadata.Versions {
@@ -94,7 +94,7 @@ func npmCandidate(ctx context.Context, source, requested string) (npmVersion, er
 			}
 		}
 		if version == "" {
-			return npmVersion{}, fmt.Errorf("no stable version is available for %s; wait for a stable npm publication", source)
+			return npmVersion{}, diagnostic.WithAdvice(fmt.Errorf("no stable version is available for %s", source), "wait for a stable npm publication")
 		}
 		if err := json.Unmarshal(metadata.Versions[version], &selected); err != nil {
 			return npmVersion{}, fmt.Errorf("npm returned invalid version metadata for %s@%s", source, version)
@@ -109,7 +109,7 @@ func npmCandidate(ctx context.Context, source, requested string) (npmVersion, er
 		}
 	}
 	if selected.Name != name || selected.Version != version {
-		return npmVersion{}, fmt.Errorf("npm version metadata does not match %s@%s; verify the exact publication on the public registry", source, version)
+		return npmVersion{}, diagnostic.WithAdvice(fmt.Errorf("npm version metadata does not match %s@%s", source, version), "verify the exact publication on the public registry")
 	}
 	return selected, nil
 }
@@ -132,9 +132,9 @@ func npmGet(ctx context.Context, endpoint, accept string, limit int64) ([]byte, 
 	defer response.Body.Close()
 	switch {
 	case response.StatusCode >= 300 && response.StatusCode < 400:
-		return nil, errors.New("public npm registry redirects are not supported; verify the publication")
+		return nil, diagnostic.WithAdvice(errors.New("public npm registry redirects are not supported"), "verify the publication")
 	case response.StatusCode == http.StatusNotFound:
-		return nil, errors.New("package or version not found on the public npm registry; verify it is still published")
+		return nil, diagnostic.WithAdvice(errors.New("package or version not found on the public npm registry"), "verify it is still published")
 	case response.StatusCode != http.StatusOK:
 		return nil, diagnostic.WithAdvice(fmt.Errorf("public npm registry returned HTTP %d", response.StatusCode), "check registry availability and retry")
 	}
@@ -165,11 +165,11 @@ func materializeNPM(ctx context.Context, source string, version npmVersion) (pkg
 	}
 	archiveHash := sha512.Sum512(contents)
 	if !bytes.Equal(archiveHash[:], expected) {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("npm tarball integrity mismatch for %s@%s; do not use this publication", source, version.Version)
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("npm tarball integrity mismatch for %s@%s", source, version.Version), "do not use this publication")
 	}
 	root, err := os.MkdirTemp("", "acr-npm-*")
 	if err != nil {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("create npm package directory: %w; verify temporary storage is writable", diagnostic.OpaqueError(err))
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("create npm package directory: %w", diagnostic.OpaqueError(err)), "verify temporary storage is writable")
 	}
 	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
 	defer func() {
@@ -231,7 +231,7 @@ func npmManifest(root, source string, identity npmIdentity) (manifest.Manifest, 
 		}
 	}
 	if err := manifest.ValidateArtifactsAt(root, value); err != nil {
-		return manifest.Manifest{}, fmt.Errorf("validate npm skills for %s: %w; publish a valid skills/<id>/SKILL.md tree", source, manifest.ConsumerError(err))
+		return manifest.Manifest{}, diagnostic.WithAdvice(fmt.Errorf("validate npm skills for %s: %w", source, manifest.ConsumerError(err)), "publish a valid skills/<id>/SKILL.md tree")
 	}
 	for _, skill := range value.Artifacts.Skills {
 		directory := filepath.Join(root, filepath.FromSlash(skill.Path))
@@ -267,7 +267,7 @@ func readNPMDocument(filename string) ([]byte, error) {
 		return nil, diagnostic.PathCause(err)
 	}
 	if len(contents) > limit {
-		return nil, errors.New("npm document exceeds 1 MiB; shorten it and publish a new version")
+		return nil, diagnostic.WithAdvice(errors.New("npm document exceeds 1 MiB"), "shorten it and publish a new version")
 	}
 	return contents, nil
 }

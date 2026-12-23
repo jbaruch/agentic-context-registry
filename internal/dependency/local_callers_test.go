@@ -79,9 +79,16 @@ func TestLocalReaderSourceBoundary(t *testing.T) {
 				status = "not authorized on this machine; " + fmt.Sprint(authErr)
 			}
 			expectedNotice := fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific; do not commit this local row.", state.Project.Dependencies[0].Source, state.Project.Dependencies[0].Path, status)
-			for _, notice := range []string{statuses[0].LocalAuthorization, outdated[0].Notice, LocalNotice(p, state.Project.Dependencies[0])} {
+			message, text := LocalNotice(p, state.Project.Dependencies[0])
+			for _, notice := range []string{statuses[0].LocalAuthorization, outdated[0].Notice, message} {
 				if notice != expectedNotice {
 					t.Errorf("authorization notice = %q, want %q", notice, expectedNotice)
+				}
+			}
+			expectedText := strings.Replace(expectedNotice, "specific; do not", "specific\ndo not", 1)
+			for _, notice := range []string{statuses[0].localAuthorizationText, outdated[0].noticeText, text} {
+				if notice != expectedText {
+					t.Errorf("authorization notice text = %q, want %q", notice, expectedText)
 				}
 			}
 			_, cleanup, matErr := svc.resolver.MaterializeLockedAt(ctx, p, state.Lock.Dependencies[0])

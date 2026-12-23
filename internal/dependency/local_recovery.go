@@ -3,6 +3,7 @@ package dependency
 import (
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -102,7 +103,7 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 					return conflict
 				}
 			}
-			return fmt.Errorf("inspect %s before recovery: %w; for a local plugin run 'acr install file:PATH' to authorize and repair explicitly", name, decodeErr)
+			return diagnostic.WithAdvice(fmt.Errorf("inspect %s before recovery: %w", name, decodeErr), "for a local plugin run 'acr install file:PATH' to authorize and repair explicitly")
 		}
 		if err := authorizeRecoveryDeclarations(project, declarations); err != nil {
 			return err
@@ -114,7 +115,7 @@ func authorizeRootRecovery(root *os.Root, pendingOnly bool) (err error) {
 func authorizeRecoveryDocument(project, filename string, contents []byte) error {
 	declarations, err := recoveryLocalDeclarations(contents)
 	if err != nil {
-		return fmt.Errorf("inspect recovered %s: %w; repair explicitly before realization", filename, err)
+		return diagnostic.WithAdvice(fmt.Errorf("inspect recovered %s: %w", filename, err), "repair explicitly before realization")
 	}
 	return authorizeRecoveryDeclarations(project, declarations)
 }

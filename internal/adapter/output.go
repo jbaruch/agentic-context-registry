@@ -187,6 +187,8 @@ type Notice struct {
 	Code    string
 	Path    string
 	Message string
+	// TextMessage is the optional multiline human form of Message.
+	TextMessage string
 }
 
 // SharedCompilation is a SharedCompiler's complete, trusted answer for one

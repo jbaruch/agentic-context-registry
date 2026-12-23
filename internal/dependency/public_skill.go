@@ -57,7 +57,7 @@ func (client *GitHubClient) PublicDefaultCommit(ctx context.Context, repository 
 	}
 	if json.Unmarshal(body, &ref) != nil || ref.Ref != "refs/heads/"+metadata.Branch ||
 		ref.Object.Type != "commit" || !fullCommitPattern.MatchString(ref.Object.SHA) {
-		return "", fmt.Errorf("public GitHub ref for %s did not identify the exact default-branch commit; verify the branch and retry", repository.String())
+		return "", diagnostic.WithAdvice(fmt.Errorf("public GitHub ref for %s did not identify the exact default-branch commit", repository.String()), "verify the branch and retry")
 	}
 	return ref.Object.SHA, nil
 }
@@ -122,7 +122,7 @@ func (client *GitHubClient) MaterializePublicSkill(ctx context.Context, locked L
 	if locked.Kind != ResolutionCommit || !fullCommitPattern.MatchString(locked.Commit) ||
 		(locked.Requested != "latest" && locked.Requested != locked.Commit) ||
 		locked.ReleaseID != 0 || locked.Tag != "" || locked.PackageVersion != "" || locked.Path != "" || locked.Hold != nil {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("invalid public skill commit for %s; verify its requested policy and commit", locked.Source)
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("invalid public skill commit for %s", locked.Source), "verify its requested policy and commit")
 	}
 	archive, err := client.publicGet(ctx, repository, "/tarball/"+locked.Commit, true)
 	if err != nil {

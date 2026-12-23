@@ -153,7 +153,7 @@ func knownOS(value string) bool {
 	return value == "darwin" || value == "linux" || value == "windows"
 }
 
-func validateOS(value Manifest, add func(ErrorCode, string, string)) {
+func validateOS(value Manifest, add func(ErrorCode, string, string, ...string)) {
 	if value.OS == nil {
 		return
 	}

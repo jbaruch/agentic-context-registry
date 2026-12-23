@@ -211,7 +211,7 @@ func checkRegistryFields(node *yaml.Node, lock bool) error {
 			continue
 		}
 		if value.ShortTag() != "!!str" || value.Style == 0 && plainDecimal.MatchString(value.Value) {
-			return fmt.Errorf("%s source %q requires a string for %q; quote the value", scheme, identity.Source, field)
+			return diagnostic.WithAdvice(fmt.Errorf("%s source %q requires a string for %q", scheme, identity.Source, field), "quote the value")
 		}
 	}
 	return nil
@@ -219,7 +219,7 @@ func checkRegistryFields(node *yaml.Node, lock bool) error {
 
 func checkTesslHoldFields(node yaml.Node, lock bool) error {
 	if node.Kind != yaml.MappingNode {
-		return errors.New("hold must be a mapping; omit hold for an unheld dependency")
+		return diagnostic.WithAdvice(errors.New("hold must be a mapping"), "omit hold for an unheld dependency")
 	}
 	allowed := []string{"pin", "rejected", "reason"}
 	if lock {
@@ -237,7 +237,7 @@ func checkTesslHoldFields(node yaml.Node, lock bool) error {
 			value = *value.Alias
 		}
 		if value.ShortTag() != "!!str" {
-			return fmt.Errorf("hold.%s must be a string; quote the value", field)
+			return diagnostic.WithAdvice(fmt.Errorf("hold.%s must be a string", field), "quote the value")
 		}
 	}
 	return nil
@@ -448,11 +448,11 @@ func MarshalState(state State) ([]byte, []byte, error) {
 	sortState(&state.Project, &state.Lock)
 	projectData, err := yaml.Marshal(state.Project)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode %s: %w; report the invalid project state", ProjectFilename, err)
+		return nil, nil, diagnostic.WithAdvice(fmt.Errorf("encode %s: %w", ProjectFilename, err), "report the invalid project state")
 	}
 	lockData, err := yaml.Marshal(state.Lock)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode %s: %w; report the invalid lock state", LockFilename, err)
+		return nil, nil, diagnostic.WithAdvice(fmt.Errorf("encode %s: %w", LockFilename, err), "report the invalid lock state")
 	}
 	return projectData, lockData, nil
 }
@@ -489,11 +489,11 @@ func writeRootStateWith(projectRoot *os.Root, projectData, lockData []byte, expe
 	}
 	projectBefore, err := snapshotFile(projectRoot, ProjectFilename)
 	if err != nil {
-		return fmt.Errorf("snapshot %s: %w; keep the project state stable and retry", ProjectFilename, err)
+		return diagnostic.WithAdvice(fmt.Errorf("snapshot %s: %w", ProjectFilename, err), "keep the project state stable and retry")
 	}
 	lockBefore, err := snapshotFile(projectRoot, LockFilename)
 	if err != nil {
-		return fmt.Errorf("snapshot %s: %w; keep the project state stable and retry", LockFilename, err)
+		return diagnostic.WithAdvice(fmt.Errorf("snapshot %s: %w", LockFilename, err), "keep the project state stable and retry")
 	}
 	if expected != nil {
 		for i, current := range []fileSnapshot{projectBefore, lockBefore} {
@@ -610,10 +610,10 @@ func validateStateDirectory(root *os.Root) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect .agents: %w; verify the project state directory and retry", err)
+		return false, diagnostic.WithAdvice(fmt.Errorf("inspect .agents: %w", err), "verify the project state directory and retry")
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return false, fmt.Errorf(".agents must be a directory, not a symlink or special file; replace it with a directory and retry")
+		return false, diagnostic.WithAdvice(fmt.Errorf(".agents must be a directory, not a symlink or special file"), "replace it with a directory and retry")
 	}
 	return true, nil
 }
@@ -647,9 +647,9 @@ func rollbackWriteError(root *os.Root, failedFile string, writeErr error, projec
 		}
 	}
 	if len(rollbackErrors) != 0 {
-		return diagnostic.WithAdvice(fmt.Errorf("write %s: %w; rollback also failed: %v", failedFile, writeErr, errors.Join(rollbackErrors...)), fmt.Sprintf("restore %s and %s from version control before retrying", ProjectFilename, LockFilename))
+		return diagnostic.WithAdvice(diagnostic.WithAdvice(fmt.Errorf("write %s: %w", failedFile, writeErr), fmt.Sprintf("rollback also failed: %v", errors.Join(rollbackErrors...))), fmt.Sprintf("restore %s and %s from version control before retrying", ProjectFilename, LockFilename))
 	}
-	return fmt.Errorf("write %s: %w; both state files were restored, so verify the project directory is writable and retry", failedFile, writeErr)
+	return diagnostic.WithAdvice(fmt.Errorf("write %s: %w", failedFile, writeErr), "both state files were restored, so verify the project directory is writable and retry")
 }
 
 func restoreFile(root *os.Root, filename string, snapshot fileSnapshot) error {
@@ -709,7 +709,7 @@ func validateState(project Project, lock Lockfile) error {
 			return diagnostic.WithAdvice(fmt.Errorf("agents[%d] has unsupported adapter %q", index, agentID), "use claude-code, codex, cursor, antigravity, grok, or copilot")
 		}
 		if _, exists := seenAgents[agentID]; exists {
-			return fmt.Errorf("agent adapter %q is selected more than once; keep one entry", agentID)
+			return diagnostic.WithAdvice(fmt.Errorf("agent adapter %q is selected more than once", agentID), "keep one entry")
 		}
 		seenAgents[agentID] = struct{}{}
 	}
@@ -728,7 +728,7 @@ func validateState(project Project, lock Lockfile) error {
 			return fmt.Errorf("dependencies[%d].requested: %w", index, err)
 		}
 		if declaration.Requested == RequestedLocal && strings.Contains(declaration.Source, "#") {
-			return fmt.Errorf("dependencies[%d].source: local dependencies cannot select a GitHub plugin; install the plugin's local directory instead", index)
+			return diagnostic.WithAdvice(fmt.Errorf("dependencies[%d].source: local dependencies cannot select a GitHub plugin", index), "install the plugin's local directory instead")
 		}
 		if err := validateLocalPath(declaration.Requested, declaration.Path); err != nil {
 			return fmt.Errorf("dependencies[%d].path: %w", index, err)
@@ -750,7 +750,7 @@ func validateState(project Project, lock Lockfile) error {
 			}
 		}
 		if _, exists := declarations[declaration.Source]; exists {
-			return fmt.Errorf("dependency %q is declared more than once; keep one requested policy", declaration.Source)
+			return diagnostic.WithAdvice(fmt.Errorf("dependency %q is declared more than once", declaration.Source), "keep one requested policy")
 		}
 		declarations[declaration.Source] = declaration
 	}
@@ -761,7 +761,7 @@ func validateState(project Project, lock Lockfile) error {
 			return fmt.Errorf("locked dependencies[%d].source: %w", index, err)
 		}
 		if _, exists := seenLocks[dependency.Source]; exists {
-			return fmt.Errorf("dependency %q is locked more than once; regenerate %s", dependency.Source, LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("dependency %q is locked more than once", dependency.Source), fmt.Sprintf("regenerate %s", LockFilename))
 		}
 		seenLocks[dependency.Source] = struct{}{}
 		declaration, declared := declarations[dependency.Source]
@@ -772,7 +772,7 @@ func validateState(project Project, lock Lockfile) error {
 			return diagnostic.WithAdvice(fmt.Errorf("locked path for %s differs from its declaration", dependency.Source), "run explicit path install to refresh")
 		}
 		if dependency.Requested != declaration.Requested {
-			return fmt.Errorf("locked dependency %q requests %q but %s requests %q; delete %s and run 'acr install' to resolve the declaration", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested, LockFilename)
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q requests %q but %s requests %q", dependency.Source, dependency.Requested, ProjectFilename, declaration.Requested), fmt.Sprintf("delete %s and run 'acr install' to resolve the declaration", LockFilename))
 		}
 		if scheme == SchemeSkillsSH {
 			if err := validateSkillsSHResolution(dependency); err != nil {

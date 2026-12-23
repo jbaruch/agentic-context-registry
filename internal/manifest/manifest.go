@@ -157,6 +157,20 @@ type ValidationError struct {
 func validationErrorf(code ErrorCode, field, format string, args ...any) ValidationError {
 	return ValidationError{Code: code, Field: field, Message: diagnostic.Messagef(false, format, args...), text: diagnostic.Textf(format, args...)}
 }
+
+// adviceIssue keeps each remedy on its own text line and joins it with "; " in the message.
+func adviceIssue(code ErrorCode, field, message string, advice ...string) ValidationError {
+	issue := ValidationError{Code: code, Field: field, Message: message}
+	if len(advice) != 0 {
+		issue.Message += "; " + strings.Join(advice, "; ")
+		issue.text = diagnostic.Escape(message)
+		for _, remedy := range advice {
+			issue.text += "\n" + diagnostic.Escape(remedy)
+		}
+	}
+	return issue
+}
+
 func (e ValidationError) TextMessage() string {
 	if e.text == "" {
 		return diagnostic.Escape(e.Error())
@@ -258,8 +272,8 @@ func LoadSkillPaths(root *os.Root) ([]string, error) {
 		return nil, err
 	}
 	var issues ValidationErrors
-	add := func(code ErrorCode, field, message string) {
-		issues.Issues = append(issues.Issues, ValidationError{Code: code, Field: field, Message: message})
+	add := func(code ErrorCode, field, message string, advice ...string) {
+		issues.Issues = append(issues.Issues, adviceIssue(code, field, message, advice...))
 	}
 	validateSource(value, validateIdentity(value, add), add)
 	validateArtifactPresence(value.Artifacts, add)
@@ -535,7 +549,7 @@ func readManifestFromRootBounded(packageRoot manifestRoot, root string, byteLimi
 		return nil, fmt.Errorf("inspect %s: %w", manifestPath, diagnostic.OpaqueError(err))
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, invalidManifestType(fmt.Sprintf("%q contains a symbolic link; package artifacts must be regular files or directories", Filename))
+		return nil, &ValidationErrors{Issues: []ValidationError{validationErrorf(CodeInvalidArtifactType, Filename, "%q contains a symbolic link\npackage artifacts must be regular files or directories", Filename)}}
 	}
 	if !info.Mode().IsRegular() {
 		return nil, invalidManifestType(fmt.Sprintf("%q must be a regular file", Filename))
@@ -577,7 +591,7 @@ func readManifestFromRootBounded(packageRoot manifestRoot, root string, byteLimi
 	var reader io.Reader = manifestFile
 	if byteLimit >= 0 {
 		if openedInfo.Size() > byteLimit {
-			return nil, errors.New("local manifest exceeds byte limit; reduce package size")
+			return nil, diagnostic.WithAdvice(errors.New("local manifest exceeds byte limit"), "reduce package size")
 		}
 		reader = io.LimitReader(reader, byteLimit+1)
 	}
@@ -586,7 +600,7 @@ func readManifestFromRootBounded(packageRoot manifestRoot, root string, byteLimi
 		return nil, fmt.Errorf("read %s: %w", manifestPath, diagnostic.OpaqueError(err))
 	}
 	if byteLimit >= 0 && int64(len(contents)) > byteLimit {
-		return nil, errors.New("local manifest exceeds byte limit; reduce package size")
+		return nil, diagnostic.WithAdvice(errors.New("local manifest exceeds byte limit"), "reduce package size")
 	}
 	return contents, nil
 }
@@ -631,8 +645,8 @@ func ValidatePlannedFS(packageFS fs.FS, value Manifest) error {
 
 func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list ListFiles) error {
 	problems := &ValidationErrors{}
-	add := func(code ErrorCode, field, message string) {
-		problems.Issues = append(problems.Issues, ValidationError{Code: code, Field: field, Message: message})
+	add := func(code ErrorCode, field, message string, advice ...string) {
+		problems.Issues = append(problems.Issues, adviceIssue(code, field, message, advice...))
 	}
 
 	if !supportedSchemaVersion(value.SchemaVersion) {
@@ -689,11 +703,11 @@ func validateFS(packageFS fs.FS, value Manifest, requireManifest bool, list List
 			}
 			for _, name := range paths {
 				// Every selected leaf and ancestor is checked without walking siblings.
-				validateFilesystemPathFS(packageFS, name, field, false, func(code ErrorCode, field, message string) {
+				validateFilesystemPathFS(packageFS, name, field, false, func(code ErrorCode, field, message string, advice ...string) {
 					if code != CodePathNotFound {
 						code = CodeInvalidSkillTree
 					}
-					add(code, field, message)
+					add(code, field, message, advice...)
 				})
 			}
 			return nil
@@ -724,8 +738,8 @@ func ValidateArtifacts(packageFS fs.FS, value Manifest) error {
 		return unsupportedSchemaVersion(value.SchemaVersion)
 	}
 	problems := &ValidationErrors{}
-	add := func(code ErrorCode, field, message string) {
-		problems.Issues = append(problems.Issues, ValidationError{Code: code, Field: field, Message: message})
+	add := func(code ErrorCode, field, message string, advice ...string) {
+		problems.Issues = append(problems.Issues, adviceIssue(code, field, message, advice...))
 	}
 	validateArtifacts(value, problems, add,
 		func(relative, field string, wantDirectory bool) bool {
@@ -746,8 +760,8 @@ func ValidateArtifactsAt(root string, value Manifest) error {
 		return unsupportedSchemaVersion(value.SchemaVersion)
 	}
 	problems := &ValidationErrors{}
-	add := func(code ErrorCode, field, message string) {
-		problems.Issues = append(problems.Issues, ValidationError{Code: code, Field: field, Message: message})
+	add := func(code ErrorCode, field, message string, advice ...string) {
+		problems.Issues = append(problems.Issues, adviceIssue(code, field, message, advice...))
 	}
 	validateArtifacts(value, problems, add,
 		func(relative, field string, wantDirectory bool) bool {
@@ -764,7 +778,7 @@ func ValidateArtifactsAt(root string, value Manifest) error {
 	return nil
 }
 
-func validateArtifactPresence(artifacts Artifacts, add func(ErrorCode, string, string)) int {
+func validateArtifactPresence(artifacts Artifacts, add func(ErrorCode, string, string, ...string)) int {
 	count := len(artifacts.Rules) + len(artifacts.Skills) + len(artifacts.Scripts) + len(artifacts.Hooks)
 	if count == 0 {
 		add(CodeNoArtifacts, "artifacts", "declare at least one rule, skill, script, or hook")
@@ -775,7 +789,7 @@ func validateArtifactPresence(artifacts Artifacts, add func(ErrorCode, string, s
 func validateArtifacts(
 	value Manifest,
 	problems *ValidationErrors,
-	add func(ErrorCode, string, string),
+	add func(ErrorCode, string, string, ...string),
 	validatePath func(relative, field string, wantDirectory bool) bool,
 	validateSkillTree func(relative, field string) error,
 ) {
@@ -787,7 +801,7 @@ func validateArtifacts(
 			return
 		}
 		if firstPath, exists := seenIDs[id]; exists {
-			add(CodeDuplicateArtifactID, field, fmt.Sprintf("artifact ID %s maps both source paths %s and %s; rename one file upstream or map the package", cli.DiagnosticToken(id), cli.DiagnosticToken(firstPath), cli.DiagnosticToken(artifactPath)))
+			add(CodeDuplicateArtifactID, field, fmt.Sprintf("artifact ID %s maps both source paths %s and %s", cli.DiagnosticToken(id), cli.DiagnosticToken(firstPath), cli.DiagnosticToken(artifactPath)), "rename one file upstream or map the package")
 			return
 		}
 		seenIDs[id] = artifactPath
@@ -854,7 +868,7 @@ func validateArtifacts(
 	}
 }
 
-func validateIdentity(value Manifest, add func(ErrorCode, string, string)) bool {
+func validateIdentity(value Manifest, add func(ErrorCode, string, string, ...string)) bool {
 	validPackageName := packageNamePattern.MatchString(value.Name)
 	if !validPackageName {
 		add(CodeInvalidPackageName, "name", "use a lowercase owner/package identity")
@@ -865,7 +879,7 @@ func validateIdentity(value Manifest, add func(ErrorCode, string, string)) bool 
 	return validPackageName
 }
 
-func validateSource(value Manifest, validPackageName bool, add func(ErrorCode, string, string)) {
+func validateSource(value Manifest, validPackageName bool, add func(ErrorCode, string, string, ...string)) {
 	if value.Source.Repository == "" {
 		add(CodeRequired, "source.repository", "set the canonical GitHub repository URL")
 		return
@@ -886,7 +900,7 @@ func validateSource(value Manifest, validPackageName bool, add func(ErrorCode, s
 	}
 }
 
-func validateRuleActivation(value RuleActivation, field string, add func(ErrorCode, string, string)) {
+func validateRuleActivation(value RuleActivation, field string, add func(ErrorCode, string, string, ...string)) {
 	switch value.Mode {
 	case ActivationAlways:
 		if len(value.Paths) != 0 {
@@ -913,7 +927,7 @@ func validateRuleActivation(value RuleActivation, field string, add func(ErrorCo
 	}
 }
 
-func validateRelativePath(value, field string, add func(ErrorCode, string, string)) bool {
+func validateRelativePath(value, field string, add func(ErrorCode, string, string, ...string)) bool {
 	if value == "" {
 		add(CodeRequired, field, "set a package-relative path")
 		return false
@@ -923,7 +937,7 @@ func validateRelativePath(value, field string, add func(ErrorCode, string, strin
 		return false
 	}
 	if err := nativepath.Validate(value, "package artifact"); err != nil {
-		add(CodeInvalidPath, field, err.Error()+"; rename the artifact path and update its declaration")
+		add(CodeInvalidPath, field, err.Error(), "rename the artifact path and update its declaration")
 		return false
 	}
 	return true
@@ -946,7 +960,7 @@ func containsParentSegment(value string) bool {
 	return false
 }
 
-func validateFilesystemPath(root, relative, field string, wantDirectory bool, add func(ErrorCode, string, string)) bool {
+func validateFilesystemPath(root, relative, field string, wantDirectory bool, add func(ErrorCode, string, string, ...string)) bool {
 	current := filepath.Clean(root)
 	segments := strings.Split(relative, "/")
 	for index, segment := range segments {
@@ -961,7 +975,7 @@ func validateFilesystemPath(root, relative, field string, wantDirectory bool, ad
 			return false
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			add(CodeInvalidArtifactType, field, fmt.Sprintf("%s contains a symbolic link; package artifacts must be regular files or directories", cli.DiagnosticToken(relative)))
+			add(CodeInvalidArtifactType, field, fmt.Sprintf("%s contains a symbolic link", cli.DiagnosticToken(relative)), "package artifacts must be regular files or directories")
 			return false
 		}
 		if index < len(segments)-1 && !info.IsDir() {
@@ -982,7 +996,7 @@ func validateFilesystemPath(root, relative, field string, wantDirectory bool, ad
 	return true
 }
 
-func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirectory bool, add func(ErrorCode, string, string)) bool {
+func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirectory bool, add func(ErrorCode, string, string, ...string)) bool {
 	current := "."
 	segments := strings.Split(relative, "/")
 	for index, segment := range segments {
@@ -997,7 +1011,7 @@ func validateFilesystemPathFS(packageFS fs.FS, relative, field string, wantDirec
 			return false
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			add(CodeInvalidArtifactType, field, fmt.Sprintf("%s contains a symbolic link; package artifacts must be regular files or directories", cli.DiagnosticToken(relative)))
+			add(CodeInvalidArtifactType, field, fmt.Sprintf("%s contains a symbolic link", cli.DiagnosticToken(relative)), "package artifacts must be regular files or directories")
 			return false
 		}
 		if index < len(segments)-1 && !info.IsDir() {
@@ -1024,7 +1038,7 @@ func validateSkillTreeFS(packageFS fs.FS, relative string) error {
 			return fmt.Errorf("walk skill directory %s: %w", cli.DiagnosticToken(current), diagnostic.PathCause(walkErr))
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("skill %s contains symbolic link %s; replace it with a regular file or directory", cli.DiagnosticToken(relative), cli.DiagnosticToken(current))
+			return diagnostic.WithAdvice(fmt.Errorf("skill %s contains symbolic link %s", cli.DiagnosticToken(relative), cli.DiagnosticToken(current)), "replace it with a regular file or directory")
 		}
 		if entry.IsDir() {
 			return nil
@@ -1034,7 +1048,7 @@ func validateSkillTreeFS(packageFS fs.FS, relative string) error {
 			return fmt.Errorf("inspect skill entry %s: %w", cli.DiagnosticToken(current), diagnostic.PathCause(err))
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("skill %s contains non-regular file %s; keep only regular files and directories", cli.DiagnosticToken(relative), cli.DiagnosticToken(current))
+			return diagnostic.WithAdvice(fmt.Errorf("skill %s contains non-regular file %s", cli.DiagnosticToken(relative), cli.DiagnosticToken(current)), "keep only regular files and directories")
 		}
 		return nil
 	})

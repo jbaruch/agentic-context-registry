@@ -141,7 +141,7 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 		return 0, errors.New("source must be a regular file")
 	}
 	if before.Size() > limit {
-		return 0, errors.New("local package exceeds byte limit; reduce package size")
+		return 0, diagnostic.WithAdvice(errors.New("local package exceeds byte limit"), "reduce package size")
 	}
 	file, err := root.Open(relative)
 	if err != nil {
@@ -176,7 +176,7 @@ func copyLocalFile(root *os.Root, relative, destination string, limit int64) (si
 		return 0, err
 	}
 	if size > limit {
-		return 0, errors.New("local package exceeds byte limit; reduce package size")
+		return 0, diagnostic.WithAdvice(errors.New("local package exceeds byte limit"), "reduce package size")
 	}
 	if err := output.Chmod(packagemode.Normalize(opened.Mode())); err != nil {
 		return 0, err

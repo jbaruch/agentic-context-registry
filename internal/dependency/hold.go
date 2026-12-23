@@ -47,13 +47,13 @@ func validateHold(hold *Hold, requested string, scheme Scheme) error {
 	if isCommitRequest(hold.Rejected) {
 		// This fires while the state loads, so the recovery has to be an edit the
 		// operator makes before any command can run.
-		return fmt.Errorf("hold.rejected must be a release tag, not a commit SHA; edit %s so hold.rejected names the tag of the rejected release, then rerun 'acr install'", ProjectFilename)
+		return diagnostic.WithAdvice(fmt.Errorf("hold.rejected must be a release tag, not a commit SHA"), fmt.Sprintf("edit %s so hold.rejected names the tag of the rejected release, then rerun 'acr install'", ProjectFilename))
 	}
 	if hold.Pin == hold.Rejected {
-		return fmt.Errorf("hold.pin and hold.rejected are both %q; a rollback must pin a different reference than the one it rejected", hold.Pin)
+		return diagnostic.WithAdvice(fmt.Errorf("hold.pin and hold.rejected are both %q", hold.Pin), "a rollback must pin a different reference than the one it rejected")
 	}
 	if strings.TrimSpace(hold.Reason) != hold.Reason {
-		return fmt.Errorf("hold.reason must not begin or end with whitespace; trim the reason and retry")
+		return diagnostic.WithAdvice(fmt.Errorf("hold.reason must not begin or end with whitespace"), "trim the reason and retry")
 	}
 	return nil
 }
@@ -81,12 +81,10 @@ func validateLockHold(source string, hold *Hold, lockHold *LockHold) error {
 	// Every command that could repair these loads the same state first, so the
 	// recovery has to be an edit the operator makes before running one.
 	if lockHold.RejectedTag != hold.Rejected {
-		return fmt.Errorf("locked dependency %q records rejected release %q but %s rejects %q; delete this dependency's entry from %s and rerun 'acr install' to rebuild it from the declared barrier, or edit %s so hold.rejected names %q",
-			source, lockHold.RejectedTag, ProjectFilename, hold.Rejected, LockFilename, ProjectFilename, lockHold.RejectedTag)
+		return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q records rejected release %q but %s rejects %q", source, lockHold.RejectedTag, ProjectFilename, hold.Rejected), fmt.Sprintf("delete this dependency's entry from %s and rerun 'acr install' to rebuild it from the declared barrier, or edit %s so hold.rejected names %q", LockFilename, ProjectFilename, lockHold.RejectedTag))
 	}
 	if lockHold.RejectedCommit != "" && !fullCommitPattern.MatchString(lockHold.RejectedCommit) {
-		return fmt.Errorf("locked dependency %q has an invalid rejectedCommit; delete the rejectedCommit line from its hold in %s, or replace it with the full 40-character commit, then rerun 'acr install'",
-			source, LockFilename)
+		return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q has an invalid rejectedCommit", source), fmt.Sprintf("delete the rejectedCommit line from its hold in %s, or replace it with the full 40-character commit, then rerun 'acr install'", LockFilename))
 	}
 	return nil
 }

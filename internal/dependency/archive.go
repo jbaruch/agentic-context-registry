@@ -54,7 +54,7 @@ func verifyPackageArchive(ctx context.Context, contents []byte, repository Repos
 func materializePackageArchive(ctx context.Context, contents []byte, repository Repository, plugin, diagnosticSource, purpose string, locked LockedDependency, warnings io.Writer) (_ MaterializedPackage, _ string, _ func() error, err error) {
 	root, err := os.MkdirTemp("", "acr-package-*")
 	if err != nil {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("create package %s directory: %w; verify temporary storage is writable and retry", purpose, diagnostic.OpaqueError(err))
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("create package %s directory: %w", purpose, diagnostic.OpaqueError(err)), "verify temporary storage is writable and retry")
 	}
 	remove := func() error { return diagnostic.OpaqueError(os.RemoveAll(root)) }
 	defer func() {
@@ -88,10 +88,10 @@ func materializePackageArchive(ctx context.Context, contents []byte, repository 
 		value, err = manifest.Load(root)
 	}
 	if err != nil {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("validate downloaded %s package: %w; fix the package manifest and publish a new release", diagnosticSource, manifest.ConsumerError(err))
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("validate downloaded %s package: %w", diagnosticSource, manifest.ConsumerError(err)), "fix the package manifest and publish a new release")
 	}
 	if value.Name != repository.FullName() || value.Source.Repository != "https://github.com/"+repository.FullName() {
-		return MaterializedPackage{}, "", nil, fmt.Errorf("downloaded package identity %s does not match %s; fix agent-plugin.yaml and publish a new release", cli.DiagnosticToken(value.Name), diagnosticSource)
+		return MaterializedPackage{}, "", nil, diagnostic.WithAdvice(fmt.Errorf("downloaded package identity %s does not match %s", cli.DiagnosticToken(value.Name), diagnosticSource), "fix agent-plugin.yaml and publish a new release")
 	}
 	var hash string
 	if files == nil {
@@ -129,7 +129,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		if strict {
 			return fmt.Errorf("open downloaded archive: %s package must be a gzip tarball", scheme)
 		}
-		return fmt.Errorf("open downloaded archive: %w; verify the repository provides a valid GitHub tarball and retry", diagnostic.OpaqueError(err))
+		return diagnostic.WithAdvice(fmt.Errorf("open downloaded archive: %w", diagnostic.OpaqueError(err)), "verify the repository provides a valid GitHub tarball and retry")
 	}
 	defer gzipReader.Close()
 	var archive io.Reader = gzipReader
@@ -152,7 +152,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 	for {
 		header, err := tarReader.Next()
 		if limit != nil && limit.N == 0 {
-			return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+			return diagnostic.WithAdvice(fmt.Errorf("downloaded archive expands beyond %d MiB", maxExtractedBytes>>20), "reduce package size and retry")
 		}
 		if errors.Is(err, io.EOF) {
 			break
@@ -162,7 +162,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		}
 		entries++
 		if entries > maxArchiveEntries {
-			return fmt.Errorf("downloaded archive contains more than %d entries; reduce package size and retry", maxArchiveEntries)
+			return diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains more than %d entries", maxArchiveEntries), "reduce package size and retry")
 		}
 		if isArchiveMetadata(header.Typeflag) {
 			// GitHub prefixes every repository tarball with a PAX global
@@ -191,7 +191,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 				slices.ContainsFunc(strings.Split(relative, "/"), func(part string) bool {
 					return strings.TrimRight(part, ". ") != part
 				}) {
-				return fmt.Errorf("downloaded archive contains unsafe path %s; publish normalized package paths", cli.DiagnosticToken(relative))
+				return diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains unsafe path %s", cli.DiagnosticToken(relative)), "publish normalized package paths")
 			}
 		}
 		if scheme != SchemeTessl {
@@ -216,13 +216,13 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 			continue
 		}
 		if _, exists := seen[relative]; exists {
-			return fmt.Errorf("downloaded archive repeats path %s; publish an archive with unique paths", cli.DiagnosticToken(relative))
+			return diagnostic.WithAdvice(fmt.Errorf("downloaded archive repeats path %s", cli.DiagnosticToken(relative)), "publish an archive with unique paths")
 		}
 		seen[relative] = struct{}{}
 		regular := header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA
 		if regular {
 			if header.Size < 0 || header.Size > maxExtractedBytes-extractedBytes {
-				return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+				return diagnostic.WithAdvice(fmt.Errorf("downloaded archive expands beyond %d MiB", maxExtractedBytes>>20), "reduce package size and retry")
 			}
 			extractedBytes += header.Size
 		} else if header.Typeflag != tar.TypeDir {
@@ -243,16 +243,16 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 				raw = strings.TrimSuffix(raw, "/")
 			}
 			if raw != rootName+"/"+relative {
-				return fmt.Errorf("downloaded archive must spell selected plugin paths exactly; normalize %s and retry", cli.DiagnosticToken(header.Name))
+				return diagnostic.WithAdvice(fmt.Errorf("downloaded archive must spell selected plugin paths exactly"), fmt.Sprintf("normalize %s and retry", cli.DiagnosticToken(header.Name)))
 			}
 			if ancestor {
 				if header.Typeflag != tar.TypeDir {
-					return fmt.Errorf("selected plugin path %s must be a directory in the archive; publish the plugin directory and retry", cli.DiagnosticToken(relative))
+					return diagnostic.WithAdvice(fmt.Errorf("selected plugin path %s must be a directory in the archive", cli.DiagnosticToken(relative)), "publish the plugin directory and retry")
 				}
 				continue
 			}
 			if hasWindowsArchiveVolume(within) {
-				return fmt.Errorf("downloaded archive contains unsafe path %s; publish normalized package paths", cli.DiagnosticToken(header.Name))
+				return diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains unsafe path %s", cli.DiagnosticToken(header.Name)), "publish normalized package paths")
 			}
 			if within == manifest.Filename && regular {
 				selectedManifest = true
@@ -266,7 +266,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		} else if regular || header.Typeflag == tar.TypeDir {
 			// Validate the actual staging path, after stripping archive wrappers.
 			if err := nativepath.Validate(relative, "package archive"); err != nil {
-				return fmt.Errorf("downloaded archive contains unsafe Windows path %s; rename the package entry and republish", cli.DiagnosticToken(relative))
+				return diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains unsafe Windows path %s", cli.DiagnosticToken(relative)), "rename the package entry and republish")
 			}
 		}
 		// Retain presence of special root manifest entries even when they
@@ -280,7 +280,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				return fmt.Errorf("create package directory %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+				return diagnostic.WithAdvice(fmt.Errorf("create package directory %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "verify temporary storage is writable and retry")
 			}
 		case tar.TypeReg, tar.TypeRegA:
 			if err := extractRegularFile(target, relative, header, tarReader); err != nil {
@@ -292,7 +292,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 		}
 	}
 	if scheme == SchemeTessl && len(seen) == 0 || scheme != SchemeTessl && rootName == "" {
-		return errors.New("downloaded archive is empty; publish package content and retry")
+		return diagnostic.WithAdvice(errors.New("downloaded archive is empty"), "publish package content and retry")
 	}
 	if selectedRoot != "" && !selectedManifest {
 		return fmt.Errorf("downloaded archive is missing the selected plugin manifest %s. Retry with a commit or release that contains a regular file at plugins/<selector>/%s. Use the full selector from your install command in place of <selector>", cli.DiagnosticToken(selectedRoot+"/"+manifest.Filename), manifest.Filename)
@@ -305,7 +305,7 @@ func extractPackageArchive(contents []byte, destination string, scheme Scheme, s
 
 func checkArchiveStreamSize(size int64) error {
 	if size < 0 || size > maxExtractedBytes {
-		return fmt.Errorf("downloaded archive expands beyond %d MiB; reduce package size and retry", maxExtractedBytes>>20)
+		return diagnostic.WithAdvice(fmt.Errorf("downloaded archive expands beyond %d MiB", maxExtractedBytes>>20), "reduce package size and retry")
 	}
 	return nil
 }
@@ -333,7 +333,7 @@ func finishArchiveStream(limit *io.LimitedReader, kind string) error {
 
 func extractRegularFile(target, relative string, header *tar.Header, tarReader *tar.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("create parent for package file %s: %w; verify temporary storage is writable and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(err))
+		return diagnostic.WithAdvice(fmt.Errorf("create parent for package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "verify temporary storage is writable and retry")
 	}
 	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -346,10 +346,10 @@ func extractRegularFile(target, relative string, header *tar.Header, tarReader *
 		return diagnostic.WithAdvice(fmt.Errorf("extract package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(copyErr)), "retry the download")
 	}
 	if chmodErr != nil {
-		return fmt.Errorf("set package file mode %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr))
+		return diagnostic.WithAdvice(fmt.Errorf("set package file mode %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(chmodErr)), "verify temporary storage and retry")
 	}
 	if closeErr != nil {
-		return fmt.Errorf("close package file %s: %w; verify temporary storage and retry", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr))
+		return diagnostic.WithAdvice(fmt.Errorf("close package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(closeErr)), "verify temporary storage and retry")
 	}
 	return nil
 }
@@ -371,23 +371,23 @@ func belowSkippedTree(relative string, skipped []string) bool {
 
 func archivePath(name, expectedRoot string) (string, string, error) {
 	if name == "" || strings.ContainsRune(name, '\x00') || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") {
-		return "", "", fmt.Errorf("downloaded archive contains unsafe path %s; publish a normalized archive", cli.DiagnosticToken(name))
+		return "", "", diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains unsafe path %s", cli.DiagnosticToken(name)), "publish a normalized archive")
 	}
 	clean := path.Clean(strings.TrimPrefix(name, "./"))
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", "", fmt.Errorf("downloaded archive contains unsafe path %s; publish a normalized archive", cli.DiagnosticToken(name))
+		return "", "", diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains unsafe path %s", cli.DiagnosticToken(name)), "publish a normalized archive")
 	}
 	parts := strings.Split(clean, "/")
 	root := parts[0]
 	if expectedRoot != "" && root != expectedRoot {
-		return "", "", fmt.Errorf("downloaded archive has multiple roots %s and %s; verify the downloaded archive and the source it was built from, then retry", cli.DiagnosticToken(expectedRoot), cli.DiagnosticToken(root))
+		return "", "", diagnostic.WithAdvice(fmt.Errorf("downloaded archive has multiple roots %s and %s", cli.DiagnosticToken(expectedRoot), cli.DiagnosticToken(root)), "verify the downloaded archive and the source it was built from, then retry")
 	}
 	if len(parts) == 1 {
 		return "", root, nil
 	}
 	relative := strings.Join(parts[1:], "/")
 	if relative == "." || relative == ".." || strings.HasPrefix(relative, "../") || hasWindowsArchiveVolume(relative) || path.Clean(relative) != relative {
-		return "", "", fmt.Errorf("downloaded archive contains unsafe path %s; publish normalized package paths", cli.DiagnosticToken(name))
+		return "", "", diagnostic.WithAdvice(fmt.Errorf("downloaded archive contains unsafe path %s", cli.DiagnosticToken(name)), "publish normalized package paths")
 	}
 	return relative, root, nil
 }
@@ -406,7 +406,7 @@ func HashPackageFiles(root string, value manifest.Manifest) (string, error) {
 func hashPackageFiles(root string, value manifest.Manifest, archiveModes map[string]os.FileMode) (string, error) {
 	files, err := manifest.ContentFiles(root, value)
 	if err != nil {
-		return "", fmt.Errorf("enumerate package content: %w; fix the package and publish a new release", err)
+		return "", diagnostic.WithAdvice(fmt.Errorf("enumerate package content: %w", err), "fix the package and publish a new release")
 	}
 	return hashFileInventoryWithModes(root, files, archiveModes)
 }
@@ -428,7 +428,7 @@ func hashFileInventoryWithModes(root string, files []string, archiveModes map[st
 			return "", diagnostic.WithAdvice(fmt.Errorf("inspect package file %s: %w", cli.DiagnosticToken(relative), diagnostic.PathCause(err)), "retry archive verification")
 		}
 		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("package file %s is not regular; replace links or special files and publish a new release", cli.DiagnosticToken(relative))
+			return "", diagnostic.WithAdvice(fmt.Errorf("package file %s is not regular", cli.DiagnosticToken(relative)), "replace links or special files and publish a new release")
 		}
 		file, err := os.Open(filename)
 		if err != nil {
@@ -447,7 +447,7 @@ func hashFileInventoryWithModes(root string, files []string, archiveModes map[st
 			var ok bool
 			mode, ok = archiveModes[relative]
 			if !ok {
-				return "", fmt.Errorf("package file %s has no archive mode; publish the file at the exact declared path and retry", cli.DiagnosticToken(relative))
+				return "", diagnostic.WithAdvice(fmt.Errorf("package file %s has no archive mode", cli.DiagnosticToken(relative)), "publish the file at the exact declared path and retry")
 			}
 		}
 		if _, err := fmt.Fprintf(hash, "%s\x00%04o\x00%d\x00%s\x00", relative, mode, info.Size(), hex.EncodeToString(fileHash.Sum(nil))); err != nil {

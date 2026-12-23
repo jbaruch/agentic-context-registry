@@ -16,10 +16,13 @@ func TestReleaseOperandsInWarningsAndHoldGuidance(t *testing.T) {
 	if err := newResolver(&fakeGitHub{}, &warning).warnIgnoredReleaseMetadata(tag, "download failed: "+hostile); err != nil {
 		t.Fatal(err)
 	}
+	resumeMessage, resumeText := resumeSuggestion("github:owner/plugin", &Hold{Pin: "v1.0.0", Rejected: tag}, tag)
 	for _, test := range []struct{ name, got, want string }{
 		{"warning", warning.String(), "warning: ignored release metadata for tag " + token + `: download failed: bad\u000aFAKE-GUIDANCE\u001b[2J\u202e` + "\n"},
-		{"newer candidate", resumeSuggestion("github:owner/plugin", &Hold{Pin: "v1.0.0", Rejected: tag}, tag),
+		{"newer candidate", resumeMessage,
 			"github:owner/plugin is held at v1.0.0 after " + token + " was rejected; " + token + " is newer than the barrier. Review it, then run 'acr resume github:owner/plugin' to resume latest."},
+		{"newer candidate text", resumeText,
+			"github:owner/plugin is held at v1.0.0 after " + token + " was rejected\n" + token + " is newer than the barrier.\nReview it, then run 'acr resume github:owner/plugin' to resume latest."},
 		{"rollback", (&DowngradeRequiredError{Source: "github:owner/plugin", CurrentTag: tag, RequestedRef: "v1.0.0"}).Error(),
 			"github:owner/plugin@v1.0.0 is a rollback from the locked " + token + "; pass --hold to roll back temporarily until a newer stable release exists, or --pin to replace latest with a permanent pin"},
 	} {

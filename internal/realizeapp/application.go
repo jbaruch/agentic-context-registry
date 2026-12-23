@@ -316,11 +316,14 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 func realizationNotices(notices []adapter.Notice) []cli.Notice {
 	result := make([]cli.Notice, 0, len(notices))
 	for _, notice := range notices {
-		message := notice.Message
+		message, text := notice.Message, notice.TextMessage
 		if notice.Path != "" {
 			message = notice.Path + ": " + message
+			if text != "" {
+				text = notice.Path + ": " + text
+			}
 		}
-		result = append(result, cli.Notice{Code: notice.Code, Message: message})
+		result = append(result, cli.Notice{Code: notice.Code, Message: message, TextMessage: text})
 	}
 	return result
 }

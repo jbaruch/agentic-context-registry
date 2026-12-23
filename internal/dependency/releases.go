@@ -134,7 +134,7 @@ func (client *GitHubClient) CreateReleaseWithNotes(ctx context.Context, reposito
 	}
 	release := response.release()
 	if release.ID <= 0 || !release.Draft || release.Tag != tag {
-		return Release{}, fmt.Errorf("GitHub returned invalid draft metadata for tag %q; delete the malformed release and retry", tag)
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid draft metadata for tag %q", tag), "delete the malformed release and retry")
 	}
 	return release, nil
 }
@@ -165,7 +165,7 @@ func (client *GitHubClient) UploadAsset(ctx context.Context, repository Reposito
 		return ReleaseAsset{}, nil, fmt.Errorf("decode uploaded release asset %q: %w", name, err)
 	}
 	if asset.ID <= 0 || asset.Name != name || asset.URL == "" {
-		return ReleaseAsset{}, nil, fmt.Errorf("GitHub returned invalid uploaded asset metadata for %q; leave the release as a draft and retry", name)
+		return ReleaseAsset{}, nil, diagnostic.WithAdvice(fmt.Errorf("GitHub returned invalid uploaded asset metadata for %q", name), "leave the release as a draft and retry")
 	}
 	verified, err := client.DownloadReleaseAsset(ctx, repository, asset)
 	if err != nil {
@@ -205,7 +205,7 @@ func (client *GitHubClient) DownloadReleaseAsset(ctx context.Context, repository
 		return nil, fmt.Errorf("read uploaded release asset %q: %w", asset.Name, diagnostic.OpaqueError(err))
 	}
 	if len(contents) > maxArchiveBytes {
-		return nil, fmt.Errorf("uploaded release asset %q exceeds %d MiB; reduce package size and retry", asset.Name, maxArchiveBytes>>20)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("uploaded release asset %q exceeds %d MiB", asset.Name, maxArchiveBytes>>20), "reduce package size and retry")
 	}
 	return contents, nil
 }

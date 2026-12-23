@@ -57,7 +57,7 @@ func (bounded *boundedPackageFS) visit(name string) error {
 		return nil
 	}
 	if len(bounded.seen) >= bounded.limit {
-		return fmt.Errorf("local package exceeds %d filesystem entries; reduce package size", bounded.limit)
+		return diagnostic.WithAdvice(fmt.Errorf("local package exceeds %d filesystem entries", bounded.limit), "reduce package size")
 	}
 	bounded.seen[name] = struct{}{}
 	return nil

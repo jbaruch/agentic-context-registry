@@ -301,7 +301,7 @@ func (client *GitHubClient) LatestRelease(ctx context.Context, repository Reposi
 	}
 	release := response.release()
 	if release.ID <= 0 || release.Draft || release.Prerelease || release.Tag == "" {
-		return Release{}, fmt.Errorf("GitHub returned a non-stable latest release for %s; publish a non-draft, non-prerelease release and retry", cli.DiagnosticToken(repository.String()))
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned a non-stable latest release for %s", cli.DiagnosticToken(repository.String())), "publish a non-draft, non-prerelease release and retry")
 	}
 	return release, nil
 }
@@ -318,7 +318,7 @@ func (client *GitHubClient) ReleaseByTag(ctx context.Context, repository Reposit
 		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned an invalid release ID for tag %s", cli.DiagnosticToken(tag)), "retry or report the repository response")
 	}
 	if release.Draft || release.Prerelease {
-		return Release{}, fmt.Errorf("release tag %s for %s is a draft or prerelease; choose a stable release tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(repository.String()))
+		return Release{}, diagnostic.WithAdvice(fmt.Errorf("release tag %s for %s is a draft or prerelease", cli.DiagnosticToken(tag), cli.DiagnosticToken(repository.String())), "choose a stable release tag")
 	}
 	if release.Tag != tag {
 		return Release{}, diagnostic.WithAdvice(fmt.Errorf("GitHub returned tag %s for requested tag %s", cli.DiagnosticToken(release.Tag), cli.DiagnosticToken(tag)), "retry with the canonical release tag")
@@ -507,7 +507,7 @@ func (client *GitHubClient) DownloadArchive(ctx context.Context, repository Repo
 		return nil, diagnostic.WithAdvice(fmt.Errorf("read archive for %s at %s: %w", repository.String(), commit, diagnostic.OpaqueError(err)), "retry the download")
 	}
 	if len(contents) > maxArchiveBytes {
-		return nil, fmt.Errorf("archive for %s exceeds %d MiB; reduce package size and retry", repository.String(), maxArchiveBytes>>20)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("archive for %s exceeds %d MiB", repository.String(), maxArchiveBytes>>20), "reduce package size and retry")
 	}
 	return contents, nil
 }

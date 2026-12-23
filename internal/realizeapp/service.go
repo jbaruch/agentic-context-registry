@@ -606,7 +606,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == dependency.RequestedLocal {
-			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: dependency.LocalNotice(projectDirectory, declaration)})
+			message, text := dependency.LocalNotice(projectDirectory, declaration)
+			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: message, TextMessage: text})
 		}
 	}
 	if err != nil {
