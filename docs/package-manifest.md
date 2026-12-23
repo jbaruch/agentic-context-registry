@@ -2,7 +2,7 @@
 
 An ACR-format package has an `agent-plugin.yaml` file at its root. The manifest describes logical artifacts without naming Claude Code, Codex, Cursor, or any native destination path. Adapters map this model into their own layouts.
 
-The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). The [minimal example](../examples/minimal/agent-plugin.yaml) uses v1. The [complete example](../examples/complete/agent-plugin.yaml) uses v4, declares macOS and Linux compatibility for its executable shell hooks, and excludes its skill tests.
+The machine-readable schema is [`schemas/agent-plugin.schema.json`](../schemas/agent-plugin.schema.json). The [minimal example](../examples/minimal/agent-plugin.yaml) uses v1. The [complete example](../examples/complete/agent-plugin.yaml) uses v2 and declares macOS and Linux compatibility for its executable shell hooks.
 
 ## Agent Plugins specification
 
