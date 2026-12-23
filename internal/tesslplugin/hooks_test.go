@@ -191,13 +191,15 @@ func TestBashMatcherMapsToShellTool(t *testing.T) {
 	if err != nil || synthesized.SchemaVersion != manifest.SchemaVersionHookTool || len(synthesized.Artifacts.Hooks) != 1 || synthesized.Artifacts.Hooks[0].Tool != want.Tool {
 		t.Fatalf("synthesized vendor manifest = %+v (%v), want schemaVersion %d with %+v", synthesized, err, manifest.SchemaVersionHookTool, want)
 	}
-	vendored = manifest.Manifest{}
-	native := map[string]map[string][]vendorPluginGroup{}
-	for _, agent := range acrAdapterIDs {
-		native[agent] = map[string][]vendorPluginGroup{"PreToolUse": group("Bash")}
-	}
-	if err := appendVendorNativeHooks(&vendored, native); err != nil || len(vendored.Artifacts.Hooks) != 1 || vendored.Artifacts.Hooks[0].Tool != want.Tool {
-		t.Fatalf("vendored native Bash matcher = %+v (%v), want %+v", vendored.Artifacts.Hooks, err, want)
+	// coding-policy declares the guard natively for Claude Code and Codex only.
+	nativeGuard := `[{"matcher":"Bash","hooks":[{"type":"command","command":"\"${TESSL_PLUGIN_DIR}/` + want.Path + `\""}]}]`
+	synthesized, err = SynthesizeVendorManifest(fstest.MapFS{
+		pluginManifestRel: {Data: []byte(`{"nativeHooks":{"claude-code":{"PreToolUse":` + nativeGuard + `},"codex":{"PreToolUse":` + nativeGuard + `}}}`)},
+		want.Path:         {Data: []byte("#!/bin/sh\n"), Mode: 0o755},
+	}, "example/guard", "1.0.0")
+	var conversion *Error
+	if !errors.As(err, &conversion) || conversion.Code != CodeAgentWidening || conversion.Field != want.Path || len(synthesized.Artifacts.Hooks) != 0 {
+		t.Fatalf("native Claude/Codex Bash matcher = %+v (%v), want agent-widening refusal", synthesized.Artifacts.Hooks, err)
 	}
 
 	for event, matcher := range map[string]string{"PreToolUse": "Edit", "PostToolUse": "Bash"} {
