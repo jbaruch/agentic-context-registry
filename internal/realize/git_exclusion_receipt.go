@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 	"path"
 )
@@ -166,7 +167,7 @@ func (change *gitExclusionChange) recheck(root *os.Root, target string) error {
 		return err
 	}
 	if !matchesGitSnapshot(change.before, current) {
-		return fmt.Errorf("%s changed after planning; keep it stable and retry", gitExcludePath)
+		return diagnostic.WithAdvice(fmt.Errorf("%s changed after planning", gitExcludePath), "keep it stable and retry")
 	}
 	if change.receipt != nil {
 		receipt, err := snapshotFile(root, gitExcludeReceipt)
@@ -174,7 +175,7 @@ func (change *gitExclusionChange) recheck(root *os.Root, target string) error {
 			return err
 		}
 		if !matchesGitSnapshot(*change.receipt, receipt) {
-			return fmt.Errorf("%s changed after planning; keep it stable and retry", gitExcludeReceiptPath)
+			return diagnostic.WithAdvice(fmt.Errorf("%s changed after planning", gitExcludeReceiptPath), "keep it stable and retry")
 		}
 	}
 	return nil
@@ -222,14 +223,14 @@ func applyGitExclusion(journalRoot *os.Root, id string, claim *gitExclusionClaim
 			return err
 		}
 		if !current.exists || current.hash != hash || current.generation != edit.AfterGeneration || current.mode != mode {
-			return fmt.Errorf("%s changed before writing its separator receipt; keep it stable and retry", gitExcludePath)
+			return diagnostic.WithAdvice(fmt.Errorf("%s changed before writing its separator receipt", gitExcludePath), "keep it stable and retry")
 		}
 		currentReceipt, err := snapshotFile(root, gitExcludeReceipt)
 		if err != nil {
 			return err
 		}
 		if !matchesGitSnapshot(*change.receipt, currentReceipt) {
-			return fmt.Errorf("%s changed during exclusion write; keep it stable and retry", gitExcludeReceiptPath)
+			return diagnostic.WithAdvice(fmt.Errorf("%s changed during exclusion write", gitExcludeReceiptPath), "keep it stable and retry")
 		}
 		return nil
 	}
@@ -264,8 +265,8 @@ func updateGitExclusionJournal(journalRoot *os.Root, id string, edit *gitExclusi
 	return fmt.Errorf("missing Git exclusion entry in transaction journal %q", path.Join(transactionDirectory, id))
 }
 
-func gitExclusionRecoveryDetail(filename, journalDir, reason string) string {
-	return fmt.Sprintf("Git exclusion %q %s; preserve the live file separately before reconciling to the verified before-state in journal %q. Recreating the after-state bytes will not unblock recovery", filename, reason, journalDir)
+func gitExclusionRecoveryDetail(filename, journalDir, reason string) (detail, advice string) {
+	return fmt.Sprintf("Git exclusion %q %s", filename, reason), fmt.Sprintf("preserve the live file separately before reconciling to the verified before-state in journal %q. Recreating the after-state bytes will not unblock recovery", journalDir)
 }
 
 func inspectGitExclusionReceiptRecovery(root *os.Root, receipt *gitExclusionReceiptEdit) (fileSnapshot, error) {
@@ -306,7 +307,8 @@ func rollbackGitExclusion(journalRoot *os.Root, id string, root *os.Root, entry 
 			return err
 		}
 		if !matchesGitSnapshot(current, live) {
-			return errors.New(gitExclusionRecoveryDetail(gitExcludePath, path.Join(transactionDirectory, id), "changed during recovery"))
+			detail, advice := gitExclusionRecoveryDetail(gitExcludePath, path.Join(transactionDirectory, id), "changed during recovery")
+			return diagnostic.WithAdvice(errors.New(detail), advice)
 		}
 		if edit.Receipt != nil {
 			liveReceipt, err := snapshotFile(root, gitExcludeReceipt)
@@ -314,7 +316,7 @@ func rollbackGitExclusion(journalRoot *os.Root, id string, root *os.Root, entry 
 				return err
 			}
 			if !matchesGitSnapshot(currentReceipt, liveReceipt) {
-				return fmt.Errorf("%s changed during recovery; keep it stable and retry", gitExcludeReceiptPath)
+				return diagnostic.WithAdvice(fmt.Errorf("%s changed during recovery", gitExcludeReceiptPath), "keep it stable and retry")
 			}
 		}
 		return nil

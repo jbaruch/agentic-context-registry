@@ -2,11 +2,12 @@ package realize
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 // TesslOwnedTargetError reports a realization operation that would mutate a
@@ -15,8 +16,10 @@ type TesslOwnedTargetError struct {
 	Path string
 }
 
-func (err *TesslOwnedTargetError) Error() string {
-	return fmt.Sprintf("realization plan targets Tessl-owned path %q; leave that path unchanged and move ACR-managed content to a non-Tessl host before retrying", err.Path)
+func (err *TesslOwnedTargetError) Error() string       { return err.message(false) }
+func (err *TesslOwnedTargetError) TextMessage() string { return err.message(true) }
+func (err *TesslOwnedTargetError) message(human bool) string {
+	return diagnostic.Messagef(human, "realization plan targets Tessl-owned path %q\nleave that path unchanged and move ACR-managed content to a non-Tessl host before retrying", err.Path)
 }
 
 // ValidateTesslOwnedTargets rejects operations that target Tessl-owned path

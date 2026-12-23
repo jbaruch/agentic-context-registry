@@ -274,7 +274,7 @@ func windowsCheckoutInfo(root *os.Root) (os.FileInfo, error) {
 	}
 	if layout.prefix != "" || layout.linked || !layout.marker.matches(info) ||
 		!layout.private.matches(info) || !layout.common.matches(info) {
-		return nil, fmt.Errorf("Windows project commands require Git to recognize the project as a standalone worktree root with its own .git directory; verify the checkout and any Git environment overrides: %w", errors.ErrUnsupported)
+		return nil, fmt.Errorf("%w: %w", diagnostic.WithAdvice(errors.New("Windows project commands require Git to recognize the project as a standalone worktree root with its own .git directory"), "verify the checkout and any Git environment overrides"), errors.ErrUnsupported)
 	}
 	return info, nil
 }
@@ -550,7 +550,7 @@ func preflightRecoveryPaths(root *os.Root, manifest journalManifest) error {
 	paths := make([]string, 0, len(manifest.Entries)+len(manifest.Directories))
 	for _, entry := range manifest.Entries {
 		if isFileTransactionRemoval(entry.Operation) && entry.OriginalRemoval == nil {
-			return fmt.Errorf("Windows recovery cannot verify the original object and ACL for %q; preserve the journal", entry.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("Windows recovery cannot verify the original object and ACL for %q", entry.Path), "preserve the journal")
 		}
 		if entry.SymlinkTarget != "" || entry.BeforeExists && !entry.AfterExists &&
 			entry.RemovedImage == "" && entry.Operation != vendorPromotion && entry.Operation != vendorRetirement && entry.Operation != vendorCleanup {
@@ -687,7 +687,7 @@ func preflightRollbackFile(root *os.Root, name string, mode os.FileMode, generat
 	// rollback, without writing the file or changing its ACL.
 	file, err := openMatchedFileForSync(root, name, mode, generation, security)
 	if err != nil {
-		return fmt.Errorf("cannot verify durable Windows rollback access for %s; keep the file stable and verify read/write access before retrying: %w", diagnostic.Token(name), diagnostic.FilesystemCause(err))
+		return fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("cannot verify durable Windows rollback access for %s", diagnostic.Token(name)), "keep the file stable and verify read/write access before retrying"), diagnostic.FilesystemCause(err))
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close the Windows rollback access probe for %s: %w", diagnostic.Token(name), diagnostic.FilesystemCause(err))

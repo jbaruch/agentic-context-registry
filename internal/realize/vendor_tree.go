@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"io/fs"
 	"os"
@@ -60,7 +61,7 @@ func snapshotVendorTreeRemoval(projectRoot *os.Root, relativeRoot string) (Vendo
 	}
 	current, err := projectRoot.Lstat(relativeRoot)
 	if err != nil || !os.SameFile(info, current) || vendorTreeMetadataChanged(info, current) {
-		return VendorTreeRemovalPlan{}, fmt.Errorf("vendor tree %q changed while being read; keep it stable and retry", relativeRoot)
+		return VendorTreeRemovalPlan{}, diagnostic.WithAdvice(fmt.Errorf("vendor tree %q changed while being read", relativeRoot), "keep it stable and retry")
 	}
 	plan.rootInfo = info
 	plan.Files = len(plan.edits)
@@ -92,7 +93,7 @@ func (plan VendorTreeRemovalPlan) JournalCleanup(root *os.Root) (VendorTreeChang
 		return VendorTreeChanges{Cleanups: []VendorTreeRetirement{{path: plan.Path}}, uninstall: true}, nil
 	}
 	changed := func() (VendorTreeChanges, error) {
-		return VendorTreeChanges{}, fmt.Errorf("vendor tree %q changed after uninstall planning; keep it stable and retry", plan.Path)
+		return VendorTreeChanges{}, diagnostic.WithAdvice(fmt.Errorf("vendor tree %q changed after uninstall planning", plan.Path), "keep it stable and retry")
 	}
 	if plan.rootInfo == nil || live.rootInfo == nil {
 		return changed()
@@ -195,7 +196,7 @@ func readVendorRemovalDirectory(root *os.Root, directory string, limit int) (ent
 		return nil, fmt.Errorf("inspect vendor directory %q after opening: %w", directory, err)
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() || !os.SameFile(opened, current) {
-		return nil, fmt.Errorf("vendor directory %q changed while being opened; keep it stable and retry", directory)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("vendor directory %q changed while being opened", directory), "keep it stable and retry")
 	}
 	entries, err = dir.ReadDir(limit)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -210,7 +211,7 @@ func readVendorRemovalDirectory(root *os.Root, directory string, limit int) (ent
 		return nil, fmt.Errorf("inspect vendor directory %q after reading: %w", directory, err)
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() || !os.SameFile(openedAfter, current) || vendorTreeMetadataChanged(opened, openedAfter) || vendorTreeMetadataChanged(openedAfter, current) {
-		return nil, fmt.Errorf("vendor directory %q changed while being read; keep it stable and retry", directory)
+		return nil, diagnostic.WithAdvice(fmt.Errorf("vendor directory %q changed while being read", directory), "keep it stable and retry")
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	return entries, nil
@@ -246,7 +247,7 @@ func snapshotVendorRemovalFile(root *os.Root, relative string) (content []byte, 
 		return nil, 0, fmt.Errorf("inspect vendor file %q after opening: %w", relative, err)
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
-		return nil, 0, fmt.Errorf("vendor file %q changed while being opened; keep it stable and retry", relative)
+		return nil, 0, diagnostic.WithAdvice(fmt.Errorf("vendor file %q changed while being opened", relative), "keep it stable and retry")
 	}
 	content, err = io.ReadAll(io.LimitReader(file, info.Size()+1))
 	if err != nil {
@@ -261,7 +262,7 @@ func snapshotVendorRemovalFile(root *os.Root, relative string) (content []byte, 
 		return nil, 0, fmt.Errorf("inspect vendor file %q after reading: %w", relative, err)
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(openedAfter, current) || vendorTreeMetadataChanged(opened, openedAfter) || vendorTreeMetadataChanged(openedAfter, current) {
-		return nil, 0, fmt.Errorf("vendor file %q changed while being read; keep it stable and retry", relative)
+		return nil, 0, diagnostic.WithAdvice(fmt.Errorf("vendor file %q changed while being read", relative), "keep it stable and retry")
 	}
 	return content, current.Mode(), nil
 }
@@ -275,7 +276,7 @@ func snapshotVendorSymlink(root *os.Root, relative string) (string, fs.FileMode,
 		return "", 0, fmt.Errorf("inspect vendor symlink %q: %w", relative, err)
 	}
 	if info.Mode()&fs.ModeSymlink == 0 {
-		return "", 0, fmt.Errorf("vendor entry %q changed before reading; keep it stable and retry", relative)
+		return "", 0, diagnostic.WithAdvice(fmt.Errorf("vendor entry %q changed before reading", relative), "keep it stable and retry")
 	}
 	target, err := root.Readlink(relative)
 	if err != nil {
@@ -286,7 +287,7 @@ func snapshotVendorSymlink(root *os.Root, relative string) (string, fs.FileMode,
 		return "", 0, fmt.Errorf("inspect vendor symlink %q after reading: %w", relative, err)
 	}
 	if current.Mode()&fs.ModeSymlink == 0 || !os.SameFile(info, current) || vendorTreeMetadataChanged(info, current) {
-		return "", 0, fmt.Errorf("vendor symlink %q changed while being read; keep it stable and retry", relative)
+		return "", 0, diagnostic.WithAdvice(fmt.Errorf("vendor symlink %q changed while being read", relative), "keep it stable and retry")
 	}
 	return target, current.Mode(), nil
 }
@@ -327,7 +328,7 @@ func validateVendorTreeRoot(relativeRoot string) error {
 	}
 	parts := strings.Split(relativeRoot, "/")
 	if len(parts) != 4 || parts[0] != ".agents" || parts[1] != "vendor" || parts[2] == "" || parts[3] == "" {
-		return fmt.Errorf("invalid vendor tree path %q; expected .agents/vendor/<workspace>/<package>", relativeRoot)
+		return diagnostic.WithAdvice(fmt.Errorf("invalid vendor tree path %q", relativeRoot), "expected .agents/vendor/<workspace>/<package>")
 	}
 	return nil
 }

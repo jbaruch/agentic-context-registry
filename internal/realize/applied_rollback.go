@@ -60,7 +60,7 @@ func planAppliedRollback(root *os.Root, current Ledger, plan Plan, mutations []p
 		return nil, nil
 	}
 	unresolved := func(err error) error {
-		return fmt.Errorf("cannot prepare last-applied rollback evidence; keep the targets and receipt intact and retry against current checkout state: %w", err)
+		return fmt.Errorf("%w: %w", diagnostic.WithAdvice(errors.New("cannot prepare last-applied rollback evidence"), "keep the targets and receipt intact and retry against current checkout state"), err)
 	}
 	bound, err := BoundAppliedReceipt(root, data)
 	if err != nil {
@@ -125,19 +125,19 @@ func restoreAppliedReceipt(owner *transactionClaim, journal *os.Root, manifest j
 		stamp := proof.Targets[target]
 		original := proof.receiptPath(target)
 		if err := ValidateParentDirectories(root, target); err != nil {
-			return fmt.Errorf("cannot verify restored file identity for %q; keep the file, receipt, and rollback journal intact and seek recovery assistance: %w", target, err)
+			return fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("cannot verify restored file identity for %q", target), "keep the file, receipt, and rollback journal intact and seek recovery assistance"), err)
 		}
 		live, ok := statAppliedFile(root, target)
 		if !ok || live.generation() != stamp {
-			return fmt.Errorf("cannot verify restored file identity for %q; keep the file, receipt, and rollback journal intact and seek recovery assistance", target)
+			return diagnostic.WithAdvice(fmt.Errorf("cannot verify restored file identity for %q", target), "keep the file, receipt, and rollback journal intact and seek recovery assistance")
 		}
 		if original != target {
 			if err := ValidateParentDirectories(root, original); err != nil {
-				return fmt.Errorf("cannot verify restored receipt path %q for %q; keep the files, receipt, and rollback journal intact and seek recovery assistance: %w", original, target, err)
+				return fmt.Errorf("%w: %w", diagnostic.WithAdvice(fmt.Errorf("cannot verify restored receipt path %q for %q", original, target), "keep the files, receipt, and rollback journal intact and seek recovery assistance"), err)
 			}
 			live, ok = statAppliedFile(root, original)
 			if !ok || live.generation() != stamp {
-				return fmt.Errorf("cannot verify restored receipt path %q still identifies %q; keep the files, receipt, and rollback journal intact and seek recovery assistance", original, target)
+				return diagnostic.WithAdvice(fmt.Errorf("cannot verify restored receipt path %q still identifies %q", original, target), "keep the files, receipt, and rollback journal intact and seek recovery assistance")
 			}
 		}
 		restored[original] = live
@@ -169,7 +169,7 @@ func restoreAppliedReceipt(owner *transactionClaim, journal *os.Root, manifest j
 			return err
 		}
 		if checkout, ok := appliedCheckout(root); !ok || checkout != receipt.Checkout {
-			return errors.New("cannot verify the previous receipt checkout; keep the receipt and rollback journal intact and seek recovery assistance")
+			return diagnostic.WithAdvice(errors.New("cannot verify the previous receipt checkout"), "keep the receipt and rollback journal intact and seek recovery assistance")
 		}
 		matched := 0
 		for i, previous := range receipt.Files {
@@ -179,7 +179,7 @@ func restoreAppliedReceipt(owner *transactionClaim, journal *os.Root, manifest j
 			}
 		}
 		if matched != len(proof.Targets) {
-			return errors.New("the previous receipt is missing required rollback bindings; keep the receipt and rollback journal intact and seek recovery assistance")
+			return diagnostic.WithAdvice(errors.New("the previous receipt is missing required rollback bindings"), "keep the receipt and rollback journal intact and seek recovery assistance")
 		}
 		if unchanged, err := forwardUnchanged(); err != nil || !unchanged {
 			return err

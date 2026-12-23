@@ -93,7 +93,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				}
 				header, _, err := adapter.ParseFrontmatter(content, sourcePath)
 				if err != nil {
-					return fmt.Errorf("Antigravity cannot load skill from %s: %w; fix the YAML frontmatter in %s", p.Source, err, sourcePath)
+					return diagnostic.WithAdvice(fmt.Errorf("Antigravity cannot load skill from %s: %w", p.Source, err), fmt.Sprintf("fix the YAML frontmatter in %s", sourcePath))
 				}
 				for _, field := range []string{"name", "description"} {
 					value, ok := header[field].(string)
@@ -114,7 +114,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			if redirected {
 				return fmt.Errorf("Antigravity rules from %s are redirected to %q. Copy any instructions that must still load automatically into root AGENTS.md, creating it if missing. For Claude Code, replace the standalone @imports in CLAUDE.md with @AGENTS.md, or in .claude/CLAUDE.md with @../AGENTS.md. If root AGENTS.md has a standalone @include that redirects package rules, replace it with an ordinary Markdown link. Then run acr realize --dry-run", p.Source, hosts[p.Source])
 			}
-			return fmt.Errorf("Antigravity rules from %s are planned in %q; select Codex with a root AGENTS.md host or configure Claude to share AGENTS.md", p.Source, hosts[p.Source])
+			return diagnostic.WithAdvice(fmt.Errorf("Antigravity rules from %s are planned in %q", p.Source, hosts[p.Source]), "select Codex with a root AGENTS.md host or configure Claude to share AGENTS.md")
 		}
 		artifacts := p.Manifest.Artifacts
 		if temporarySelection && !nativeAntigravity && len(artifacts.Rules)+len(artifacts.Skills)+len(artifacts.Scripts) > 0 {

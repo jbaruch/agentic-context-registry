@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 type fakeGitInspector struct {
@@ -1580,8 +1582,16 @@ func TestRemovalDiagnosticNamesComparedHash(t *testing.T) {
 				if err := json.Unmarshal(encoded, &decoded); err != nil {
 					t.Fatal(err)
 				}
-				if !reflect.DeepEqual(decoded.Operations, plan.Operations) {
+				visible := append([]Operation(nil), plan.Operations...)
+				for i := range visible {
+					visible[i].Advice = ""
+				}
+				if !reflect.DeepEqual(decoded.Operations, visible) {
 					t.Fatalf("JSON changed conflict diagnostics: %s", encoded)
+				}
+				advice := plan.Operations[0].Advice
+				if text := conflict.TextMessage(); advice == "" || !strings.HasSuffix(text, "\n"+advice) || strings.Replace(text, "\n", "; ", 1) != diagnostic.Escape(err.Error()) {
+					t.Fatalf("text conflict = %q, want %q with its advice on its own line", text, err.Error())
 				}
 				if got := readFile(t, root, target.Path); got != observed {
 					t.Fatalf("refusal changed bytes: %q", got)

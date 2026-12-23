@@ -141,7 +141,7 @@ func hashVendorTreeSnapshot(root *os.Root, filename string, info fs.FileInfo, tr
 		return "", diagnostic.OpaqueError(err)
 	}
 	if !os.SameFile(info, current) || vendorTreeMetadataChanged(info, current) {
-		return "", fmt.Errorf("vendor tree %q changed while being read; keep it stable and retry", filename)
+		return "", diagnostic.WithAdvice(fmt.Errorf("vendor tree %q changed while being read", filename), "keep it stable and retry")
 	}
 	return contentHash(signature.Bytes()), nil
 }
@@ -232,7 +232,7 @@ func moveVendorTree(root *os.Root, from, to string) error {
 		return err
 	}
 	if _, err := root.Lstat(to); err == nil {
-		return fmt.Errorf("vendor tree destination %q already exists; keep it intact and retry after reconciling its contents", to)
+		return diagnostic.WithAdvice(fmt.Errorf("vendor tree destination %q already exists", to), "keep it intact and retry after reconciling its contents")
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return diagnostic.OpaqueError(err)
 	}

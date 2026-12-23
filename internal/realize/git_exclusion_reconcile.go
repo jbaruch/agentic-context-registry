@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
 	"path"
@@ -108,7 +109,7 @@ func (registration gitFenceRegistration) valid(common string) bool {
 
 func (fence gitExclusionFence) checkRepository(repo gitFenceRepository) error {
 	if repo.common != fence.Common || repo.info != fence.Info {
-		return errors.New("Git exclusion fence belongs to a different repository or exclusion directory; preserve it and restore the original Git metadata before retrying")
+		return diagnostic.WithAdvice(errors.New("Git exclusion fence belongs to a different repository or exclusion directory"), "preserve it and restore the original Git metadata before retrying")
 	}
 	return nil
 }
@@ -131,11 +132,11 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 		return false, gitMetadata("verify the Git worktree registry", gitRegistration, "", err)
 	}
 	if !repo.common.matches(common) {
-		return false, errors.New("Git worktree registry changed; keep Git metadata stable and retry")
+		return false, diagnostic.WithAdvice(errors.New("Git worktree registry changed"), "keep Git metadata stable and retry")
 	}
 	registry, err := rootTransactionInfo(root, "worktrees")
 	if err == nil && !registry.IsDir() {
-		return false, errors.New("Git worktree registry is not a real directory; repair the Git metadata before retrying")
+		return false, diagnostic.WithAdvice(errors.New("Git worktree registry is not a real directory"), "repair the Git metadata before retrying")
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, gitMetadata("inspect the Git worktree registry", gitRegistration, "", err)
@@ -144,12 +145,12 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 		slot := path.Join("worktrees", filepath.Base(fence.Registration.Path))
 		if registration, err := rootTransactionInfo(root, slot); err == nil {
 			if !registration.IsDir() {
-				return false, errors.New("the recorded Git registration is not a real directory; repair the Git metadata before retrying")
+				return false, diagnostic.WithAdvice(errors.New("the recorded Git registration is not a real directory"), "repair the Git metadata before retrying")
 			}
 			// Even a reused slot cannot prove absence. Never mistake an edited
 			// or corrupt registration for Git having removed the owner.
 			if !fence.Registration.matches(registration) {
-				return false, errors.New("the recorded Git registration no longer matches the recorded owner; resolve the registration discrepancy before retrying")
+				return false, diagnostic.WithAdvice(errors.New("the recorded Git registration no longer matches the recorded owner"), "resolve the registration discrepancy before retrying")
 			}
 			commondir, err := rootTransactionInfo(root, path.Join(slot, "commondir"))
 			if err != nil {
@@ -157,7 +158,7 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 			}
 			id, err := gitWorktreeIdentity(fence.Registration.Path, true, commondir)
 			if err != nil || id != fence.Registration.WorktreeID {
-				return false, errors.New("the recorded Git registration no longer has the recorded worktree identity; repair the registration before retrying")
+				return false, diagnostic.WithAdvice(errors.New("the recorded Git registration no longer has the recorded worktree identity"), "repair the registration before retrying")
 			}
 			return false, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -172,7 +173,7 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 		defer slots.Close()
 		current, err := slots.Stat()
 		if err != nil || !sameTransactionFile(registry, current) {
-			return false, errors.New("Git worktree registry changed; keep Git metadata stable and retry")
+			return false, diagnostic.WithAdvice(errors.New("Git worktree registry changed"), "keep Git metadata stable and retry")
 		}
 		for {
 			entries, err := slots.ReadDir(64)
@@ -180,9 +181,9 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 				return false, gitMetadata("read the Git worktree registry", gitRegistration, "", err)
 			}
 			for _, entry := range entries {
-				const discrepancy = "the recorded Git registration slot or directory identity still exists; resolve the registration discrepancy before retrying"
+				discrepancy := diagnostic.WithAdvice(errors.New("the recorded Git registration slot or directory identity still exists"), "resolve the registration discrepancy before retrying")
 				if filepath.Base(slot) == entry.Name() {
-					return false, errors.New(discrepancy)
+					return false, discrepancy
 				}
 				if !entry.IsDir() {
 					continue
@@ -192,7 +193,7 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 					return false, gitMetadata("inspect a Git worktree registration", gitRegistration, "", statErr)
 				}
 				if fence.Registration.matches(info) {
-					return false, errors.New(discrepancy)
+					return false, discrepancy
 				}
 			}
 			if errors.Is(err, io.EOF) {
@@ -208,14 +209,17 @@ func (fence gitExclusionFence) registrationAbsent(repo gitFenceRepository) (bool
 		return false, gitMetadata("inspect the recorded Git exclusion owner", gitWorktree, "", err)
 	}
 	if fence.Project.matches(project) || !project.IsDir() && !project.Mode().IsRegular() {
-		return false, errors.New("the recorded project may still exist but its Git registration is missing; locate the owner and restore its registration")
+		return false, diagnostic.WithAdvice(errors.New("the recorded project may still exist but its Git registration is missing"), "locate the owner and restore its registration")
 	}
 	return true, nil
 }
 
 const exclusionRetirementPrefix = ".retiring-exclusion-"
 
-const draftRetirementGuidance = "draft retirement proof cannot certify durable rollback; preserve the fence and any journal and refer it to the Factory judge"
+const (
+	draftRetirementDetail = "draft retirement proof cannot certify durable rollback"
+	draftRetirementAdvice = "preserve the fence and any journal and refer it to the Factory judge"
+)
 
 func fenceJournalExists(root *os.Root, name string) (bool, error) {
 	journal := path.Join(transactionDirectory, name)
@@ -230,7 +234,7 @@ func fenceJournalExists(root *os.Root, name string) (bool, error) {
 		return false, gitMetadata("inspect the Git exclusion journal", gitFence, "", err)
 	}
 	if !info.IsDir() {
-		return false, errors.New("expected a real Git exclusion journal directory; preserve the records and restore the original journal before retrying")
+		return false, diagnostic.WithAdvice(errors.New("expected a real Git exclusion journal directory"), "preserve the records and restore the original journal before retrying")
 	}
 	return true, nil
 }
@@ -247,7 +251,7 @@ func pendingFenceJournal(root *os.Root, id string) (string, error) {
 	}
 	switch {
 	case canonical && committed:
-		return "", errors.New("both rollback and committed vendor cleanup journals exist; preserve both and restore the original records before retrying")
+		return "", diagnostic.WithAdvice(errors.New("both rollback and committed vendor cleanup journals exist"), "preserve both and restore the original records before retrying")
 	case canonical:
 		return id, nil
 	case committed:
@@ -298,7 +302,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 			}
 			return claim.fenceBusy(original, pendingOwner+". In that project, run 'acr realize'")
 		case fence.draftRetirement && !staged:
-			return claim.fenceBusy(original, draftRetirementGuidance)
+			return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
 		case fence.Retirement != "" || staged:
 			return claim.fenceBusy(original, "run 'acr prepare-exclusion' in the verified owning project before removing its worktree with Git")
 		case reconcile:
@@ -324,13 +328,13 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		}
 	}
 	if fence.draftRetirement {
-		return claim.fenceBusy(original, draftRetirementGuidance)
+		return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
 	}
-	const unverifiedRegistration = "cannot verify whether the recorded Git registration is absent; preserve the journal and fence"
+	const unverifiedRegistration = "cannot verify whether the recorded Git registration is absent"
 	const registeredOwner = "use 'git worktree list' to locate the matching checkout and retry only in the verified owning project"
 	absent, err := fence.registrationAbsent(repo)
 	if err != nil {
-		return claim.fenceRefused(original, unverifiedRegistration, err)
+		return claim.fenceRefused(original, unverifiedRegistration, err, "preserve the journal and fence")
 	}
 	if !absent {
 		if fence.Registration == (gitFenceRegistration{}) {
@@ -339,7 +343,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		if fence.Retirement == "" {
 			return claim.fenceBusy(original, pendingOwner)
 		}
-		return claim.fenceBusy(original, "the recorded Git registration still exists; "+registeredOwner)
+		return claim.fenceBusy(original, "the recorded Git registration still exists", registeredOwner)
 	}
 	if fence.Retirement == "" {
 		return claim.fenceBusy(original, "the recorded Git registration is absent and ACR has no terminal retirement proof", "preserve the journal and fence. Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup. Retry the interrupted mutating command only in the verified owning project")
@@ -369,10 +373,10 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 	}
 	absent, err = fence.registrationAbsent(repo)
 	if err != nil {
-		return claim.fenceRefused(original, unverifiedRegistration, err)
+		return claim.fenceRefused(original, unverifiedRegistration, err, "preserve the journal and fence")
 	}
 	if !absent {
-		return claim.fenceBusy(original, "the recorded Git registration reappeared; "+registeredOwner)
+		return claim.fenceBusy(original, "the recorded Git registration reappeared", registeredOwner)
 	}
 	after, err := claim.verifyFenceBefore(fence, false)
 	if err != nil {
@@ -405,7 +409,7 @@ func (claim *gitExclusionClaim) verifyFenceBefore(fence gitExclusionFence, sync 
 		}
 		if current.exists != target.image.Exists || uint32(current.mode) != target.image.Mode ||
 			!bytes.Equal(current.content, target.image.Bytes) {
-			return snapshots, fmt.Errorf("info/%s does not match the fence before-state; preserve the live files and resolve the exact bytes and mode or original absence as described in docs/realization.md", target.name)
+			return snapshots, diagnostic.WithAdvice(fmt.Errorf("info/%s does not match the fence before-state", target.name), "preserve the live files and resolve the exact bytes and mode or original absence as described in docs/realization.md")
 		}
 		if sync && current.exists {
 			if err := syncMatchedFile(claim.root, target.name, current.mode, current.generation, current.security); err != nil {
@@ -443,7 +447,7 @@ func ReconcileGitExclusion(ctx context.Context, projectDirectory, fenceHash stri
 		return claim.fenceRefused(original, "cannot read the claim", err)
 	}
 	if !original.exists {
-		return errors.New("no Git exclusion fence matches the supplied digest; review the current fence before retrying")
+		return diagnostic.WithAdvice(errors.New("no Git exclusion fence matches the supplied digest"), "review the current fence before retrying")
 	}
 	if original.hash != fenceHash {
 		return claim.fenceBusy(original, "no Git exclusion fence matches the supplied digest", "review the current fence before retrying")

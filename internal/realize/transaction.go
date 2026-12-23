@@ -335,14 +335,14 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 		// Inspect permissions before reading so refusal is deterministic even
 		// when the process can read files with no permission bits set.
 		if info, err := root.Lstat(state.Path); err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0 {
-			return fmt.Errorf("transactional state path %q has mode 000; deliberately restore readable permissions and retry realization", state.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("transactional state path %q has mode 000", state.Path), "deliberately restore readable permissions and retry realization")
 		}
 		snapshot, err := snapshotFile(root, state.Path)
 		if err != nil {
 			return WrapProjectAccessError(fmt.Sprintf("read transactional state path %q", state.Path), err)
 		}
 		if snapshot.exists && snapshot.mode.Perm() == 0 {
-			return fmt.Errorf("transactional state path %q has mode 000; deliberately restore readable permissions and retry realization", state.Path)
+			return diagnostic.WithAdvice(fmt.Errorf("transactional state path %q has mode 000", state.Path), "deliberately restore readable permissions and retry realization")
 		}
 		if snapshot.exists != state.BeforeExists || !bytes.Equal(snapshot.content, state.BeforeContent) || uint32(snapshot.mode.Perm()) != state.BeforeMode {
 			return diagnostic.WithAdvice(fmt.Errorf("%s changed while realization was preparing", state.Path), "retry the command against current checkout state")
@@ -475,7 +475,7 @@ func writeOperation(root *os.Root, operation Operation) (bool, error) {
 			return false, inspectErr
 		}
 		if uncheckedCache != "" {
-			return false, fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation; delete it and retry", uncheckedCache)
+			return false, diagnostic.WithAdvice(fmt.Errorf("bytecode cache %q uses unchecked-hash invalidation", uncheckedCache), "delete it and retry")
 		}
 	}
 	if err := replaceFileAtomic(root, operation.Path, operation.content, os.FileMode(operation.Mode), nil, operation.installedGeneration); err != nil {
@@ -636,7 +636,7 @@ func replaceFileAtomic(root *os.Root, filename string, content []byte, mode os.F
 		stamp := fileGenerationOf(installed)
 		if !sameTransactionFile(installed, live) || staged.Size() != live.Size() || !staged.ModTime().Equal(live.ModTime()) ||
 			staged.Mode() != live.Mode() || stamp != fileGenerationOf(live) {
-			return fmt.Errorf("installed replacement for %q changed during write; keep it stable and retry", filename)
+			return diagnostic.WithAdvice(fmt.Errorf("installed replacement for %q changed during write", filename), "keep it stable and retry")
 		}
 		*generation = stamp
 	}
