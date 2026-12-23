@@ -14,8 +14,8 @@ import (
 // from a validated, declared skill, in file order. Other entries never reached
 // a skill, so Git selection already leaves their files out. exclude has no
 // negation, so an entry is carried only if every skill file it matches stays
-// out under Tessl, and conversion refuses when an ignored skill file is left
-// uncovered or a carried entry would also remove a declared file.
+// out under Tessl, and conversion refuses when a carried entry would also
+// remove a declared file or an ignored skill file is left uncovered.
 func translateIgnored(root *os.Root, value manifest.Manifest, ignored []IgnoredItem) ([]string, error) {
 	var files []string
 	for _, skill := range value.Artifacts.Skills {
@@ -48,16 +48,15 @@ func translateIgnored(root *os.Root, value manifest.Manifest, ignored []IgnoredI
 			continue
 		}
 		matches := manifest.Manifest{Exclude: []string{item.Path}}.Excluded
-		if !slices.ContainsFunc(files, func(name string) bool { return matches(name) && gone(name) }) {
+		if !slices.ContainsFunc(files, func(name string) bool { return matches(name) && gone(name) }) ||
+			slices.ContainsFunc(files, func(name string) bool { return matches(name) && !gone(name) }) {
 			continue
 		}
 		if index := slices.IndexFunc(declared, matches); index >= 0 {
 			return nil, conversionError(CodeUnmappedField, "."+item.Reason,
 				"entry %q leaves out skill files but also matches declared file %s, which exclude cannot leave out\nnarrow the entry in .%s so it matches only the skill files to leave out, and rerun", item.Path, declared[index], item.Reason)
 		}
-		if !slices.ContainsFunc(files, func(name string) bool { return matches(name) && !gone(name) }) {
-			exclude = append(exclude, item.Path)
-		}
+		exclude = append(exclude, item.Path)
 	}
 	carried := manifest.Manifest{Exclude: exclude}
 	for _, name := range files {

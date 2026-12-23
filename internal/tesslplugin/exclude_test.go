@@ -45,13 +45,14 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 		{"negation below an ignored directory", "tests/\n!tests/test_review.py\n", []string{"tests/"}, ""},
 		{"wildcard with re-included parents", "*\n!skills/\n!skills/review-change/\n!skills/review-change/**\n", nil, ""},
 		{"negation re-includes part of an entry", "*.test.mjs\n!keep.test.mjs\n", nil, `"*.test.mjs"`},
-		{"carried entry matches a declared rule", "*.md\n!SKILL.md\n", nil, `"*.md" leaves out skill files but also matches declared file`},
-		{"carried entry matches a kept SKILL.md", "skills/**/*.md\n!SKILL.md\n", nil, `"skills/**/*.md" leaves out skill files but also matches declared file skills/review-change/SKILL.md`},
+		{"entry also matches a kept SKILL.md", "*.md\n!SKILL.md\n", nil, `skill file skills/review-change/notes.md is ignored by "*.md"`},
+		{"narrow entry after a broad one", "*.md\n!SKILL.md\n!guide.md\nnotes.md\n", []string{"notes.md"}, ""},
+		{"carried entry matches a declared hook", "*.sh\n", nil, `"*.sh" leaves out skill files but also matches declared file hooks/`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			root := hostileAlphaTree(t)
-			for _, name := range []string{"tests/test_review.py", "scripts/review.test.mjs", "scripts/keep.test.mjs", "notes.md"} {
+			for _, name := range []string{"tests/test_review.py", "scripts/review.test.mjs", "scripts/keep.test.mjs", "scripts/helper.sh", "notes.md"} {
 				writeFile(t, root, filepath.Join("skills/review-change", name), []byte("content\n"), 0o644)
 			}
 			writeFile(t, root, "README.md", []byte("# Alpha\n"), 0o644)
