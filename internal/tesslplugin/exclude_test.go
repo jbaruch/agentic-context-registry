@@ -17,13 +17,14 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 
 	for _, test := range []struct {
 		name, ignore string
-		exclude      []string // nil means conversion is refused
+		exclude      []string
+		refused      bool
 	}{
-		{"skill entries only", "**/tests/\n*.test.mjs\nREADME.md\n!README.md\n", []string{"**/tests/", "*.test.mjs"}},
-		{"negation before its pattern", "!keep.test.mjs\n*.test.mjs\n", []string{"*.test.mjs"}},
-		{"leading space is part of the pattern", " private.txt\n", []string{" private.txt"}},
-		{"negation re-includes a file", "*.test.mjs\n!keep.test.mjs\n", nil},
-		{"negation of the same entry", "tests/\n!tests/\n", nil},
+		{"skill entries only", "**/tests/\n*.test.mjs\nREADME.md\n!README.md\n", []string{"**/tests/", "*.test.mjs"}, false},
+		{"negation before its pattern", "!keep.test.mjs\n*.test.mjs\n", []string{"*.test.mjs"}, false},
+		{"leading space is part of the pattern", " private.txt\n", []string{" private.txt"}, false},
+		{"negation cancels its entry", "tests/\n!tests/\n", nil, false},
+		{"negation re-includes part of an entry", "*.test.mjs\n!keep.test.mjs\n", nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -35,7 +36,7 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 			writeFile(t, root, ".tesslignore", []byte(test.ignore), 0o644)
 
 			report, err := Convert(Options{PackageRoot: root})
-			if test.exclude == nil {
+			if test.refused {
 				var refusal *Error
 				if !errors.As(err, &refusal) || refusal.Code != CodeUnmappedField || refusal.Field != ".tesslignore" {
 					t.Fatalf("convert = %v, want %s at .tesslignore", err, CodeUnmappedField)
@@ -52,8 +53,8 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if value.SchemaVersion != manifest.SchemaVersionExclude || !slices.Equal(value.Exclude, test.exclude) {
-				t.Fatalf("schemaVersion %d exclude %q, want %d %q", value.SchemaVersion, value.Exclude, manifest.SchemaVersionExclude, test.exclude)
+			if !slices.Equal(value.Exclude, test.exclude) || (value.SchemaVersion == manifest.SchemaVersionExclude) != (test.exclude != nil) {
+				t.Fatalf("schemaVersion %d exclude %q, want exclude %q", value.SchemaVersion, value.Exclude, test.exclude)
 			}
 			for _, name := range report.PublishedFiles {
 				if value.Excluded(name) {
