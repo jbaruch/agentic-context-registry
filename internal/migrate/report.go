@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -106,6 +108,8 @@ type Blocker struct {
 // finalization report contract, graded apart from the inventory Report.
 const MigrationReportSchemaVersion = 3
 
+const CodeTesslNotInstalled = "tessl_not_installed"
+
 // MigrationReport is the deterministic coexistence apply/dry-run contract.
 // Version 3 adds acceptance and acceptedChanges, the reviewed-change evidence
 // a finalization preview issues and a finalization replays.
@@ -135,6 +139,23 @@ type MigrationReport struct {
 	// Packages retains the complete inventory when a package needs manual migration,
 	// including when another package subsequently fails mapping or resolution.
 	Packages []PackageReport `json:"packages,omitempty"`
+}
+
+// MarshalJSON omits unread ACR state from finalization no-op reports.
+func (report MigrationReport) MarshalJSON() ([]byte, error) {
+	type wireReport MigrationReport
+	if !report.finalizationSkipped() {
+		return json.Marshal(wireReport(report))
+	}
+	return json.Marshal(struct {
+		wireReport
+		Project *dependency.Project  `json:"project,omitempty"`
+		Lock    *dependency.Lockfile `json:"lock,omitempty"`
+	}{wireReport: wireReport(report)})
+}
+
+func (report MigrationReport) finalizationSkipped() bool {
+	return report.Mode == "finalize" && len(report.Blockers) == 1 && report.Blockers[0].Code == CodeTesslNotInstalled
 }
 
 // VendoredPackage reports one reproducible local dependency copy.
@@ -244,6 +265,11 @@ func DiagnosticToken(value string) string {
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
+	if report.finalizationSkipped() {
+		blocker := report.Blockers[0]
+		advice := diagnostic.WithAdvice(errors.New(blocker.Detail), blocker.Remedy)
+		return fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s\n", blocker.Code, diagnostic.AdviceText(advice))
+	}
 	var builder strings.Builder
 	state := "applied"
 	if len(report.Packages) != 0 && !report.Wrote {

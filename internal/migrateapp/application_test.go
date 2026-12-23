@@ -18,8 +18,80 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
+	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
+
+func TestFinalizeWithoutTesslInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name, cause string
+		manifest    bool
+	}{
+		{name: "absent", cause: "Tessl is not present in this project"},
+		{name: "manifest only", cause: "the .tessl installation is missing", manifest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			runGitFixture(t, root, "init", "-q")
+			writeProjectFile(t, root, dependency.ProjectFilename, "schemaVersion: 2\nagents: [codex]\nfreshness: install\n")
+			service := newService(vendorPanicRemote{})
+			if _, err := service.realizer.Run(context.Background(), root, nil, realize.ModeApply); err != nil {
+				t.Fatalf("realize ACR state: %v", err)
+			}
+			readProjectFile(t, root, dependency.LockFilename)
+			if tc.manifest {
+				writeProjectFile(t, root, "tessl.json", "{}\n")
+			}
+			before := hashTreeWithModes(t, root)
+			app := &Application{service: service, fallback: cli.UnavailableApplication{}}
+			args := []string{"migrate", "tessl", "--finalize", "--dry-run", "--non-interactive", "--project", root}
+
+			t.Run("text", func(t *testing.T) {
+				stdout, stderr, exit := runCLI(t, app, args...)
+				if exit != cli.ExitSuccess || stderr != "" {
+					t.Fatalf("exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+				}
+				lines := strings.Split(strings.TrimSpace(stdout), "\n")
+				if len(lines) != 3 || !strings.Contains(lines[0], "nothing to finalize") ||
+					!strings.Contains(lines[0], "tessl_not_installed") || lines[1] != tc.cause || lines[2] == "" {
+					t.Errorf("expected a no-op diagnostic followed by cause and remedy lines, got %q", stdout)
+				}
+			})
+			t.Run("json", func(t *testing.T) {
+				stdout, stderr, exit := runCLI(t, app, append(args, "--json")...)
+				if exit != cli.ExitSuccess || stderr != "" {
+					t.Fatalf("exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+				}
+				var envelope struct {
+					OK     bool `json:"ok"`
+					Result struct {
+						migrate.MigrationReport
+						Project json.RawMessage `json:"project"`
+						Lock    json.RawMessage `json:"lock"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
+					t.Fatalf("decode JSON: %v", err)
+				}
+				report := envelope.Result
+				if !envelope.OK || report.Wrote || !report.DryRun || report.Mode != "finalize" || len(report.Removed) != 0 {
+					t.Errorf("expected a successful finalization no-op, got %s", stdout)
+				}
+				if report.FinalizationReady || len(report.Blockers) != 1 {
+					t.Errorf("expected a not-ready report with one blocker, got %s", stdout)
+				} else if blocker := report.Blockers[0]; blocker.Code != "tessl_not_installed" || blocker.Detail != tc.cause || blocker.Remedy == "" {
+					t.Errorf("expected a stable code, cause, and remedy, got %+v", blocker)
+				}
+				if report.Project != nil || report.Lock != nil {
+					t.Errorf("unread ACR state should be omitted, got project=%s lock=%s", report.Project, report.Lock)
+				}
+			})
+			if !mapsEqual(before, hashTreeWithModes(t, root)) {
+				t.Error("finalization dry run changed the project")
+			}
+		})
+	}
+}
 
 func TestDistributionRefusalJSONAcrossCommands(t *testing.T) {
 	for _, kind := range []string{"unsafe-selected", "symlink", "fifo", "missing indexed notice"} {
