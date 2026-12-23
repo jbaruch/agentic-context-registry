@@ -24,6 +24,7 @@ func TestIgnoreEntriesInsideSkillsBecomeExclude(t *testing.T) {
 		{"negation before its pattern", "!keep.test.mjs\n*.test.mjs\n", []string{"*.test.mjs"}, false},
 		{"leading space is part of the pattern", " private.txt\n", []string{" private.txt"}, false},
 		{"negation cancels its entry", "tests/\n!tests/\n", nil, false},
+		{"negation below an ignored directory", "tests/\n!tests/test_review.py\n", []string{"tests/"}, false},
 		{"negation re-includes part of an entry", "*.test.mjs\n!keep.test.mjs\n", nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -7,15 +7,16 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/gitpattern"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 // translateIgnored returns the ignore entries that remove at least one file
 // from a validated, declared skill, in file order. Other entries never reached
-// a skill, so Git selection already leaves their files out. As in Git, the last
-// entry matching a file decides it. exclude has no negation, so an entry is
-// carried only if no later negation re-includes a file it matches, and
-// conversion refuses when an ignored skill file is left uncovered.
+// a skill, so Git selection already leaves their files out. exclude has no
+// negation, so an entry is carried only if every file it matches stays out
+// under Tessl, and conversion refuses when an ignored skill file is left
+// uncovered.
 func translateIgnored(root *os.Root, value manifest.Manifest, ignored []IgnoredItem) ([]string, error) {
 	var files []string
 	for _, skill := range value.Artifacts.Skills {
@@ -32,24 +33,15 @@ func translateIgnored(root *os.Root, value manifest.Manifest, ignored []IgnoredI
 			return nil, err
 		}
 	}
-	matcher := func(pattern string) func(string) bool {
-		return manifest.Manifest{Exclude: []string{pattern}}.Excluded
-	}
 	removed := map[string]IgnoredItem{}
 	for _, name := range files {
-		var decisive IgnoredItem
-		for _, item := range ignored {
-			if matcher(strings.TrimPrefix(item.Path, "!"))(name) {
-				decisive = item
-			}
-		}
-		if decisive.Path != "" && !strings.HasPrefix(decisive.Path, "!") {
+		if decisive := tesslIgnoredBy(ignored, name); decisive.Path != "" {
 			removed[name] = decisive
 		}
 	}
 	var exclude []string
 	for _, item := range ignored {
-		matches := matcher(item.Path)
+		matches := manifest.Manifest{Exclude: []string{item.Path}}.Excluded
 		kept := func(name string) bool { _, gone := removed[name]; return matches(name) && !gone }
 		if !strings.HasPrefix(item.Path, "!") && !slices.Contains(exclude, item.Path) &&
 			slices.ContainsFunc(files, matches) && !slices.ContainsFunc(files, kept) {
@@ -64,4 +56,25 @@ func translateIgnored(root *os.Root, value manifest.Manifest, ignored []IgnoredI
 		}
 	}
 	return exclude, nil
+}
+
+// tesslIgnoredBy returns the entry that leaves name out, or a zero item when
+// it ships. As in Git, the last entry matching a path decides it, and nothing
+// below an ignored directory can be re-included.
+func tesslIgnoredBy(ignored []IgnoredItem, name string) IgnoredItem {
+	for end := 0; end <= len(name); end++ {
+		if end < len(name) && name[end] != '/' {
+			continue
+		}
+		var decisive IgnoredItem
+		for _, item := range ignored {
+			if gitpattern.MatchLine(strings.TrimPrefix(item.Path, "!"), name[:end], end < len(name)) {
+				decisive = item
+			}
+		}
+		if decisive.Path != "" && !strings.HasPrefix(decisive.Path, "!") {
+			return decisive
+		}
+	}
+	return IgnoredItem{}
 }
