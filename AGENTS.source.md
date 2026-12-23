@@ -11,12 +11,11 @@ If you do not own this repository, read and follow `CONTRIBUTING.md` before maki
 ## Agent parity
 
 - ACR supports Claude Code, Codex, Cursor, Antigravity, Grok, and Copilot
-  (`internal/adapter/`); each is a current caller of every manifest, realization
-  and CLI behavior. A change to that behavior meets its requirement only when
-  every adapter that can express it implements it.
+  (`internal/adapter/`). Changes to adapter-facing behavior must work on every
+  supported agent that can express the behavior.
 - Refuse an adapter only when its current official docs or source show it cannot
   express the behavior, and cite that evidence in the PR.
-- Tests and docs cover each adapter the change touches.
+- Test each adapter implementation.
 
 ## Author or audit an ACR plugin
 
