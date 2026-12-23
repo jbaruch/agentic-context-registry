@@ -82,6 +82,8 @@ var RefusalCodes = []string{
 	"invalid_artifact_id",
 	"invalid_artifact_type",
 	"invalid_executable_mode",
+	"invalid_exclude",
+	"invalid_hook_tool",
 	"invalid_include",
 	"invalid_native_event",
 	"invalid_os",
