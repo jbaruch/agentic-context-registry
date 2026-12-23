@@ -27,7 +27,8 @@ func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 		name, cause string
 		manifest    bool
 	}{
-		{name: "absent", cause: "Tessl is not present in this project"},
+		{name: "absent", cause: "no Tessl manifest or installation found"},
+		// tessl.json without .tessl is unfinished migration state, not a no-op.
 		{name: "manifest only", cause: "the .tessl installation is missing", manifest: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,7 +49,14 @@ func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 
 			t.Run("text", func(t *testing.T) {
 				stdout, stderr, exit := runCLI(t, app, args...)
-				if exit != cli.ExitSuccess || stderr != "" {
+				if tc.manifest {
+					if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, tc.cause) ||
+						!strings.Contains(stderr, "restore the Tessl installation") || strings.Contains(stderr, "nothing to finalize") {
+						t.Fatalf("expected a blocked refusal naming cause and remedy, got exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+					}
+					return
+				}
+				if exit != cli.ExitSuccess || stderr != "" || strings.HasSuffix(stdout, "\n\n") {
 					t.Fatalf("exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 				}
 				lines := strings.Split(strings.TrimSpace(stdout), "\n")
@@ -59,26 +67,41 @@ func TestFinalizeWithoutTesslInstallation(t *testing.T) {
 			})
 			t.Run("json", func(t *testing.T) {
 				stdout, stderr, exit := runCLI(t, app, append(args, "--json")...)
-				if exit != cli.ExitSuccess || stderr != "" {
+				wantExit, output := cli.ExitSuccess, stdout
+				if tc.manifest {
+					wantExit, output = cli.ExitConflict, stderr
+				}
+				if exit != wantExit || stdout+stderr != output {
 					t.Fatalf("exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 				}
 				var envelope struct {
-					OK     bool `json:"ok"`
+					OK    bool `json:"ok"`
+					Error struct {
+						Code   string `json:"code"`
+						Remedy string `json:"remedy"`
+					} `json:"error"`
 					Result struct {
 						migrate.MigrationReport
 						Project json.RawMessage `json:"project"`
 						Lock    json.RawMessage `json:"lock"`
 					} `json:"result"`
 				}
-				if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
+				if err := json.Unmarshal([]byte(output), &envelope); err != nil {
 					t.Fatalf("decode JSON: %v", err)
 				}
 				report := envelope.Result
-				if !envelope.OK || report.Wrote || !report.DryRun || report.Mode != "finalize" || len(report.Removed) != 0 {
-					t.Errorf("expected a successful finalization no-op, got %s", stdout)
+				if tc.manifest {
+					if envelope.OK || envelope.Error.Code != "finalization_blocked" || !strings.HasPrefix(envelope.Error.Remedy, "restore the Tessl installation") {
+						t.Errorf("expected a finalization_blocked refusal with the blocker's remedy, got %s", output)
+					}
+				} else if !envelope.OK {
+					t.Errorf("expected a successful finalization no-op, got %s", output)
+				}
+				if report.Wrote || !report.DryRun || report.Mode != "finalize" || len(report.Removed) != 0 {
+					t.Errorf("expected an unwritten finalization dry run, got %s", output)
 				}
 				if report.FinalizationReady || len(report.Blockers) != 1 {
-					t.Errorf("expected a not-ready report with one blocker, got %s", stdout)
+					t.Errorf("expected a not-ready report with one blocker, got %s", output)
 				} else if blocker := report.Blockers[0]; blocker.Code != "tessl_not_installed" || blocker.Detail != tc.cause || blocker.Remedy == "" {
 					t.Errorf("expected a stable code, cause, and remedy, got %+v", blocker)
 				}

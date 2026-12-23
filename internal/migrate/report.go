@@ -265,10 +265,10 @@ func DiagnosticToken(value string) string {
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
 func FormatCoexistenceText(report MigrationReport) string {
-	if report.finalizationSkipped() {
+	if report.finalizationSkipped() && report.Blockers[0].Path == "" {
 		blocker := report.Blockers[0]
 		advice := diagnostic.WithAdvice(errors.New(blocker.Detail), blocker.Remedy)
-		return fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s\n", blocker.Code, diagnostic.AdviceText(advice))
+		return fmt.Sprintf("Tessl finalization skipped, nothing to finalize (%s).\n%s", blocker.Code, diagnostic.AdviceText(advice))
 	}
 	var builder strings.Builder
 	state := "applied"

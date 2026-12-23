@@ -202,7 +202,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 		}
 		if options.Finalize {
 			blocker := migrate.Blocker{
-				Code: migrate.CodeTesslNotInstalled, Detail: "Tessl is not present in this project",
+				Code: migrate.CodeTesslNotInstalled, Detail: "no Tessl manifest or installation found",
 				Remedy: "skip finalization for this project",
 			}
 			if manifestErr == nil {
@@ -211,6 +211,12 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 				blocker.Remedy = "restore the Tessl installation if you intend to migrate it, then run 'acr migrate tessl' before finalizing"
 			}
 			report.Blockers = append(report.Blockers, blocker)
+			// A remaining tessl.json is unfinished Tessl state, so refuse.
+			if manifestErr == nil {
+				return report, &Error{
+					Code: "finalization_blocked", Message: blockedFinalizationMessage(report.Blockers, "; "), TextMessage: blockedFinalizationMessage(report.Blockers, "\n"), Remedy: blockedFinalizationRemedy(report.Blockers), Actionable: true,
+				}
+			}
 		}
 		return report, nil
 	}
