@@ -8,6 +8,15 @@ go run ./cmd/acr install
 
 If you do not own this repository, read and follow `CONTRIBUTING.md` before making a substantive change, and preserve existing project and agent instructions when realizing generated context. `.agents/registry.lock` and the generated agent files, including `AGENTS.md` and `CLAUDE.md`, are not committed; install and realize maintain them, so never restore, prune or commit them as cleanup. Edit project instructions in `AGENTS.source.md`.
 
+## Agent parity
+
+- ACR supports Claude Code, Codex, Cursor, Antigravity, Grok, and Copilot
+  (`internal/adapter/`). Changes to adapter-facing behavior must work on every
+  supported agent that can express the behavior.
+- Refuse an adapter only when its current official docs or source show it cannot
+  express the behavior, and cite that evidence in the PR.
+- Test each adapter implementation.
+
 ## Author or audit an ACR plugin
 
 When asked to create an ACR plugin from an existing repository, or assess whether
