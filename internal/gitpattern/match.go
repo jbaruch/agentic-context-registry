@@ -186,6 +186,22 @@ func posixClass(class string, b byte, folded bool) (bool, bool) {
 	}
 }
 
+// MatchLine reports whether one .gitignore pattern line, without its negation
+// prefix, matches the slash-separated path name itself rather than a parent.
+// A trailing slash matches only directories. A slash elsewhere anchors the
+// pattern to the root; otherwise it matches the last path component.
+func MatchLine(pattern, name string, directory bool) bool {
+	pattern, dirOnly := strings.CutSuffix(pattern, "/")
+	if dirOnly && !directory {
+		return false
+	}
+	anchored := strings.Contains(pattern, "/")
+	if !anchored {
+		name = name[strings.LastIndexByte(name, '/')+1:]
+	}
+	return Match(strings.TrimPrefix(pattern, "/"), name, false, anchored)
+}
+
 // TrimTrailingSpaces removes the trailing spaces Git ignores on a pattern
 // line, keeping a backslash-escaped space and any leading spaces.
 func TrimTrailingSpaces(s string) string {

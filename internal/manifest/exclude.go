@@ -24,22 +24,12 @@ func (value Manifest) Excluded(name string) bool {
 // excludeMatches also tests every parent directory, because a pattern that
 // matches a directory removes everything below it.
 func excludeMatches(pattern, name string) bool {
-	pattern, dirOnly := strings.CutSuffix(pattern, "/")
-	anchored := strings.Contains(pattern, "/")
-	pattern = strings.TrimPrefix(pattern, "/")
 	for end := 0; end < len(name); end++ {
-		if name[end] == '/' && matchExcludeTarget(pattern, name[:end], anchored) {
+		if name[end] == '/' && gitpattern.MatchLine(pattern, name[:end], true) {
 			return true
 		}
 	}
-	return !dirOnly && matchExcludeTarget(pattern, name, anchored)
-}
-
-func matchExcludeTarget(pattern, target string, anchored bool) bool {
-	if !anchored {
-		target = path.Base(target)
-	}
-	return gitpattern.Match(pattern, target, false, anchored)
+	return gitpattern.MatchLine(pattern, name, false)
 }
 
 // validateExcludeShape catches an authored exclude the typed decoder erases,
