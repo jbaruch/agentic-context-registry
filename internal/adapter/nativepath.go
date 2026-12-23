@@ -116,8 +116,9 @@ func ReadPackageFile(pkg Package, filename string) (PackageFile, error) {
 	return PackageFile{Path: filename, Content: content, Mode: info.Mode()}, nil
 }
 
-// ReadPackageTree returns every regular file beneath root in POSIX lexical
-// order. Symlinks and special entries fail closed.
+// ReadPackageTree returns every regular file beneath root that the manifest
+// does not exclude, in POSIX lexical order. Symlinks and special entries fail
+// closed.
 func ReadPackageTree(pkg Package, root string) ([]PackageFile, error) {
 	var result []PackageFile
 	err := fs.WalkDir(pkg.Root, root, func(filename string, entry fs.DirEntry, walkErr error) error {
@@ -136,6 +137,9 @@ func ReadPackageTree(pkg Package, root string) ([]PackageFile, error) {
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("package tree %q contains special entry %q", root, filename)
+		}
+		if pkg.Manifest.Excluded(filename) {
+			return nil
 		}
 		content, err := fs.ReadFile(pkg.Root, filename)
 		if err != nil {

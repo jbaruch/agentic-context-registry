@@ -26,7 +26,8 @@ import (
 type ListFiles func(relative string, wantDirectory bool) ([]string, error)
 
 // ContentFiles returns the historical v1 content-hash closure: the manifest and
-// declared artifacts. Implicit root licenses belong only to the distribution.
+// declared artifacts, less excluded skill files. Implicit root licenses belong
+// only to the distribution.
 func ContentFiles(root string, value Manifest) ([]string, error) {
 	if err := Validate(root, value); err != nil {
 		return nil, err
@@ -97,7 +98,9 @@ func SelectListed(value Manifest, list ListFiles, modeOf func(string) (fs.FileMo
 			paths = []string{relative}
 		}
 		for _, name := range paths {
-			files[name] = struct{}{}
+			if !directory || !value.Excluded(name) {
+				files[name] = struct{}{}
+			}
 		}
 		return nil
 	}
@@ -331,7 +334,9 @@ func collectContentFilesFS(packageFS fs.FS, value Manifest, filename string) ([]
 			return nil, err
 		}
 		for _, skillFile := range skillFiles {
-			files[skillFile] = struct{}{}
+			if !value.Excluded(skillFile) {
+				files[skillFile] = struct{}{}
+			}
 		}
 		files[path.Join(skill.Path, "SKILL.md")] = struct{}{}
 	}
