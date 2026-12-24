@@ -379,7 +379,7 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict).label+".")
 				}
 			} else {
-				lines = append(lines, "In the project directory, run:", "acr init "+agentFlags(proposed), "acr realize")
+				lines = append(lines, "To add "+strings.Join(missing, ", ")+", run in the project directory:", "acr init "+agentFlags(proposed), "acr realize")
 			}
 		}
 		for _, entry := range withheld {

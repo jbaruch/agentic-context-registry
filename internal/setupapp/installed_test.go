@@ -346,7 +346,7 @@ func TestAgentAllOnRealizeAndCheckLeavesConflictsToRealization(t *testing.T) {
 // The notice wording shared by the rows below.
 const (
 	noticeLead          = "installed_agent_not_selected: Unselected in agents.yaml:\n%s"
-	noticeAdd           = "\nIn the project directory, run:\nacr init %s\nacr realize"
+	noticeAdd           = "\nTo add %s, run in the project directory:\nacr init %s\nacr realize"
 	noticeGrok          = "\n%s: grok conflicts with claude-code and cursor."
 	noticeAgy           = "\nantigravity: needs sharedSkills and a root AGENTS.md from codex or claude-code."
 	noticeAgyContent    = "\nantigravity: root AGENTS.md exceeds or cannot verify Antigravity's rule limit."
@@ -370,11 +370,11 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 	}{
 		"one installed agent missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "codex"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code", "claude-code", "--agent claude-code --agent codex"),
 		},
 		"several installed agents missing": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "cursor-agent"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "--agent claude-code --agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, cursor", "claude-code, cursor", "--agent claude-code --agent codex --agent cursor"),
 		},
 		"everything installed is selected": {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"codex"}},
 		"nothing installed":                {stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"},
@@ -388,20 +388,20 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		},
 		"missing grok and claude-code offer claude-code only": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "grok"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrok+noticeHeldEnd, "claude-code, grok", "--agent claude-code --agent codex", "grok"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeGrok+noticeHeldEnd, "claude-code, grok", "claude-code", "--agent claude-code --agent codex", "grok"),
 		},
 		"antigravity is named with its layout requirements": {
 			stored: "schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n", commands: []string{"claude", "agy"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, claude-code", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, claude-code", "claude-code", "--agent claude-code --agent codex"),
 		},
 		"antigravity is offered where the layout has sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "--agent antigravity --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
 		"cursor is offered when the override layout withholds antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy", "cursor-agent"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, cursor", "--agent codex --agent cursor"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+noticeAgy+noticeHeldEnd, "antigravity, cursor", "cursor", "--agent codex --agent cursor"),
 		},
 		"oversized root withholds antigravity even with sharedSkills": {
 			stored: sharedSkillsProject, commands: []string{"agy"},
@@ -416,7 +416,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		"inline include in a replaceable managed block allows antigravity": {
 			stored: sharedSkillsProject, commands: []string{"agy"}, managedBody: "Read @[guide](guide.md).\n",
 			files:      map[string]string{"AGENTS.md": "Project notes.\n", "guide.md": "Project guide.\n"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "--agent antigravity --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "antigravity", "antigravity", "--agent antigravity --agent codex"),
 		},
 		"cursor is not offered beside a selected antigravity and codex": {
 			stored: strings.Replace(sharedSkillsProject, "  - codex\n", "  - antigravity\n  - codex\n", 1), commands: []string{"cursor-agent"},
@@ -431,7 +431,7 @@ func TestRealizeAndCheckNameInstalledAgentsTheProjectOmits(t *testing.T) {
 		// missing from the stored selection.
 		"an agents.yaml that selects nothing": {
 			stored: "schemaVersion: 2\nagents: []\nfreshness: outdated\n", commands: []string{"claude", "codex"},
-			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, codex", "--agent claude-code --agent codex"),
+			wantNotice: fmt.Sprintf(noticeLead+noticeAdd+"\n", "claude-code, codex", "claude-code, codex", "--agent claude-code --agent codex"),
 		},
 	}
 	for name, test := range tests {
@@ -781,5 +781,38 @@ func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
 
 	if len(prompter.asked) != 0 {
 		t.Fatalf("asked %#v under --json, want no question", prompter.asked)
+	}
+}
+
+// A yes is kept only when the command it was asked for succeeds.
+func TestFailedCommandRestoresAgentsYamlAfterYes(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{{"uninstall", "github:x/y"}, {"install", "./missing"}} {
+		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+			root := storedProject(t)
+			path := filepath.Join(root, dependency.ProjectFilename)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: errors.New("not declared")}}}
+			prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
+			application := installedApplication(inner, prompter, nil, "claude")
+
+			_, stderr, exitCode := runSetupCLI(t, application, append(args, "--project", root)...)
+
+			if exitCode == cli.ExitSuccess {
+				t.Fatalf("exit = %d, want failure", exitCode)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("agents.yaml = %q (%v), want %q", after, err, before)
+			}
+			if !strings.Contains(stderr, "is back to what it was") {
+				t.Fatalf("stderr = %q, want the restore line", stderr)
+			}
+		})
 	}
 }

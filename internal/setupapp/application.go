@@ -3,6 +3,8 @@ package setupapp
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -52,10 +54,18 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			Agents: selection.Agents, Freshness: selection.Freshness, Track: selection.Track,
 		}
 	}
-	if err := application.offerUnselected(ctx, invocation); err != nil {
+	restore, err := application.offerUnselected(ctx, invocation)
+	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
 	result, err := application.inner.Execute(ctx, invocation)
+	if err != nil && restore != nil {
+		if restoreErr := restore(); restoreErr != nil {
+			err = errors.Join(err, restoreErr)
+		} else {
+			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restored", Message: "The command failed, so " + dependency.ProjectFilename + " is back to what it was before the agents were added."})
+		}
+	}
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
@@ -174,14 +184,16 @@ func (application *Application) asks(invocation cli.Invocation) bool {
 	return realizesProject(invocation.Command) && !invocation.DryRun && !invocation.LockOnly && !narrowed && application.interactive(invocation)
 }
 
-// offerUnselected asks to add installed agents the project does not select.
-func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) error {
+// offerUnselected asks to add installed agents the project does not select. On
+// a yes it returns a function that puts agents.yaml back to its prior bytes,
+// for a command that then fails.
+func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) (func() error, error) {
 	if !application.asks(invocation) {
-		return nil
+		return nil, nil
 	}
 	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
 	if !ok || len(offer.missing) == 0 || len(offer.conflicts) != 0 {
-		return nil
+		return nil, nil
 	}
 	answer, err := application.prompter.Ask(ctx, Question{
 		ID:     "unselected-agents",
@@ -194,13 +206,21 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
-		return nil
+		return nil, nil
 	}
-	_, err = setup.Apply(ctx, invocation.ProjectDirectory, setup.Selection{
+	path := filepath.Join(invocation.ProjectDirectory, dependency.ProjectFilename)
+	prior, readErr := os.ReadFile(path)
+	info, statErr := os.Stat(path)
+	if err := errors.Join(readErr, statErr); err != nil {
+		return nil, err
+	}
+	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, setup.Selection{
 		Agents: offer.proposed, Freshness: offer.stored.Freshness, Track: offer.stored.Track,
-	}, false)
-	return err
+	}, false); err != nil {
+		return nil, err
+	}
+	return func() error { return os.WriteFile(path, prior, info.Mode().Perm()) }, nil
 }
