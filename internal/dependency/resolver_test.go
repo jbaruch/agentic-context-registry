@@ -15,7 +15,7 @@ func TestInstallFromTagWithoutReleaseAssets(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	remote := &fakeGitHub{
 		latest:   Release{ID: 42, Tag: "v1.2.3"},
-		commits:  map[string]string{"v1.2.3": commit},
+		commits:  map[string]string{"tags/v1.2.3": commit},
 		archives: map[string][]byte{commit: packageArchive(t, "1.2.3", "content\n")},
 	}
 	resolver := NewResolver(remote)
@@ -68,7 +68,7 @@ func TestResolverRejectsReleaseManifestVersionMismatch(t *testing.T) {
 	commit := strings.Repeat("c", 40)
 	remote := &fakeGitHub{
 		releases: map[string]Release{"v2.0.0": {ID: 2, Tag: "v2.0.0"}},
-		commits:  map[string]string{"v2.0.0": commit},
+		commits:  map[string]string{"tags/v2.0.0": commit},
 		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "mismatch\n")},
 	}
 	_, err := NewResolver(remote).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: "v2.0.0"})
@@ -101,7 +101,7 @@ func TestResolveProceedsWhenMetadataIsAbsentUnavailableOrUnknown(t *testing.T) {
 			t.Parallel()
 			var stderr bytes.Buffer
 			remote := &fakeGitHub{
-				releases: map[string]Release{tag: test.release}, commits: map[string]string{tag: commit},
+				releases: map[string]Release{tag: test.release}, commits: map[string]string{"tags/" + tag: commit},
 				archives: map[string][]byte{commit: archive}, assets: test.assets, assetErr: test.assetErr,
 			}
 			if _, err := newResolver(remote, &stderr).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: tag}); err != nil {

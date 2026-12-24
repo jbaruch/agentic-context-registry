@@ -61,7 +61,7 @@ func TestHoldBarrierStands(t *testing.T) {
 			candidateCommit := strings.Repeat("f", 40)
 			remote := &fakeGitHub{
 				latest:   candidate,
-				commits:  map[string]string{candidate.Tag: candidateCommit},
+				commits:  map[string]string{"tags/" + candidate.Tag: candidateCommit},
 				archives: map[string][]byte{candidateCommit: packageArchive(t, strings.TrimPrefix(candidate.Tag, "v"), "candidate\n")},
 			}
 
@@ -131,7 +131,7 @@ func TestHoldDoesNotBlockSiblingLatestRefresh(t *testing.T) {
 	}
 	remote := &perSourceGitHub{
 		latest:   map[string]Release{heldSource: {ID: 1024, Tag: rejectedTag}, siblingSourc: {ID: 6, Tag: "v2.1.0"}},
-		commits:  map[string]string{heldSource + "@" + rejectedTag: strings.Repeat("d", 40), siblingSourc + "@v2.1.0": siblingNew},
+		commits:  map[string]string{heldSource + "@tags/" + rejectedTag: strings.Repeat("d", 40), siblingSourc + "@tags/v2.1.0": siblingNew},
 		archives: map[string][]byte{siblingNew: packageArchiveFor(t, "owner/sibling", "2.1.0", "sibling\n")},
 	}
 
@@ -178,7 +178,7 @@ func TestHoldRestoresADeletedLockWithoutCrossingTheBarrier(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{heldTag: heldCommit, rejectedTag: rejectedCommit},
+		commits:  map[string]string{"tags/" + heldTag: heldCommit, "tags/" + rejectedTag: rejectedCommit},
 		archives: map[string][]byte{heldCommit: packageArchive(t, "1.3.2", "known good\n")},
 	}
 
@@ -209,7 +209,7 @@ func TestHoldToleratesAMissingBarrierRelease(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 2048, Tag: "v1.4.1"},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}},
-		commits:  map[string]string{heldTag: heldCommit, "v1.4.1": strings.Repeat("9", 40)},
+		commits:  map[string]string{"tags/" + heldTag: heldCommit, "tags/v1.4.1": strings.Repeat("9", 40)},
 		archives: map[string][]byte{heldCommit: packageArchive(t, "1.3.2", "known good\n")},
 	}
 

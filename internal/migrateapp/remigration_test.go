@@ -49,7 +49,7 @@ func TestRemigrationNamesRemainingRequestConflict(t *testing.T) {
 				const source = "github:example/orphan"
 				commit := strings.Repeat("b", 40)
 				remote.Latest[source] = dependency.Release{ID: 2, Tag: "v1.0.0"}
-				remote.Commits[source+"@v1.0.0"] = commit
+				remote.Commits[source+"@tags/v1.0.0"] = commit
 				remote.Archives[source+"@"+commit] = orphanPackageArchive(t)
 				args = append(args, "--map", "example/orphan="+source+"@latest")
 			}
@@ -106,7 +106,7 @@ func TestRemigrationDroppedVendorRecoveryUsesSupportedCommand(t *testing.T) {
 	remote := dependencytest.NewRemote()
 	source := "github:example/orphan"
 	remote.Latest[source] = dependency.Release{ID: 1, Tag: "v1.0.0"}
-	remote.Commits[source+"@v1.0.0"] = strings.Repeat("a", 40)
+	remote.Commits[source+"@tags/v1.0.0"] = strings.Repeat("a", 40)
 	remote.Archives[source+"@"+strings.Repeat("a", 40)] = orphanPackageArchive(t)
 	app = NewApplication(remote, "test")
 	args := []string{"migrate", "tessl", "--project", root, "--map", "example/orphan=github:example/orphan@v1.0.0"}

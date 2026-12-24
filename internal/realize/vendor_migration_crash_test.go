@@ -931,7 +931,7 @@ func mappedVendorRemote(t *testing.T) dependency.Remote {
 	}
 	remote := dependencytest.NewRemote()
 	remote.Latest[repo] = dependency.Release{ID: 7, Tag: tag}
-	remote.Commits[repo+"@"+tag] = commit
+	remote.Commits[repo+"@tags/"+tag] = commit
 	remote.Archives[repo+"@"+commit] = archive.Bytes
 	return remote
 }

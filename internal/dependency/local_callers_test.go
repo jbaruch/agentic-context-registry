@@ -257,7 +257,7 @@ func TestLocalImplicitRecoveryCallers(t *testing.T) {
 				out, e = exec.Command(review6Binary, "freshness", "run", "--policy", "install", "--project", p).CombinedOutput()
 			case "github", "if-missing":
 				commit := strings.Repeat("a", 40)
-				remote := &fakeGitHub{latest: Release{ID: 7, Tag: "v1.0.0"}, commits: map[string]string{"v1.0.0": commit}, archives: map[string][]byte{commit: packageArchiveFor(t, "owner/release", "1.0.0", "release\n")}}
+				remote := &fakeGitHub{latest: Release{ID: 7, Tag: "v1.0.0"}, commits: map[string]string{"tags/v1.0.0": commit}, archives: map[string][]byte{commit: packageArchiveFor(t, "owner/release", "1.0.0", "release\n")}}
 				remoteService := NewService(NewResolver(remote))
 				if tc.name == "github" {
 					_, e = remoteService.Install(ctx, p, "github:owner/release", "latest", DowngradeUnset, false)
@@ -353,7 +353,7 @@ func TestLocalReleaseReplacementWithoutAuthorization(t *testing.T) {
 			}
 			commit := strings.Repeat("a", 40)
 			remote.latest = Release{ID: 1, Tag: "v1.0.0"}
-			remote.commits = map[string]string{"v1.0.0": commit}
+			remote.commits = map[string]string{"tags/v1.0.0": commit}
 			remote.archives = map[string][]byte{commit: packageArchive(t, "1.0.0", "original\n")}
 			if _, err := svc.Install(ctx, p, "github:owner/plugin", "latest", DowngradeUnset, false); err != nil {
 				t.Fatal(err)

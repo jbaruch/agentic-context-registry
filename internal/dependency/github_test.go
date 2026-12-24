@@ -94,6 +94,58 @@ func TestGitHubClientReleaseAndCommitContracts(t *testing.T) {
 	}
 }
 
+func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
+	t.Parallel()
+
+	tagCommit := strings.Repeat("a", 40)
+	branchCommit := strings.Repeat("b", 40)
+	tagArchive := packageArchive(t, "1.2.3", "tag contents\n")
+	branchArchive := packageArchive(t, "1.2.3", "branch contents\n")
+	for _, tagExists := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tag exists=%t", tagExists), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/repos/owner/plugin/releases/tags/v1.2.3":
+					writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+				case "/repos/owner/plugin/commits/tags/v1.2.3":
+					if !tagExists {
+						http.NotFound(writer, request)
+						return
+					}
+					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, tagCommit))
+				case "/repos/owner/plugin/commits/v1.2.3":
+					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, branchCommit))
+				case "/repos/owner/plugin/tarball/" + tagCommit:
+					writeTestResponse(t, writer, string(tagArchive))
+				case "/repos/owner/plugin/tarball/" + branchCommit:
+					t.Error("downloaded the same-named branch archive")
+					writeTestResponse(t, writer, string(branchArchive))
+				default:
+					t.Errorf("unexpected GitHub request %s", request.URL.Path)
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+			client := newGitHubClient(server.URL, server.Client())
+			client.tokenOnce.Do(func() {})
+
+			locked, err := NewResolver(client).Resolve(context.Background(), Declaration{
+				Source: "github:owner/plugin", Requested: "v1.2.3",
+			})
+			if !tagExists {
+				var remote *RemoteError
+				if !errors.As(err, &remote) || remote.StatusCode != http.StatusNotFound || locked.Commit != "" {
+					t.Fatalf("Resolve() = %#v, %v, want missing tag error and no locked commit", locked, err)
+				}
+				return
+			}
+			if err != nil || locked.Commit != tagCommit {
+				t.Fatalf("Resolve() = %#v, %v, want tag commit %s", locked, err, tagCommit)
+			}
+		})
+	}
+}
+
 func TestGitHubClientRejectsPrereleaseTag(t *testing.T) {
 	t.Parallel()
 

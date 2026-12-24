@@ -120,7 +120,7 @@ func TestVerifyNewerStableKeepsHoldAndSuggestsResumeOnStderrOnly(t *testing.T) {
 	lockBefore := readTestFile(t, filepath.Join(root, filepath.FromSlash(LockFilename)))
 	remote := &verifyRemote{
 		latest:  map[string]Release{verifySource: {ID: 23, Tag: verifyNewer}},
-		commits: map[string]string{verifySource + "@" + verifyNewer: strings.Repeat("3", 40)},
+		commits: map[string]string{verifySource + "@tags/" + verifyNewer: strings.Repeat("3", 40)},
 		archives: map[string][]byte{
 			strings.Repeat("3", 40): packageArchiveFor(t, "acme/widget", "2.2.1", "newer\n"),
 		},
@@ -240,8 +240,8 @@ func TestInstallOverHoldRefusesOperationallyInJSON(t *testing.T) {
 			verifySource + "@" + verifyNewer: {ID: 23, Tag: verifyNewer},
 		},
 		commits: map[string]string{
-			verifySource + "@" + verifyBarrier: strings.Repeat("2", 40),
-			verifySource + "@" + verifyNewer:   strings.Repeat("3", 40),
+			verifySource + "@tags/" + verifyBarrier: strings.Repeat("2", 40),
+			verifySource + "@tags/" + verifyNewer:   strings.Repeat("3", 40),
 		},
 		archives: map[string][]byte{
 			strings.Repeat("2", 40): packageArchiveFor(t, "acme/widget", "2.2.0", "rejected\n"),
@@ -289,8 +289,8 @@ func TestVerifyHoldFlagWithACommitSHADoesNotBecomeAPermanentPin(t *testing.T) {
 			verifySource + "@" + verifyNewer: {ID: 23, Tag: verifyNewer},
 		},
 		commits: map[string]string{
-			verifySource + "@" + sha:         sha,
-			verifySource + "@" + verifyNewer: lockedCommit,
+			verifySource + "@" + sha:              sha,
+			verifySource + "@tags/" + verifyNewer: lockedCommit,
 		},
 		archives: map[string][]byte{
 			sha:          packageArchiveFor(t, "acme/widget", "2.1.0", "sha-pin\n"),
@@ -357,8 +357,8 @@ func TestListJSONTypesHeldAndOrdinaryRows(t *testing.T) {
 		},
 		releases: map[string]Release{verifySource + "@" + verifyNewer: {ID: 23, Tag: verifyNewer}},
 		commits: map[string]string{
-			verifySource + "@" + verifyNewer: strings.Repeat("3", 40),
-			verifySibling + "@v3.1.0":        strings.Repeat("9", 40),
+			verifySource + "@tags/" + verifyNewer: strings.Repeat("3", 40),
+			verifySibling + "@tags/v3.1.0":        strings.Repeat("9", 40),
 		},
 		archives: map[string][]byte{
 			strings.Repeat("3", 40): packageArchiveFor(t, "acme/widget", "2.2.1", "resumed\n"),
@@ -468,7 +468,7 @@ func TestVerifyLockOnlyHoldRecoveryIsAnEditThatLoads(t *testing.T) {
 	remote := &verifyRemote{
 		latest:   map[string]Release{verifySource: {ID: 23, Tag: verifyNewer}},
 		releases: map[string]Release{verifySource + "@" + verifyNewer: {ID: 23, Tag: verifyNewer}},
-		commits:  map[string]string{verifySource + "@" + verifyNewer: strings.Repeat("3", 40)},
+		commits:  map[string]string{verifySource + "@tags/" + verifyNewer: strings.Repeat("3", 40)},
 		archives: map[string][]byte{strings.Repeat("3", 40): packageArchiveFor(t, "acme/widget", "2.2.1", "fresh\n")},
 	}
 	if _, err := NewService(NewResolver(remote)).Reconcile(context.Background(), deleted, false); err != nil {

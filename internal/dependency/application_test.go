@@ -19,7 +19,7 @@ func TestApplicationInstallDefaultsToLatestAndWritesLock(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	remote := &fakeGitHub{
 		latest:   Release{ID: 10, Tag: "v1.0.0"},
-		commits:  map[string]string{"v1.0.0": commit},
+		commits:  map[string]string{"tags/v1.0.0": commit},
 		archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "installed\n")},
 	}
 	var stdout bytes.Buffer
@@ -77,7 +77,7 @@ func TestApplicationMalformedArchiveLeavesProjectUnchanged(t *testing.T) {
 	commit := strings.Repeat("b", 40)
 	remote := &fakeGitHub{
 		latest:   Release{ID: 20, Tag: "v2.0.0"},
-		commits:  map[string]string{"v2.0.0": commit},
+		commits:  map[string]string{"tags/v2.0.0": commit},
 		archives: map[string][]byte{commit: []byte("not an archive")},
 	}
 	var stdout bytes.Buffer

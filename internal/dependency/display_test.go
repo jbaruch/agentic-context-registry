@@ -43,9 +43,9 @@ func mixedOutdatedProject(t *testing.T) (string, *perSourceGitHub) {
 			beyondSource: {ID: 2048, Tag: "v1.4.1"},
 		},
 		commits: map[string]string{
-			siblingSourc + "@v2.1.0":       strings.Repeat("2", 40),
-			heldSource + "@" + rejectedTag: strings.Repeat("d", 40),
-			beyondSource + "@v1.4.1":       strings.Repeat("e", 40),
+			siblingSourc + "@tags/v2.1.0":       strings.Repeat("2", 40),
+			heldSource + "@tags/" + rejectedTag: strings.Repeat("d", 40),
+			beyondSource + "@tags/v1.4.1":       strings.Repeat("e", 40),
 		},
 	}
 	return root, remote
@@ -101,7 +101,7 @@ func TestOutdatedTextSummaryReportsAHeldOnlyProject(t *testing.T) {
 	}
 	remote := &perSourceGitHub{
 		latest:  map[string]Release{heldSource: {ID: 1024, Tag: rejectedTag}},
-		commits: map[string]string{heldSource + "@" + rejectedTag: strings.Repeat("d", 40)},
+		commits: map[string]string{heldSource + "@tags/" + rejectedTag: strings.Repeat("d", 40)},
 	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -248,7 +248,7 @@ func TestChangeMessagesNameHeldAndResumedDependencies(t *testing.T) {
 
 	t.Run("held", func(t *testing.T) {
 		root := heldProject(t, strings.Repeat("a", 40))
-		remote := &fakeGitHub{latest: Release{ID: 1024, Tag: rejectedTag}, commits: map[string]string{rejectedTag: strings.Repeat("d", 40)}}
+		remote := &fakeGitHub{latest: Release{ID: 1024, Tag: rejectedTag}, commits: map[string]string{"tags/" + rejectedTag: strings.Repeat("d", 40)}}
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 

@@ -31,7 +31,7 @@ func rollbackRemote(t *testing.T, heldCommit, rejectedCommit string) *fakeGitHub
 	return &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{heldTag: heldCommit, rejectedTag: rejectedCommit},
+		commits:  map[string]string{"tags/" + heldTag: heldCommit, "tags/" + rejectedTag: rejectedCommit},
 		archives: map[string][]byte{heldCommit: packageArchive(t, "1.3.2", "known good\n")},
 	}
 }
@@ -43,7 +43,7 @@ func equalReferenceRemote(t *testing.T, lockedCommit string) *fakeGitHub {
 	return &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{rejectedTag: lockedCommit, lockedCommit: lockedCommit},
+		commits:  map[string]string{"tags/" + rejectedTag: lockedCommit, lockedCommit: lockedCommit},
 		archives: map[string][]byte{lockedCommit: packageArchive(t, "1.4.0", "current\n")},
 	}
 }
@@ -178,7 +178,7 @@ func TestPinFlagConvertsAnExistingHoldOnlyWhenAsked(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{"v1.3.0": {ID: 900, Tag: "v1.3.0"}},
-		commits:  map[string]string{"v1.3.0": strings.Repeat("6", 40), rejectedTag: strings.Repeat("d", 40)},
+		commits:  map[string]string{"tags/v1.3.0": strings.Repeat("6", 40), "tags/" + rejectedTag: strings.Repeat("d", 40)},
 		archives: map[string][]byte{strings.Repeat("6", 40): packageArchive(t, "1.3.0", "older\n")},
 	}
 
@@ -205,7 +205,7 @@ func TestDeeperRollbackKeepsHighestBarrier(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{"v1.3.0": {ID: 900, Tag: "v1.3.0"}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{"v1.3.0": olderCommit, rejectedTag: strings.Repeat("d", 40)},
+		commits:  map[string]string{"tags/v1.3.0": olderCommit, "tags/" + rejectedTag: strings.Repeat("d", 40)},
 		archives: map[string][]byte{olderCommit: packageArchive(t, "1.3.0", "older\n")},
 	}
 
@@ -332,7 +332,7 @@ func TestDeeperRollbackKeepsAnUnorderableBarrier(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 300, Tag: unorderableBarrier},
 		releases: map[string]Release{"v1.3.0": {ID: 100, Tag: "v1.3.0"}, unorderableBarrier: {ID: 300, Tag: unorderableBarrier}},
-		commits:  map[string]string{"v1.3.0": olderCommit, unorderableBarrier: strings.Repeat("c", 40)},
+		commits:  map[string]string{"tags/v1.3.0": olderCommit, "tags/" + unorderableBarrier: strings.Repeat("c", 40)},
 		archives: map[string][]byte{olderCommit: packageArchive(t, "1.3.0", "older\n")},
 	}
 	service := NewService(NewResolver(remote))
@@ -426,7 +426,7 @@ func TestDowngradeFlagsRejectNonRollbacks(t *testing.T) {
 			remote := &fakeGitHub{
 				latest:   Release{ID: 2048, Tag: "v1.4.1"},
 				releases: map[string]Release{"v1.4.1": {ID: 2048, Tag: "v1.4.1"}, heldTag: {ID: 987, Tag: heldTag}},
-				commits:  map[string]string{"v1.4.1": newerCommit, heldTag: strings.Repeat("7", 40)},
+				commits:  map[string]string{"tags/v1.4.1": newerCommit, "tags/" + heldTag: strings.Repeat("7", 40)},
 				archives: map[string][]byte{newerCommit: packageArchive(t, "1.4.1", "newer\n")},
 			}
 
@@ -454,7 +454,7 @@ func TestInstallNeverSilentlyRetiresAHold(t *testing.T) {
 		projectBefore, lockBefore := readStateFiles(t, root)
 		remote := &fakeGitHub{
 			latest:   Release{ID: 1024, Tag: rejectedTag},
-			commits:  map[string]string{rejectedTag: strings.Repeat("d", 40)},
+			commits:  map[string]string{"tags/" + rejectedTag: strings.Repeat("d", 40)},
 			archives: map[string][]byte{strings.Repeat("d", 40): packageArchive(t, "1.4.0", "rejected\n")},
 		}
 
@@ -533,7 +533,7 @@ func advanceRemote(t *testing.T) *fakeGitHub {
 	return &fakeGitHub{
 		latest:   Release{ID: 1024, Tag: rejectedTag},
 		releases: map[string]Release{"v9.9.9": {ID: 4096, Tag: "v9.9.9"}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{"v9.9.9": newestCommit, rejectedTag: rejectedCommit},
+		commits:  map[string]string{"tags/v9.9.9": newestCommit, "tags/" + rejectedTag: rejectedCommit},
 		archives: map[string][]byte{
 			newestCommit:   packageArchive(t, "9.9.9", "newest\n"),
 			rejectedCommit: packageArchive(t, "1.4.0", "rejected\n"),
@@ -571,7 +571,7 @@ func TestInstallStillAcceptsOrdinaryUpgradesWithoutAChoice(t *testing.T) {
 	remote := &fakeGitHub{
 		latest:   Release{ID: 2048, Tag: "v1.4.1"},
 		releases: map[string]Release{"v1.4.1": {ID: 2048, Tag: "v1.4.1"}},
-		commits:  map[string]string{"v1.4.1": newerCommit},
+		commits:  map[string]string{"tags/v1.4.1": newerCommit},
 		archives: map[string][]byte{newerCommit: packageArchive(t, "1.4.1", "newer\n")},
 	}
 

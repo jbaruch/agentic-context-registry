@@ -407,7 +407,7 @@ func docsRemote(t *testing.T) (*dependencytest.Remote, []byte, string) {
 	release := dependency.Release{ID: 42, Tag: "v1.0.0"}
 	remote.Latest["github:example/alpha"] = release
 	remote.Releases["github:example/alpha@v1.0.0"] = release
-	remote.Commits["github:example/alpha@v1.0.0"] = commit
+	remote.Commits["github:example/alpha@tags/v1.0.0"] = commit
 	remote.Archives["github:example/alpha@"+commit] = archive
 	return remote, archive, contentHash
 }
