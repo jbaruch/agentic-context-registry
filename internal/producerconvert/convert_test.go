@@ -78,6 +78,34 @@ func fixture(t *testing.T) (string, Options) {
 	put(t, root, ".tessl/plugins/foreign/tools/foreign.txt", "foreign installed content\n", 0o644)
 	return root, Options{PackageRoot: filepath.Join(root, "plugins/orbit"), Repository: "https://github.com/destination/nebula"}
 }
+
+func TestNestedPackageExcludeUsesLiteralPrefix(t *testing.T) {
+	for _, selected := range []string{"plugins/[slug]", "!slug", " slug"} {
+		t.Run(selected, func(t *testing.T) {
+			root, opts := selfInstallFixture(t, selected)
+			put(t, root, selected+"/.tesslignore", "/skills/check/*.tmp\n", 0o644)
+			ignored := selected + "/skills/check/local.tmp"
+			kept := selected + "/skills/check/data.txt"
+			put(t, root, ignored, "local notes\n", 0o644)
+			put(t, root, kept, "fixed data\n", 0o644)
+
+			if report, err := Convert(opts); err != nil {
+				t.Fatalf("conversion failed: %v\n%s", err, FormatText(report))
+			}
+			_, files, err := manifest.LoadListed(root, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(files, ignored) {
+				t.Fatalf("converted package publishes excluded file %q", ignored)
+			}
+			if !slices.Contains(files, kept) {
+				t.Fatalf("converted package omits neighboring skill file %q", kept)
+			}
+		})
+	}
+}
+
 func treeAt(t *testing.T, root string) tree {
 	t.Helper()
 	r, err := os.OpenRoot(root)
