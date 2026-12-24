@@ -65,7 +65,7 @@ esac
 		{ID: "prompt", Event: manifest.HookUserPromptSubmit, Path: "hooks/fixture.sh", Args: args},
 		{ID: "end", Event: manifest.HookSessionEnd, Path: "hooks/fixture.sh", Args: args},
 		{ID: "after", Event: manifest.HookPostToolUse, Path: "hooks/fixture.sh", Args: args},
-		{ID: "unverified", Event: manifest.HookStop, Path: "hooks/fixture.sh"},
+		{ID: "stop", Event: manifest.HookStop, Path: "hooks/fixture.sh", Args: args},
 	}
 	state.Project.Agents, state.Project.Freshness = []string{"grok"}, "none"
 	if err := dependency.WriteState(project, state); err != nil {
@@ -80,7 +80,7 @@ esac
 		if status != cli.ExitSuccess {
 			t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", operation, status, stdout, stderr)
 		}
-		if notices := grokNotices(t, stdout); len(notices) != 1 || notices[0].Code != "adapter_hook_skipped" || !strings.Contains(notices[0].Message, "(stop)") {
+		if notices := grokNotices(t, stdout); len(notices) != 0 {
 			t.Fatalf("%s notices = %#v", operation, notices)
 		}
 	}
@@ -103,17 +103,21 @@ esac
 	if err := json.Unmarshal(config, &document); err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []string{"SessionStart", "PreToolUse", "UserPromptSubmit", "SessionEnd", "PostToolUse"} {
+	for _, event := range []string{"SessionStart", "PreToolUse", "UserPromptSubmit", "SessionEnd", "PostToolUse", "Stop"} {
 		groups := document.Hooks[event]
 		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
 			t.Fatalf("%s has unexpected handlers: %#v", event, groups)
 		}
 		hook := groups[0].Hooks[0]
-		if hook.Type != "command" || hook.Timeout != 5 || hook.FailClosed != (event == "PreToolUse" || event == "UserPromptSubmit") {
+		timeout := 5
+		if event == "Stop" {
+			timeout = 600
+		}
+		if hook.Type != "command" || hook.Timeout != timeout || hook.FailClosed != (event == "PreToolUse" || event == "UserPromptSubmit") {
 			t.Fatalf("%s handler = %#v", event, hook)
 		}
 	}
-	if len(document.Hooks) != 5 {
+	if len(document.Hooks) != 6 {
 		t.Fatalf("unexpected events: %v", document.Hooks)
 	}
 	if subdir != "" {
@@ -356,8 +360,60 @@ esac
 				t.Fatalf("%s malformed input reply = %q, diagnostic = %q", passive.event, reply, diagnostic)
 			}
 		}
+		stop := common("stop")
+		stop["stopHookActive"], stop["reason"], stop["lastAssistantMessage"] = false, "end_turn", "fixture answer"
+		writeReply("reply", "")
+		if reply, diagnostic := run("Stop", stop, workspace, searchPath); reply != "{}" || diagnostic != "" {
+			t.Fatalf("neutral stop reply = %q, diagnostic = %q", reply, diagnostic)
+		}
+		if fields := assertCanonical("Stop"); fields["stop_hook_active"] != false || fields["last_assistant_message"] != "fixture answer" {
+			t.Fatalf("canonical stop fields = %v", fields)
+		}
+		// Grok fires Stop again at session end; the package hook runs once per turn end.
+		if err := os.Remove(filepath.Join(project, "input.json")); err != nil {
+			t.Fatal(err)
+		}
+		closing := common("stop")
+		closing["reason"] = "shutdown"
+		if reply, diagnostic := run("Stop", closing, workspace, searchPath); reply != "{}" || diagnostic != "" {
+			t.Fatalf("session-end stop reply = %q, diagnostic = %q", reply, diagnostic)
+		}
+		if _, err := os.Stat(filepath.Join(project, "input.json")); !os.IsNotExist(err) {
+			t.Fatalf("session-end Stop ran the package hook: %v", err)
+		}
+		for _, test := range []struct{ mode, output, want, reason string }{
+			{"reply", `{"decision":"block","reason":"run the tests"}`, "block", "run the tests"},
+			{"exit2", "", "block", "fixture exit two"},
+			{"reply", `{"continue":false,"stopReason":"budget spent"}`, "stop", "budget spent"},
+		} {
+			writeReply(test.mode, test.output)
+			reply, _ := run("Stop", stop, workspace, searchPath)
+			var decision struct {
+				Decision, Reason, StopReason string
+				Continue                     *bool
+			}
+			if err := json.Unmarshal([]byte(reply), &decision); err != nil {
+				t.Fatalf("stop %s reply = %q (%v)", test.mode, reply, err)
+			}
+			blocked := decision.Decision == "block" && strings.Contains(decision.Reason, test.reason)
+			stopped := decision.Continue != nil && !*decision.Continue && strings.Contains(decision.StopReason, test.reason)
+			if (test.want == "block") != blocked || (test.want == "stop") != stopped {
+				t.Fatalf("stop %s reply = %q", test.mode, reply)
+			}
+		}
+		// A failing gate lets the turn end: Grok fails open on Stop either way.
+		for _, test := range []struct{ mode, output, diagnostic string }{
+			{"reply", "{", "invalid hook response"},
+			{"crash", "", "exited 7"},
+			{"reply", `{"hookSpecificOutput":{"additionalContext":"more"}}`, "dropped unsupported hook output"},
+		} {
+			writeReply(test.mode, test.output)
+			if reply, diagnostic := run("Stop", stop, workspace, searchPath); reply != "{}" || !strings.Contains(diagnostic, test.diagnostic) {
+				t.Fatalf("stop %s reply = %q, diagnostic = %q", test.mode, reply, diagnostic)
+			}
+		}
 		executables, err := filepath.Glob(filepath.Join(project, ".grok/hooks/*/fixture.sh"))
-		if err != nil || len(executables) != 5 {
+		if err != nil || len(executables) != 6 {
 			t.Fatalf("generated executables = %q (%v)", executables, err)
 		}
 		for _, executable := range executables {
@@ -383,7 +439,10 @@ esac
 	}
 }
 
-func TestGrokRefusesRetainedHookBindings(t *testing.T) {
+// Selecting only Grok still needs the imported hosts it reads. A retained
+// native Grok binding no longer blocks a companion: the companion's copy
+// stands down under Grok.
+func TestGrokRetainedHookBindings(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("Grok native hook projection is scoped to Linux and macOS")
 	}
@@ -426,11 +485,11 @@ func TestGrokRefusesRetainedHookBindings(t *testing.T) {
 				if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitUsage || !strings.Contains(stderr, "--agent grok also needs "+test.first) {
 					t.Fatalf("retained import selection exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
 				}
-			} else if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitConflict || !strings.Contains(stderr, test.target) {
+				if after := hashProjectTree(t, root); !reflect.DeepEqual(after, before) {
+					t.Fatalf("refused selection changed the project")
+				}
+			} else if stdout, stderr, status := runCLI(t, withoutHook, args...); status != cli.ExitSuccess {
 				t.Fatalf("retained native hook selection exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
-			}
-			if after := hashProjectTree(t, root); !reflect.DeepEqual(after, before) {
-				t.Fatalf("refused selection changed the project")
 			}
 			if stdout, stderr, status := runCLI(t, withoutHook, "realize", "--project", root); status != cli.ExitSuccess {
 				t.Fatalf("full realization exit = %d, stdout = %q, stderr = %q", status, stdout, stderr)
@@ -439,5 +498,99 @@ func TestGrokRefusesRetainedHookBindings(t *testing.T) {
 				t.Fatalf("full realization did not retire %s: %v", test.target, err)
 			}
 		})
+	}
+}
+
+// Grok, Claude Code and Cursor each register every package hook natively.
+// Grok also runs ACR's .claude/settings.json and .cursor/hooks.json entries,
+// and Cursor runs the Claude ones, so those copies carry the stand-down for
+// exactly the hosts that are selected beside them.
+func TestGrokBesideClaudeCodeAndCursorHooks(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Grok native hook projection is scoped to Linux and macOS")
+	}
+	root, packageRoot, state, value := realizationFixture(t)
+	initRepository(t, root)
+	value.Artifacts.Rules = nil
+	writeFixture(t, filepath.Join(packageRoot, "hooks/hook.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	value.Artifacts.Hooks = []manifest.HookArtifact{
+		{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/hook.sh"},
+		{ID: "end", Event: manifest.HookSessionEnd, Path: "hooks/hook.sh"},
+		{ID: "guard", Event: manifest.HookPreToolUse, Path: "hooks/hook.sh", Tool: manifest.HookToolShell},
+		{ID: "seats", Event: manifest.HookStop, Path: "hooks/hook.sh"},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	realizeAgents := func(agents ...string) {
+		t.Helper()
+		current, err := dependency.LoadState(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Project.Agents, current.Project.Freshness = agents, "none"
+		if err := dependency.WriteState(root, current); err != nil {
+			t.Fatal(err)
+		}
+		if stdout, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
+			t.Fatalf("realize %v exit = %d, stdout = %q, stderr = %q", agents, status, stdout, stderr)
+		}
+	}
+	commands := func(path string) []string {
+		t.Helper()
+		var document struct {
+			Hooks map[string][]json.RawMessage
+		}
+		if err := json.Unmarshal(readProjectFile(t, root, path), &document); err != nil {
+			t.Fatal(err)
+		}
+		var result []string
+		for _, entries := range document.Hooks {
+			for _, raw := range entries {
+				var entry struct {
+					Command string
+					Hooks   []struct{ Command string }
+				}
+				if err := json.Unmarshal(raw, &entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Command != "" {
+					result = append(result, entry.Command)
+				}
+				for _, hook := range entry.Hooks {
+					result = append(result, hook.Command)
+				}
+			}
+		}
+		if len(result) != 4 {
+			t.Fatalf("%s commands = %q, want one per package hook", path, result)
+		}
+		return result
+	}
+	standsDown := func(path, variable string, want bool) {
+		t.Helper()
+		for _, command := range commands(path) {
+			if strings.Contains(command, variable) != want {
+				t.Fatalf("%s command stands down on %s = %t, want %t: %s", path, variable, !want, want, command)
+			}
+		}
+	}
+
+	realizeAgents("claude-code", "cursor", "grok")
+	standsDown(".claude/settings.json", "GROK_HOOK_EVENT", true)
+	standsDown(".claude/settings.json", "CURSOR_VERSION", true)
+	standsDown(".cursor/hooks.json", "GROK_HOOK_EVENT", true)
+	standsDown(grok.HooksConfig, "GROK_HOOK_EVENT", false)
+	if grokEvents := string(readProjectFile(t, root, grok.HooksConfig)); !strings.Contains(grokEvents, `"Stop"`) {
+		t.Fatalf("Grok binding lacks Stop: %s", grokEvents)
+	}
+
+	realizeAgents("claude-code", "cursor")
+	standsDown(".claude/settings.json", "GROK_HOOK_EVENT", false)
+	standsDown(".claude/settings.json", "CURSOR_VERSION", true)
+	standsDown(".cursor/hooks.json", "GROK_HOOK_EVENT", false)
+	if _, err := os.Stat(filepath.Join(root, grok.HooksConfig)); !os.IsNotExist(err) {
+		t.Fatalf("removing grok kept its binding: %v", err)
 	}
 }

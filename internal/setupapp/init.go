@@ -258,8 +258,8 @@ func explain(conflict adapter.SelectionConflict) explanation {
 		}
 	default:
 		return explanation{
-			reason: "grok also loads the hook and skill files ACR realizes for claude-code and cursor, and realization refuses that combination once a package ships a hook",
-			label:  "grok conflicts with claude-code and cursor",
+			reason: "grok also loads the skill trees ACR realizes for claude-code and cursor and the shared .agents/skills, and realization refuses two of them once a package ships a skill",
+			label:  "grok would load two package skill trees",
 		}
 	}
 }

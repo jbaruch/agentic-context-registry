@@ -3,6 +3,7 @@ package adapter
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -99,4 +100,47 @@ func SortedEvents() []manifest.HookEvent {
 		manifest.HookStop,
 		manifest.HookUserPromptSubmit,
 	}
+}
+
+// Another selected host also runs the hook file an adapter writes. Each
+// clause ends the command silently under that host, whose own native binding
+// dispatches the hook instead.
+//
+//   - Grok sets GROK_HOOK_EVENT on every hook process it starts:
+//     https://docs.grok.com/build/features/hooks.md ("Environment Variables").
+//     It sets neither CLAUDECODE nor CURSOR_VERSION (grok 1.0.116), so a
+//     Claude Code or Cursor started from a Grok hook still runs its copy.
+//   - Cursor sets CURSOR_VERSION on every hook process, imported Claude Code
+//     hooks included. Claude Code sets CLAUDECODE=1 on its own hook
+//     processes, so a CURSOR_VERSION inherited from a Cursor terminal cannot
+//     silence a hook Claude Code runs.
+var hookStandDowns = []struct{ host, clause string }{
+	{"grok", `[ -z "${GROK_HOOK_EVENT-}" ] || [ -n "${CLAUDECODE-}${CURSOR_VERSION-}" ] || exit 0; `},
+	{"cursor", `[ -z "${CURSOR_VERSION-}" ] || [ -n "${CLAUDECODE-}" ] || exit 0; `},
+}
+
+// HookStandDown returns the POSIX shell prefix that makes the command for
+// owner exit 0 without output when one of hosts runs it. It is empty when
+// hosts names none. The built-in freshness advisory keeps running under Grok,
+// which writes no native copy of it.
+func HookStandDown(owner OwnerRef, hosts []string) string {
+	var prefix strings.Builder
+	for _, standDown := range hookStandDowns {
+		if standDown.host == "grok" && IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
+			continue
+		}
+		if slices.Contains(hosts, standDown.host) {
+			prefix.WriteString(standDown.clause)
+		}
+	}
+	return prefix.String()
+}
+
+// StripHookStandDown removes a HookStandDown prefix, so a handler is the same
+// handler whichever companion hosts it stood down for.
+func StripHookStandDown(command string) string {
+	for _, standDown := range hookStandDowns {
+		command = strings.TrimPrefix(command, standDown.clause)
+	}
+	return command
 }

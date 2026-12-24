@@ -18,12 +18,16 @@ const SkillsRoot = ".claude/skills"
 
 const (
 	adapterID      = "claude-code"
-	adapterVersion = "1.0.6"
+	adapterVersion = "1.0.7"
 	settingsPath   = ".claude/settings.json"
 )
 
 // Adapter renders Claude Code native layouts.
-type Adapter struct{}
+type Adapter struct {
+	// StandDown names the other selected hosts that also run
+	// .claude/settings.json hooks and dispatch their own native copy.
+	StandDown []string
+}
 
 // New returns the Claude Code adapter.
 func New() Adapter { return Adapter{} }

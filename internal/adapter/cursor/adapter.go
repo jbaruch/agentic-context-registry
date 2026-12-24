@@ -19,7 +19,7 @@ const SkillsRoot = ".cursor/skills"
 
 const (
 	adapterID      = "cursor"
-	adapterVersion = "1.1.1"
+	adapterVersion = "1.1.2"
 	hooksPath      = ".cursor/hooks.json"
 )
 
@@ -31,7 +31,11 @@ var versionOwner = adapter.OwnerRef{
 }
 
 // Adapter renders Cursor native layouts.
-type Adapter struct{}
+type Adapter struct {
+	// StandDown names the other selected hosts that also run
+	// .cursor/hooks.json hooks and dispatch their own native copy.
+	StandDown []string
+}
 
 // New returns the Cursor adapter.
 func New() Adapter { return Adapter{} }

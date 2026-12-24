@@ -47,6 +47,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 		if json.Unmarshal([]byte(quoted), &command) != nil {
 			return false, nil
 		}
+		command = StripHookStandDown(command)
 		if words, ok := strings.CutPrefix(command, ClaudeHookProjectPrefix); ok {
 			word := claudeShellPath.FindString(words)
 			if word == "" {
@@ -101,6 +102,7 @@ func MatchesHookSignature(entry ConfigEntry, current, observed []byte) (bool, er
 	if err != nil {
 		return false, nil
 	}
+	command, priorCommand = StripHookStandDown(command), StripHookStandDown(priorCommand)
 	end := "\nacr_hook_status=$?\n"
 	if entry.AdapterID == "copilot" || entry.AdapterID == "grok" {
 		end = "; then acr_hook_status=0; else acr_hook_status=$?; fi\n"

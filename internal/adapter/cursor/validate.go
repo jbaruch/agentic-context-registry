@@ -11,7 +11,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
+func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
 	if err := adapter.ValidateFileProjection(request, ".cursor/skills"); err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 		}
 		target := strings.Join([]string{".cursor/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
 		planned := adapter.PlannedHook(request, owner)
-		wantCommand := adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, owner.Event, target, planned.Args)
+		wantCommand := candidate.hookCommand(owner, target, planned.Args)
 		matches := 0
 		for event, hooks := range document.Hooks {
 			for _, rawHook := range hooks {

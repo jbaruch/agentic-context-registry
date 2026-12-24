@@ -55,11 +55,10 @@ are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. With
   avoid creating a second copy of its retained rules or skills. Violations exit
   `2` with `usage`.
 - **Grok hooks and scripts.** In Linux and macOS Git checkouts, Grok writes package
-  hooks other than Stop to `.grok/hooks/acr.json` and reports unsupported hooks with
-  `adapter_hook_skipped`. With Claude Code or Cursor selected, Grok refuses package
-  hooks with `unsupported_adapter_capability` because Grok would run their copy from
-  the Git root and let the call proceed if the hook could not start. Grok also
-  refuses package scripts. See [Grok](adapters.md#grok), [Copilot](adapters.md#copilot), and [Antigravity](adapters.md#antigravity) for the layout and vendor links.
+  hooks, Stop included (turn end only), to `.grok/hooks/acr.json` and reports
+  unsupported hooks with `adapter_hook_skipped`. With Claude Code or Cursor selected,
+  their hook copies stand down under Grok, so Grok dispatches each package hook once
+  through its own binding. Grok also refuses package scripts. See [Grok](adapters.md#grok), [Copilot](adapters.md#copilot), and [Antigravity](adapters.md#antigravity) for the layout and vendor links.
 
 `install`, `update` and `uninstall` accept `--lock-only`. `uninstall` accepts no `--agent`. `acr migrate tessl-plugin` takes the plugin package root as a positional PATH, the same way `acr publish [PATH]` does, and accepts `--repository URL`. Its `--acr-only` mode requires an explicit target repository. The version override `--package-version SEMVER` and reviewed replacements `--conversion-input PATH` are available only in clean mode. The standalone `version` command supports `--json` but has no project state.
 
@@ -461,7 +460,7 @@ The machine check only looks, and it cannot fail setup: a home directory that is
 
 On a project with no `agents.yaml`, every agent the project tree shows is pre-selected, and so is every agent installed on the machine unless realization would refuse it beside them. Setup runs before any package is resolved, so it cannot know what a package will ship. It asks the same compatibility rules `acr realize` enforces, assuming a package that ships a hook, a rule, and a skill, and does not add an installed agent that the first such package would break:
 
-- `grok` is left out beside `claude-code` or `cursor`, because Grok loads the hook and skill files ACR realizes for those two and realization [refuses that combination](adapters.md#grok) once a package ships a hook. Where the project tree already shows Grok, an installed `claude-code` or `cursor` is the one left out.
+- `grok` is left out beside both `claude-code` and `cursor`, or beside either one with `sharedSkills: true`, because Grok loads each of their skill trees and realization [refuses](adapters.md#grok) a package skill it would show twice. Where the project tree already shows Grok, the installed agent that adds the second tree is the one left out. Hooks do not restrict the selection: the Claude Code and Cursor copies stand down when Grok runs them.
 - `grok` is left out when the project's instruction files put package rules in a file Grok does not load exactly once, such as a Codex project whose rules land in `AGENTS.override.md`. If the project shows Grok and only the machine shows Codex, setup leaves out Codex instead.
 - `copilot` is left out when the project would expose two package rule hosts, or an unreadable rule host. The selection follows the same layout checks as realization. [Copilot adapter](adapters.md#copilot)
 - `antigravity` is left out when only the machine shows it. Antigravity loads package skills only with `sharedSkills: true`, which a project without `agents.yaml` does not have and setup never writes, and package rules only from a root `AGENTS.md` that Codex or Claude Code realizes.
