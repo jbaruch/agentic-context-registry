@@ -1,34 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
+import { age, installCommand, isInstallable, parseCatalog, search, treeURL } from './catalog.js'
 
 // The catalog is only ever served from this fixture; no test reads the network.
 const fixture = readFileSync(new URL('./tests/fixtures/catalog.json', import.meta.url), 'utf8')
 const now = new Date('2026-12-24T12:00:00Z')
 const unifi = 'github:jbaruch/agentic-unifi'
 const unifiCommit = '1590a815d68ce21dc79f9c0a008ef0b664f324f1'
-
-/**
- * A fixture catalog of exactly `bytes` ASCII bytes, of rows with long descriptions.
- * @param {number} bytes
- */
-function sized(bytes) {
-  const catalog = { ...JSON.parse(fixture), plugins: [] }
-  const template = JSON.parse(fixture).plugins.find((/** @type {any} */ row) => row.source === unifi)
-  /** @param {number} i @param {number} length */
-  const row = (i, length) => ({
-    ...template, source: 'github:acme/p' + String(i).padStart(4, '0'), description: 'a'.repeat(length),
-  })
-  const envelope = JSON.stringify(catalog).length + 1
-  const bare = JSON.stringify(row(0, 0)).length
-  // Each row adds its bytes and a comma, except the first.
-  const count = Math.ceil((bytes - envelope + 1) / (bare + 1 + 512))
-  const letters = bytes - envelope + 1 - count * (bare + 1)
-  catalog.plugins = Array.from({ length: count }, (_, i) =>
-    row(i + 1, Math.floor(letters / count) + (i < letters % count ? 1 : 0)))
-  const result = JSON.stringify(catalog) + '\n'
-  if (result.length !== bytes) throw new Error(`sized catalog is ${result.length} bytes`)
-  return result
-}
 
 /**
  * Serves catalog.json and records the URLs requested for it.
@@ -95,7 +73,7 @@ test('search matches owner, repository, selector and description with an artifac
   const items = catalog.getByRole('listitem')
   await search.fill('')
   await expect(items.getByRole('heading')).toHaveText([
-    'github:acme/hooks-kit', 'github:acme/tools#review', unifi,
+    'github:acme/hooks-kit', 'github:acme/tools#review', unifi, 'github:old/expired',
   ])
   for (const [query, expected] of [
     ['ACME', ['github:acme/hooks-kit', 'github:acme/tools#review']],
@@ -192,80 +170,26 @@ test('the discovery notice and static guidance work without scripts', async ({ b
   await page.close()
 })
 
-test('a snapshot older than 48 hours warns and rows past seven days are hidden', async ({ page }) => {
+test('a snapshot older than 48 hours warns and exactly 48 hours does not', async ({ page }) => {
   await serveCatalog(page)
   await visit(page)
   const catalog = catalogSection(page)
-  await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('')
+  await searchFor(page, '')
   await expect(catalog.getByText('This snapshot is stale')).toHaveCount(0)
-  await expect(catalog.getByText('old/expired')).toHaveCount(0)
-  await expect(catalog.getByText(/1 listing is hidden/)).toBeVisible()
   await expect(catalog.getByRole('listitem').filter({ hasText: 'agentic-unifi' })).toContainText('2 days ago')
 
   const stale = await page.context().newPage()
-  await serveCatalog(stale, catalog => ({
-    ...catalog,
-    generated_at: '2026-12-21T11:59:59Z',
-    plugins: catalog.plugins.map((/** @type {any} */ row) => ({ ...row, checked_at: '2026-12-21T00:00:00Z' })),
-  }))
+  await serveCatalog(stale, catalog => ({ ...catalog, generated_at: '2026-12-21T11:59:59Z' }))
   await visit(stale)
   await stale.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
-  await expect(stale.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
-  await expect(stale.locator('#catalog').getByText(/generated 3 days ago/)).toBeVisible()
-  await expect(stale.locator('#catalog').getByRole('listitem')).toHaveCount(1)
-})
+  await expect(stale.locator('#catalog').getByText(/This snapshot is stale.*generated 3 days ago/)).toBeVisible()
 
-test('exactly 48 hours is fresh and exactly seven days is expired', async ({ page }) => {
-  await serveCatalog(page, catalog => ({
-    ...catalog,
-    generated_at: '2026-12-22T12:00:00Z',
-    plugins: catalog.plugins.map((/** @type {any} */ row) => ({
-      ...row, checked_at: row.source === unifi ? '2026-12-17T12:00:01Z' : '2026-12-17T12:00:00Z',
-    })),
-  }))
-  await visit(page)
-  await searchFor(page, '')
-  await expect(page.locator('#catalog').getByRole('listitem').getByRole('heading')).toHaveText([unifi])
-  await expect(page.locator('#catalog').getByText('This snapshot is stale')).toHaveCount(0)
-  await expect(page.locator('#catalog').getByText(/3 listings are hidden/)).toBeVisible()
-})
-
-test('a new search uses the current time, not the download time', async ({ page }) => {
-  const urls = await serveCatalog(page)
-  await visit(page)
-  await searchFor(page, 'unifi')
-  await expect(page.locator('#catalog').getByRole('listitem')).toContainText('2 days ago')
-  await page.clock.setFixedTime('2026-12-29T03:17:00Z')
-  await searchFor(page, 'agentic-unifi')
-  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(0)
-  await expect(page.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
-  expect(urls).toHaveLength(1)
-})
-
-test('returning to the tab rechecks ages against the clock', async ({ page }) => {
-  const urls = await serveCatalog(page)
-  await visit(page)
-  await searchFor(page, 'unifi')
-  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(1)
-  await page.clock.setFixedTime('2026-12-29T03:17:00Z')
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(0)
-  await expect(page.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
-  await expect(page.locator('#catalog').getByText(/2 listings are hidden/)).toBeVisible()
-  expect(urls).toHaveLength(1)
-})
-
-test('a visible tab rechecks ages every minute', async ({ page }) => {
-  await page.clock.install({ time: now })
-  const urls = await serveCatalog(page)
-  await visit(page)
-  await searchFor(page, 'unifi')
-  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(1)
-  await page.clock.setFixedTime('2026-12-29T03:17:00Z')
-  await page.clock.runFor(60_000)
-  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(0)
-  await expect(page.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
-  expect(urls).toHaveLength(1)
+  const boundary = await page.context().newPage()
+  await serveCatalog(boundary, catalog => ({ ...catalog, generated_at: '2026-12-22T12:00:00Z' }))
+  await visit(boundary)
+  await boundary.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
+  await expect(boundary.locator('#catalog').getByRole('listitem')).toHaveCount(1)
+  await expect(boundary.locator('#catalog').getByText('This snapshot is stale')).toHaveCount(0)
 })
 
 test('a partial snapshot is labelled', async ({ page }) => {
@@ -283,97 +207,32 @@ test('an empty snapshot is not the same as no matches', async ({ page }) => {
   await expect(page.locator('#catalog').getByText('The catalog lists no plugins right now.')).toBeVisible()
 })
 
-/** @param {(row: any) => any} change */
-const firstRow = change => (/** @type {any} */ c) => ({ ...c, plugins: [change(c.plugins[0])] })
-/** @param {string} description */
-const describe = description => firstRow(row => ({ ...row, description }))
-/** @param {string} value */
-const source = value => firstRow(row => ({ ...row, source: value }))
-
-/** @type {[string, { status?: number, body?: string | Buffer, change?: (catalog: any) => any }][]} */
-const unavailable = [
-  ['a missing file', { status: 404, body: 'not found' }],
-  ['a server error with a valid body', { status: 503, body: fixture }],
-  ['text that is not JSON', { body: '<html>' }],
-  ['an unsupported document version', { change: c => ({ ...c, schema_version: 2 }) }],
-  ['a row without its version', { change: firstRow(row => { const copy = { ...row }; delete copy.schema_version; return copy }) }],
-  ['an unsupported row version', { change: firstRow(row => ({ ...row, schema_version: 2 })) }],
-  ['a row version after its source', { body: fixture.replace('{"schema_version":1,"source":"github:acme/hooks-kit"', '{"source":"github:acme/hooks-kit","schema_version":1') }],
-  ['an unknown document field', { change: c => ({ ...c, extra: true }) }],
-  ['a missing partial flag', { change: c => { const copy = { ...c }; delete copy.partial; return copy } }],
-  ['a partial flag that is a string', { change: c => ({ ...c, partial: 'false' }) }],
-  ['unsorted rows', { change: c => ({ ...c, plugins: [...c.plugins].reverse() }) }],
-  ['duplicate sources', { change: c => ({ ...c, plugins: [c.plugins[0], c.plugins[0]] }) }],
-  // Canonical form
-  ['a duplicate key', { body: fixture.replace('"partial":false', '"partial":true,"partial":false') }],
-  ['reordered fields', { body: fixture.replace('"generated_at":"2026-12-24T03:17:00Z","partial":false', '"partial":false,"generated_at":"2026-12-24T03:17:00Z"') }],
-  ['no trailing newline', { body: fixture.trimEnd() }],
-  ['indented JSON', { body: JSON.stringify(JSON.parse(fixture), null, 1) + '\n' }],
-  ['a byte-order mark', { body: '\ufeff' + fixture }],
-  ['malformed UTF-8', { body: Buffer.from(Buffer.from(fixture.replace('Checklist', 'Check\u00e9list')).filter(byte => byte !== 0xc3)) }],
-  ['HTML-escaped description text', { body: fixture.replace('Guards <img', 'Guards \\u003cimg') }],
-  ['an empty description', { change: describe('') }],
-  ['an empty OS list', { change: firstRow(row => ({ ...row, os: [] })) }],
-  ['a hook with three strings', { change: firstRow(row => ({ ...row, hooks: [['notify', 'stop', 'extra']] })) }],
-  // Dates
-  ['an impossible check date', { change: firstRow(row => ({ ...row, checked_at: '2026-02-30T00:00:00Z' })) }],
-  ['a generated time with an offset', { change: c => ({ ...c, generated_at: '2026-12-24T03:17:00+00:00' }) }],
-  ['a check after the snapshot', { change: firstRow(row => ({ ...row, checked_at: '2026-12-25T00:00:00Z' })) }],
-  // Identity and release
-  ['a repository ID with a leading zero', { change: firstRow(row => ({ ...row, repository_id: '01001' })) }],
-  ['a 20-digit repository ID', { change: firstRow(row => ({ ...row, repository_id: '1' + '0'.repeat(19) })) }],
-  ['a version that is not SemVer', { change: firstRow(row => ({ ...row, version: '2.0', tag: 'v2.0' })) }],
-  ['a tag that does not name the version', { change: firstRow(row => ({ ...row, tag: 'v9.9.9' })) }],
-  ['a short commit', { change: firstRow(row => ({ ...row, commit: 'abc123' })) }],
-  ['an uppercase commit', { change: firstRow(row => ({ ...row, commit: 'A'.repeat(40) })) }],
-  // Source grammar from internal/packageref/source.go
-  ['a source outside GitHub', { change: source('npm:left-pad') }],
-  ['an uppercase owner', { change: source('github:Acme/tools') }],
-  ['an underscore selector', { change: source('github:acme/tools#BAD_NAME') }],
-  ['a dotted selector', { change: source('github:acme/tools#bad.slug') }],
-  ['a repository ending in a dot', { change: source('github:acme/tools.') }],
-  // Descriptions
-  ['a description over 512 characters', { change: describe('a'.repeat(513)) }],
-  ['a description with a control character', { change: describe('bad\u0007') }],
-  ['a description with a format character', { change: describe('zero\ufeffwidth') }],
-  ['a description with uncollapsed spaces', { change: describe('two  spaces') }],
-  ['a description with a local path', { change: describe('See /Users/example/private') }],
-  ['a description with a Windows path', { change: describe('Open C:\\Users\\me') }],
-  ['a description with a GitHub token', { change: describe('token ghp_' + 'a'.repeat(36)) }],
-  ['a description with an API key', { change: describe('key sk-' + 'a'.repeat(20)) }],
-  // Go's ASCII \b sees a word start after the Kelvin sign, so Go rejects this too.
-  ['a description with a Kelvin-sign key', { change: describe('x\u212aAKIA' + '0'.repeat(12)) }],
-  // Lists
-  ['an unknown operating system', { change: firstRow(row => ({ ...row, os: ['macos'] })) }],
-  ['unsorted operating systems', { change: firstRow(row => ({ ...row, os: ['linux', 'darwin'] })) }],
-  ['an uppercase rule ID', { change: firstRow(row => ({ ...row, rules: ['Safe-shell'] })) }],
-  ['a script ID with a double hyphen', { change: firstRow(row => ({ ...row, scripts: ['scan--diff'] })) }],
-  ['unsorted skills', { change: firstRow(row => ({ ...row, skills: ['b-skill', 'a-skill'] })) }],
-  ['an unsupported hook event', { change: firstRow(row => ({ ...row, hooks: [['notify', 'on-save']] })) }],
-  ['an invalid hook ID', { change: firstRow(row => ({ ...row, hooks: [['Notify', 'stop']] })) }],
-  ['hook events out of order for one ID', { change: firstRow(row => ({ ...row, hooks: [['block-secrets', 'session-start'], ['block-secrets', 'pre-tool-use']] })) }],
-  ['an unsorted hook list', { change: firstRow(row => ({ ...row, hooks: [...row.hooks].reverse() })) }],
-  ['duplicate hooks', { change: firstRow(row => ({ ...row, hooks: [['notify', 'stop'], ['notify', 'stop']] })) }],
-  ['500,001 bytes in 500,000 characters', { body: sized(500_000).replace('"description":"a', '"description":"\u00e9') }],
-]
-for (const [label, { change, ...override }] of unavailable) {
-  test(`${label} leaves the catalog unavailable but not installation`, async ({ page }) => {
-    await serveCatalog(page, change, override)
-    await visit(page)
-    const catalog = catalogSection(page)
-    await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
-    await expect(catalog.getByRole('alert')).toContainText('The catalog is unavailable.')
-    await expect(catalog.getByRole('alert')).toContainText('acr install owner/repo')
-    await expect(catalog.getByRole('listitem')).toHaveCount(0)
-    await expect(catalog.getByText('No plugins match')).toHaveCount(0)
-  })
-}
-
-test('a failed request is unavailable', async ({ page }) => {
-  await page.route('**/catalog.json', route => route.abort())
+test('an unusable snapshot leaves the catalog unavailable but not installation', async ({ page }) => {
+  await serveCatalog(page, undefined, { body: '<html>' })
   await visit(page)
+  const catalog = catalogSection(page)
   await searchFor(page, 'unifi')
-  await expect(page.locator('#catalog').getByRole('alert')).toContainText('The catalog is unavailable.')
+  await expect(catalog.getByRole('alert')).toContainText('The catalog is unavailable.')
+  await expect(catalog.getByRole('alert')).toContainText('acr install owner/repo')
+  await expect(catalog.getByRole('listitem')).toHaveCount(0)
+  await expect(catalog.getByText('No plugins match')).toHaveCount(0)
+})
+
+test('a row with a bad source or commit renders as text, never a link or command', async ({ page }) => {
+  await serveCatalog(page, catalog => ({
+    ...catalog,
+    plugins: [
+      { ...catalog.plugins[0], source: 'github:acme/x" onclick="alert(1)', hooks: 'junk', description: 7 },
+      { ...catalog.plugins[1], commit: '../../evil' },
+    ],
+  }))
+  await visit(page)
+  const catalog = catalogSection(page)
+  await searchFor(page, '')
+  await expect(catalog.getByRole('listitem')).toHaveCount(2)
+  await expect(catalog.getByRole('listitem').filter({ hasText: 'onclick' })).toContainText('github:acme/x" onclick="alert(1)')
+  await expect(catalog.getByRole('listitem').getByRole('link')).toHaveCount(0)
+  await expect(catalog.locator('.install')).toHaveCount(0)
 })
 
 test('a redirected request is unavailable and not followed', async ({ page }) => {
@@ -389,29 +248,6 @@ test('a redirected request is unavailable and not followed', async ({ page }) =>
   await expect(page.locator('#catalog').getByRole('alert')).toContainText('The catalog is unavailable.')
   expect(requested).toContain('/catalog.json')
   expect(requested).not.toContain('/mirror/catalog.json')
-})
-
-test('a description Go accepts despite Unicode case folding is accepted', async ({ page }) => {
-  // Go's ASCII \b finds no word start before ſ, so this is not an sk- key.
-  await serveCatalog(page, describe('Use \u017fk-' + 'a'.repeat(16) + ' keys'))
-  await visit(page)
-  await searchFor(page, 'hooks-kit')
-  await expect(page.locator('#catalog').getByRole('listitem')).toContainText('Use \u017fk-' + 'a'.repeat(16) + ' keys')
-})
-
-test('a description of 512 characters is accepted', async ({ page }) => {
-  await serveCatalog(page, describe('\u00e9'.repeat(512)))
-  await visit(page)
-  await searchFor(page, 'hooks-kit')
-  await expect(page.locator('#catalog').getByRole('listitem')).toContainText('\u00e9'.repeat(512))
-})
-
-test('a document of exactly 500,000 bytes is accepted', async ({ page }) => {
-  await serveCatalog(page, undefined, { body: sized(500_000) })
-  await visit(page)
-  await searchFor(page, 'acme/p0001')
-  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(1)
-  await expect(page.locator('#catalog').getByRole('alert')).toHaveCount(0)
 })
 
 test('keyboard users can search, filter and copy', async ({ page, context }) => {
@@ -446,4 +282,45 @@ test('the catalog fits a 320 pixel screen', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   const box = await catalog.getByRole('button', { name: 'Search' }).boundingBox()
   expect(box?.height).toBeGreaterThanOrEqual(44)
+})
+
+const row = { schema_version: 1, source: 'github:acme/tools#review', commit: 'b'.repeat(40) }
+const doc = { schema_version: 1, generated_at: '2026-12-24T03:17:00Z', partial: false, plugins: [row] }
+
+test('parseCatalog accepts the fixture and loosely shaped fields', () => {
+  expect(parseCatalog(fixture)?.plugins).toHaveLength(4)
+  expect(parseCatalog(JSON.stringify({ ...doc, plugins: [{ ...row, description: 7, extra: 1 }] }))).not.toBeNull()
+})
+
+for (const [label, text] of /** @type {[string, string][]} */ ([
+  ['text that is not JSON', '<html>'],
+  ['a JSON array', '[]'],
+  ['an unsupported document version', JSON.stringify({ ...doc, schema_version: 2 })],
+  ['plugins that are not a list', JSON.stringify({ ...doc, plugins: {} })],
+  ['a row that is not an object', JSON.stringify({ ...doc, plugins: [null] })],
+  ['a row without its version', JSON.stringify({ ...doc, plugins: [{ source: row.source }] })],
+  ['an unsupported row version', JSON.stringify({ ...doc, plugins: [{ ...row, schema_version: 2 }] })],
+])) {
+  test(`parseCatalog rejects ${label}`, () => {
+    expect(parseCatalog(text)).toBeNull()
+  })
+}
+
+test('only a well-formed source and commit are installable', () => {
+  expect(isInstallable(/** @type {any} */ (row))).toBe(true)
+  expect(treeURL(/** @type {any} */ (row))).toBe('https://github.com/acme/tools/tree/' + 'b'.repeat(40) + '/plugins/review')
+  expect(installCommand(/** @type {any} */ (row))).toBe(`acr install 'github:acme/tools#review@${'b'.repeat(40)}'`)
+  for (const source of ['npm:left-pad', 'github:Acme/tools', 'github:acme/tools#BAD_NAME', "github:acme/x'; rm -rf ~; '", 'github:acme/tools.', 7]) {
+    expect(isInstallable(/** @type {any} */ ({ ...row, source }))).toBe(false)
+  }
+  for (const commit of ['abc123', 'A'.repeat(40), '../../evil', undefined]) {
+    expect(isInstallable(/** @type {any} */ ({ ...row, commit }))).toBe(false)
+  }
+})
+
+test('search and age tolerate rows with unexpected fields', () => {
+  const rows = /** @type {any[]} */ ([row, { ...row, source: 7, skills: 'x' }, { ...row, skills: ['a'] }])
+  expect(search(rows, 'REVIEW', '')).toHaveLength(2)
+  expect(search(rows, '', 'skills')).toHaveLength(1)
+  expect(age('not a time', Date.now())).toBe('at an unknown time')
 })

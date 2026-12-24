@@ -229,7 +229,7 @@ thead th { color: var(--mint); font-size: 15px }
 #catalog form { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: end; margin-top: 8px }
 #catalog label { display: grid; gap: 6px; font-size: 14px; color: var(--muted) }
 #catalog input, #catalog select { min-height: 44px; padding: 0 12px; font: inherit; color: #f6f8ff; background: #131c33; border: 1px solid var(--edge); border-radius: 12px }
-#catalog form button, .more-results { min-height: 44px; padding: 0 20px; font-weight: 600; color: #080c19; background: var(--mint); border-radius: 12px; cursor: pointer }
+#catalog form button { min-height: 44px; padding: 0 20px; font-weight: 600; color: #080c19; background: var(--mint); border-radius: 12px; cursor: pointer }
 #catalog :focus-visible { outline: 3px solid #fff; outline-offset: 2px }
 .state { margin-top: 16px; padding: 14px 18px; border-radius: 14px; background: #111c34; font-size: 16px }
 .state.warn { background: #211c2a }
@@ -245,7 +245,6 @@ thead th { color: var(--mint); font-size: 15px }
 .install { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; padding: 12px 14px; background: #131c33; border: 1px solid var(--edge); border-radius: 14px }
 .install code { flex: 1 1 280px; color: var(--mint); user-select: all }
 .install button { min-height: 44px; min-width: 64px; padding: 0 16px; border: 1px solid var(--edge); border-radius: 10px; cursor: pointer }
-.more-results { margin-top: 16px }
 @media (max-width: 570px) {
   #catalog form { grid-template-columns: minmax(0, 1fr) }
   .plugin dl { grid-template-columns: minmax(0, 1fr) }
