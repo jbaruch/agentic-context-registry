@@ -1,10 +1,16 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -40,7 +46,6 @@ func TestRefreshLightChecks(t *testing.T) {
 	}{
 		{"confirmed", func(*fakeGitHub, *fakeRepository) {}, "confirmed", true, false},
 		{"move", func(_ *fakeGitHub, r *fakeRepository) { r.fullName = "owner/renamed" }, "removed.moved", false, false},
-		{"reuse", func(_ *fakeGitHub, r *fakeRepository) { r.id = 99 }, "removed.reused", false, false},
 		{"withdrawal", func(_ *fakeGitHub, r *fakeRepository) { delete(r.files, "agent-plugin.yaml") }, "removed.withdrawn", false, false},
 		{"symlinked manifest", func(_ *fakeGitHub, r *fakeRepository) {
 			r.files["real.yaml"] = r.files["agent-plugin.yaml"]
@@ -82,19 +87,6 @@ func TestRefreshLightChecks(t *testing.T) {
 	}
 }
 
-func TestRefreshLightChecksDoNotPreventExpiry(t *testing.T) {
-	clock := &fakeClock{now: fixtureNow.Add(7 * 24 * time.Hour)}
-	github := newFakeGitHub(t)
-	github.repository("owner/plugin", 10, "beta")
-	prior := listedCatalog(10, "github:owner/plugin", "github:owner/plugin#beta")
-	prior.Plugins[0].CheckedAt = formatUTC(fixtureNow.Add(-time.Second))
-	clock.now = clock.now.Add(-time.Second)
-	value, report := refresh(t, prior, testOptions(github, clock))
-	if !slices.Equal(sources(value), []string{"github:owner/plugin#beta"}) || report.Counts["confirmed"] != 2 || report.Counts["expired"] != 1 {
-		t.Fatalf("plugins=%v counts=%v", sources(value), report.Counts)
-	}
-}
-
 func TestRefreshMissingRepositoryNeedsTwoNotFound(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)
@@ -113,7 +105,7 @@ func TestRefreshSendsOnlyTheExplicitToken(t *testing.T) {
 
 	value, report := refresh(t, listedCatalog(10, "github:owner/plugin", "github:owner/plugin#beta"), testOptions(github, clock))
 
-	if len(value.Plugins) != 2 || value.Partial || report.Counts["requests.core"] != 3 || report.Counts["requests.rate_limit"] != 1 || len(github.requests) != 4 {
+	if len(value.Plugins) != 2 || value.Partial || report.Counts["requests.core"] != 5 || report.Counts["requests.rate_limit"] != 1 || len(github.requests) != 6 {
 		t.Fatalf("plugins=%v partial=%t counts=%v requests=%v", sources(value), value.Partial, report.Counts, github.requests)
 	}
 	for _, request := range github.requests {
@@ -259,6 +251,281 @@ func TestRefreshKeepsExactLimitPartialRow(t *testing.T) {
 	next, report := refresh(t, prior, testOptions(github, &fakeClock{now: fixtureNow}))
 	if !next.Partial || len(next.Plugins) != 1 || report.Counts["overflow"] != 0 {
 		t.Fatalf("rows=%d partial=%t report=%#v", len(next.Plugins), next.Partial, report)
+	}
+}
+
+func TestRefreshResolvesTheTagNotASameNamedBranch(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/plugin", 10)
+	commit := github.publish(repository, "1.0.0", []string{""})
+	branch := fixtureCommit("branch")
+	repository.bareRefs["v1.0.0"] = branch
+	repository.archives[branch] = archive(t, "owner/plugin", branch, packageFiles("", "owner/plugin", "1.0.0"))
+
+	value := listed(t, github, clock, "owner/plugin", 10)
+
+	if value.Plugins[0].Commit != commit {
+		t.Fatalf("listed commit %s, want annotated tag commit %s", value.Plugins[0].Commit, commit)
+	}
+}
+
+func TestRefreshVerifiesTheReleasedManifest(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("owner/multi", 10, "alpha"), "1.0.0", []string{"", "alpha"})
+
+	value, report := refresh(t, listedCatalog(10, "github:owner/multi", "github:owner/multi#alpha"), testOptions(github, clock))
+
+	root, _ := find(value, "github:owner/multi")
+	if root.SchemaVersion != 1 || root.RepositoryID != "10" || root.Version != "1.0.0" || root.Tag != "v1.0.0" || root.CheckedAt != formatUTC(fixtureNow) ||
+		root.Description != "Finds facts." || !slices.Equal(root.Skills, []string{"helper"}) || !slices.Equal(root.Rules, []string{"guide"}) || report.Counts["verified"] != 2 {
+		t.Fatalf("root row = %#v, counts %v", root, report.Counts)
+	}
+	if got := github.count("owner/multi/legacy.tar.gz"); got != 1 {
+		t.Fatalf("selectors of one repository downloaded its archive %d times, want 1", got)
+	}
+	for _, request := range github.requests {
+		bearer := request.authorization == "Bearer crawl-token"
+		if request.host == "api.github.com" != bearer {
+			t.Fatalf("request to %s%s carried Authorization %q", request.host, request.path, request.authorization)
+		}
+	}
+}
+
+func TestRefreshSchedulesFullChecks(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/plugin", 10)
+	github.publish(repository, "1.0.0", []string{""})
+	first := listed(t, github, clock, "owner/plugin", 10)
+
+	clock.now = fixtureNow.Add(fullCheckEvery - time.Hour)
+	unchanged, report := refresh(t, first, testOptions(github, clock))
+	if github.count("legacy.tar.gz") != 0 || unchanged.Plugins[0].CheckedAt != first.Plugins[0].CheckedAt || report.Counts["unchanged"] != 1 {
+		t.Fatalf("light check downloaded or advanced checked_at: %#v, %v", unchanged.Plugins[0], report.Counts)
+	}
+
+	clock.now = fixtureNow.Add(fullCheckEvery)
+	start := clock.now
+	due, _ := refresh(t, unchanged, testOptions(github, clock))
+	if github.count("legacy.tar.gz") != 1 || due.Plugins[0].CheckedAt != formatUTC(start) {
+		t.Fatalf("due row was not fully verified: %#v", due.Plugins[0])
+	}
+
+	github.resetRequests()
+	clock.now = start.Add(time.Hour)
+	start = clock.now
+	commit := github.publish(repository, "1.1.0", []string{""})
+	changed, _ := refresh(t, due, testOptions(github, clock))
+	if row := changed.Plugins[0]; github.count("legacy.tar.gz") != 1 || row.Commit != commit || row.Version != "1.1.0" || row.CheckedAt != formatUTC(start) {
+		t.Fatalf("changed release was not verified immediately: %#v", row)
+	}
+}
+
+func TestRefreshReleaseTransitions(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		change  func(*fakeGitHub, *fakeRepository)
+		advance time.Duration
+		want    func(Catalog) bool
+		partial bool
+	}{
+		{"reuse", func(_ *fakeGitHub, r *fakeRepository) { r.id = 99 }, time.Hour, func(value Catalog) bool {
+			return len(value.Plugins) == 1 && value.Plugins[0].RepositoryID == "99" && value.Plugins[0].CheckedAt == formatUTC(fixtureNow.Add(time.Hour))
+		}, false},
+		{"release removed", func(_ *fakeGitHub, r *fakeRepository) { r.release = nil }, time.Hour, empty, false},
+		{"tag removed", func(_ *fakeGitHub, r *fakeRepository) { clear(r.tagRefs) }, time.Hour, empty, false},
+		{"transient failure", func(_ *fakeGitHub, r *fakeRepository) { r.status["releases/latest"] = http.StatusBadGateway }, 7*24*time.Hour - time.Second, func(value Catalog) bool {
+			return len(value.Plugins) == 1 && value.Plugins[0].CheckedAt == formatUTC(fixtureNow)
+		}, true},
+		{"expiry", func(_ *fakeGitHub, r *fakeRepository) { r.status["releases/latest"] = http.StatusBadGateway }, 7 * 24 * time.Hour, empty, true},
+		{"invalid new release", func(g *fakeGitHub, r *fakeRepository) {
+			commit := g.publish(r, "2.0.0", []string{""})
+			r.archives[commit] = archive(g.t, "owner/plugin", commit, []file{{path: "agent-plugin.yaml", body: manifestYAML("owner/plugin", "2.0.0", "")}})
+		}, time.Hour, empty, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			repository := github.repository("owner/plugin", 10)
+			github.publish(repository, "1.0.0", []string{""})
+			first := listed(t, github, clock, "owner/plugin", 10)
+			test.change(github, repository)
+			clock.now = fixtureNow.Add(test.advance)
+
+			value, _ := refresh(t, first, testOptions(github, clock))
+
+			if !test.want(value) || value.Partial != test.partial {
+				t.Fatalf("after %s: %#v", test.name, value)
+			}
+		})
+	}
+}
+
+func empty(value Catalog) bool { return len(value.Plugins) == 0 }
+
+func TestRefreshHaltsOnASecondaryRateLimitFromTheResolver(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.repository("owner/one", 10).status["releases/latest"] = http.StatusForbidden
+	github.repository("owner/two", 10)
+
+	value, report := refresh(t, listedCatalog(10, "github:owner/one", "github:owner/two"), testOptions(github, clock))
+
+	if len(value.Plugins) != 2 || !value.Partial || !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "fetching stopped: throttled; ") }) || github.count("owner/two") != 0 {
+		t.Fatalf("plugins=%v alerts=%v requests=%v", sources(value), report.Alerts, github.requests)
+	}
+}
+
+func TestRefreshProgressesAcrossPartialPasses(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("owner/one", 10), "1.0.0", []string{""})
+	github.publish(github.repository("owner/two", 10), "1.0.0", []string{""})
+	prior, _ := refresh(t, listedCatalog(10, "github:owner/one", "github:owner/two"), testOptions(github, clock))
+	options := testOptions(github, clock)
+	options.Limits.KnownSources = 1
+
+	checked := map[string]bool{}
+	for day := 1; day <= 2; day++ {
+		github.resetRequests()
+		clock.now = fixtureNow.Add(time.Duration(day) * 24 * time.Hour)
+		next, report := refresh(t, prior, options)
+		if !next.Partial || report.Counts["skipped"] != 1 || !slices.Equal(sources(next), sources(prior)) {
+			t.Fatalf("day %d: partial=%t counts=%v sources=%v", day, next.Partial, report.Counts, sources(next))
+		}
+		for _, name := range []string{"owner/one", "owner/two"} {
+			if github.count("api.github.com/repos/"+name+"/releases/latest") > 0 {
+				checked[name] = true
+			}
+		}
+		prior = next
+	}
+	if len(checked) != 2 {
+		t.Fatalf("daily rotation checked only %v", checked)
+	}
+}
+
+func TestRefreshStopsAtTheByteCap(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	filler := strings.Builder{}
+	seed := sha256.Sum256([]byte("filler"))
+	for filler.Len() < 200_000 {
+		seed = sha256.Sum256(seed[:])
+		filler.WriteString(hex.EncodeToString(seed[:]))
+	}
+	padding := file{path: "assets/padding.txt", body: filler.String()}
+	github.publish(github.repository("owner/one", 10), "1.0.0", []string{""}, padding)
+	github.publish(github.repository("owner/two", 10), "1.0.0", []string{""}, padding)
+	options := testOptions(github, clock)
+	options.Limits.Bytes = 150_000
+
+	value, report := refresh(t, listedCatalog(10, "github:owner/one", "github:owner/two"), options)
+
+	one, _ := find(value, "github:owner/one")
+	two, _ := find(value, "github:owner/two")
+	if one.Version != "1.0.0" || two.Version != "1.2.3" || !value.Partial || !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "fetching stopped: download byte cap; ") }) {
+		t.Fatalf("byte cap: rows=%#v partial=%t alerts=%v", value.Plugins, value.Partial, report.Alerts)
+	}
+	if github.count("owner/two/legacy.tar.gz") > 1 {
+		t.Fatal("crawler kept downloading after the byte cap")
+	}
+}
+
+func TestRefreshExcludesInvalidPackagesAndNeverRunsHooks(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	sentinel := filepath.Join(t.TempDir(), "hook-ran")
+	hooked := github.repository("owner/hooked", 10)
+	github.publish(hooked, "1.0.0", []string{""})
+	commit := hooked.tagRefs["v1.0.0"]
+	hooked.archives[commit] = archive(t, "owner/hooked", commit, []file{
+		{path: "agent-plugin.yaml", body: "schemaVersion: 2\nname: owner/hooked\nversion: 1.0.0\nos: [linux, darwin]\ndescription: |\n  Runs <script>alert(1)</script>\n  at start.\n" +
+			"source:\n  repository: https://github.com/owner/hooked\nartifacts:\n  hooks:\n    - id: start\n      event: session-start\n      path: hooks/start.sh\n"},
+		{path: "hooks/start.sh", body: "#!/bin/sh\ntouch '" + sentinel + "'\n", executable: true},
+	})
+	broken := github.repository("owner/broken", 10)
+	commit = github.publish(broken, "1.0.0", []string{""})
+	broken.archives[commit] = archive(t, "owner/broken", commit, []file{{path: "agent-plugin.yaml", body: manifestYAML("owner/broken", "1.0.0", "")}})
+
+	value, report := refresh(t, listedCatalog(10, "github:owner/broken", "github:owner/hooked"), testOptions(github, clock))
+
+	row, ok := find(value, "github:owner/hooked")
+	if !ok || len(value.Plugins) != 1 || !slices.Equal(row.Hooks, [][2]string{{"start", "session-start"}}) || !slices.Equal(row.OS, []string{"darwin", "linux"}) ||
+		row.Description != "Runs <script>alert(1)</script> at start." || report.Counts["removed.invalid"] != 1 {
+		t.Fatalf("catalog = %#v, counts %v", value, report.Counts)
+	}
+	// Markup stays data: the website renders descriptions as text.
+	contents, err := Encode(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err := Decode(bytes.NewReader(contents)); err != nil || !reflect.DeepEqual(decoded, value) {
+		t.Fatalf("catalog did not round-trip: %s %v", contents, err)
+	}
+	if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("hook sentinel exists: %v", err)
+	}
+}
+
+func TestRefreshRebuildsReleaseAssetEndpoint(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/plugin", 10)
+	github.publish(repository, "1.0.0", []string{""})
+	repository.release.Assets = []map[string]any{{"id": 7, "name": "acr-package.json", "url": "https://api.github.com/repos/evil/other/releases/assets/1"}}
+	repository.assets[7] = []byte(`{"metadataVersion":2}`)
+
+	_, report := refresh(t, listedCatalog(10, "github:owner/plugin"), testOptions(github, clock))
+
+	if github.count("evil/other") != 0 || github.count("api.github.com/repos/owner/plugin/releases/assets/7") != 1 || report.Counts["warnings"] != 1 {
+		t.Fatalf("asset requests %v, counts %v", github.requests, report.Counts)
+	}
+}
+
+func TestRefreshKeepsLargeRepositoriesFromExpiring(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	slugs := []string{"a", "b", "c", "d", "e"}
+	github.repository("owner/big", 10, slugs...)
+	var listedSources []string
+	for _, slug := range slugs {
+		listedSources = append(listedSources, "github:owner/big#"+slug)
+	}
+	prior := listedCatalog(10, listedSources...)
+	options := testOptions(github, clock)
+	options.Limits.KnownSources = 2
+
+	for day := 1; day <= 10; day++ {
+		clock.now = fixtureNow.Add(time.Duration(day) * 24 * time.Hour)
+		next, report := refresh(t, prior, options)
+		if len(next.Plugins) != 5 || report.Counts["expired"] != 0 {
+			t.Fatalf("day %d: rows=%v counts=%v", day, sources(next), report.Counts)
+		}
+		prior = next
+	}
+	for _, row := range prior.Plugins {
+		if checked, _ := parseUTC(row.CheckedAt); clock.now.Sub(checked) >= expireAfter {
+			t.Fatalf("row %s was not rechecked: checked_at %s", row.Source, row.CheckedAt)
+		}
+	}
+}
+
+func TestRefreshWarnsOnFullCheckBacklog(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	repository := github.repository("owner/plugin", 10)
+	github.publish(repository, "1.0.0", []string{""})
+	first := listed(t, github, clock, "owner/plugin", 10)
+	repository.status["releases/latest"] = http.StatusBadGateway
+	clock.now = fixtureNow.Add(fullCheckEvery)
+
+	_, report := refresh(t, first, testOptions(github, clock))
+
+	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "full-check backlog") }) {
+		t.Fatalf("alerts = %v, want backlog warning at zero progress", report.Alerts)
 	}
 }
 

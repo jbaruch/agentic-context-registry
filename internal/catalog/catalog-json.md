@@ -59,14 +59,20 @@ must still:
 
 Lifecycle per pass:
 
-- Listed sources are light-checked in a daily rotation, as many as the pass
-  allows: public identity, the same repository ID and the default-branch
-  manifest. Light checks never advance `checked_at`.
-- Confirmed nonpublic, missing (two 404s), moved or reused repositories and
-  withdrawn manifest paths remove the row. Inconclusive reads keep it
-  unchanged.
+- Listed sources are checked, due full checks oldest first, then the rest in
+  a daily rotation, as many as the pass allows. A light check confirms public
+  identity, the same repository ID, the default-branch manifest, and the
+  latest release and its tag. Light checks never advance `checked_at`.
+- A row is fully verified when its tag or commit changes and when
+  `checked_at` is five days old: the release archive at the tag's commit
+  must pass the same verification as an install.
+- Confirmed nonpublic, missing (two 404s), moved or reused repositories,
+  withdrawn manifest paths, absent releases or tags and definitive
+  validation failures remove the row. A reused name is verified again from
+  scratch. Inconclusive reads keep the row unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
-- Packing keeps rows in source order and skips whole rows that do not fit.
+- Packing keeps surviving rows first, then new rows, each in source order,
+  and skips whole rows that do not fit.
 - A pass that leaves a listed row unchecked, defers an inconclusive read or
   omits rows is partial.
 
