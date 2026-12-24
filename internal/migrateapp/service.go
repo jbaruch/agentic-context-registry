@@ -891,6 +891,9 @@ func (service *Service) resolveState(ctx context.Context, existing dependency.St
 		if previous, ok := declarationBySource(existing.Project.Dependencies, mapping.Source); ok {
 			declaration.Hold = previous.Hold
 			declaration.Extra = previous.Extra
+			if requested == dependency.RequestedLocal {
+				declaration.Path = previous.Path
+			}
 		}
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)
 		if reused {

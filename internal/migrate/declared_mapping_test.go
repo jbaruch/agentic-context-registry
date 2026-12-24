@@ -28,23 +28,46 @@ func TestDeclaredSourceMapping(t *testing.T) {
 		t.Fatalf("other repository: want tessl fallback, got %#v, %v", got, err)
 	}
 
-	// A local row has no source to adopt: its path would be lost, so the
-	// package falls through to the --map remedy path (tessl fallback here).
-	local := []dependency.Declaration{{Source: "github:example/alpha", Requested: dependency.RequestedLocal, Path: "./alpha"}}
-	got, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, local, true)
-	if err != nil || got[0].Origin == MappingOriginDeclared || got[0].Source != "tessl:example/alpha" {
-		t.Fatalf("local declared row must not map: %#v, %v", got, err)
+	// tessl: and other-scheme declarations of the identity do not map it.
+	got, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, false, nil, declare("tessl:example/alpha", "latest"), true)
+	if err != nil || got[0].Source != "tessl:example/alpha" || got[0].Origin == MappingOriginDeclared {
+		t.Fatalf("tessl declaration: want tessl fallback, got %#v, %v", got, err)
 	}
 
-	// --map wins over a declaration that would otherwise map the package.
+	// A local row maps too, and --vendor-unmapped does not turn the tier off.
+	local := []dependency.Declaration{{Source: "github:example/alpha", Requested: dependency.RequestedLocal, Path: "./alpha"}}
+	for _, vendor := range []bool{false, true} {
+		got, err = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, nil, vendor, nil, local, true)
+		if err != nil || got[0].Origin != MappingOriginDeclared || got[0].Source != "github:example/alpha" || got[0].Requested != dependency.RequestedLocal {
+			t.Fatalf("vendor=%t local declared row must map: %#v, %v", vendor, got, err)
+		}
+	}
+
+	// Explicit tiers win over a declaration that would otherwise map the package.
 	declared := declare("github:example/alpha", "v9.9.9")
 	cli, err := ParseInlineMappings([]string{"example/alpha=github:cli/alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ = ResolveMappingsWithVendorSources([]PackageReport{pkg}, nil, cli, false, nil, declared, true)
-	if got[0].Source != "github:cli/alpha" || got[0].Origin != MappingOriginCLI {
-		t.Fatalf("explicit map must win: %#v", got)
+	file := []Mapping{{From: "example/alpha", Source: "github:file/alpha"}}
+	manifest := pkg
+	manifest.PackageMapping, manifest.MappingCandidate = mappingGitHub, "github:manifest/alpha"
+	for _, test := range []struct {
+		name      string
+		pkg       PackageReport
+		file, cli []Mapping
+		want      string
+		origin    string
+	}{
+		{"cli", pkg, nil, cli, "github:cli/alpha", MappingOriginCLI},
+		{"file", pkg, file, nil, "github:file/alpha", MappingOriginFile},
+		{"manifest", manifest, nil, nil, "github:manifest/alpha", MappingOriginManifest},
+		{"cli over file", pkg, file, cli, "github:cli/alpha", MappingOriginCLI},
+	} {
+		got, err = ResolveMappingsWithVendorSources([]PackageReport{test.pkg}, test.file, test.cli, false, nil, declared, true)
+		if err != nil || got[0].Source != test.want || got[0].Origin != test.origin {
+			t.Fatalf("%s must win over the declaration: %#v, %v", test.name, got, err)
+		}
 	}
 
 	var unmapped *UnmappedPackageError

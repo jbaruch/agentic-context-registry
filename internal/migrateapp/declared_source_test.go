@@ -14,7 +14,7 @@ func declaredSourceApp(t *testing.T, local bool) (*Application, string) {
 	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
 	app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
 	root := writeUnmappedConsumer(t)
-	target := "github:example/orphan"
+	target := "github:example/orphan@v1.0.0"
 	if local {
 		target = "./package"
 		for name, content := range map[string]string{
@@ -27,9 +27,6 @@ func declaredSourceApp(t *testing.T, local bool) (*Application, string) {
 	if _, stderr, exit := runCLI(t, app, "install", target, "--project", root, "--non-interactive"); exit != cli.ExitSuccess || (!local && stderr != "") {
 		t.Fatalf("seed declaration: exit=%d stderr=%q", exit, stderr)
 	}
-	if local {
-		return app, root
-	}
 	// Finalize starts from an applied coexistence migration.
 	if _, stderr, exit := runCLI(t, app, "migrate", "tessl", "--freshness", "install", "--non-interactive", "--project", root); exit != cli.ExitSuccess {
 		t.Fatalf("coexistence migration: exit=%d stderr=%q", exit, stderr)
@@ -39,44 +36,56 @@ func declaredSourceApp(t *testing.T, local bool) (*Application, string) {
 
 func TestFinalizeMapsPackageToDeclaredSource(t *testing.T) {
 	t.Parallel()
-	for _, dryRun := range []bool{true, false} {
-		app, root := declaredSourceApp(t, false)
-		args := []string{"migrate", "tessl", "--finalize", "--freshness", "install", "--non-interactive", "--json", "--project", root}
-		if dryRun {
-			args = append(args, "--dry-run")
-		}
-		stdout, stderr, exit := runCLI(t, app, args...)
-		if exit != cli.ExitSuccess || stderr != "" {
-			t.Fatalf("dryRun=%t: exit=%d stdout=%q stderr=%q", dryRun, exit, stdout, stderr)
-		}
-		if !strings.Contains(stdout, `"source":"github:example/orphan"`) || strings.Contains(stdout, "tessl:example/orphan") {
-			t.Fatalf("dryRun=%t: plan does not map to the declared source: %s", dryRun, stdout)
-		}
-		if !dryRun {
-			state, err := dependency.LoadState(root)
-			if err != nil {
-				t.Fatal(err)
+	for _, test := range []struct {
+		name  string
+		extra []string
+	}{{name: "default"}, {name: "vendor-unmapped", extra: []string{"--vendor-unmapped"}}} {
+		for _, dryRun := range []bool{true, false} {
+			app, root := declaredSourceApp(t, false)
+			args := append([]string{"migrate", "tessl", "--finalize", "--freshness", "install", "--non-interactive", "--project", root}, test.extra...)
+			if dryRun {
+				args = append(args, "--dry-run")
 			}
-			if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != "github:example/orphan" {
-				t.Fatalf("declarations after apply = %#v", state.Project.Dependencies)
+			stdout, stderr, exit := runCLI(t, app, args...)
+			const line = `Mapped "example/orphan" → "github:example/orphan" (declared in agents.yaml)`
+			if exit != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, line) || strings.Contains(stdout, "tessl:example/orphan") || strings.Contains(stdout, "vendor:example/orphan") {
+				t.Fatalf("%s dryRun=%t: exit=%d stdout=%q stderr=%q", test.name, dryRun, exit, stdout, stderr)
+			}
+			if !dryRun {
+				state, err := dependency.LoadState(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(state.Project.Dependencies) != 1 || state.Project.Dependencies[0].Source != "github:example/orphan" || state.Project.Dependencies[0].Requested != "v1.0.0" {
+					t.Fatalf("%s: declarations after apply = %#v", test.name, state.Project.Dependencies)
+				}
 			}
 		}
 	}
 }
 
-// A local row has no source to adopt: mapping it would drop its path and
-// break the rebuilt declaration, so migrate and finalize must give the --map remedy.
-func TestFinalizeLeavesLocalDeclarationUnmapped(t *testing.T) {
+// A declared local row maps whole: its path survives the coexistence
+// migration, and finalize stops on the effective diff without touching it.
+func TestFinalizeKeepsLocalDeclarationPath(t *testing.T) {
 	t.Parallel()
 	for _, dryRun := range []bool{true, false} {
 		app, root := declaredSourceApp(t, true)
-		args := []string{"migrate", "tessl", "--freshness", "install", "--non-interactive", "--project", root}
+		args := []string{"migrate", "tessl", "--finalize", "--freshness", "install", "--non-interactive", "--project", root}
 		if dryRun {
 			args = append(args, "--dry-run")
 		}
 		_, stderr, exit := runCLI(t, app, args...)
-		if exit == cli.ExitSuccess || strings.Contains(stderr, "migrate_failed") || !strings.Contains(stderr, "--map") {
-			t.Fatalf("dryRun=%t: exit=%d stderr=%q, want the --map remedy", dryRun, exit, stderr)
+		const line = `Mapped "example/orphan" → "github:example/orphan" (declared in agents.yaml)`
+		if exit != cli.ExitConflict || !strings.Contains(stderr, "blocked by 1 condition(s): effective-diff") || !strings.Contains(stderr, line) {
+			t.Fatalf("dryRun=%t: exit=%d stderr=%q", dryRun, exit, stderr)
+		}
+		state, err := dependency.LoadState(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := state.Project.Dependencies
+		if len(deps) != 1 || deps[0].Source != "github:example/orphan" || deps[0].Requested != dependency.RequestedLocal || deps[0].Path != "./package" && deps[0].Path != "package" {
+			t.Fatalf("dryRun=%t: declarations = %#v", dryRun, deps)
 		}
 	}
 }

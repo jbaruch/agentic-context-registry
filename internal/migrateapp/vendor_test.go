@@ -1479,47 +1479,46 @@ func TestVendorDeclarationCollisionOutput(t *testing.T) {
 	const diagnostic = `"github:example/orphan" and "vendor:example/orphan" derive the same native package name`
 	const retry = `, then repeat the original migration invocation with the revised mapping and all other original options, including --project and --vendor-unmapped if supplied`
 	for _, test := range []struct {
-		name     string
-		retained bool
-		remedy   string
+		name   string
+		remedy string
 	}{
 		{name: "incoming mappings", remedy: `revise the mapping for Tessl package "example/alpha" or "example/orphan" (for example with --map or --mapping-file) so the targets have distinct package names` + retry},
-		{name: "retained dependency", retained: true, remedy: `revise the mapping for Tessl package "example/orphan" to use a non-conflicting target (for example with --map or --mapping-file)` + retry},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
 			app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
 			root := verify8Round3WriteTwoPackageConsumer(t)
 			mappingArgs := []string{"--map", "example/alpha=github:example/orphan@latest"}
-			if test.retained {
-				_, stderr, exit := runCLI(t, app, "install", "github:example/orphan", "--project", root, "--non-interactive")
-				if exit != cli.ExitSuccess || stderr != "" {
-					t.Fatalf("seed existing declaration: exit=%d, stderr=%q", exit, stderr)
-				}
-				writeMapping(t, root, "schemaVersion: 1\npackages: []\n")
-				mappingArgs = []string{"--mapping-file", "mapping.yaml"}
-			}
 			before := hashTreeWithModes(t, root)
 			args := append([]string{"migrate", "tessl", "--vendor-unmapped", "--project", root, "--non-interactive"}, mappingArgs...)
 			assertMigrationFailureOutput(t, app, args, cli.CodeVendorCollision, diagnostic+"; "+test.remedy, test.remedy, cli.ExitConflict)
 			if after := hashTreeWithModes(t, root); !mapsEqual(before, after) {
 				t.Fatal("declaration collision changed the project")
 			}
-			if test.retained {
-				writeMapping(t, root, "schemaVersion: 1\npackages:\n  - from: example/orphan\n    source: github:example/orphan\n    requested: latest\n")
-				if _, stderr, exit := runCLI(t, app, args...); exit != cli.ExitSuccess || stderr != "" {
-					t.Fatalf("retry with revised mapping and original options: exit=%d, stderr=%q", exit, stderr)
-				}
-				state, err := dependency.LoadState(root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				declared := state.Project.Dependencies
-				if len(declared) != 2 || declared[0].Source != "github:example/orphan" || declared[1].Source != "vendor:example/alpha" {
-					t.Fatalf("retry should retain the existing dependency and vendor the unmapped package, got %#v", declared)
-				}
-			}
 		})
+	}
+}
+
+// A package the project already declares maps to that declaration under
+// --vendor-unmapped instead of colliding with its vendor copy.
+func TestVendorUnmappedMapsRetainedDeclaration(t *testing.T) {
+	t.Parallel()
+	remote := &integrationGitHub{release: dependency.Release{ID: 7, Tag: "v1.0.0"}, commit: strings.Repeat("7", 40), archive: orphanPackageArchive(t)}
+	app := &Application{service: newService(remote), fallback: dependency.NewApplication(remote)}
+	root := verify8Round3WriteTwoPackageConsumer(t)
+	if _, stderr, exit := runCLI(t, app, "install", "github:example/orphan", "--project", root, "--non-interactive"); exit != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("seed existing declaration: exit=%d, stderr=%q", exit, stderr)
+	}
+	if _, stderr, exit := runCLI(t, app, "migrate", "tessl", "--vendor-unmapped", "--project", root, "--non-interactive"); exit != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("migrate: exit=%d, stderr=%q", exit, stderr)
+	}
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := state.Project.Dependencies
+	if len(declared) != 2 || declared[0].Source != "github:example/orphan" || declared[1].Source != "vendor:example/alpha" {
+		t.Fatalf("want the declaration kept and the other package vendored, got %#v", declared)
 	}
 }
 
