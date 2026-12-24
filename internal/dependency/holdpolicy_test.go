@@ -58,11 +58,8 @@ func TestHoldBarrierStands(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := heldProject(t, commit)
 			projectBefore, lockBefore := readStateFiles(t, root)
-			candidateCommit := strings.Repeat("f", 40)
 			remote := &fakeGitHub{
-				latest:   candidate,
-				commits:  map[string]string{"refs/tags/" + candidate.Tag: candidateCommit},
-				archives: map[string][]byte{candidateCommit: packageArchive(t, strings.TrimPrefix(candidate.Tag, "v"), "candidate\n")},
+				latest: candidate,
 			}
 
 			result, err := NewService(NewResolver(remote)).Reconcile(context.Background(), root, false)
@@ -131,7 +128,7 @@ func TestHoldDoesNotBlockSiblingLatestRefresh(t *testing.T) {
 	}
 	remote := &perSourceGitHub{
 		latest:   map[string]Release{heldSource: {ID: 1024, Tag: rejectedTag}, siblingSourc: {ID: 6, Tag: "v2.1.0"}},
-		commits:  map[string]string{heldSource + "@refs/tags/" + rejectedTag: strings.Repeat("d", 40), siblingSourc + "@refs/tags/v2.1.0": siblingNew},
+		commits:  map[string]string{siblingSourc + "@refs/tags/v2.1.0": siblingNew},
 		archives: map[string][]byte{siblingNew: packageArchiveFor(t, "owner/sibling", "2.1.0", "sibling\n")},
 	}
 

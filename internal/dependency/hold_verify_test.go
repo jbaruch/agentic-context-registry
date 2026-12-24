@@ -119,11 +119,7 @@ func TestVerifyNewerStableKeepsHoldAndSuggestsResumeOnStderrOnly(t *testing.T) {
 	root := writeVerifyHeldProject(t, pinCommit)
 	lockBefore := readTestFile(t, filepath.Join(root, filepath.FromSlash(LockFilename)))
 	remote := &verifyRemote{
-		latest:  map[string]Release{verifySource: {ID: 23, Tag: verifyNewer}},
-		commits: map[string]string{verifySource + "@refs/tags/" + verifyNewer: strings.Repeat("3", 40)},
-		archives: map[string][]byte{
-			strings.Repeat("3", 40): packageArchiveFor(t, "acme/widget", "2.2.1", "newer\n"),
-		},
+		latest: map[string]Release{verifySource: {ID: 23, Tag: verifyNewer}},
 	}
 
 	var stdout bytes.Buffer

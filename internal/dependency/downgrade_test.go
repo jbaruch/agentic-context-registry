@@ -453,9 +453,7 @@ func TestInstallNeverSilentlyRetiresAHold(t *testing.T) {
 		root := heldProject(t, strings.Repeat("a", 40))
 		projectBefore, lockBefore := readStateFiles(t, root)
 		remote := &fakeGitHub{
-			latest:   Release{ID: 1024, Tag: rejectedTag},
-			commits:  map[string]string{"refs/tags/" + rejectedTag: strings.Repeat("d", 40)},
-			archives: map[string][]byte{strings.Repeat("d", 40): packageArchive(t, "1.4.0", "rejected\n")},
+			latest: Release{ID: 1024, Tag: rejectedTag},
 		}
 
 		result, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, "latest", DowngradeUnset, false)
