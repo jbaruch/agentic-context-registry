@@ -28,7 +28,7 @@ func TestSelectedPluginReleaseMetadataAndLockedHash(t *testing.T) {
 	}
 	remote := &fakeGitHub{
 		releases: map[string]Release{tag: {ID: 3, Tag: tag}},
-		commits:  map[string]string{"tags/" + tag: commit},
+		commits:  map[string]string{"refs/tags/" + tag: commit},
 		archives: map[string][]byte{commit: testArchive(t, "owner-plugin", files)},
 	}
 	resolver := NewResolver(remote)

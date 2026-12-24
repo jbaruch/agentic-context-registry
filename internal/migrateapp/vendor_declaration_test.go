@@ -111,7 +111,7 @@ func remigrationRemote(t *testing.T) *dependencytest.Remote {
 	for name, archive := range retainedRemote(t).archives {
 		source := "github:" + name
 		remote.Latest[source] = dependency.Release{ID: 1, Tag: "v1.0.0"}
-		remote.Commits[source+"@tags/v1.0.0"] = strings.Repeat("a", 40)
+		remote.Commits[source+"@refs/tags/v1.0.0"] = strings.Repeat("a", 40)
 		remote.Commits[source+"@"+strings.Repeat("a", 40)] = strings.Repeat("a", 40)
 		remote.Archives[source+"@"+strings.Repeat("a", 40)] = archive
 	}

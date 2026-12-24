@@ -56,7 +56,7 @@ func TestLegacyLicenseLockAndReleaseMetadataRemainUsable(t *testing.T) {
 	metadata := []byte(fmt.Sprintf(`{"metadataVersion":1,"commit":%q,"contentHash":%q,"files":[{"path":"agent-plugin.yaml"},{"path":"rules/guidance.md"}]}`, commit, legacyLicenseHash))
 	remote := &fakeGitHub{
 		releases: map[string]Release{"v1.2.3": {ID: 5, Tag: "v1.2.3", Assets: []ReleaseAsset{{ID: 9, Name: "acr-package.json"}, {ID: 10, Name: "plugin-1.2.3.tar.gz"}}}},
-		commits:  map[string]string{"tags/v1.2.3": commit},
+		commits:  map[string]string{"refs/tags/v1.2.3": commit},
 		archives: map[string][]byte{commit: testArchive(t, "source-tree", legacyLicenseFiles())},
 		assets:   map[int64][]byte{9: metadata, 10: testArchive(t, "plugin-1.2.3", legacy)},
 	}

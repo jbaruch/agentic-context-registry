@@ -133,7 +133,7 @@ func (policy projectHolds) barrierRecord(ctx context.Context, source string, hol
 		return record
 	}
 	record.RejectedReleaseID = release.ID
-	commit, err := policy.resolver.github.ResolveCommit(ctx, repository, "tags/"+hold.Rejected)
+	commit, err := policy.resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+hold.Rejected)
 	if err == nil && fullCommitPattern.MatchString(commit) {
 		record.RejectedCommit = commit
 	}

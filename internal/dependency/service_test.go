@@ -33,7 +33,7 @@ func TestServiceReconcileRefreshesLatestAndPreservesPins(t *testing.T) {
 	}
 	remote := &fakeGitHub{
 		latest:   Release{ID: 2, Tag: "v2.0.0"},
-		commits:  map[string]string{"tags/v2.0.0": newLatest},
+		commits:  map[string]string{"refs/tags/v2.0.0": newLatest},
 		archives: map[string][]byte{newLatest: packageArchive(t, "2.0.0", "new\n")},
 	}
 	service := NewService(NewResolver(remote))
@@ -67,7 +67,7 @@ func TestServiceDryRunDoesNotWrite(t *testing.T) {
 	commit := strings.Repeat("d", 40)
 	remote := &fakeGitHub{
 		latest:   Release{ID: 4, Tag: "v4.0.0"},
-		commits:  map[string]string{"tags/v4.0.0": commit},
+		commits:  map[string]string{"refs/tags/v4.0.0": commit},
 		archives: map[string][]byte{commit: packageArchive(t, "4.0.0", "dry\n")},
 	}
 	result, err := NewService(NewResolver(remote)).Install(context.Background(), root, "github:owner/plugin", "latest", DowngradeUnset, true)
@@ -132,7 +132,7 @@ func TestServiceOutdatedIsReadOnlyAndSkipsPins(t *testing.T) {
 	}
 	projectBefore := readTestFile(t, filepath.Join(root, ProjectFilename))
 	lockBefore := readTestFile(t, filepath.Join(root, filepath.FromSlash(LockFilename)))
-	remote := &fakeGitHub{latest: Release{ID: 2, Tag: "v2.0.0"}, commits: map[string]string{"tags/v2.0.0": latest}}
+	remote := &fakeGitHub{latest: Release{ID: 2, Tag: "v2.0.0"}, commits: map[string]string{"refs/tags/v2.0.0": latest}}
 
 	outdated, err := NewService(NewResolver(remote)).Outdated(context.Background(), root)
 	if err != nil {
@@ -167,7 +167,7 @@ func TestServiceOutdatedDetectsNewReleaseAtSameCommit(t *testing.T) {
 	if err := WriteState(root, state); err != nil {
 		t.Fatal(err)
 	}
-	remote := &fakeGitHub{latest: Release{ID: 2, Tag: "v1.0.1"}, commits: map[string]string{"tags/v1.0.1": commit}}
+	remote := &fakeGitHub{latest: Release{ID: 2, Tag: "v1.0.1"}, commits: map[string]string{"refs/tags/v1.0.1": commit}}
 
 	outdated, err := NewService(NewResolver(remote)).Outdated(context.Background(), root)
 	if err != nil {
@@ -215,7 +215,7 @@ func TestServiceUpdateRefreshesLatestAndPreservesPins(t *testing.T) {
 			}
 			remote := &fakeGitHub{
 				latest:   Release{ID: 2, Tag: "v2.0.0"},
-				commits:  map[string]string{"tags/v2.0.0": newLatest},
+				commits:  map[string]string{"refs/tags/v2.0.0": newLatest},
 				archives: map[string][]byte{newLatest: packageArchive(t, "2.0.0", "new\n")},
 			}
 

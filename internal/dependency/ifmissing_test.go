@@ -50,7 +50,7 @@ func TestInstallIfMissingResolvesMissingLockUsingExistingRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit := strings.Repeat("a", 40)
-	remote := &fakeGitHub{releases: map[string]Release{"v1.0.0": {ID: 1, Tag: "v1.0.0"}}, commits: map[string]string{"tags/v1.0.0": commit}, archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "preserved pin\n")}}
+	remote := &fakeGitHub{releases: map[string]Release{"v1.0.0": {ID: 1, Tag: "v1.0.0"}}, commits: map[string]string{"refs/tags/v1.0.0": commit}, archives: map[string][]byte{commit: packageArchive(t, "1.0.0", "preserved pin\n")}}
 	result, err := NewService(NewResolver(remote)).InstallIfMissing(context.Background(), root, heldSource, "v9.9.9", false)
 	if err != nil {
 		t.Fatal(err)

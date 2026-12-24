@@ -102,8 +102,8 @@ func TestHostileHoldPolicyConsultedForUnlockedLatestOutsideRefreshSet(t *testing
 			otherSource: {ID: 2, Tag: "v2.0.0"},
 		},
 		commits: map[string]map[string]string{
-			heldSource:  {"tags/v2.0.0": heldLatestCommit},
-			otherSource: {"tags/v2.0.0": otherNewCommit},
+			heldSource:  {"refs/tags/v2.0.0": heldLatestCommit},
+			otherSource: {"refs/tags/v2.0.0": otherNewCommit},
 		},
 		archives: map[string][]byte{
 			heldLatestCommit: repoArchive(t, "owner", "held", "2.0.0", "held-latest\n"),

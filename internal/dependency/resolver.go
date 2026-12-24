@@ -207,7 +207,7 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
 		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
 	}
-	commit, err := resolver.github.ResolveCommit(ctx, repository, "tags/"+release.Tag)
+	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+release.Tag)
 	if err != nil {
 		return LockedDependency{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
@@ -495,7 +495,7 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 	if err != nil {
 		return resolutionCandidate{}, "", err
 	}
-	commit, err := resolver.github.ResolveCommit(ctx, repository, "tags/"+candidate.github.Tag)
+	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+candidate.github.Tag)
 	return candidate, commit, err
 }
 

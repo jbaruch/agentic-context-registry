@@ -131,7 +131,7 @@ func ffaRemote(archive []byte) *dependencytest.Remote {
 	release := dependency.Release{ID: 42, Tag: "v0.9.38"}
 	remote.Latest[ffaSource] = release
 	remote.Releases[ffaSource+"@v0.9.38"] = release
-	remote.Commits[ffaSource+"@tags/v0.9.38"] = ffaCommit
+	remote.Commits[ffaSource+"@refs/tags/v0.9.38"] = ffaCommit
 	remote.Archives[ffaSource+"@"+ffaCommit] = archive
 	return remote
 }

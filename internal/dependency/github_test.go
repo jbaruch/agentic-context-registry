@@ -100,16 +100,26 @@ func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
 	tagCommit := strings.Repeat("a", 40)
 	branchCommit := strings.Repeat("b", 40)
 	tagArchive := packageArchive(t, "1.2.3", "tag contents\n")
-	branchArchive := packageArchive(t, "1.2.3", "branch contents\n")
-	for _, tagExists := range []bool{true, false} {
-		t.Run(fmt.Sprintf("tag exists=%t", tagExists), func(t *testing.T) {
+	noCommit := func(writer http.ResponseWriter, reference string) {
+		// GitHub answers 422, not 404, when a commits reference does not resolve.
+		writer.WriteHeader(http.StatusUnprocessableEntity)
+		writeTestResponse(t, writer, fmt.Sprintf(`{"message":"No commit found for SHA: %s"}`, reference))
+	}
+	for _, tag := range []string{"lightweight", "annotated", "missing"} {
+		t.Run(tag, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
 				case "/repos/owner/plugin/releases/tags/v1.2.3":
 					writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+				case "/repos/owner/plugin/commits/refs/tags/v1.2.3":
+					if tag == "missing" {
+						noCommit(writer, "refs/tags/v1.2.3")
+						return
+					}
+					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, tagCommit))
 				case "/repos/owner/plugin/commits/tags/v1.2.3":
-					if !tagExists {
-						http.NotFound(writer, request)
+					if tag != "lightweight" {
+						noCommit(writer, "tags/v1.2.3")
 						return
 					}
 					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, tagCommit))
@@ -117,9 +127,6 @@ func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
 					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, branchCommit))
 				case "/repos/owner/plugin/tarball/" + tagCommit:
 					writeTestResponse(t, writer, string(tagArchive))
-				case "/repos/owner/plugin/tarball/" + branchCommit:
-					t.Error("downloaded the same-named branch archive")
-					writeTestResponse(t, writer, string(branchArchive))
 				default:
 					t.Errorf("unexpected GitHub request %s", request.URL.Path)
 					http.NotFound(writer, request)
@@ -132,10 +139,10 @@ func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
 			locked, err := NewResolver(client).Resolve(context.Background(), Declaration{
 				Source: "github:owner/plugin", Requested: "v1.2.3",
 			})
-			if !tagExists {
+			if tag == "missing" {
 				var remote *RemoteError
-				if !errors.As(err, &remote) || remote.StatusCode != http.StatusNotFound || locked.Commit != "" {
-					t.Fatalf("Resolve() = %#v, %v, want missing tag error and no locked commit", locked, err)
+				if !errors.As(err, &remote) || locked.Commit != "" || !strings.Contains(err.Error(), "verify the tag or commit exists in the repository") {
+					t.Fatalf("Resolve() = %#v, %v, want missing tag advice and no locked commit", locked, err)
 				}
 				return
 			}

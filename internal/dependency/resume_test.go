@@ -25,7 +25,7 @@ func resumeRemote(t *testing.T, newerTag, newerCommit string) *fakeGitHub {
 	return &fakeGitHub{
 		latest:   Release{ID: 2048, Tag: newerTag},
 		releases: map[string]Release{heldTag: {ID: 987, Tag: heldTag}, rejectedTag: {ID: 1024, Tag: rejectedTag}},
-		commits:  map[string]string{"tags/" + heldTag: strings.Repeat("a", 40), "tags/" + newerTag: newerCommit},
+		commits:  map[string]string{"refs/tags/" + heldTag: strings.Repeat("a", 40), "refs/tags/" + newerTag: newerCommit},
 		archives: map[string][]byte{newerCommit: packageArchive(t, strings.TrimPrefix(newerTag, "v"), "resumed\n")},
 	}
 }
@@ -143,7 +143,7 @@ func TestResumeLeavesOtherDependenciesByteIdentical(t *testing.T) {
 	resumedCommit := strings.Repeat("e", 40)
 	remote := &perSourceGitHub{
 		latest:   map[string]Release{heldSource: {ID: 2048, Tag: "v1.4.1"}, siblingSourc: {ID: 5, Tag: "v2.0.0"}},
-		commits:  map[string]string{heldSource + "@tags/v1.4.1": resumedCommit, siblingSourc + "@tags/v2.0.0": siblingCommit},
+		commits:  map[string]string{heldSource + "@refs/tags/v1.4.1": resumedCommit, siblingSourc + "@refs/tags/v2.0.0": siblingCommit},
 		archives: map[string][]byte{resumedCommit: packageArchive(t, "1.4.1", "resumed\n")},
 	}
 
