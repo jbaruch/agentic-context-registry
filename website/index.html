@@ -21,7 +21,7 @@
         </svg>acr
       </a>
       <nav>
-        <a href="#share">Examples</a><a href="#catalog">Catalog</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="#agent-plugins">Formats</a>
+        <a href="#share">Examples</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="#agent-plugins">Formats</a>
         <a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Feedback</a>
         <a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a>
       </nav>
@@ -94,11 +94,11 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
     </details>
     <details>
       <summary>Help people find your plugin</summary>
-      <p>Put <code>acr install owner/repo</code> in the README or your company handbook. Publish a GitHub release for a public repository and it can appear in the <a href="#catalog">plugin catalog</a> within a day.</p>
-      <a class="more" href="https://github.com/jbaruch/agentic-context-registry/blob/main/docs/plugin-authoring.md#publish-to-and-withdraw-from-the-catalog">Publish or withdraw a listing</a>
+      <p>Put <code>acr install owner/repo</code> in the README or your company handbook. The planned <a href="https://github.com/jbaruch/agentic-context-registry/issues/430">searchable catalog</a> will index public GitHub repositories only.</p>
     </details>
   </section>
-  <section class="wrap" id="catalog">
+  <!-- Staged: unhide and link from the nav when catalog.json is published. -->
+  <section class="wrap" id="catalog" hidden>
     <div class="eyebrow">Plugin catalog</div>
     <h2>Find a plugin</h2>
     <p class="lead">Search public GitHub plugins by owner, repository, selector or description. The catalog lists each plugin's latest stable release as it was last checked, and nothing else installs from it. GitHub still distributes every plugin.</p>

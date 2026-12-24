@@ -314,8 +314,8 @@ a prerequisite for every existing package. See [publishing](publishing.md) and
 
 ## Publish to and withdraw from the catalog
 
-The [plugin catalog](https://context.supply/#catalog) is a daily search snapshot
-of public GitHub plugins. It is for discovery only: it does no security review,
+The plugin catalog, launching on [context.supply](https://context.supply/), is a
+daily search snapshot of public GitHub plugins. It is for discovery only: it does no security review,
 and install, update, verification and realization never read it. If the catalog
 is down, `acr install owner/repo` works as before. There is nothing to submit,
 and no account or fee.

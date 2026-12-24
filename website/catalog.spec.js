@@ -24,14 +24,30 @@ async function serveCatalog(page, change = catalog => catalog, override = {}) {
   return requests
 }
 
+/**
+ * Opens the page with the staged catalog section revealed, as launch will.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} [path]
+ */
+async function visit(page, path = '/') {
+  await page.goto(path)
+  await page.evaluate(() => document.getElementById('catalog')?.removeAttribute('hidden'))
+}
+
 /** @param {import('@playwright/test').Page} page */
 function catalogSection(page) {
   return page.locator('#catalog')
 }
 
+test('the catalog is staged: hidden and not linked until launch', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.locator('#catalog')).toBeHidden()
+  await expect(page.locator('a[href="#catalog"]')).toHaveCount(0)
+})
+
 test('the catalog downloads once, on first use', async ({ page }) => {
   const requests = await serveCatalog(page)
-  await page.goto('/#catalog')
+  await visit(page, '/#catalog')
   expect(requests.count).toBe(0)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
@@ -44,7 +60,7 @@ test('the catalog downloads once, on first use', async ({ page }) => {
 
 test('search matches owner, repository, selector and description with an artifact filter', async ({ page }) => {
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   const search = catalog.getByRole('searchbox', { name: 'Search plugins' })
   const items = catalog.getByRole('listitem')
@@ -80,7 +96,7 @@ test('search matches owner, repository, selector and description with an artifac
 
 test('a result shows every declared field and the exact source tree', async ({ page }) => {
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('acme')
   const hooks = catalog.getByRole('listitem').filter({ hasText: 'acme/hooks-kit' })
@@ -101,7 +117,7 @@ test('a result shows every declared field and the exact source tree', async ({ p
 
 test('descriptions render as text and markup never runs', async ({ page }) => {
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('hooks-kit')
   const item = catalog.getByRole('listitem')
@@ -113,7 +129,7 @@ test('descriptions render as text and markup never runs', async ({ page }) => {
 test('copy offers only the source and commit install command', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
   const command = `acr install '${unifi}@${unifiCommit}'`
@@ -129,7 +145,7 @@ test('copy offers only the source and commit install command', async ({ page, co
 
 test('the discovery notice and static guidance work without scripts', async ({ browser }) => {
   const page = await browser.newPage({ javaScriptEnabled: false })
-  await page.goto('/#catalog')
+  await visit(page, '/#catalog')
   const catalog = catalogSection(page)
   await expect(catalog).toContainText('Discovery only. No security review. Inspect the source first. Hooks and scripts can run code.')
   await expect(catalog).toContainText('Search needs scripts')
@@ -141,7 +157,7 @@ test('the discovery notice and static guidance work without scripts', async ({ b
 
 test('a snapshot older than 48 hours warns and rows past seven days are hidden', async ({ page }) => {
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('')
   await expect(catalog.getByText('This snapshot is stale')).toHaveCount(0)
@@ -155,7 +171,7 @@ test('a snapshot older than 48 hours warns and rows past seven days are hidden',
     generated_at: '2026-12-21T11:59:59Z',
     plugins: catalog.plugins.map((/** @type {any} */ row) => ({ ...row, checked_at: '2026-12-21T00:00:00Z' })),
   }))
-  await stale.goto('/')
+  await visit(stale)
   await stale.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
   await expect(stale.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
   await expect(stale.locator('#catalog').getByText(/generated 3 days ago/)).toBeVisible()
@@ -168,7 +184,7 @@ test('exactly 48 hours is fresh and exactly seven days is still listed', async (
     generated_at: '2026-12-22T12:00:00Z',
     plugins: catalog.plugins.map((/** @type {any} */ row) => ({ ...row, checked_at: '2026-12-17T12:00:00Z' })),
   }))
-  await page.goto('/')
+  await visit(page)
   await page.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('expired')
   await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(1)
   await expect(page.locator('#catalog').getByText('This snapshot is stale')).toHaveCount(0)
@@ -177,7 +193,7 @@ test('exactly 48 hours is fresh and exactly seven days is still listed', async (
 
 test('a partial snapshot is labelled', async ({ page }) => {
   await serveCatalog(page, catalog => ({ ...catalog, partial: true }))
-  await page.goto('/')
+  await visit(page)
   await page.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
   await expect(page.locator('#catalog').getByText('This snapshot is partial.')).toBeVisible()
   await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(1)
@@ -185,7 +201,7 @@ test('a partial snapshot is labelled', async ({ page }) => {
 
 test('an empty snapshot is not the same as no matches', async ({ page }) => {
   await serveCatalog(page, catalog => ({ ...catalog, plugins: [] }))
-  await page.goto('/')
+  await visit(page)
   await page.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('x')
   await expect(page.locator('#catalog').getByText('The catalog lists no plugins right now.')).toBeVisible()
 })
@@ -212,7 +228,7 @@ const unavailable = [
 for (const [label, { change, ...override }] of unavailable) {
   test(`${label} leaves the catalog unavailable but not installation`, async ({ page }) => {
     await serveCatalog(page, change, override)
-    await page.goto('/')
+    await visit(page)
     const catalog = catalogSection(page)
     await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
     await expect(catalog.getByRole('alert')).toContainText('The catalog is unavailable.')
@@ -224,7 +240,7 @@ for (const [label, { change, ...override }] of unavailable) {
 
 test('a failed request is unavailable', async ({ page }) => {
   await page.route('**/catalog.json', route => route.abort())
-  await page.goto('/')
+  await visit(page)
   await page.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
   await expect(page.locator('#catalog').getByRole('alert')).toContainText('The catalog is unavailable.')
 })
@@ -232,7 +248,7 @@ test('a failed request is unavailable', async ({ page }) => {
 test('keyboard users can search, filter and copy', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).focus()
   await page.keyboard.type('acme')
@@ -253,7 +269,7 @@ test('keyboard users can search, filter and copy', async ({ page, context }) => 
 test('the catalog fits a 320 pixel screen', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 })
   await serveCatalog(page)
-  await page.goto('/')
+  await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('acme')
   await expect(catalog.getByRole('listitem')).toHaveCount(2)
