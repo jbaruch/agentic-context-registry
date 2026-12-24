@@ -50,6 +50,7 @@ var commandOrder = []Command{
 	CommandValidate,
 	CommandSkill,
 	CommandLint,
+	CommandEval,
 	CommandReview,
 	CommandPublish,
 	CommandMigrate,
@@ -179,6 +180,12 @@ var commandSpecs = map[Command]commandSpec{
 		summary:          "Check project skills or one skill's frontmatter and local references offline",
 		maximumArguments: 1,
 	},
+	CommandEval: {
+		command:          CommandEval,
+		usage:            "acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--run] [--json]",
+		summary:          "Validate package evals and preview agent invocations offline",
+		maximumArguments: 1,
+	},
 	CommandReview: {
 		command:          CommandReview,
 		usage:            "acr review [PATH] [--runner claude] [--json]",
@@ -234,6 +241,10 @@ type parsedFlags struct {
 	skillPackageRoot  string
 	skillMaxLines     int
 	skillReviewRunner string
+	evalSkill         string
+	evalRunner        string
+	evalRepeats       int
+	evalRun           bool
 }
 
 func parseInvocation(command Command, args []string) (Invocation, bool, error) {
@@ -349,6 +360,15 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 		}
 	case CommandReconcileExclusion:
 		invocation.ExclusionFenceHash = positionals[0]
+	case CommandEval:
+		if flags.evalRun && flags.evalRunner == "" {
+			return Invocation{}, false, usageError("--run requires --runner AGENT")
+		}
+		invocation.EvalSkill = flags.evalSkill
+		invocation.EvalRunner = flags.evalRunner
+		invocation.EvalRepeats = flags.evalRepeats
+		invocation.EvalRun = flags.evalRun
+		fallthrough
 	case CommandValidate:
 		invocation.ValidationPath = "."
 		if len(positionals) != 0 {
@@ -506,6 +526,9 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 		output:           OutputText,
 		projectDirectory: ".",
 	}
+	if spec.command == CommandEval {
+		flags.evalRepeats = 3
+	}
 	positionals := make([]string, 0, len(args))
 
 	for index := 0; index < len(args); index++ {
@@ -547,9 +570,18 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			index = next
 			flags.projectDirectory = value
-		case "--root", "--max-lines", "--runner":
-			if name == "--runner" && spec.command != CommandReview ||
-				name != "--runner" && spec.command != CommandLint {
+		case "--run":
+			if spec.command != CommandEval {
+				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
+			}
+			if hasInlineValue {
+				return parsedFlags{}, nil, usageError("--run does not accept a value")
+			}
+			flags.evalRun = true
+		case "--root", "--max-lines", "--runner", "--skill", "--repeats":
+			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
+				spec.command == CommandReview && name == "--runner" ||
+				spec.command == CommandLint && (name == "--root" || name == "--max-lines")) {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
 			}
 			value, next, err := flagValue(args, index, inlineValue, hasInlineValue, name)
@@ -566,7 +598,19 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 					return parsedFlags{}, nil, usageError("--max-lines must be a positive integer")
 				}
 				flags.skillMaxLines = limit
+			case "--skill":
+				flags.evalSkill = value
+			case "--repeats":
+				repeats, err := strconv.Atoi(value)
+				if err != nil || repeats < 3 || repeats > 5 {
+					return parsedFlags{}, nil, usageError("--repeats requires 3, 4 or 5")
+				}
+				flags.evalRepeats = repeats
 			case "--runner":
+				if spec.command == CommandEval {
+					flags.evalRunner = value
+					continue
+				}
 				if value != "claude" {
 					return parsedFlags{}, nil, usageError("unsupported review runner %q\nuse --runner claude", value)
 				}
@@ -874,6 +918,13 @@ func helpFor(command Command) string {
 		builder.WriteString("  PATH                Check one SKILL.md or skill directory (default: all project skills)\n")
 		builder.WriteString("  --root PATH         Inspect relative references within this package root\n")
 		builder.WriteString("  --max-lines N       Flag skills longer than N lines\n")
+	}
+	if command == CommandEval {
+		builder.WriteString("  PATH                Package checkout (default: project directory)\n")
+		builder.WriteString("  --skill NAME        Select scenarios for one declared skill\n")
+		builder.WriteString("  --runner AGENT      Preview claude-code, codex, cursor, antigravity, grok or copilot\n")
+		builder.WriteString("  --repeats N         Plan 3, 4 or 5 repeats per scenario (default: 3)\n")
+		builder.WriteString("  --run               Reserved for execution with --runner (unavailable)\n")
 	}
 	if command == CommandReview {
 		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")

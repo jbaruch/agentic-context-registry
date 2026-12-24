@@ -155,7 +155,7 @@ itself has the intended `SKILL.md`.
 
 - Require one regular `agent-plugin.yaml` at the selected root, with one YAML
   document and only fields allowed by its schema version.
-- Require integer `schemaVersion: 1`, `2`, `3` or `4`, lowercase `name: owner/repository`, a valid
+- Require integer `schemaVersion: 1`, `2`, `3`, `4` or `5`, lowercase `name: owner/repository`, a valid
   semantic `version` such as `1.0.0` (no leading `v`), `source.repository`, and
   `artifacts` containing at least one rule, skill, script, or hook.
 - Require `source.repository` to equal `https://github.com/` plus `name` exactly;
@@ -240,6 +240,36 @@ possible shell expression. See the [reference boundary](adapters.md#native-adapt
 Audit dependencies on consumer files, interpreters, tools, services, and working
 directories explicitly; structural validation does not establish self-containment
 or semantic equivalence.
+
+## Package evals
+
+Place a package scenario in `evals/blocked-route/` or a skill scenario in
+`evals/skills/fares-search/blocked-route/`. Use the skill ID from the manifest.
+The directory `skills` is reserved. The suite needs at least one scenario
+and may include a top-level `README.md`. Each scenario holds exactly two
+regular UTF-8 files of at most 256 KiB each. Keep symlinks out of the tree.
+
+Write the literal user prompt in `task.md`. Give the judge enough context to
+check the answer independently in `criteria.json`.
+
+```json
+{
+  "context": "The direct route is blocked. The task allows one transfer.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {"name": "avoids-route", "description": "Avoids the blocked route.", "max_score": 2},
+    {"name": "transfer", "description": "Names a transfer station.", "max_score": 1}
+  ]
+}
+```
+
+Use 1 to 10 uniquely named criteria with positive integer weights. Each
+criterion earns its full weight when met and zero otherwise. Split a criterion
+when you need to distinguish multiple outcomes. Keep keys unique and use
+only the fields shown. For a negative control, add a package prompt where
+no skill should activate or a sibling skill prompt where the target should
+stay idle. The whole-package plan includes both layouts. Check the
+[preview](cli.md#package-evals) with `acr eval` and `acr eval --skill fares-search`.
 
 ## Commands and what they prove
 

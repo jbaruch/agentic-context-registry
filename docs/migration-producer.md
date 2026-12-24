@@ -10,6 +10,9 @@ Consumer inventory (`acr migrate tessl`) is a separate command. This page covers
 
 For the default mode, follow the [dual-publishing contract](publishing.md#dual-publishing). Clean mode uses the explicit tag sequence below.
 
+Both default conversion and `--acr-only` preserve an existing `evals/` tree byte for byte.
+Run `acr eval PATH` in the converted checkout to preview the suite at its default location.
+
 ## Clean ACR-only conversion
 
 Choose the target repository in the command. A clone URL ending in `.git` is normalized to the repository URL. Its `OWNER/REPO` becomes the ACR package identity even when the original Tessl name differs. The source version is preserved unless `--package-version` overrides it. Neither identity nor version needs a post-conversion manifest edit.

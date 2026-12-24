@@ -2995,3 +2995,38 @@ func blockerReasons(blockers []Blocker) []Blocker {
 	}
 	return projected
 }
+
+func TestProducerModesPreserveEvals(t *testing.T) {
+	for _, mode := range []string{"default", "--acr-only"} {
+		t.Run(mode, func(t *testing.T) {
+			root, options := fixture(t)
+			packageDir := options.PackageRoot
+			files := map[string]string{
+				"evals/README.md":       "Local scenarios\n",
+				"evals/a/task.md":       "Inspect the package.\r\n",
+				"evals/a/criteria.json": "{\n  \"context\": \"local\"\n}\n",
+			}
+			for name, body := range files {
+				put(t, options.PackageRoot, name, body, 0644)
+			}
+			if mode == "default" {
+				if _, err := tesslplugin.Convert(tesslplugin.Options{PackageRoot: options.PackageRoot, Repository: "https://github.com/upstream/orbit"}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := Convert(options); err != nil {
+					t.Fatal(err)
+				}
+				packageDir = root
+			}
+			if _, err := os.Stat(filepath.Join(packageDir, manifest.Filename)); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range files {
+				if got := read(t, options.PackageRoot, name); got != body {
+					t.Errorf("%s changed to %q", name, got)
+				}
+			}
+		})
+	}
+}

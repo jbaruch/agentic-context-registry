@@ -29,6 +29,20 @@ The optional root `AGENTS.source.md` adds a generated native-output layout
 for Git worktrees with `track_realized` unset. Existing projects retain their
 host layout until they supply a nonempty regular source file.
 
+## Eval preview
+
+`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--run] [--json]`
+supports [offline preview](cli.md#package-evals). The JSON envelope contains
+`ok: true`, `command: "eval"` and a `result` object. Its `package` and `version`
+are strings, `run` is false and `repeats`, `invocations` and `maxAgentMinutes`
+are integers. `skill` and `agent` are the selected IDs or null. `agentVersion`,
+`model` and `judgeModel` are null. `runners` lists detected IDs, `hooks`
+lists objects with `id` and `event`, and `notices` carries code and message pairs.
+
+`scenarios` lists suite-relative IDs in lexical order. Each object has
+`id`, `skill` (null for package scenarios) and `criteria` with string `id` and
+integer `weight`. Preview omits runs and scores.
+
 ## Schema evolution
 
 Project and lock files are written at the lowest schema version their contents need. The supported ranges, and the refusal of a version above them, are in [schema versions](dependencies.md#schema-versions).
