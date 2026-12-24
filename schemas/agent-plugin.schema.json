@@ -37,7 +37,7 @@
       "items": {
         "type": "string",
         "pattern": "^([^!/ ]|/+[^/])",
-        "not": { "pattern": " $" }
+        "not": { "pattern": " $|\\x00" }
       }
     },
     "artifacts": {

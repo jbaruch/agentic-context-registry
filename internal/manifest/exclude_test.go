@@ -21,6 +21,7 @@ func TestExcludeSchemaAgreement(t *testing.T) {
 		{"v1 with null exclude", validManifest + "exclude: null\n", false},
 		{"v4 with empty exclude", v4 + "exclude: []\n", false},
 		{"v4 with numeric pattern", v4 + "exclude: [7]\n", false},
+		{"v4 with NUL in pattern", v4 + "exclude: [\"local\\0notes\"]\n", false},
 		{"v4 with negated pattern", v4 + "exclude: [\"!keep.py\"]\n", false},
 		{"v4 with root-only pattern", v4 + "exclude: [\"/\"]\n", false},
 		{"v4 with anchored pattern", v4 + "exclude: [\"/skills/a/\"]\n", true},
