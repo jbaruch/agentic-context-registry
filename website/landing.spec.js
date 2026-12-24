@@ -106,10 +106,9 @@ test('visitors can distinguish shipped checks from upcoming features', async ({ 
   await expect(page.getByRole('link', { name: 'Latest release notes' })).toHaveAttribute(
     'href', 'https://github.com/jbaruch/agentic-context-registry/releases/latest')
   await page.getByText('Help people find your plugin').click()
-  const catalog = page.getByRole('link', { name: 'searchable catalog' })
-  await expect(catalog).toHaveAttribute(
-    'href', 'https://github.com/jbaruch/agentic-context-registry/issues/430')
-  await expect(catalog.locator('..')).toContainText(/planned.*public GitHub repositories only/)
+  const catalog = page.getByRole('link', { name: 'plugin catalog' })
+  await expect(catalog).toHaveAttribute('href', '#catalog')
+  await expect(catalog.locator('..')).toContainText(/publish a GitHub release for a public repository/i)
   const quality = page.locator('#quality')
   await expect(quality.getByRole('row', { name: /Lint/ })).toContainText('acr lint')
   await expect(quality.getByRole('row', { name: /Review/ })).toContainText('acr review --runner claude')
