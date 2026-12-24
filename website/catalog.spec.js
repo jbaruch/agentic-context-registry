@@ -138,13 +138,13 @@ test('descriptions render as text and markup never runs', async ({ page }) => {
   expect(await page.evaluate(() => /** @type {any} */ (window).injected)).toBeUndefined()
 })
 
-test('copy offers only the source and commit install command', async ({ page, context }) => {
+test('copy offers the unpinned install command', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await serveCatalog(page)
   await visit(page)
   const catalog = catalogSection(page)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
-  const command = `acr install '${unifi}@${unifiCommit}'`
+  const command = `acr install ${unifi}`
   await expect(catalog.locator('.install code')).toHaveText(command)
   await catalog.getByRole('button', { name: 'Copy install command for ' + unifi }).click()
   await expect(catalog.getByRole('status').filter({ hasText: 'Copied' })).toBeVisible()
@@ -152,7 +152,7 @@ test('copy offers only the source and commit install command', async ({ page, co
   await expect(catalog.getByRole('link', { name: unifi })).toHaveAttribute(
     'href', 'https://github.com/jbaruch/agentic-unifi/tree/' + unifiCommit)
   await catalog.getByRole('searchbox', { name: 'Search plugins' }).fill('acme/tools')
-  const selected = `acr install 'github:acme/tools#review@${'b'.repeat(40)}'`
+  const selected = 'acr install github:acme/tools#review'
   await expect(catalog.locator('.install code')).toHaveText(selected)
   await catalog.getByRole('button', { name: 'Copy install command for github:acme/tools#review' }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selected)
@@ -190,6 +190,34 @@ test('a snapshot older than 48 hours warns and exactly 48 hours does not', async
   await boundary.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
   await expect(boundary.locator('#catalog').getByRole('listitem')).toHaveCount(1)
   await expect(boundary.locator('#catalog').getByText('This snapshot is stale')).toHaveCount(0)
+})
+
+test('a missing or unparsable generation time counts as stale', async ({ page }) => {
+  for (const change of [
+    (/** @type {any} */ catalog) => ({ ...catalog, generated_at: undefined }),
+    (/** @type {any} */ catalog) => ({ ...catalog, generated_at: 'yesterday' }),
+  ]) {
+    const next = await page.context().newPage()
+    await serveCatalog(next, change)
+    await visit(next)
+    await next.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
+    await expect(next.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
+    await next.close()
+  }
+})
+
+test('Copied stays off a different plugin after filtering', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await serveCatalog(page)
+  await visit(page)
+  const catalog = catalogSection(page)
+  const box = catalog.getByRole('searchbox', { name: 'Search plugins' })
+  await box.fill('acme')
+  await catalog.getByRole('button', { name: 'Copy install command for github:acme/hooks-kit' }).click()
+  await expect(catalog.getByText('Copied')).toBeVisible()
+  await box.fill('acme/tools')
+  await expect(catalog.getByRole('listitem')).toHaveCount(1)
+  await expect(catalog.getByText('Copied')).toHaveCount(0)
 })
 
 test('a partial snapshot is labelled', async ({ page }) => {
@@ -309,7 +337,7 @@ for (const [label, text] of /** @type {[string, string][]} */ ([
 test('only a well-formed source and commit are installable', () => {
   expect(isInstallable(/** @type {any} */ (row))).toBe(true)
   expect(treeURL(/** @type {any} */ (row))).toBe('https://github.com/acme/tools/tree/' + 'b'.repeat(40) + '/plugins/review')
-  expect(installCommand(/** @type {any} */ (row))).toBe(`acr install 'github:acme/tools#review@${'b'.repeat(40)}'`)
+  expect(installCommand(/** @type {any} */ (row))).toBe('acr install github:acme/tools#review')
   for (const source of ['npm:left-pad', 'github:Acme/tools', 'github:acme/tools#BAD_NAME', "github:acme/x'; rm -rf ~; '", 'github:acme/tools.', 7]) {
     expect(isInstallable(/** @type {any} */ ({ ...row, source }))).toBe(false)
   }

@@ -335,14 +335,16 @@ repository, so put the install command in your README too.
 limits, skill, rule, script and hook IDs with hook events, and a plain-text
 description of up to 512 characters. Hooks and scripts can run code, so the
 page links each listing to the exact commit's source tree and warns visitors to
-inspect it. A listing whose description holds control characters, credentials
+inspect it. The copyable command is the unpinned `acr install github:owner/repo`
+(with `#slug` for a nested plugin), so installers follow your later releases;
+the commit shown is the one that was checked. A listing whose description holds control characters, credentials
 or local paths appears without the description.
 
 **To update a listing**, publish a new release. A new tag or commit is verified
 at the next pass. Otherwise the listing is fully rechecked about every five
-days. A listing is hidden from search once its last full check is more than
-seven days old, and the page warns when the whole snapshot is more than 48
-hours old.
+days. The crawler drops a listing whose last full check is older than seven
+days. If the crawler stops, the page keeps showing its last snapshot and warns
+when that snapshot is more than 48 hours old.
 
 **To withdraw a listing**, do either of these and wait for the next daily pass:
 

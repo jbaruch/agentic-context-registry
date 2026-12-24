@@ -71,12 +71,12 @@ export function treeURL(plugin) {
 
 /** @param {Plugin} plugin */
 export function installCommand(plugin) {
-  return `acr install '${plugin.source}@${plugin.commit}'`
+  return `acr install ${plugin.source}`
 }
 
 /** @param {Catalog} catalog @param {number} now */
 export function isStale(catalog, now) {
-  return now - Date.parse(catalog.generated_at) > staleAfterMs
+  return !(now - Date.parse(catalog.generated_at) <= staleAfterMs)
 }
 
 /**

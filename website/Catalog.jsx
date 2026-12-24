@@ -86,7 +86,7 @@ export function Catalog() {
       {matches.length === 0 && <p className="state">{rows.length === 0 ? 'The catalog lists no plugins right now.' : 'No plugins match your search.'}</p>}
       {matches.length > 0 && <>
         <p className="state" role="status">Showing {matches.length} {matches.length === 1 ? 'plugin' : 'plugins'}.</p>
-        <ul className="plugins">{matches.map((plugin, i) => <Row key={i} plugin={plugin} now={now} />)}</ul>
+        <ul className="plugins">{matches.map(plugin => <Row key={rows.indexOf(plugin)} plugin={plugin} now={now} />)}</ul>
       </>}
     </>
   } else if (loading) {
