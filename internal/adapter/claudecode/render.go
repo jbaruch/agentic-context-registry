@@ -7,7 +7,6 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"path"
-	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -118,12 +117,8 @@ type claudeCommandHook struct {
 //
 // Grok writes no native freshness advisory and shows Claude Code's instead.
 func (candidate Adapter) projectCommand(owner adapter.OwnerRef, target string, args []string) string {
-	hosts := candidate.StandDown
-	if adapter.IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
-		hosts = slices.DeleteFunc(slices.Clone(hosts), func(host string) bool { return host == "grok" })
-	}
 	var command strings.Builder
-	command.WriteString(adapter.HookStandDown(hosts))
+	command.WriteString(adapter.HookStandDown(owner, candidate.StandDown))
 	command.WriteString(adapter.ClaudeHookProjectPrefix)
 	command.WriteString(adapter.SingleQuote(target))
 	for _, arg := range args {

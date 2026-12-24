@@ -394,7 +394,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, errNoAgentsSelected
 		}
 	}
-	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible)
+	// A hook stands down only under a host whose own binding runs it: one
+	// this run selects, or one whose hook entries an --agent subset keeps.
+	hookHosts := adapter.Selection{Agents: slices.Concat(agentIDs, retainedHookHosts(carried))}
+	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible, hookHosts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -908,6 +911,20 @@ func refuseWithoutHostAgents(selected, present []string, id, name string, produc
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("--agent %s also needs %s because %s reads the files that agent realizes\nrun without --agent or add --agent %s", id, strings.Join(missing, " and "), name, strings.Join(missing, " --agent "))
 }
 
+// retainedHookHosts names the agents whose native hook entries a subset run
+// keeps.
+func retainedHookHosts(carried realize.Ledger) []string {
+	var agents []string
+	for _, target := range carried.Targets {
+		for _, entry := range target.Entries {
+			if entry.ArtifactKind == realize.ArtifactStructuredEntry && !slices.Contains(agents, entry.Adapter) {
+				agents = append(agents, entry.Adapter)
+			}
+		}
+	}
+	return agents
+}
+
 // retainedOutputs names the agents whose outputs a subset run keeps, and
 // whether it keeps the shared skill surface.
 func retainedOutputs(carried realize.Ledger) ([]string, bool) {
@@ -1096,7 +1113,7 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 
 var errNoAgentsSelected = diagnostic.WithAdvice(errors.New("no agent adapters selected"), "set agents in "+dependency.ProjectFilename+" or pass --agent")
 
-func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Selection) ([]adapter.Adapter, []string, error) {
+func selectAdapters(agentIDs []string, sharedSkills bool, visible, hookHosts adapter.Selection) ([]adapter.Adapter, []string, error) {
 	ids := append([]string(nil), agentIDs...)
 	sort.Strings(ids)
 	var adapters []adapter.Adapter
@@ -1109,11 +1126,11 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
 			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
 		case "claude-code":
-			adapters = append(adapters, claudecode.Adapter{StandDown: visible.HookImporters(id)})
+			adapters = append(adapters, claudecode.Adapter{StandDown: hookHosts.HookImporters(id)})
 		case "codex":
 			adapters = append(adapters, codex.New())
 		case "cursor":
-			adapters = append(adapters, cursor.Adapter{StandDown: visible.HookImporters(id)})
+			adapters = append(adapters, cursor.Adapter{StandDown: hookHosts.HookImporters(id)})
 		case "grok":
 			skills := grok.SkillsRoot
 			if grokTrees := visible.GrokSkillTrees(); len(grokTrees) != 0 {

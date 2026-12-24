@@ -55,7 +55,7 @@ func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateReq
 		}
 		target := strings.Join([]string{".cursor/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/")
 		planned := adapter.PlannedHook(request, owner)
-		wantCommand := candidate.hookCommand(owner.Event, target, planned.Args)
+		wantCommand := candidate.hookCommand(owner, target, planned.Args)
 		matches := 0
 		for event, hooks := range document.Hooks {
 			for _, rawHook := range hooks {

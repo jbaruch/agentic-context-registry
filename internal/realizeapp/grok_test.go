@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -54,36 +55,55 @@ func TestGrokRealizeWritesRulesAndSkipsHooks(t *testing.T) {
 
 // Grok runs the hooks in .claude/settings.json and .cursor/hooks.json beside
 // its own binding, so a package guard realized for Claude Code or Cursor
-// beside Grok stands down when Grok runs it, in a full or subset realization.
+// beside Grok stands down when Grok runs it. A subset stands down only where
+// it keeps Grok's own hook entries: before Grok has realized its hooks, the
+// guard must still run under Grok.
 func TestGrokCompanionHooksStandDown(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		configured []string
 		args       []string
+		prior      bool
 		target     string
+		standDown  bool
 	}{
-		{name: "claude-code", configured: []string{"claude-code", "grok"}, target: ".claude/settings.json"},
-		{name: "cursor", configured: []string{"cursor", "grok"}, target: ".cursor/hooks.json"},
-		{name: "claude-code subset", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, target: ".claude/settings.json"},
-		{name: "cursor subset", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, target: ".cursor/hooks.json"},
+		{name: "claude-code", configured: []string{"claude-code", "grok"}, target: ".claude/settings.json", standDown: true},
+		{name: "cursor", configured: []string{"cursor", "grok"}, target: ".cursor/hooks.json", standDown: true},
+		{name: "fresh claude-code subset", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, target: ".claude/settings.json"},
+		{name: "fresh cursor subset", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, target: ".cursor/hooks.json"},
+		{name: "claude-code subset keeping Grok hooks", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, prior: true, target: ".claude/settings.json", standDown: true},
+		{name: "cursor subset keeping Grok hooks", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, prior: true, target: ".cursor/hooks.json", standDown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.prior && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+				t.Skip("Grok native hook projection is scoped to Linux and macOS")
+			}
 			projectRoot, packageRoot, state, value := realizationFixture(t)
 			writeFixture(t, filepath.Join(packageRoot, "hooks", "deny.sh"), []byte("#!/bin/sh\nexit 2\n"), 0o755)
 			value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "deny", Path: "hooks/deny.sh", Event: manifest.HookPreToolUse}}
-			state.Project.Agents = test.configured
+			state.Project.Agents, state.Project.Freshness = test.configured, "none"
 			if err := dependency.WriteState(projectRoot, state); err != nil {
 				t.Fatal(err)
 			}
 			application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+			if test.prior {
+				initRepository(t, projectRoot)
+				realizeProject(t, application, projectRoot)
+				if _, err := os.Stat(filepath.Join(projectRoot, ".grok/hooks/acr.json")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(projectRoot, test.target)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, command := range []string{"realize", "check"} {
 				args := append([]string{command, "--project", projectRoot}, test.args...)
 				if stdout, stderr, exitCode := runCLI(t, application, args...); exitCode != cli.ExitSuccess {
 					t.Fatalf("%s exit = %d, stdout = %q, stderr = %q", command, exitCode, stdout, stderr)
 				}
 			}
-			if config := readProjectFile(t, projectRoot, test.target); !bytes.Contains(config, []byte("GROK_HOOK_EVENT")) {
-				t.Fatalf("%s does not stand down under Grok: %s", test.target, config)
+			if config := readProjectFile(t, projectRoot, test.target); bytes.Contains(config, []byte("GROK_HOOK_EVENT")) != test.standDown {
+				t.Fatalf("%s stands down under Grok = %t, want %t: %s", test.target, !test.standDown, test.standDown, config)
 			}
 		})
 	}
