@@ -14,6 +14,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/migrateapp"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
@@ -586,6 +587,9 @@ func TestInstalledAgentNoticeIsEchoedInJSON(t *testing.T) {
 	if exitCode != cli.ExitSuccess || !strings.Contains(stdout, `"notices":[{"code":"installed_agent_not_selected"`) {
 		t.Fatalf("check exit = %d, stdout = %q, want the notice in the envelope", exitCode, stdout)
 	}
+	if !strings.Contains(stdout, "run 'acr init --agent claude-code --agent codex'") {
+		t.Fatalf("stdout = %q, want the exact command in the JSON notice", stdout)
+	}
 }
 
 func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
@@ -725,6 +729,8 @@ func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
 			t.Parallel()
 			root := storedProject(t)
 			inner := succeeding()
+			var duringRun []string
+			inner.during = func() { duringRun = loadedProject(t, root).Agents }
 			prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{answer}}}}
 			application := installedApplication(inner, prompter, nil, "claude")
 
@@ -735,6 +741,9 @@ func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
 			}
 			if _, asked := prompter.question("unselected-agents"); !asked {
 				t.Fatal("want the offer to add the agent")
+			}
+			if answer == "yes" && !reflect.DeepEqual(duringRun, []string{"claude-code", "codex"}) {
+				t.Fatalf("agents when the command ran = %#v, want the yes applied before it", duringRun)
 			}
 			got := loadedProject(t, root).Agents
 			if answer == "yes" && !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
@@ -784,35 +793,75 @@ func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
 	}
 }
 
-// A yes is kept only when the command it was asked for succeeds.
-func TestFailedCommandRestoresAgentsYamlAfterYes(t *testing.T) {
+// A prompter that cannot ask is never asked; the notice still reports.
+func TestOfferIsNeverAskedWithoutATerminal(t *testing.T) {
 	t.Parallel()
 
-	for _, args := range [][]string{{"uninstall", "github:x/y"}, {"install", "./missing"}} {
-		t.Run(args[0], func(t *testing.T) {
-			t.Parallel()
-			root := storedProject(t)
-			path := filepath.Join(root, dependency.ProjectFilename)
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: errors.New("not declared")}}}
-			prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
-			application := installedApplication(inner, prompter, nil, "claude")
+	prompter := &recordingPrompter{}
+	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude"), "realize", "--project", storedProject(t))
 
-			_, stderr, exitCode := runSetupCLI(t, application, append(args, "--project", root)...)
+	if len(prompter.asked) != 0 || !strings.Contains(stderr, "installed_agent_not_selected") {
+		t.Fatalf("asked %#v, stderr = %q, want no question and the notice", prompter.asked, stderr)
+	}
+}
 
-			if exitCode == cli.ExitSuccess {
-				t.Fatalf("exit = %d, want failure", exitCode)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil || string(after) != string(before) {
-				t.Fatalf("agents.yaml = %q (%v), want %q", after, err, before)
-			}
-			if !strings.Contains(stderr, "is back to what it was") {
-				t.Fatalf("stderr = %q, want the restore line", stderr)
-			}
-		})
+// A yes is kept only when the command it was asked for succeeds.
+func TestFailedInstallAfterYesRestoresOnlyTheAgents(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := storedProject(t)
+	pluginDir := filepath.Join(root, "plugin")
+	for name, body := range map[string]string{
+		"agent-plugin.yaml": "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/alpha\nartifacts:\n  rules:\n    - id: always\n      path: rules/always.md\n      activation:\n        mode: always\n",
+		"rules/always.md":   "---\nalwaysApply: true\n---\n# Always\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(pluginDir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pluginDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Realizing claude-code fails after install has written its state.
+	if err := os.WriteFile(filepath.Join(root, ".claude"), []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
+	application := installedApplication(migrateapp.NewApplication(nil, "test"), prompter, nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "install", "./plugin", "--project", root)
+
+	if exitCode == cli.ExitSuccess {
+		t.Fatalf("exit = %d, want the realization to fail; stderr = %q", exitCode, stderr)
+	}
+	project := loadedProject(t, root)
+	if !reflect.DeepEqual(project.Agents, []string{"codex"}) || len(project.Dependencies) != 1 {
+		t.Fatalf("agents = %#v, dependencies = %d, want codex only and the declaration kept; stderr = %q", project.Agents, len(project.Dependencies), stderr)
+	}
+	if strings.Count(stderr, "are back to what they were") != 1 {
+		t.Fatalf("stderr = %q, want the one-line restore notice", stderr)
+	}
+}
+
+// The yes is judged by the command's final outcome: a downgrade choice that
+// succeeds on the retry keeps it.
+func TestYesIsKeptWhenInstallSucceedsAfterADowngradeChoice(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: downgradeRequired()}, {result: cli.Result{Message: "held"}}}}
+	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{
+		"unselected-agents": {Values: []string{"yes"}},
+		"downgrade":         {Values: []string{string(cli.DowngradeHold)}},
+	}}
+	application := installedApplication(inner, prompter, nil, "claude")
+
+	invocation := installInvocation(root)
+	_, err := application.Execute(t.Context(), invocation)
+
+	if err != nil || len(inner.calls) != 2 {
+		t.Fatalf("err = %v, calls = %d, want a successful retry", err, len(inner.calls))
+	}
+	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
+		t.Fatalf("agents = %#v, want the yes kept", got)
 	}
 }

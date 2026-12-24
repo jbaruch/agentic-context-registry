@@ -3,8 +3,6 @@ package setupapp
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -59,15 +57,15 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return cli.Result{}, setupError(err)
 	}
 	result, err := application.inner.Execute(ctx, invocation)
+	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
+		result, err = application.chooseDowngrade(ctx, invocation)
+	}
 	if err != nil && restore != nil {
 		if restoreErr := restore(); restoreErr != nil {
 			err = errors.Join(err, restoreErr)
 		} else {
-			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restored", Message: "The command failed, so " + dependency.ProjectFilename + " is back to what it was before the agents were added."})
+			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restored", Message: "The command failed, so the agents in " + dependency.ProjectFilename + " are back to what they were before the offer."})
 		}
-	}
-	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
-		result, err = application.chooseDowngrade(ctx, invocation)
 	}
 	if reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)) {
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
@@ -211,16 +209,20 @@ func (application *Application) offerUnselected(ctx context.Context, invocation 
 	if answer.Cancelled || len(answer.Values) != 1 || answer.Values[0] != "yes" {
 		return nil, nil
 	}
-	path := filepath.Join(invocation.ProjectDirectory, dependency.ProjectFilename)
-	prior, readErr := os.ReadFile(path)
-	info, statErr := os.Stat(path)
-	if err := errors.Join(readErr, statErr); err != nil {
-		return nil, err
-	}
 	if _, err := setup.Apply(ctx, invocation.ProjectDirectory, setup.Selection{
 		Agents: offer.proposed, Freshness: offer.stored.Freshness, Track: offer.stored.Track,
 	}, false); err != nil {
 		return nil, err
 	}
-	return func() error { return os.WriteFile(path, prior, info.Mode().Perm()) }, nil
+	return func() error {
+		// Reset only the agents: the failed command may already have declared
+		// a dependency the lock records.
+		current, err := setup.Stored(invocation.ProjectDirectory)
+		if err != nil {
+			return err
+		}
+		current.Agents = offer.stored.Agents
+		_, err = setup.Apply(ctx, invocation.ProjectDirectory, current, false)
+		return err
+	}, nil
 }
