@@ -107,7 +107,7 @@ func runDiagnostic(t *testing.T, app cli.Application, jsonOutput bool, args ...s
 func TestPublisherOperandsThroughInstallAndMigrate(t *testing.T) {
 	long := hostileOperand + strings.Repeat("z", 1<<20)
 	longToken := truncatedToken("z")
-	tagRefToken := `"tags/` + shownOperand + strings.Repeat("z", 128-len("tags/")-len(shownOperand)) + `...[truncated]"`
+	tagRefToken := `"tags/` + shownOperand + strings.Repeat("z", 128-len("tags/")-len(hostileOperand)) + `...[truncated]"`
 	computedHash := regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 	packageFiles := func(extra map[string]string) map[string]string {
 		files := map[string]string{"rules/a.md": "Always.\n"}
