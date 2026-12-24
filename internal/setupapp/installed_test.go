@@ -681,6 +681,44 @@ func TestNonInteractiveUpdateReportsUnselectedAgents(t *testing.T) {
 	}
 }
 
+// An interactive terminal with --non-interactive on update reports the notice
+// and the command, and never asks.
+func TestInteractiveUpdateNonInteractiveFlagReportsWithoutAsking(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	prompter := &recordingPrompter{interactive: true}
+	application := installedApplication(succeeding(), prompter, nil, "claude")
+
+	_, stderr, exitCode := runSetupCLI(t, application, "update", "--non-interactive", "--project", root)
+
+	if exitCode != cli.ExitSuccess {
+		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
+	}
+	if _, asked := prompter.question("unselected-agents"); asked {
+		t.Fatal("asked to add agents under --non-interactive")
+	}
+	if !strings.Contains(stderr, "installed_agent_not_selected") || !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
+		t.Fatalf("stderr = %q, want the notice and command", stderr)
+	}
+}
+
+// install --agent on a configured project ignores the override and realizes
+// the stored selection, so a yes applies and the offer is still made.
+func TestInstallAgentOverrideStillOffersUnselectedAgents(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"no"}}}}
+	application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
+
+	runSetupCLI(t, application, "install", "--agent", "codex", "--project", root)
+
+	if _, asked := prompter.question("unselected-agents"); !asked {
+		t.Fatal("want the offer on install --agent for a configured project")
+	}
+}
+
 // --agent narrows the run, so a yes would not apply to it: no question, the
 // notice still reports.
 func TestAgentNarrowedRunReportsWithoutAsking(t *testing.T) {

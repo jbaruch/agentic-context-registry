@@ -173,12 +173,12 @@ func reportsUnselected(command cli.Command) bool {
 
 // offerUnselected asks, before the command runs, whether to add installed
 // agents realization accepts, so the command already covers them on yes. It
-// never asks in a non-interactive or JSON run, a dry run, or a run that --agent
-// narrows, where a yes would not apply; the notice after the command carries
+// never asks in a non-interactive or JSON run, a dry run, or a realize that
+// --agent narrows, where a yes would not apply; the notice after the command carries
 // the command.
 // Declining, or any conflict, leaves agents.yaml as it was.
 func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) error {
-	if !realizesProject(invocation.Command) || invocation.DryRun || len(invocation.Agents) != 0 || !application.interactive(invocation) {
+	if !realizesProject(invocation.Command) || invocation.DryRun || (invocation.Command == cli.CommandRealize && len(invocation.Agents) != 0) || !application.interactive(invocation) {
 		return nil
 	}
 	offer, ok := application.unselectedFor(invocation.ProjectDirectory)
