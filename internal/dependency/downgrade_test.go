@@ -588,3 +588,27 @@ func TestInstallStillAcceptsOrdinaryUpgradesWithoutAChoice(t *testing.T) {
 		t.Fatalf("declaration = %#v, want a plain pin", loaded.Project.Dependencies[0])
 	}
 }
+
+// A tag moved after locking must not change what --hold records as rejected:
+// the lock already holds the identity the operator ran.
+func TestInstallHoldRecordsLockedRejectedIdentityWhenTagMoved(t *testing.T) {
+	t.Parallel()
+
+	heldCommit := strings.Repeat("7", 40)
+	lockedCommit := strings.Repeat("d", 40)
+	movedCommit := strings.Repeat("e", 40)
+	root := latestProject(t, rejectedTag, lockedCommit)
+	remote := rollbackRemote(t, heldCommit, movedCommit)
+
+	if _, err := NewService(NewResolver(remote)).Install(context.Background(), root, heldSource, heldTag, DowngradeHold, false); err != nil {
+		t.Fatalf("Install(--hold) error = %v", err)
+	}
+	loaded, err := LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := loaded.Lock.Dependencies[0].Hold
+	if hold == nil || hold.RejectedCommit != lockedCommit || hold.RejectedReleaseID != 1024 {
+		t.Fatalf("locked barrier = %#v, want the locked commit %s", hold, lockedCommit)
+	}
+}

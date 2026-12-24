@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -209,6 +210,9 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+release.Tag)
 	if err != nil {
+		if declaration.Requested == "latest" {
+			err = untaggedLatest(err, declaration.Source, release.Tag)
+		}
 		return LockedDependency{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
 	locked := LockedDependency{
@@ -496,7 +500,20 @@ func (resolver *Resolver) latestIdentity(ctx context.Context, source string) (re
 		return resolutionCandidate{}, "", err
 	}
 	commit, err := resolver.github.ResolveCommit(ctx, repository, "refs/tags/"+candidate.github.Tag)
+	if err != nil {
+		err = untaggedLatest(err, source, candidate.github.Tag)
+	}
 	return candidate, commit, err
+}
+
+// untaggedLatest replaces GitHub's 422 for a latest release whose tag does not
+// exist. The user named no tag, so only the publisher can fix it.
+func untaggedLatest(err error, source, tag string) error {
+	var api *GitHubAPIError
+	if !errors.As(err, &api) || api.StatusCode != http.StatusUnprocessableEntity {
+		return err
+	}
+	return diagnostic.WithAdvice(fmt.Errorf("latest release %s of %s has no matching tag", cli.DiagnosticToken(tag), cli.DiagnosticToken(source)), "ask the publisher to re-tag the release or publish a new one")
 }
 
 func skillsSHDigestMismatch(lock LockedDependency) error {

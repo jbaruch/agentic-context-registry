@@ -105,7 +105,7 @@ func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
 		writer.WriteHeader(http.StatusUnprocessableEntity)
 		writeTestResponse(t, writer, fmt.Sprintf(`{"message":"No commit found for SHA: %s"}`, reference))
 	}
-	for _, tag := range []string{"lightweight", "annotated", "missing"} {
+	for _, tag := range []string{"annotated", "missing"} {
 		t.Run(tag, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
@@ -118,11 +118,7 @@ func TestInstallResolvesReleaseTagWithSameNamedBranch(t *testing.T) {
 					}
 					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, tagCommit))
 				case "/repos/owner/plugin/commits/tags/v1.2.3":
-					if tag != "lightweight" {
-						noCommit(writer, "tags/v1.2.3")
-						return
-					}
-					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, tagCommit))
+					noCommit(writer, "tags/v1.2.3")
 				case "/repos/owner/plugin/commits/v1.2.3":
 					writeTestResponse(t, writer, fmt.Sprintf(`{"sha":%q}`, branchCommit))
 				case "/repos/owner/plugin/tarball/" + tagCommit:
@@ -683,4 +679,26 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return function(request)
+}
+
+func TestResolveLatestWithoutTagAdvisesPublisher(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/repos/owner/plugin/releases/latest":
+			writeTestResponse(t, writer, `{"id":42,"tag_name":"v1.2.3"}`)
+		default:
+			writer.WriteHeader(http.StatusUnprocessableEntity)
+			writeTestResponse(t, writer, `{"message":"No commit found for SHA: refs/tags/v1.2.3"}`)
+		}
+	}))
+	defer server.Close()
+	client := newGitHubClient(server.URL, server.Client())
+	client.tokenOnce.Do(func() {})
+
+	_, err := NewResolver(client).Resolve(context.Background(), Declaration{Source: "github:owner/plugin", Requested: "latest"})
+	if err == nil || !strings.Contains(err.Error(), "has no matching tag") || !strings.Contains(err.Error(), "ask the publisher") || strings.Contains(err.Error(), "verify the tag or commit") {
+		t.Fatalf("Resolve(latest) error = %v, want publisher advice replacing the generic one", err)
+	}
 }

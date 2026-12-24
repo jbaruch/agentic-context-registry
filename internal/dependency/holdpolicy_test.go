@@ -229,3 +229,32 @@ func TestHoldToleratesAMissingBarrierRelease(t *testing.T) {
 		t.Fatalf("Reconcile() notices = %#v, want the resume suggestion", result.Notices)
 	}
 }
+
+// With the held lock missing, outdated reports from release metadata and never
+// downloads the held archive only to discard it.
+func TestOutdatedHeldWithoutLockDownloadsNothing(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	state := State{Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{
+		Source: heldSource, Requested: "latest", Hold: &Hold{Pin: heldTag, Rejected: rejectedTag},
+	}}}, Lock: Lockfile{SchemaVersion: CurrentSchemaVersion}}
+	if err := WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	remote := &fakeGitHub{
+		latest:  Release{ID: 2048, Tag: "v1.5.0"},
+		commits: map[string]string{"refs/tags/v1.5.0": strings.Repeat("a", 40)},
+	}
+
+	report, err := NewService(NewResolver(remote)).OutdatedReport(context.Background(), root)
+	if err != nil {
+		t.Fatalf("OutdatedReport() error = %v", err)
+	}
+	if remote.downloadCalls != 0 {
+		t.Fatalf("outdated downloaded %d archives, want none", remote.downloadCalls)
+	}
+	if len(report.Dependencies) != 1 || report.Dependencies[0].Status != OutdatedBeyondBarrier || report.Dependencies[0].Notice == "" {
+		t.Fatalf("report = %#v, want a beyond-barrier row with a resume notice", report.Dependencies)
+	}
+}

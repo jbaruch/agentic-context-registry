@@ -11,16 +11,44 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
+var callerBuild struct {
+	once   sync.Once
+	dir    string
+	binary string
+	err    error
+}
+
+// localCallerBinary builds the CLI once for every test in the package.
+// RemoveCallerBinary, called from TestMain, deletes it.
 func localCallerBinary(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "acr")
-	if out, err := exec.Command("go", "build", "-ldflags", "-X main.version=1.2.3", "-o", binary, "../../cmd/acr").CombinedOutput(); err != nil {
-		t.Fatalf("build: %s %v", out, err)
+	callerBuild.once.Do(func() {
+		dir, err := os.MkdirTemp("", "acr-callers-")
+		if err != nil {
+			callerBuild.err = err
+			return
+		}
+		callerBuild.dir, callerBuild.binary = dir, filepath.Join(dir, "acr")
+		if out, err := exec.Command("go", "build", "-ldflags", "-X main.version=1.2.3", "-o", callerBuild.binary, "../../cmd/acr").CombinedOutput(); err != nil {
+			callerBuild.err = fmt.Errorf("build: %s %w", out, err)
+		}
+	})
+	if callerBuild.err != nil {
+		t.Fatal(callerBuild.err)
 	}
-	return binary
+	return callerBuild.binary
+}
+
+// RemoveCallerBinary deletes the shared CLI build.
+func RemoveCallerBinary() error {
+	if callerBuild.dir == "" {
+		return nil
+	}
+	return os.RemoveAll(callerBuild.dir)
 }
 
 func TestLocalReaderSourceBoundary(t *testing.T) {
