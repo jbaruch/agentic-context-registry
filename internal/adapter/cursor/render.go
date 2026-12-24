@@ -14,7 +14,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
+func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
 	for _, pkg := range adapter.SortedPackages(request.Packages) {
@@ -93,7 +93,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".cursor/hooks", name, adapter.SourceBasename(hook.Path))
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
-			encoded, err := json.Marshal(cursorCommandHook{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Command: adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, hook.Event, target, hook.Args), Timeout: adapter.HookTimeoutSeconds(adapterID, hook.Event), FailClosed: hook.Event == manifest.HookPreToolUse || hook.Event == manifest.HookUserPromptSubmit})
+			encoded, err := json.Marshal(cursorCommandHook{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Command: candidate.hookCommand(hook.Event, target, hook.Args), Timeout: adapter.HookTimeoutSeconds(adapterID, hook.Event), FailClosed: hook.Event == manifest.HookPreToolUse || hook.Event == manifest.HookUserPromptSubmit})
 			if err != nil {
 				return nil, fmt.Errorf("encode hook %q: %w", hook.ID, err)
 			}
@@ -138,6 +138,10 @@ func cursorRuleContent(activation manifest.RuleActivation, body []byte) ([]byte,
 		return nil, adapter.NativeError(adapter.CodeMalformedFrontmatter, "unsupported activation mode %q", activation.Mode)
 	}
 	return append([]byte(header), body...), nil
+}
+
+func (candidate Adapter) hookCommand(event manifest.HookEvent, target string, args []string) string {
+	return adapter.HookStandDown(candidate.StandDown) + adapter.TranslatedHookCommand(".cursor/hooks/"+adapter.HookTranslatorBasename, adapterID, event, target, args)
 }
 
 type cursorCommandHook struct {

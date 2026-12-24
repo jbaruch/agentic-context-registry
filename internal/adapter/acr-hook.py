@@ -761,6 +761,17 @@ def grok_input(raw: bytes, event: str) -> bytes:
         reason = value.get("reason")
         if not isinstance(reason, str) or not reason:
             raise ValueError("missing session end reason")
+    elif event == "stop":
+        active = value.get("stopHookActive", False)
+        reason = value.get("reason", "end_turn")
+        message = value.get("lastAssistantMessage")
+        if not isinstance(active, bool) or not isinstance(reason, str) or not reason or (
+            message is not None and not isinstance(message, str)
+        ):
+            raise ValueError("invalid stop state")
+        value.update(stop_hook_active=active, reason=reason)
+        if message is not None:
+            value["last_assistant_message"] = message
     else:
         name = value.get("toolName")
         arguments: Any = value.get("toolInput")
@@ -785,12 +796,26 @@ def grok_result(event: str, message: str = "") -> int:
     return 0
 
 
+def grok_stop(path: str, detail: str, stopping: bool) -> int:
+    # Grok feeds a block reason back to the model and ends the turn on
+    # continue: false, as Claude Code does.
+    if stopping:
+        message = hook_message(path, "stop", "termination", detail, "Review this hook's policy before continuing.")
+        print(json.dumps({"continue": False, "stopReason": message}))
+    else:
+        message = hook_message(path, "stop", "intentional", detail, "Review this hook's policy before continuing.")
+        print(json.dumps({"decision": "block", "reason": message}))
+    return 0
+
+
 def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> int:
     side_effect_only = event in ("session-end", "post-tool-use")
     if code == 2:
         if side_effect_only:
             note(path, f"Grok {EVENTS[event]} is side-effect-only; ignored exit 2. Use exit 0 for success.")
             return grok_result(event)
+        if event == "stop":
+            return grok_stop(path, stderr.decode("utf-8", errors="replace"), False)
         message = hook_message(path, event, "intentional", stderr.decode("utf-8", errors="replace"),
                                "Review this hook's policy before retrying.")
         return grok_result(event, message)
@@ -818,6 +843,16 @@ def grok_reply(event: str, path: str, raw: bytes, stderr: bytes, code: int) -> i
     allowed_decisions = (None, "block") if event == "user-prompt-submit" else (None, "block", "approve")
     if decision not in allowed_decisions or permission not in (None, "deny", "ask", "allow", "defer"):
         raise ValueError("invalid hook decision")
+    if event == "stop":
+        stopping = value.get("continue") is False
+        if stopping or decision == "block":
+            return grok_stop(path, value.get("stopReason" if stopping else "reason", "") or stderr.decode("utf-8", errors="replace"), stopping)
+        if (text and not structured) or value.keys() - {"suppressOutput", "systemMessage"}:
+            note(path, "Grok Stop dropped unsupported hook output; remove it from the hook reply.")
+        if stderr:
+            sys.stderr.buffer.write(stderr)
+            sys.stderr.buffer.flush()
+        return grok_result(event)
     if side_effect_only or event == "user-prompt-submit":
         prompt_block = not side_effect_only and (decision == "block" or value.get("continue") is False)
         supported = {"hookSpecificOutput"}
@@ -937,7 +972,7 @@ def main() -> int:
 # acr:copilot     if len(sys.argv) < 4 or sys.argv[1] != "copilot" or sys.argv[2] not in EVENTS:
 # acr:copilot         print("ACR hook: expected copilot <event> <project-relative-hook-path> [args...]", file=sys.stderr)
 # acr:copilot         return 1
-# acr:grok     grok_events = ("session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "session-end")
+# acr:grok     grok_events = ("session-start", "user-prompt-submit", "pre-tool-use", "post-tool-use", "session-end", "stop")
 # acr:grok     if len(sys.argv) < 4 or sys.argv[1] != "grok" or sys.argv[2] not in grok_events:
 # acr:grok         print(f"ACR hook: expected grok <{'|'.join(grok_events)}> <project-relative-hook-path> [args...]", file=sys.stderr)
 # acr:grok         return 1
@@ -981,6 +1016,10 @@ def main() -> int:
 # acr:grok
         if agent == "grok":
             canonical = grok_input(raw, event)
+            # Grok also fires Stop at session end. Dispatch once per turn end,
+            # as Claude Code does.
+            if event == "stop" and json.loads(canonical)["reason"] != "end_turn":
+                return grok_result(event)
 # acr:end
 # acr:antigravity
         native: dict[str, Any] = {}

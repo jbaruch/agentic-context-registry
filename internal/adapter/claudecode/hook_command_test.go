@@ -226,3 +226,73 @@ func TestRenderRejectsUnencodableHookArguments(t *testing.T) {
 		})
 	}
 }
+
+// Grok and Cursor also run .claude/settings.json hooks beside their own
+// native copy. ACR's command exits silently under them and still runs under
+// Claude Code, Copilot, and a Claude Code session started from a Cursor
+// terminal that leaked CURSOR_VERSION.
+func TestHookStandsDownUnderImportingHosts(t *testing.T) {
+	project := spacedProjectDir(t)
+	pkg := hookProbePackage(t, "hooks/session-start.sh")
+	ledger := applyNative(t, claudecode.New(), project, []adapter.Package{pkg})
+	plain, _ := sessionStartHook(t, readProjectFile(t, project, claudeSettingsPath))
+
+	native := claudecode.Adapter{StandDown: []string{"cursor", "grok"}}
+	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intents, err := coordinator.Realize(context.Background(), adapter.NewFSSnapshot(os.DirFS(project)), []adapter.Package{pkg}, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := realize.NewEngine().Run(project, ledger, intents, realize.ModeApply, func(realize.Ledger) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// sessionStartHook requires exactly one handler: the entry is replaced.
+	command, _ := sessionStartHook(t, readProjectFile(t, project, claudeSettingsPath))
+	if command == plain {
+		t.Fatalf("command did not gain a stand-down prefix: %s", command)
+	}
+	for _, test := range []struct {
+		name string
+		env  []string
+		runs bool
+	}{
+		{"Claude Code", []string{"CLAUDECODE=1"}, true},
+		{"Copilot", nil, true},
+		{"Grok", []string{"GROK_HOOK_EVENT=session_start"}, false},
+		{"Cursor", []string{"CURSOR_VERSION=2026.12.23"}, false},
+		{"Claude Code from a Cursor terminal", []string{"CURSOR_VERSION=2026.12.23", "CLAUDECODE=1"}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := runWithHostEnv(t, project, command, test.env)
+			if want := "ran\x00--mode\x00two words\x00"; test.runs != (output == want) || !test.runs && output != "" {
+				t.Fatalf("output = %q, want runs = %t", output, test.runs)
+			}
+		})
+	}
+	if output := runWithHostEnv(t, project, plain, []string{"GROK_HOOK_EVENT=session_start"}); output == "" {
+		t.Fatal("a command for a project without Grok stood down")
+	}
+}
+
+func runWithHostEnv(t *testing.T, project, command string, env []string) string {
+	t.Helper()
+	var output bytes.Buffer
+	process := exec.Command("/bin/bash", "-c", command)
+	process.Dir = t.TempDir()
+	for _, variable := range os.Environ() {
+		name, _, _ := strings.Cut(variable, "=")
+		if name != "GROK_HOOK_EVENT" && name != "CURSOR_VERSION" && name != "CLAUDECODE" {
+			process.Env = append(process.Env, variable)
+		}
+	}
+	process.Env = append(process.Env, "CLAUDE_PROJECT_DIR="+project)
+	process.Env = append(process.Env, env...)
+	process.Stdout, process.Stderr = &output, &output
+	if err := process.Run(); err != nil {
+		t.Fatalf("run %s: %v\n%s", command, err, output.String())
+	}
+	return output.String()
+}

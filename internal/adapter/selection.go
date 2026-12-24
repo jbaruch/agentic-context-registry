@@ -22,8 +22,8 @@ type Selection struct {
 	Agents []string
 	// SharedSkills is the sharedSkills layout of agents.yaml.
 	SharedSkills bool
-	// Hooks, Rules and Skills report whether a package ships that kind.
-	Hooks, Rules, Skills bool
+	// Rules and Skills report whether a package ships that kind.
+	Rules, Skills bool
 }
 
 // ConflictKind names one reason realization refuses a selection.
@@ -44,9 +44,6 @@ const (
 	// ConflictCursorRules: Cursor would load the rules Antigravity needs in
 	// root AGENTS.md a second time from .cursor/rules.
 	ConflictCursorRules ConflictKind = "cursor_rules"
-	// ConflictGrokHooks: Grok also discovers the package hooks written for
-	// claude-code and cursor.
-	ConflictGrokHooks ConflictKind = "grok_hooks"
 	// ConflictGrokSkillTrees: Grok loads more than one realized skill tree.
 	ConflictGrokSkillTrees ConflictKind = "grok_skill_trees"
 	// ConflictGrokRuleHost: package rules land in a file Grok does not load,
@@ -85,6 +82,20 @@ func (selection Selection) present(agents ...string) []string {
 // discovers.
 func (selection Selection) GrokHookCompanions() []string {
 	return selection.present("claude-code", "cursor")
+}
+
+// HookImporters lists the other selected hosts that also run the package
+// hooks agent writes. Grok runs .claude/settings.json and .cursor/hooks.json
+// entries, and Cursor runs .claude/settings.json entries; each also runs its
+// own native copy, so agent's copy stands down under them.
+func (selection Selection) HookImporters(agent string) []string {
+	switch agent {
+	case "claude-code":
+		return selection.present("grok", "cursor")
+	case "cursor":
+		return selection.present("grok")
+	}
+	return nil
 }
 
 // GrokSkillTrees lists the skill trees that other agents or the shared
@@ -141,9 +152,6 @@ func (selection Selection) Conflicts() []SelectionConflict {
 		}
 	}
 	if selection.has("grok") {
-		if companions := selection.GrokHookCompanions(); selection.Hooks && len(companions) != 0 {
-			conflicts = append(conflicts, SelectionConflict{Kind: ConflictGrokHooks, Agents: append([]string{"grok"}, companions...)})
-		}
 		if selection.Skills && len(selection.GrokSkillTrees()) > 1 {
 			conflicts = append(conflicts, SelectionConflict{Kind: ConflictGrokSkillTrees, Agents: append([]string{"grok"}, selection.GrokHookCompanions()...)})
 		}

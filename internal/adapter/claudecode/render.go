@@ -7,6 +7,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -15,7 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
+func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
 	for _, pkg := range adapter.SortedPackages(request.Packages) {
@@ -79,7 +80,7 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: hook.ID, SourcePath: hook.Path, Kind: adapter.ArtifactHook, Event: hook.Event}
 			target := path.Join(".claude/hooks", name, adapter.SourceBasename(hook.Path))
 			outputs = append(outputs, adapter.GeneratedOutput(target, 0o755, owner, file.Content))
-			encoded, err := json.Marshal(claudeMatcherGroup{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Hooks: []claudeCommandHook{{Type: "command", Command: claudeProjectCommand(target, hook.Args)}}})
+			encoded, err := json.Marshal(claudeMatcherGroup{Matcher: adapter.HookToolMatcher(adapterID, hook.Tool), Hooks: []claudeCommandHook{{Type: "command", Command: candidate.projectCommand(owner, target, hook.Args)}}})
 			if err != nil {
 				return nil, fmt.Errorf("encode hook %q: %w", hook.ID, err)
 			}
@@ -114,8 +115,15 @@ type claudeCommandHook struct {
 
 // Claude supplies its project directory. Copilot runs imported hooks from the
 // repository root, where the shell's working directory anchors the hook.
-func claudeProjectCommand(target string, args []string) string {
+//
+// Grok writes no native freshness advisory and shows Claude Code's instead.
+func (candidate Adapter) projectCommand(owner adapter.OwnerRef, target string, args []string) string {
+	hosts := candidate.StandDown
+	if adapter.IsBuiltinFreshnessHook(owner.Source, owner.ArtifactID, owner.SourcePath) {
+		hosts = slices.DeleteFunc(slices.Clone(hosts), func(host string) bool { return host == "grok" })
+	}
 	var command strings.Builder
+	command.WriteString(adapter.HookStandDown(hosts))
 	command.WriteString(adapter.ClaudeHookProjectPrefix)
 	command.WriteString(adapter.SingleQuote(target))
 	for _, arg := range args {

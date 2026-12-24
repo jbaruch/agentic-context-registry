@@ -12,7 +12,7 @@ import (
 
 const (
 	adapterID      = "grok"
-	adapterVersion = "1.1.0"
+	adapterVersion = "1.2.0"
 	// SkillsRoot is Grok's own skill tree.
 	SkillsRoot = ".grok/skills"
 	// configPath is the project marker grok inspect reported as a config layer.

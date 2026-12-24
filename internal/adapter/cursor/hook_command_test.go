@@ -129,3 +129,51 @@ func TestTranslatedHookCommands(t *testing.T) {
 		})
 	}
 }
+
+// Grok also runs .cursor/hooks.json entries. Beside Grok, ACR's Cursor
+// command exits silently under Grok and still translates under Cursor.
+func TestHookStandsDownUnderGrok(t *testing.T) {
+	root := t.TempDir()
+	packageRoot := t.TempDir()
+	writeFixtureFile(t, packageRoot, "hooks/start.sh", []byte("#!/bin/sh\ncat >/dev/null\nprintf ran >\"$CLAUDE_PROJECT_DIR/marker\"\n"), 0o755)
+	pkg := adapter.Package{Source: "github:example/all-agents", Root: os.DirFS(packageRoot), Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/start.sh"}}}}}
+	applyNative(t, cursor.Adapter{StandDown: []string{"grok"}}, root, []adapter.Package{pkg})
+	var document struct {
+		Hooks map[string][]struct {
+			Command string `json:"command"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(readProjectFile(t, root, cursorHooksPath), &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Hooks["sessionStart"]) != 1 {
+		t.Fatalf("sessionStart handlers = %#v", document.Hooks["sessionStart"])
+	}
+	run := func(env ...string) (string, bool) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(root, "marker")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", document.Hooks["sessionStart"][0].Command)
+		cmd.Dir = root
+		for _, variable := range os.Environ() {
+			if name, _, _ := strings.Cut(variable, "="); name != "GROK_HOOK_EVENT" {
+				cmd.Env = append(cmd.Env, variable)
+			}
+		}
+		cmd.Env = append(cmd.Env, env...)
+		cmd.Stdin = strings.NewReader(`{"session_id":"s1","hook_event_name":"sessionStart"}`)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("command: %v", err)
+		}
+		_, statErr := os.Stat(filepath.Join(root, "marker"))
+		return string(out), statErr == nil
+	}
+	if _, ran := run("CURSOR_VERSION=2026.12.23"); !ran {
+		t.Fatal("Cursor did not run its own hook")
+	}
+	if out, ran := run("GROK_HOOK_EVENT=session_start"); ran || out != "" {
+		t.Fatalf("Grok ran the Cursor copy: ran = %t, stdout = %q", ran, out)
+	}
+}

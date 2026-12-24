@@ -9,7 +9,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
-func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
+func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
 	if err := adapter.ValidateFileProjection(request, ".claude/skills"); err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) erro
 			return err
 		}
 		planned := adapter.PlannedHook(request, owner)
-		want := claudeCommandHook{Type: "command", Command: claudeProjectCommand(strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"), planned.Args)}
+		want := claudeCommandHook{Type: "command", Command: candidate.projectCommand(owner, strings.Join([]string{".claude/hooks", name, adapter.SourceBasename(owner.SourcePath)}, "/"), planned.Args)}
 		matches := 0
 		for event, groups := range document.Hooks {
 			for _, rawGroup := range groups {

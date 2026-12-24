@@ -966,9 +966,8 @@ func hasGrokPackageEvent(packages []adapter.Package) bool {
 	return false
 }
 
-// Grok also discovers Claude Code and Cursor bindings. Do not publish a native
-// gate alongside an imported package binding, or rely on an imported copy
-// when native projection is skipped. A subset can retain either kind.
+// Grok also loads the skill trees other agents write. A subset can retain
+// one of them.
 //
 // visible is every agent whose outputs the project holds and its shared skill
 // layout. adapter.Selection decides which of them Grok cannot sit beside, the
@@ -988,36 +987,13 @@ func refuseGrokOverlap(visible adapter.Selection, packages []adapter.Package, re
 		return nil
 	}
 	visible.Agents = append(slices.Clone(visible.Agents), "grok")
-	companion := len(visible.GrokHookCompanions()) != 0
-	var hooks, skills []adapter.UnsupportedCombination
+	var skills []adapter.UnsupportedCombination
 	for _, pkg := range packages {
-		for _, hook := range pkg.Manifest.Artifacts.Hooks {
-			hooks = append(hooks, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: hook.ID, Kind: adapter.ArtifactHook, Event: hook.Event})
-		}
 		for _, skill := range pkg.Manifest.Artifacts.Skills {
 			skills = append(skills, adapter.UnsupportedCombination{AdapterID: "grok", Source: pkg.Source, ArtifactID: skill.ID, Kind: adapter.ArtifactSkill})
 		}
 	}
-	visible.Hooks, visible.Skills = len(hooks) != 0, len(skills) != 0
-	if visible.Refuses(adapter.ConflictGrokHooks) {
-		return fmt.Errorf("%w. Grok also discovers the package hooks ACR writes for Claude Code and Cursor, which can duplicate native dispatch or fail open. Remove grok from agents.yaml, use codex instead of claude-code and cursor beside grok, or remove the package that carries the hook", &adapter.UnsupportedError{Combinations: hooks})
-	}
-	for _, ledger := range retained {
-		for _, target := range ledger.Targets {
-			for _, entry := range target.Entries {
-				if entry.ArtifactKind != realize.ArtifactStructuredEntry || adapter.IsBuiltinFreshnessHook(entry.Source, entry.ArtifactID, entry.SourcePath) {
-					continue
-				}
-				imported := entry.Adapter == "claude-code" && target.Path == ".claude/settings.json" ||
-					entry.Adapter == "cursor" && target.Path == ".cursor/hooks.json"
-				native := entry.Adapter == "grok" && target.Path == grok.HooksConfig
-				if imported || native && companion {
-					combination := adapter.UnsupportedCombination{AdapterID: "grok", Source: entry.Source, ArtifactID: entry.ArtifactID, Kind: adapter.ArtifactHook}
-					return fmt.Errorf("%w. The --agent selection retains package hook %q in %s, which Grok can still discover. Choose Grok without Claude Code or Cursor and run acr realize without --agent to retire stale outputs", &adapter.UnsupportedError{Combinations: []adapter.UnsupportedCombination{combination}}, entry.ArtifactID, target.Path)
-				}
-			}
-		}
-	}
+	visible.Skills = len(skills) != 0
 	if visible.Refuses(adapter.ConflictGrokSkillTrees) {
 		return fmt.Errorf("%w. Grok loads %s and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok", &adapter.UnsupportedError{Combinations: skills}, strings.Join(visible.GrokSkillTrees(), " and "))
 	}
@@ -1133,11 +1109,11 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 			rules := len(adapter.Selection{Agents: ids}.AntigravityRuleProducers()) != 0
 			adapters = append(adapters, antigravity.Adapter{Rules: rules, Skills: sharedSkills, Scripts: rules || slices.Contains(ids, "cursor")})
 		case "claude-code":
-			adapters = append(adapters, claudecode.New())
+			adapters = append(adapters, claudecode.Adapter{StandDown: visible.HookImporters(id)})
 		case "codex":
 			adapters = append(adapters, codex.New())
 		case "cursor":
-			adapters = append(adapters, cursor.New())
+			adapters = append(adapters, cursor.Adapter{StandDown: visible.HookImporters(id)})
 		case "grok":
 			skills := grok.SkillsRoot
 			if grokTrees := visible.GrokSkillTrees(); len(grokTrees) != 0 {

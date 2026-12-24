@@ -479,3 +479,44 @@ func TestHookSignatureStripsOnlyTheRenderedToolMatcher(t *testing.T) {
 		}
 	}
 }
+
+// A companion host joining or leaving adds or drops the stand-down prefix.
+// Both forms are the same ACR handler, so a lost ledger re-adopts it instead
+// of appending a second command.
+func TestHookSignatureAdoptsAcrossStandDown(t *testing.T) {
+	owner := OwnerRef{Source: "github:example/pkg", ArtifactID: "start", Kind: ArtifactHook, SourcePath: "hooks/start.sh", Event: manifest.HookSessionStart}
+	encodeCursor := func(command string) []byte {
+		value, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	cursorCommand := TranslatedHookCommand(".cursor/hooks/acr-hook.py", "cursor", owner.Event, ".cursor/hooks/acr__example__pkg__start/start.sh", []string{"original"})
+	claudeGroup := func(prefix string) []byte {
+		command, err := json.Marshal(prefix + ClaudeHookProjectPrefix + "'.claude/hooks/acr__example__pkg__start/start.sh' 'original'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte(`{"hooks":[{"type":"command","command":` + string(command) + `}]}`)
+	}
+	both := HookStandDown([]string{"grok", "cursor"})
+	for _, tc := range []struct {
+		name              string
+		adapter           string
+		current, observed []byte
+	}{
+		{"cursor gains grok", "cursor", encodeCursor(HookStandDown([]string{"grok"}) + cursorCommand), encodeCursor(cursorCommand)},
+		{"cursor loses grok", "cursor", encodeCursor(cursorCommand), encodeCursor(HookStandDown([]string{"grok"}) + cursorCommand)},
+		{"claude gains companions", "claude-code", claudeGroup(both), claudeGroup("")},
+		{"claude loses companions", "claude-code", claudeGroup(""), claudeGroup(both)},
+	} {
+		entry := ConfigEntry{AdapterID: tc.adapter, Owner: owner}
+		if matched, err := MatchesHookSignature(entry, tc.current, tc.observed); !matched || err != nil {
+			t.Errorf("%s: adopted = %t, %v", tc.name, matched, err)
+		}
+	}
+	if matched, _ := MatchesHookSignature(ConfigEntry{AdapterID: "cursor", Owner: owner}, encodeCursor(cursorCommand), encodeCursor("exit 0; "+cursorCommand)); matched {
+		t.Error("adopted a command with a foreign prefix")
+	}
+}

@@ -106,7 +106,7 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 		"nothing detected":        {},
 		"grok alone":              {candidates: []string{"grok"}, wantSelected: []string{"grok"}},
 		"grok with codex":         {candidates: []string{"codex", "grok"}, wantSelected: []string{"codex", "grok"}},
-		"grok with claude-code":   {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code"}, wantWithheld: map[string]adapter.ConflictKind{"grok": adapter.ConflictGrokHooks}},
+		"grok with claude-code":   {candidates: []string{"claude-code", "grok"}, wantSelected: []string{"claude-code", "grok"}},
 		"companions without grok": {candidates: []string{"claude-code", "cursor"}, wantSelected: []string{"claude-code", "cursor"}},
 		"grok where codex rules land in a file it does not load": {
 			candidates: []string{"codex", "grok"}, layout: Layout{RuleHosts: override},
@@ -120,18 +120,18 @@ func TestCompatibleWithholdsWhatRealizationWouldRefuse(t *testing.T) {
 			wantSelected: []string{"antigravity", "codex"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictCursorRules},
 		},
 		"every agent": {candidates: all, wantSelected: []string{"claude-code", "codex", "cursor"}, wantWithheld: map[string]adapter.ConflictKind{
-			"antigravity": adapter.ConflictAntigravitySkills, "grok": adapter.ConflictGrokHooks,
+			"antigravity": adapter.ConflictAntigravitySkills, "grok": adapter.ConflictGrokSkillTrees,
 		}},
 		"every agent with sharedSkills": {candidates: all, layout: Layout{SharedSkills: true}, wantSelected: []string{"antigravity", "claude-code", "codex"}, wantWithheld: map[string]adapter.ConflictKind{
-			"cursor": adapter.ConflictCursorRules, "grok": adapter.ConflictGrokHooks,
+			"cursor": adapter.ConflictCursorRules, "grok": adapter.ConflictGrokSkillTrees,
 		}},
 		// A kept selection is never shrunk, and a refusal it already causes
 		// withholds nobody.
-		"kept grok withholds the companion": {kept: []string{"codex", "grok"}, candidates: []string{"claude-code"}, wantSelected: []string{"codex", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"claude-code": adapter.ConflictGrokHooks}},
+		"kept grok admits a hook companion": {kept: []string{"codex", "grok"}, candidates: []string{"claude-code"}, wantSelected: []string{"claude-code", "codex", "grok"}},
 		"kept conflict stays":               {kept: []string{"claude-code", "grok"}, candidates: []string{"codex"}, wantSelected: []string{"claude-code", "codex", "grok"}},
 		"kept conflict does not admit a second companion": {
 			kept: []string{"claude-code", "grok"}, candidates: []string{"cursor"},
-			wantSelected: []string{"claude-code", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictGrokHooks},
+			wantSelected: []string{"claude-code", "grok"}, wantWithheld: map[string]adapter.ConflictKind{"cursor": adapter.ConflictGrokSkillTrees},
 		},
 		"kept antigravity withholds cursor": {
 			kept: []string{"antigravity", "codex"}, candidates: []string{"cursor"}, layout: Layout{SharedSkills: true},
