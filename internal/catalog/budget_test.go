@@ -36,7 +36,7 @@ func coreHeader(remaining, used int, pairs ...string) http.Header {
 // after the clock's time.
 func plannedBudget(clock Clock, limits Limits) *budget {
 	b := newBudget(clock, limits)
-	b.plan(quota{Remaining: 5000, Reset: clock.Now().Add(time.Hour).Unix()})
+	b.plan(quota{Remaining: 5000, Reset: clock.Now().Add(time.Hour).Unix()}, quota{Remaining: 10})
 	return b
 }
 
@@ -266,7 +266,7 @@ func TestBudgetPacing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
 			b := newBudget(clock, DefaultLimits())
-			b.plan(test.core)
+			b.plan(test.core, quota{Remaining: 10})
 
 			calls, reason := admitCore(t, b, func(calls int) {
 				if test.after != nil {
@@ -352,7 +352,7 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 	t.Run("one early outside call does not stop the pass", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
 		b := newBudget(clock, DefaultLimits())
-		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()})
+		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()}, quota{Remaining: 10})
 		calls, _ := admitCore(t, b, func(calls int) {
 			if calls == 1 {
 				clock.now = clock.now.Add(3 * time.Second) // one concurrent call at this pace leaves headroom
@@ -401,7 +401,7 @@ func TestTransportErrorCountsOnlyTowardLocalCap(t *testing.T) {
 	limits := DefaultLimits()
 	limits.CoreCalls, limits.CoreReserve = 1, 0
 	b := newBudget(&fakeClock{now: fixtureNow}, limits)
-	b.plan(quota{Remaining: 5, Reset: fixtureNow.Add(time.Hour).Unix()})
+	b.plan(quota{Remaining: 5, Reset: fixtureNow.Add(time.Hour).Unix()}, quota{Remaining: 10})
 	client := newHTTPClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}), b)
@@ -465,7 +465,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
 			b := newBudget(clock, DefaultLimits())
-			b.plan(test.core)
+			b.plan(test.core, quota{Remaining: 10})
 			if test.core.Remaining <= b.limits.CoreReserve {
 				b.admit(context.Background(), "core")
 			}
@@ -525,7 +525,7 @@ func TestMidWindowConcurrentUseConsumesHeadroom(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	b := newBudget(clock, DefaultLimits())
 	reset := fixtureNow.Add(10 * time.Minute).Unix()
-	b.plan(quota{Remaining: 300, Used: 700, Reset: reset})
+	b.plan(quota{Remaining: 300, Used: 700, Reset: reset}, quota{})
 	if _, err := b.admit(context.Background(), "core"); err != nil {
 		t.Fatal(err)
 	}
