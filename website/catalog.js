@@ -9,7 +9,7 @@ export const types = ['skills', 'rules', 'scripts', 'hooks']
 
 /**
  * @typedef {{
- *   source: string, repository_id: string, version: string, tag: string,
+ *   schema_version: 1, source: string, repository_id: string, version: string, tag: string,
  *   commit: string, checked_at: string, description?: string, os?: string[],
  *   skills: string[], rules: string[], scripts: string[], hooks: [string, string][],
  * }} Plugin
@@ -85,7 +85,7 @@ export function safeDescription(text) {
 
 /** @param {unknown} row @param {number} generated */
 function validPlugin(row, generated) {
-  if (!isObject(row)) return false
+  if (!isObject(row) || row.schema_version !== 1) return false
   const { repository_id: repo, version, tag, commit, description, os } = row
   return typeof row.source === 'string' && source.test(row.source) &&
     typeof repo === 'string' && /^[1-9][0-9]{0,18}$/.test(repo) &&
@@ -107,7 +107,7 @@ function validPlugin(row, generated) {
  */
 function encode(catalog) {
   const plugins = catalog.plugins.map(row => ({
-    source: row.source, repository_id: row.repository_id, version: row.version, tag: row.tag,
+    schema_version: row.schema_version, source: row.source, repository_id: row.repository_id, version: row.version, tag: row.tag,
     commit: row.commit, checked_at: row.checked_at,
     ...(row.description ? { description: row.description } : {}),
     ...(row.os?.length ? { os: row.os } : {}),
