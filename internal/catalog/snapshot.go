@@ -26,6 +26,8 @@ const (
 	maxBytes = 500_000
 	// maxDescriptionRunes bounds one displayed description.
 	maxDescriptionRunes = 512
+	// maxRepositoryName is GitHub's repository name limit.
+	maxRepositoryName = 100
 )
 
 // Catalog is the catalog.json document. See catalog-json.md.
@@ -59,8 +61,10 @@ var (
 	artifactIDPattern   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
 	hookEvents          = []string{"post-tool-use", "pre-tool-use", "session-end", "session-start", "stop", "user-prompt-submit"}
 	operatingSystems    = []string{"darwin", "linux", "windows"}
-	// Text that looks like a credential or a local path is never published.
-	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|xox[abprs]-|\bAKIA[0-9A-Z]{12,}|-----BEGIN|\bsk-[0-9a-z_-]{16,}|(?:^|[\s"'(=])(?:/[^/\s]|~/|[a-z]:\\)`)
+	// Text that looks like a credential or a local path is never published. A
+	// path may follow any character but a letter, digit, slash or "<", so URLs,
+	// "and/or" and "</b>" pass while "`/Users/me" and "file:///home" do not.
+	unsafeDescription = regexp.MustCompile(`(?i)gh[opsur]_[0-9a-z]{20,}|github_pat_|glpat-[0-9a-z_-]{20,}|xox[abprs]-|\bA[KS]IA[0-9A-Z]{12,}|\bAIza[0-9a-z_-]{30,}|\b(?:npm|hf)_[0-9a-z]{30,}|\beyJ[0-9a-z_-]{8,}\.eyJ|-----BEGIN|\bsk-[0-9a-z_-]{16,}|file:/|(?:^|[^0-9a-z/<])(?:/[^/\s]|~/|[a-z]:\\)`)
 )
 
 // Decode reads and validates one catalog document. Any failure means the
@@ -134,6 +138,9 @@ func (plugin Plugin) validate(generated time.Time) error {
 	}
 	if scheme, err := dependency.SourceScheme(plugin.Source); err != nil || scheme != dependency.SchemeGitHub {
 		return errors.New("source must be a canonical github: source")
+	}
+	if repository, _, _ := strings.Cut(strings.SplitN(plugin.Source, "/", 2)[1], "#"); len(repository) > maxRepositoryName {
+		return fmt.Errorf("source repository name exceeds %d characters", maxRepositoryName)
 	}
 	if !repositoryIDPattern.MatchString(plugin.RepositoryID) {
 		return errors.New("repository_id must be a positive decimal string")
