@@ -389,6 +389,82 @@ func TestRefreshSkipsDiscoveryWithoutVerificationCapacity(t *testing.T) {
 	}
 }
 
+func TestRefreshReservesVerificationBeforeConsumerReads(t *testing.T) {
+	for name, test := range map[string]struct {
+		affordable int
+		listed     bool
+	}{
+		// Identity and file reads leave three calls, too few to verify.
+		"five calls skip the read": {5, false},
+		// Two read calls plus five verification calls fit exactly.
+		"seven calls list the lead": {7, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			github := newFakeGitHub(t)
+			app := github.repository("user/app", 20)
+			app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/one\n"
+			github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+			github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+			// A near reset lets the few affordable calls go at the window pace.
+			github.core = quota{Remaining: 100 + test.affordable, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+
+			value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+			if test.listed {
+				if !slices.Equal(sources(value), []string{"github:dep/one"}) {
+					t.Fatalf("sources = %v counts = %v", sources(value), report.Counts)
+				}
+				return
+			}
+			if github.count("user/app") != 0 || !value.Partial || len(value.Plugins) != 0 || report.Counts["skipped.consumer"] != 1 {
+				t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
+			}
+		})
+	}
+}
+
+func TestRefreshSkipsLeadGroupsItCannotVerify(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	multi := github.repository("owner/multi", 10)
+	github.publish(multi, "1.0.0", []string{"", "alpha", "beta"})
+	github.addSearch(producerQuery, 3,
+		hit("owner/multi", 10, "agent-plugin.yaml", false),
+		hit("owner/multi", 10, "plugins/alpha/agent-plugin.yaml", false),
+		hit("owner/multi", 10, "plugins/beta/agent-plugin.yaml", false),
+	)
+	// Three selectors need seven calls: identity, three manifests, release,
+	// tag and one shared archive.
+	github.core = quota{Remaining: 106, Reset: fixtureNow.Add(5 * time.Minute).Unix()}
+
+	value, report := refresh(t, emptyCatalog(), testOptions(github, clock))
+
+	if github.count("owner/multi") != 0 || !value.Partial || report.Counts["skipped"] != 3 {
+		t.Fatalf("partial=%t counts=%v requests=%v", value.Partial, report.Counts, github.requests)
+	}
+}
+
+func TestRefreshStopsSearchingWhenNoLeadCouldLand(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	github.publish(github.repository("dep/one", 30), "1.0.0", []string{""})
+	app := github.repository("user/app", 20)
+	app.files["agents.yaml"] = "dependencies:\n  - source: github:dep/two\n"
+	github.addSearch(producerQuery, 1, hit("dep/one", 30, "agent-plugin.yaml", false))
+	github.addSearch(consumerQuery, 1, hit("user/app", 20, "agents.yaml", false))
+	options := testOptions(github, clock)
+	// Five core calls 4 s apart fit a 20 s pass from its start, but not
+	// after the 7 s wait for a second search.
+	options.Limits.CoreCalls, options.Limits.Window, options.Limits.SearchGap = 5, 20*time.Second, 7*time.Second
+
+	value, report := refresh(t, emptyCatalog(), options)
+
+	if github.count("/search/") != 1 || !value.Partial || !slices.Equal(sources(value), []string{"github:dep/one"}) {
+		t.Fatalf("searches=%d partial=%t sources=%v counts=%v", github.count("/search/"), value.Partial, sources(value), report.Counts)
+	}
+}
+
 func TestRefreshResolvesTheTagNotASameNamedBranch(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	github := newFakeGitHub(t)

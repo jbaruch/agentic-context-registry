@@ -143,7 +143,7 @@ func Refresh(ctx context.Context, prior Catalog, options Options) (Catalog, Repo
 	b.plan(core, search)
 	c.checkKnown(ctx)
 	if c.fatal == nil {
-		if b.verifiable() {
+		if b.affords(verifyCalls) {
 			c.checkLeads(ctx, c.discover(ctx))
 		} else {
 			// No lead could be verified, so its search would be wasted.
@@ -297,6 +297,12 @@ func (c *crawler) discover(ctx context.Context) []string {
 			c.partial = true
 			break
 		}
+		if !c.budget.affords(consumerReadCalls + verifyCalls) {
+			// Reading the file would leave too little to verify a lead from it.
+			c.partial = true
+			c.count("skipped.consumer")
+			break
+		}
 		files++
 		for _, source := range c.consumerSources(ctx, hit) {
 			if !admit(source) {
@@ -435,7 +441,9 @@ func (c *crawler) checkLeads(ctx context.Context, leads []string) {
 		byRepository[key] = append(byRepository[key], source)
 	}
 	for _, key := range repositories {
-		if c.budget.haltReason() != "" || c.fatal != nil {
+		// A group that cannot finish verification would spend for nothing;
+		// a smaller later group may still fit.
+		if c.fatal != nil || !c.budget.affords(verifyCalls-1+len(byRepository[key])) {
 			c.partial = true
 			c.counts["skipped"] += len(byRepository[key])
 			continue

@@ -44,8 +44,13 @@ func DefaultLimits() Limits {
 }
 
 // verifyCalls is the fewest core calls that can admit one new source:
-// identity, manifest, latest release, tag commit and archive.
+// identity, manifest, latest release, tag commit and archive. Each further
+// selector of the same repository adds one manifest read.
 const verifyCalls = 5
+
+// consumerReadCalls is the core cost of reading one consumer file: its
+// repository identity and its Contents.
+const consumerReadCalls = 2
 
 // quota is one GitHub rate-limit resource as rate_limit reports it.
 type quota struct {
@@ -130,14 +135,23 @@ func (b *budget) haltReason() string {
 	return b.halted
 }
 
-// verifiable reports whether the pass can still afford to admit a new
-// source, so discovery spends search calls only when their leads can land.
-func (b *budget) verifiable() bool {
+// affords reports whether the pass can still make calls more core calls
+// within its cap, quota headroom and deadline, so discovery spends only
+// when its leads can land.
+func (b *budget) affords(calls int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.clock.Now()
-	calls := min(b.allowed-b.requests["core"], b.remaining-b.limits.CoreReserve-b.projectedPrior(now))
-	return b.halted == "" && calls >= verifyCalls && now.Add(time.Duration(verifyCalls-1)*b.interval).Before(b.deadline)
+	return b.affordsFrom(calls, b.clock.Now())
+}
+
+// affordsFrom is affords for core calls paced from start. The caller holds
+// b.mu.
+func (b *budget) affordsFrom(calls int, start time.Time) bool {
+	left := min(b.allowed-b.requests["core"], b.remaining-b.limits.CoreReserve-b.projectedPrior(start))
+	if b.nextCore.After(start) {
+		start = b.nextCore
+	}
+	return b.halted == "" && left >= calls && start.Add(time.Duration(calls-1)*b.interval).Before(b.deadline)
 }
 
 type budgetError struct{ reason string }
@@ -162,12 +176,13 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			return 0, errors.New("crawl budget: rate_limit is read once per pass")
 		}
 	case "search":
-		if b.requests[class] >= b.limits.SearchCalls || b.searchRemaining <= b.limits.SearchReserve {
-			b.mu.Unlock()
-			return 0, errSearchSpent
-		}
 		if b.nextFind.After(now) {
 			start = b.nextFind
+		}
+		// A search whose leads could no longer be verified is wasted.
+		if b.requests[class] >= b.limits.SearchCalls || b.searchRemaining <= b.limits.SearchReserve || !b.affordsFrom(verifyCalls, start) {
+			b.mu.Unlock()
+			return 0, errSearchSpent
 		}
 	case "core":
 		if b.requests[class] >= b.allowed {
