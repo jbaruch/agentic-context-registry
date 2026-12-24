@@ -370,8 +370,7 @@ func (application *Application) unselectedFor(projectDirectory string) (unselect
 }
 
 // unselectedNotices renders the offer as the installed_agent_not_selected
-// notice. The JSON notice also carries the agents and the exact command as
-// structured fields.
+// notice.
 func (application *Application) unselectedNotices(projectDirectory string, output cli.OutputFormat) []cli.Notice {
 	offer, ok := application.unselectedFor(projectDirectory)
 	if !ok {
@@ -408,7 +407,6 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	// The command is printed only when the whole selection it names has no
 	// conflict; one the stored selection or the project's instruction files
 	// already cause would make realization refuse the command's result too.
-	notice := cli.Notice{Code: "installed_agent_not_selected"}
 	if remaining := offer.conflicts; len(missing) != 0 && len(remaining) != 0 {
 		message += fmt.Sprintf(" No 'acr init --agent' command is suggested to add %s, because ", strings.Join(missing, ", ")) + refusedSelection(remaining, "")
 	} else if len(missing) != 0 {
@@ -421,8 +419,7 @@ func (application *Application) unselectedNotices(projectDirectory string, outpu
 	if len(reasons) != 0 {
 		message += " To select one anyway, name the whole selection with 'acr init --agent' in the project directory."
 	}
-	notice.Message = message
-	return []cli.Notice{notice}
+	return []cli.Notice{{Code: "installed_agent_not_selected", Message: message}}
 }
 
 // chooseFreshness resolves the session-start policy. An explicit --freshness

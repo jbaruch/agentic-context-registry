@@ -618,13 +618,13 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 
 // Commands that realize, and check, name the unselected installed agents once
 // with the exact command. An interactive update asks, and its notice remains
-// when declined. Read-only commands never report: a yes there would change
-// agents.yaml without realizing it.
+// when declined. freshness run reports and never asks. list, outdated and verify never report.
 func TestRealizingCommandsReportUnselectedAgentsOnce(t *testing.T) {
 	t.Parallel()
 
 	for command, reports := range map[string]bool{"install": true, "realize": true, "uninstall": true, "resume": true, "check": true,
-		"outdated": false, "list": false, "verify": false, "freshness": false} {
+		"update": true, "freshness": true,
+		"outdated": false, "list": false, "verify": false} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 			root := storedProject(t)
@@ -651,30 +651,52 @@ func TestRealizingCommandsReportUnselectedAgentsOnce(t *testing.T) {
 				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
 			}
 			_, asked := prompter.question("unselected-agents")
-			if want := reports && command != "check"; asked != want {
+			if want := reports && command != "check" && command != "freshness"; asked != want {
 				t.Fatalf("%s asked = %v, want %v", command, asked, want)
 			}
 		})
 	}
 }
 
-// The coding-policy session hook runs `acr update` then `acr realize`, each
-// with no terminal, and keeps notices from both. Exactly one may carry it.
-func TestSessionHookSequenceReportsUnselectedAgentsOnce(t *testing.T) {
+// An update that cannot ask (no terminal, --json, --non-interactive) reports
+// the notice and the command instead of staying silent.
+func TestNonInteractiveUpdateReportsUnselectedAgents(t *testing.T) {
+	t.Parallel()
+
+	for name, flags := range map[string][]string{"no terminal": nil, "json": {"--json"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := storedProject(t)
+			application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+
+			_, stderr, _ := runSetupCLI(t, application, append([]string{"update", "--project", root}, flags...)...)
+
+			if got := strings.Count(stderr, "installed_agent_not_selected"); got != 1 {
+				t.Fatalf("stderr = %q, want one notice", stderr)
+			}
+			if !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
+				t.Fatalf("stderr = %q, want the command", stderr)
+			}
+		})
+	}
+}
+
+// --agent narrows the run, so a yes would not apply to it: no question, the
+// notice still reports.
+func TestAgentNarrowedRunReportsWithoutAsking(t *testing.T) {
 	t.Parallel()
 
 	root := storedProject(t)
-	inner := succeeding()
-	inner.outcomes = append(inner.outcomes, inner.outcomes[0])
-	application := installedApplication(inner, &recordingPrompter{}, nil, "claude")
-	var combined string
-	for _, command := range []string{"update", "realize"} {
-		_, stderr, _ := runSetupCLI(t, application, command, "--project", root)
-		combined += stderr
-	}
+	prompter := &recordingPrompter{interactive: true}
+	application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
 
-	if got := strings.Count(combined, "installed_agent_not_selected"); got != 1 {
-		t.Fatalf("hook sequence output = %q, want one notice", combined)
+	_, stderr, _ := runSetupCLI(t, application, "realize", "--agent", "codex", "--project", root)
+
+	if _, asked := prompter.question("unselected-agents"); asked {
+		t.Fatal("asked to add agents on a run --agent narrows")
+	}
+	if !strings.Contains(stderr, "installed_agent_not_selected") {
+		t.Fatalf("stderr = %q, want the notice", stderr)
 	}
 }
 
