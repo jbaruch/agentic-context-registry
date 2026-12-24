@@ -29,7 +29,7 @@ func NewApplication(inner cli.Application, prompter Prompter, host setup.Host) *
 }
 
 // Execute asks whatever the invocation needs, then delegates. A realize or
-// command that reads agents.yaml and succeeded, or a check that reported drift, also names installed
+// command that realizes and succeeded, or a check that reported drift, also names installed
 // agents the project does not select.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	invocation, err := application.expandAllAgents(ctx, invocation)
@@ -60,7 +60,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command == cli.CommandInstall && downgradeChoiceRequired(err) && application.interactive(invocation) {
 		result, err = application.chooseDowngrade(ctx, invocation)
 	}
-	if readsProjectAgents(invocation.Command) && (err == nil || reportsDrift(err)) {
+	if reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)) && !application.leavesToRealize(invocation) {
 		result.Notices = append(result.Notices, application.unselectedNotices(invocation.ProjectDirectory, invocation.Output)...)
 	}
 	return result, err
@@ -153,25 +153,38 @@ func (application *Application) interactive(invocation cli.Invocation) bool {
 	return application.prompter.Interactive() && !invocation.NonInteractive && invocation.Output != cli.OutputJSON
 }
 
-// readsProjectAgents lists the commands that read agents.yaml. Each reports
-// installed agents the project does not select.
-func readsProjectAgents(command cli.Command) bool {
+// realizesProject lists the commands that realize agents.yaml's selection,
+// so an agent added on yes is covered by the run itself.
+func realizesProject(command cli.Command) bool {
 	switch command {
-	case cli.CommandInstall, cli.CommandRealize, cli.CommandVerify, cli.CommandList, cli.CommandOutdated,
-		cli.CommandFreshness, cli.CommandUpdate, cli.CommandResume, cli.CommandUninstall, cli.CommandCheck:
+	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume, cli.CommandUninstall, cli.CommandRealize:
 		return true
 	}
 	return false
 }
 
+// reportsUnselected adds check, which reports drift against the selection,
+// to the commands that realize it. Read-only commands such as list, outdated,
+// verify and freshness stay silent: they change nothing the notice could fix.
+func reportsUnselected(command cli.Command) bool {
+	return realizesProject(command) || command == cli.CommandCheck
+}
+
+// leavesToRealize reports whether this update stays silent because the
+// session-start hook runs `acr update` and then `acr realize` and keeps both
+// outputs: a run that cannot ask (no terminal, --json, --non-interactive)
+// leaves the notice to the realize that follows.
+func (application *Application) leavesToRealize(invocation cli.Invocation) bool {
+	return invocation.Command == cli.CommandUpdate && !application.interactive(invocation)
+}
+
 // offerUnselected asks, before the command runs, whether to add installed
 // agents realization accepts, so the command already covers them on yes. It
-// never asks in a non-interactive or JSON run, a dry run, or a freshness or
-// session-start run, where the notice after the command carries the command.
+// never asks in a non-interactive or JSON run or a dry run, where the notice
+// after the command carries the command.
 // Declining, or any conflict, leaves agents.yaml as it was.
 func (application *Application) offerUnselected(ctx context.Context, invocation cli.Invocation) error {
-	if !readsProjectAgents(invocation.Command) || invocation.Command == cli.CommandFreshness || invocation.IfMissing ||
-		invocation.DryRun || !application.interactive(invocation) {
+	if !realizesProject(invocation.Command) || invocation.DryRun || !application.interactive(invocation) {
 		return nil
 	}
 	offer, ok := application.unselectedFor(invocation.ProjectDirectory)

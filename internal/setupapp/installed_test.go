@@ -615,17 +615,20 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 	}
 }
 
-// Every command that reads agents.yaml names the unselected installed agents
-// once per run, with the exact command; before this a direct install, update
-// or list said nothing.
-func TestEveryAgentsYamlCommandReportsUnselectedAgentsOnce(t *testing.T) {
+// Commands that realize, and check, name the unselected installed agents once
+// with the exact command. An interactive update asks, and its notice remains
+// when declined. Read-only commands never report: a yes there would change
+// agents.yaml without realizing it.
+func TestRealizingCommandsReportUnselectedAgentsOnce(t *testing.T) {
 	t.Parallel()
 
-	for _, command := range []string{"install", "update", "realize", "uninstall", "outdated", "list", "verify", "check", "resume"} {
+	for command, reports := range map[string]bool{"install": true, "realize": true, "uninstall": true, "resume": true, "check": true,
+		"outdated": false, "list": false, "verify": false, "freshness": false} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 			root := storedProject(t)
-			application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "codex")
+			prompter := &recordingPrompter{interactive: true}
+			application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
 			args := []string{command, "--project", root}
 			if command == "resume" || command == "uninstall" {
 				args = []string{command, "owner/repo", "--project", root}
@@ -633,13 +636,55 @@ func TestEveryAgentsYamlCommandReportsUnselectedAgentsOnce(t *testing.T) {
 
 			_, stderr, _ := runSetupCLI(t, application, args...)
 
-			if got := strings.Count(stderr, "installed_agent_not_selected"); got != 1 {
-				t.Fatalf("%s stderr = %q, want one notice", command, stderr)
+			want := 0
+			if reports {
+				want = 1
 			}
-			if !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
+			if got := strings.Count(stderr, "installed_agent_not_selected"); got != want {
+				t.Fatalf("%s stderr = %q, want %d notices", command, stderr, want)
+			}
+			if reports && !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
 				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
 			}
+			if _, asked := prompter.question("unselected-agents"); asked && (command == "check" || !reports) {
+				t.Fatalf("%s asked to add agents, but it does not realize", command)
+			}
 		})
+	}
+}
+
+// The coding-policy session hook runs `acr update` then `acr realize`, each
+// with no terminal, and keeps notices from both. Exactly one may carry it.
+func TestSessionHookSequenceReportsUnselectedAgentsOnce(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	inner := succeeding()
+	inner.outcomes = append(inner.outcomes, inner.outcomes[0])
+	application := installedApplication(inner, &recordingPrompter{}, nil, "claude")
+	var combined string
+	for _, command := range []string{"update", "realize"} {
+		_, stderr, _ := runSetupCLI(t, application, command, "--project", root)
+		combined += stderr
+	}
+
+	if got := strings.Count(combined, "installed_agent_not_selected"); got != 1 {
+		t.Fatalf("hook sequence output = %q, want one notice", combined)
+	}
+}
+
+// A caller merging stderr into stdout (the hook's `list --json 2>&1`) must
+// still parse the result: under --json the notice lives only in its fields.
+func TestJSONNoticeIsNotEchoedToStderr(t *testing.T) {
+	t.Parallel()
+
+	root := storedProject(t)
+	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
+
+	stdout, stderr, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
+
+	if !strings.Contains(stdout, `"command":"acr init --agent claude-code --agent codex"`) || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want the notice only in JSON", stdout, stderr)
 	}
 }
 
@@ -649,12 +694,25 @@ func TestUnselectedAgentNoticeCarriesStructuredFieldsInJSON(t *testing.T) {
 	root := storedProject(t)
 	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude")
 
-	stdout, _, _ := runSetupCLI(t, application, "list", "--project", root, "--json")
+	stdout, _, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
 
 	for _, want := range []string{`"agents":["claude-code"]`, `"command":"acr init --agent claude-code --agent codex"`} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("stdout = %q, want %s", stdout, want)
 		}
+	}
+}
+
+func TestUnselectedAntigravityConflictNamesItsReason(t *testing.T) {
+	t.Parallel()
+
+	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - cursor\nfreshness: outdated\n")
+	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "cursor-agent", "agy")
+
+	stdout, _, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
+
+	if !strings.Contains(stdout, "antigravity") || !strings.Contains(stdout, "Not offered: antigravity, because") || strings.Contains(stdout, `"command":"acr init`) {
+		t.Fatalf("stdout = %q, want the antigravity reason and no command", stdout)
 	}
 }
 
@@ -664,7 +722,7 @@ func TestUnselectedAgentConflictNamesReasonInsteadOfCommand(t *testing.T) {
 	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - claude-code\nfreshness: outdated\n")
 	application := installedApplication(succeeding(), &recordingPrompter{}, nil, "claude", "grok")
 
-	stdout, _, _ := runSetupCLI(t, application, "outdated", "--project", root, "--json")
+	stdout, _, _ := runSetupCLI(t, application, "realize", "--project", root, "--json")
 
 	if !strings.Contains(stdout, "grok") || !strings.Contains(stdout, "Not offered: grok, because") || strings.Contains(stdout, `"command":"acr init`) {
 		t.Fatalf("stdout = %q, want the grok reason and no command", stdout)
@@ -723,7 +781,7 @@ func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
 	}
 	root := configuredProject(t, "schemaVersion: 2\nagents:\n  - claude-code\nfreshness: outdated\n")
 	prompter := &recordingPrompter{interactive: true}
-	runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok"), "list", "--project", root)
+	runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok"), "realize", "--project", root)
 	if len(prompter.asked) != 0 {
 		t.Fatalf("asked %#v for a conflicting agent, want the notice only", prompter.asked)
 	}
