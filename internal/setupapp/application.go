@@ -69,9 +69,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if restoreErr := offered.restore(ctx); restoreErr != nil {
 			// The command's typed error renders alone, so a failed reset gets
 			// its own notice.
-			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restore_failed", Message: "The command failed and " + dependency.ProjectFilename + " could not be reset (" + restoreErr.Error() + "), so it still selects " + strings.Join(offered.selected, ", ") + ". To fix it, run in the project directory:\nacr init " + agentFlags(offered.prior)})
+			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestoreFailed, Message: "The command failed and " + dependency.ProjectFilename + " could not be reset (" + restoreErr.Error() + "), so it still selects " + strings.Join(offered.selected, ", ") + ". To fix it, run in the project directory:\nacr init " + agentFlags(offered.prior)})
 		} else {
-			result.Notices = append(result.Notices, cli.Notice{Code: "agents_yaml_restored", Message: "The command failed, so the agents in " + dependency.ProjectFilename + " are back to what they were before the offer."})
+			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestored, Message: "The command failed, so the agents in " + dependency.ProjectFilename + " are back to what they were before the offer."})
 		}
 	}
 	if reportsUnselected(invocation.Command) && (err == nil || reportsDrift(err)) {

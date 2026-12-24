@@ -18,6 +18,8 @@ const (
 	CodeMappingConflict              = "mapping_conflict"
 	CodeAgentPluginWarning           = "agent_plugin_warning"
 	CodeArchiveCacheUnavailable      = "package_archive_cache_unavailable"
+	CodeAgentsYAMLRestoreFailed      = "agents_yaml_restore_failed"
+	CodeAgentsYAMLRestored           = "agents_yaml_restored"
 	CodePendingTransaction           = "pending_transaction"
 	CodeProjectStateConflict         = "project_state_conflict"
 	CodeRecoveryConflict             = "recovery_conflict"
@@ -163,6 +165,8 @@ var RefusalCodes = []string{
 // describe an exit-zero observation.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
+	CodeAgentsYAMLRestoreFailed,
+	CodeAgentsYAMLRestored,
 	"ambiguous_legacy_git_exclusion",
 	CodeLocalDependency,
 	"ambiguous",
