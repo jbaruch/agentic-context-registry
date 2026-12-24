@@ -179,10 +179,10 @@ test('a snapshot older than 48 hours warns and exactly 48 hours does not', async
   await expect(catalog.getByRole('listitem').filter({ hasText: 'agentic-unifi' })).toContainText('2 days ago')
 
   const stale = await page.context().newPage()
-  await serveCatalog(stale, catalog => ({ ...catalog, generated_at: '2026-12-21T11:59:59Z' }))
+  await serveCatalog(stale, catalog => ({ ...catalog, generated_at: '2026-12-22T11:59:59Z' }))
   await visit(stale)
   await stale.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('unifi')
-  await expect(stale.locator('#catalog').getByText(/This snapshot is stale.*generated 3 days ago/)).toBeVisible()
+  await expect(stale.locator('#catalog').getByText(/This snapshot is stale.*generated 2 days ago/)).toBeVisible()
 
   const boundary = await page.context().newPage()
   await serveCatalog(boundary, catalog => ({ ...catalog, generated_at: '2026-12-22T12:00:00Z' }))
@@ -244,6 +244,15 @@ test('an unusable snapshot leaves the catalog unavailable but not installation',
   await expect(catalog.getByRole('alert')).toContainText('acr install owner/repo')
   await expect(catalog.getByRole('listitem')).toHaveCount(0)
   await expect(catalog.getByText('No plugins match')).toHaveCount(0)
+})
+
+test('a failed response with a valid body leaves the catalog unavailable', async ({ page }) => {
+  await serveCatalog(page, undefined, { status: 500 })
+  await visit(page)
+  const catalog = catalogSection(page)
+  await searchFor(page, 'unifi')
+  await expect(catalog.getByRole('alert')).toContainText('The catalog is unavailable.')
+  await expect(catalog.getByRole('listitem')).toHaveCount(0)
 })
 
 test('a row with a bad source or commit renders as text, never a link or command', async ({ page }) => {
@@ -322,7 +331,7 @@ test('parseCatalog accepts the fixture and loosely shaped fields', () => {
 
 for (const [label, text] of /** @type {[string, string][]} */ ([
   ['text that is not JSON', '<html>'],
-  ['a JSON array', '[]'],
+  ['a JSON null', 'null'],
   ['an unsupported document version', JSON.stringify({ ...doc, schema_version: 2 })],
   ['plugins that are not a list', JSON.stringify({ ...doc, plugins: {} })],
   ['a row that is not an object', JSON.stringify({ ...doc, plugins: [null] })],
