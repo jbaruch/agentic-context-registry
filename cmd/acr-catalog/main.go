@@ -9,6 +9,9 @@
 // unavailable: the command writes nothing and the live snapshot stays
 // published.
 //
+// It reads the GitHub credential only from ACR_CATALOG_TOKEN and never from
+// ambient GitHub, gh or Git credentials.
+//
 // On success it exits 0 and prints the pass report to stdout as
 // newline-delimited key=value lines: partial=true or partial=false, then one
 // count=integer line per count in key order, then one alert=text line per
@@ -24,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,11 +36,14 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/catalog"
 )
 
+// tokenVariable names the only credential source.
+const tokenVariable = "ACR_CATALOG_TOKEN"
+
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], nil, os.Stdout, os.Stderr))
+	os.Exit(run(context.Background(), os.Args[1:], nil, http.DefaultTransport, os.Stdout, os.Stderr))
 }
 
-func run(ctx context.Context, args []string, clock catalog.Clock, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, clock catalog.Clock, network http.RoundTripper, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("acr-catalog", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	priorPath := flags.String("prior", "", "validated catalog.json from the previous pass")
@@ -53,7 +60,16 @@ func run(ctx context.Context, args []string, clock catalog.Clock, stdout, stderr
 		fmt.Fprintf(stderr, "error: prior catalog unavailable: %v\nRepair or restore it, then retry.\n", err)
 		return 1
 	}
-	next, report, err := catalog.Refresh(ctx, prior, catalog.Options{Clock: clock})
+	next, report, err := catalog.Refresh(ctx, prior, catalog.Options{
+		Token:     func(context.Context) string { return os.Getenv(tokenVariable) },
+		Transport: network,
+		Clock:     clock,
+		Limits:    catalog.DefaultLimits(),
+	})
+	if errors.Is(err, catalog.ErrCredentials) {
+		fmt.Fprintf(stderr, "error: %v\nThe token is read only from %s.\n", err, tokenVariable)
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "error: refresh catalog: %v\nNothing was written and the live snapshot stays published; retry the pass.\n", err)
 		return 1

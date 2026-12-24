@@ -47,9 +47,16 @@ restores the file.
 
 Lifecycle per pass:
 
+- Listed sources are light-checked in a daily rotation, as many as the pass
+  allows: public identity, the same repository ID and the default-branch
+  manifest. Light checks never advance `checked_at`.
+- Confirmed nonpublic, missing (two 404s), moved or reused repositories and
+  withdrawn manifest paths remove the row. Inconclusive reads keep it
+  unchanged.
 - Rows reach expiry seven days after `checked_at` and are not published.
 - Packing keeps rows in source order and skips whole rows that do not fit.
-- A pass that leaves a listed row unchecked is partial.
+- A pass that leaves a listed row unchecked, defers an inconclusive read or
+  omits rows is partial.
 
 To change the shape, bump `schema_version`, ship readers of both versions
 first, migrate through the crawler, then retire the old reader.
