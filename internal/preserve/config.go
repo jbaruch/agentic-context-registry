@@ -358,23 +358,35 @@ func bindConfigOwnership(target adapter.SharedTarget, format adapter.ConfigForma
 	return previous, nil
 }
 
-// rewrittenJSONMatches finds the unchanged ledger entry after a foreign tool
-// reordered its keys. The ledger keeps only a digest, so the entry is
-// recognized when ACR's current rendering still hashes to the recorded digest
-// and a location holds that same JSON value. Upgraded entries cannot be
-// recovered this way and conflict as edited.
+// rewrittenJSONMatches finds the ledger entry after a foreign tool reordered
+// its keys. The ledger keeps only a digest, so a location is adopted when its
+// value is the entry ACR currently renders, or, for an upgrade, when it
+// re-renders in ACR's key order to the recorded digest. Every JSON adapter
+// marshals structs, so the order is the one the current rendering uses; an
+// upgrade that adds or removes a field cannot be recovered and conflicts as
+// edited.
 func rewrittenJSONMatches(format adapter.ConfigFormat, document configDocument, locations []*configLocation, recorded realize.Entry, ownerKey string, desired []adapter.ConfigEntry) []*configLocation {
 	for _, entry := range desired {
 		if desiredOwnerKey(entry) != ownerKey {
 			continue
 		}
 		raw, err := document.written(entry)
-		if err != nil || structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw) != recorded.ManagedHash {
+		if err != nil {
 			return nil
 		}
+		unchanged := structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, raw) == recorded.ManagedHash
 		var matches []*configLocation
 		for _, location := range locations {
-			if sameJSONValue(format, location, entry, raw) {
+			if unchanged {
+				if sameJSONValue(format, location, entry, raw) {
+					matches = append(matches, location)
+				}
+				continue
+			}
+			if !sameJSONAddress(format, location, entry) {
+				continue
+			}
+			if old := renderLikeJSON(location.raw, raw); old != nil && structuredEntryHash(format, entry.Container, entry.Kind, entry.Key, old) == recorded.ManagedHash {
 				matches = append(matches, location)
 			}
 		}
@@ -383,10 +395,127 @@ func rewrittenJSONMatches(format adapter.ConfigFormat, document configDocument, 
 	return nil
 }
 
+// renderLikeJSON re-renders observed compactly as Go's json.Marshal would, with
+// object keys in the order template uses and any other keys sorted after them.
+// It returns nil when observed is not valid JSON.
+func renderLikeJSON(observed, template []byte) []byte {
+	var out bytes.Buffer
+	if !writeLikeJSON(&out, bytes.TrimSpace(observed), bytes.TrimSpace(template)) {
+		return nil
+	}
+	return out.Bytes()
+}
+
+func writeLikeJSON(out *bytes.Buffer, observed, template []byte) bool {
+	if len(observed) == 0 {
+		return false
+	}
+	switch observed[0] {
+	case '{':
+		var members map[string]json.RawMessage
+		if json.Unmarshal(observed, &members) != nil {
+			return false
+		}
+		var shape map[string]json.RawMessage
+		var order []string
+		if len(template) > 0 && template[0] == '{' {
+			order = jsonObjectKeys(template)
+			_ = json.Unmarshal(template, &shape)
+		}
+		var keys []string
+		for _, key := range order {
+			if _, ok := members[key]; ok && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+		var rest []string
+		for key := range members {
+			if !slices.Contains(keys, key) {
+				rest = append(rest, key)
+			}
+		}
+		slices.Sort(rest)
+		out.WriteByte('{')
+		for i, key := range append(keys, rest...) {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			name, _ := json.Marshal(key)
+			out.Write(name)
+			out.WriteByte(':')
+			if !writeLikeJSON(out, bytes.TrimSpace(members[key]), bytes.TrimSpace(shape[key])) {
+				return false
+			}
+		}
+		out.WriteByte('}')
+	case '[':
+		var items, shape []json.RawMessage
+		if json.Unmarshal(observed, &items) != nil {
+			return false
+		}
+		if len(template) > 0 && template[0] == '[' {
+			_ = json.Unmarshal(template, &shape)
+		}
+		out.WriteByte('[')
+		for i, item := range items {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			var sub []byte
+			if i < len(shape) {
+				sub = bytes.TrimSpace(shape[i])
+			}
+			if !writeLikeJSON(out, bytes.TrimSpace(item), sub) {
+				return false
+			}
+		}
+		out.WriteByte(']')
+	default:
+		var value any
+		if !decodeJSONNumbers(observed, &value) {
+			return false
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return false
+		}
+		out.Write(encoded)
+	}
+	return true
+}
+
+// jsonObjectKeys returns the top-level keys of a JSON object in document order.
+func jsonObjectKeys(raw []byte) []string {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	var keys []string
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return keys
+		}
+		keys = append(keys, key)
+		var skip json.RawMessage
+		if decoder.Decode(&skip) != nil {
+			return keys
+		}
+	}
+	return keys
+}
+
+// sameJSONAddress reports whether location is an unmanaged slot where entry
+// would be written.
+func sameJSONAddress(format adapter.ConfigFormat, location *configLocation, entry adapter.ConfigEntry) bool {
+	return format == adapter.ConfigJSON && !location.managed && location.kind == entry.Kind && slices.Equal(location.container, entry.Container) && (entry.Kind != adapter.ConfigField || location.key == entry.Key)
+}
+
 // sameJSONValue reports whether location holds the entry at its address with
 // the JSON value raw, whatever the key order or layout.
 func sameJSONValue(format adapter.ConfigFormat, location *configLocation, entry adapter.ConfigEntry, raw []byte) bool {
-	if format != adapter.ConfigJSON || location.managed || location.kind != entry.Kind || !slices.Equal(location.container, entry.Container) || (entry.Kind == adapter.ConfigField && location.key != entry.Key) {
+	if !sameJSONAddress(format, location, entry) {
 		return false
 	}
 	return sameJSONBytes(location.raw, raw)

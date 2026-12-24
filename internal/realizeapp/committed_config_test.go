@@ -30,6 +30,14 @@ var projectConfig = map[string]string{
 // .agents/registry.lock uncommitted.
 func hookCheckout(t *testing.T) (string, dependency.State, *Application) {
 	t.Helper()
+	project, state, application, _, _ := hookCheckoutPackage(t)
+	return project, state, application
+}
+
+// hookCheckoutPackage also returns the package root and manifest, so a test can
+// publish a new version of the hook.
+func hookCheckoutPackage(t *testing.T) (string, dependency.State, *Application, string, manifest.Manifest) {
+	t.Helper()
 	project, packageRoot, state, value := realizationFixture(t)
 	writeFixture(t, filepath.Join(packageRoot, "hooks", "start.sh"), []byte("#!/bin/sh\n"), 0o755)
 	value.Artifacts.Hooks = []manifest.HookArtifact{{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/start.sh"}}
@@ -38,7 +46,7 @@ func hookCheckout(t *testing.T) (string, dependency.State, *Application) {
 	if err := dependency.WriteState(project, state); err != nil {
 		t.Fatal(err)
 	}
-	return project, state, &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
+	return project, state, &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}, packageRoot, value
 }
 
 // committedSharedConfig realizes into the project-authored config files and
@@ -409,7 +417,7 @@ func TestRealizePreservesKeyReorderedHooks(t *testing.T) {
 	} {
 		t.Run(tc.agents[len(tc.agents)-1], func(t *testing.T) {
 			t.Parallel()
-			project, state, app := hookCheckout(t)
+			project, state, app, packageRoot, pkg := hookCheckoutPackage(t)
 			state.Project.Agents = tc.agents
 			if err := dependency.WriteState(project, state); err != nil {
 				t.Fatal(err)
@@ -446,6 +454,16 @@ func TestRealizePreservesKeyReorderedHooks(t *testing.T) {
 			writeFixture(t, path, edited, 0o644)
 			if _, _, code := runCLI(t, app, "realize", "--project", project); code == cli.ExitSuccess {
 				t.Errorf("realize accepted a changed handler in %s", tc.path)
+			}
+			// An upgrade that changes the hook's value after the foreign rewrite
+			// is still the unedited entry.
+			writeFixture(t, path, rewritten, 0o644)
+			writeFixture(t, filepath.Join(packageRoot, "hooks", "next.sh"), []byte("#!/bin/sh\n"), 0o755)
+			pkg.Artifacts.Hooks = []manifest.HookArtifact{{ID: "start", Event: manifest.HookSessionStart, Path: "hooks/next.sh"}}
+			upgraded := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: pkg}), fallback: cli.UnavailableApplication{}}
+			requireRealizedAndCurrent(t, upgraded, project)
+			if got := readFile(t, path); !bytes.Contains(got, []byte("next.sh")) || bytes.Contains(got, []byte("start.sh")) {
+				t.Errorf("upgrade did not replace the hook in %s:\n%s", tc.path, got)
 			}
 		})
 	}
