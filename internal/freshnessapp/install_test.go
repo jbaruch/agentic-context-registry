@@ -117,6 +117,10 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 		len(result.Notices) == 0 || result.Notices[0].Code != CodeRestartRequired {
 		t.Fatalf("result = %#v, want a restart notice for claude-code only", result)
 	}
+	// Files changed without a version change, so the notice names only agents.
+	if want := "Restart affected agents to load freshness changes: claude-code."; result.Notices[0].Message != want || len(result.Versions) != 0 {
+		t.Fatalf("notice = %q, versions = %v, want %q and no versions", result.Notices[0].Message, result.Versions, want)
+	}
 }
 
 func TestInstallModeSurfacesRealizationNotices(t *testing.T) {
