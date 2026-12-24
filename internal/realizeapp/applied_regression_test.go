@@ -157,7 +157,7 @@ func TestAppliedReceiptRejectsMismatchedArtifactIdentity(t *testing.T) {
 			applied := readApplied(t, a)
 			for i := range applied.Targets {
 				target := &applied.Targets[i]
-				if target.Path != ".codex/skills/acr__example__first__skill0/references/notes.md" {
+				if target.Path != ".claude/skills/acr__example__first__skill0/references/notes.md" {
 					continue
 				}
 				content := []byte("Local edit matching fabricated evidence\n")
@@ -208,7 +208,7 @@ func TestAppliedReceiptSameIdentityForgeryLimitation(t *testing.T) {
 	if _, err := serviceB.Run(context.Background(), a, nil, realize.ModeApply); err != nil {
 		t.Fatalf("same-identity forged evidence behavior changed: %v", err)
 	}
-	if got := string(readFile(t, filepath.Join(a, ".codex/skills/acr__example__first__skill0/references/notes.md"))); got != "B notes\n" {
+	if got := string(readFile(t, filepath.Join(a, ".claude/skills/acr__example__first__skill0/references/notes.md"))); got != "B notes\n" {
 		t.Fatalf("forged-evidence limitation no longer reproduces: %q", got)
 	}
 	assertAppliedEqualsCommitted(t, a)
@@ -220,7 +220,7 @@ func assertAppliedConflictUnchanged(t *testing.T, project string, service *Servi
 	exclude := string(readFile(t, filepath.Join(project, ".git/info/exclude")))
 	application := &Application{service: service, fallback: cli.UnavailableApplication{}}
 	stdout, stderr, exit := runCLI(t, application, "realize", "--project", project, "--json")
-	if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) || !strings.Contains(stderr, ".codex/skills/acr__example__first__skill0/references/notes.md") {
+	if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) || !strings.Contains(stderr, ".claude/skills/acr__example__first__skill0/references/notes.md") {
 		t.Fatalf("expected exact generated-path refusal: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 	}
 	if unusable && !strings.Contains(stderr, "unusable last-applied evidence") {
@@ -302,7 +302,7 @@ func TestAppliedReceiptConvergedEvidenceIsNotDrift(t *testing.T) {
 			before := hashProjectTree(t, a)
 			for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeDryRun} {
 				result, err := serviceA.Run(context.Background(), a, nil, mode)
-				if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 || len(result.Notices) != 0 {
+				if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 || len(withoutSkillLayout(result.Notices)) != 0 {
 					t.Fatalf("%s reported evidence-only drift: %v, %#v", mode, err, result)
 				}
 				assertNoAuxiliaryChanges(t, result.Plan)
@@ -314,7 +314,7 @@ func TestAppliedReceiptConvergedEvidenceIsNotDrift(t *testing.T) {
 			if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 {
 				t.Fatalf("evidence-only apply counted realization changes: %v, %#v", err, result)
 			}
-			if evidence == "invalid" && (len(result.Notices) != 1 || result.Notices[0].Code != "applied_evidence_unavailable") {
+			if notices := withoutSkillLayout(result.Notices); evidence == "invalid" && (len(notices) != 1 || notices[0].Code != "applied_evidence_unavailable") {
 				t.Fatalf("invalid receipt apply notice = %#v", result.Notices)
 			}
 			assertNoAuxiliaryChanges(t, result.Plan)
@@ -330,7 +330,7 @@ func TestAppliedReceiptConvergedEvidenceIsNotDrift(t *testing.T) {
 			auxiliaries := snapshotAuxiliaries(t, a)
 			for rerun := 0; rerun < 2; rerun++ {
 				result, err := serviceA.Run(context.Background(), a, nil, realize.ModeApply)
-				if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 || len(result.Notices) != 0 {
+				if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 || len(withoutSkillLayout(result.Notices)) != 0 {
 					t.Fatalf("converged rerun reported drift: %v, %#v", err, result)
 				}
 				assertAuxiliariesUnchanged(t, a, auxiliaries)
@@ -395,7 +395,7 @@ func TestAppliedIgnoreLayoutsConvergeWithoutRewriting(t *testing.T) {
 			auxiliaries := snapshotAuxiliaries(t, project)
 			for run, mode := range []realize.Mode{realize.ModeCheck, realize.ModeDryRun, realize.ModeApply, realize.ModeApply, realize.ModeApply} {
 				result, err := service.Run(context.Background(), project, nil, mode)
-				if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 || (mode == realize.ModeApply && len(result.Notices) != 0) {
+				if err != nil || result.Plan.HasChanges() || changeCount(result.Plan) != 0 || (mode == realize.ModeApply && len(withoutSkillLayout(result.Notices)) != 0) {
 					t.Fatalf("%s reported ignore-only drift: %v, %#v", mode, err, result)
 				}
 				assertNoAuxiliaryChanges(t, result.Plan)
@@ -496,7 +496,7 @@ func TestOversizedAppliedIgnoreRemainsARefusal(t *testing.T) {
 
 func TestAppliedReceiptCannotMixHashAndModeTuples(t *testing.T) {
 	a, b, _, serviceB, pull := appliedPullFixture(t, true)
-	path := ".codex/skills/acr__example__first__skill0/references/notes.md"
+	path := ".claude/skills/acr__example__first__skill0/references/notes.md"
 	// B bytes with A's mode are neither B(0600) nor A(0644).
 	state, err := dependency.LoadState(b)
 	if err != nil {
@@ -657,7 +657,7 @@ exec "$ACR_TEST_REAL_GIT" "$@"
 }
 
 func TestAppliedReceiptDoesNotExpandUninstallCoverage(t *testing.T) {
-	a, _, serviceA := sharedSkillFixture(t, []string{"codex", "cursor"}, true, firstSource)
+	a, _, serviceA := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
 	b, _, serviceB := sharedSkillFixture(t, []string{"codex"}, true, firstSource)
 	for project, service := range map[string]*Service{a: serviceA, b: serviceB} {
 		state, err := dependency.LoadState(project)
@@ -791,4 +791,27 @@ func TestAppliedReceiptIgnoresVersionAndExclusionClaims(t *testing.T) {
 		t.Fatalf("comparison version or exclusion claims changed ownership: %v, %#v", err, result.Plan)
 	}
 	assertAppliedEqualsCommitted(t, a)
+}
+
+// withoutSkillLayout drops the Cursor duplicate-skill notice that every
+// claude-code, codex and cursor realization reports.
+func withoutSkillLayout(notices []adapter.Notice) []adapter.Notice {
+	var kept []adapter.Notice
+	for _, notice := range notices {
+		if notice.Code != adapter.CodeSkillLayout {
+			kept = append(kept, notice)
+		}
+	}
+	return kept
+}
+
+// withoutSkillLayoutText drops that notice's line from CLI stderr.
+func withoutSkillLayoutText(stderr string) string {
+	var kept []string
+	for _, line := range strings.SplitAfter(stderr, "\n") {
+		if !strings.HasPrefix(line, adapter.CodeSkillLayout+": ") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
 }

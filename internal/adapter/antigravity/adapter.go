@@ -1,5 +1,5 @@
-// Package antigravity delivers native command hooks. The selected Markdown
-// adapter and the coordinator own the shared rule and skill surfaces.
+// Package antigravity delivers native command hooks and skills. The selected
+// Markdown adapter owns the shared rule surface.
 package antigravity
 
 import (
@@ -24,6 +24,8 @@ const (
 	id          = "antigravity"
 	configPath  = ".agent/hooks.json"
 	runtimePath = ".agent/hooks/" + adapter.HookTranslatorBasename
+	// SkillsRoot is Antigravity's own skill tree, which no other agent loads.
+	SkillsRoot = ".agent/skills"
 )
 
 var events = map[manifest.HookEvent]string{
@@ -34,10 +36,22 @@ var events = map[manifest.HookEvent]string{
 var workspaceDirs = []string{".agents", ".agent", "_agents", "_agent"}
 
 // Adapter takes its delegated capabilities from the current realization.
-type Adapter struct{ Rules, Skills, Scripts bool }
+type Adapter struct {
+	Rules, Scripts bool
+	// Skills names another realized tree Antigravity loads package skills
+	// from, so it writes no .agent/skills copy. Empty writes .agent/skills.
+	Skills string
+}
+
+func (a Adapter) skillFiles(packages []adapter.Package) ([]adapter.SkillFile, error) {
+	if a.Skills != "" && a.Skills != SkillsRoot {
+		return nil, nil
+	}
+	return adapter.ProjectSkillFiles(packages, SkillsRoot)
+}
 
 func (Adapter) Descriptor() adapter.Descriptor {
-	return adapter.Descriptor{ID: id, Version: "1.0.0", Boundary: adapter.CurrentBoundaryVersion}
+	return adapter.Descriptor{ID: id, Version: "1.1.0", Boundary: adapter.CurrentBoundaryVersion}
 }
 
 func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter.Detection, error) {
@@ -128,10 +142,7 @@ func (a Adapter) SupportedArtifacts() []adapter.ArtifactKind {
 	if a.Scripts {
 		kinds = append(kinds, adapter.ArtifactScript)
 	}
-	if a.Skills {
-		kinds = append(kinds, adapter.ArtifactSkill)
-	}
-	return kinds
+	return append(kinds, adapter.ArtifactSkill)
 }
 
 func (Adapter) SupportedEvents() []manifest.HookEvent { return slices.Sorted(maps.Keys(events)) }
@@ -208,6 +219,13 @@ func (a Adapter) Plan(_ context.Context, req adapter.PlanRequest) (adapter.Nativ
 			}
 		}
 	}
+	skills, err := a.skillFiles(req.Packages)
+	if err != nil {
+		return plan, err
+	}
+	for _, file := range skills {
+		plan.Items = append(plan.Items, adapter.PlanItem{Owner: file.Owner, Target: file.Target, Mode: file.Mode, Kind: adapter.OutputGeneratedFile})
+	}
 	for _, h := range hs {
 		plan.Items = append(plan.Items, adapter.PlanItem{Owner: h.owner, Target: h.target, Mode: 0o755, Kind: adapter.OutputGeneratedFile}, adapter.PlanItem{Owner: h.owner, Target: configPath, Mode: 0o644, Kind: adapter.OutputConfigMerge})
 	}
@@ -217,12 +235,19 @@ func (a Adapter) Plan(_ context.Context, req adapter.PlanRequest) (adapter.Nativ
 	return plan, nil
 }
 
-func (Adapter) Render(_ context.Context, req adapter.RenderRequest) ([]adapter.Output, error) {
-	hs, err := hooks(req.Packages)
-	if err != nil || len(hs) == 0 {
+func (a Adapter) Render(_ context.Context, req adapter.RenderRequest) ([]adapter.Output, error) {
+	skills, err := a.skillFiles(req.Packages)
+	if err != nil {
 		return nil, err
 	}
 	var outputs []adapter.Output
+	for _, file := range skills {
+		outputs = append(outputs, adapter.GeneratedOutput(file.Target, file.Mode, file.Owner, file.Content))
+	}
+	hs, err := hooks(req.Packages)
+	if err != nil || len(hs) == 0 {
+		return outputs, err
+	}
 	config := &adapter.ConfigMerge{Format: adapter.ConfigJSON}
 	generated := func(target string, owner adapter.OwnerRef, content []byte) adapter.Output {
 		return adapter.Output{Target: target, Kind: adapter.OutputGeneratedFile, Mode: 0o755, File: &adapter.GeneratedFile{Owner: owner, Content: content}}
@@ -243,7 +268,7 @@ func (Adapter) Render(_ context.Context, req adapter.RenderRequest) ([]adapter.O
 }
 
 func (Adapter) Validate(_ context.Context, req adapter.ValidateRequest) error {
-	if err := adapter.ValidateFileProjection(req, ""); err != nil {
+	if err := adapter.ValidateFileProjection(req, SkillsRoot); err != nil {
 		return err
 	}
 	hs, err := hooks(req.Packages)

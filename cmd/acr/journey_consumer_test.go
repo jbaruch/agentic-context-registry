@@ -338,14 +338,18 @@ func journeyRealizeSuccess(t *testing.T) int {
 	project := journeyConsumer(t, github, alpha, "claude-code", "codex", "cursor")
 
 	written := 0
+	// Cursor loads the Claude Code and Codex skill copies, so it has none.
 	for _, agent := range []string{".claude", ".codex", ".cursor"} {
-		skill := nativeSkillDirectory(agent, alpha.fullName, "advocate")
-		assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
-		assertProjectFile(t, project, skill+"/references/guide.md", alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
-		assertProjectFile(t, project, skill+"/scripts/check.sh", alpha.body(t, "skills/advocate/scripts/check.sh"), 0o755)
+		if agent != ".cursor" {
+			skill := nativeSkillDirectory(agent, alpha.fullName, "advocate")
+			assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
+			assertProjectFile(t, project, skill+"/references/guide.md", alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
+			assertProjectFile(t, project, skill+"/scripts/check.sh", alpha.body(t, "skills/advocate/scripts/check.sh"), 0o755)
+			written += 3
+		}
 		assertProjectFile(t, project, nativeHookExecutable(agent, alpha.fullName, "session-start", "session-start.sh"),
 			alpha.body(t, "hooks/session-start.sh"), 0o755)
-		written += 4
+		written++
 	}
 	// Rules reach each adapter in its own native shape.
 	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
@@ -355,11 +359,11 @@ func journeyRealizeSuccess(t *testing.T) int {
 		}
 		written++
 	}
-	cursorRule := readProjectFile(t, project, ".cursor/rules/"+nativeArtifactName(alpha.fullName, "scoped")+".mdc")
-	if !strings.Contains(cursorRule, "docs/**") || !strings.Contains(cursorRule, "alwaysApply: false") {
-		t.Fatalf("cursor path rule lost its activation: %s", cursorRule)
+	// Cursor loads the rules from root AGENTS.md, where the path rule names
+	// its glob.
+	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Apply only when a working path matches: docs/**") {
+		t.Fatalf("AGENTS.md path rule lost its glob: %s", body)
 	}
-	written++
 	// Hook registration reaches every adapter's own configuration file.
 	for _, configuration := range []string{".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json"} {
 		body := readProjectFile(t, project, configuration)

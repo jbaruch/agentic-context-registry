@@ -14,15 +14,31 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+// artifacts lists the package rules and skills Cursor writes natively, in
+// ID order.
+func (candidate Adapter) artifacts(pkg adapter.Package) ([]manifest.RuleArtifact, []manifest.SkillArtifact) {
+	var rules []manifest.RuleArtifact
+	if !candidate.RootRules {
+		rules = sortedRules(pkg.Manifest.Artifacts.Rules)
+	}
+	var skills []manifest.SkillArtifact
+	if candidate.SkillsRoot() == SkillsRoot {
+		skills = append(skills, pkg.Manifest.Artifacts.Skills...)
+		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
+	}
+	return rules, skills
+}
+
 func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
 	for _, pkg := range adapter.SortedPackages(request.Packages) {
-		references, err := adapter.PackageSkillReferences(pkg, ".cursor/skills")
+		references, err := adapter.PackageSkillReferences(pkg, candidate.SkillsRoot())
 		if err != nil {
 			return nil, err
 		}
-		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
+		rules, skills := candidate.artifacts(pkg)
+		for _, rule := range rules {
 			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
 				return nil, err
@@ -42,8 +58,6 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			owner := adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule}
 			outputs = append(outputs, adapter.GeneratedOutput(path.Join(".cursor/rules", name), 0o644, owner, content))
 		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
 		for _, skill := range skills {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
 			if err != nil {

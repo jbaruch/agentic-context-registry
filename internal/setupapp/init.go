@@ -291,53 +291,24 @@ type explanation struct {
 // themselves are adapter.Selection's; nothing here decides a conflict.
 func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) explanation {
 	switch conflict.Kind {
-	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
-		if contents != nil {
-			return explanation{reason: "Antigravity needs package rules in a root AGENTS.md from Codex or Claude Code", label: "needs a root AGENTS.md for package rules"}
+	case adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
+		return explanation{
+			reason: "antigravity loads package rules only from a root AGENTS.md that codex or claude-code realizes",
+			label:  "needs a root AGENTS.md from codex or claude-code",
+			fix:    " once codex or claude-code realizes package rules into root AGENTS.md",
 		}
-		found := explanation{
-			reason: "antigravity loads package skills only with 'sharedSkills: true' in " + dependency.ProjectFilename +
-				" and package rules only from a root AGENTS.md that codex or claude-code realizes, without cursor",
-			label: "needs sharedSkills and a root AGENTS.md from codex or claude-code",
-			fix:   " once codex or claude-code realizes package rules into root AGENTS.md",
-		}
-		if conflict.Kind == adapter.ConflictAntigravitySkills {
-			found.fix = " (ACR enables shared skills when a plugin needs them)"
-		}
-		return found
 	case adapter.ConflictAntigravityRuleContent:
 		return explanation{
 			reason: "root AGENTS.md already exceeds Antigravity's 24,000-byte rule limit or contains an inline include whose expanded size cannot be verified",
 			label:  "root AGENTS.md exceeds or cannot verify Antigravity's rule limit",
 		}
-	case adapter.ConflictPackageScripts:
-		return explanation{reason: conflict.Agents[0] + " cannot load standalone package scripts in this selection", label: "cannot load standalone package scripts in this selection"}
-	case adapter.ConflictCursorRules:
-		return explanation{
-			reason: "cursor would load package rules twice beside antigravity, from AGENTS.md and .cursor/rules, and realization refuses that once a package ships a rule",
-			label:  "would load package rules twice beside antigravity",
-		}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
-	case adapter.ConflictCopilotSkillTrees:
-		return explanation{reason: "copilot would discover both .claude/skills and .agents/skills", label: "copilot sees two package skill trees"}
-	case adapter.ConflictGrokRuleHost:
+	default: // adapter.ConflictGrokRuleHost
 		return explanation{
 			reason: "grok loads root AGENTS.md, CLAUDE.md and .claude/CLAUDE.md but not AGENTS.override.md or a file they import, this project's instruction files put package rules where grok would miss them or see them twice, and realization refuses that once a package ships a rule",
 			label:  "does not load this project's package rule file exactly once",
 		}
-	case adapter.ConflictGrokSkillTrees:
-		found := explanation{
-			reason: "Grok would load the same package skill from multiple directories",
-			label:  "would load duplicate package skills in Grok",
-		}
-		if contents == nil {
-			found.reason += " if a package ships skills"
-			found.label += " if a package ships skills"
-		}
-		return found
-	default:
-		return explanation{reason: "realization refuses this agent selection", label: "incompatible agent selection"}
 	}
 }
 
@@ -351,10 +322,7 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 // in that layout. Otherwise the notice gives the remaining refusal instead of
 // a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout) cli.Notice {
-	found := explain(held.Conflict, layout.Contents)
-	if held.Conflict.Kind == adapter.ConflictAntigravitySkills {
-		layout.SharedSkills = true
-	}
+	found := explain(held.Conflict)
 	wanted, dropped := setup.Compatible([]string{held.Agent}, selected, layout)
 	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {

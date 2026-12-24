@@ -97,7 +97,7 @@ func TestCleanProducerPythonDocstringDirectory(t *testing.T) {
 
 			cli.run(0, "install", "file:"+root, "--agent", "codex", "--agent", "claude-code", "--agent", "cursor", "--freshness", "none", "--non-interactive")
 			cli.run(0, "realize")
-			for _, agent := range []string{".codex", ".claude", ".cursor"} {
+			for _, agent := range []string{".codex", ".claude"} { // Cursor loads these copies.
 				mount := nativeSkillDirectory(agent, target, "alpha") + "/"
 				assertProjectFile(t, cli, mount+"SKILL.md", "---\nname: alpha\ndescription: Synthetic directory fixture.\n---\n# Example\n", 0o644)
 				realized := nativeSkillDirectory(agent, target, "alphabet") + nativeFile

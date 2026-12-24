@@ -101,14 +101,7 @@ type Layout struct {
 // selection. An empty answer is the only one that lets setup write agents or
 // print a command that selects them.
 func (layout Layout) Conflicts(agents []string) []adapter.SelectionConflict {
-	selection := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true, Skills: true}
-	if layout.Contents != nil {
-		selection.Rules, selection.Skills, selection.Scripts = layout.Contents.Rules, layout.Contents.Skills, layout.Contents.Scripts
-		if selection.Skills && slices.Contains(agents, "antigravity") {
-			selection.SharedSkills = true
-		}
-	}
-	conflicts := selection.Conflicts()
+	conflicts := adapter.Selection{Agents: agents, SharedSkills: layout.SharedSkills, Rules: true}.Conflicts()
 	if layout.RuleHosts != nil {
 		conflicts = append(conflicts, layout.RuleHosts(agents)...)
 	}

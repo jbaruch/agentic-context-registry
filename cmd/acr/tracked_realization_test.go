@@ -40,7 +40,8 @@ func journeyTrackedVerify(t *testing.T) int {
 	}
 	before := project.snapshot()
 	exclusions := readProjectText(t, project.root, gitExcludePath)
-	if !strings.Contains(exclusions, ".cursor/rules/") {
+	// Cursor loads the AGENTS.md rules and Codex skills; its hooks stay its own.
+	if !strings.Contains(exclusions, ".cursor/hooks/") {
 		t.Fatalf("default realization wrote no ordinary exclusion: %s", exclusions)
 	}
 	index := readProjectText(t, project.root, ".git/index")
@@ -78,7 +79,7 @@ func journeyTrackedVerify(t *testing.T) int {
 	if !shared || !executable {
 		t.Fatal("fixture did not realize a shared host and a generated executable")
 	}
-	ignore := ".cursor/rules/" + nativeArtifactName(pkg.fullName, "scoped") + ".mdc"
+	ignore := nativeHookExecutable(".cursor", pkg.fullName, "session-start", "session-start.sh")
 	if got := runDocsGit(t, project.root, "check-ignore", "--no-index", "--", ignore); strings.TrimSpace(got) != ignore {
 		t.Fatalf("fixture's pre-existing ignore did not match %s: %q", ignore, got)
 	}

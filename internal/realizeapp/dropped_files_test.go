@@ -761,7 +761,6 @@ func TestTrackedUninstallReleasesWholeFiles(t *testing.T) {
 			}
 			tracked := []string{
 				".claude/skills/" + scenario.skill + "/references/notes.md",
-				".codex/skills/" + scenario.skill + "/references/notes.md",
 				".agents/skills/" + scenario.skill + "/references/notes.md",
 			}
 			args := append([]string{"-C", project, "add", "-f"}, tracked...)
@@ -820,7 +819,8 @@ func TestTrackedUninstallReleasesWholeFiles(t *testing.T) {
 func TestDroppedIndexedFileAlreadyMissing(t *testing.T) {
 	for _, prefix := range []string{".codex", ".agents"} {
 		t.Run(prefix, func(t *testing.T) {
-			project, loader, service := sharedSkillFixture(t, []string{"codex"}, true, firstSource)
+			// Codex writes .codex/skills only without the shared tree.
+			project, loader, service := sharedSkillFixture(t, []string{"codex"}, prefix == ".agents", firstSource)
 			initRepository(t, project)
 			if _, err := service.Run(context.Background(), project, nil, realize.ModeApply); err != nil {
 				t.Fatal(err)

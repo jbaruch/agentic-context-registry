@@ -24,7 +24,7 @@ import (
 
 func TestAntigravityDetection(t *testing.T) {
 	a := antigravity.Adapter{}
-	if got := a.Descriptor(); got.ID != "antigravity" || got.Version != "1.0.0" || got.Boundary != 1 {
+	if got := a.Descriptor(); got.ID != "antigravity" || got.Version != "1.1.0" || got.Boundary != 1 {
 		t.Fatal(got)
 	}
 	for _, file := range []string{"GEMINI.md", ".agents/hooks.json", ".agent/hooks.json", "_agents/rules/example.md", "_agent/skills/example/SKILL.md", "AGENTS.md", ".agents/skills/example/SKILL.md"} {
@@ -465,5 +465,47 @@ for invalid in [
 `
 	if out, err := exec.Command("python3", "-I", "-c", script, runtime).CombinedOutput(); err != nil {
 		t.Fatalf("native schema: %s %v", out, err)
+	}
+}
+
+func TestAntigravityWritesItsOwnSkillTree(t *testing.T) {
+	pkg := adapter.Package{Source: "github:sample/native", Root: fstest.MapFS{
+		"skills/guide/SKILL.md":         &fstest.MapFile{Data: []byte("---\nname: guide\ndescription: Guide\n---\nSee skills/guide/run.sh\n")},
+		"skills/guide/run.sh":           &fstest.MapFile{Data: []byte("#!/bin/sh\n"), Mode: 0o755},
+		"skills/guide/references/a.txt": &fstest.MapFile{Data: []byte("a\n")},
+	}}
+	pkg.Manifest.Artifacts.Skills = []manifest.SkillArtifact{{ID: "guide", Path: "skills/guide"}}
+	for _, tc := range []struct {
+		name   string
+		native antigravity.Adapter
+		want   map[string]os.FileMode
+	}{
+		{"own tree", antigravity.Adapter{}, map[string]os.FileMode{
+			".agent/skills/acr__sample__native__guide/SKILL.md":         0o644,
+			".agent/skills/acr__sample__native__guide/references/a.txt": 0o644,
+			".agent/skills/acr__sample__native__guide/run.sh":           0o755,
+		}},
+		{"shared surface", antigravity.Adapter{Skills: ".agents/skills"}, map[string]os.FileMode{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coord, err := adapter.NewCoordinator(preserve.NewCompiler(), tc.native)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intents, err := coord.Realize(context.Background(), adapter.NewFSSnapshot(fstest.MapFS{}), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]os.FileMode{}
+			for _, intent := range intents {
+				got[intent.Path] = os.FileMode(intent.Mode)
+				if strings.HasSuffix(intent.Path, "SKILL.md") && !strings.Contains(string(intent.Content), "See .agent/skills/acr__sample__native__guide/run.sh") {
+					t.Fatalf("skill reference not rebased: %s", intent.Content)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("targets = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -186,7 +186,7 @@ func TestCleanProducerCLIPublishRoundtrip(t *testing.T) {
 	consumer.runSubprocess(0, "install", "github:"+target, "--non-interactive")
 	consumer.runSubprocess(0, "realize")
 	consumer.runSubprocess(0, "check")
-	for _, agent := range []string{".claude", ".codex", ".cursor"} {
+	for _, agent := range []string{".claude", ".codex"} { // Cursor loads these copies.
 		router := nativeSkillDirectory(agent, target, "router")
 		answer := nativeSkillDirectory(agent, target, "answer")
 		body := readProjectFile(t, consumer, router+"/SKILL.md")

@@ -84,13 +84,13 @@ func TestCopilotRefusesRuleHosts(t *testing.T) {
 	}
 }
 
-func TestCopilotRefusesTwoSkillTrees(t *testing.T) {
+func TestCopilotReportsTwoSkillTrees(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, true)
 	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitConflict || !strings.Contains(stderr, "unsupported_adapter_capability") || !strings.Contains(stderr, ".claude/skills and .agents/skills") {
+	if code != cli.ExitSuccess || !strings.Contains(stdout, `"code":"skill_layout"`) || !strings.Contains(stdout, "Copilot loads each package skill from .agents/skills and .claude/skills") || !strings.Contains(stdout, "No Copilot setting leaves exactly one copy") {
 		t.Fatalf("realize exit %d: %s %s", code, stdout, stderr)
 	}
-	assertCopilotAbsent(t, root, ".claude/skills", ".agents/skills")
+	assertCopilotAbsent(t, root, ".github/skills")
 }
 
 func TestCopilotReusesClaudePackageHooks(t *testing.T) {
@@ -138,9 +138,10 @@ func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
 		name          string
 		rules, skills bool
 		absent        string
+		detail        string
 	}{
-		{"rules only", true, false, "CLAUDE.md"},
-		{"skills only", false, true, ".claude/skills"},
+		{"rules only", true, false, "CLAUDE.md", "claude-code would add a second copy"},
+		{"skills only", false, true, ".claude/skills", "keeps the copilot skills already realized in .github/skills and would add the .claude/skills copy"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := copilotRetainedFixture(t, test.rules, test.skills)
@@ -148,7 +149,7 @@ func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
 				t.Fatal(stderr)
 			}
 			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code")
-			if code != cli.ExitUsage || !strings.Contains(stderr, "claude-code would add a second copy") {
+			if code != cli.ExitUsage || !strings.Contains(stderr, test.detail) {
 				t.Fatalf("realize exit %d: %s", code, stderr)
 			}
 			assertCopilotAbsent(t, root, test.absent)

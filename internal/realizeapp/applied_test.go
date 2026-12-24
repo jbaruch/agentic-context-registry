@@ -107,7 +107,7 @@ func TestAppliedReceiptRefusesEditsAndUnusableEvidenceAfterPull(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, _, _, serviceB, pull := appliedPullFixture(t, true)
 			receipt := filepath.Join(a, appliedPath)
-			target := filepath.Join(a, ".codex/skills/acr__example__first__skill0/references/notes.md")
+			target := filepath.Join(a, ".claude/skills/acr__example__first__skill0/references/notes.md")
 			switch name {
 			case "edited":
 				writeFixture(t, target, []byte("user edit\n"), 0o644)
@@ -140,7 +140,7 @@ func TestAppliedReceiptRefusesEditsAndUnusableEvidenceAfterPull(t *testing.T) {
 			if exit != cli.ExitConflict || stdout != "" || !strings.Contains(stderr, `"code":"realization_conflict"`) {
 				t.Fatalf("refusal exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
 			}
-			if !strings.Contains(stderr, ".codex/skills/acr__example__first__skill0/references/notes.md") {
+			if !strings.Contains(stderr, ".claude/skills/acr__example__first__skill0/references/notes.md") {
 				t.Fatalf("refusal omitted edited path: %s", stderr)
 			}
 			if name != "edited" && name != "mode-only" && (!strings.Contains(stderr, "last-applied evidence") || !strings.Contains(stderr, "delete only")) {

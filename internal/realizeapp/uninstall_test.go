@@ -913,7 +913,9 @@ func TestUninstallCoversEveryLedgerAgentNotOnlyDeclaredAgents(t *testing.T) {
 func TestUninstallOnlyTouchesLedgerAndStatePaths(t *testing.T) {
 	t.Parallel()
 
-	projectRoot, _, application := uninstallFixture(t, []string{"codex", "cursor"}, firstSource, secondSource)
+	// Cursor alone writes its rules as excluded .mdc files, which plans the
+	// exclude update.
+	projectRoot, _, application := uninstallFixture(t, []string{"cursor"}, firstSource, secondSource)
 	initRepository(t, projectRoot)
 	realizeProject(t, application, projectRoot)
 	unmanaged := map[string]string{

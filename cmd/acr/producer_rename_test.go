@@ -154,7 +154,7 @@ func TestRenamedProducerPublishRoundtrip(t *testing.T) {
 			consumer.run(0, "realize")
 			consumer.run(0, "check")
 
-			for _, agent := range []string{".claude", ".codex", ".cursor"} {
+			for _, agent := range []string{".claude", ".codex"} { // Cursor loads these copies.
 				body := readProjectFile(t, consumer, nativeSkillDirectory(agent, published, "review")+"/SKILL.md")
 				commands := referenceCommands(t, body)
 				want := 1
@@ -173,7 +173,8 @@ func TestRenamedProducerPublishRoundtrip(t *testing.T) {
 				}
 
 			}
-			for _, host := range []string{"CLAUDE.md", "AGENTS.md", ".cursor/rules/" + nativeArtifactName(published, "always") + ".mdc"} {
+			// Cursor loads the AGENTS.md rules and writes no .mdc.
+			for _, host := range []string{"CLAUDE.md", "AGENTS.md"} {
 				commands := referenceCommands(t, readProjectFile(t, consumer, host))
 				if len(commands) != 1 {
 					t.Fatalf("%s carries %d rule commands (%v), want one", host, len(commands), commands)

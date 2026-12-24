@@ -89,11 +89,14 @@ func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
 	}
 
 	// Phase 5 — everything the manual observations look for exists, per adapter.
+	// Cursor loads the Claude Code and Codex skill copies, so it has none.
 	for _, agent := range []string{".claude", ".codex", ".cursor"} {
-		skill := nativeSkillDirectory(agent, canaryPackageName, canaryRealizedSkillID)
-		body := readProjectFile(t, project, skill+"/SKILL.md")
-		if !strings.Contains(body, canarySkillSentinel) {
-			t.Errorf("%s skill does not carry %s: %s", agent, canarySkillSentinel, body)
+		if agent != ".cursor" {
+			skill := nativeSkillDirectory(agent, canaryPackageName, canaryRealizedSkillID)
+			body := readProjectFile(t, project, skill+"/SKILL.md")
+			if !strings.Contains(body, canarySkillSentinel) {
+				t.Errorf("%s skill does not carry %s: %s", agent, canarySkillSentinel, body)
+			}
 		}
 		hook := nativeHookExecutable(agent, canaryPackageName, "session-start", "session-start.sh")
 		script := readProjectFile(t, project, hook)
@@ -116,25 +119,21 @@ func TestCanaryFixturePreparesEveryAdapter(t *testing.T) {
 		t.Errorf("realization dropped the operator's own AGENTS.md content: %s", body)
 	}
 
-	// The scoped rule keeps its activation, which is the only observation that
-	// distinguishes a scoped rule from an always-on one.
-	cursorRule := readProjectFile(t, project, ".cursor/rules/"+nativeArtifactName(canaryPackageName, "scoped")+".mdc")
-	if !strings.Contains(cursorRule, canaryScopedGlob) || !strings.Contains(cursorRule, "alwaysApply: false") {
-		t.Errorf("cursor scoped rule lost its activation: %s", cursorRule)
-	}
-	if !strings.Contains(cursorRule, canaryScopedSentinel) {
-		t.Errorf("cursor scoped rule does not carry %s: %s", canaryScopedSentinel, cursorRule)
-	}
-	// Cursor is the only adapter that realizes path scoping, and the scoped
-	// observation is written for Cursor alone because of it. Claude Code and
-	// Codex render both rules into the shared always-on host, so the scoped
-	// sentinel is expected in every one of their sessions and an out-of-glob
-	// absence would be testing a feature they do not implement. If that ever
-	// changes, the observation table changes with it.
+	// Cursor loads the package rules from root AGENTS.md, so the scoped rule
+	// reaches every adapter as always-on text naming its glob, and Cursor gets
+	// no .mdc copy. The scoped sentinel is therefore expected in every session
+	// and an out-of-glob absence would test a feature no adapter implements
+	// here. If that ever changes, the observation table changes with it.
 	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
 		if body := readProjectFile(t, project, host); !strings.Contains(body, canaryScopedSentinel) {
 			t.Errorf("%s does not carry the scoped rule as always-on text: %s", host, body)
 		}
+	}
+	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Apply only when a working path matches: "+canaryScopedGlob) {
+		t.Errorf("AGENTS.md does not name the scoped rule's glob: %s", body)
+	}
+	if _, err := os.Stat(project.path(".cursor/rules/" + nativeArtifactName(canaryPackageName, "scoped") + ".mdc")); !os.IsNotExist(err) {
+		t.Errorf("cursor kept a second copy of the scoped rule: %v", err)
 	}
 
 	// Both probe files survive realization untouched: an observation that

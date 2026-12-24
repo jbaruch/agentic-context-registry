@@ -626,11 +626,12 @@ var selectionCycle = []struct {
 	natives []adapter.Adapter
 	hosts   []string
 }{
-	{name: "all three", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md", cursorRuleHost}},
+	// Beside a root AGENTS.md host, Cursor loads it and writes no .mdc.
+	{name: "all three", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "claude only", natives: []adapter.Adapter{claudecode.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "codex only", natives: []adapter.Adapter{codex.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{cursorRuleHost}},
-	{name: "all three again", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md", cursorRuleHost}},
+	{name: "all three again", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md"}},
 }
 
 const cursorRuleHost = ".cursor/rules/acr__example__coexist__measurement.mdc"

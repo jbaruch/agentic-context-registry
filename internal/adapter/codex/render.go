@@ -12,7 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
+func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
 	var outputs []adapter.Output
 	var entries []adapter.ConfigEntry
 	var windowsHooks bool
@@ -21,7 +21,10 @@ func (Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapt
 		if err != nil {
 			return nil, err
 		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
+		var skills []manifest.SkillArtifact
+		if candidate.SkillsRoot() == SkillsRoot {
+			skills = append(skills, pkg.Manifest.Artifacts.Skills...)
+		}
 		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
 		for _, skill := range skills {
 			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
