@@ -29,7 +29,7 @@ starting with a letter.
 | Field | Contract |
 | --- | --- |
 | `schema_version` | Integer `1`, equal to the document version. |
-| `source` | Canonical `github:owner/repo` or `github:owner/repo#slug`. |
+| `source` | Canonical `github:owner/repo` or `github:owner/repo#slug`, with a repository name of at most 100 characters. |
 | `repository_id` | GitHub repository ID as a decimal string of 1 to 19 digits with no leading zero. Detects moves and name reuse. |
 | `version` | SemVer 2.0 from the verified `agent-plugin.yaml`. |
 | `tag` | Release tag naming `version`, with at most one leading `v`. |
