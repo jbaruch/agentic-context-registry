@@ -30,6 +30,12 @@ func NewResolver(github GitHub) *Resolver {
 	return newResolver(github, os.Stderr)
 }
 
+// NewResolverWithWarnings constructs a resolver whose package warnings go to
+// warningWriter instead of standard error.
+func NewResolverWithWarnings(github GitHub, warningWriter io.Writer) *Resolver {
+	return newResolver(github, warningWriter)
+}
+
 func newResolver(github GitHub, warningWriter io.Writer) *Resolver {
 	skillsSH, _ := github.(skillsSHProvider)
 	return &Resolver{github: github, skillsSH: skillsSH, warningWriter: warningWriter, vendorPreview: make(map[string]MaterializedPackage)}
@@ -202,7 +208,8 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 			return LockedDependency{}, err
 		}
 		locked := LockedDependency{Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionCommit, Commit: commit}
-		return resolver.finishResolution(ctx, repository, plugin, locked)
+		locked, _, _, err = resolver.finishResolution(ctx, repository, plugin, locked)
+		return locked, err
 	}
 	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
 		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
@@ -211,35 +218,57 @@ func (resolver *Resolver) ResolveAt(ctx context.Context, declaration Declaration
 	if err != nil {
 		return LockedDependency{}, &ResolutionError{Source: declaration.Source, LatestLookup: declaration.Requested == "latest", Err: err}
 	}
+	verified, err := resolver.VerifyReleaseAt(ctx, declaration, release, commit)
+	return verified.Lock, err
+}
+
+// VerifiedRelease is a verified release lock with the manifest that verified it.
+type VerifiedRelease struct {
+	Lock             LockedDependency
+	Manifest         manifest.Manifest
+	ManifestFilename string
+}
+
+// VerifyReleaseAt verifies a stable release of one GitHub declaration at the
+// commit the caller already resolved from its tag. It resolves no ref itself,
+// so the caller decides how the tag is peeled.
+func (resolver *Resolver) VerifyReleaseAt(ctx context.Context, declaration Declaration, release Release, commit string) (VerifiedRelease, error) {
+	repository, plugin, err := parseGitHubSource(declaration.Source)
+	if err != nil {
+		return VerifiedRelease{}, err
+	}
+	if release.ID <= 0 || release.Tag == "" || release.Draft || release.Prerelease {
+		return VerifiedRelease{}, diagnostic.WithAdvice(fmt.Errorf("release candidate for %s is not stable", declaration.Source), "publish a stable GitHub Release and retry")
+	}
 	locked := LockedDependency{
 		Source: declaration.Source, Requested: declaration.Requested, Kind: ResolutionRelease,
 		ReleaseID: release.ID, Tag: release.Tag, Commit: commit,
 	}
-	locked, err = resolver.finishResolution(ctx, repository, plugin, locked)
+	locked, verified, value, err := resolver.finishResolution(ctx, repository, plugin, locked)
 	if err != nil {
-		return LockedDependency{}, err
+		return VerifiedRelease{}, err
 	}
 	if err := resolver.verifyReleaseMetadata(ctx, repository, plugin, release, locked); err != nil {
-		return LockedDependency{}, err
+		return VerifiedRelease{}, err
 	}
-	return locked, nil
+	return VerifiedRelease{Lock: locked, Manifest: value, ManifestFilename: verified.ManifestFilename}, nil
 }
 
-func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, plugin string, locked LockedDependency) (LockedDependency, error) {
+func (resolver *Resolver) finishResolution(ctx context.Context, repository Repository, plugin string, locked LockedDependency) (LockedDependency, verifiedPackage, manifest.Manifest, error) {
 	archive, err := resolver.github.DownloadArchive(ctx, repository, locked.Commit)
 	if err != nil {
-		return LockedDependency{}, err
+		return LockedDependency{}, verifiedPackage{}, manifest.Manifest{}, err
 	}
-	verified, err := verifyPackageArchive(ctx, archive, repository, plugin, locked, resolver.warningWriter)
+	verified, value, err := verifyPackageManifest(ctx, archive, repository, plugin, locked, resolver.warningWriter)
 	if err != nil {
-		return LockedDependency{}, err
+		return LockedDependency{}, verifiedPackage{}, manifest.Manifest{}, err
 	}
 	if locked.Kind == ResolutionRelease && !TagMatchesVersion(locked.Tag, verified.Version) {
-		return LockedDependency{}, diagnostic.WithAdvice(fmt.Errorf("release tag %s does not match package version %s", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version)), fmt.Sprintf("publish matching %s metadata and retry", verified.ManifestFilename))
+		return LockedDependency{}, verifiedPackage{}, manifest.Manifest{}, diagnostic.WithAdvice(fmt.Errorf("release tag %s does not match package version %s", cli.DiagnosticToken(locked.Tag), cli.DiagnosticToken(verified.Version)), fmt.Sprintf("publish matching %s metadata and retry", verified.ManifestFilename))
 	}
 	locked.PackageVersion = verified.Version
 	locked.ContentHash = verified.ContentHash
-	return locked, nil
+	return locked, verified, value, nil
 }
 
 func (resolver *Resolver) verifyReleaseMetadata(ctx context.Context, repository Repository, plugin string, release Release, locked LockedDependency) error {
