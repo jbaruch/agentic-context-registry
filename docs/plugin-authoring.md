@@ -331,9 +331,10 @@ How the crawler finds a plugin:
   `plugins/<slug>/agent-plugin.yaml` (`github:owner/repo#slug`) counts.
 - GitHub code search for public consumer `agents.yaml` files. Each `github:`
   dependency source in such a file is a lead, whatever its pin.
-- Each pass reads the first result page of both searches and one more page that
-  rotates daily, and checks at most 10 new sources. Being found can take several
-  passes.
+- Each pass reads at most the first result page of each search and one more
+  page that rotates daily, producer results first. It stops reading once it has
+  10 new sources, runs out of search calls, or could not verify another source
+  within its GitHub API budget. Being found can take several passes.
 
 A source is listed only when all of these hold:
 
