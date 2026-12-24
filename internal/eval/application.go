@@ -12,13 +12,10 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
-// Execute handles the offline command. Execution stays disabled across builds.
+// Execute handles the offline preview command.
 func Execute(input cli.Invocation) (cli.Result, error) {
 	if input.EvalRunner != "" && !slices.Contains(setup.SupportedAgents(), input.EvalRunner) {
 		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unknown eval runner %q\nchoose one of %v", input.EvalRunner, setup.SupportedAgents())
-	}
-	if input.EvalRun {
-		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "not_implemented", Actionable: true}.WithMessage("eval execution is unavailable\nomit --run to preview the suite")
 	}
 	dir := input.ValidationPath
 	if !filepath.IsAbs(dir) {

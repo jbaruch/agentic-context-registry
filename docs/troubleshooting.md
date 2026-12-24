@@ -149,8 +149,6 @@ If `acr realize` or `acr uninstall` refuses with `invalid_include` or `unresolve
 | A skill path is invalid, inaccessible, or too large | 1 | `skill_read_failed` | Supply an accessible UTF-8 `SKILL.md` of at most 256 KiB or its containing directory | [Skill quality](cli.md#skill-quality) |
 | The lint inspection root is unavailable | 1 | `skill_root_failed` | Point `--root` at an accessible package directory | [Skill quality](cli.md#skill-quality) |
 | Suite location, skill selection or scenario files are invalid | 1 | `invalid_evals` | Correct the indicated path or checklist and retry `acr eval PATH` | [Package evals](cli.md#package-evals) |
-| Eval runner unavailable | 1 | `eval_runner_unavailable` | Check the installation and PATH with `acr eval PATH` | [Package evals](cli.md#package-evals) |
-| Eval response fails validation | 1 | `eval_response_invalid` | Check runner compatibility and inspect the plan with `acr eval PATH --json` | [Package evals](cli.md#package-evals) |
 | Claude Code cannot start or complete a review | 1 | `review_runner_unavailable` | Install Claude Code with restricted mode support, verify your native login, then retry with `acr review PATH --runner claude` | [Skill quality](cli.md#skill-quality) |
 | Claude Code returns an invalid structured review | 1 | `review_response_invalid` | Check native CLI compatibility before rerunning `acr review PATH --runner claude` | [Skill quality](cli.md#skill-quality) |
 | Stdout rejects a text or JSON write | 1 | `output_failed` | Make stdout writable, then retry the original `acr` command | [Output contract](cli.md#output-contract) |

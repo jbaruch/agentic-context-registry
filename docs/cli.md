@@ -26,7 +26,7 @@ The executable and shell command are named `acr`. The command layer parses user 
 | `acr skill remove [--agent NAME]... [--project] [--dry-run] [--json]` | Remove ACR-owned copies of the bundled skill | Available |
 | `acr lint [PATH] [--root PATH] [--max-lines N] [--json]` | Check project skills or one skill offline | Available |
 | `acr review [PATH] [--runner claude] [--json]` | List detected runners or score project skills with an explicit runner | Available |
-| `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--run] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
+| `acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]` | Validate a package suite and preview the invocation count offline | Preview only |
 | `acr publish [PATH] [--dry-run]` | Validate and publish an immutable package | Available |
 | `acr migrate tessl [--freshness install] [--mapping-file PATH] [--map FROM=SOURCE[@REQUESTED]] [--vendor-unmapped] [--finalize] [--accept-reviewed-changes TOKEN] [--non-interactive] [--dry-run]` | Migrate a Tessl consumer, preserve unmapped packages locally, or remove Tessl after convergence | Available |
 | `acr migrate tessl-plugin [PATH] [--dry-run] [--repository URL] [--acr-only [--package-version SEMVER] [--conversion-input PATH]]` | Convert a Tessl plugin package to `agent-plugin.yaml` | Available |
@@ -413,12 +413,11 @@ failed invocation, or five-minute timeout exits 1 with
 
 ## Package evals
 
-`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--run] [--json]`
+`acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]`
 previews a [package suite](plugin-authoring.md#package-evals) on macOS or Linux.
 Use the package checkout, resolved under `--project` like `acr validate`.
 The preview reads local files and checks PATH for executables. It starts zero
-agents or hooks, uses no network and writes no files. Execution is reserved.
-`--run` requires `--runner` and returns `not_implemented`.
+agents or hooks, uses no network and writes no files. Execution is planned.
 
 The whole package includes package and skill scenarios. `--skill NAME` selects
 one declared skill's scenarios after validating the entire suite. Its comparison

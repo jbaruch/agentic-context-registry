@@ -6,7 +6,7 @@ import (
 )
 
 func TestEvalUsage(t *testing.T) {
-	for _, args := range [][]string{{"--repeats", "2"}, {"--repeats=6"}, {"--run"}, {"--run=false"}, {"--skill"}, {"--runner", ""}, {"--repeats", "3.5"}, {"a", "b"}, {"--max-lines", "20"}} {
+	for _, args := range [][]string{{"--repeats", "2"}, {"--repeats=6"}, {"--skill"}, {"--runner", ""}, {"--repeats", "3.5"}, {"a", "b"}, {"--max-lines", "20"}} {
 		_, _, err := parseInvocation(CommandEval, args)
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.ExitCode != ExitUsage {

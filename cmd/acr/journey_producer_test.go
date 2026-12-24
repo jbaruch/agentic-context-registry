@@ -19,7 +19,7 @@ func producerJourneys() []journeyCase {
 		{leaf: "validate", name: "authored-offline", kind: journeySuccess, run: journeyValidateSuccess},
 		{leaf: "validate", name: "invalid-authored-tree", kind: journeyRefusal, run: journeyValidateRefusals},
 		{leaf: "eval", name: "checkout-preview", kind: journeySuccess, run: journeyEvalPreview},
-		{leaf: "eval", name: "execution-disabled", kind: journeyRefusal, run: journeyEvalRefusal},
+		{leaf: "eval", name: "unknown-runner", kind: journeyRefusal, run: journeyEvalRefusal},
 		{leaf: "lint", name: "project-skills-offline", kind: journeySuccess, run: journeyLintProject},
 		{leaf: "lint", name: "invalid-project-skill", kind: journeyRefusal, run: journeyLintRefusal},
 		{leaf: "review", name: "runner-selection-only", kind: journeySuccess, run: journeyReviewRunners},
@@ -40,7 +40,7 @@ func journeyEvalPreview(t *testing.T) int {
 	before := snapshotProjectTree(t, root)
 	run := project.runOnPath(root, 0, "eval", "--json")
 	result := journeyResult(t, run.stdout)
-	if result["invocations"] != float64(12) || result["run"] != false || !reflect.DeepEqual(before, snapshotProjectTree(t, root)) {
+	if result["invocations"] != float64(12) || !reflect.DeepEqual(before, snapshotProjectTree(t, root)) {
 		t.Fatalf("eval preview changed the checkout or miscounted: %s", run.output())
 	}
 	return 1
@@ -48,9 +48,9 @@ func journeyEvalPreview(t *testing.T) int {
 
 func journeyEvalRefusal(t *testing.T) int {
 	project := newJourneyProject(t, nil)
-	run := project.run(1, "eval", "--runner", "codex", "--run", "--json")
-	if journeyError(t, run.stderr)["code"] != "not_implemented" || run.stdout != "" {
-		t.Fatalf("unexpected execution result: %s", run.output())
+	run := project.run(2, "eval", "--runner", "nope", "--json")
+	if journeyError(t, run.stderr)["code"] != "usage" || run.stdout != "" {
+		t.Fatalf("unexpected unknown-runner result: %s", run.output())
 	}
 	return 1
 }

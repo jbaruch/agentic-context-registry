@@ -93,7 +93,7 @@ func TestOfflinePreview(t *testing.T) {
 			t.Fatalf("%v: %d %s %s %v", args, code, out, stderr, err)
 		}
 		p := env.Result
-		for key, want := range map[string]any{"package": "example/routes", "version": "1.2.3", "agent": tc.agent, "agentVersion": nil, "model": nil, "judgeModel": nil, "skill": tc.skill, "run": false, "invocations": float64(tc.count), "maxAgentMinutes": float64(tc.count * 15 / 2)} {
+		for key, want := range map[string]any{"package": "example/routes", "version": "1.2.3", "agent": tc.agent, "agentVersion": nil, "model": nil, "judgeModel": nil, "skill": tc.skill, "invocations": float64(tc.count), "maxAgentMinutes": float64(tc.count * 15 / 2)} {
 			if got, ok := p[key]; !ok || got != want {
 				t.Errorf("%s = %v, want %v in %s", key, got, want, out)
 			}
@@ -126,10 +126,6 @@ func TestOfflinePreview(t *testing.T) {
 		if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(part)) {
 			t.Errorf("missing %q: %s %s", part, out, stderr)
 		}
-	}
-	code, out, stderr = invoke(t, dir, "--runner", "codex", "--run", "--json")
-	if code != 1 || !strings.Contains(stderr, `"code":"not_implemented"`) {
-		t.Fatalf("--run: %d %s %s", code, out, stderr)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("agent or hook started: %v", err)

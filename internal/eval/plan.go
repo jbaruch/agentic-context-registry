@@ -24,7 +24,6 @@ type preview struct {
 	JudgeModel      *string      `json:"judgeModel"`
 	Skill           *string      `json:"skill"`
 	Repeats         int          `json:"repeats"`
-	Run             bool         `json:"run"`
 	Invocations     int          `json:"invocations"`
 	MaxAgentMinutes int          `json:"maxAgentMinutes"`
 	Scenarios       []scenario   `json:"scenarios"`

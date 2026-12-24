@@ -182,7 +182,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandEval: {
 		command:          CommandEval,
-		usage:            "acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--run] [--json]",
+		usage:            "acr eval [PATH] [--skill NAME] [--runner AGENT] [--repeats N] [--json]",
 		summary:          "Validate package evals and preview agent invocations offline",
 		maximumArguments: 1,
 	},
@@ -244,7 +244,6 @@ type parsedFlags struct {
 	evalSkill         string
 	evalRunner        string
 	evalRepeats       int
-	evalRun           bool
 }
 
 func parseInvocation(command Command, args []string) (Invocation, bool, error) {
@@ -361,13 +360,9 @@ func parseInvocation(command Command, args []string) (Invocation, bool, error) {
 	case CommandReconcileExclusion:
 		invocation.ExclusionFenceHash = positionals[0]
 	case CommandEval:
-		if flags.evalRun && flags.evalRunner == "" {
-			return Invocation{}, false, usageError("--run requires --runner AGENT")
-		}
 		invocation.EvalSkill = flags.evalSkill
 		invocation.EvalRunner = flags.evalRunner
 		invocation.EvalRepeats = flags.evalRepeats
-		invocation.EvalRun = flags.evalRun
 		fallthrough
 	case CommandValidate:
 		invocation.ValidationPath = "."
@@ -570,14 +565,6 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			index = next
 			flags.projectDirectory = value
-		case "--run":
-			if spec.command != CommandEval {
-				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
-			}
-			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--run does not accept a value")
-			}
-			flags.evalRun = true
 		case "--root", "--max-lines", "--runner", "--skill", "--repeats":
 			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
 				spec.command == CommandReview && name == "--runner" ||
@@ -924,7 +911,6 @@ func helpFor(command Command) string {
 		builder.WriteString("  --skill NAME        Select scenarios for one declared skill\n")
 		builder.WriteString("  --runner AGENT      Preview claude-code, codex, cursor, antigravity, grok or copilot\n")
 		builder.WriteString("  --repeats N         Plan 3, 4 or 5 repeats per scenario (default: 3)\n")
-		builder.WriteString("  --run               Reserved for execution with --runner (unavailable)\n")
 	}
 	if command == CommandReview {
 		builder.WriteString("  PATH                Review one SKILL.md or skill directory (default: all project skills)\n")
