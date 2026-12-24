@@ -36,7 +36,7 @@ func coreHeader(remaining, used int, pairs ...string) http.Header {
 // after the clock's time.
 func plannedBudget(clock Clock, limits Limits) *budget {
 	b := newBudget(clock, limits)
-	b.plan(quota{Remaining: 1000, Reset: clock.Now().Add(time.Hour).Unix()})
+	b.plan(quota{Remaining: 5000, Reset: clock.Now().Add(time.Hour).Unix()})
 	return b
 }
 
@@ -229,11 +229,16 @@ func TestBudgetPacing(t *testing.T) {
 		calls int
 		stop  string
 	}{
-		// 400 calls 1.65 s apart end just inside the 11-minute window.
-		"full batch":     {quota{Remaining: 1000, Reset: reset.Unix()}, nil, 400, "core call cap"},
-		"reserve kept":   {quota{Remaining: 450, Reset: reset.Unix()}, nil, 350, "core call cap"},
-		"distant reset":  {quota{Remaining: 700, Used: 300, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 0, "core call cap"},
-		"slow responses": {quota{Remaining: 1000, Reset: reset.Unix()}, func(clock *fakeClock, _ *budget, _ int) { clock.now = clock.now.Add(2 * time.Minute) }, 6, "deadline"},
+		// 400 calls 1.65 s apart end just inside the 11-minute window; the
+		// 4,900 affordable calls would allow 0.73 s over the hour.
+		"full batch": {quota{Remaining: 5000, Reset: reset.Unix()}, nil, 400, "core call cap"},
+		// 350 affordable calls spread over the hour to reset are 10.3 s
+		// apart, so the 11-minute deadline ends the batch after 65.
+		"tight quota paced to reset": {quota{Remaining: 450, Reset: reset.Unix()}, nil, 65, "deadline"},
+		// The same quota resetting in five minutes may go at the window pace.
+		"tight quota near reset": {quota{Remaining: 450, Reset: fixtureNow.Add(5 * time.Minute).Unix()}, nil, 350, "core call cap"},
+		"distant reset":          {quota{Remaining: 700, Used: 300, Reset: fixtureNow.Add(50 * time.Minute).Unix()}, nil, 0, "core call cap"},
+		"slow responses":         {quota{Remaining: 1000, Reset: reset.Unix()}, func(clock *fakeClock, _ *budget, _ int) { clock.now = clock.now.Add(2 * time.Minute) }, 6, "deadline"},
 		// Others match each call. Remaining stays far above the reserve, but
 		// their pace projects past it.
 		"others keep pace": {quota{Remaining: 1000, Reset: reset.Unix()}, func(_ *fakeClock, b *budget, calls int) {
@@ -316,7 +321,7 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 	t.Run("one early outside call does not stop the pass", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
 		b := newBudget(clock, DefaultLimits())
-		b.plan(quota{Remaining: 1000, Reset: fixtureNow.Add(30 * time.Minute).Unix()})
+		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()})
 		calls, _ := admitCore(t, b, func(calls int) {
 			header := coreHeader(1000-calls-1, calls+1)
 			header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(30*time.Minute).Unix(), 10))
@@ -356,18 +361,67 @@ func TestRateLimitIsReadOncePerPass(t *testing.T) {
 	}
 }
 
-func TestBudgetAlertsOnProjectedExhaustion(t *testing.T) {
-	clock := &fakeClock{now: fixtureNow}
-	b := newBudget(clock, DefaultLimits())
-	// 600 outside calls in 20 minutes project 1,200 more before the reset.
-	b.plan(quota{Remaining: 1250, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()})
+func TestBudgetQuotaSignal(t *testing.T) {
+	const advice = "; slow the jobs behind core.used.other or give the crawler its own token"
+	// Nothing is affordable, so the first call stops at the cap.
+	const capStop = "fetching stopped: core call cap; the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room"
+	for name, test := range map[string]struct {
+		core   quota
+		calls  int // crawler calls, after which GitHub reports 10 more used by others
+		counts map[string]int
+		runOut string
+		alerts []string
+	}{
+		// 600 outside calls in 20 minutes run the last 1,000 out at 33m20s.
+		"run-out before reset": {
+			quota{Remaining: 1000, Used: 600, Reset: fixtureNow.Add(40 * time.Minute).Unix()}, 0,
+			map[string]int{"core.used.crawler": 0, "core.used.other": 600, "core.utilization_percent": 37, "core.projected_at_reset": -200, "core.other_per_hour": 1800},
+			formatUTC(fixtureNow.Add(33*time.Minute + 20*time.Second)),
+			[]string{capStop,
+				"core quota projected below the reserve before reset (run-out " + formatUTC(fixtureNow.Add(33*time.Minute+20*time.Second)) + ")" + advice},
+		},
+		// Nobody else is calling, so the low quota never runs out.
+		"idle quota below the reserve": {
+			quota{Remaining: 50, Reset: fixtureNow.Add(time.Hour).Unix()}, 0,
+			map[string]int{"core.used.other": 0, "core.utilization_percent": 0, "core.projected_at_reset": 50},
+			"none",
+			[]string{capStop,
+				"core quota projected below the reserve before reset (run-out none)" + advice},
+		},
+		"crawler and others attributed": {
+			quota{Remaining: 5000, Reset: fixtureNow.Add(time.Hour).Unix()}, 3,
+			map[string]int{"core.used.crawler": 3, "core.used.other": 10, "core.utilization_percent": 0, "core.remaining": 4987},
+			"none", nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fakeClock{now: fixtureNow}
+			b := newBudget(clock, DefaultLimits())
+			b.plan(test.core)
+			if test.calls == 0 {
+				b.admit(context.Background(), "core")
+			}
+			for range test.calls {
+				if _, err := b.admit(context.Background(), "core"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.calls > 0 {
+				b.observe(coreHeader(test.core.Remaining-test.calls-10, test.calls+10))
+			}
 
-	counts := map[string]int{}
-	alerts := b.report(counts)
+			counts := map[string]int{}
+			runOut, alerts := b.report(counts)
 
-	want := "core quota projected below reserve before reset; run-out " + formatUTC(fixtureNow.Add(41*time.Minute+40*time.Second))
-	if !slices.Equal(alerts, []string{want}) || counts["core.projected_at_reset"] != 50 || counts["core.other_per_hour"] != 1800 {
-		t.Fatalf("alerts = %v counts = %v", alerts, counts)
+			for key, want := range test.counts {
+				if got, ok := counts[key]; !ok || got != want {
+					t.Errorf("%s = %d (present %t), want %d", key, got, ok, want)
+				}
+			}
+			if runOut != test.runOut || !slices.Equal(alerts, test.alerts) {
+				t.Fatalf("run-out = %q, alerts = %q", runOut, alerts)
+			}
+		})
 	}
 }
 

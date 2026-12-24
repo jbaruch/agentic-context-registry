@@ -62,17 +62,21 @@ func newBudget(clock Clock, limits Limits) *budget {
 	return &budget{clock: clock, limits: limits, deadline: clock.Now().Add(limits.Window), allowed: limits.CoreCalls, requests: map[string]int{}}
 }
 
-// plan derives the affordable core batch from the rate_limit reading:
+// plan derives the affordable core budget from the rate_limit reading:
 // remaining quota minus the other jobs' use projected to reset and the
-// reserve, capped locally, then spread across the window.
+// reserve. Calls are paced evenly across the time left until the reset, and
+// never faster than the local cap spread across the window; the cap and the
+// pass deadline truncate the batch.
 func (b *budget) plan(core quota) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	now := b.clock.Now()
 	b.remaining, b.reset, b.otherUsed = core.Remaining, time.Unix(core.Reset, 0), core.Used
 	b.windowStart = b.requests["core"]
-	b.allowed = min(max(core.Remaining-b.projectedOther(b.clock.Now())-b.limits.CoreReserve, 0), b.limits.CoreCalls)
+	affordable := max(core.Remaining-b.projectedOther(now)-b.limits.CoreReserve, 0)
+	b.allowed = min(affordable, b.limits.CoreCalls)
 	if b.allowed > 0 {
-		b.interval = b.limits.Window / time.Duration(b.allowed)
+		b.interval = max(b.limits.Window/time.Duration(b.allowed), max(b.reset.Sub(now), 0)/time.Duration(affordable))
 	}
 }
 
@@ -217,9 +221,22 @@ func (b *budget) read(count int) error {
 	return nil
 }
 
-// report adds request, byte and quota counts and returns the stop and
+// haltAdvice tells the owner what to do after each stop reason.
+var haltAdvice = map[string]string{
+	"core call cap":         "the next pass continues; raise Limits.CoreCalls only if core.utilization_percent leaves room",
+	"core quota headroom":   "other jobs are near the shared quota; slow the jobs behind core.used.other or give the crawler its own token",
+	"deadline":              "GitHub was slow or the quota forced slow pacing; compare requests.core with core.affordable before changing Limits.Window",
+	"quota headers missing": "GitHub omitted rate-limit headers; check https://www.githubstatus.com and rerun after the reset",
+	"download byte cap":     "a response exceeded the byte budget; check bytes and raise Limits.Bytes only for a known large plugin",
+	"throttled":             "GitHub rate-limited the token; rerun after the reset and slow the jobs behind core.used.other",
+}
+
+// report adds request, byte and the core quota signal to counts: utilization
+// so far, use by the crawler and by other jobs, the projection to reset at
+// the current pace and its run-out. It returns the run-out as a UTC time, or
+// "none" when the quota lasts until the reset, and the stop and
 // projected-exhaustion alerts.
-func (b *budget) report(counts map[string]int) []string {
+func (b *budget) report(counts map[string]int) (string, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.clock.Now()
@@ -229,22 +246,33 @@ func (b *budget) report(counts map[string]int) []string {
 	counts["bytes"] = int(b.bytes)
 	counts["core.affordable"] = b.allowed
 	counts["core.remaining"] = b.remaining
+	crawler := b.requests["core"] - b.windowStart
+	counts["core.used.crawler"] = crawler
+	counts["core.used.other"] = b.otherUsed
+	if limit := b.remaining + crawler + b.otherUsed; limit > 0 {
+		counts["core.utilization_percent"] = (crawler + b.otherUsed) * 100 / limit
+	}
 	projected := b.remaining - b.projectedOther(now)
 	counts["core.projected_at_reset"] = projected
 	rate := b.otherPerSecond(now)
 	counts["core.other_per_hour"] = int(math.Round(rate * 3600))
+	runOut := "none"
+	switch {
+	case b.remaining <= 0:
+		runOut = formatUTC(now)
+	case rate > 0:
+		if at := now.Add(time.Duration(float64(b.remaining) / rate * float64(time.Second))); at.Before(b.reset) {
+			runOut = formatUTC(at)
+		}
+	}
 	var alerts []string
 	if b.halted != "" {
-		alerts = append(alerts, "fetching stopped: "+b.halted)
+		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+haltAdvice[b.halted])
 	}
 	if projected < b.limits.CoreReserve {
-		runOut := "now"
-		if rate > 0 && b.remaining > 0 {
-			runOut = formatUTC(now.Add(time.Duration(float64(b.remaining) / rate * float64(time.Second))))
-		}
-		alerts = append(alerts, "core quota projected below reserve before reset; run-out "+runOut)
+		alerts = append(alerts, "core quota projected below the reserve before reset (run-out "+runOut+"); slow the jobs behind core.used.other or give the crawler its own token")
 	}
-	return alerts
+	return runOut, alerts
 }
 
 // transport is the crawler's final RoundTripper. It admits only GETs to
