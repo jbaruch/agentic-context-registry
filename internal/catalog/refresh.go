@@ -230,7 +230,7 @@ func (c *crawler) checkRepository(ctx context.Context, repository dependency.Rep
 			c.remove(source, "reused")
 			continue
 		}
-		_, exists, err := c.api.file(ctx, repository, manifestPath(source), 1<<20)
+		exists, err := c.api.regularFile(ctx, repository, manifestPath(source))
 		switch {
 		case c.rejected(err):
 			return
