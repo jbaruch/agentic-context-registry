@@ -2,23 +2,21 @@ package catalog
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 // api performs the crawler's own GitHub reads: repository identity and
-// default-branch Contents. Errors carry only the status, never a response
-// body.
+// default-branch tree entries. Errors carry only the status, never a
+// response body.
 type api struct {
 	client *http.Client
 	token  string
@@ -76,44 +74,43 @@ func (a *api) repository(ctx context.Context, repository dependency.Repository) 
 	return info, err
 }
 
-type contentsFile struct {
-	Type     string `json:"type"`
-	Path     string `json:"path"`
-	SHA      string `json:"sha"`
-	Size     int    `json:"size"`
-	Encoding string `json:"encoding"`
-	Content  string `json:"content"`
+type treeEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	Type string `json:"type"`
 }
 
-// file reads one regular file on the default branch. A directory, link or
-// submodule at the path is not a file. GitHub reports a symlink to a regular
-// file as type "file" with the target's content but the link blob's sha, so
-// only content whose Git blob hash equals sha is the file itself.
-func (a *api) file(ctx context.Context, repository dependency.Repository, filePath string, maxBytes int) ([]byte, bool, error) {
-	segments := strings.Split(filePath, "/")
+// regularFile reports whether filePath is a regular file on the default
+// branch, from its tree entry's mode. The Contents API cannot tell: it serves
+// a symlink to a regular file as type "file" with the target's content.
+func (a *api) regularFile(ctx context.Context, repository dependency.Repository, filePath string) (bool, error) {
+	directory, name := path.Split(filePath)
+	treeish := "HEAD"
+	if directory != "" {
+		treeish += ":" + strings.TrimSuffix(directory, "/")
+	}
+	segments := strings.Split(treeish, "/")
 	for index, segment := range segments {
 		segments[index] = url.PathEscape(segment)
 	}
-	var file contentsFile
-	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/contents/" + strings.Join(segments, "/")
-	if err := a.get(ctx, endpoint, int64(maxBytes)*2+(64<<10), &file); err != nil {
+	var tree struct {
+		Truncated bool        `json:"truncated"`
+		Tree      []treeEntry `json:"tree"`
+	}
+	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/git/trees/" + strings.Join(segments, "/")
+	if err := a.get(ctx, endpoint, 4<<20, &tree); err != nil {
 		if status(err) == http.StatusNotFound {
-			return nil, false, nil
+			return false, nil
 		}
-		return nil, false, err
+		return false, err
 	}
-	if file.Type != "file" || file.Path != filePath {
-		return nil, false, nil
+	for _, entry := range tree.Tree {
+		if entry.Path == name {
+			return entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755"), nil
+		}
 	}
-	if file.Size > maxBytes || file.Encoding != "base64" {
-		return nil, true, errors.New("file is too large or not inline")
+	if tree.Truncated {
+		return false, errors.New("GitHub truncated the tree listing")
 	}
-	contents, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
-	if err != nil || len(contents) != file.Size {
-		return nil, true, errors.New("file content is malformed")
-	}
-	if hash := sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(contents), contents)); hex.EncodeToString(hash[:]) != file.SHA {
-		return nil, false, nil
-	}
-	return contents, true, nil
+	return false, nil
 }

@@ -35,6 +35,11 @@ func TestRefreshLightChecks(t *testing.T) {
 			r.files["real.yaml"] = r.files["agent-plugin.yaml"]
 			r.links["agent-plugin.yaml"] = "real.yaml"
 		}, "removed.withdrawn", false, false},
+		{"symlink to a file holding the link text", func(_ *fakeGitHub, r *fakeRepository) {
+			// The link blob and its target have the same bytes, so the same sha.
+			r.files["real.yaml"] = "real.yaml"
+			r.links["agent-plugin.yaml"] = "real.yaml"
+		}, "removed.withdrawn", false, false},
 		{"submodule manifest", func(_ *fakeGitHub, r *fakeRepository) {
 			delete(r.files, "agent-plugin.yaml")
 			r.submodules["agent-plugin.yaml"] = true
@@ -42,8 +47,9 @@ func TestRefreshLightChecks(t *testing.T) {
 		{"nonpublic", func(_ *fakeGitHub, r *fakeRepository) { r.private, r.visibility = true, "private" }, "removed.nonpublic", false, false},
 		{"missing", func(g *fakeGitHub, _ *fakeRepository) { delete(g.repositories, "owner/plugin") }, "removed.missing", false, false},
 		{"transient identity", func(_ *fakeGitHub, r *fakeRepository) { r.status[""] = http.StatusBadGateway }, "deferred", true, true},
+		{"truncated tree", func(_ *fakeGitHub, r *fakeRepository) { r.truncated = true }, "deferred", true, true},
 		{"transient manifest", func(_ *fakeGitHub, r *fakeRepository) {
-			r.status["contents/agent-plugin.yaml"] = http.StatusBadGateway
+			r.status["git/trees/HEAD"] = http.StatusBadGateway
 		}, "deferred", true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -129,7 +135,7 @@ func TestRefreshFailsClosedWithoutAnExplicitToken(t *testing.T) {
 }
 
 func TestRefreshStopsOnRejectedCredentials(t *testing.T) {
-	for _, route := range []string{"", "contents/agent-plugin.yaml"} {
+	for _, route := range []string{"", "git/trees/HEAD"} {
 		clock := &fakeClock{now: fixtureNow}
 		github := newFakeGitHub(t)
 		github.repository("owner/plugin", 10).status[route] = http.StatusUnauthorized
@@ -168,11 +174,11 @@ func TestRefreshRotatesKnownSourcesAcrossPasses(t *testing.T) {
 		}
 	}
 	for _, slug := range slugs {
-		if !checked["/repos/owner/big/contents/plugins/"+slug+"/agent-plugin.yaml"] {
+		if !checked["/repos/owner/big/git/trees/HEAD:plugins/"+slug] {
 			t.Fatalf("source %s was never checked: %v", slug, checked)
 		}
 	}
-	if !checked["/repos/owner/small/contents/agent-plugin.yaml"] {
+	if !checked["/repos/owner/small/git/trees/HEAD"] {
 		t.Fatal("the smaller repository never got a turn")
 	}
 }

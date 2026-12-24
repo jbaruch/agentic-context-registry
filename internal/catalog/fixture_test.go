@@ -3,9 +3,6 @@ package catalog
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,8 +20,9 @@ type fakeRepository struct {
 	private    bool
 	visibility string
 	files      map[string]string // default-branch files
-	links      map[string]string // path -> in-repository target of a symlink
+	links      map[string]string // symlink path -> in-repository target
 	submodules map[string]bool   // paths that are submodules
+	truncated  bool              // tree listings are truncated and empty
 	status     map[string]int    // path suffix -> forced status
 }
 
@@ -98,23 +96,35 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 	switch {
 	case rest == "":
 		return jsonResponse(map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility})
-	case strings.HasPrefix(rest, "contents/"):
-		name := strings.TrimPrefix(rest, "contents/")
-		if repository.submodules[name] {
-			return jsonResponse(map[string]any{"type": "submodule", "path": name, "sha": strings.Repeat("c", 40)})
+	case strings.HasPrefix(rest, "git/trees/HEAD"):
+		directory := strings.TrimPrefix(strings.TrimPrefix(rest, "git/trees/HEAD"), ":")
+		if directory != "" {
+			directory += "/"
 		}
-		// Like GitHub, a symlink to a regular file reports type "file" with
-		// the target's content, but the sha of the link's own blob.
-		blob, target := repository.files[name], name
-		if link, ok := repository.links[name]; ok {
-			blob, target = link, link
+		var entries []map[string]string
+		add := func(name, mode, kind string) {
+			if entry, ok := strings.CutPrefix(name, directory); ok && !strings.Contains(entry, "/") {
+				entries = append(entries, map[string]string{"path": entry, "mode": mode, "type": kind})
+			}
 		}
-		body, ok := repository.files[target]
-		if !ok {
+		for name := range repository.files {
+			if _, linked := repository.links[name]; !linked {
+				add(name, "100644", "blob")
+			}
+		}
+		for name := range repository.links {
+			add(name, "120000", "blob")
+		}
+		for name := range repository.submodules {
+			add(name, "160000", "commit")
+		}
+		if repository.truncated {
+			return jsonResponse(map[string]any{"truncated": true, "tree": []any{}})
+		}
+		if entries == nil && directory != "" {
 			return respond(http.StatusNotFound, nil)
 		}
-		hash := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(blob), blob)))
-		return jsonResponse(contentsFile{Type: "file", Path: name, SHA: hex.EncodeToString(hash[:]), Size: len(body), Encoding: "base64", Content: base64.StdEncoding.EncodeToString([]byte(body))})
+		return jsonResponse(map[string]any{"truncated": false, "tree": entries})
 	}
 	github.t.Errorf("unimplemented GitHub route %s", route)
 	return respond(http.StatusNotFound, nil)
