@@ -36,7 +36,7 @@ func coreHeader(remaining, used int, pairs ...string) http.Header {
 // after the clock's time.
 func plannedBudget(clock Clock, limits Limits) *budget {
 	b := newBudget(clock, limits)
-	b.plan(quota{Remaining: 5000, Reset: clock.Now().Add(time.Hour).Unix()})
+	b.plan(quota{Remaining: 5000, Reset: clock.Now().Add(time.Hour).Unix()}, quota{Remaining: 10})
 	return b
 }
 
@@ -260,7 +260,7 @@ func TestBudgetPacing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
 			b := newBudget(clock, DefaultLimits())
-			b.plan(test.core)
+			b.plan(test.core, quota{Remaining: 10})
 
 			calls, reason := admitCore(t, b, func(calls int) {
 				if test.after != nil {
@@ -346,7 +346,7 @@ func TestBudgetObservesCoreHeaders(t *testing.T) {
 	t.Run("one early outside call does not stop the pass", func(t *testing.T) {
 		clock := &fakeClock{now: fixtureNow}
 		b := newBudget(clock, DefaultLimits())
-		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()})
+		b.plan(quota{Remaining: 5000, Reset: fixtureNow.Add(30 * time.Minute).Unix()}, quota{Remaining: 10})
 		calls, _ := admitCore(t, b, func(calls int) {
 			header := coreHeader(1000-calls-1, calls+1)
 			header.Set("X-RateLimit-Reset", strconv.FormatInt(fixtureNow.Add(30*time.Minute).Unix(), 10))
@@ -431,7 +431,7 @@ func TestBudgetQuotaSignal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := &fakeClock{now: fixtureNow}
 			b := newBudget(clock, DefaultLimits())
-			b.plan(test.core)
+			b.plan(test.core, quota{Remaining: 10})
 			if test.calls == 0 {
 				b.admit(context.Background(), "core")
 			}

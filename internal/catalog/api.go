@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +15,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
-// api performs the crawler's own GitHub reads: rate limits, repository
-// identity and default-branch tree entries. Errors carry only the status,
-// never a response body.
+// api performs the crawler's own GitHub reads: rate limits, search,
+// repository identity, default-branch tree entries and consumer files'
+// Contents. Errors carry only the status, never a response body.
 type api struct {
 	client *http.Client
 	token  string
@@ -34,8 +35,12 @@ func status(err error) int {
 	return 0
 }
 
-func (a *api) get(ctx context.Context, path string, limit int64, target any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiOrigin+path, nil)
+func (a *api) get(ctx context.Context, path string, query url.Values, limit int64, target any) error {
+	location := apiOrigin + path
+	if len(query) > 0 {
+		location += "?" + query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
 	if err != nil {
 		return err
 	}
@@ -61,20 +66,22 @@ func (a *api) get(ctx context.Context, path string, limit int64, target any) err
 	return json.Unmarshal(contents, target)
 }
 
-// rateLimit reads the core quota once per pass, before any core call.
-func (a *api) rateLimit(ctx context.Context) (quota, error) {
+// rateLimit reads the core and code search quotas once per pass, before any
+// other call.
+func (a *api) rateLimit(ctx context.Context) (core, search quota, err error) {
 	var response struct {
 		Resources struct {
-			Core *quota `json:"core"`
+			Core       *quota `json:"core"`
+			CodeSearch *quota `json:"code_search"`
 		} `json:"resources"`
 	}
-	if err := a.get(ctx, "/rate_limit", 1<<20, &response); err != nil {
-		return quota{}, err
+	if err := a.get(ctx, "/rate_limit", nil, 1<<20, &response); err != nil {
+		return quota{}, quota{}, err
 	}
-	if response.Resources.Core == nil {
-		return quota{}, errors.New("GitHub rate_limit response has no core quota")
+	if response.Resources.Core == nil || response.Resources.CodeSearch == nil {
+		return quota{}, quota{}, errors.New("GitHub rate_limit response is incomplete")
 	}
-	return *response.Resources.Core, nil
+	return *response.Resources.Core, *response.Resources.CodeSearch, nil
 }
 
 type repositoryInfo struct {
@@ -86,7 +93,7 @@ type repositoryInfo struct {
 
 func (a *api) repository(ctx context.Context, repository dependency.Repository) (repositoryInfo, error) {
 	var info repositoryInfo
-	err := a.get(ctx, "/repos/"+url.PathEscape(repository.Owner)+"/"+url.PathEscape(repository.Name), 1<<20, &info)
+	err := a.get(ctx, "/repos/"+url.PathEscape(repository.Owner)+"/"+url.PathEscape(repository.Name), nil, 1<<20, &info)
 	return info, err
 }
 
@@ -114,7 +121,7 @@ func (a *api) regularFile(ctx context.Context, repository dependency.Repository,
 		Tree      []treeEntry `json:"tree"`
 	}
 	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/git/trees/" + strings.Join(segments, "/")
-	if err := a.get(ctx, endpoint, 4<<20, &tree); err != nil {
+	if err := a.get(ctx, endpoint, nil, 4<<20, &tree); err != nil {
 		if status(err) == http.StatusNotFound {
 			return false, nil
 		}
@@ -129,4 +136,62 @@ func (a *api) regularFile(ctx context.Context, repository dependency.Repository,
 		return false, errors.New("GitHub truncated the tree listing")
 	}
 	return false, nil
+}
+
+type contentsFile struct {
+	Type     string `json:"type"`
+	Path     string `json:"path"`
+	Size     int    `json:"size"`
+	Encoding string `json:"encoding"`
+	Content  string `json:"content"`
+}
+
+// file reads one consumer file's contents on the default branch, at most
+// maxBytes. A directory or submodule at the path is absent.
+func (a *api) file(ctx context.Context, repository dependency.Repository, filePath string, maxBytes int) ([]byte, bool, error) {
+	segments := strings.Split(filePath, "/")
+	for index, segment := range segments {
+		segments[index] = url.PathEscape(segment)
+	}
+	var file contentsFile
+	endpoint := "/repos/" + url.PathEscape(repository.Owner) + "/" + url.PathEscape(repository.Name) + "/contents/" + strings.Join(segments, "/")
+	if err := a.get(ctx, endpoint, nil, int64(maxBytes)*2+(64<<10), &file); err != nil {
+		if status(err) == http.StatusNotFound {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if file.Type != "file" || file.Path != filePath {
+		return nil, false, nil
+	}
+	if file.Size > maxBytes || file.Encoding != "base64" {
+		return nil, true, errors.New("file is too large or not inline")
+	}
+	contents, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil || len(contents) != file.Size {
+		return nil, true, errors.New("file content is malformed")
+	}
+	return contents, true, nil
+}
+
+type searchHit struct {
+	Path       string `json:"path"`
+	Repository struct {
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
+		Private  *bool  `json:"private"`
+	} `json:"repository"`
+}
+
+type searchPage struct {
+	Total      int         `json:"total_count"`
+	Incomplete bool        `json:"incomplete_results"`
+	Items      []searchHit `json:"items"`
+}
+
+func (a *api) search(ctx context.Context, query string, page int) (searchPage, error) {
+	var result searchPage
+	values := url.Values{"q": {query}, "per_page": {"100"}, "page": {fmt.Sprint(page)}}
+	err := a.get(ctx, "/search/code", values, 16<<20, &result)
+	return result, err
 }

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -63,12 +64,33 @@ type fakeGitHub struct {
 	repositories   map[string]*fakeRepository
 	requests       []recorded
 	core           quota
+	codeSearch     quota
 	outsidePerCall int // core quota spent outside the pass per crawler call
 	rateStatus     int // forced rate_limit status
+	search         map[string][]searchHit
+	total          map[string]int
+	searchStatus   map[int]int // forced status by search page
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	return &fakeGitHub{t: t, repositories: map[string]*fakeRepository{}, core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}}
+	return &fakeGitHub{
+		t: t, repositories: map[string]*fakeRepository{}, search: map[string][]searchHit{}, total: map[string]int{},
+		core: quota{Remaining: 1000, Reset: fixtureNow.Add(time.Hour).Unix()}, codeSearch: quota{Remaining: 10},
+	}
+}
+
+func (github *fakeGitHub) addSearch(query string, total int, hits ...searchHit) {
+	github.search[query] = append(github.search[query], hits...)
+	github.total[query] = total
+}
+
+func hit(fullName string, id int64, filePath string, private bool) searchHit {
+	var value searchHit
+	value.Path = filePath
+	value.Repository.ID = id
+	value.Repository.FullName = fullName
+	value.Repository.Private = &private
+	return value
 }
 
 // repository adds a public repository whose latest release 1.2.3 at the
@@ -217,7 +239,20 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 		if github.rateStatus != 0 {
 			return respond(github.rateStatus, nil)
 		}
-		return jsonResponse(map[string]any{"resources": map[string]any{"core": github.core}})
+		return jsonResponse(map[string]any{"resources": map[string]any{"core": github.core, "code_search": github.codeSearch}})
+	}
+	if route == "/search/code" {
+		github.codeSearch.Remaining--
+		header.Set("X-RateLimit-Resource", "code_search")
+		header.Set("X-RateLimit-Remaining", strconv.Itoa(github.codeSearch.Remaining))
+		query := request.URL.Query().Get("q")
+		page, _ := strconv.Atoi(request.URL.Query().Get("page"))
+		if status := github.searchStatus[page]; status != 0 {
+			return respond(status, []byte(`{"message":"forced"}`))
+		}
+		hits := github.search[query]
+		start := min((page-1)*100, len(hits))
+		return jsonResponse(searchPage{Total: github.total[query], Items: hits[start:min(start+100, len(hits))]})
 	}
 	github.core.Remaining -= 1 + github.outsidePerCall
 	github.core.Used += 1 + github.outsidePerCall
@@ -245,6 +280,13 @@ func (github *fakeGitHub) RoundTrip(request *http.Request) (*http.Response, erro
 	switch {
 	case rest == "":
 		return jsonResponse(map[string]any{"id": repository.id, "full_name": repository.fullName, "private": repository.private, "visibility": repository.visibility})
+	case strings.HasPrefix(rest, "contents/"):
+		name := strings.TrimPrefix(rest, "contents/")
+		body, ok := repository.files[name]
+		if !ok {
+			return respond(http.StatusNotFound, nil)
+		}
+		return jsonResponse(contentsFile{Type: "file", Path: name, Size: len(body), Encoding: "base64", Content: base64.StdEncoding.EncodeToString([]byte(body))})
 	case strings.HasPrefix(rest, "git/trees/HEAD"):
 		directory := strings.TrimPrefix(strings.TrimPrefix(rest, "git/trees/HEAD"), ":")
 		if directory != "" {
@@ -327,7 +369,7 @@ func testOptions(github *fakeGitHub, clock *fakeClock) Options {
 // listedCatalog lists the given sources as fully verified at fixtureNow in
 // a repository with the given ID.
 func listedCatalog(id int64, sources ...string) Catalog {
-	value := Catalog{SchemaVersion: schemaVersion, GeneratedAt: formatUTC(fixtureNow), Plugins: []Plugin{}}
+	value := Catalog{SchemaVersion: SchemaVersion, GeneratedAt: formatUTC(fixtureNow), Plugins: []Plugin{}}
 	for _, source := range sources {
 		row := validRow(source)
 		row.RepositoryID, row.CheckedAt = repositoryID(id), formatUTC(fixtureNow)
