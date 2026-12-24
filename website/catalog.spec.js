@@ -255,6 +255,19 @@ test('returning to the tab rechecks ages against the clock', async ({ page }) =>
   expect(urls).toHaveLength(1)
 })
 
+test('a visible tab rechecks ages every minute', async ({ page }) => {
+  await page.clock.install({ time: now })
+  const urls = await serveCatalog(page)
+  await visit(page)
+  await searchFor(page, 'unifi')
+  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(1)
+  await page.clock.setFixedTime('2026-12-29T03:17:00Z')
+  await page.clock.runFor(60_000)
+  await expect(page.locator('#catalog').getByRole('listitem')).toHaveCount(0)
+  await expect(page.locator('#catalog').getByText('This snapshot is stale')).toBeVisible()
+  expect(urls).toHaveLength(1)
+})
+
 test('a partial snapshot is labelled', async ({ page }) => {
   await serveCatalog(page, catalog => ({ ...catalog, partial: true }))
   await visit(page)

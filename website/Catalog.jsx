@@ -56,14 +56,18 @@ export function Catalog() {
   const [shown, setShown] = useState(pageSize)
   const [, refresh] = useReducer(count => count + 1, 0)
 
-  // Ages and expiry follow the clock: each render reads it, and a returning
-  // visitor gets a fresh render of the snapshot already downloaded.
+  // Ages and expiry follow the clock: each render reads it, and a visible tab
+  // re-renders the snapshot already downloaded every minute and on return.
   useEffect(() => {
     function resume() {
       if (document.visibilityState === 'visible') refresh()
     }
+    const timer = setInterval(resume, 60_000)
     document.addEventListener('visibilitychange', resume)
-    return () => document.removeEventListener('visibilitychange', resume)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', resume)
+    }
   }, [])
   const now = Date.now()
 
