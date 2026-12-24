@@ -30,6 +30,12 @@ func NewResolver(github GitHub) *Resolver {
 	return newResolver(github, os.Stderr)
 }
 
+// NewResolverWithWarnings constructs a resolver whose package warnings go to
+// warningWriter instead of standard error.
+func NewResolverWithWarnings(github GitHub, warningWriter io.Writer) *Resolver {
+	return newResolver(github, warningWriter)
+}
+
 func newResolver(github GitHub, warningWriter io.Writer) *Resolver {
 	skillsSH, _ := github.(skillsSHProvider)
 	return &Resolver{github: github, skillsSH: skillsSH, warningWriter: warningWriter, vendorPreview: make(map[string]MaterializedPackage)}
