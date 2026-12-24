@@ -25,8 +25,20 @@ const source = /^github:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9](?:[a-z0-9
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 // Go's unicode.IsSpace, which strings.Fields and strings.TrimSpace use.
 const space = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]'
-// Go's unsafeDescription in internal/catalog, with RE2's ASCII \s spelled out.
-const unsafe = /gh[opsur]_[0-9a-z]{20,}|github_pat_|xox[abprs]-|\bAKIA[0-9A-Z]{12,}|-----BEGIN|\bsk-[0-9a-z_-]{16,}|(?:^|[\t\n\f\r "'(=])(?:\/Users\/|\/home\/|\/root\/|~\/|[a-z]:\\)/iu
+// Go's unsafeDescription in internal/catalog. RE2's (?i) folds ASCII letters
+// by Unicode simple folding, which adds ſ to s and the Kelvin sign to k, while
+// its \b and \s stay ASCII. JavaScript's i and u flags fold differently, so the
+// letters are spelled out and the pattern runs without flags.
+/** @param {string} letters */
+const fold = letters => [...letters].map(c => c + c.toUpperCase() + ({ k: '\\u212a', s: '\\u017f' }[c] ?? '')).join('')
+/** @param {string} word */
+const any = word => [...word].map(c => /[a-z]/.test(c) ? `[${fold(c)}]` : c).join('')
+const letter = fold('abcdefghijklmnopqrstuvwxyz')
+const unsafe = new RegExp([
+  `${any('gh')}[${fold('opsur')}]_[0-9${letter}]{20,}`, any('github_pat_'), `${any('xox')}[${fold('abprs')}]-`,
+  `\\b${any('akia')}[0-9${letter}]{12,}`, `-----${any('begin')}`, `\\b${any('sk')}-[0-9${letter}_-]{16,}`,
+  `(?:^|[\\t\\n\\f\\r "'(=])(?:/${any('users')}/|/${any('home')}/|/${any('root')}/|~/|[${letter}]:\\\\)`,
+].join('|'))
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 function isObject(value) {

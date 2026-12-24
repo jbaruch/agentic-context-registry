@@ -326,6 +326,8 @@ const unavailable = [
   ['a description with a Windows path', { change: describe('Open C:\\Users\\me') }],
   ['a description with a GitHub token', { change: describe('token ghp_' + 'a'.repeat(36)) }],
   ['a description with an API key', { change: describe('key sk-' + 'a'.repeat(20)) }],
+  // Go's ASCII \b sees a word start after the Kelvin sign, so Go rejects this too.
+  ['a description with a Kelvin-sign key', { change: describe('x\u212aAKIA' + '0'.repeat(12)) }],
   // Lists
   ['an unknown operating system', { change: firstRow(row => ({ ...row, os: ['macos'] })) }],
   ['unsorted operating systems', { change: firstRow(row => ({ ...row, os: ['linux', 'darwin'] })) }],
@@ -372,6 +374,14 @@ test('a redirected request is unavailable and not followed', async ({ page }) =>
   await expect(page.locator('#catalog').getByRole('alert')).toContainText('The catalog is unavailable.')
   expect(requested).toContain('/catalog.json')
   expect(requested).not.toContain('/mirror/catalog.json')
+})
+
+test('a description Go accepts despite Unicode case folding is accepted', async ({ page }) => {
+  // Go's ASCII \b finds no word start before ſ, so this is not an sk- key.
+  await serveCatalog(page, describe('Use \u017fk-' + 'a'.repeat(16) + ' keys'))
+  await visit(page)
+  await searchFor(page, 'hooks-kit')
+  await expect(page.locator('#catalog').getByRole('listitem')).toContainText('Use \u017fk-' + 'a'.repeat(16) + ' keys')
 })
 
 test('a description of 512 characters is accepted', async ({ page }) => {
