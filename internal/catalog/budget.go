@@ -21,7 +21,8 @@ type Limits struct {
 	CoreCalls         int           // core API calls, failures included
 	SearchCalls       int           // code search pages
 	Bytes             int64         // every downloaded body byte
-	Window            time.Duration // pacing window and request deadline
+	Window            time.Duration // pacing window and pass deadline
+	RequestTimeout    time.Duration // one request, excluding its pacing wait
 	SearchGap         time.Duration // minimum spacing of search pages
 	CoreReserve       int           // core quota left for other jobs
 	SearchReserve     int           // code search quota left for other jobs
@@ -35,7 +36,7 @@ type Limits struct {
 // DefaultLimits returns the budget the approved design allots to one pass.
 func DefaultLimits() Limits {
 	return Limits{
-		CoreCalls: 400, SearchCalls: 4, Bytes: 512 << 20, Window: 11 * time.Minute, SearchGap: 7 * time.Second,
+		CoreCalls: 400, SearchCalls: 4, Bytes: 512 << 20, Window: 11 * time.Minute, RequestTimeout: 2 * time.Minute, SearchGap: 7 * time.Second,
 		CoreReserve: 100, SearchReserve: 2, KnownSources: 40, NewSources: 10, ConsumerFiles: 20, LeadsPerFile: 20,
 		ConsumerFileBytes: 384 << 10,
 	}
@@ -274,6 +275,12 @@ type transport struct {
 	budget *budget
 }
 
+// newHTTPClient returns the client every crawl request goes through. It sets
+// no client-wide timeout: the transport bounds each request from admission.
+func newHTTPClient(base http.RoundTripper, b *budget) *http.Client {
+	return &http.Client{Transport: &transport{base: base, budget: b}}
+}
+
 var downloadOrigins = []string{"https://codeload.github.com", "https://objects.githubusercontent.com", "https://release-assets.githubusercontent.com"}
 
 func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -294,25 +301,35 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if err := t.budget.admit(request.Context(), class); err != nil {
 		return nil, err
 	}
-	outbound := request.Clone(request.Context())
+	// The deadline starts after the paced wait, so pacing never consumes it.
+	ctx, cancel := context.WithTimeout(request.Context(), t.budget.limits.RequestTimeout)
+	outbound := request.Clone(ctx)
 	if origin != apiOrigin {
 		outbound.Header.Del("Authorization")
 	}
 	response, err := t.base.RoundTrip(outbound)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	t.budget.observe(response)
-	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget}
+	response.Body = &meteredBody{ReadCloser: response.Body, budget: t.budget, cancel: cancel}
 	return response, nil
 }
 
 type meteredBody struct {
 	io.ReadCloser
 	budget *budget
+	cancel context.CancelFunc
 }
 
 func (body *meteredBody) Read(buffer []byte) (int, error) {
 	count, err := body.ReadCloser.Read(buffer)
 	return count, body.budget.read(count, err)
+}
+
+func (body *meteredBody) Close() error {
+	err := body.ReadCloser.Close()
+	body.cancel()
+	return err
 }

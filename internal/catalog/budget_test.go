@@ -3,8 +3,10 @@ package catalog
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,6 +126,52 @@ func TestBudgetPacing(t *testing.T) {
 			if gap := times[index].Sub(times[index-1]); gap < 7*time.Second {
 				t.Fatalf("search pages %s apart", gap)
 			}
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// TestRequestTimeoutExcludesPacing uses real time: the request deadline is
+// wall-clock, so only a real paced wait can show whether it counts.
+func TestRequestTimeoutExcludesPacing(t *testing.T) {
+	limits := DefaultLimits()
+	limits.CoreCalls, limits.Window, limits.RequestTimeout = 2, 2*time.Second, 300*time.Millisecond
+	newPlanned := func() *budget {
+		b := newBudget(systemClock{}, limits)
+		b.plan(quota{Remaining: 1000, Reset: time.Now().Add(time.Hour).Unix()}, quota{Remaining: 10})
+		return b
+	}
+	get := func(client *http.Client) error {
+		response, err := client.Get(apiOrigin + "/repos/owner/plugin")
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		_, err = io.ReadAll(response.Body)
+		return err
+	}
+
+	t.Run("a paced wait longer than the timeout", func(t *testing.T) {
+		client := newHTTPClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}), newPlanned())
+		for call := 1; call <= 2; call++ {
+			// The second call waits about one second for its slot.
+			if err := get(client); err != nil {
+				t.Fatalf("call %d: %v", call, err)
+			}
+		}
+	})
+	t.Run("a slow response still times out", func(t *testing.T) {
+		client := newHTTPClient(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			<-request.Context().Done()
+			return nil, request.Context().Err()
+		}), newPlanned())
+		if err := get(client); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want the request deadline", err)
 		}
 	})
 }
