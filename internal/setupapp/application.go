@@ -69,7 +69,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if restoreErr := offered.restore(ctx); restoreErr != nil {
 			// The command's typed error renders alone, so a failed reset gets
 			// its own notice.
-			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestoreFailed, Message: "The command failed and " + dependency.ProjectFilename + " could not be reset (" + restoreErr.Error() + "), so it still selects " + strings.Join(offered.selected, ", ") + ". To fix it, run in the project directory:\nacr init " + agentFlags(offered.prior)})
+			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestoreFailed, Message: "The command failed and " + dependency.ProjectFilename + " could not be reset (" + restoreErr.Error() + "), so it still selects " + strings.Join(offered.selected, ", ") + ". " + restoreCommand(offered.prior)})
 		} else {
 			result.Notices = append(result.Notices, cli.Notice{Code: cli.CodeAgentsYAMLRestored, Message: "The command failed, so the agents in " + dependency.ProjectFilename + " are back to what they were before the offer."})
 		}
@@ -244,4 +244,13 @@ const restoreTimeout = 30 * time.Second
 type offerRestore struct {
 	selected, prior []string
 	restore         func(context.Context) error
+}
+
+// restoreCommand tells how to put the prior agents back. An empty prior list
+// has no --agent form, so it is set by hand.
+func restoreCommand(prior []string) string {
+	if len(prior) == 0 {
+		return "To fix it, set `agents: []` in " + dependency.ProjectFilename + " by hand."
+	}
+	return "To fix it, run in the project directory:\nacr init " + agentFlags(prior)
 }

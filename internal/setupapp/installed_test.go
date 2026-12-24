@@ -928,6 +928,29 @@ func TestFailedResetIsReportedWithItsOwnNotice(t *testing.T) {
 	}
 }
 
+// An empty prior list has no --agent form, so the notice says to set it by hand.
+func TestFailedResetOfAnEmptySelectionSaysToEditTheFile(t *testing.T) {
+	t.Parallel()
+
+	root := configuredProject(t, "schemaVersion: 2\nagents: []\nfreshness: outdated\n")
+	inner := funcApplication(func(context.Context, cli.Invocation) (cli.Result, error) {
+		if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(":\tnot yaml"), 0o644); err != nil {
+			t.Error(err)
+		}
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed"}.WithMessage("fetch interrupted")
+	})
+	application := installedApplication(inner, yesPrompter(), nil, "claude")
+
+	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
+
+	if !strings.Contains(stderr, "agents_yaml_restore_failed") || !strings.Contains(stderr, "set `agents: []`") {
+		t.Fatalf("stderr = %q, want the hand-edit instruction", stderr)
+	}
+	if strings.Contains(stderr, "acr init --agent \n") || strings.HasSuffix(strings.TrimSpace(stderr), "acr init --agent") {
+		t.Fatalf("stderr = %q, want no bare acr init --agent", stderr)
+	}
+}
+
 // The first-run setup question already settled the selection.
 func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T) {
 	t.Parallel()
