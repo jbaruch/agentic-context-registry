@@ -37,15 +37,15 @@ type hook struct {
 	Event manifest.HookEvent `json:"event"`
 }
 
+// Only executables count. A configuration directory can outlast its agent.
 func detectedRunners() []string {
-	binaries := map[string]string{"claude-code": "claude", "codex": "codex", "cursor": "cursor-agent", "antigravity": "agy", "grok": "grok", "copilot": "copilot"}
-	found := []string{}
-	for _, id := range setup.SupportedAgents() {
-		if executable, err := exec.LookPath(binaries[id]); err == nil && filepath.IsAbs(executable) {
-			found = append(found, id)
+	return setup.Installed(setup.Host{LookPath: func(name string) (string, error) {
+		path, err := exec.LookPath(name)
+		if err == nil && !filepath.IsAbs(path) {
+			return "", exec.ErrDot
 		}
-	}
-	return found
+		return path, err
+	}})
 }
 
 func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli.Result {

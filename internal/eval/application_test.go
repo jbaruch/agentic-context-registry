@@ -136,6 +136,21 @@ func TestOfflinePreview(t *testing.T) {
 	}
 }
 
+func TestEvalRunnerAliases(t *testing.T) {
+	dir := checkout(t, "a")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", dir)
+	write(t, dir, ".codex/config.toml", "")
+	for _, exe := range []string{"cursor", "antigravity"} {
+		write(t, bin, exe, "#!/bin/sh\nexit 1\n")
+	}
+	code, out, stderr := invoke(t, dir, "--json")
+	if code != 0 || !strings.Contains(out, `"runners":["cursor","antigravity"]`) {
+		t.Fatalf("executable aliases on PATH: %d %s %s", code, out, stderr)
+	}
+}
+
 func TestEvalRunnerSelection(t *testing.T) {
 	dir := checkout(t, "a")
 	t.Setenv("PATH", t.TempDir())
