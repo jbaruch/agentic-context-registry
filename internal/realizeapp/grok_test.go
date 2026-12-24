@@ -57,13 +57,15 @@ func TestGrokRealizeWritesRulesAndSkipsHooks(t *testing.T) {
 // its own binding, so a package guard realized for Claude Code or Cursor
 // beside Grok stands down when Grok runs it. A subset stands down only where
 // it keeps Grok's own hook entries: before Grok has realized its hooks, the
-// guard must still run under Grok.
+// guard must still run under Grok, and the same holds once Grok's kept hook
+// config is deleted or edited.
 func TestGrokCompanionHooksStandDown(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		configured []string
 		args       []string
 		prior      bool
+		grokConfig string
 		target     string
 		standDown  bool
 	}{
@@ -73,6 +75,8 @@ func TestGrokCompanionHooksStandDown(t *testing.T) {
 		{name: "fresh cursor subset", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, target: ".cursor/hooks.json"},
 		{name: "claude-code subset keeping Grok hooks", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, prior: true, target: ".claude/settings.json", standDown: true},
 		{name: "cursor subset keeping Grok hooks", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, prior: true, target: ".cursor/hooks.json", standDown: true},
+		{name: "claude-code subset after Grok hooks are deleted", configured: []string{"claude-code", "grok"}, args: []string{"--agent", "claude-code"}, prior: true, grokConfig: "deleted", target: ".claude/settings.json"},
+		{name: "cursor subset after Grok hooks are edited", configured: []string{"cursor", "grok"}, args: []string{"--agent", "cursor"}, prior: true, grokConfig: "edited", target: ".cursor/hooks.json"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.prior && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
@@ -89,8 +93,17 @@ func TestGrokCompanionHooksStandDown(t *testing.T) {
 			if test.prior {
 				initRepository(t, projectRoot)
 				realizeProject(t, application, projectRoot)
-				if _, err := os.Stat(filepath.Join(projectRoot, ".grok/hooks/acr.json")); err != nil {
+				grokConfig := filepath.Join(projectRoot, ".grok/hooks/acr.json")
+				if _, err := os.Stat(grokConfig); err != nil {
 					t.Fatal(err)
+				}
+				switch test.grokConfig {
+				case "deleted":
+					if err := os.Remove(grokConfig); err != nil {
+						t.Fatal(err)
+					}
+				case "edited":
+					writeFixture(t, grokConfig, []byte("{\"hooks\":{}}\n"), 0o644)
 				}
 				if err := os.Remove(filepath.Join(projectRoot, test.target)); err != nil {
 					t.Fatal(err)

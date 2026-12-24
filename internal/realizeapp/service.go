@@ -396,7 +396,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	// A hook stands down only under a host whose own binding runs it: one
 	// this run selects, or one whose hook entries an --agent subset keeps.
-	hookHosts := adapter.Selection{Agents: slices.Concat(agentIDs, retainedHookHosts(carried))}
+	hookHosts := adapter.Selection{Agents: slices.Concat(agentIDs, retainedHookHosts(projectDirectory, carried))}
 	adapters, agentIDs, err := selectAdapters(agentIDs, state.Project.SharedSkills && ownsShared, visible, hookHosts)
 	if err != nil {
 		return Result{}, err
@@ -912,12 +912,17 @@ func refuseWithoutHostAgents(selected, present []string, id, name string, produc
 }
 
 // retainedHookHosts names the agents whose native hook entries a subset run
-// keeps.
-func retainedHookHosts(carried realize.Ledger) []string {
+// keeps and whose hook config still holds its recorded bytes. A deleted or
+// edited config may no longer run the hooks, so its agent is left out.
+func retainedHookHosts(project string, carried realize.Ledger) []string {
 	var agents []string
 	for _, target := range carried.Targets {
 		for _, entry := range target.Entries {
-			if entry.ArtifactKind == realize.ArtifactStructuredEntry && !slices.Contains(agents, entry.Adapter) {
+			if entry.ArtifactKind != realize.ArtifactStructuredEntry || slices.Contains(agents, entry.Adapter) {
+				continue
+			}
+			current := realize.Ledger{SchemaVersion: carried.SchemaVersion, Targets: []realize.Target{target}}
+			if realize.VerifyLedgerFiles(project, current) == nil {
 				agents = append(agents, entry.Adapter)
 			}
 		}
