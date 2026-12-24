@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 )
@@ -82,7 +83,7 @@ func TestPackageIdentityIgnoresArchiveGroupWriteBits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verifyPackageArchive(github) error = %v", err)
 	}
-	if normalized != served {
+	if !reflect.DeepEqual(normalized, served) {
 		t.Fatalf("verified packages differ: publisher = %#v, github = %#v", normalized, served)
 	}
 }

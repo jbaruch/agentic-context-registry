@@ -243,6 +243,7 @@ type GitHubClient struct {
 	token                      string
 	tokenOnce                  sync.Once
 	tokenProvider              func(context.Context) string
+	requireToken               bool
 }
 
 // ClientOption adjusts one construction detail of the production GitHub
@@ -259,6 +260,21 @@ func WithHTTPClient(httpClient *http.Client) ClientOption {
 	return func(client *GitHubClient) {
 		if httpClient != nil {
 			client.httpClient = httpClient
+		}
+	}
+}
+
+// WithTokenProvider replaces credential discovery with provider and makes
+// every authenticated request fail before networking when it supplies no
+// token. Ambient environment, gh and Git credentials are never consulted.
+func WithTokenProvider(provider func(context.Context) string) ClientOption {
+	return func(client *GitHubClient) {
+		client.requireToken = true
+		client.tokenProvider = func(ctx context.Context) string {
+			if provider == nil {
+				return ""
+			}
+			return strings.TrimSpace(provider(ctx))
 		}
 	}
 }
@@ -650,6 +666,9 @@ func (client *GitHubClient) newRequest(ctx context.Context, method, requestURL s
 		// unauthenticated client for later requests.
 		client.token = client.tokenProvider(context.WithoutCancel(ctx))
 	})
+	if client.requireToken && client.token == "" {
+		return nil, diagnostic.WithAdvice(errors.New("create GitHub request: the explicit token provider supplied no token"), "configure the explicit read-only GitHub token provider and retry")
+	}
 	if client.token != "" {
 		request.Header.Set("Authorization", "Bearer "+client.token)
 	}
