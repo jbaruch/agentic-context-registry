@@ -80,14 +80,14 @@ export function Catalog() {
   } else if (catalog) {
     const rows = catalog.plugins
     const matches = search(rows, query, type)
+    let status = 'The catalog lists no plugins right now.'
+    if (matches.length) status = `Showing ${matches.length} ${matches.length === 1 ? 'plugin' : 'plugins'}.`
+    else if (rows.length) status = 'No plugins match your search.'
     body = <>
       {isStale(catalog, now) && <p className="state warn"><b>This snapshot is stale.</b> It was generated {age(catalog.generated_at, now)}. Listings may be out of date or withdrawn.</p>}
       {catalog.partial && <p className="state warn"><b>This snapshot is partial.</b> Some plugins may be missing or out of date.</p>}
-      {matches.length === 0 && <p className="state">{rows.length === 0 ? 'The catalog lists no plugins right now.' : 'No plugins match your search.'}</p>}
-      {matches.length > 0 && <>
-        <p className="state" role="status">Showing {matches.length} {matches.length === 1 ? 'plugin' : 'plugins'}.</p>
-        <ul className="plugins">{matches.map(plugin => <Row key={rows.indexOf(plugin)} plugin={plugin} now={now} />)}</ul>
-      </>}
+      <p className="state" role="status">{status}</p>
+      {matches.length > 0 && <ul className="plugins">{matches.map(plugin => <Row key={rows.indexOf(plugin)} plugin={plugin} now={now} />)}</ul>}
     </>
   } else if (loading) {
     body = <p className="state" role="status">Loading the catalog…</p>
@@ -96,7 +96,7 @@ export function Catalog() {
   return <>
     <form role="search" onFocus={load} onSubmit={event => { event.preventDefault(); load() }}>
       <label>Search plugins
-        <input type="search" value={query} placeholder="Owner, repository, selector or description"
+        <input type="search" value={query} placeholder="Owner, repo, selector, description or artifact ID"
           onChange={event => { setQuery(event.target.value); load() }} />
       </label>
       <label>Artifact type

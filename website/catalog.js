@@ -89,7 +89,12 @@ export function search(rows, query, type) {
   return rows.filter(row => {
     const list = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (row))[type]
     if (type && !(Array.isArray(list) && list.length)) return false
-    const text = (String(row.source).replace(/^github:/, '') + '\n' + String(row.description ?? '')).toLowerCase()
+    const fields = [String(row.source).replace(/^github:/, ''), row.description]
+    for (const artifacts of [row.skills, row.rules, row.scripts, row.hooks]) {
+      if (!Array.isArray(artifacts)) continue
+      for (const artifact of artifacts) fields.push(Array.isArray(artifact) ? artifact[0] : artifact)
+    }
+    const text = fields.join('\n').toLowerCase()
     return terms.every(term => text.includes(term))
   })
 }

@@ -65,7 +65,7 @@ test('the catalog downloads once, on first use', async ({ page }) => {
   expect(urls).toEqual([new URL('catalog.json', page.url()).href])
 })
 
-test('search matches owner, repository, selector and description with an artifact filter', async ({ page }) => {
+test('search matches source, description and artifact IDs with an artifact filter', async ({ page }) => {
   await serveCatalog(page)
   await visit(page)
   const catalog = catalogSection(page)
@@ -78,9 +78,13 @@ test('search matches owner, repository, selector and description with an artifac
   for (const [query, expected] of [
     ['ACME', ['github:acme/hooks-kit', 'github:acme/tools#review']],
     ['AGENTIC-UNIFI', [unifi]],
-    ['review', ['github:acme/tools#review']], // selector only
+    ['#review', ['github:acme/tools#review']],
     ['unifi network', [unifi]],
     ['shell', ['github:acme/hooks-kit']],
+    ['pr-review', ['github:acme/tools#review']],
+    ['safe-shell', ['github:acme/hooks-kit']],
+    ['scan-diff', ['github:acme/hooks-kit']],
+    ['BLOCK-SECRETS', ['github:acme/hooks-kit']],
   ]) {
     await search.fill(String(query))
     await expect(items.getByRole('heading')).toHaveText(/** @type {string[]} */ (expected))
@@ -97,8 +101,22 @@ test('search matches owner, repository, selector and description with an artifac
   }
   await catalog.getByLabel('Artifact type').selectOption('skills')
   await search.fill('hooks-kit')
-  await expect(catalog.getByText('No plugins match your search.')).toBeVisible()
+  await expect(catalog.getByRole('status')).toHaveText('No plugins match your search.')
   await expect(items).toHaveCount(0)
+})
+
+test('the same status announces results, no matches and recovery', async ({ page }) => {
+  await serveCatalog(page)
+  await visit(page)
+  await searchFor(page, 'acme')
+  const status = catalogSection(page).getByRole('status').and(page.locator('p'))
+  await expect(status).toHaveText('Showing 2 plugins.')
+  const original = await status.elementHandle()
+  await searchFor(page, 'zzz')
+  await expect(status).toHaveText('No plugins match your search.')
+  expect(await status.evaluate((node, first) => node === first, original)).toBe(true)
+  await searchFor(page, 'unifi')
+  await expect(status).toHaveText('Showing 1 plugin.')
 })
 
 test('a result shows every declared field and the exact source tree', async ({ page }) => {
@@ -119,7 +137,7 @@ test('a result shows every declared field and the exact source tree', async ({ p
   await expect(review.getByRole('link')).toHaveAttribute(
     'href', 'https://github.com/acme/tools/tree/' + 'b'.repeat(40) + '/plugins/review')
   await expect(review).toContainText('No restriction')
-  await expect(review).toContainText('Tag0.3.0-rc.1')
+  await expect(review.getByText('Tag').locator('..')).toHaveText('Tag0.3.0')
   await expect(review).toContainText('Skillspr-review')
   await searchFor(page, 'unifi')
   await expect(catalog.getByRole('listitem')).toContainText(
@@ -232,7 +250,7 @@ test('an empty snapshot is not the same as no matches', async ({ page }) => {
   await serveCatalog(page, catalog => ({ ...catalog, plugins: [] }))
   await visit(page)
   await page.locator('#catalog').getByRole('searchbox', { name: 'Search plugins' }).fill('x')
-  await expect(page.locator('#catalog').getByText('The catalog lists no plugins right now.')).toBeVisible()
+  await expect(catalogSection(page).getByRole('status')).toHaveText('The catalog lists no plugins right now.')
 })
 
 test('an unusable snapshot leaves the catalog unavailable but not installation', async ({ page }) => {
