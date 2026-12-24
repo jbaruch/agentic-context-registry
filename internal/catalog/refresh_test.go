@@ -15,9 +15,20 @@ import (
 
 var fixtureNow = time.Date(2025, 12, 24, 3, 17, 0, 0, time.UTC)
 
-type fakeClock struct{ now time.Time }
+type fakeClock struct {
+	now     time.Time
+	onSleep func()
+}
 
 func (clock *fakeClock) Now() time.Time { return clock.now }
+
+func (clock *fakeClock) Sleep(_ context.Context, duration time.Duration) error {
+	if clock.onSleep != nil {
+		clock.onSleep()
+	}
+	clock.now = clock.now.Add(duration)
+	return nil
+}
 
 func TestRefreshLightChecks(t *testing.T) {
 	for _, test := range []struct {
@@ -87,7 +98,7 @@ func TestRefreshSendsOnlyTheExplicitToken(t *testing.T) {
 
 	value, report := refresh(t, listedCatalog(10, "github:owner/plugin", "github:owner/plugin#beta"), testOptions(github, clock))
 
-	if len(value.Plugins) != 2 || value.Partial || report.Counts["requests.core"] != 3 || len(github.requests) != 3 {
+	if len(value.Plugins) != 2 || value.Partial || report.Counts["requests.core"] != 3 || report.Counts["requests.rate_limit"] != 1 || len(github.requests) != 4 {
 		t.Fatalf("plugins=%v partial=%t counts=%v requests=%v", sources(value), value.Partial, report.Counts, github.requests)
 	}
 	for _, request := range github.requests {
@@ -120,9 +131,12 @@ func TestRefreshFailsClosedWithoutAnExplicitToken(t *testing.T) {
 }
 
 func TestRefreshStopsOnRejectedCredentials(t *testing.T) {
-	for _, route := range []string{"", "contents/agent-plugin.yaml"} {
+	for _, route := range []string{"rate_limit", "", "contents/agent-plugin.yaml"} {
 		clock := &fakeClock{now: fixtureNow}
 		github := newFakeGitHub(t)
+		if route == "rate_limit" {
+			github.rateStatus = http.StatusUnauthorized
+		}
 		github.repository("owner/plugin", 10).status[route] = http.StatusUnauthorized
 
 		if _, _, err := Refresh(context.Background(), listedCatalog(10, "github:owner/plugin"), testOptions(github, clock)); !errors.Is(err, ErrCredentials) {
@@ -168,6 +182,31 @@ func TestRefreshRotatesKnownSourcesAcrossPasses(t *testing.T) {
 	}
 }
 
+func TestRefreshPacesWithinTheSharedQuota(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	github := newFakeGitHub(t)
+	var listed []string
+	for _, name := range []string{"owner/a", "owner/b", "owner/c", "owner/d"} {
+		github.repository(name, 10)
+		listed = append(listed, "github:"+name)
+	}
+	// A new quota window opens as the pass starts, and another job spends
+	// 50 calls alongside the crawler's first one.
+	github.core = quota{Remaining: 450, Reset: fixtureNow.Add(time.Hour).Unix()}
+	github.otherPerCall = 50
+
+	value, report := refresh(t, listedCatalog(10, listed...), testOptions(github, clock))
+
+	if report.Counts["core.affordable"] != 350 || github.count("/repos/") != 1 || !value.Partial || len(value.Plugins) != 4 ||
+		report.Counts["deferred"] != 1 || report.Counts["skipped"] != 3 {
+		t.Fatalf("counts=%v requests=%v partial=%t", report.Counts, github.requests, value.Partial)
+	}
+	if !slices.ContainsFunc(report.Alerts, func(alert string) bool { return strings.HasPrefix(alert, "core quota projected below reserve") }) ||
+		!slices.Contains(report.Alerts, "fetching stopped: core quota headroom") {
+		t.Fatalf("alerts = %v", report.Alerts)
+	}
+}
+
 func TestRefreshAlertsWhenRowsOverflow(t *testing.T) {
 	github := newFakeGitHub(t)
 	prior := listedCatalog(42)
@@ -193,7 +232,7 @@ func TestRefreshPublishesEmptyCatalogComplete(t *testing.T) {
 
 	next, _ := refresh(t, listedCatalog(1), testOptions(github, &fakeClock{now: fixtureNow}))
 
-	if next.Partial || len(next.Plugins) != 0 || len(github.requests) != 0 {
+	if next.Partial || len(next.Plugins) != 0 || github.count("/repos/") != 0 {
 		t.Fatalf("Refresh() = %#v, requests %v", next, github.requests)
 	}
 }

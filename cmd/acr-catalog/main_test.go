@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,25 +18,39 @@ import (
 
 var fixtureNow = time.Date(2025, 12, 24, 3, 17, 0, 0, time.UTC)
 
-type fixedClock struct{}
+// fakeClock starts at fixtureNow and advances only when paced.
+type fakeClock struct{ now time.Time }
 
-func (fixedClock) Now() time.Time { return fixtureNow }
+func (clock *fakeClock) Now() time.Time { return clock.now }
+
+func (clock *fakeClock) Sleep(_ context.Context, duration time.Duration) error {
+	clock.now = clock.now.Add(duration)
+	return nil
+}
 
 const fresh = `{"schema_version":1,"source":"github:owner/fresh","repository_id":"42","version":"1.0.0","tag":"v1.0.0","commit":"` +
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","checked_at":"2025-12-23T03:17:00Z","skills":[],"rules":[],"scripts":[],"hooks":[]}`
 
-// publicGitHub answers every repository as public with ID 42 and a root
-// manifest, and records each request with its Authorization header.
+// publicGitHub answers a full quota that resets an hour after fixtureNow,
+// and every repository as public with ID 42 and a root manifest. It records
+// each request with its Authorization header.
 type publicGitHub struct{ requests []string }
 
 func (github *publicGitHub) RoundTrip(request *http.Request) (*http.Response, error) {
 	github.requests = append(github.requests, request.URL.Path+" "+request.Header.Get("Authorization"))
+	reset := strconv.FormatInt(fixtureNow.Add(time.Hour).Unix(), 10)
+	header := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"999"}, "X-Ratelimit-Used": {"1"}, "X-Ratelimit-Reset": {reset}}
 	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/repos/"), "/")
-	body := `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
-	if len(parts) > 2 {
+	var body string
+	switch {
+	case request.URL.Path == "/rate_limit":
+		body = `{"resources":{"core":{"remaining":1000,"used":0,"reset":` + reset + `}}}`
+	case len(parts) == 2:
+		body = `{"id":42,"full_name":"` + parts[0] + "/" + parts[1] + `","private":false,"visibility":"public"}`
+	default:
 		body = `{"type":"file","path":"agent-plugin.yaml","size":0,"encoding":"base64","content":""}`
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }
 
 func writePrior(t *testing.T, directory, contents string) string {
@@ -57,7 +72,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	out := filepath.Join(directory, "catalog.json")
 	var stdout, stderr bytes.Buffer
 
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, fixedClock{}, github, &stdout, &stderr); exit != 0 {
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 0 {
 		t.Fatalf("exit = %d, stderr = %s", exit, &stderr)
 	}
 	file, err := os.Open(out)
@@ -69,7 +84,7 @@ func TestRunRechecksThePriorCatalog(t *testing.T) {
 	if err != nil || value.GeneratedAt != "2025-12-24T03:17:00Z" || len(value.Plugins) != 1 || value.Plugins[0].Source != "github:owner/fresh" {
 		t.Fatalf("catalog = %#v, %v", value, err)
 	}
-	for _, line := range []string{"partial=false\n", "confirmed=2\n", "expired=1\n", "published=1\n", "requests.core=4\n"} {
+	for _, line := range []string{"partial=false\n", "confirmed=2\n", "expired=1\n", "published=1\n", "requests.core=4\n", "requests.rate_limit=1\n", "core.affordable=400\n"} {
 		if !strings.Contains(stdout.String(), line) {
 			t.Fatalf("report = %q, want line %q", &stdout, line)
 		}
@@ -92,7 +107,7 @@ func TestRunRefusesUnavailablePrior(t *testing.T) {
 		"unsupported": writePrior(t, t.TempDir(), `{"schema_version":2,"generated_at":"2025-12-24T03:17:00Z","partial":false,"plugins":[]}`+"\n"),
 	} {
 		var stdout, stderr bytes.Buffer
-		if exit := run(context.Background(), []string{"-prior", path, "-out", out}, fixedClock{}, github, &stdout, &stderr); exit != 1 {
+		if exit := run(context.Background(), []string{"-prior", path, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 {
 			t.Fatalf("%s: exit = %d", name, exit)
 		}
 		if !strings.Contains(stderr.String(), "Repair or restore it") || stdout.Len() != 0 {
@@ -114,7 +129,7 @@ func TestRunRefusesWithoutTheExplicitToken(t *testing.T) {
 	out := filepath.Join(directory, "catalog.json")
 	var stdout, stderr bytes.Buffer
 
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, fixedClock{}, github, &stdout, &stderr); exit != 1 ||
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 ||
 		!strings.Contains(stderr.String(), tokenVariable) || len(github.requests) != 0 {
 		t.Fatalf("exit = %d, stderr = %q, requests = %v", exit, &stderr, github.requests)
 	}
@@ -129,13 +144,13 @@ func TestRunReportsOutputFailures(t *testing.T) {
 	directory := t.TempDir()
 	prior := writePrior(t, directory, `{"schema_version":1,"generated_at":"2025-12-23T03:17:00Z","partial":false,"plugins":[]}`+"\n")
 	var stdout, stderr bytes.Buffer
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "absent", "catalog.json")}, fixedClock{}, github, &stdout, &stderr); exit != 1 ||
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "absent", "catalog.json")}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 1 ||
 		!strings.Contains(stderr.String(), "write catalog") {
 		t.Fatalf("unwritable -out: exit = %d, stderr = %q", exit, &stderr)
 	}
 
 	stderr.Reset()
-	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "catalog.json")}, fixedClock{}, github, failingWriter{}, &stderr); exit != 1 ||
+	if exit := run(context.Background(), []string{"-prior", prior, "-out", filepath.Join(directory, "catalog.json")}, &fakeClock{now: fixtureNow}, github, failingWriter{}, &stderr); exit != 1 ||
 		!strings.Contains(stderr.String(), "write report") {
 		t.Fatalf("broken stdout: exit = %d, stderr = %q", exit, &stderr)
 	}
@@ -144,7 +159,7 @@ func TestRunReportsOutputFailures(t *testing.T) {
 func TestRunRejectsIncompleteUsage(t *testing.T) {
 	github := &publicGitHub{}
 	var stdout, stderr bytes.Buffer
-	if exit := run(context.Background(), []string{"-out", "catalog.json"}, fixedClock{}, github, &stdout, &stderr); exit != 2 {
+	if exit := run(context.Background(), []string{"-out", "catalog.json"}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr); exit != 2 {
 		t.Fatalf("exit = %d", exit)
 	}
 }
